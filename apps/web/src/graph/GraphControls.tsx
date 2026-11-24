@@ -5,8 +5,10 @@
  */
 import {
   DEFAULT_GRAPH_FORCES,
+  GRAPH_CLUSTER_MODES,
   GRAPH_FORCE_RANGES,
   isDefaultGraphForces,
+  type GraphClusterMode,
   type GraphFilters,
   type GraphForces,
   type GraphGroup,
@@ -33,9 +35,19 @@ export interface GraphControlsProps {
   /** #9ig2rdw5: "Keep dragged pages where I drop them" (on unless the user turned it off). */
   pinOnDrop?: boolean;
   onPinOnDropChange?: (next: boolean) => void;
+  /** #xb4b54gr: the current "Group by" found no groups (e.g. links that don't form clear groups). */
+  noGroups?: boolean;
 }
 
 type FilterFlag = Exclude<keyof GraphFilters, "search">;
+
+/** #xb4b54gr: the "Group by" choices' labels. */
+const CLUSTER_LABELS: Record<GraphClusterMode, MessageKey> = {
+  links: "graph.panel.clustersLinks",
+  folder: "graph.panel.clustersFolder",
+  tag: "graph.panel.clustersTag",
+  off: "graph.panel.clustersOff",
+};
 
 const FLAGS: Array<{ key: FilterFlag; label: MessageKey }> = [
   { key: "showTags", label: "graph.panel.showTags" },
@@ -128,7 +140,7 @@ function ForceSlider({ name, label, value, onCommit }: { name: keyof GraphForces
   );
 }
 
-export function GraphControls({ settings, onChange, onClose, listMode = false, usedColors = [], pinnedCount = 0, onResetLayout, onUnpinAll, pinOnDrop = true, onPinOnDropChange }: GraphControlsProps) {
+export function GraphControls({ settings, onChange, onClose, listMode = false, usedColors = [], pinnedCount = 0, onResetLayout, onUnpinAll, pinOnDrop = true, onPinOnDropChange, noGroups = false }: GraphControlsProps) {
   const t = useT();
   const [filtersOpen, setFiltersOpen] = useState(true);
   const [groupsOpen, setGroupsOpen] = useState(true);
@@ -190,6 +202,33 @@ export function GraphControls({ settings, onChange, onClose, listMode = false, u
             ))}
           </div>
         ) : null}
+      </section>
+
+      <section className="graph-panel-section">
+        <div className="graph-panel-body">
+          <label className="graph-panel-toggle graph-panel-select-row">
+            <span>{t("graph.panel.clusters")}</span>
+            <select
+              className="graph-panel-select"
+              data-testid="graph-clusters"
+              value={settings.clusterBy}
+              onChange={(event) => onChange({ ...settings, clusterBy: event.target.value as GraphClusterMode })}
+            >
+              {GRAPH_CLUSTER_MODES.map((mode) => (
+                <option key={mode} value={mode}>
+                  {t(CLUSTER_LABELS[mode])}
+                </option>
+              ))}
+            </select>
+          </label>
+          {noGroups && settings.clusterBy !== "off" ? (
+            <p className="graph-panel-hint" role="status" data-testid="graph-clusters-none">
+              {t(settings.clusterBy === "links" ? "graph.panel.clustersNoneLinks" : "graph.panel.clustersNone")}
+            </p>
+          ) : (
+            <p className="graph-panel-hint">{t("graph.panel.clustersHint")}</p>
+          )}
+        </div>
       </section>
 
       <section className="graph-panel-section">
