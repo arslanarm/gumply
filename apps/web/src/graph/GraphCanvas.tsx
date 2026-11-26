@@ -32,7 +32,7 @@ import {
 import { emojiNodeSize, emojiSprite, normaliseIcon } from "./emoji-sprites.js";
 import { engineTicks, forcesToken, forceStrengths, LAYOUT_SETTINGS, layoutInputFor, STREAM_MAX_NODES } from "./layout-forces.js";
 import { ghostStrokeWidth, linkWidthFor } from "./link-width.js";
-import { DOT_SHRINK_ZOOM, drawnRadius } from "./node-size.js";
+import { DOT_SHRINK_ZOOM, drawnRadius, showsIcon } from "./node-size.js";
 import { startLayout } from "./layout-client.js";
 import { browserLayoutStore, cachedLayout, cachesLayout, keepLayout, layoutCacheKey, type LayoutStore } from "./layout-cache.js";
 
@@ -843,8 +843,10 @@ export function GraphCanvas({
         for (const [node, style] of items) {
           const x = node.x as number;
           const y = node.y as number;
-          const r = sized(style.radius) / k;
-          if (style.emoji) {
+          const drawn = sized(style.radius);
+          const r = drawn / k;
+          // Far out, an icon too small to read is drawn as a plain dot in the page's colour.
+          if (style.emoji && showsIcon(drawn)) {
             emojis.push([x, y, r, style.emoji, style.board]);
             continue;
           }

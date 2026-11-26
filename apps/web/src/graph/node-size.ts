@@ -16,6 +16,17 @@ export const DOT_SHRINK_ZOOM = 0.6;
 /** Dots never shrink below this radius (CSS px), so every page stays visible and clickable. */
 export const MIN_DOT_PX = 2;
 
+/**
+ * Below this drawn radius (CSS px) a page's icon (emoji) is drawn as a plain dot
+ * in the page's colour: an emoji a few pixels wide is an unreadable speck.
+ */
+export const EMOJI_MIN_PX = 4;
+
+/** Whether a node drawn at `drawn` px shows its icon (else a plain dot). */
+export function showsIcon(drawn: number): boolean {
+  return drawn >= EMOJI_MIN_PX;
+}
+
 /** The radius (CSS px) a dot of `radius` is drawn with at zoom `k`. */
 export function drawnRadius(radius: number, k: number): number {
   if (!(k < DOT_SHRINK_ZOOM)) return radius;
