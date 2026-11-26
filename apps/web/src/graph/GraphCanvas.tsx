@@ -38,7 +38,7 @@ import { emojiNodeSize, emojiSprite, normaliseIcon } from "./emoji-sprites.js";
 import { boundaryForce, DRIFT_MAX_NODES, driftForce, engineTicks, forcesToken, forceStrengths, LAYOUT_SETTINGS, layoutInputFor, STREAM_MAX_NODES } from "./layout-forces.js";
 import { ghostStrokeWidth, linkWidthFor, restingLinkWidth } from "./link-width.js";
 import { buildLinkIndex, GHOST_LINK_DASH, linkColorFor, linkDashFor, linkLayerData, linkLayerKey, linkLayerStyle, linksWithin, paintRestingLinks, visibleGraphRect, type LayerLink, type LinkIndex } from "./link-layer.js";
-import { drawnRadius, showsIcon } from "./node-size.js";
+import { drawnRadius, hasOutline, showsIcon } from "./node-size.js";
 import { startLayout } from "./layout-client.js";
 import type { GraphPins } from "./graph-pins.js";
 import { GraphNodeMenu } from "./GraphNodeMenu.js";
@@ -1199,13 +1199,16 @@ export function GraphCanvas({
           if (style.board) {
             // A rounded square around the dot's circle: boards read apart at a glance.
             path.roundRect(x - r, y - r, r * 2, r * 2, r * 0.3);
-            outlines.roundRect(x - r, y - r, r * 2, r * 2, r * 0.3);
+            if (hasOutline(drawn)) outlines.roundRect(x - r, y - r, r * 2, r * 2, r * 0.3);
             continue;
           }
           path.moveTo(x + r, y);
           path.arc(x, y, r, 0, Math.PI * 2);
-          outlines.moveTo(x + r, y);
-          outlines.arc(x, y, r, 0, Math.PI * 2);
+          // A tiny dot has no outline (a ring in the panel's colour would cover most of it).
+          if (hasOutline(drawn)) {
+            outlines.moveTo(x + r, y);
+            outlines.arc(x, y, r, 0, Math.PI * 2);
+          }
           if (isTagNodeId(node.id)) {
             let ring = rings.get(style.fill);
             if (!ring) {
