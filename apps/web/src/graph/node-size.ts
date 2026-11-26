@@ -32,6 +32,19 @@ export function showsIcon(drawn: number): boolean {
   return drawn >= EMOJI_MIN_PX;
 }
 
+/**
+ * Below this drawn radius (CSS px) a dot has no outline: the outline is a ring
+ * in the panel's colour, and around a dot this small it would cover most of it.
+ * Dropping it also draws less (#t38fvsrw: the outline's width is kept, never thinned,
+ * since a sub-pixel stroke over ~10k dots doubled a redraw).
+ */
+export const OUTLINE_MIN_PX = 3;
+
+/** Whether a dot drawn at `drawn` px gets its outline. */
+export function hasOutline(drawn: number): boolean {
+  return drawn >= OUTLINE_MIN_PX;
+}
+
 /** The radius (CSS px) a dot of `radius` is drawn with at zoom `k`. */
 export function drawnRadius(radius: number, k: number): number {
   if (!(k < DOT_SHRINK_ZOOM)) return radius;

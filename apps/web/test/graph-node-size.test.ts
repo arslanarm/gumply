@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { hitRadiusPx } from "../src/graph/graph-interaction";
-import { DOT_SHRINK_ZOOM, EMOJI_MIN_PX, MIN_DOT_PX, drawnRadius, showsIcon } from "../src/graph/node-size";
+import { DOT_SHRINK_ZOOM, EMOJI_MIN_PX, MIN_DOT_PX, OUTLINE_MIN_PX, drawnRadius, hasOutline, showsIcon } from "../src/graph/node-size";
 
 /**
  * #t38fvsrw: dots keep their on-screen size at every ordinary zoom, and shrink
@@ -32,6 +32,14 @@ describe("drawn dot size (#t38fvsrw)", () => {
     expect(showsIcon(EMOJI_MIN_PX)).toBe(true);
     expect(showsIcon(drawnRadius(10, DOT_SHRINK_ZOOM * 0.3))).toBe(false);
     expect(showsIcon(MIN_DOT_PX)).toBe(false);
+  });
+
+  it("a dot under 3 px has no outline; at ordinary zooms every dot keeps it", () => {
+    expect(OUTLINE_MIN_PX).toBe(3);
+    expect(hasOutline(drawnRadius(4, 1))).toBe(true);
+    expect(hasOutline(OUTLINE_MIN_PX)).toBe(true);
+    expect(hasOutline(drawnRadius(8, DOT_SHRINK_ZOOM * 0.3))).toBe(false);
+    expect(hasOutline(MIN_DOT_PX)).toBe(false);
   });
 
   it("a shrunk dot is still easy to hit (the hit area has its own minimum)", () => {
