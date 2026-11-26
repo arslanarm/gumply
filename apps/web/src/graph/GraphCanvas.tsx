@@ -879,8 +879,8 @@ export function GraphCanvas({
           ctx.fill(path);
         }
         if (fills.size > 0) {
-          // #t38fvsrw: the outline keeps its width when dots shrink: thinned to a sub-pixel stroke, it made one
-          // redraw of the 10k graph ~2x slower (two long tasks instead of one; alternated x3).
+          // #t38fvsrw: the outline keeps its width when dots shrink, for the look: thinned under a pixel it reads
+          // as a smudge. Dots under 3 px skip it altogether (hasOutline), which is also the cheapest to draw.
           ctx.lineWidth = 1.2 / k;
           ctx.strokeStyle = colors.panel;
           ctx.stroke(outlines);

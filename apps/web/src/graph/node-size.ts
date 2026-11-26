@@ -35,8 +35,8 @@ export function showsIcon(drawn: number): boolean {
 /**
  * Below this drawn radius (CSS px) a dot has no outline: the outline is a ring
  * in the panel's colour, and around a dot this small it would cover most of it.
- * Dropping it also draws less (#t38fvsrw: the outline's width is kept, never thinned,
- * since a sub-pixel stroke over ~10k dots doubled a redraw).
+ * Dropping it is also the cheapest to draw. Above it the outline keeps its width
+ * (#t38fvsrw): thinned under a pixel it reads as a smudge.
  */
 export const OUTLINE_MIN_PX = 3;
 
