@@ -113,7 +113,7 @@ const MAX_FIT_ZOOM = 8;
 /** ... nor further out (very large vaults still show every node). */
 const MIN_FIT_ZOOM = 0.06;
 /** Labels fade in between these zoom levels (Q1b: labels scale with zoom). */
-const LABEL_FADE_START = 0.8;
+const LABEL_FADE_START = 0.8; // #t38fvsrw: node-size.ts's DOT_SHRINK_ZOOM is the same zoom
 const LABEL_FADE_END = 1.1;
 const LABEL_FONT_PX = 11;
 const LABEL_FONT_FAMILY = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';

@@ -35,7 +35,7 @@ test('zoomed far out, dots shrink with the zoom to a floor; back in, they are fu
   await expect(canvas).toHaveAttribute('data-graph-ready', 'true', { timeout: 30_000 });
 
   const start = await probe(page);
-  expect(start.zoom).toBeGreaterThanOrEqual(0.6);
+  expect(start.zoom).toBeGreaterThanOrEqual(0.8);
   const full = start.radius;
   expect(full).toBeGreaterThan(2);
 
