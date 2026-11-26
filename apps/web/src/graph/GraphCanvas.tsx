@@ -38,7 +38,7 @@ import { emojiNodeSize, emojiSprite, normaliseIcon } from "./emoji-sprites.js";
 import { boundaryForce, DRIFT_MAX_NODES, driftForce, engineTicks, forcesToken, forceStrengths, LAYOUT_SETTINGS, layoutInputFor, STREAM_MAX_NODES } from "./layout-forces.js";
 import { ghostStrokeWidth, linkWidthFor, restingLinkWidth } from "./link-width.js";
 import { buildLinkIndex, GHOST_LINK_DASH, linkColorFor, linkDashFor, linkLayerData, linkLayerKey, linkLayerStyle, linksWithin, paintRestingLinks, visibleGraphRect, type LayerLink, type LinkIndex } from "./link-layer.js";
-import { DOT_SHRINK_ZOOM, drawnRadius, showsIcon } from "./node-size.js";
+import { drawnRadius, showsIcon } from "./node-size.js";
 import { startLayout } from "./layout-client.js";
 import type { GraphPins } from "./graph-pins.js";
 import { GraphNodeMenu } from "./GraphNodeMenu.js";
@@ -1127,7 +1127,6 @@ export function GraphCanvas({
       const styles = nodeStylesRef.current;
       // #t38fvsrw: far out (a spread graph at fit), dots shrink with the zoom so they don't pile up.
       const sized = (radius: number) => drawnRadius(radius, k);
-      const shrink = Math.min(1, k / DOT_SHRINK_ZOOM);
       const transform = ctx.getTransform();
       const dpr = transform.a / k || 1;
       const bounds = visibleBounds(transform, ctx.canvas.width, ctx.canvas.height, 80 * dpr);
@@ -1223,8 +1222,9 @@ export function GraphCanvas({
           ctx.fill(path);
         }
         if (fills.size > 0) {
-          // The outline thins with the dot (a 2 px dot under a 1.2 px ring would be all ring).
-          ctx.lineWidth = Math.max(0.5, 1.2 * shrink) / k;
+          // #t38fvsrw: the outline keeps its width when dots shrink: thinned to a sub-pixel stroke, it made one
+          // redraw of the 10k graph ~2x slower (two long tasks instead of one; alternated x3).
+          ctx.lineWidth = 1.2 / k;
           ctx.strokeStyle = colors.panel;
           ctx.stroke(outlines);
         }
