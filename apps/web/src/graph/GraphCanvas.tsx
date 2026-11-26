@@ -38,6 +38,7 @@ import { emojiNodeSize, emojiSprite, normaliseIcon } from "./emoji-sprites.js";
 import { boundaryForce, DRIFT_MAX_NODES, driftForce, engineTicks, forcesToken, forceStrengths, LAYOUT_SETTINGS, layoutInputFor, STREAM_MAX_NODES } from "./layout-forces.js";
 import { ghostStrokeWidth, linkWidthFor, restingLinkWidth } from "./link-width.js";
 import { buildLinkIndex, GHOST_LINK_DASH, linkColorFor, linkDashFor, linkLayerData, linkLayerKey, linkLayerStyle, linksWithin, paintRestingLinks, visibleGraphRect, type LayerLink, type LinkIndex } from "./link-layer.js";
+import { DOT_SHRINK_ZOOM, drawnRadius } from "./node-size.js";
 import { startLayout } from "./layout-client.js";
 import type { GraphPins } from "./graph-pins.js";
 import { GraphNodeMenu } from "./GraphNodeMenu.js";
@@ -1099,7 +1100,8 @@ export function GraphCanvas({
             id: node.id,
             x: point.x,
             y: point.y,
-            r: nodeStylesRef.current.get(node.id)?.radius ?? 0,
+            // #t38fvsrw: the radius as drawn at this zoom.
+            r: drawnRadius(nodeStylesRef.current.get(node.id)?.radius ?? 0, graph.zoom()),
             board: nodeStylesRef.current.get(node.id)?.board ?? false,
           };
         });
@@ -1123,6 +1125,9 @@ export function GraphCanvas({
     (ctx: CanvasRenderingContext2D, scale: number): void => {
       const k = Math.max(scale, 0.05);
       const styles = nodeStylesRef.current;
+      // #t38fvsrw: far out (a spread graph at fit), dots shrink with the zoom so they don't pile up.
+      const sized = (radius: number) => drawnRadius(radius, k);
+      const shrink = Math.min(1, k / DOT_SHRINK_ZOOM);
       const transform = ctx.getTransform();
       const dpr = transform.a / k || 1;
       const bounds = visibleBounds(transform, ctx.canvas.width, ctx.canvas.height, 80 * dpr);
@@ -1155,7 +1160,7 @@ export function GraphCanvas({
           hoveredId !== null && highlightId !== hoveredId && !neighbours.has(highlightId as string);
         ctx.globalAlpha = dimmed ? 0.18 : 1;
         ctx.beginPath();
-        ctx.arc(highlighted.x, highlighted.y, (highlightStyle.radius + 6) / k, 0, Math.PI * 2);
+        ctx.arc(highlighted.x, highlighted.y, (sized(highlightStyle.radius) + 6) / k, 0, Math.PI * 2);
         ctx.fillStyle = linkPaint.halo;
         ctx.fill();
       }
@@ -1174,7 +1179,7 @@ export function GraphCanvas({
         for (const [node, style] of items) {
           const x = node.x as number;
           const y = node.y as number;
-          const r = style.radius / k;
+          const r = sized(style.radius) / k;
           if (style.emoji) {
             emojis.push([x, y, r, style.emoji, style.board]);
             continue;
@@ -1216,7 +1221,8 @@ export function GraphCanvas({
           ctx.fill(path);
         }
         if (fills.size > 0) {
-          ctx.lineWidth = 1.2 / k;
+          // The outline thins with the dot (a 2 px dot under a 1.2 px ring would be all ring).
+          ctx.lineWidth = Math.max(0.5, 1.2 * shrink) / k;
           ctx.strokeStyle = colors.panel;
           ctx.stroke(outlines);
         }
@@ -1279,7 +1285,7 @@ export function GraphCanvas({
       for (const [node, style] of brightPass) {
         if (node.id !== highlightId && node.id !== hoveredId) continue;
         ctx.beginPath();
-        ctx.arc(node.x as number, node.y as number, (style.radius + 3) / k, 0, Math.PI * 2);
+        ctx.arc(node.x as number, node.y as number, (sized(style.radius) + 3) / k, 0, Math.PI * 2);
         ctx.stroke();
       }
       // #5n2p7phw: the keyboard's node gets a dashed ring outside the hover ring, so focus reads apart from hover.
@@ -1341,7 +1347,7 @@ export function GraphCanvas({
           if (alpha <= 0.02) continue;
           ctx.globalAlpha = alpha;
           const x = node.x as number;
-          const y = (node.y as number) + (style.radius + LABEL_GAP_PX) / k;
+          const y = (node.y as number) + (sized(style.radius) + LABEL_GAP_PX) / k;
           ctx.strokeText(style.label, x, y);
           ctx.fillStyle = style.ghost ? colors.muted : colors.text;
           ctx.fillText(style.label, x, y);
@@ -1413,8 +1419,10 @@ export function GraphCanvas({
       if (!graph) return null;
       const g = graph.screen2GraphCoords(point.x, point.y);
       const styles = nodeStylesRef.current;
-      return pickNode(nodesRef.current as PositionedNode[], g.x, g.y, graph.zoom(), (node) =>
-        styles.get(node.id)?.radius ?? 0,
+      const zoom = graph.zoom();
+      // #t38fvsrw: hit-test the dot as drawn (pickNode keeps a minimum hit area for small dots).
+      return pickNode(nodesRef.current as PositionedNode[], g.x, g.y, zoom, (node) =>
+        drawnRadius(styles.get(node.id)?.radius ?? 0, zoom),
       );
     };
 
