@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { hitRadiusPx } from "../src/graph/graph-interaction";
-import { DOT_SHRINK_ZOOM, MIN_DOT_PX, drawnRadius } from "../src/graph/node-size";
+import { DOT_SHRINK_ZOOM, EMOJI_MIN_PX, MIN_DOT_PX, drawnRadius, showsIcon } from "../src/graph/node-size";
 
 /**
  * #t38fvsrw: dots keep their on-screen size at every ordinary zoom, and shrink
@@ -22,6 +22,16 @@ describe("drawn dot size (#t38fvsrw)", () => {
     expect(drawnRadius(8, 0.01)).toBe(MIN_DOT_PX);
     expect(drawnRadius(8, 0)).toBe(MIN_DOT_PX);
     expect(drawnRadius(1.5, 0.05)).toBe(1.5);
+  });
+
+  it("an icon (emoji) shows while it's at least 4 px; smaller, the page is a plain dot", () => {
+    expect(EMOJI_MIN_PX).toBe(4);
+    // An icon node of radius 10 at an ordinary zoom: its icon.
+    expect(showsIcon(drawnRadius(10, 1))).toBe(true);
+    // Just at the cutoff, still the icon; below it, a dot.
+    expect(showsIcon(EMOJI_MIN_PX)).toBe(true);
+    expect(showsIcon(drawnRadius(10, DOT_SHRINK_ZOOM * 0.3))).toBe(false);
+    expect(showsIcon(MIN_DOT_PX)).toBe(false);
   });
 
   it("a shrunk dot is still easy to hit (the hit area has its own minimum)", () => {
