@@ -1130,11 +1130,12 @@ export function GraphCanvas({
         }
       }
 
-      // #9ig2rdw5: a pinned page carries a small pin mark at its top right.
+      // #9ig2rdw5: a pinned page carries a small pin mark at its top right, dimmed with its page.
       const pinnedIds = pinsRef.current?.positions;
       if (pinnedIds && pinnedIds.size > 0) {
-        const marks = new Path2D();
-        for (const pass of [dimmedPass, brightPass]) {
+        for (const [pass, alpha] of [[dimmedPass, 0.18], [brightPass, 1]] as const) {
+          const marks = new Path2D();
+          let count = 0;
           for (const [node, style] of pass) {
             if (!pinnedIds.has(node.id)) continue;
             // Out on the diagonal, past the tag ring (+3 px), so the mark reads as its own shape.
@@ -1143,15 +1144,17 @@ export function GraphCanvas({
             const cy = (node.y as number) - offset;
             marks.moveTo(cx + PIN_MARK_PX / k, cy);
             marks.arc(cx, cy, PIN_MARK_PX / k, 0, Math.PI * 2);
+            count += 1;
           }
+          if (count === 0) continue;
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = colors.accent;
+          ctx.lineWidth = 1.5 / k;
+          ctx.strokeStyle = colors.panel;
+          ctx.stroke(marks);
+          ctx.fill(marks);
         }
         ctx.globalAlpha = 1;
-        ctx.fillStyle = colors.accent;
-        ctx.fill(marks);
-        ctx.lineWidth = 1.5 / k;
-        ctx.strokeStyle = colors.panel;
-        ctx.stroke(marks);
-        ctx.fill(marks);
       }
 
       // Labels last, so they sit above every node (Obsidian does the same).
