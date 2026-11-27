@@ -38,6 +38,7 @@ import { engineTicks, forcesToken, forceStrengths, LAYOUT_SETTINGS, layoutInputF
 import { ghostStrokeWidth, linkWidthFor, restingLinkWidth } from "./link-width.js";
 import { buildLinkIndex, GHOST_LINK_DASH, linkColorFor, linkDashFor, linkLayerData, linkLayerKey, linkLayerStyle, linksWithin, paintRestingLinks, visibleGraphRect, type LayerLink, type LinkIndex } from "./link-layer.js";
 import { startLayout } from "./layout-client.js";
+import type { GraphPins } from "./graph-pins.js";
 import { browserLayoutStore, cachedLayout, cachesLayout, keepLayout, layoutCacheKey, type LayoutStore } from "./layout-cache.js";
 
 let layoutStore: LayoutStore | null | undefined;
@@ -89,6 +90,8 @@ export interface GraphCanvasProps {
   spotlight?: ReadonlySet<string> | null;
   /** #yy347xgi (4): fit the view to these ids each time `n` changes (Enter in the search). */
   fitRequest?: { ids: ReadonlySet<string>; n: number } | null;
+  /** #9ig2rdw5: the global graph's pins: a dragged page stays where it's dropped; right-click unpins. */
+  pins?: GraphPins | null;
 }
 
 interface ThemeColors {
@@ -140,6 +143,8 @@ const LABEL_FONT_PX = 11;
 const LABEL_FONT_FAMILY = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
 /** Gap between a node and its label, and the label line height (CSS px). */
 const LABEL_GAP_PX = 4;
+/** #9ig2rdw5: the pin mark's radius, in screen px. */
+const PIN_MARK_PX = 2.6;
 const LABEL_LINE_PX = 14;
 const MAX_LABEL_CHARS = 22;
 /** #pifuz5zs: above this many device pixels only the resting link picture is kept (memory). */
@@ -354,6 +359,7 @@ export function GraphCanvas({
   forces,
   spotlight = null,
   fitRequest = null,
+  pins = null,
 }: GraphCanvasProps) {
   useT();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -363,6 +369,8 @@ export function GraphCanvas({
   const size = useElementSize(containerRef);
   /** #nadk3urm: the effects re-run when a force changes, not when a new object has the same values. */
   const forcesKey = forcesToken(forces);
+  const pinsRef = useRef(pins);
+  pinsRef.current = pins;
   /**
    * How many times a changed set of forces has re-arranged the graph (0 at first): lets tests check that
    * a slider re-arranges once per change, not once per key press.
@@ -835,6 +843,26 @@ export function GraphCanvas({
     if (!engine.worker) graph.d3ReheatSimulation();
   }, [dataKey, hasSize, nodes, centerId, engine.worker, forcesKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // #9ig2rdw5: the pins hold their pages in place (fixed in the simulation and in the worker's layout); an unpinned
+  // page is let go and the graph settles around it again. Only the global graph pins.
+  useEffect(() => {
+    if (!pins || centerId !== null) return;
+    let released = false;
+    for (const node of nodes as PositionedNode[]) {
+      const at = pins.positions.get(node.id);
+      if (at) {
+        node.fx = node.x = at[0];
+        node.fy = node.y = at[1];
+      } else if (node.fx !== undefined && node.fx !== null) {
+        node.fx = undefined;
+        node.fy = undefined;
+        released = true;
+      }
+    }
+    positionsRef.current += 1;
+    if (released && !engine.worker) graphRef.current?.d3ReheatSimulation();
+  }, [nodes, pins, centerId, engine.worker]);
+
   const nodesRef = useRef(nodes);
   nodesRef.current = nodes;
   const nodeStylesRef = useRef(nodeStyles);
@@ -1069,6 +1097,28 @@ export function GraphCanvas({
         }
       }
 
+      // #9ig2rdw5: a pinned page carries a small pin mark at its top right.
+      const pinnedIds = pinsRef.current?.positions;
+      if (pinnedIds && pinnedIds.size > 0) {
+        const marks = new Path2D();
+        for (const pass of [dimmedPass, brightPass]) {
+          for (const [node, style] of pass) {
+            if (!pinnedIds.has(node.id)) continue;
+            const offset = (style.radius * 0.8) / k;
+            const cx = (node.x as number) + offset;
+            const cy = (node.y as number) - offset;
+            marks.moveTo(cx + PIN_MARK_PX / k, cy);
+            marks.arc(cx, cy, PIN_MARK_PX / k, 0, Math.PI * 2);
+          }
+        }
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = colors.accent;
+        ctx.fill(marks);
+        ctx.lineWidth = 1.2 / k;
+        ctx.strokeStyle = colors.panel;
+        ctx.stroke(marks);
+      }
+
       // Labels last, so they sit above every node (Obsidian does the same).
       const labelled = labelIds;
       ctx.font = `${LABEL_FONT_PX / k}px ${LABEL_FONT_FAMILY}`;
@@ -1099,7 +1149,7 @@ export function GraphCanvas({
 
       ctx.restore();
     },
-    [colors, highlightId, hoveredId, neighbours, labelIds, linkPaint, spotlight, keyboardRingId],
+    [colors, highlightId, hoveredId, neighbours, labelIds, linkPaint, spotlight, keyboardRingId, pins?.version],
   );
   // After each painted frame: if the camera is still moving, the idle wait starts over
   // from here (#9x4duwmg B-fix), so a slow frame can't outlast it.
@@ -1273,9 +1323,12 @@ export function GraphCanvas({
         container.releasePointerCapture(event.pointerId);
       }
       if (moved) {
-        // Release the node (Obsidian-like); the local graph's centre page
-        // stays pinned where it was dropped.
-        if (node.id !== centerIdRef.current) {
+        // #9ig2rdw5: on the global graph a dropped page stays there (pinned). Elsewhere it's released
+        // (Obsidian-like); the local graph's centre page stays pinned where it was dropped.
+        const pinsNow = pinsRef.current;
+        if (pinsNow && node.fx !== undefined && node.fy !== undefined) {
+          pinsNow.pin(node.id, node.fx, node.fy);
+        } else if (node.id !== centerIdRef.current) {
           node.fx = undefined;
           node.fy = undefined;
         }
@@ -1293,6 +1346,15 @@ export function GraphCanvas({
     };
 
     const onPointerUp = (event: PointerEvent): void => endDrag(event, false);
+    // #9ig2rdw5: right-click on a pinned page unpins it (elsewhere the browser's menu stays).
+    const onContextMenu = (event: MouseEvent): void => {
+      const pinsNow = pinsRef.current;
+      if (!pinsNow) return;
+      const node = pick(local(event as PointerEvent));
+      if (!node || !pinsNow.positions.has(node.id)) return;
+      event.preventDefault();
+      pinsNow.unpin(node.id);
+    };
     const onPointerCancel = (event: PointerEvent): void => endDrag(event, true);
 
     const onPointerLeave = (): void => {
@@ -1314,6 +1376,7 @@ export function GraphCanvas({
     container.addEventListener("pointercancel", onPointerCancel);
     container.addEventListener("pointerleave", onPointerLeave);
     container.addEventListener("wheel", onWheel, { capture: true, passive: true });
+    container.addEventListener("contextmenu", onContextMenu);
     return () => {
       if (hoverFrame) window.cancelAnimationFrame(hoverFrame);
       container.removeEventListener("pointerdown", onPointerDown, true);
@@ -1323,6 +1386,7 @@ export function GraphCanvas({
       container.removeEventListener("pointercancel", onPointerCancel);
       container.removeEventListener("pointerleave", onPointerLeave);
       container.removeEventListener("wheel", onWheel, true);
+      container.removeEventListener("contextmenu", onContextMenu);
     };
   }, []);
 
@@ -1365,8 +1429,9 @@ export function GraphCanvas({
     const place = (x: Float32Array, y: Float32Array) => {
       for (let i = 0; i < drawn.length; i += 1) {
         const node = drawn[i]!;
-        node.x = x[i];
-        node.y = y[i];
+        // #9ig2rdw5: a pinned page stays where the user put it.
+        node.x = node.fx ?? x[i];
+        node.y = node.fy ?? y[i];
         node.vx = 0;
         node.vy = 0;
       }

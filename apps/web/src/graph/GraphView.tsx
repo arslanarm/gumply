@@ -23,6 +23,7 @@ import {
   type GhostNode,
 } from "./graph-model.js";
 import { useGraphSettings } from "./graph-settings.js";
+import { useGraphPins } from "./graph-pins.js";
 import { normaliseIcon } from "./emoji-sprites.js";
 import { usePrefersReducedMotion } from "./use-reduced-motion.js";
 import "./graph.css";
@@ -95,6 +96,8 @@ export function GraphView({ highlightId, onOpenPage, onCreatePage, onNewPage, ta
   };
   const [controlsOpen, setControlsOpen] = useState(false);
   const [listMode, setListMode, listModeReady] = useGraphListMode("global");
+  // #9ig2rdw5: pages dragged into place stay there.
+  const pins = useGraphPins();
   // #yy347xgi (4): a search dims the rest instead of hiding it (opt-in; isolate stays the default, @lead).
   const [showRest, setShowRest] = useVaultFlag("graph-show-rest");
   const [fitRequest, setFitRequest] = useState<{ ids: ReadonlySet<string>; n: number } | null>(null);
@@ -443,6 +446,7 @@ export function GraphView({ highlightId, onOpenPage, onCreatePage, onNewPage, ta
               spotlight={spotlight}
               fitRequest={fitRequest}
               onLeave={() => filterRef.current?.focus()}
+              pins={pins}
               onCreatePage={(title) => {
                 const ghost = (drawn ?? filtered).ghosts.find(
                   (candidate) => candidate.title.toLowerCase() === title.toLowerCase(),
@@ -450,12 +454,12 @@ export function GraphView({ highlightId, onOpenPage, onCreatePage, onNewPage, ta
                 if (ghost) createGhost(ghost);
               }}
             />
-            <p className="graph-hint">{t("graph.hint")}</p>
+            <p className="graph-hint">{t(pins ? "graph.hintPins" : "graph.hint")}</p>
           </>
         ) : null}
 
         {controlsOpen && settings && status === "ready" && hasPages ? (
-          <GraphControls settings={settings} listMode={listMode} usedColors={tagColors} onChange={(next: GraphSettings) => updateSettings(next)} onClose={() => setControlsOpen(false)} />
+          <GraphControls settings={settings} listMode={listMode} usedColors={tagColors} pinnedCount={pins?.positions.size ?? 0} onResetLayout={pins ? pins.clear : undefined} onChange={(next: GraphSettings) => updateSettings(next)} onClose={() => setControlsOpen(false)} />
         ) : null}
 
         {legendOpen && !listMode && status === "ready" && hasPages ? (

@@ -61,6 +61,7 @@
     "emptyHintAfter": ".",
     "filterEmpty": "No pages match this filter.",
     "hint": "Scroll to zoom · drag to move · click to open",
+    "hintPins": "Scroll to zoom · drag a page to pin it there · right-click a pinned page to let go · click to open",
     "legendPage": "solid = page",
     "legendBoard": "square = whiteboard",
     "legendGhost": "dashed = not created yet",
@@ -103,6 +104,10 @@
       "forceValue": "{{percent}}%",
       "forceValueDefault": "{{percent}}% (default)",
       "forcesReset": "Reset forces",
+      "layoutReset_one": "Reset layout ({{count}} pinned page)",
+      "layoutReset_few": "Reset layout ({{count}} pinned pages)",
+      "layoutReset_many": "Reset layout ({{count}} pinned pages)",
+      "layoutReset_other": "Reset layout ({{count}} pinned pages)",
       "forcesHint": "100% is Gumply's own layout. A change re-arranges the graph when you let go of the slider."
     },
     "legendAttachment": "Attachment",
