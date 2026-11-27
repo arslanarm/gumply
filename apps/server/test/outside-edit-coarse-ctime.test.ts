@@ -100,12 +100,16 @@ describe("a same-size edit that keeps mtime and (coarse) ctime is still seen by 
     // A ctime a little ahead of the clock (or in the stat's own millisecond, as a file written just before a rescan).
     held.ctimeMs = Date.now() + 5;
     const store = new VaultStore(dir, { racyStatMs: 0 });
-    await store.init();
-    const file = join(dir, "Steady.md");
-    const reads = held.reads.get(file) ?? 0;
-    await store.rescan();
-    await store.rescan();
-    expect(held.reads.get(file) ?? 0).toBe(reads);
-    store.stopWatching();
+    // Its watcher is closed even if an assertion fails first (@graph-dev's review; 0.9.x has no trackStore).
+    try {
+      await store.init();
+      const file = join(dir, "Steady.md");
+      const reads = held.reads.get(file) ?? 0;
+      await store.rescan();
+      await store.rescan();
+      expect(held.reads.get(file) ?? 0).toBe(reads);
+    } finally {
+      store.stopWatching();
+    }
   });
 });
