@@ -143,7 +143,10 @@
     "legendNoTag": "No tag",
     "depth": "Depth",
     "roleDescription": "graph",
-    "keysHint": "Arrow keys: nearest page · [ and ]: linked pages · Enter: open · + − 0: zoom · Escape: leave. Or switch to List for a plain list."
+    "keysHint": "Arrow keys: nearest page · [ and ]: linked pages · Enter: open · P: pin or unpin · Shift+F10: page menu · + − 0: zoom · Escape: leave. Or switch to List for a plain list.",
+    "pinnedSpoken": "pinned",
+    "pinnedNowSpoken": "{{title}} pinned",
+    "unpinnedSpoken": "{{title}} unpinned"
   },
   "sidebar": {
     "hide": "Hide sidebar",

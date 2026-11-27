@@ -49,6 +49,7 @@ function graphLayoutStore(): LayoutStore | null {
   return layoutStore;
 }
 import { t, useT } from "../i18n/index.js";
+import { layoutKey } from "../lib/shortcuts.js";
 
 /** N6 B (#9x4duwmg): how long after the last camera change of a big graph its links come back. */
 export const GESTURE_IDLE_MS = 150;
@@ -317,6 +318,8 @@ interface NodeStyle {
   tooltip: string;
   /** #5n2p7phw: what the live region says when the keyboard reaches it ("Basil, 16 links, #garden"). */
   spoken: string;
+  /** #9ig2rdw5: the title alone, so "pinned" can follow it in the read-out. */
+  spokenTitle: string;
 }
 
 let measureContext: CanvasRenderingContext2D | null | undefined;
@@ -381,8 +384,14 @@ export function GraphCanvas({
   const pinOnDropRef = useRef(pinOnDrop);
   pinOnDropRef.current = pinOnDrop;
   /** #9ig2rdw5: the page menu (right-click on a page), where it opens. */
-  const [nodeMenu, setNodeMenu] = useState<{ id: string; x: number; y: number } | null>(null);
-  const closeNodeMenu = useCallback(() => setNodeMenu(null), []);
+  const [nodeMenu, setNodeMenu] = useState<{ id: string; x: number; y: number; fromKeyboard?: boolean } | null>(null);
+  /** Closing a menu opened from the keyboard hands the focus back to the canvas (still on its page). */
+  const closeNodeMenu = useCallback(() => {
+    setNodeMenu((open) => {
+      if (open?.fromKeyboard) window.setTimeout(() => containerRef.current?.focus(), 0);
+      return null;
+    });
+  }, []);
   /**
    * How many times a changed set of forces has re-arranged the graph (0 at first): lets tests check that
    * a slider re-arranges once per change, not once per key press.
@@ -555,6 +564,7 @@ export function GraphCanvas({
         // when the label had to be truncated.
         tooltip: truncated ? `${title} · ${detail}` : detail,
         spoken: `${title}, ${detail.split(" · ").join(", ")}`,
+        spokenTitle: title,
       });
     }
     return styles;
@@ -1718,10 +1728,17 @@ export function GraphCanvas({
     }
     return best;
   };
+  /** What the live region says for a node: "Basil, pinned, 16 links, #garden" (#9ig2rdw5). */
+  const spokenFor = (id: string): string => {
+    const style = nodeStylesRef.current.get(id);
+    if (!style) return "";
+    if (!pinsRef.current?.positions.has(id)) return style.spoken;
+    return `${style.spokenTitle}, ${t("graph.pinnedSpoken")}${style.spoken.slice(style.spokenTitle.length)}`;
+  };
   const focusNode = (id: string, keepCursor = false): void => {
     setKeyboardId(id);
     if (!keepCursor) neighbourCursor.current = null;
-    announce(nodeStylesRef.current.get(id)?.spoken ?? "");
+    announce(spokenFor(id));
     // The view follows: a node off screen (or near its edge) is brought in, as the user's own view.
     const graph = graphRef.current;
     const node = (nodesRef.current as PositionedNode[]).find((candidate) => candidate.id === id);
@@ -1761,6 +1778,9 @@ export function GraphCanvas({
     // "-" itself (or the numpad's): the Minus key types «ß» or «)» on German or French layouts.
     const zoomOut = event.key === "-" || code === "NumpadSubtract";
     const fitKey = event.key === "0" || code === "Digit0" || code === "Numpad0";
+    // #9ig2rdw5: P pins or unpins the focused page; by layoutKey, so a ru layout's «з» works too (@opus-editor).
+    const pinKey = !event.shiftKey && layoutKey(event.nativeEvent) === "p";
+    const menuKey = event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey);
     const moveKey = Boolean(bracket) || event.key.startsWith("Arrow") || event.key === "Enter";
     // The first move key after a click on the canvas starts keyboard mode on the start node.
     if (!keyboardFocus && moveKey) {
@@ -1802,6 +1822,30 @@ export function GraphCanvas({
       event.preventDefault();
       const node = (nodesRef.current as CanvasNode[]).find((candidate) => candidate.id === current);
       if (node) handleNodeClickRef.current(node);
+      return;
+    }
+    const pinsNow = pinsRef.current;
+    if (pinKey && current && pinsNow) {
+      event.preventDefault();
+      const node = (nodesRef.current as PositionedNode[]).find((candidate) => candidate.id === current);
+      if (pinsNow.positions.has(current)) {
+        pinsNow.unpin(current);
+        announce(t("graph.unpinnedSpoken", { title: nodeStylesRef.current.get(current)?.spokenTitle ?? current }));
+      } else if (node?.x !== undefined && node.y !== undefined) {
+        pinsNow.pin(current, node.x, node.y);
+        announce(t("graph.pinnedNowSpoken", { title: nodeStylesRef.current.get(current)?.spokenTitle ?? current }));
+      }
+      return;
+    }
+    // #9ig2rdw5: the page menu from the keyboard (Shift+F10 / the menu key), next to the focused page.
+    if (menuKey && current && pinsNow && graph) {
+      event.preventDefault();
+      const node = (nodesRef.current as PositionedNode[]).find((candidate) => candidate.id === current);
+      const box = containerRef.current?.getBoundingClientRect();
+      if (node?.x !== undefined && node.y !== undefined && box) {
+        const point = graph.graph2ScreenCoords(node.x, node.y);
+        setNodeMenu({ id: current, x: box.left + point.x + 12, y: box.top + point.y + 12, fromKeyboard: true });
+      }
       return;
     }
     if ((zoomIn || zoomOut) && graph) {
