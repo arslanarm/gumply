@@ -39,6 +39,7 @@ import { ghostStrokeWidth, linkWidthFor, restingLinkWidth } from "./link-width.j
 import { buildLinkIndex, GHOST_LINK_DASH, linkColorFor, linkDashFor, linkLayerData, linkLayerKey, linkLayerStyle, linksWithin, paintRestingLinks, visibleGraphRect, type LayerLink, type LinkIndex } from "./link-layer.js";
 import { startLayout } from "./layout-client.js";
 import type { GraphPins } from "./graph-pins.js";
+import { GraphNodeMenu } from "./GraphNodeMenu.js";
 import { browserLayoutStore, cachedLayout, cachesLayout, keepLayout, layoutCacheKey, type LayoutStore } from "./layout-cache.js";
 
 let layoutStore: LayoutStore | null | undefined;
@@ -92,6 +93,10 @@ export interface GraphCanvasProps {
   fitRequest?: { ids: ReadonlySet<string>; n: number } | null;
   /** #9ig2rdw5: the global graph's pins: a dragged page stays where it's dropped; right-click unpins. */
   pins?: GraphPins | null;
+  /** #9ig2rdw5: a dropped page stays where it's dropped (default); off, a drag lets it go again (Obsidian-like). */
+  pinOnDrop?: boolean;
+  /** #9ig2rdw5: bumped to lay the graph out afresh (Reset layout). */
+  relayout?: number;
 }
 
 interface ThemeColors {
@@ -360,6 +365,8 @@ export function GraphCanvas({
   spotlight = null,
   fitRequest = null,
   pins = null,
+  pinOnDrop = true,
+  relayout = 0,
 }: GraphCanvasProps) {
   useT();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -371,6 +378,11 @@ export function GraphCanvas({
   const forcesKey = forcesToken(forces);
   const pinsRef = useRef(pins);
   pinsRef.current = pins;
+  const pinOnDropRef = useRef(pinOnDrop);
+  pinOnDropRef.current = pinOnDrop;
+  /** #9ig2rdw5: the page menu (right-click on a page), where it opens. */
+  const [nodeMenu, setNodeMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const closeNodeMenu = useCallback(() => setNodeMenu(null), []);
   /**
    * How many times a changed set of forces has re-arranged the graph (0 at first): lets tests check that
    * a slider re-arranges once per change, not once per key press.
@@ -863,6 +875,17 @@ export function GraphCanvas({
     if (released && !engine.worker) graphRef.current?.d3ReheatSimulation();
   }, [nodes, pins, centerId, engine.worker]);
 
+  // #9ig2rdw5: Reset layout: the pins are gone (above); the graph arranges itself afresh, at full strength.
+  const lastRelayout = useRef(relayout);
+  useEffect(() => {
+    if (lastRelayout.current === relayout) return;
+    lastRelayout.current = relayout;
+    if (engine.worker) return; // the worker's layout effect re-runs on `relayout`
+    alphaCapRef.current = Number.POSITIVE_INFINITY;
+    userViewRef.current = false;
+    graphRef.current?.d3ReheatSimulation();
+  }, [relayout, engine.worker]);
+
   const nodesRef = useRef(nodes);
   nodesRef.current = nodes;
   const nodeStylesRef = useRef(nodeStyles);
@@ -1326,7 +1349,8 @@ export function GraphCanvas({
         // #9ig2rdw5: on the global graph a dropped page stays there (pinned). Elsewhere it's released
         // (Obsidian-like); the local graph's centre page stays pinned where it was dropped.
         const pinsNow = pinsRef.current;
-        if (pinsNow && node.fx !== undefined && node.fy !== undefined) {
+        // A page already pinned moves its pin, even with "keep where dropped" off.
+        if (pinsNow && node.fx != null && node.fy != null && (pinOnDropRef.current || pinsNow.positions.has(node.id))) {
           pinsNow.pin(node.id, node.fx, node.fy);
         } else if (node.id !== centerIdRef.current) {
           node.fx = undefined;
@@ -1346,14 +1370,14 @@ export function GraphCanvas({
     };
 
     const onPointerUp = (event: PointerEvent): void => endDrag(event, false);
-    // #9ig2rdw5: right-click on a pinned page unpins it (elsewhere the browser's menu stays).
+    // #9ig2rdw5: right-click on a page opens its menu (open, pin, unpin); elsewhere the browser's menu stays.
     const onContextMenu = (event: MouseEvent): void => {
-      const pinsNow = pinsRef.current;
-      if (!pinsNow) return;
+      if (!pinsRef.current) return;
       const node = pick(local(event as PointerEvent));
-      if (!node || !pinsNow.positions.has(node.id)) return;
+      if (!node) return;
       event.preventDefault();
-      pinsNow.unpin(node.id);
+      showTooltip(null, null);
+      setNodeMenu({ id: node.id, x: event.clientX, y: event.clientY });
     };
     const onPointerCancel = (event: PointerEvent): void => endDrag(event, true);
 
@@ -1480,7 +1504,7 @@ export function GraphCanvas({
       cancel();
       setArranging(null);
     };
-  }, [dataKey, engine.worker, hasSize, centerId, reducedMotion, forcesKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [dataKey, engine.worker, hasSize, centerId, reducedMotion, forcesKey, relayout]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // force-graph/d3 rewrite `link.source/target` from ids into node objects.
   // Hand it copies: the model's links must keep their string ids, or the next
@@ -1912,6 +1936,24 @@ export function GraphCanvas({
           />
         ) : null}
         <div ref={tooltipRef} className="graph-tooltip" role="presentation" hidden />
+        {nodeMenu && pins ? (
+          <GraphNodeMenu
+            title={nodeStyles.get(nodeMenu.id)?.label ?? nodeMenu.id}
+            pinned={pins.positions.has(nodeMenu.id)}
+            x={nodeMenu.x}
+            y={nodeMenu.y}
+            onClose={closeNodeMenu}
+            onOpen={() => {
+              const node = nodesRef.current.find((candidate) => candidate.id === nodeMenu.id);
+              if (node) handleNodeClickRef.current(node as PositionedNode);
+            }}
+            onTogglePin={() => {
+              const node = nodesRef.current.find((candidate) => candidate.id === nodeMenu.id) as PositionedNode | undefined;
+              if (pins.positions.has(nodeMenu.id)) pins.unpin(nodeMenu.id);
+              else if (node?.x !== undefined && node.y !== undefined) pins.pin(nodeMenu.id, node.x, node.y);
+            }}
+          />
+        ) : null}
         {arranging !== null ? <div className="graph-arranging-veil" aria-hidden="true" /> : null}
         {arranging !== null ? (
           <div className="graph-arranging" role="status" data-testid="graph-arranging">

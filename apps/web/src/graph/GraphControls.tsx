@@ -29,6 +29,10 @@ export interface GraphControlsProps {
   /** #9ig2rdw5: how many pages are pinned on the graph, and unpinning them all (Reset layout). */
   pinnedCount?: number;
   onResetLayout?: () => void;
+  onUnpinAll?: () => void;
+  /** #9ig2rdw5: "Keep dragged pages where I drop them" (on unless the user turned it off). */
+  pinOnDrop?: boolean;
+  onPinOnDropChange?: (next: boolean) => void;
 }
 
 type FilterFlag = Exclude<keyof GraphFilters, "search">;
@@ -124,7 +128,7 @@ function ForceSlider({ name, label, value, onCommit }: { name: keyof GraphForces
   );
 }
 
-export function GraphControls({ settings, onChange, onClose, listMode = false, usedColors = [], pinnedCount = 0, onResetLayout }: GraphControlsProps) {
+export function GraphControls({ settings, onChange, onClose, listMode = false, usedColors = [], pinnedCount = 0, onResetLayout, onUnpinAll, pinOnDrop = true, onPinOnDropChange }: GraphControlsProps) {
   const t = useT();
   const [filtersOpen, setFiltersOpen] = useState(true);
   const [groupsOpen, setGroupsOpen] = useState(true);
@@ -285,15 +289,28 @@ export function GraphControls({ settings, onChange, onClose, listMode = false, u
               {t("graph.panel.forcesReset")}
             </button>
             {onResetLayout ? (
-              <button
-                type="button"
-                className="button-secondary graph-forces-reset"
-                data-testid="graph-layout-reset"
-                disabled={pinnedCount === 0}
-                onClick={onResetLayout}
-              >
-                {t("graph.panel.layoutReset", { count: pinnedCount })}
-              </button>
+              <div className="graph-pins-section" data-testid="graph-pins-section">
+                {onPinOnDropChange ? (
+                  <label className="graph-panel-toggle">
+                    <span>{t("graph.panel.pinOnDrop")}</span>
+                    <input type="checkbox" role="switch" data-testid="graph-pin-on-drop" checked={pinOnDrop} onChange={(event) => onPinOnDropChange(event.target.checked)} />
+                  </label>
+                ) : null}
+                <p className="graph-pins-line" data-testid="graph-pins-count">
+                  {pinnedCount === 0 ? t("graph.panel.pinnedNone") : t("graph.panel.pinnedCount", { count: pinnedCount })}
+                  {pinnedCount > 0 && onUnpinAll ? (
+                    <>
+                      {" · "}
+                      <button type="button" className="link-button" data-testid="graph-unpin-all" onClick={onUnpinAll}>
+                        {t("graph.panel.unpinAll")}
+                      </button>
+                    </>
+                  ) : null}
+                </p>
+                <button type="button" className="button-secondary graph-forces-reset" data-testid="graph-layout-reset" onClick={onResetLayout}>
+                  {t("graph.panel.layoutReset")}
+                </button>
+              </div>
             ) : null}
             <p className="graph-panel-hint">{t("graph.panel.forcesHint")}</p>
           </div>

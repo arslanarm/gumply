@@ -16,6 +16,8 @@ export interface GraphPins {
   pin: (id: string, x: number, y: number) => void;
   unpin: (id: string) => void;
   clear: () => void;
+  /** Puts a set of pins back (Undo after Unpin all or Reset layout). */
+  restore: (pins: ReadonlyMap<string, PinPosition>) => void;
 }
 
 const SAVE_DELAY_MS = 400;
@@ -110,6 +112,10 @@ export function useGraphPins(): GraphPins | null {
             clear: () => {
               if (positions.current.size === 0) return;
               positions.current.clear();
+              changed();
+            },
+            restore: (pins) => {
+              for (const [id, at] of pins) positions.current.set(id, at);
               changed();
             },
           }

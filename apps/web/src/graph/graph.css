@@ -702,6 +702,22 @@
   margin-top: 0.15rem;
 }
 
+/* #9ig2rdw5: pinned pages: the drop switch, how many are pinned (with Unpin all) and Reset layout. */
+.graph-pins-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-top: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+}
+
+.graph-pins-line {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
 .graph-legend-query {
   overflow: hidden;
   text-overflow: ellipsis;
