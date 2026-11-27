@@ -149,6 +149,16 @@ const LABEL_FONT_PX = 11;
 const LABEL_FONT_FAMILY = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
 /** Gap between a node and its label, and the label line height (CSS px). */
 const LABEL_GAP_PX = 4;
+/** #9ig2rdw5: the pinned nodes and where, for the layout cache's key ("" when nothing is pinned). */
+function pinsVariant(input: { fixed?: Uint8Array; x: Float32Array; y: Float32Array }): string {
+  const fixed = input.fixed;
+  if (!fixed) return "";
+  let out = "|p";
+  for (let i = 0; i < fixed.length; i += 1) {
+    if (fixed[i]) out += `${i}:${Math.round(input.x[i]!)},${Math.round(input.y[i]!)};`;
+  }
+  return out;
+}
 /** #9ig2rdw5: the pin mark's radius, in screen px. */
 const PIN_MARK_PX = 3.5;
 const LABEL_LINE_PX = 14;
@@ -1487,7 +1497,8 @@ export function GraphCanvas({
     // detaches) the input's arrays.
     const store = cachesLayout(drawn.length) ? graphLayoutStore() : null;
     const keyStart = performance.now();
-    const key = store ? layoutCacheKey(drawn.map((node) => node.id), input.links, `${centerId ?? ""}|${reducedMotion ? 1 : 0}${forcesKey ? `|f${forcesKey}` : ""}`) : "";
+    // #9ig2rdw5: the pins are part of the key: a layout made around other pins isn't this one.
+    const key = store ? layoutCacheKey(drawn.map((node) => node.id), input.links, `${centerId ?? ""}|${reducedMotion ? 1 : 0}${forcesKey ? `|f${forcesKey}` : ""}${pinsVariant(input)}`) : "";
     // Its main-thread cost, readable by the perf probes (`graph-layout-key`).
     if (store) performance.measure?.("graph-layout-key", { start: keyStart });
     let cancelled = false;
