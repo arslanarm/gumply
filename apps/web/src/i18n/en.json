@@ -75,7 +75,7 @@
       "pin": "Pin here",
       "unpin": "Unpin"
     },
-    "hintPins": "Scroll to zoom · drag a page to pin it there · right-click a pinned page to let go · click to open",
+    "hintPins": "Scroll to zoom · drag a page to pin it there · right-click a page to unpin it · click to open",
     "legendPage": "solid = page",
     "legendBoard": "square = whiteboard",
     "legendGhost": "dashed = not created yet",

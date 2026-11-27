@@ -150,7 +150,7 @@ const LABEL_FONT_FAMILY = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", 
 /** Gap between a node and its label, and the label line height (CSS px). */
 const LABEL_GAP_PX = 4;
 /** #9ig2rdw5: the pin mark's radius, in screen px. */
-const PIN_MARK_PX = 2.6;
+const PIN_MARK_PX = 3.5;
 const LABEL_LINE_PX = 14;
 const MAX_LABEL_CHARS = 22;
 /** #pifuz5zs: above this many device pixels only the resting link picture is kept (memory). */
@@ -1137,7 +1137,8 @@ export function GraphCanvas({
         for (const pass of [dimmedPass, brightPass]) {
           for (const [node, style] of pass) {
             if (!pinnedIds.has(node.id)) continue;
-            const offset = (style.radius * 0.8) / k;
+            // Out on the diagonal, past the tag ring (+3 px), so the mark reads as its own shape.
+            const offset = (style.radius * 0.71 + 4) / k;
             const cx = (node.x as number) + offset;
             const cy = (node.y as number) - offset;
             marks.moveTo(cx + PIN_MARK_PX / k, cy);
@@ -1147,9 +1148,10 @@ export function GraphCanvas({
         ctx.globalAlpha = 1;
         ctx.fillStyle = colors.accent;
         ctx.fill(marks);
-        ctx.lineWidth = 1.2 / k;
+        ctx.lineWidth = 1.5 / k;
         ctx.strokeStyle = colors.panel;
         ctx.stroke(marks);
+        ctx.fill(marks);
       }
 
       // Labels last, so they sit above every node (Obsidian does the same).

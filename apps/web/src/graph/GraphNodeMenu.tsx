@@ -28,8 +28,12 @@ export function GraphNodeMenu(props: GraphNodeMenuProps) {
     if (!list) return;
     const rect = list.getBoundingClientRect();
     setPlacement(placeMenu({ point: { x: props.x, y: props.y } }, { width: rect.width, height: rect.height }, { width: window.innerWidth, height: window.innerHeight }));
-    list.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
   }, [props.x, props.y]);
+  // Focus once it's placed: a menu still hidden while it's measured can't take the focus.
+  const placed = placement !== null;
+  useEffect(() => {
+    if (placed) listRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+  }, [placed]);
 
   useEffect(() => {
     const close = (event: Event) => {
