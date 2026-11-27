@@ -44,6 +44,15 @@ import type {
 } from "@gumply/core";
 import { expandGraphLinks, type IndexedGraphData } from "@gumply/core";
 import { currentLanguage, t } from "../i18n/index.js";
+import { carryPins } from "../lib/graph-pins-store.js";
+
+/** #9ig2rdw5: a renamed or moved page (a new id) takes its graph pins along, and its sub-pages theirs. */
+const carryGraphPins =
+  (from: PageId) =>
+  <T extends { id?: PageId } | undefined>(result: T): T => {
+    if (result?.id && result.id !== from) carryPins(from, result.id);
+    return result;
+  };
 
 export class ApiRequestError extends Error {
   readonly status: number;
@@ -474,7 +483,7 @@ export const api = {
 
   updatePage: (id: PageId, patch: UpdatePageInput): Promise<UpdatePageResult> =>
     mutate(() =>
-      request(pagePath(id), { method: "PUT", body: JSON.stringify(patch) }),
+      request<UpdatePageResult>(pagePath(id), { method: "PUT", body: JSON.stringify(patch) }).then(carryGraphPins(id)),
     ),
 
   /** Save on the way out (reload, close): keepalive; null when too big. */
@@ -533,10 +542,10 @@ export const api = {
 
   movePage: (id: PageId, parentId: PageId | null): Promise<Page> =>
     mutate(() =>
-      request(`${pagePath(id)}/move`, {
+      request<Page>(`${pagePath(id)}/move`, {
         method: "POST",
         body: JSON.stringify({ parentId }),
-      }),
+      }).then(carryGraphPins(id)),
     ),
 
   /** spec/whiteboard §2: load a board. */

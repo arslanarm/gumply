@@ -5,8 +5,9 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { vaultPath } from "./GraphList.js";
+import { movePinIds, onPinsCarried, parsePins, pinsStorageKey as storageKey, serializePins, type PinPosition } from "../lib/graph-pins-store.js";
 
-export type PinPosition = readonly [number, number];
+export { parsePins, serializePins, type PinPosition };
 
 export interface GraphPins {
   /** The pinned pages and where; read it, change it through the methods (they save). */
@@ -21,30 +22,6 @@ export interface GraphPins {
 }
 
 const SAVE_DELAY_MS = 400;
-const storageKey = (vault: string) => `gumply:graph-pins:${vault}`;
-
-/** Parses stored pins; anything malformed is skipped, never thrown. */
-export function parsePins(raw: string | null): Map<string, PinPosition> {
-  const pins = new Map<string, PinPosition>();
-  if (!raw) return pins;
-  try {
-    const data = JSON.parse(raw) as { pins?: Record<string, unknown> };
-    for (const [id, value] of Object.entries(data.pins ?? {})) {
-      if (Array.isArray(value) && value.length === 2 && value.every((n) => typeof n === "number" && Number.isFinite(n))) {
-        pins.set(id, [value[0] as number, value[1] as number]);
-      }
-    }
-  } catch {
-    // A broken entry starts empty.
-  }
-  return pins;
-}
-
-export function serializePins(pins: ReadonlyMap<string, PinPosition>): string {
-  const out: Record<string, [number, number]> = {};
-  for (const [id, [x, y]] of pins) out[id] = [Math.round(x * 10) / 10, Math.round(y * 10) / 10];
-  return JSON.stringify({ version: 1, pins: out });
-}
 
 /** The global graph's pins, loaded once per view (null until the vault is known, so the first layout has them). */
 export function useGraphPins(): GraphPins | null {
@@ -66,10 +43,15 @@ export function useGraphPins(): GraphPins | null {
       }
       setLoaded(true);
     });
+    // A rename or move while the graph is open: the pins follow the page (saved with the next save).
+    const stop = onPinsCarried((from, to) => {
+      if (movePinIds(positions.current, from, to)) changed();
+    });
     return () => {
       live = false;
+      stop();
     };
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(
     () => () => {
