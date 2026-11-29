@@ -126,6 +126,87 @@ function unwrapImageParagraphs(doc: Document): void {
   }
 }
 
+/** Word's `<o:p>` wrappers and `<![if …]>` conditional comments carry no text. */
+function stripWordArtifacts(inner: string): string {
+  return inner
+    .replace(/<o:p\b[^>]*>[\s\S]*?<\/o:p>/gi, "")
+    .replace(/<o:p\b[^>]*\/?>/gi, "")
+    .replace(/<!\[[^\]]*\]>/g, "")
+    .trim();
+}
+
+/** The leading marker span of a Word list item (the bullet or number and its spacing). */
+function splitLeadingMarker(inner: string): { marker: string; rest: string } | null {
+  let text = inner.replace(/^\s+/, "");
+  text = text.replace(/^(?:<!--[\s\S]*?-->|<!\[[^\]]*\]>|\s)+/g, "");
+  if (!/^<span\b/i.test(text)) return null;
+  const tags = /<span\b[^>]*>|<\/span>/gi;
+  let depth = 0;
+  let match: RegExpExecArray | null;
+  while ((match = tags.exec(text))) {
+    depth += match[0].slice(0, 2) === "</" ? -1 : 1;
+    if (depth === 0) {
+      const marker = text
+        .slice(0, tags.lastIndex)
+        .replace(/<[^>]*>/g, "")
+        .replace(/&nbsp;/gi, " ")
+        .replace(/\s+/g, "");
+      return { marker, rest: text.slice(tags.lastIndex) };
+    }
+  }
+  return null;
+}
+
+/** `1.` / `a.` / `i.` are an ordered list; a bullet glyph is not. */
+function isOrderedMarker(marker: string): boolean {
+  return /^(?:\d{1,3}|[a-zA-Z]|[ivxlcdmIVXLCDM]{1,5})[.)]$/.test(marker);
+}
+
+/**
+ * #t5pdaztb: Word (and Docs) paste their own paragraph classes: `MsoTitle` for a
+ * title, and `mso-list` on each list item with the bullet or number in a leading
+ * span. ProseMirror knows nothing of them, so the title landed as a paragraph and
+ * each item kept a literal "·". Turn them into an `<h1>`, `<ul>` or `<ol>` before
+ * the editor parses the HTML. HTML without those markers is returned untouched.
+ */
+export function wordHtmlToBlocks(html: string): string {
+  if (!/mso-list\s*:/i.test(html) && !/MsoTitle/i.test(html)) return html;
+  const out: string[] = [];
+  let list: { ordered: boolean; items: string[] } | null = null;
+  const flush = () => {
+    if (!list) return;
+    const tag = list.ordered ? "ol" : "ul";
+    out.push(`<${tag}>${list.items.map((item) => `<li>${item}</li>`).join("")}</${tag}>`);
+    list = null;
+  };
+
+  const paragraphs = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  while ((match = paragraphs.exec(html))) {
+    out.push(html.slice(last, match.index));
+    last = paragraphs.lastIndex;
+    const attrs = match[1] ?? "";
+    const inner = match[2] ?? "";
+    if (/mso-list\s*:/i.test(attrs)) {
+      const split = splitLeadingMarker(inner);
+      const ordered = split !== null && isOrderedMarker(split.marker);
+      const body = stripWordArtifacts(split ? split.rest : inner);
+      if (!list || list.ordered !== ordered) {
+        flush();
+        list = { ordered, items: [] };
+      }
+      list.items.push(body);
+    } else {
+      flush();
+      out.push(/MsoTitle/i.test(attrs) ? `<h1>${stripWordArtifacts(inner)}</h1>` : `<p>${stripWordArtifacts(inner)}</p>`);
+    }
+  }
+  out.push(html.slice(last));
+  flush();
+  return out.join("");
+}
+
 function escapeAttr(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
@@ -138,6 +219,9 @@ function escapeAttr(value: string): string {
  * table is kept as a raw GFM block. Other HTML is returned unchanged.
  */
 export function pastedTablesToMarkdown(html: string, renderMarkdown?: (markdown: string) => string): string {
+  // Word's title and list paragraphs first (a string pass, so it also works
+  // without a table or image in the paste).
+  html = wordHtmlToBlocks(html);
   const hasTable = /<table[\s>]/i.test(html);
   const hasImage = /<img[\s>]/i.test(html);
   if (!hasTable && !hasImage) return html;
