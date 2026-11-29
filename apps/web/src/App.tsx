@@ -842,6 +842,34 @@ export function App() {
           : { ...previous, id, parentId: previous.parentId === null ? null : remap(previous.parentId) };
       });
 
+      // #guukhtxx: keep the ref current before React re-renders, so a save that
+      // runs right after this one (e.g. a property PUT after a flushed body
+      // save) reads the version this answer made instead of the old one.
+      const ref = pageRef.current;
+      if (ref) {
+        if (ref.id === previousId) {
+          pageRef.current = {
+            ...ref,
+            id: newId,
+            title: updated.title,
+            icon: updated.icon,
+            tags: updated.tags,
+            parentId: updated.parentId,
+            updated: updated.updated,
+            ...(updated.properties ? { properties: updated.properties } : {}),
+          };
+        } else {
+          const remapped = remap(ref.id);
+          if (remapped !== ref.id) {
+            pageRef.current = {
+              ...ref,
+              id: remapped,
+              parentId: ref.parentId === null ? null : remap(ref.parentId),
+            };
+          }
+        }
+      }
+
       const open = selectedRef.current;
       if (open !== null && newId !== previousId) {
         const openNext = remap(open);
@@ -1963,11 +1991,6 @@ export function App() {
         });
         ownSaves.record(updated.id, expectedUpdated, updated.updated);
         applySavedPage(id, updated);
-        // The next queued save reads the new version from here before React re-renders.
-        pageRef.current =
-          pageRef.current && pageRef.current.id === id
-            ? { ...pageRef.current, updated: updated.updated, properties: updated.properties ?? pageRef.current.properties }
-            : pageRef.current;
         return true;
       } catch (error) {
         setActionError(errorMessage(error));
@@ -2029,13 +2052,21 @@ export function App() {
     const id = selectedRef.current;
     if (!id) return;
     setActionError(null);
-    try {
-      // Also takes the new `updated`, so the next autosave isn't a 409.
-      if (isBoardId(id)) applySavedPage(id, boardAsPage((await api.saveBoard(id, { icon })).meta));
-      else applySavedPage(id, await api.updatePage(id, { icon }));
-    } catch (error) {
-      setActionError(errorMessage(error));
-    }
+    // #guukhtxx: in the same queue as the property saves. The icon PUT is
+    // unconditional and advances the version, so a property added right after it
+    // must go out after this answer, from the version it made (not a stale one).
+    const run = async () => {
+      try {
+        // Also takes the new `updated`, so the next autosave isn't a 409.
+        if (isBoardId(id)) applySavedPage(id, boardAsPage((await api.saveBoard(id, { icon })).meta));
+        else applySavedPage(id, await api.updatePage(id, { icon }));
+      } catch (error) {
+        setActionError(errorMessage(error));
+      }
+    };
+    const next = propertySaves.current.then(run, run);
+    propertySaves.current = next;
+    await next;
   }, [applySavedPage]);
 
   const performDelete = useCallback(
