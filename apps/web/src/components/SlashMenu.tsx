@@ -44,11 +44,24 @@ export function SlashMenu({ items, index, left, top, onSelect, onHover, id }: Sl
   const pointerMoved = usePointerMovedSinceOpen();
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [overflowing, setOverflowing] = useState(false);
+  const [atBottom, setAtBottom] = useState(false);
   useActiveOptionVisible(menuRef, index, items.length);
 
-  useEffect(() => {
+  // #t25yqzpj: the fade says "more below"; at the very bottom there is none.
+  const measure = () => {
     const menu = menuRef.current;
-    setOverflowing(menu ? menu.scrollHeight > menu.clientHeight + 1 : false);
+    if (!menu) {
+      setOverflowing(false);
+      setAtBottom(true);
+      return;
+    }
+    setOverflowing(menu.scrollHeight > menu.clientHeight + 1);
+    setAtBottom(menu.scrollTop + menu.clientHeight >= menu.scrollHeight - 1);
+  };
+
+  useEffect(() => {
+    measure();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items.length]);
 
   return (
@@ -60,6 +73,7 @@ export function SlashMenu({ items, index, left, top, onSelect, onHover, id }: Sl
       role="listbox"
       aria-label={t("slash.menuLabel")}
       style={{ left, top }}
+      onScroll={measure}
     >
       {items.map((item, itemIndex) => (
         <button
@@ -92,7 +106,7 @@ export function SlashMenu({ items, index, left, top, onSelect, onHover, id }: Sl
           </span>
         </button>
       ))}
-      {overflowing ? <div className="slash-menu-fade" data-testid="slash-menu-fade" aria-hidden="true" /> : null}
+      {overflowing && !atBottom ? <div className="slash-menu-fade" data-testid="slash-menu-fade" aria-hidden="true" /> : null}
     </div>
   );
 }

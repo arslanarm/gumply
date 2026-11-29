@@ -1894,19 +1894,10 @@ input {
   pointer-events: none;
 }
 
-/* A scrollbar while hovering says the list scrolls; thin, in the theme's colours. */
+/* A thin scrollbar says the list scrolls; it uses the theme's colours. */
 .slash-menu.is-scrollable {
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
-}
-
-.slash-menu.is-scrollable:hover::-webkit-scrollbar {
-  width: 8px;
-}
-
-.slash-menu.is-scrollable::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 4px;
 }
 
 .slash-menu {

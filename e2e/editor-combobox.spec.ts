@@ -56,9 +56,12 @@ test('the slash menu: combobox while open, active option follows the keyboard, c
   await page.keyboard.type('/');
   const menu = page.getByTestId('slash-menu');
   await expectCombobox(editor, menu);
-  // #t25yqzpj: the whole catalogue is taller than the menu, so it says it scrolls.
+  // #t25yqzpj: the whole catalogue is taller than the menu, so it says it scrolls…
   await expect(menu).toHaveClass(/is-scrollable/);
   await expect(page.getByTestId('slash-menu-fade')).toBeVisible();
+  // …and the fade goes once the last row is reached, so it isn't half faded.
+  await menu.evaluate((element) => element.scrollTo({ top: element.scrollHeight }));
+  await expect(page.getByTestId('slash-menu-fade')).toHaveCount(0);
   await expectActiveFollowsKeyboard(page, editor, menu);
   await page.keyboard.press('Escape');
   await expect(menu).toHaveCount(0);
