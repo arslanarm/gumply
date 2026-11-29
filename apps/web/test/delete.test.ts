@@ -1,8 +1,11 @@
 import type { PageMeta } from "@gumply/core";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { setLanguage } from "../src/i18n/index.js";
 import {
   databaseDeleteAsk,
   deleteDialogBody,
+  deleteSubPageCount,
+  descendantCount,
   directSubPages,
   focusAfterDelete,
   folderContents,
@@ -61,6 +64,38 @@ describe("subtreePages", () => {
   });
 });
 
+describe("the delete dialog's sub-page count (#ci6y7ke3)", () => {
+  it("counts every descendant, not only direct children", () => {
+    const tree = [
+      meta("Parent", "Parent"),
+      meta("Parent/A", "A", "Parent"),
+      meta("Parent/B", "B", "Parent"),
+      meta("Parent/A/1", "1", "Parent/A"),
+      meta("Parent/A/2", "2", "Parent/A"),
+      meta("Parent/A/3", "3", "Parent/A"),
+    ];
+    expect(descendantCount(tree, "Parent")).toBe(5);
+    expect(deleteDialogBody(descendantCount(tree, "Parent"))).toBe("Its 5 sub-pages will be deleted too.");
+  });
+
+  it("counts boards and databases too", () => {
+    const tree = [
+      meta("Parent", "Parent"),
+      { ...meta("Parent/Sketch.canvas", "Sketch", "Parent"), kind: "whiteboard" as const },
+      { ...meta("Parent/Team.base", "Team", "Parent"), kind: "base" as const },
+      meta("Parent/Note", "Note", "Parent"),
+    ];
+    expect(descendantCount(tree, "Parent")).toBe(3);
+  });
+
+  it("keeps asking when the client list is missing children: never below the server's direct count", () => {
+    // The vault is indexing, so the list has only one of the two direct children.
+    const incomplete = [meta("Parent", "Parent"), meta("Parent/Child A", "Child A", "Parent")];
+    expect(deleteSubPageCount(incomplete, "Parent", 2)).toBe(2);
+    expect(deleteSubPageCount([], "Parent", 1)).toBe(1);
+  });
+});
+
 describe("deleteDialogBody", () => {
   it("uses the singular for one sub-page", () => {
     expect(deleteDialogBody(1)).toBe("Its 1 sub-page will be deleted too.");
@@ -69,6 +104,19 @@ describe("deleteDialogBody", () => {
   it("uses the plural otherwise", () => {
     expect(deleteDialogBody(2)).toBe("Its 2 sub-pages will be deleted too.");
     expect(deleteDialogBody(12)).toBe("Its 12 sub-pages will be deleted too.");
+  });
+});
+
+describe("the delete dialog's count in Russian (#ci6y7ke3)", () => {
+  afterEach(async () => {
+    await setLanguage("en");
+  });
+
+  it("uses the one/few/many forms", async () => {
+    await setLanguage("ru");
+    expect(deleteDialogBody(1)).toBe("Её 1 подстраница тоже будет удалена.");
+    expect(deleteDialogBody(3)).toBe("Её 3 подстраницы тоже будут удалены.");
+    expect(deleteDialogBody(5)).toBe("Её 5 подстраниц тоже будут удалены.");
   });
 });
 

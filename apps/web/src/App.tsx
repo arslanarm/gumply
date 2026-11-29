@@ -51,7 +51,7 @@ import type { BoardTemplateId } from "./board/templates.js";
 import { idFromVaultPath, isBoard, isBoardId, newBoardTitle, vaultPathOf } from "./lib/boards.js";
 import { isBase, isBaseId, newBaseTitle } from "./lib/bases.js";
 import { BaseView, type BaseViewControls } from "./bases/BaseView.js";
-import { databaseDeleteAsk, focusAfterDelete, folderContents, folderDeleteBody } from "./lib/delete.js";
+import { databaseDeleteAsk, deleteSubPageCount, focusAfterDelete, folderContents, folderDeleteBody } from "./lib/delete.js";
 import { chooseLandingPage } from "./lib/first-run.js";
 import { errorMessage, isNotFound, serverDownMessage } from "./lib/errors.js";
 import { freshRetrySchedule, takeRetry } from "./lib/save-retry.js";
@@ -2152,9 +2152,14 @@ export function App() {
           setPendingDelete({ page: target, subPages: 0, body: folderDeleteBody(contents) });
           return;
         }
-      } else if (target.childCount > 0) {
-        setPendingDelete({ page: target, subPages: target.childCount });
-        return;
+      } else {
+        // #ci6y7ke3: the dialog says what goes, and deleting takes the whole
+        // subtree, so count every descendant, not only the direct children.
+        const subPages = deleteSubPageCount(pages, id, target.childCount);
+        if (subPages > 0) {
+          setPendingDelete({ page: target, subPages });
+          return;
+        }
       }
       void performDelete(id);
     },

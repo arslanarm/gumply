@@ -6,9 +6,26 @@ import type { PageId, PageMeta } from "@gumply/core";
 import { comparePages } from "./tree.js";
 import { listJoin, t } from "../i18n/index.js";
 
-/** Direct sub-pages of `id` (what the delete dialog counts). */
+/** Direct sub-pages of `id`. */
 export function directSubPages(pages: readonly PageMeta[], id: PageId): PageMeta[] {
   return pages.filter((page) => page.parentId === id);
+}
+
+/**
+ * Every page beneath `id` at any depth: what deleting it moves to the Trash, so
+ * what the delete dialog counts (pages, boards and databases alike).
+ */
+export function descendantCount(pages: readonly PageMeta[], id: PageId): number {
+  return Math.max(0, subtreePages(pages, id).length - 1);
+}
+
+/**
+ * The delete dialog's number. The client's page list can be missing a page's
+ * children (while the vault indexes, or behind a filter), so never go below the
+ * server's direct count: a page with anything under it must still ask.
+ */
+export function deleteSubPageCount(pages: readonly PageMeta[], id: PageId, childCount: number): number {
+  return Math.max(descendantCount(pages, id), childCount);
 }
 
 /** `id` plus every page beneath it, parents before children. */
