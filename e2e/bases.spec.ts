@@ -140,6 +140,58 @@ test.describe('database views (.base, D34)', () => {
     expect(await read('Projects/Tasks.base')).toContain('  - type: map\n    name: Places\n    mapZoom: { level: 3 }\n');
   });
 
+  test('a List filter says "has" for .contains, while a Select keeps "contains" (#4sswah4j)', async ({ page, request, vault }) => {
+    void vault;
+    const base = `filters:
+  and:
+    - file.inFolder("Filters")
+properties:
+  note.status:
+    gumplyType: select
+    gumplyOptions:
+      - value: Done
+        color: green
+      - value: Doing
+        color: blue
+      - value: Draft
+        color: gray
+views:
+  - type: table
+    name: Table
+    order:
+      - file.name
+      - status
+      - labels
+`;
+    await fs.mkdir(path.join(E2E_VAULT, '.gumply'), { recursive: true });
+    await fs.writeFile(path.join(E2E_VAULT, '.gumply', 'types.json'), '{\n  "types": {\n    "labels": "multitext"\n  }\n}\n');
+    await writeVault(request, {
+      'Filters/Filter.base': base,
+      'Filters/Alpha.md': '---\nstatus: Done\nlabels:\n  - Later\n---\nAlpha\n',
+      'Filters/Beta.md': '---\nstatus: Doing\nlabels:\n  - Todo\n---\nBeta\n',
+      'Filters/Gamma.md': '---\nstatus: Draft\n---\nGamma\n',
+    });
+    await page.goto('/#/Filters/Filter.base');
+    await expect(titles(page)).toHaveText(['Alpha', 'Beta', 'Gamma']);
+
+    await page.getByTestId('base-filter-button').click();
+    await page.getByTestId('base-add-rule').click();
+    const rule = page.getByTestId('base-rule');
+    const op = rule.getByTestId('base-rule-op');
+    await rule.getByTestId('base-rule-property').selectOption('note.labels');
+    // The file keeps Obsidian's `.contains(...)`, but the UI names membership.
+    await expect(op).toHaveValue('contains');
+    await expect(op.locator('option[value="contains"]')).toHaveText('has');
+    await rule.getByTestId('base-rule-value').fill('Later');
+    await rule.getByTestId('base-rule-value').press('Enter');
+    await expect(titles(page)).toHaveText(['Alpha']);
+    await expect.poll(() => read('Filters/Filter.base')).toContain('- labels.contains("Later")');
+
+    // A Select's contains is the same substring Obsidian evaluates.
+    await rule.getByTestId('base-rule-property').selectOption('note.status');
+    await expect(op.locator('option[value="contains"]')).toHaveText('contains');
+  });
+
   test('the source picks a folder or a tag', async ({ page, request, vault }) => {
     void vault;
     await writeVault(request, {

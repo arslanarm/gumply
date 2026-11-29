@@ -24,6 +24,8 @@ export interface LayoutProps {
   onSetValue?: (row: BaseRow, key: string, value: BaseValue) => Promise<void>;
   /** "+ New", with the values the place it was added to implies. */
   onNewRow?: (values?: Record<string, BaseValue>) => void;
+  /** Save a change to the view itself (Kanban keeping an emptied group). */
+  onChangeView?: (view: BaseView) => void | Promise<unknown>;
 }
 
 function TitleButton({ row, onOpen, tooltip }: { row: BaseRow; onOpen: (id: string) => void; tooltip?: boolean }) {
@@ -245,15 +247,30 @@ export function KanbanView(props: LayoutProps & { onPickGroup: () => void }) {
     );
   }
 
-  const drop = (group: BaseGroup) => (event: DragEvent<HTMLElement>) => {
+  const drop = (group: BaseGroup) => async (event: DragEvent<HTMLElement>) => {
     setOver(null);
     const id = event.dataTransfer.getData(ROW_MIME);
     const row = result.rows.find((item) => item.id === id);
     if (!row || !key || !props.onSetValue) return;
     event.preventDefault();
+    const groups = result.groups ?? [];
     const current = row.values[propertyId(key)] ?? null;
     if (JSON.stringify(current) === JSON.stringify(group.value)) return;
-    void props.onSetValue(row, key, group.value);
+    // A List row holds a list; a kept-empty group's value comes from
+    // `groupOrder` as plain text, so wrap it back into one.
+    const next = Array.isArray(current) && typeof group.value === "string" ? [group.value] : group.value;
+    // The dragged card was its group's last: keep that group as an empty
+    // column by recording the visible order in `groupOrder` (the same key a
+    // manual column reorder writes). Without it the group would be gone on
+    // the reload and the card couldn't be dragged back (#4sswah4j).
+    const source = groups.find((candidate) => candidate.rows.some((index) => result.rows[index]!.id === row.id));
+    if (source && source !== group && source.label !== "" && source.rows.length === 1 && props.onChangeView && !Array.isArray(view.groupOrder)) {
+      await props.onChangeView({
+        ...view,
+        groupOrder: groups.map((candidate) => (candidate.label === "" ? null : candidate.label)),
+      });
+    }
+    await props.onSetValue(row, key, next);
   };
 
   return (

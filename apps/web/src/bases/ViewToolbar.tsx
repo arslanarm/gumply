@@ -599,6 +599,14 @@ function RuleEditor(props: {
   const { rule } = props;
   const type = propertyType(rule.property, props.result);
   const ops = opsFor(type);
+  // A List (multitext) property's `.contains` asks whether the list HAS the
+  // item (Obsidian's whole-value membership), not whether a value contains
+  // this text, so it reads "has" in the UI. The file keeps `.contains(...)`.
+  // Select stays "contains" (a case-sensitive substring, as in Obsidian).
+  const opLabel = (op: RuleOp): string =>
+    type === "multitext" && (op === "contains" || op === "notContains")
+      ? t(op === "contains" ? "bases.op.has" : "bases.op.hasNot")
+      : t(`bases.op.${op}` as MessageKey);
   const [draft, setDraft] = useState(rule.value);
   const commit = () => {
     if (draft !== rule.value) props.onChange({ ...rule, value: draft });
@@ -625,7 +633,7 @@ function RuleEditor(props: {
       >
         {(ops.includes(rule.op) ? ops : [rule.op, ...ops]).map((op) => (
           <option key={op} value={op}>
-            {t(`bases.op.${op}` as MessageKey)}
+            {opLabel(op)}
           </option>
         ))}
       </select>

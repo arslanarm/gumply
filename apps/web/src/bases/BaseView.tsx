@@ -302,7 +302,7 @@ export function BaseView(props: BaseViewProps) {
     },
     [active, saveConfig],
   );
-  const changeView = useCallback((view: BaseViewConfig) => void saveView(view), [saveView]);
+  const changeView = useCallback((view: BaseViewConfig) => saveView(view), [saveView]);
 
   /** #5q4vaacm: each row's cell writes in flight (chained), and the versions this view's own writes replaced. */
   const rowWrites = useRef(new Map<string, Promise<void>>());
@@ -920,6 +920,7 @@ export function BaseView(props: BaseViewProps) {
             onOpen: props.onOpen,
             onSetValue: setValue,
             onNewRow: (values?: Record<string, BaseValue>) => void newRow(values),
+            onChangeView: changeView,
           };
           switch (active.type) {
             case "kanban":

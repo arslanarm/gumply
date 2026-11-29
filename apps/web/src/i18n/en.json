@@ -1524,7 +1524,9 @@
       "before": "is before",
       "after": "is after",
       "checked": "is checked",
-      "unchecked": "is not checked"
+      "unchecked": "is not checked",
+      "has": "has",
+      "hasNot": "doesn't have"
     },
     "addSort": "Add sort",
     "removeSort": "Remove sort",

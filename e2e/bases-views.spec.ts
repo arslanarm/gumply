@@ -99,6 +99,45 @@ test.describe('database view layouts (D34)', () => {
     expect(await read('Work/Tasks.base')).toBe(BASE);
   });
 
+  test('Kanban: dragging the last card out of a List column keeps the empty column (#4sswah4j)', async ({ page, request, vault }) => {
+    void vault;
+    const listBase = `filters:
+  and:
+    - file.inFolder("Work")
+views:
+  - type: kanban
+    name: Board
+    groupBy:
+      property: stage
+      direction: ASC
+    order:
+      - file.name
+      - stage
+`;
+    await fs.mkdir(path.join(E2E_VAULT, '.gumply'), { recursive: true });
+    await fs.writeFile(path.join(E2E_VAULT, '.gumply', 'types.json'), '{\n  "types": {\n    "stage": "multitext"\n  }\n}\n');
+    await writeVault(request, {
+      'Work/List.base': listBase,
+      'Work/Alpha.md': '---\nstage:\n  - Doing\n---\nAlpha\n',
+      'Work/Beta.md': '---\nstage:\n  - Done\n---\nBeta\n',
+    });
+    await page.goto('/#/Work/List.base');
+    await expect(page.getByTestId('base-column-Doing')).toBeVisible();
+    await expect(page.getByTestId('base-column-Done').locator('.base-title-text')).toHaveText(['Beta']);
+
+    // Alpha was Doing's only card: dragging it out must leave the column, not remove it.
+    await page.getByTestId('base-card-Work/Alpha').dragTo(page.getByTestId('base-column-Done'));
+    await page.reload();
+    await expect(page.getByTestId('base-column-Done').locator('.base-title-text')).toHaveText(['Alpha', 'Beta']);
+    await expect(page.getByTestId('base-column-Doing')).toBeVisible();
+    await expect(page.getByTestId('base-column-Doing').locator('.base-kanban-card')).toHaveCount(0);
+    await expect.poll(() => read('Work/List.base')).toContain('    groupOrder:\n      - Doing\n      - Done\n');
+
+    // The kept column accepts the card back.
+    await page.getByTestId('base-card-Work/Alpha').dragTo(page.getByTestId('base-column-Doing'));
+    await expect.poll(() => read('Work/Alpha.md')).toBe('---\nstage:\n  - Doing\n---\nAlpha\n');
+  });
+
   test('Kanban without a group asks for one; the Group panel writes groupBy', async ({ page, request, vault }) => {
     void vault;
     await open(page, request, 'Table');
