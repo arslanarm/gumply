@@ -69,8 +69,8 @@ export function QuickSwitcher({
   const [query, setQuery] = useState(initialQuery);
   const [results, setResults] = useState<SearchResult[]>([]);
   const [settled, setSettled] = useState("");
-  /** #ekrg6ns6: the other-layout query whose results are shown, when the typed one found nothing. */
-  const [alternate, setAlternate] = useState<string | null>(null);
+  /** #ekrg6ns6: the typed query and the other-layout query whose results are shown. */
+  const [alternate, setAlternate] = useState<{ needle: string; mapped: string } | null>(null);
   const [index, setIndex] = useState(0);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -98,8 +98,6 @@ export function QuickSwitcher({
       setAlternate(null);
       return;
     }
-    // Don't show the previous query's "other layout" line while this one runs.
-    setAlternate(null);
 
     const timer = window.setTimeout(() => {
       api
@@ -110,16 +108,17 @@ export function QuickSwitcher({
           if (requestRef.current !== token) return;
           // #ekrg6ns6: only when the query as typed found nothing, try the
           // other keyboard layout; real matches are never mixed with guesses.
-          const mapped = items.length === 0 ? alternateLayoutQuery(needle, false) : null;
+          const mapped = alternateLayoutQuery(needle, items.length > 0);
           if (mapped === null) {
             setResults(items);
+            setAlternate(null);
             setSettled(needle);
             return;
           }
           return api.search(mapped, SWITCHER_SEARCH_LIMIT).then((other) => {
             if (requestRef.current !== token) return;
             setResults(other.length > 0 ? other : items);
-            setAlternate(other.length > 0 ? mapped : null);
+            setAlternate(other.length > 0 ? { needle, mapped } : null);
             setSettled(needle);
           });
         })
@@ -138,15 +137,17 @@ export function QuickSwitcher({
   // Never show rows from a previous query: until this query settles, only the
   // create row (built from the local page list) is selectable.
   const visibleResults = settled === needle ? results : [];
-  // The rows shown for an alternate-layout query are matched and highlighted
-  // by that query, not by the keys the user actually typed.
-  const sectionQuery = alternate ?? query;
+  // Only the current query's guess counts (never the previous query's).
+  const alternateMapped = alternate?.needle === needle ? alternate.mapped : null;
+  // Result rows and their highlight come from the guess; Create and command
+  // rows stay on what the user actually typed.
+  const matchQuery = alternateMapped ?? query;
   const sections = useMemo(
     () =>
       needle.length > 0
-        ? searchSections(visibleResults, pages, sectionQuery)
+        ? searchSections(visibleResults, pages, query, matchQuery)
         : { pages: [], text: [], create: null, createBoard: null, fromTemplate: null, language: null, today: null, pageTemplate: null },
-    [visibleResults, pages, sectionQuery, needle],
+    [visibleResults, pages, query, matchQuery, needle],
   );
 
   const toCommandRow = (command: Command): SearchRow => ({ kind: "command", key: `command-${command.id}`, label: command.label, command });
@@ -198,7 +199,7 @@ export function QuickSwitcher({
       return;
     }
     // A body match opens at the phrase; a title/folder/tag match opens at the top.
-    if (row.page) onOpen(row.page.id, row.kind === "text" ? needle : undefined);
+    if (row.page) onOpen(row.page.id, row.kind === "text" ? (alternateMapped ?? needle) : undefined);
   };
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
@@ -288,7 +289,7 @@ export function QuickSwitcher({
           ) : null}
           {row.snippet ? (
             <span className="quick-switcher-snippet">
-              {highlightSegments(row.snippet, sectionQuery).map((part, partIndex) =>
+              {highlightSegments(row.snippet, matchQuery).map((part, partIndex) =>
                 part.highlight ? (
                   <mark key={partIndex}>{part.text}</mark>
                 ) : (
@@ -398,9 +399,9 @@ export function QuickSwitcher({
             )
           ) : (
             <>
-              {alternate ? (
+              {alternateMapped ? (
                 <p className="quick-switcher-alt" data-testid="search-layout-hint">
-                  {t("search.layoutGuess", { query: alternate })}
+                  {t("search.layoutGuess", { query: alternateMapped })}
                 </p>
               ) : null}
               {sections.pages.length > 0 ? (

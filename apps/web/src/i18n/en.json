@@ -832,7 +832,7 @@
     "text": "Text",
     "noMatch": "No pages match “{{query}}”",
     "searching": "Searching…",
-    "layoutGuess": "Showing results for “{{query}}”",
+    "layoutGuess": "Showing results for “{{query}}” (other keyboard layout)",
     "navigate": "navigate",
     "open": "open",
     "run": "run",

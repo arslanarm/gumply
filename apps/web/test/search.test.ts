@@ -138,6 +138,14 @@ describe("searchSections", () => {
     expect(searchSections([result(all[0]!)], all, "ipe").pages).toEqual([]);
   });
 
+  it("matches rows with the layout guess but keeps Create on the typed query (#ekrg6ns6)", () => {
+    const all = [page("Soup", "Soup")];
+    const sections = searchSections([result(all[0]!)], all, "ыщгз", "soup");
+    expect(sections.pages.map((row) => row.label)).toEqual(["Soup"]);
+    expect(sections.create).toMatchObject({ title: "ыщгз", label: "Create “ыщгз”" });
+    expect(sections.createBoard).toMatchObject({ title: "ыщгз", label: "Create whiteboard “ыщгз”" });
+  });
+
   it("folds accents when matching titles and the exact-title check (#zme2huzj)", () => {
     const all = [page("cafe", "Café")];
     const sections = searchSections([result(all[0]!)], all, "cafe");

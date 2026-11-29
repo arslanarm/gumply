@@ -279,13 +279,19 @@ function hasExactTitle(pages: readonly PageMeta[], query: string): boolean {
  * (body-only matches, with a snippet), capped at eight each, plus the
  * **Create “X”** row when no page has that exact title. Duplicate titles show
  * their folder path.
+ *
+ * `matchQuery` (#ekrg6ns6) is the query the rows are matched and highlighted
+ * by when it differs from what the user typed (the other-layout guess); the
+ * Create and command rows still use `query`.
  */
 export function searchSections(
   results: readonly SearchResult[],
   pages: readonly PageMeta[],
   query: string,
+  matchQuery: string = query,
 ): SearchSections {
   const needle = normalise(query);
+  const matchNeedle = normalise(matchQuery);
   const trimmed = query.trim();
   if (needle.length === 0) {
     return { pages: [], text: [], create: null, createBoard: null, fromTemplate: null, language: null, today: null, pageTemplate: null };
@@ -297,7 +303,7 @@ export function searchSections(
 
   // `#tag`: the pages with that tag (frontmatter or inline, nested included),
   // by title; text hits of other pages below them.
-  const tag = tagQuery(query);
+  const tag = tagQuery(matchQuery);
   if (tag) {
     const tagged = pages
       .filter((page) => page.kind !== "folder" && page.tags.some((item) => tagMatches(item, tag)))
@@ -313,7 +319,7 @@ export function searchSections(
 
   for (const result of results) {
     const title = normalise(result.page.title);
-    if (title.includes(needle) || pageContextMatches(result.page, needle)) {
+    if (title.includes(matchNeedle) || pageContextMatches(result.page, matchNeedle)) {
       if (pagesRows.length < MAX_SEARCH_ROWS) pagesRows.push(toRow(result.page, counts, "page"));
     } else if (textRows.length < MAX_SEARCH_ROWS) {
       textRows.push(toRow(result.page, counts, "text", plainTextSnippet(result.snippet)));
