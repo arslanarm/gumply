@@ -116,6 +116,34 @@ describe("searchSections", () => {
     const sections = searchSections(results, many, "page");
     expect(sections.pages).toHaveLength(8);
   });
+
+  it("puts folder-path and tag matches in Pages, before body matches (#zme2huzj)", () => {
+    const all = [
+      page("Recipes/Pancakes", "Pancakes"),
+      { ...page("tagged", "Tagged"), tags: ["recipe"] },
+      page("cooking", "Cooking"),
+    ];
+    const sections = searchSections(
+      [result(all[0]!), result(all[1]!), result(all[2]!, "…a nice recipe…")],
+      all,
+      "recipe",
+    );
+    expect(sections.pages.map((row) => row.label)).toEqual(["Pancakes", "Tagged"]);
+    expect(sections.text.map((row) => row.label)).toEqual(["Cooking"]);
+  });
+
+  it("matches folder words only at a word start (#zme2huzj)", () => {
+    const all = [page("Recipes/Soup", "Soup")];
+    expect(searchSections([result(all[0]!)], all, "recipe").pages.map((row) => row.label)).toEqual(["Soup"]);
+    expect(searchSections([result(all[0]!)], all, "ipe").pages).toEqual([]);
+  });
+
+  it("folds accents when matching titles and the exact-title check (#zme2huzj)", () => {
+    const all = [page("cafe", "Café")];
+    const sections = searchSections([result(all[0]!)], all, "cafe");
+    expect(sections.pages.map((row) => row.label)).toEqual(["Café"]);
+    expect(sections.create).toBeNull();
+  });
 });
 
 describe("highlightSegments", () => {
@@ -138,6 +166,17 @@ describe("highlightSegments", () => {
       { text: "a ", highlight: false },
       { text: "(b)", highlight: true },
       { text: " c", highlight: false },
+    ]);
+  });
+
+  it("folds accents and marks the original letters (#zme2huzj)", () => {
+    expect(highlightSegments("Café ideas", "cafe")).toEqual([
+      { text: "Café", highlight: true },
+      { text: " ideas", highlight: false },
+    ]);
+    expect(highlightSegments("Ünïcödé test", "unicode")).toEqual([
+      { text: "Ünïcödé", highlight: true },
+      { text: " test", highlight: false },
     ]);
   });
 });

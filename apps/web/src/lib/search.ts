@@ -1,7 +1,7 @@
 /**
  * Pure helpers for the Cmd/Ctrl+K quick switcher (D13, spec/ux §10).
  */
-import { tagMatches, WIKILINK_INNER, type PageMeta, type SearchResult } from "@gumply/core";
+import { findFoldedRanges, foldAccents, startsAtWord, tagMatches, WIKILINK_INNER, type PageMeta, type SearchResult } from "@gumply/core";
 import { folderPath, parseWikiLinkText } from "./wikilinks.js";
 import { relativeTime, t } from "../i18n/index.js";
 
@@ -183,7 +183,13 @@ function fromTemplateRow(): SearchRow {
 }
 
 function normalise(value: string): string {
-  return value.trim().replace(/\s+/g, " ").toLowerCase();
+  return foldAccents(value.trim().replace(/\s+/g, " "));
+}
+
+/** A plain word also matches a page's folder segments or tags, at a word start. */
+function pageContextMatches(page: PageMeta, needle: string): boolean {
+  const segments = page.id.split("/").slice(0, -1);
+  return segments.some((segment) => startsAtWord(segment, needle)) || page.tags.some((tag) => startsAtWord(tag, needle));
 }
 
 function titleCounts(pages: readonly PageMeta[]): Map<string, number> {
@@ -307,7 +313,7 @@ export function searchSections(
 
   for (const result of results) {
     const title = normalise(result.page.title);
-    if (title.includes(needle)) {
+    if (title.includes(needle) || pageContextMatches(result.page, needle)) {
       if (pagesRows.length < MAX_SEARCH_ROWS) pagesRows.push(toRow(result.page, counts, "page"));
     } else if (textRows.length < MAX_SEARCH_ROWS) {
       textRows.push(toRow(result.page, counts, "text", plainTextSnippet(result.snippet)));
@@ -349,26 +355,24 @@ export interface SnippetPart {
   highlight: boolean;
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/** Split a snippet so every occurrence of `query` can be highlighted. */
+/**
+ * Split a snippet so every occurrence of `query` can be highlighted. Matching
+ * folds accents, so "cafe" marks the right letters in "Café" (#zme2huzj).
+ */
 export function highlightSegments(text: string, query: string): SnippetPart[] {
   const needle = query.trim();
   if (needle.length === 0 || text.length === 0) return [{ text, highlight: false }];
 
+  const ranges = findFoldedRanges(text, needle);
+  if (ranges.length === 0) return [{ text, highlight: false }];
+
   const parts: SnippetPart[] = [];
-  const pattern = new RegExp(escapeRegExp(needle), "gi");
   let last = 0;
-
-  for (const match of text.matchAll(pattern)) {
-    const index = match.index ?? 0;
-    if (index > last) parts.push({ text: text.slice(last, index), highlight: false });
-    parts.push({ text: match[0], highlight: true });
-    last = index + match[0].length;
+  for (const range of ranges) {
+    if (range.start > last) parts.push({ text: text.slice(last, range.start), highlight: false });
+    parts.push({ text: text.slice(range.start, range.end), highlight: true });
+    last = range.end;
   }
-
   if (last < text.length) parts.push({ text: text.slice(last), highlight: false });
-  return parts.length > 0 ? parts : [{ text, highlight: false }];
+  return parts;
 }

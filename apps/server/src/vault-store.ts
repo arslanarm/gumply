@@ -25,6 +25,8 @@ import {
   extractWikilinks,
   isValidPageId,
   makeSnippet,
+  foldAccents,
+  startsAtWord,
   markdownLinks,
   markdownPageLinks,
   relinkPageFile,
@@ -3710,13 +3712,14 @@ export class VaultStore {
   searchPage(query: string, options: SearchOptions = {}): SearchPage {
     const trimmed = query.trim();
     if (trimmed.length === 0) return { items: [] };
-    const needle = trimmed.toLowerCase();
+    // Accent folding on both sides (#zme2huzj item 4): "cafe" finds "Café".
+    const needle = foldAccents(trimmed);
     // Titles match with `-`, `_` and spaces as one, so "meeting notes" finds
     // a plain note `meeting-notes` (#bayuasqq), as Obsidian's search does.
-    const fold = (value: string) => value.toLowerCase().replace(/[-_\s]+/g, " ").trim();
+    const fold = (value: string) => foldAccents(value).replace(/[-_\s]+/g, " ").trim();
     const titleNeedle = fold(trimmed);
 
-    const hits: Array<{ record: PageRecord; text: string; around: string; score: number }> = [];
+    const hits: Array<{ record: PageRecord; text: string; around: string; context?: string; score: number }> = [];
     for (const record of this.pages.values()) {
       if (options.kinds && !options.kinds.includes(record.kind ?? "page")) continue;
       const title = fold(record.title);
@@ -3725,20 +3728,39 @@ export class VaultStore {
       else if (title.startsWith(titleNeedle)) titleScore = 80;
       else if (title.includes(titleNeedle)) titleScore = 60;
 
+      // Plain words also match a page's folder segments ("recipe" → Recipes/)
+      // and its tags without the `#` (#zme2huzj item 2), at a word start
+      // only: "ipe" and "es/so" must not match. They rank below titles and
+      // above body matches.
+      const segments = record.id.split("/").slice(0, -1);
+      const folderMatch = segments.some((segment) => startsAtWord(segment, needle));
+      const matchedTag = record.tags.find((tag) => startsAtWord(tag, needle)) ?? "";
+      const folder = segments.join("/");
+      const contextScore = folderMatch || matchedTag.length > 0 ? 40 : 0;
+
       // #6zifz7da: match what the page reads as, not its Markdown, so a
       // phrase across formatting or a link is found; snippets are plain too.
-      const { text, links } = this.searchText(record);
-      const inText = countOccurrences(text.toLowerCase(), needle);
+      // `folded`/`foldedLinks` are cached per content version: folding a
+      // large vault's text on every query made a 10k-page search ~5x slower.
+      const { text, folded, foldedLinks, links } = this.searchText(record);
+      const inText = countOccurrences(folded, needle);
       // Pasted URLs and link targets stay searchable ("figma.com").
-      const linkHits = links.filter((link) => link.target.toLowerCase().includes(needle));
+      const linkHits = links.filter((_, index) => foldedLinks[index]!.includes(needle));
       const occurrences = inText + linkHits.length;
-      if (titleScore === 0 && occurrences === 0) continue;
+      if (titleScore === 0 && contextScore === 0 && occurrences === 0) continue;
 
       const bodyBoost = Math.min(occurrences, 10);
       // The snippet is always plain text: around the hit, or around the text
-      // of the link whose URL matched.
+      // of the link whose URL matched. A folder/tag-only hit shows its path/tag.
       const around = inText > 0 ? trimmed : (linkHits[0]?.text ?? "");
-      hits.push({ record, text, around, score: titleScore > 0 ? titleScore + bodyBoost : bodyBoost + 1 });
+      const context = titleScore === 0 && occurrences === 0 ? (folderMatch ? folder : matchedTag) : "";
+      hits.push({
+        record,
+        text,
+        around,
+        ...(context.length > 0 ? { context } : {}),
+        score: titleScore > 0 ? titleScore + bodyBoost : contextScore > 0 ? contextScore : bodyBoost + 1,
+      });
     }
     hits.sort((a, b) => b.score - a.score || a.record.title.localeCompare(b.record.title));
 
@@ -3783,7 +3805,7 @@ export class VaultStore {
 
   /** One returned result: its meta and snippet (built only for the page returned); D43 marks a conflict copy. */
   private searchItem(
-    hit: { record: PageRecord; text: string; around: string; score: number },
+    hit: { record: PageRecord; text: string; around: string; context?: string; score: number },
     counts: ReadonlyMap<PageId, number>,
     copies: ReadonlyMap<PageId, { of: PageId | null }>,
   ): SearchResult {
@@ -3792,19 +3814,30 @@ export class VaultStore {
     if (copy) page.conflictOf = copy.of;
     return {
       page,
-      snippet: makeSnippet(hit.text, hit.around, 80),
+      snippet: hit.context !== undefined ? hit.context : makeSnippet(hit.text, hit.around, 80),
       score: hit.score,
     };
   }
 
   /** Plain text and link targets of a page for search, cached until its content changes. */
-  private readonly searchTexts = new Map<PageId, { content: string; text: string; links: MarkdownLink[] }>();
-  private searchText(record: PageRecord): { text: string; links: MarkdownLink[] } {
+  private readonly searchTexts = new Map<
+    PageId,
+    { content: string; text: string; folded: string; links: MarkdownLink[]; foldedLinks: string[] }
+  >();
+  private searchText(record: PageRecord): { text: string; folded: string; links: MarkdownLink[]; foldedLinks: string[] } {
     const cached = this.searchTexts.get(record.id);
     if (cached && cached.content === record.content) return cached;
     // Boards: `content` is already plain board text (canvasText) apart from
     // the Markdown inside stickies, which plainText handles the same way.
-    const entry = { content: record.content, text: plainText(record.content), links: markdownLinks(record.content) };
+    const text = plainText(record.content);
+    const links = markdownLinks(record.content);
+    const entry = {
+      content: record.content,
+      text,
+      folded: foldAccents(text),
+      links,
+      foldedLinks: links.map((link) => foldAccents(link.target)),
+    };
     this.searchTexts.set(record.id, entry);
     if (this.searchTexts.size > this.pages.size * 2 + 100) {
       for (const id of this.searchTexts.keys()) if (!this.pages.has(id)) this.searchTexts.delete(id);

@@ -310,6 +310,14 @@ describe("makeSnippet", () => {
     expect(makeSnippet("x".repeat(200), "zzz", 10).endsWith("…")).toBe(true);
   });
 
+  it("centres on an accented match from an unaccented query (#zme2huzj)", () => {
+    const content = `${"a ".repeat(60)}Café${" b".repeat(60)}`;
+    const snippet = makeSnippet(content, "cafe", 10);
+    expect(snippet).toContain("Café");
+    expect(snippet).toMatch(/^…/);
+    expect(snippet).toMatch(/…$/);
+  });
+
   it("returns an empty string for empty content", () => {
     expect(makeSnippet("   ", "x")).toBe("");
   });

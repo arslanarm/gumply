@@ -9,6 +9,7 @@ import { legacySlugTitle, slugify } from "./ids.js";
 import { findInlineTags } from "./tags.js";
 import { linkSourceFolder, preferredLinkPath } from "./link-order.js";
 import { WIKILINK_INNER, WIKILINK_UNESCAPED, wikilinkTargetPart } from "./wikilink-syntax.js";
+import { findFolded } from "./search-fold.js";
 
 export interface WikiLink {
   /** Page title the link points at (without alias/heading). */
@@ -507,15 +508,15 @@ export function makeSnippet(content: string, query: string, radius = 60): string
   const flat = content.replace(/\s+/g, " ").trim();
   if (flat.length === 0) return "";
 
-  const needle = query.trim().toLowerCase();
-  const at = needle.length === 0 ? -1 : flat.toLowerCase().indexOf(needle);
+  // Accent-insensitive, so "cafe" centers a snippet on "Café" (#zme2huzj).
+  const match = query.trim().length === 0 ? null : findFolded(flat, query);
 
-  if (at === -1) {
+  if (!match) {
     return flat.length <= radius * 2 ? flat : `${flat.slice(0, radius * 2).trimEnd()}…`;
   }
 
-  const start = Math.max(0, at - radius);
-  const end = Math.min(flat.length, at + needle.length + radius);
+  const start = Math.max(0, match.start - radius);
+  const end = Math.min(flat.length, match.end + radius);
   const snippet = flat.slice(start, end).trim();
   return `${start > 0 ? "…" : ""}${snippet}${end < flat.length ? "…" : ""}`;
 }

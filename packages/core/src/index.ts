@@ -101,6 +101,7 @@ export {
 export { parseEmbeds } from "./embeds.js";
 export { expandGraphLinks, indexGraphLinks, type IndexedGraphData } from "./graph-links.js";
 export { linkSnippet, markdownLinks, plainText, type MarkdownLink } from "./plain-text.js";
+export { findFolded, findFoldedRanges, foldAccents, startsAtWord, type FoldedRange } from "./search-fold.js";
 export {
   formatWikilink,
   linkTargetFor,

@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Backlink, GraphData, PageMeta, SearchResult } from "@gumply/core";
 import { cleanupVaults, createPage, createTestServer, getJson, jsonRequest } from "./helpers";
@@ -5,6 +7,20 @@ import { cleanupVaults, createPage, createTestServer, getJson, jsonRequest } fro
 afterEach(cleanupVaults);
 
 const pagePath = (id: string): string => `/api/pages/${encodeURIComponent(id)}`;
+
+/** A vault written straight to disk, so plain folders (no `<Folder>.md`) exist. */
+async function seededVault(files: Record<string, string>) {
+  const server = await createTestServer();
+  for (const [path, content] of Object.entries(files)) {
+    await mkdir(join(server.dir, dirname(path)), { recursive: true });
+    await writeFile(join(server.dir, path), content, "utf8");
+  }
+  await server.store.rescan();
+  return server;
+}
+
+const search = (app: Parameters<typeof getJson>[0], query: string) =>
+  getJson<SearchResult[]>(app, `/api/search?q=${encodeURIComponent(query)}`);
 
 describe("backlinks", () => {
   it("lists source pages with a snippet around the link", async () => {
@@ -336,5 +352,86 @@ describe("search", () => {
 
     const [result] = await getJson<SearchResult[]>(app, "/api/search?q=tagged");
     expect(result?.page.tags).toEqual(["project"]);
+  });
+
+  it("finds pages by a plain word in their folder path (#zme2huzj)", async () => {
+    const { app } = await seededVault({
+      "Recipes/Pancakes.md": "Pancakes",
+      "Recipes/Soups/Tomato.md": "Tomato soup",
+      "Unrelated.md": "Nothing here",
+    });
+
+    const byFolder = await search(app, "recipe");
+    expect(byFolder.map((result) => result.page.id)).toEqual(["Recipes/Pancakes", "Recipes/Soups/Tomato"]);
+    expect(byFolder[0]!.page.title).toBe("Pancakes");
+    // Plain folders are still not search rows of their own.
+    expect(byFolder.some((result) => result.page.kind === "folder")).toBe(false);
+  });
+
+  it("matches folder words only at a word start, so short queries don't flood (#zme2huzj)", async () => {
+    const { app } = await seededVault({
+      "Recipes/Soup.md": "Soup",
+      "Cooking.md": "Just an e here",
+    });
+
+    // "e" is not a word start in "Recipes": the body match stays first and alone.
+    expect((await search(app, "e")).map((result) => result.page.id)).toEqual(["Cooking"]);
+    // "ipe" sits inside "Recipes", so it matches nothing.
+    expect(await search(app, "ipe")).toEqual([]);
+  });
+
+  it("finds a page by its tag without the # (#zme2huzj)", async () => {
+    const { app } = await createTestServer();
+    await createPage(app, { title: "Tagged", content: "body #recipe" });
+    await createPage(app, { title: "Other", content: "no tags" });
+
+    const results = await search(app, "recipe");
+    expect(results.map((result) => result.page.id)).toEqual(["Tagged"]);
+    // The snippet shows where the word came from.
+    expect(results[0]!.snippet).toContain("recipe");
+  });
+
+  it("ranks title, then folder or tag, then body matches (#zme2huzj)", async () => {
+    const { app } = await seededVault({
+      "Recipe book.md": "A collection.",
+      "Recipes/Pancakes.md": "Pancakes.",
+      "Tagged notes.md": "Body #recipe",
+      "Cooking.md": "Here is a nice recipe for soup.",
+    });
+
+    const results = await search(app, "recipe");
+    expect(results.map((result) => result.page.id)).toEqual([
+      "Recipe book",
+      "Recipes/Pancakes",
+      "Tagged notes",
+      "Cooking",
+    ]);
+    const scores = results.map((result) => result.score);
+    expect(scores[0]).toBeGreaterThan(scores[1]!);
+    expect(scores[1]).toBeGreaterThan(scores[3]!);
+  });
+
+  it("folds accents on both sides, in en and ru (#zme2huzj)", async () => {
+    const { app } = await seededVault({
+      "Café ideas.md": "Nothing",
+      "Ünïcödé test.md": "Nothing",
+      "Рецепты/Пирог.md": "Пирог",
+    });
+
+    expect((await search(app, "cafe")).map((result) => result.page.id)).toEqual(["Café ideas"]);
+    expect((await search(app, "Café")).map((result) => result.page.id)).toEqual(["Café ideas"]);
+    expect((await search(app, "unicode")).map((result) => result.page.id)).toEqual(["Ünïcödé test"]);
+    expect((await search(app, "рецепт")).map((result) => result.page.id)).toEqual(["Рецепты/Пирог"]);
+  });
+
+  it("keeps й distinct from и while folding ё to е (#zme2huzj)", async () => {
+    const { app } = await createTestServer();
+    await createPage(app, { title: "Мой дом" });
+    await createPage(app, { title: "Мои планы" });
+    await createPage(app, { title: "Ёлка" });
+
+    expect((await search(app, "мои")).map((result) => result.page.id)).toEqual(["Мои планы"]);
+    expect((await search(app, "мой")).map((result) => result.page.id)).toEqual(["Мой дом"]);
+    expect((await search(app, "елка")).map((result) => result.page.id)).toEqual(["Ёлка"]);
   });
 });
