@@ -5845,6 +5845,29 @@ input {
   opacity: 0.6;
 }
 
+/* A Ctrl+K body match (#rfg9y92w): marked on open, faded out after ~2 s. */
+.gumply-editor .search-reveal {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  animation: search-reveal-fade 2s ease-out forwards;
+}
+
+@keyframes search-reveal-fade {
+  0%,
+  40% {
+    background: color-mix(in srgb, var(--accent) 24%, transparent);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gumply-editor .search-reveal {
+    animation: none;
+  }
+}
+
 /* ---------- Selection toolbar and editor context menu (#bg3cb83t) ---------- */
 
 .selection-toolbar {

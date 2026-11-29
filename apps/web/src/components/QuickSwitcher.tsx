@@ -26,7 +26,8 @@ const SWITCHER_SEARCH_LIMIT = 200;
 
 export interface QuickSwitcherProps {
   pages: readonly PageMeta[];
-  onOpen: (id: PageId) => void;
+  /** #rfg9y92w: a body match also passes the query so the editor can reveal it. */
+  onOpen: (id: PageId, reveal?: string) => void;
   onCreate: (title: string) => void;
   /** `Create whiteboard “X”`; without it the row isn't offered. */
   onCreateBoard?: (title: string) => void;
@@ -174,7 +175,8 @@ export function QuickSwitcher({
       if (row.title) onCreateBase?.(row.title);
       return;
     }
-    if (row.page) onOpen(row.page.id);
+    // A body match opens at the phrase; a title/folder/tag match opens at the top.
+    if (row.page) onOpen(row.page.id, row.kind === "text" ? needle : undefined);
   };
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
