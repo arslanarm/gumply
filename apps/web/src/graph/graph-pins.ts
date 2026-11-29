@@ -21,13 +21,10 @@ export interface GraphPins {
   restore: (pins: ReadonlyMap<string, PinPosition>) => void;
 }
 
-const SAVE_DELAY_MS = 400;
-
 /** The global graph's pins, loaded once per view (null until the vault is known, so the first layout has them). */
 export function useGraphPins(): GraphPins | null {
   const positions = useRef(new Map<string, PinPosition>());
   const vault = useRef<string | null>(null);
-  const timer = useRef<number | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [version, setVersion] = useState(0);
 
@@ -43,7 +40,7 @@ export function useGraphPins(): GraphPins | null {
       }
       setLoaded(true);
     });
-    // A rename or move while the graph is open: the pins follow the page (saved with the next save).
+    // A rename or move while the graph is open: the pins follow the page.
     const stop = onPinsCarried((from, to) => {
       if (movePinIds(positions.current, from, to)) changed();
     });
@@ -53,16 +50,9 @@ export function useGraphPins(): GraphPins | null {
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(
-    () => () => {
-      if (timer.current !== null) window.clearTimeout(timer.current);
-      save();
-    },
-    [], // eslint-disable-line react-hooks/exhaustive-deps
-  );
-
+  // Saved at once: pins change once per drop, and a reload right after a drop must keep it (a debounced save
+  // was lost then: a reload doesn't unmount the view).
   function save(): void {
-    timer.current = null;
     if (vault.current === null) return;
     try {
       const key = storageKey(vault.current);
@@ -74,8 +64,7 @@ export function useGraphPins(): GraphPins | null {
   }
   const changed = (): void => {
     setVersion((v) => v + 1);
-    if (timer.current !== null) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(save, SAVE_DELAY_MS);
+    save();
   };
 
   return useMemo(
