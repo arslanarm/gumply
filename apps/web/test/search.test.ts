@@ -132,6 +132,12 @@ describe("searchSections", () => {
     expect(sections.text.map((row) => row.label)).toEqual(["Cooking"]);
   });
 
+  it("matches folder words only at a word start (#zme2huzj)", () => {
+    const all = [page("Recipes/Soup", "Soup")];
+    expect(searchSections([result(all[0]!)], all, "recipe").pages.map((row) => row.label)).toEqual(["Soup"]);
+    expect(searchSections([result(all[0]!)], all, "ipe").pages).toEqual([]);
+  });
+
   it("folds accents when matching titles and the exact-title check (#zme2huzj)", () => {
     const all = [page("cafe", "Café")];
     const sections = searchSections([result(all[0]!)], all, "cafe");

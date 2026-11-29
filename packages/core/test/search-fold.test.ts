@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findFolded, findFoldedRanges, foldAccents } from "../src/search-fold.js";
+import { findFolded, findFoldedRanges, foldAccents, startsAtWord } from "../src/search-fold.js";
 
 describe("foldAccents", () => {
   it("folds Latin diacritics both ways", () => {
@@ -38,5 +38,23 @@ describe("findFoldedRanges", () => {
   it("finds a decomposed combining mark in the original text", () => {
     const text = "Cafe\u0301 ideas";
     expect(findFolded(text, "cafe")).toEqual({ start: 0, end: 5 });
+  });
+});
+
+describe("startsAtWord", () => {
+  it("matches a whole segment or a word inside it", () => {
+    expect(startsAtWord("Recipes", "reci")).toBe(true);
+    expect(startsAtWord("Рецепты", "рецепт")).toBe(true);
+    expect(startsAtWord("work-ideas", "ideas")).toBe(true);
+    expect(startsAtWord("food/recipe", "recipe")).toBe(true);
+    expect(startsAtWord("Café", "cafe")).toBe(true);
+  });
+
+  it("does not match inside a word or across a separator", () => {
+    expect(startsAtWord("Recipes", "ipe")).toBe(false);
+    expect(startsAtWord("Recipes", "e")).toBe(false);
+    expect(startsAtWord("a/b", "a/b")).toBe(true);
+    expect(startsAtWord("a/b", "b")).toBe(true);
+    expect(startsAtWord("Recipes", "recipe/es")).toBe(false);
   });
 });

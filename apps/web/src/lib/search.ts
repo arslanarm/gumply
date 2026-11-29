@@ -1,7 +1,7 @@
 /**
  * Pure helpers for the Cmd/Ctrl+K quick switcher (D13, spec/ux §10).
  */
-import { findFoldedRanges, foldAccents, tagMatches, WIKILINK_INNER, type PageMeta, type SearchResult } from "@gumply/core";
+import { findFoldedRanges, foldAccents, startsAtWord, tagMatches, WIKILINK_INNER, type PageMeta, type SearchResult } from "@gumply/core";
 import { folderPath, parseWikiLinkText } from "./wikilinks.js";
 import { relativeTime, t } from "../i18n/index.js";
 
@@ -186,13 +186,10 @@ function normalise(value: string): string {
   return foldAccents(value.trim().replace(/\s+/g, " "));
 }
 
-/** A plain word also matches a page's folder path or tags (without the `#`). */
+/** A plain word also matches a page's folder segments or tags, at a word start. */
 function pageContextMatches(page: PageMeta, needle: string): boolean {
-  const folder = page.id.split("/").slice(0, -1).join("/");
-  return (
-    (folder.length > 0 && foldAccents(folder).includes(needle)) ||
-    page.tags.some((tag) => foldAccents(tag).includes(needle))
-  );
+  const segments = page.id.split("/").slice(0, -1);
+  return segments.some((segment) => startsAtWord(segment, needle)) || page.tags.some((tag) => startsAtWord(tag, needle));
 }
 
 function titleCounts(pages: readonly PageMeta[]): Map<string, number> {

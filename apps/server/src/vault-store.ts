@@ -26,6 +26,7 @@ import {
   isValidPageId,
   makeSnippet,
   foldAccents,
+  startsAtWord,
   markdownLinks,
   markdownPageLinks,
   relinkPageFile,
@@ -3727,20 +3728,24 @@ export class VaultStore {
       else if (title.startsWith(titleNeedle)) titleScore = 80;
       else if (title.includes(titleNeedle)) titleScore = 60;
 
-      // Plain words also match a page's folder path ("recipe" → Recipes/) and
-      // its tags without the `#` (#zme2huzj item 2). They rank below titles
-      // and above body matches.
-      const folder = record.id.split("/").slice(0, -1).join("/");
-      const folderMatch = folder.length > 0 && foldAccents(folder).includes(needle);
-      const matchedTag = record.tags.find((tag) => foldAccents(tag).includes(needle)) ?? "";
+      // Plain words also match a page's folder segments ("recipe" → Recipes/)
+      // and its tags without the `#` (#zme2huzj item 2), at a word start
+      // only: "ipe" and "es/so" must not match. They rank below titles and
+      // above body matches.
+      const segments = record.id.split("/").slice(0, -1);
+      const folderMatch = segments.some((segment) => startsAtWord(segment, needle));
+      const matchedTag = record.tags.find((tag) => startsAtWord(tag, needle)) ?? "";
+      const folder = segments.join("/");
       const contextScore = folderMatch || matchedTag.length > 0 ? 40 : 0;
 
       // #6zifz7da: match what the page reads as, not its Markdown, so a
       // phrase across formatting or a link is found; snippets are plain too.
-      const { text, links } = this.searchText(record);
-      const inText = countOccurrences(foldAccents(text), needle);
+      // `folded`/`foldedLinks` are cached per content version: folding a
+      // large vault's text on every query made a 10k-page search ~5x slower.
+      const { text, folded, foldedLinks, links } = this.searchText(record);
+      const inText = countOccurrences(folded, needle);
       // Pasted URLs and link targets stay searchable ("figma.com").
-      const linkHits = links.filter((link) => foldAccents(link.target).includes(needle));
+      const linkHits = links.filter((_, index) => foldedLinks[index]!.includes(needle));
       const occurrences = inText + linkHits.length;
       if (titleScore === 0 && contextScore === 0 && occurrences === 0) continue;
 
@@ -3815,13 +3820,24 @@ export class VaultStore {
   }
 
   /** Plain text and link targets of a page for search, cached until its content changes. */
-  private readonly searchTexts = new Map<PageId, { content: string; text: string; links: MarkdownLink[] }>();
-  private searchText(record: PageRecord): { text: string; links: MarkdownLink[] } {
+  private readonly searchTexts = new Map<
+    PageId,
+    { content: string; text: string; folded: string; links: MarkdownLink[]; foldedLinks: string[] }
+  >();
+  private searchText(record: PageRecord): { text: string; folded: string; links: MarkdownLink[]; foldedLinks: string[] } {
     const cached = this.searchTexts.get(record.id);
     if (cached && cached.content === record.content) return cached;
     // Boards: `content` is already plain board text (canvasText) apart from
     // the Markdown inside stickies, which plainText handles the same way.
-    const entry = { content: record.content, text: plainText(record.content), links: markdownLinks(record.content) };
+    const text = plainText(record.content);
+    const links = markdownLinks(record.content);
+    const entry = {
+      content: record.content,
+      text,
+      folded: foldAccents(text),
+      links,
+      foldedLinks: links.map((link) => foldAccents(link.target)),
+    };
     this.searchTexts.set(record.id, entry);
     if (this.searchTexts.size > this.pages.size * 2 + 100) {
       for (const id of this.searchTexts.keys()) if (!this.pages.has(id)) this.searchTexts.delete(id);

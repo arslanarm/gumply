@@ -4,6 +4,9 @@
  * NFD + strip combining marks, so "cafe" finds "Café" and "unicode" finds
  * "Ünïcödé". The Cyrillic breve is kept (and the string recomposed), so "й"
  * stays "й" and never folds into "и"; "ё" does fold to "е" (a plus).
+ *
+ * Trade-off: keeping U+0306 keeps Romanian "ă" and Turkish "ğ" from folding
+ * to "a"/"g" too. That is accepted: making й ≠ и is the hard requirement.
  */
 
 /** Combining breve (U+0306): kept so й/ў stay distinct from и/у. */
@@ -77,4 +80,23 @@ export function findFoldedRanges(text: string, query: string): FoldedRange[] {
 /** The first occurrence of `query` in `text`, accent-insensitively. */
 export function findFolded(text: string, query: string): FoldedRange | null {
   return findFoldedRanges(text, query)[0] ?? null;
+}
+
+/** Separators that start a new word in a folder segment or tag. */
+const WORD_SEPARATORS = /[\s/_.-]/;
+
+/**
+ * Whether `value` has `needle` at the start of a word: the whole string, or
+ * after a separator. Used for folder segments and tags, so "recipe" finds
+ * "Recipes/" and "food/recipe", but "ipe" and "es/so" match nothing.
+ */
+export function startsAtWord(value: string, needle: string): boolean {
+  if (needle.length === 0) return false;
+  const folded = foldAccents(value);
+  let at = folded.indexOf(needle);
+  while (at !== -1) {
+    if (at === 0 || WORD_SEPARATORS.test(folded.charAt(at - 1))) return true;
+    at = folded.indexOf(needle, at + 1);
+  }
+  return false;
 }

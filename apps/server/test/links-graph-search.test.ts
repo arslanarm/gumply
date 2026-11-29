@@ -368,6 +368,18 @@ describe("search", () => {
     expect(byFolder.some((result) => result.page.kind === "folder")).toBe(false);
   });
 
+  it("matches folder words only at a word start, so short queries don't flood (#zme2huzj)", async () => {
+    const { app } = await seededVault({
+      "Recipes/Soup.md": "Soup",
+      "Cooking.md": "Just an e here",
+    });
+
+    // "e" is not a word start in "Recipes": the body match stays first and alone.
+    expect((await search(app, "e")).map((result) => result.page.id)).toEqual(["Cooking"]);
+    // "ipe" sits inside "Recipes", so it matches nothing.
+    expect(await search(app, "ipe")).toEqual([]);
+  });
+
   it("finds a page by its tag without the # (#zme2huzj)", async () => {
     const { app } = await createTestServer();
     await createPage(app, { title: "Tagged", content: "body #recipe" });
