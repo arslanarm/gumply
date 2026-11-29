@@ -173,32 +173,26 @@ export function wordHtmlToBlocks(html: string): string {
   if (!/mso-list\s*:/i.test(html) && !/MsoTitle/i.test(html)) return html;
   const out: string[] = [];
   // One open list per nesting level (Word's `level2`, `level3`…): `<ul>`s inside
-  // the previous level's last `<li>`.
-  const stack: Array<{ ordered: boolean; level: number }> = [];
-  let itemOpen = false;
-  const closeItem = () => {
-    if (!itemOpen) return;
-    out.push("</li>");
-    itemOpen = false;
-  };
-  const closeList = (closeParentItem: boolean) => {
-    closeItem();
+  // the previous level's last `<li>`. Each list remembers its open `<li>`, because
+  // a parent item stays open around a nested list.
+  const stack: Array<{ ordered: boolean; level: number; itemOpen: boolean }> = [];
+  const closeList = () => {
     const top = stack.pop();
     if (!top) return;
+    if (top.itemOpen) out.push("</li>");
     out.push(`</${top.ordered ? "ol" : "ul"}>`);
-    // A nested list sits inside its parent's last <li>, which is still open.
-    if (closeParentItem && stack.length > 0) {
-      itemOpen = true;
-      closeItem();
-    }
   };
   const closeLists = () => {
-    while (stack.length > 0) closeList(false);
+    while (stack.length > 0) closeList();
   };
   const openList = (ordered: boolean, level: number) => {
-    stack.push({ ordered, level });
-    itemOpen = false;
+    stack.push({ ordered, level, itemOpen: false });
     out.push(`<${ordered ? "ol" : "ul"}>`);
+  };
+  const openItem = (body: string) => {
+    const top = stack[stack.length - 1]!;
+    top.itemOpen = true;
+    out.push(`<li>${body}`);
   };
 
   const paragraphs = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
@@ -222,14 +216,23 @@ export function wordHtmlToBlocks(html: string): string {
       if (!top) {
         openList(ordered, level);
       } else if (level > top.level) {
+        // A nested list opens inside the current item, which stays open.
         openList(ordered, level);
       } else {
-        while (stack.length > 0 && stack[stack.length - 1]!.level > level) closeList(true);
-        if (stack.length === 0) openList(ordered, level);
-        else closeItem();
+        while (stack.length > 0 && stack[stack.length - 1]!.level > level) closeList();
+        const current = stack[stack.length - 1];
+        if (!current) openList(ordered, level);
+        else if (current.level < level) openList(ordered, level); // a skipped depth
+        else if (current.ordered !== ordered) {
+          // A bulleted run then a numbered one is two lists, not one.
+          closeList();
+          openList(ordered, level);
+        } else if (current.itemOpen) {
+          out.push("</li>");
+          current.itemOpen = false;
+        }
       }
-      out.push(`<li>${body}`);
-      itemOpen = true;
+      openItem(body);
     } else {
       closeLists();
       out.push(/MsoTitle/i.test(attrs) ? `<h1>${stripWordArtifacts(inner)}</h1>` : `<p>${stripWordArtifacts(inner)}</p>`);

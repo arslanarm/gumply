@@ -44,6 +44,29 @@ describe("pasted Word HTML → headings and lists (#t5pdaztb)", () => {
       "<ul><li>Top<ul><li>Nested</li></ul></li><li>Back</li></ul>",
     );
   });
+
+  const bullet = (level: number, text: string) =>
+    `<p class=MsoListParagraph style='mso-list:l0 level${level} lfo1'><span>·<span>&nbsp;</span></span>${text}</p>`;
+  const numbered = (level: number, number: number, text: string) =>
+    `<p class=MsoListParagraph style='mso-list:l0 level${level} lfo1'><span>${number}.<span>&nbsp;</span></span>${text}</p>`;
+
+  it("starts a new list when the marker turns from bullets to numbers at the same level", () => {
+    expect(wordHtmlToBlocks(bullet(1, "Apples") + bullet(1, "Pears") + numbered(1, 1, "Wash") + numbered(1, 2, "Dry"))).toBe(
+      "<ul><li>Apples</li><li>Pears</li></ul><ol><li>Wash</li><li>Dry</li></ol>",
+    );
+  });
+
+  it("keeps that switch inside the parent item when nested", () => {
+    expect(wordHtmlToBlocks(bullet(1, "P") + bullet(2, "B") + numbered(2, 1, "N"))).toBe(
+      "<ul><li>P<ul><li>B</li></ul><ol><li>N</li></ol></li></ul>",
+    );
+  });
+
+  it("nests a list when a depth is skipped (1 → 3 → 2)", () => {
+    expect(wordHtmlToBlocks(bullet(1, "P") + bullet(3, "Deep") + bullet(2, "Mid"))).toBe(
+      "<ul><li>P<ul><li>Deep</li></ul><ul><li>Mid</li></ul></li></ul>",
+    );
+  });
 });
 
 describe("pasted HTML tables → GFM (#y5iqswjf)", () => {
