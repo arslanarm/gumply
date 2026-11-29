@@ -318,4 +318,42 @@ test.describe('sidebar rename focus (#78iuh2u8)', () => {
     await page.keyboard.press('Enter');
     await expect(row).toBeFocused();
   });
+
+  test('a rename that changes the id keeps focus on the renamed row', async ({ page, vault }) => {
+    await vault.seed([{ title: 'Alpha' }, { title: 'Beta' }]);
+    await page.goto(`/${hashOf('Alpha')}`);
+    const row = page.getByTestId('page-item-Alpha');
+    await expect(row).toBeVisible();
+    await row.focus();
+    await page.keyboard.press('F2');
+    const input = page.getByTestId('page-rename-input-Alpha');
+    await expect(input).toBeFocused();
+    await input.fill('Alpha renamed');
+    await page.keyboard.press('Enter');
+
+    // The row remounts under the new id; focus follows it, and arrows work.
+    const renamed = page.getByTestId('page-item-Alpha renamed');
+    await expect(renamed).toBeVisible({ timeout: 10_000 });
+    await expect(renamed).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByTestId('page-item-Beta')).toBeFocused();
+  });
+
+  test('a refused rename leaves focus on the row and never steals it later', async ({ page, vault }) => {
+    await vault.seed([{ title: 'Pantry' }, { title: 'Notes' }]);
+    await page.goto(`/${hashOf('Notes')}`);
+    const row = page.getByTestId('page-item-Notes');
+    await row.focus();
+    await page.keyboard.press('F2');
+    const input = page.getByTestId('page-rename-input-Notes');
+    await input.fill('Pantry');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('alert')).toContainText('already used');
+    await expect(row).toBeFocused();
+
+    // The pending focus is gone: a later render can't move focus back to it.
+    await page.getByTestId('sidebar-search').focus();
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId('sidebar-search')).toBeFocused();
+  });
 });
