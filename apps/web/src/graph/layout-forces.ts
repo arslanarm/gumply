@@ -60,6 +60,11 @@ export interface LayoutInput {
   links: Uint32Array;
   /** A node held at the origin (the local graph's page), or -1. */
   pinned: number;
+  /**
+   * #9ig2rdw5: 1 for a node the user pinned: it stays at its x/y and the rest is laid out around it. Absent (or
+   * empty) when nothing is pinned.
+   */
+  fixed?: Uint8Array;
   chargeStrength: number;
   centerStrengthX: number;
   centerStrengthY: number;
@@ -149,6 +154,15 @@ export function createLayout(input: LayoutInput): Layout {
     }
     nodes[i] = node;
   }
+  if (input.fixed && input.fixed.length === count) {
+    for (let i = 0; i < count; i += 1) {
+      const node = nodes[i]!;
+      if (input.fixed[i] && node.x !== undefined && node.y !== undefined) {
+        node.fx = node.x;
+        node.fy = node.y;
+      }
+    }
+  }
   if (input.pinned >= 0 && input.pinned < count) {
     nodes[input.pinned]!.fx = 0;
     nodes[input.pinned]!.fy = 0;
@@ -203,17 +217,24 @@ export function createLayout(input: LayoutInput): Layout {
  * continues from where it is instead of jumping) and links as index pairs.
  */
 export function layoutInputFor(
-  nodes: ReadonlyArray<{ id: string; x?: number; y?: number }>,
+  nodes: ReadonlyArray<{ id: string; x?: number; y?: number; fx?: number | null; fy?: number | null }>,
   links: ReadonlyArray<{ source: string; target: string }>,
   options: { centerId: string | null; width: number; height: number; reducedMotion: boolean; forces?: GraphForces },
 ): LayoutInput {
   const index = new Map<string, number>();
   const x = new Float32Array(nodes.length);
   const y = new Float32Array(nodes.length);
+  // #9ig2rdw5: pages the user pinned (fx/fy set) are fixed where they are pinned.
+  let fixed: Uint8Array | undefined;
   nodes.forEach((node, i) => {
     index.set(node.id, i);
-    x[i] = Number.isFinite(node.x) ? (node.x as number) : Number.NaN;
-    y[i] = Number.isFinite(node.y) ? (node.y as number) : Number.NaN;
+    const held = options.centerId === null && Number.isFinite(node.fx) && Number.isFinite(node.fy);
+    if (held) {
+      fixed ??= new Uint8Array(nodes.length);
+      fixed[i] = 1;
+    }
+    x[i] = held ? (node.fx as number) : Number.isFinite(node.x) ? (node.x as number) : Number.NaN;
+    y[i] = held ? (node.fy as number) : Number.isFinite(node.y) ? (node.y as number) : Number.NaN;
   });
   const pairs = new Uint32Array(links.length * 2);
   let used = 0;
@@ -229,6 +250,7 @@ export function layoutInputFor(
     y,
     links: pairs.subarray(0, used),
     pinned: options.centerId === null ? -1 : (index.get(options.centerId) ?? -1),
+    ...(fixed ? { fixed } : {}),
     ...forceStrengths(nodes.length, { local: options.centerId !== null, width: options.width, height: options.height, forces: options.forces }),
     reducedMotion: options.reducedMotion,
     stream: streamsPositions(nodes.length, options.reducedMotion),

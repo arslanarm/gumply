@@ -23,6 +23,8 @@ import {
   type GhostNode,
 } from "./graph-model.js";
 import { useGraphSettings } from "./graph-settings.js";
+import { useGraphPins, type PinPosition } from "./graph-pins.js";
+import { UndoToast } from "../components/UndoToast.js";
 import { normaliseIcon } from "./emoji-sprites.js";
 import { usePrefersReducedMotion } from "./use-reduced-motion.js";
 import "./graph.css";
@@ -95,6 +97,21 @@ export function GraphView({ highlightId, onOpenPage, onCreatePage, onNewPage, ta
   };
   const [controlsOpen, setControlsOpen] = useState(false);
   const [listMode, setListMode, listModeReady] = useGraphListMode("global");
+  // #9ig2rdw5: pages dragged into place stay there.
+  const pins = useGraphPins();
+  // Stored as "let go" so a fresh vault keeps dropped pages (the default, pending @plony's view).
+  const [releaseOnDrop, setReleaseOnDrop] = useVaultFlag("graph-release-on-drop");
+  const [relayout, setRelayout] = useState(0);
+  /** Unpin all / Reset layout: the pins as they were, for Undo. */
+  const [pinsUndo, setPinsUndo] = useState<{ message: string; pins: ReadonlyMap<string, PinPosition> } | null>(null);
+  const dropPins = (reset: boolean) => {
+    if (!pins) return;
+    const before = new Map(pins.positions);
+    pins.clear();
+    if (reset) setRelayout((n) => n + 1);
+    if (before.size > 0) setPinsUndo({ message: t(reset ? "graph.pinsReset" : "graph.pinsCleared", { count: before.size }), pins: before });
+  };
+  const dismissPinsUndo = useCallback(() => setPinsUndo(null), []);
   // #yy347xgi (4): a search dims the rest instead of hiding it (opt-in; isolate stays the default, @lead).
   const [showRest, setShowRest] = useVaultFlag("graph-show-rest");
   const [fitRequest, setFitRequest] = useState<{ ids: ReadonlySet<string>; n: number } | null>(null);
@@ -443,6 +460,9 @@ export function GraphView({ highlightId, onOpenPage, onCreatePage, onNewPage, ta
               spotlight={spotlight}
               fitRequest={fitRequest}
               onLeave={() => filterRef.current?.focus()}
+              pins={pins}
+              pinOnDrop={!releaseOnDrop}
+              relayout={relayout}
               onCreatePage={(title) => {
                 const ghost = (drawn ?? filtered).ghosts.find(
                   (candidate) => candidate.title.toLowerCase() === title.toLowerCase(),
@@ -450,12 +470,24 @@ export function GraphView({ highlightId, onOpenPage, onCreatePage, onNewPage, ta
                 if (ghost) createGhost(ghost);
               }}
             />
-            <p className="graph-hint">{t("graph.hint")}</p>
+            <p className="graph-hint">{t(pins ? "graph.hintPins" : "graph.hint")}</p>
           </>
         ) : null}
 
         {controlsOpen && settings && status === "ready" && hasPages ? (
-          <GraphControls settings={settings} listMode={listMode} usedColors={tagColors} onChange={(next: GraphSettings) => updateSettings(next)} onClose={() => setControlsOpen(false)} />
+          <GraphControls settings={settings} listMode={listMode} usedColors={tagColors} pinnedCount={pins?.positions.size ?? 0} onResetLayout={pins ? () => dropPins(true) : undefined} onUnpinAll={() => dropPins(false)} pinOnDrop={!releaseOnDrop} onPinOnDropChange={(on) => setReleaseOnDrop(!on)} onChange={(next: GraphSettings) => updateSettings(next)} onClose={() => setControlsOpen(false)} />
+        ) : null}
+
+        {pinsUndo ? (
+          <UndoToast
+            key={pinsUndo.message + pinsUndo.pins.size}
+            message={pinsUndo.message}
+            icon="pin"
+            onDismiss={dismissPinsUndo}
+            onUndo={() => {
+              pins?.restore(pinsUndo.pins);
+            }}
+          />
         ) : null}
 
         {legendOpen && !listMode && status === "ready" && hasPages ? (

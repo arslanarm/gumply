@@ -61,6 +61,21 @@
     "emptyHintAfter": ".",
     "filterEmpty": "No pages match this filter.",
     "hint": "Scroll to zoom · drag to move · click to open",
+    "pinsCleared_one": "{{count}} page unpinned",
+    "pinsCleared_few": "{{count}} pages unpinned",
+    "pinsCleared_many": "{{count}} pages unpinned",
+    "pinsCleared_other": "{{count}} pages unpinned",
+    "pinsReset_one": "Layout reset: {{count}} page unpinned",
+    "pinsReset_few": "Layout reset: {{count}} pages unpinned",
+    "pinsReset_many": "Layout reset: {{count}} pages unpinned",
+    "pinsReset_other": "Layout reset: {{count}} pages unpinned",
+    "nodeMenu": {
+      "label": "Actions for {{title}}",
+      "open": "Open",
+      "pin": "Pin here",
+      "unpin": "Unpin"
+    },
+    "hintPins": "Scroll to zoom · drag a page to pin it there · right-click a page to unpin it · click to open",
     "legendPage": "solid = page",
     "legendBoard": "square = whiteboard",
     "legendGhost": "dashed = not created yet",
@@ -103,6 +118,14 @@
       "forceValue": "{{percent}}%",
       "forceValueDefault": "{{percent}}% (default)",
       "forcesReset": "Reset forces",
+      "layoutReset": "Reset layout",
+      "pinOnDrop": "Keep dragged pages where I drop them",
+      "pinnedNone": "No pages pinned",
+      "pinnedCount_one": "{{count}} page pinned",
+      "pinnedCount_few": "{{count}} pages pinned",
+      "pinnedCount_many": "{{count}} pages pinned",
+      "pinnedCount_other": "{{count}} pages pinned",
+      "unpinAll": "Unpin all",
       "forcesHint": "100% is Gumply's own layout. A change re-arranges the graph when you let go of the slider."
     },
     "legendAttachment": "Attachment",
@@ -120,7 +143,10 @@
     "legendNoTag": "No tag",
     "depth": "Depth",
     "roleDescription": "graph",
-    "keysHint": "Arrow keys: nearest page · [ and ]: linked pages · Enter: open · + − 0: zoom · Escape: leave. Or switch to List for a plain list."
+    "keysHint": "Arrow keys: nearest page · [ and ]: linked pages · Enter: open · P: pin or unpin · Shift+F10: page menu · + − 0: zoom · Escape: leave. Or switch to List for a plain list.",
+    "pinnedSpoken": "pinned",
+    "pinnedNowSpoken": "{{title}} pinned",
+    "unpinnedSpoken": "{{title}} unpinned"
   },
   "sidebar": {
     "hide": "Hide sidebar",

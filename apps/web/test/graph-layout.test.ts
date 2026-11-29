@@ -85,6 +85,28 @@ describe("graph layout off the main thread (#g95wkd9y)", () => {
     expect([x[1], y[1]]).toEqual([0, 0]);
   });
 
+  it("#9ig2rdw5: a page the user pinned stays put, and its neighbours are laid out around it, not where they were", () => {
+    const { nodes, links } = graph(400);
+    // Page 0 pinned far out to the right; its cluster (Pages 0–19) links to it.
+    const pinnedAt = { fx: 3000, fy: 0 };
+    const withPin = nodes.map((node, i) => (i === 0 ? { ...node, ...pinnedAt } : node));
+    const built = layoutInputFor(withPin, links, { centerId: null, width: 1200, height: 800, reducedMotion: false });
+    expect(built.fixed?.[0]).toBe(1);
+    expect(built.fixed?.[1]).toBe(0);
+    const layout = createLayout(built);
+    while (!layout.tick());
+    const { x, y } = layout.positions();
+    expect([x[0], y[0]]).toEqual([3000, 0]);
+    // Its direct neighbours (Pages 1, 3, 7) are pulled out towards it, well right of the rest of the graph.
+    let rest = 0;
+    for (let i = 20; i < 400; i += 1) rest = Math.max(rest, x[i]!);
+    for (const i of [1, 3, 7]) expect(x[i]!).toBeGreaterThan(rest);
+
+    // Nothing pinned: no `fixed` at all. The local graph ignores pins (its own page is held at the centre).
+    expect(layoutInputFor(nodes, links, { centerId: null, width: 1200, height: 800, reducedMotion: false }).fixed).toBeUndefined();
+    expect(layoutInputFor(withPin, links, { centerId: "Page 5", width: 300, height: 900, reducedMotion: false }).fixed).toBeUndefined();
+  });
+
   it("a re-run from the current positions doesn't jump (a filter change, or the threshold crossed)", () => {
     // Settle once, then start again from those positions, as GraphCanvas does.
     // The layout code doesn't depend on the threshold: 400 nodes test the same thing.

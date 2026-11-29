@@ -80,7 +80,7 @@ export function GraphList(props: {
  */
 let vaultPathPromise: Promise<string> | null = null;
 let vaultPathKnown: string | null = null;
-function vaultPath(): Promise<string> {
+export function vaultPath(): Promise<string> {
   if (vaultPathKnown === null && startupVaultPath !== null) vaultPathKnown = startupVaultPath;
   if (vaultPathKnown !== null) return Promise.resolve(vaultPathKnown);
   vaultPathPromise ??= api.health().then(
