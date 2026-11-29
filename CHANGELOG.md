@@ -2,6 +2,17 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 0.9.8: a new property is never lost, and heading links come out right (2026-11-29)
+
+A small fix release for 0.9.7, recommended for everyone on 0.9.
+
+**Fixed**
+- **A property added right after typing could be lost.** If you added a property a moment after typing in the page, or right after changing the page's icon, the property could vanish from the page and its file while the header still said "Saved". Now it is kept.
+- **A stray letter in front of a heading link.** Typing `[[Page#` and the start of a heading quickly, then picking the heading while its list was still loading, could leave the last letter you typed in front of the link (`i[[Page#Heading]]`). Now the link replaces everything you typed, and a pick from a list that no longer matches what you typed changes nothing.
+
+**Quality**
+- Each fix has a test that fails on 0.9.7 and passes on 0.9.8; two release-branch tests were made stricter.
+
 ## 0.9.7: edits from other apps and sync tools are never written over (2026-11-27)
 
 A fix release, recommended for everyone on 0.9, especially if you edit the same notes in another app or sync the vault between devices.
