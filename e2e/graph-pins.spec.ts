@@ -85,10 +85,14 @@ test('#9ig2rdw5: with "Keep dragged pages where I drop them" off, a dropped page
   const box = (await canvas.boundingBox())!;
   const target = { x: box.x + box.width * 0.1, y: box.y + box.height * 0.15 };
   await drag(page, 'Gamma', target);
-  await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
-  const settled = await at(page, 'Gamma');
-  // A pinned drop holds within 3 px (the case above); this one is let go and pulled back in (~20 px here).
-  expect(Math.hypot(settled.x - target.x, settled.y - target.y)).toBeGreaterThan(8);
+  // A pinned drop holds within 3 px (the case above); this one is let go and pulled back in (~20 px here). Polled:
+  // right after the release the engine may still read "stopped" from before it, with nothing moved yet.
+  await expect
+    .poll(async () => {
+      const now = await at(page, 'Gamma');
+      return Math.hypot(now.x - target.x, now.y - target.y);
+    }, { timeout: 10_000 })
+    .toBeGreaterThan(8);
   await openForces(page);
   await expect(page.getByTestId('graph-pins-count')).toHaveText('No pages pinned');
 });

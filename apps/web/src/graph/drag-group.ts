@@ -61,6 +61,18 @@ export function linksOutsideGroup(index: LinkIndex, group: readonly number[]): U
   return outside;
 }
 
+/**
+ * Repulsion among the group only: the anchors outside it (often thousands, around a hub) are fixed, so pushing them
+ * is wasted, and a quadtree over them was most of a drag frame (a profile: ~26%). The group is the sim's first
+ * `movable` nodes.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function groupOnly(force: any, movable: number): any {
+  const wrapped = (alpha: number) => force(alpha);
+  wrapped.initialize = (nodes: unknown[], ...rest: unknown[]) => force.initialize(nodes.slice(0, movable), ...rest);
+  return wrapped;
+}
+
 interface Placed {
   x?: number;
   y?: number;
@@ -139,7 +151,7 @@ export function createDragSimulation(
     .alphaDecay(0.05)
     .velocityDecay(0.38)
     .force("link", forceLink(links).id((node: SimNode) => node.index).distance(strengths.linkDistance).strength(strengths.linkStrength))
-    .force("charge", forceManyBody().strength(strengths.chargeStrength).distanceMax(strengths.chargeDistanceMax));
+    .force("charge", groupOnly(forceManyBody().strength(strengths.chargeStrength).distanceMax(strengths.chargeDistanceMax), movable));
   let released = false;
   let ticks = 0;
   return {
