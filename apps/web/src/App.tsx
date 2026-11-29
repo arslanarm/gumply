@@ -170,6 +170,13 @@ interface PendingHeading {
   heading: string;
 }
 
+/** #rfg9y92w: a Ctrl+K body match to reveal in the page about to open. */
+interface PendingReveal {
+  pageId: PageId;
+  query: string;
+  token: number;
+}
+
 /**
  * Create a board file; with a template (spec/v0-6 §D) its content is saved
  * right after, so the file is a normal `.canvas` named after the template.
@@ -357,6 +364,8 @@ export function App() {
   const [backlinks, setBacklinks] = useState<Backlink[]>([]);
   const [backlinksLoading, setBacklinksLoading] = useState(false);
   const [pendingHeading, setPendingHeading] = useState<PendingHeading | null>(null);
+  const [pendingReveal, setPendingReveal] = useState<PendingReveal | null>(null);
+  const revealToken = useRef(0);
 
   const selectedRef = useRef<PageId | null>(selectedId);
   // #snuin2ja: the current command runner (desktop menu events arrive outside render).
@@ -1344,6 +1353,7 @@ export function App() {
     (id: PageId) => {
       setAutoFocusTitle(true);
       setPendingHeading(null);
+      setPendingReveal(null);
       setDeletedOnDisk(null);
       if (window.innerWidth <= 900) setSidebarOpen(false);
       if (id === selectedRef.current) {
@@ -1685,8 +1695,20 @@ export function App() {
 
   /** D13: open a result from the quick switcher. */
   const openSearchResult = useCallback(
-    (id: PageId) => {
+    (id: PageId, revealText?: string) => {
       dismissSearch();
+      // #rfg9y92w: a body match opens at its phrase (a page only: a board or
+      // base has no text to scroll to).
+      const reveal =
+        revealText && revealText.length > 0 && !isBaseId(id) && !isBoardId(id)
+          ? { pageId: id, query: revealText, token: (revealToken.current += 1) }
+          : null;
+      const scheduleClear = (pending: PendingReveal) => {
+        window.setTimeout(
+          () => setPendingReveal((current) => (current?.token === pending.token ? null : current)),
+          4000,
+        );
+      };
       // #ifcn6pvx: the palette gives focus to what it opened, never to <body>
       // (where the next Tab went into the sidebar tree). A board focuses its
       // canvas when ready (handleBoardReady); a base its first control.
@@ -1694,15 +1716,26 @@ export function App() {
       else if (!isBoardId(id)) {
         const controls = editorControls.current;
         if (id === selectedRef.current && controls?.pageId === id) {
+          if (reveal) {
+            // Already open: reveal here instead of restoring the old caret.
+            setPendingReveal(reveal);
+            scheduleClear(reveal);
+            return;
+          }
           // The page that is open: back into it at its caret, as Esc does. No
           // reload (that's a tree re-click's job): it would reset the caret.
           const selection = controls.getSelection();
           window.requestAnimationFrame(() => (selection ? controls.focusAt(selection.to) : controls.focusBody()));
           return;
         }
-        paletteFocus.current = { id, until: Date.now() + 3000 };
+        // A reveal sets its own caret; the remembered caret would fight it.
+        if (!reveal) paletteFocus.current = { id, until: Date.now() + 3000 };
       }
       handleOpen(id);
+      if (reveal) {
+        setPendingReveal(reveal);
+        scheduleClear(reveal);
+      }
     },
     [dismissSearch, handleOpen, rememberCaret],
   );
@@ -3149,6 +3182,8 @@ export function App() {
                         : null
                     }
                     onHeadingResult={handleHeadingResult}
+                    revealText={pendingReveal && pendingReveal.pageId === page.id ? pendingReveal.query : null}
+                    revealToken={pendingReveal?.token}
                     onAttachmentError={setActionError}
                     onExitTop={handleExitTop}
                     onCreateBoard={createBoardForLink}

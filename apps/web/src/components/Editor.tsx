@@ -42,6 +42,7 @@ import { setDatabaseCreator } from "../editor/base-embed/actions.js";
 import { linkTargetFor } from "@gumply/core";
 import { PageEmbed } from "../editor/page-embed/node.js";
 import { BlockIdChips } from "../editor/page-embed/block-ids.js";
+import { clearSearchReveal, revealSearchMatch, SearchReveal, SEARCH_REVEAL_MS } from "../editor/search-reveal.js";
 import { setTagOpener, TagChips } from "../editor/tag-chip.js";
 import { PlainSplitBold, PlainSplitItalic, PlainSplitStrike } from "../editor/plain-new-line.js";
 import { Highlight, InnermostCode } from "../editor/highlight.js";
@@ -168,6 +169,10 @@ export interface EditorProps {
   onCreateLink: (title: string) => void;
   headingToReveal?: string | null;
   onHeadingResult?: (found: boolean) => void;
+  /** #rfg9y92w: a Ctrl+K body match to scroll to, highlight and put the caret at. */
+  revealText?: string | null;
+  /** Bumped for every open, so the same phrase can be revealed again. */
+  revealToken?: number;
   onAttachmentError?: (message: string) => void;
   /** ArrowUp / Backspace at the very start of the body: go to the title. */
   onExitTop?: () => void;
@@ -263,6 +268,8 @@ export function Editor({
   onCreateLink,
   headingToReveal,
   onHeadingResult,
+  revealText,
+  revealToken,
   onAttachmentError,
   onExitTop,
   onCreateBoard,
@@ -872,6 +879,7 @@ export function Editor({
       PageEmbed,
       TagChips,
       BlockIdChips,
+      SearchReveal,
       Highlight,
       ...ColorMarks,
       LinkShortcut,
@@ -1180,6 +1188,18 @@ export function Editor({
     }
     onHeadingResultRef.current?.(true);
   }, [editor, headingToReveal]);
+
+  // A body match opened from Ctrl+K (#rfg9y92w): scroll to it, put the caret
+  // at its start and mark it briefly. A decoration only, so nothing is saved.
+  useEffect(() => {
+    if (!editor || !revealText) return;
+    if (!revealSearchMatch(editor, revealText)) return;
+    const timer = window.setTimeout(() => clearSearchReveal(editor), SEARCH_REVEAL_MS);
+    return () => {
+      window.clearTimeout(timer);
+      clearSearchReveal(editor);
+    };
+  }, [editor, revealText, revealToken]);
 
   return (
     <div className={`editor-host${readOnly ? " is-read-only" : ""}`}>
