@@ -68,6 +68,20 @@ export function splitMixedTaskLists(root: Element): void {
   for (const list of lists) splitList(list);
 }
 
+/**
+ * markdown-it-task-lists drops the three characters of `[ ]`/`[x]`, keeping
+ * the space that separated them from the text. A file's block parse trims that
+ * leading space, but a paste keeps whitespace, so `- [ ] one` was written back
+ * as `- [ ]  one` (two spaces) after one save. Drop the one separator space.
+ */
+export function trimTaskItemSeparator(root: Element): void {
+  for (const item of root.querySelectorAll('.task-list-item, [data-type="taskItem"]')) {
+    const text = item.ownerDocument.createTreeWalker(item, NodeFilter.SHOW_TEXT).nextNode();
+    const value = text?.nodeValue ?? "";
+    if (value.startsWith(" ")) text!.nodeValue = value.slice(1);
+  }
+}
+
 export const MarkdownTaskListFix = Extension.create({
   name: "markdownTaskListFix",
   // Runs after the node extensions' markdown updateDOM (priority 100).
@@ -77,7 +91,10 @@ export const MarkdownTaskListFix = Extension.create({
     return {
       markdown: {
         parse: {
-          updateDOM: (element: Element) => splitMixedTaskLists(element),
+          updateDOM: (element: Element) => {
+            trimTaskItemSeparator(element);
+            splitMixedTaskLists(element);
+          },
         },
       },
     };

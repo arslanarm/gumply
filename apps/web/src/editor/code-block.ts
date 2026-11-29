@@ -151,7 +151,13 @@ export const NotionCodeBlock = CodeBlock.extend({
         const { editor } = props;
         const { state } = editor;
         const { $from, empty } = state.selection;
-        if (empty && $from.parent.type === this.type && convertTypedLanguage(editor, this.type)) return true;
+        if (empty && $from.parent.type === this.type) {
+          if (convertTypedLanguage(editor, this.type)) return true;
+          // Enter right after the fence has made an empty block: keep the
+          // caret on the first line instead of opening an empty one, which
+          // would be saved as a blank line under the fence.
+          if (dismissEmptyFreshFence(editor)) return true;
+        }
         // Keep the indent of the current line (#zyyce7rj); unindented lines
         // fall through to the default, which keeps the triple-Enter exit.
         if (editor.view.state.selection.$from.parent.type === this.type) {
@@ -251,6 +257,19 @@ function fenceInputRule(find: RegExp, type: NodeType): InputRule {
       return undefined;
     },
   });
+}
+
+/**
+ * Enter in the empty block a just-typed fence made: confirm the block without
+ * opening a new line, and stop treating its first line as a language slot.
+ */
+function dismissEmptyFreshFence(editor: Editor): boolean {
+  const { state } = editor;
+  const { $from } = state.selection;
+  if (freshFenceKey.getState(state) !== $from.before()) return false;
+  if ($from.parent.content.size !== 0) return false;
+  editor.view.dispatch(state.tr.setMeta(freshFenceKey, null));
+  return true;
 }
 
 /** ```python + Enter: the word typed in a brand-new block is its language. */
