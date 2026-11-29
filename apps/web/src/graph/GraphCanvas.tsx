@@ -405,7 +405,7 @@ export function GraphCanvas({
    * #9ig2rdw5: a drag on a worker-laid (big) graph: the group it moves, the links that stay in the cached picture
    * (neither end in the group), the group's own simulation and its frame loop. Null otherwise.
    */
-  const bigDragRef = useRef<{ token: number; outside: Uint8Array; moving: Set<string>; sim: DragSimulation; frame: number } | null>(null);
+  const bigDragRef = useRef<{ token: number; outside: Uint8Array; inside: Uint8Array; sim: DragSimulation; frame: number } | null>(null);
   const bigDragTokens = useRef(0);
   /** #9ig2rdw5: the page menu (right-click on a page), where it opens. */
   const [nodeMenu, setNodeMenu] = useState<{ id: string; x: number; y: number; fromKeyboard?: boolean } | null>(null);
@@ -518,9 +518,12 @@ export function GraphCanvas({
   const linkVisible = useCallback(
     (link: LinkObject<CanvasNode, GraphLink>) => {
       if (gestureRef.current) return false;
-      // #9ig2rdw5: a big graph's drag: the moving group's links are drawn live, the rest is in the picture.
-      const big = bigDragRef.current;
-      if (big) return big.moving.has(endpointId(link.source)) || big.moving.has(endpointId(link.target));
+      // #9ig2rdw5: a big graph's drag: the group's links are painted in one batch on top of the picture (see
+      // onFramePre); force-graph draws only the dragged page's own, highlighted.
+      if (bigDragRef.current) {
+        const dragged = hoveredRef.current;
+        return dragged !== null && (endpointId(link.source) === dragged || endpointId(link.target) === dragged);
+      }
       if (!linkLayerOn()) return true;
       const hovered = hoveredRef.current;
       if (hovered === null) return false;
@@ -1647,8 +1650,8 @@ export function GraphCanvas({
     const { width, height } = sizeRef.current;
     const strengths = forceStrengths(index.nodes.length, { local: false, width, height, forces: forcesRef.current });
     const sim = createDragSimulation(index, group, { ...strengths, chargeDistanceMax: LAYOUT_SETTINGS.chargeDistanceMax });
-    const moving = new Set(group.map((i) => String((index.nodes[i] as { id?: string }).id)));
-    const big = { token: (bigDragTokens.current += 1), outside: linksOutsideGroup(index, group), moving, sim, frame: 0 };
+    const outside = linksOutsideGroup(index, group);
+    const big = { token: (bigDragTokens.current += 1), outside, inside: outside.map((bit) => 1 - bit), sim, frame: 0 };
     bigDragRef.current = big;
     const step = (): void => {
       if (bigDragRef.current !== big) return;
@@ -1763,6 +1766,18 @@ export function GraphCanvas({
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.drawImage(layer, 0, 0);
       ctx.restore();
+      // #9ig2rdw5: the moving group's links, live, in one batch (one stroke each for plain and dashed links).
+      const big = bigDragRef.current;
+      if (big) {
+        paintRestingLinks(ctx, currentLinkIndex(), {
+          color: faded ? linkPaint.faded : linkPaint.idle,
+          widthCss: restingLinkWidth(dpr),
+          scale,
+          dash: GHOST_LINK_DASH,
+          view: visibleGraphRect(transform, width, height),
+          only: big.inside,
+        });
+      }
       // The faded picture, ahead of the first hover.
       if (!layers.faded && !layers.idleJob && !layers.idleOnly) {
         const wanted = key;
