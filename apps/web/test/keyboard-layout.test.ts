@@ -10,7 +10,7 @@ describe("mapKeyboardLayout", () => {
 
   it("maps back from Latin to Russian too", () => {
     expect(mapKeyboardLayout("Ghbdtn")).toBe("Привет");
-    expect(mapKeyboardLayout("ghbdtn, dtyf")).toBe("привет, вена");
+    expect(mapKeyboardLayout("ghbdtn dtyf")).toBe("привет вена");
   });
 
   it("maps the punctuation keys both ways", () => {
