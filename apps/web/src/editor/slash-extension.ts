@@ -21,6 +21,9 @@ export interface SlashHandlers {
 }
 
 export function createSlashExtension(handlers: { current: SlashHandlers }) {
+  // #vcbjketm: Escape dismisses this suggestion until its run ends. Without it
+  // the plugin stays active across spaces and the next keystroke reopens it.
+  let dismissedFrom: number | null = null;
   return Extension.create({
     name: "slashMenu",
 
@@ -38,14 +41,33 @@ export function createSlashExtension(handlers: { current: SlashHandlers }) {
           command: ({ editor, range, props }) => {
             props.run(editor, range);
           },
-          render: () => ({
+          render: () => {
             // #vcbjketm: no match closes the menu; while the suggestion stays
             // open (`/` then ordinary words) it must not hang over the text.
-            onStart: (props) => (props.items.length > 0 ? handlers.current.onStart(props) : handlers.current.onExit()),
-            onUpdate: (props) => (props.items.length > 0 ? handlers.current.onUpdate(props) : handlers.current.onExit()),
-            onKeyDown: (props) => handlers.current.onKeyDown(props),
-            onExit: () => handlers.current.onExit(),
-          }),
+            const show = (props: SuggestionProps<SlashItem>, handler: (props: SuggestionProps<SlashItem>) => void) => {
+              if (dismissedFrom === props.range.from || props.items.length === 0) handlers.current.onExit();
+              else handler(props);
+            };
+            return {
+              onStart: (props) => show(props, handlers.current.onStart),
+              onUpdate: (props) => show(props, handlers.current.onUpdate),
+              onKeyDown: (props) => {
+                // #vcbjketm: Escape keeps this suggestion closed for the rest
+                // of the run (the plugin is still active over the line).
+                if (props.event.key === "Escape") {
+                  dismissedFrom = props.range.from;
+                  handlers.current.onExit();
+                  return true;
+                }
+                return handlers.current.onKeyDown(props);
+              },
+              // The run ended (a new line, a deleted trigger…): Escape no longer sticks.
+              onExit: () => {
+                dismissedFrom = null;
+                handlers.current.onExit();
+              },
+            };
+          },
         }),
       ];
     },

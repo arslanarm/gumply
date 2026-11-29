@@ -537,6 +537,10 @@ export const SLASH_ITEMS: SlashItem[] = [
 
 /** Case-insensitive filter over title, key and keywords, preserving order. */
 export function filterSlashItems(items: readonly SlashItem[], query: string): SlashItem[] {
+  // #vcbjketm: a query that starts with a space is prose, not a command ("A / B",
+  // "Either / or"): the slash is punctuation, so nothing matches. A trailing
+  // space is just a name being typed ("page ").
+  if (/^\s/.test(query)) return [];
   const needle = query.trim().toLowerCase();
   if (needle.length === 0) return [...items];
 

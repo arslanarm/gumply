@@ -72,8 +72,9 @@ describe("filterSlashItems", () => {
     expect(keys(filterSlashItems(SLASH_ITEMS, "attachment"))).toEqual(["image", "file"]);
   });
 
-  it("is case-insensitive and trims the query", () => {
-    expect(keys(filterSlashItems(SLASH_ITEMS, "  CODE "))).toEqual(["code"]);
+  it("is case-insensitive and trims a trailing space", () => {
+    // A leading space is prose (#vcbjketm), so only the trailing one is trimmed.
+    expect(keys(filterSlashItems(SLASH_ITEMS, "CODE "))).toEqual(["code"]);
   });
 
   it("returns nothing for unknown queries", () => {
@@ -89,6 +90,14 @@ describe("filterSlashItems", () => {
     expect(keys(filterSlashItems(SLASH_ITEMS, "embed existing board"))).toEqual(["embed-whiteboard"]);
     expect(keys(filterSlashItems(SLASH_ITEMS, "page template"))).toEqual(["page-template"]);
     expect(keys(filterSlashItems(SLASH_ITEMS, "2 columns"))).toEqual(["columns-2"]);
+  });
+
+  it("treats a query that starts with whitespace as prose (#vcbjketm)", () => {
+    // "A / B": the space right after "/" means the slash is punctuation.
+    expect(filterSlashItems(SLASH_ITEMS, " b")).toEqual([]);
+    expect(filterSlashItems(SLASH_ITEMS, " or this")).toEqual([]);
+    // A trailing space is still a query being typed.
+    expect(keys(filterSlashItems(SLASH_ITEMS, "page "))).toEqual(["page-preview", "page-template"]);
   });
 
   it("ranks a name that starts with the query above one that only contains it (#vcbjketm)", () => {

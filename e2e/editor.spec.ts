@@ -162,6 +162,39 @@ test.describe('editor', () => {
     await page.keyboard.type(' qq');
     await expect(menu).toHaveCount(0);
     await expect(body).toContainText('/xyz qq');
+    // The hidden suggestion doesn't swallow Enter: it makes a new paragraph.
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('next');
+    await expect(body.locator('p').last()).toHaveText('next');
+  });
+
+  test('a slash after a space in ordinary text stays prose (#vcbjketm)', async ({ page, vault }) => {
+    const { body } = await openPage(page, vault, 'Prose slash');
+    await page.keyboard.type('A / B');
+    const menu = page.getByTestId('slash-menu');
+    // A leading space is prose, not a query: no menu over "B".
+    await expect(menu).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('next');
+    await expect(body.locator('p').last()).toHaveText('next');
+    await expect(body).toContainText('A / B');
+    await expect(body.locator('ul, ol')).toHaveCount(0);
+  });
+
+  test('Escape dismisses the slash menu for the rest of that suggestion (#vcbjketm)', async ({ page, vault }) => {
+    const { body } = await openPage(page, vault, 'Escape slash');
+    await page.keyboard.type('/');
+    const menu = page.getByTestId('slash-menu');
+    await expect(menu).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    // Typing on must not bring it back for the same "/" ("to" matched To-do).
+    await page.keyboard.type('to');
+    await expect(menu).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('next');
+    await expect(body).toContainText('/to');
+    await expect(body.locator('p').last()).toHaveText('next');
   });
 
   test('markdown from the API renders and edits round-trip to disk', async ({
