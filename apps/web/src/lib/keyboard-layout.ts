@@ -6,6 +6,7 @@
 
 /** US QWERTY key → the character the same key makes on the standard ЙЦУКЕН layout. */
 const LATIN_TO_RUSSIAN: Readonly<Record<string, string>> = {
+  "`": "ё",
   q: "й",
   w: "ц",
   e: "у",

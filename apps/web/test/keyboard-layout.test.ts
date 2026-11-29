@@ -17,6 +17,8 @@ describe("mapKeyboardLayout", () => {
     expect(mapKeyboardLayout(";',./[]")).toBe("жэбю.хъ");
     expect(mapKeyboardLayout("жэбю")).toBe(";',.");
     expect(mapKeyboardLayout("хъ")).toBe("[]");
+    expect(mapKeyboardLayout("`")).toBe("ё");
+    expect(mapKeyboardLayout("ё")).toBe("`");
   });
 
   it("keeps spaces, digits and unknown characters", () => {
