@@ -187,8 +187,11 @@ test.describe('plain folders in the sidebar (D33)', () => {
     await expect(page.getByTestId('quick-switcher-input')).toBeFocused();
     const search = page.getByTestId('quick-switcher-input');
     await search.fill('Recipes');
-    // Only the "Create" rows mention it: the folder itself is no result.
-    await expect(page.getByTestId('quick-switcher')).toContainText('No pages match “Recipes”');
+    // A plain word finds the folder's pages, but the folder itself is no result.
+    await expect(page.getByTestId('search-result-Recipes/Pancakes')).toBeVisible();
+    await expect(page.getByTestId('search-result-Recipes/Soup')).toBeVisible();
+    await expect(page.getByTestId('search-result-Recipes')).toHaveCount(0);
+    await expect(page.getByTestId('quick-switcher')).not.toContainText('No pages match');
     await search.fill('Pancakes');
     await expect(page.getByTestId('quick-switcher').getByRole('option').first()).toContainText('Pancakes');
     await page.keyboard.press('Enter');
