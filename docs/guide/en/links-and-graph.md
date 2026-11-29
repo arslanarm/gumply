@@ -42,11 +42,13 @@ Choose **Graph** in the sidebar to see every page as a dot and every link as a l
 - **Bigger dots** have more links. Boards are squares. A dashed circle is a page that's linked but doesn't exist yet: click it to create it.
 - **Filter** with the search box: words, `tag:#work`, `path:Projects`, `-word` to exclude, `OR`, and `( )` to group. The tag chips under it add their tags to the search (two chips mean either tag), and **Show the rest** keeps the other pages, dimmed, instead of hiding them; Enter then fits the view to the matches. A page not created yet counts as tagged like the pages that link to it, so `-tag:#garden` also hides one that a garden page links to.
 - **Graph settings** (the filter button) hide or show tags, attachments, pages that don't exist yet and pages without links. **Groups** colour pages by a query such as `tag:#work` or `path:Projects`. The settings are saved per vault.
-- **Move around:** scroll to zoom, drag to move, **Fit** to see it all. Click a dot to open its page.
+- **Move around:** scroll to zoom, drag to move, **Fit** to see it all. Hover a dot to see the page's name, and click it to open the page.
 
 ### Forces
 
 **Graph settings** also has **Forces**, a section that starts collapsed (click its heading to open it), with four sliders that change how the graph arranges itself. Each is a percentage of Gumply's own layout, so **100%** leaves it as it is, at any size of vault.
+
+![Forces: four sliders for how the graph arranges itself](../img/graph-forces.light.png)
 
 | Slider | What it does | Range |
 |---|---|---|

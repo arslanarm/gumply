@@ -16,7 +16,7 @@ To fill a table of your own instead, row by row or by pasting from a spreadsheet
 The bar above the view sets what's in it:
 
 - **Source:** all pages, the pages in a folder, or the pages with a tag.
-- **Filter:** keep only pages whose properties match, e.g. *status is Doing* or *due is before 2026-12-01*. Add as many filters as you need.
+- **Filter:** keep only pages whose properties match, e.g. *status is Doing* or *due is before 2026-12-01*. For a **List** property, **has** matches a whole item, as in Obsidian: *labels has Later*. Add as many filters as you need.
 - **Sort:** by any property, ascending or descending.
 - **Properties:** which properties the view shows, and in what order.
 
@@ -29,7 +29,7 @@ A `.base` file can hold several views. Switch between them with the tabs; **+** 
 | View | What it shows |
 |---|---|
 | **Table** | one row per page, one column per property. Edit a value in place. |
-| **Board** | cards in columns, grouped by a property such as *status*. Drag a card to another column to change it; **+ New** adds a page there. |
+| **Board** | cards in columns, grouped by a property such as *status*. Drag a card to another column to change it; **+ New** adds a page there. On a board grouped by a **List** property, a column you empty stays, so you can drag a card back into it. |
 | **List** | a compact list of pages with a few properties. |
 | **Cards** | a gallery, with a cover from a property or a colour. |
 | **Calendar** | the pages on the dates in a date property. |
