@@ -105,6 +105,61 @@ test.describe('trash', () => {
     await expect(page.getByTestId('trash-item-Area')).toBeVisible();
   });
 
+  test('a restore into a taken name says so and offers Open', async ({ page, vault, request }) => {
+    const [old] = await vault.seed([{ title: 'Café ideas' }]);
+    await api.deletePage(request, old.id);
+    await vault.seed([{ title: 'Café ideas' }]);
+
+    await page.goto('/#trash');
+    const entry = page.getByTestId('trash-item-Café ideas');
+    await entry.hover();
+    await entry.getByTestId('trash-restore').click();
+
+    const toast = page.getByTestId('undo-toast');
+    await expect(toast).toContainText('Restored “Café ideas” as “Café ideas 2”: that name was taken.');
+    const open = toast.getByRole('button', { name: 'Open' });
+    await expect(open).toBeVisible();
+    await open.click();
+    await expectPageTitle(page, 'Café ideas 2');
+  });
+
+  test('a restore to the top level because the folder is gone says so and offers Open', async ({
+    page,
+    vault,
+    request,
+  }) => {
+    const [projects] = await vault.seed([{ title: 'Projects' }]);
+    const [notes] = await vault.seed([{ title: 'Notes', parentId: projects.id }]);
+    await api.deletePage(request, notes.id);
+    await api.deletePage(request, projects.id);
+
+    await page.goto('/#trash');
+    const entry = page.getByTestId('trash-item-Notes');
+    await entry.hover();
+    await entry.getByTestId('trash-restore').click();
+
+    const toast = page.getByTestId('undo-toast');
+    await expect(toast).toContainText('Restored “Notes” to the top level: “Projects” is no longer there.');
+    const open = toast.getByRole('button', { name: 'Open' });
+    await expect(open).toBeVisible();
+    await open.click();
+    await expectPageTitle(page, 'Notes');
+  });
+
+  test('a plain restore keeps the same toast, without an Open action', async ({ page, vault, request }) => {
+    const [plain] = await vault.seed([{ title: 'Plain' }]);
+    await api.deletePage(request, plain.id);
+
+    await page.goto('/#trash');
+    const entry = page.getByTestId('trash-item-Plain');
+    await entry.hover();
+    await entry.getByTestId('trash-restore').click();
+
+    const toast = page.getByTestId('undo-toast');
+    await expect(toast).toContainText('Restored “Plain”.');
+    await expect(toast.getByRole('button', { name: 'Open' })).toHaveCount(0);
+  });
+
   test('Delete forever and Empty trash ask first, then delete for good', async ({ page, vault, request }) => {
     const created = await vault.seed([{ title: 'Xray' }, { title: 'Yankee' }, { title: 'Zulu' }]);
     for (const item of created) await api.deletePage(request, item.id);

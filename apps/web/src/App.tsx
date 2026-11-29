@@ -2124,7 +2124,23 @@ export function App() {
         const result = await api.restoreTrash(item.trashId);
         await loadPages();
         await loadTrash();
-        setToast({ message: restoredMessage(item, result), icon: "info" });
+        // A restore that changed the name or moved the page to the top level
+        // says where it went; "Open" takes the user there (the new place can
+        // be hard to find by hand).
+        const explained = result.movedToTopLevel || result.renamed;
+        setToast({
+          message: restoredMessage(item, result),
+          icon: "info",
+          ...(explained
+            ? {
+                actionLabel: t("common.open"),
+                undo: async () => {
+                  setAutoFocusTitle(false);
+                  navigate(result.id);
+                },
+              }
+            : {}),
+        });
         if (openId !== undefined) {
           setAutoFocusTitle(false);
           // A folder (D33) opens its first page until folders are tree items.
