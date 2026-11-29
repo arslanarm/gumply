@@ -386,7 +386,7 @@ export function GraphCanvas({
   useT();
   const containerRef = useRef<HTMLDivElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
-  const tooltipTitleRef = useRef<HTMLStrongElement>(null);
+  const tooltipTitleRef = useRef<HTMLElement>(null);
   const tooltipDetailRef = useRef<HTMLSpanElement>(null);
   const graphRef = useRef<ForceGraphMethods<CanvasNode, GraphLink> | undefined>(undefined);
   const fitTimer = useRef<number | null>(null);
