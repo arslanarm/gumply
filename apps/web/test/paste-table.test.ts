@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pastedTablesToMarkdown, rowsToMarkdown } from "../src/editor/paste-table.js";
+import { pastedTablesToMarkdown, rowsToMarkdown, wordHtmlToBlocks } from "../src/editor/paste-table.js";
 
 // The Word/Docs-like HTML from `report/editor-hunt-2026-11` finding 2 (hunt4 e4-paste.mjs).
 const WORD = `<html xmlns:o="urn:schemas-microsoft-com:office:office"><body><p class=MsoTitle>Meeting notes<o:p></o:p></p><p class=MsoNormal><span style='font-family:Calibri;mso-bidi-font-weight:bold'><b>Agenda:</b> budget and dates<o:p></o:p></span></p><p class=MsoListParagraphCxSpFirst style='mso-list:l0 level1 lfo1'><![if !supportLists]><span>·<span style='font:7.0pt'>&nbsp;&nbsp;</span></span><![endif]>First point<o:p></o:p></p><p class=MsoListParagraphCxSpLast style='mso-list:l0 level1 lfo1'><![if !supportLists]><span>·<span>&nbsp;</span></span><![endif]>Second point<o:p></o:p></p><p class=MsoNormal><o:p>&nbsp;</o:p></p></body></html>`;
@@ -25,6 +25,24 @@ describe("pasted Word HTML → headings and lists (#t5pdaztb)", () => {
   it("leaves ordinary web HTML (a real <ul>) untouched", () => {
     const web = "<h2>Packing tips</h2><ul><li>Socks<ul><li>wool</li></ul></li><li>Hat</li></ul>";
     expect(pastedTablesToMarkdown(web)).toBe(web);
+  });
+
+  it("keeps content after a list in order (the list comes first)", () => {
+    const html =
+      `<p class=MsoListParagraph style='mso-list:l0 level1 lfo1'><span>·<span>&nbsp;</span></span>One</p>` +
+      `<p class=MsoListParagraph style='mso-list:l0 level1 lfo1'><span>·<span>&nbsp;</span></span>Two</p>` +
+      `<table><tr><td>X</td></tr></table>`;
+    expect(wordHtmlToBlocks(html)).toBe(
+      "<ul><li>One</li><li>Two</li></ul><table><tr><td>X</td></tr></table>",
+    );
+  });
+
+  it("keeps Word's nested list levels", () => {
+    const item = (level: number, text: string) =>
+      `<p class=MsoListParagraph style='mso-list:l0 level${level} lfo1'><span>·<span>&nbsp;</span></span>${text}</p>`;
+    expect(wordHtmlToBlocks(item(1, "Top") + item(2, "Nested") + item(1, "Back"))).toBe(
+      "<ul><li>Top<ul><li>Nested</li></ul></li><li>Back</li></ul>",
+    );
   });
 });
 

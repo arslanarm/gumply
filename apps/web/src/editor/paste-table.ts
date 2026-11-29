@@ -172,38 +172,72 @@ function isOrderedMarker(marker: string): boolean {
 export function wordHtmlToBlocks(html: string): string {
   if (!/mso-list\s*:/i.test(html) && !/MsoTitle/i.test(html)) return html;
   const out: string[] = [];
-  let list: { ordered: boolean; items: string[] } | null = null;
-  const flush = () => {
-    if (!list) return;
-    const tag = list.ordered ? "ol" : "ul";
-    out.push(`<${tag}>${list.items.map((item) => `<li>${item}</li>`).join("")}</${tag}>`);
-    list = null;
+  // One open list per nesting level (Word's `level2`, `level3`…): `<ul>`s inside
+  // the previous level's last `<li>`.
+  const stack: Array<{ ordered: boolean; level: number }> = [];
+  let itemOpen = false;
+  const closeItem = () => {
+    if (!itemOpen) return;
+    out.push("</li>");
+    itemOpen = false;
+  };
+  const closeList = (closeParentItem: boolean) => {
+    closeItem();
+    const top = stack.pop();
+    if (!top) return;
+    out.push(`</${top.ordered ? "ol" : "ul"}>`);
+    // A nested list sits inside its parent's last <li>, which is still open.
+    if (closeParentItem && stack.length > 0) {
+      itemOpen = true;
+      closeItem();
+    }
+  };
+  const closeLists = () => {
+    while (stack.length > 0) closeList(false);
+  };
+  const openList = (ordered: boolean, level: number) => {
+    stack.push({ ordered, level });
+    itemOpen = false;
+    out.push(`<${ordered ? "ol" : "ul"}>`);
   };
 
   const paragraphs = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
   let last = 0;
   let match: RegExpExecArray | null;
   while ((match = paragraphs.exec(html))) {
-    out.push(html.slice(last, match.index));
+    const gap = html.slice(last, match.index);
+    // Content between list items (a table, image, heading…) must come after the
+    // list, not before it: close the list before such a gap.
+    if (stack.length > 0 && gap.trim() !== "") closeLists();
+    out.push(gap);
     last = paragraphs.lastIndex;
     const attrs = match[1] ?? "";
     const inner = match[2] ?? "";
     if (/mso-list\s*:/i.test(attrs)) {
       const split = splitLeadingMarker(inner);
       const ordered = split !== null && isOrderedMarker(split.marker);
+      const level = Math.max(1, Math.min(9, Number(/level(\d+)/i.exec(attrs)?.[1] ?? 1)));
       const body = stripWordArtifacts(split ? split.rest : inner);
-      if (!list || list.ordered !== ordered) {
-        flush();
-        list = { ordered, items: [] };
+      const top = stack[stack.length - 1];
+      if (!top) {
+        openList(ordered, level);
+      } else if (level > top.level) {
+        openList(ordered, level);
+      } else {
+        while (stack.length > 0 && stack[stack.length - 1]!.level > level) closeList(true);
+        if (stack.length === 0) openList(ordered, level);
+        else closeItem();
       }
-      list.items.push(body);
+      out.push(`<li>${body}`);
+      itemOpen = true;
     } else {
-      flush();
+      closeLists();
       out.push(/MsoTitle/i.test(attrs) ? `<h1>${stripWordArtifacts(inner)}</h1>` : `<p>${stripWordArtifacts(inner)}</p>`);
     }
   }
-  out.push(html.slice(last));
-  flush();
+  const tail = html.slice(last);
+  closeLists();
+  out.push(tail);
   return out.join("");
 }
 
