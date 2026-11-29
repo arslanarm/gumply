@@ -325,7 +325,9 @@ interface NodeStyle {
   label: string;
   /** Label width at LABEL_FONT_PX, in CSS px (for label-aware fitting). */
   labelWidth: number;
-  tooltip: string;
+  /** #t25yqzpj: the tooltip's title (bold), then today's details line. */
+  tooltipTitle: string;
+  tooltipDetail: string;
   /** #5n2p7phw: what the live region says when the keyboard reaches it ("Basil, 16 links, #garden"). */
   spoken: string;
   /** #9ig2rdw5: the title alone, so "pinned" can follow it in the read-out. */
@@ -384,6 +386,8 @@ export function GraphCanvas({
   useT();
   const containerRef = useRef<HTMLDivElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
+  const tooltipTitleRef = useRef<HTMLStrongElement>(null);
+  const tooltipDetailRef = useRef<HTMLSpanElement>(null);
   const graphRef = useRef<ForceGraphMethods<CanvasNode, GraphLink> | undefined>(undefined);
   const fitTimer = useRef<number | null>(null);
   const size = useElementSize(containerRef);
@@ -570,9 +574,9 @@ export function GraphCanvas({
         fill: ghost ? "" : (colorOf?.(node as GraphNode, colors.palette) ?? nodeColor(node as GraphNode, colors.palette, colors.page)),
         label,
         labelWidth: measureLabel(label),
-        // The hovered node's label already shows the title; only repeat it
-        // when the label had to be truncated.
-        tooltip: truncated ? `${title} · ${detail}` : detail,
+        // #t25yqzpj: the tooltip names the page (in bold), then the details.
+        tooltipTitle: title,
+        tooltipDetail: detail,
         spoken: `${title}, ${detail.split(" · ").join(", ")}`,
         spokenTitle: title,
       });
@@ -1266,12 +1270,15 @@ export function GraphCanvas({
     const showTooltip = (node: PositionedNode | null, point: { x: number; y: number } | null): void => {
       const tip = tooltipRef.current;
       if (!tip) return;
-      const text = node ? nodeStylesRef.current.get(node.id)?.tooltip : undefined;
-      if (!text || !point) {
+      const style = node ? nodeStylesRef.current.get(node.id) : undefined;
+      if (!style || !point) {
         tip.hidden = true;
         return;
       }
-      if (tip.textContent !== text) tip.textContent = text;
+      const title = tooltipTitleRef.current;
+      const detail = tooltipDetailRef.current;
+      if (title && title.textContent !== style.tooltipTitle) title.textContent = style.tooltipTitle;
+      if (detail && detail.textContent !== style.tooltipDetail) detail.textContent = style.tooltipDetail;
       tip.hidden = false;
       // Above the pointer: the node's label sits below the node, so a tooltip
       // underneath would cover it.
@@ -1995,7 +2002,10 @@ export function GraphCanvas({
             enableNodeDrag={false}
           />
         ) : null}
-        <div ref={tooltipRef} className="graph-tooltip" role="presentation" hidden />
+        <div ref={tooltipRef} className="graph-tooltip" role="presentation" hidden>
+          <strong ref={tooltipTitleRef} className="graph-tooltip-title" />
+          <span ref={tooltipDetailRef} className="graph-tooltip-detail" />
+        </div>
         {nodeMenu && pins ? (
           <GraphNodeMenu
             title={nodeStyles.get(nodeMenu.id)?.label ?? nodeMenu.id}

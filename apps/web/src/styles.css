@@ -1884,6 +1884,31 @@ input {
     inset 0 -14px 12px -12px rgb(0 0 0 / 22%);
 }
 
+/* #t25yqzpj: a clear "there is more below" fade, sticky to the scrollport. */
+.slash-menu-fade {
+  position: sticky;
+  bottom: -0.25rem;
+  height: 18px;
+  margin: -18px -0.25rem 0;
+  background: linear-gradient(to bottom, transparent, var(--panel));
+  pointer-events: none;
+}
+
+/* A scrollbar while hovering says the list scrolls; thin, in the theme's colours. */
+.slash-menu.is-scrollable {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.slash-menu.is-scrollable:hover::-webkit-scrollbar {
+  width: 8px;
+}
+
+.slash-menu.is-scrollable::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 4px;
+}
+
 .slash-menu {
   position: fixed;
   z-index: 40;

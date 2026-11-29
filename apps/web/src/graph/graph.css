@@ -219,6 +219,15 @@
   text-overflow: ellipsis;
 }
 
+.graph-tooltip-title {
+  display: block;
+  font-weight: 600;
+}
+
+.graph-tooltip-detail {
+  display: block;
+}
+
 .graph-tooltip[hidden] {
   display: none;
 }

@@ -162,11 +162,18 @@ test.describe('graph interaction (#74jpajdy)', () => {
     const tooltip = page.locator('.graph-tooltip');
     // Picking uses live positions: no waiting for a stale hit canvas.
     await expect(tooltip).toBeVisible({ timeout: 300 });
-    // The hovered label already shows the title: the tooltip only adds details
-    // (#z5abndiz), and sits above the pointer so it doesn't cover the label.
-    await expect(tooltip).toHaveText(/^\d+ links?$/);
+    // #t25yqzpj: the tooltip names the page (bold) and then its details,
+    // and sits above the pointer so it doesn't cover the label.
+    await expect(tooltip.locator('.graph-tooltip-title')).toHaveText('Node 03');
+    await expect(tooltip.locator('.graph-tooltip-detail')).toHaveText(/^\d+ links?$/);
     const tipBox = (await tooltip.boundingBox())!;
     expect(tipBox.y + tipBox.height).toBeLessThan(origin.y + target.y);
+
+    // #t25yqzpj: a ghost names itself too, then says it isn't created yet.
+    const ghost = await nodeByTitle(page, 'Future Topic');
+    await page.mouse.move(origin.x + ghost.x, origin.y + ghost.y);
+    await expect(tooltip.locator('.graph-tooltip-title')).toHaveText('Future Topic');
+    await expect(tooltip.locator('.graph-tooltip-detail')).toContainText('Not created yet');
 
     await page.mouse.move(origin.x + 4, origin.y + 4);
     await expect(tooltip).toBeHidden();

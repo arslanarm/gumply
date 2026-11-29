@@ -92,6 +92,7 @@ export function SlashMenu({ items, index, left, top, onSelect, onHover, id }: Sl
           </span>
         </button>
       ))}
+      {overflowing ? <div className="slash-menu-fade" data-testid="slash-menu-fade" aria-hidden="true" /> : null}
     </div>
   );
 }
