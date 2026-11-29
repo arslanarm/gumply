@@ -1,5 +1,73 @@
 import { describe, expect, it } from "vitest";
-import { rowsToMarkdown } from "../src/editor/paste-table.js";
+import { pastedTablesToMarkdown, rowsToMarkdown, wordHtmlToBlocks } from "../src/editor/paste-table.js";
+
+// The Word/Docs-like HTML from `report/editor-hunt-2026-11` finding 2 (hunt4 e4-paste.mjs).
+const WORD = `<html xmlns:o="urn:schemas-microsoft-com:office:office"><body><p class=MsoTitle>Meeting notes<o:p></o:p></p><p class=MsoNormal><span style='font-family:Calibri;mso-bidi-font-weight:bold'><b>Agenda:</b> budget and dates<o:p></o:p></span></p><p class=MsoListParagraphCxSpFirst style='mso-list:l0 level1 lfo1'><![if !supportLists]><span>·<span style='font:7.0pt'>&nbsp;&nbsp;</span></span><![endif]>First point<o:p></o:p></p><p class=MsoListParagraphCxSpLast style='mso-list:l0 level1 lfo1'><![if !supportLists]><span>·<span>&nbsp;</span></span><![endif]>Second point<o:p></o:p></p><p class=MsoNormal><o:p>&nbsp;</o:p></p></body></html>`;
+const WORD_NUMBERED = `<html xmlns:o="urn:schemas-microsoft-com:office:office"><body><p class=MsoTitle>Steps<o:p></o:p></p><p class=MsoListParagraphCxSpFirst style='mso-list:l0 level1 lfo1'><![if !supportLists]><span style='mso-list:Ignore'>1.<span style='font:7.0pt'>&nbsp;&nbsp;</span></span><![endif]>Wash<o:p></o:p></p><p class=MsoListParagraphCxSpLast style='mso-list:l0 level1 lfo1'><![if !supportLists]><span style='mso-list:Ignore'>2.<span style='font:7.0pt'>&nbsp;&nbsp;</span></span><![endif]>Dry<o:p></o:p></p></body></html>`;
+
+describe("pasted Word HTML → headings and lists (#t5pdaztb)", () => {
+  it("turns MsoTitle into a heading and mso-list bullets into a real list, with no literal bullet", () => {
+    const out = pastedTablesToMarkdown(WORD);
+    expect(out).toContain("<h1>Meeting notes</h1>");
+    expect(out).toContain("<ul><li>First point</li><li>Second point</li></ul>");
+    // Bold inside a normal Word paragraph stays.
+    expect(out).toContain("<b>Agenda:</b>");
+    expect(out).not.toContain("·");
+  });
+
+  it("turns a numbered mso-list into an ordered list", () => {
+    const out = pastedTablesToMarkdown(WORD_NUMBERED);
+    expect(out).toContain("<h1>Steps</h1>");
+    expect(out).toContain("<ol><li>Wash</li><li>Dry</li></ol>");
+    expect(out).not.toMatch(/1\.\s*Wash/);
+  });
+
+  it("leaves ordinary web HTML (a real <ul>) untouched", () => {
+    const web = "<h2>Packing tips</h2><ul><li>Socks<ul><li>wool</li></ul></li><li>Hat</li></ul>";
+    expect(pastedTablesToMarkdown(web)).toBe(web);
+  });
+
+  it("keeps content after a list in order (the list comes first)", () => {
+    const html =
+      `<p class=MsoListParagraph style='mso-list:l0 level1 lfo1'><span>·<span>&nbsp;</span></span>One</p>` +
+      `<p class=MsoListParagraph style='mso-list:l0 level1 lfo1'><span>·<span>&nbsp;</span></span>Two</p>` +
+      `<table><tr><td>X</td></tr></table>`;
+    expect(wordHtmlToBlocks(html)).toBe(
+      "<ul><li>One</li><li>Two</li></ul><table><tr><td>X</td></tr></table>",
+    );
+  });
+
+  it("keeps Word's nested list levels", () => {
+    const item = (level: number, text: string) =>
+      `<p class=MsoListParagraph style='mso-list:l0 level${level} lfo1'><span>·<span>&nbsp;</span></span>${text}</p>`;
+    expect(wordHtmlToBlocks(item(1, "Top") + item(2, "Nested") + item(1, "Back"))).toBe(
+      "<ul><li>Top<ul><li>Nested</li></ul></li><li>Back</li></ul>",
+    );
+  });
+
+  const bullet = (level: number, text: string) =>
+    `<p class=MsoListParagraph style='mso-list:l0 level${level} lfo1'><span>·<span>&nbsp;</span></span>${text}</p>`;
+  const numbered = (level: number, number: number, text: string) =>
+    `<p class=MsoListParagraph style='mso-list:l0 level${level} lfo1'><span>${number}.<span>&nbsp;</span></span>${text}</p>`;
+
+  it("starts a new list when the marker turns from bullets to numbers at the same level", () => {
+    expect(wordHtmlToBlocks(bullet(1, "Apples") + bullet(1, "Pears") + numbered(1, 1, "Wash") + numbered(1, 2, "Dry"))).toBe(
+      "<ul><li>Apples</li><li>Pears</li></ul><ol><li>Wash</li><li>Dry</li></ol>",
+    );
+  });
+
+  it("keeps that switch inside the parent item when nested", () => {
+    expect(wordHtmlToBlocks(bullet(1, "P") + bullet(2, "B") + numbered(2, 1, "N"))).toBe(
+      "<ul><li>P<ul><li>B</li></ul><ol><li>N</li></ol></li></ul>",
+    );
+  });
+
+  it("nests a list when a depth is skipped (1 → 3 → 2)", () => {
+    expect(wordHtmlToBlocks(bullet(1, "P") + bullet(3, "Deep") + bullet(2, "Mid"))).toBe(
+      "<ul><li>P<ul><li>Deep</li></ul><ul><li>Mid</li></ul></li></ul>",
+    );
+  });
+});
 
 describe("pasted HTML tables → GFM (#y5iqswjf)", () => {
   it("uses the first row as the header and pads short rows", () => {
