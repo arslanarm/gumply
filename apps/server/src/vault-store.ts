@@ -25,6 +25,7 @@ import {
   extractWikilinks,
   isValidPageId,
   makeSnippet,
+  foldAccents,
   markdownLinks,
   markdownPageLinks,
   relinkPageFile,
@@ -3710,13 +3711,14 @@ export class VaultStore {
   searchPage(query: string, options: SearchOptions = {}): SearchPage {
     const trimmed = query.trim();
     if (trimmed.length === 0) return { items: [] };
-    const needle = trimmed.toLowerCase();
+    // Accent folding on both sides (#zme2huzj item 4): "cafe" finds "Café".
+    const needle = foldAccents(trimmed);
     // Titles match with `-`, `_` and spaces as one, so "meeting notes" finds
     // a plain note `meeting-notes` (#bayuasqq), as Obsidian's search does.
-    const fold = (value: string) => value.toLowerCase().replace(/[-_\s]+/g, " ").trim();
+    const fold = (value: string) => foldAccents(value).replace(/[-_\s]+/g, " ").trim();
     const titleNeedle = fold(trimmed);
 
-    const hits: Array<{ record: PageRecord; text: string; around: string; score: number }> = [];
+    const hits: Array<{ record: PageRecord; text: string; around: string; context?: string; score: number }> = [];
     for (const record of this.pages.values()) {
       if (options.kinds && !options.kinds.includes(record.kind ?? "page")) continue;
       const title = fold(record.title);
@@ -3725,20 +3727,35 @@ export class VaultStore {
       else if (title.startsWith(titleNeedle)) titleScore = 80;
       else if (title.includes(titleNeedle)) titleScore = 60;
 
+      // Plain words also match a page's folder path ("recipe" → Recipes/) and
+      // its tags without the `#` (#zme2huzj item 2). They rank below titles
+      // and above body matches.
+      const folder = record.id.split("/").slice(0, -1).join("/");
+      const folderMatch = folder.length > 0 && foldAccents(folder).includes(needle);
+      const matchedTag = record.tags.find((tag) => foldAccents(tag).includes(needle)) ?? "";
+      const contextScore = folderMatch || matchedTag.length > 0 ? 40 : 0;
+
       // #6zifz7da: match what the page reads as, not its Markdown, so a
       // phrase across formatting or a link is found; snippets are plain too.
       const { text, links } = this.searchText(record);
-      const inText = countOccurrences(text.toLowerCase(), needle);
+      const inText = countOccurrences(foldAccents(text), needle);
       // Pasted URLs and link targets stay searchable ("figma.com").
-      const linkHits = links.filter((link) => link.target.toLowerCase().includes(needle));
+      const linkHits = links.filter((link) => foldAccents(link.target).includes(needle));
       const occurrences = inText + linkHits.length;
-      if (titleScore === 0 && occurrences === 0) continue;
+      if (titleScore === 0 && contextScore === 0 && occurrences === 0) continue;
 
       const bodyBoost = Math.min(occurrences, 10);
       // The snippet is always plain text: around the hit, or around the text
-      // of the link whose URL matched.
+      // of the link whose URL matched. A folder/tag-only hit shows its path/tag.
       const around = inText > 0 ? trimmed : (linkHits[0]?.text ?? "");
-      hits.push({ record, text, around, score: titleScore > 0 ? titleScore + bodyBoost : bodyBoost + 1 });
+      const context = titleScore === 0 && occurrences === 0 ? (folderMatch ? folder : matchedTag) : "";
+      hits.push({
+        record,
+        text,
+        around,
+        ...(context.length > 0 ? { context } : {}),
+        score: titleScore > 0 ? titleScore + bodyBoost : contextScore > 0 ? contextScore : bodyBoost + 1,
+      });
     }
     hits.sort((a, b) => b.score - a.score || a.record.title.localeCompare(b.record.title));
 
@@ -3783,7 +3800,7 @@ export class VaultStore {
 
   /** One returned result: its meta and snippet (built only for the page returned); D43 marks a conflict copy. */
   private searchItem(
-    hit: { record: PageRecord; text: string; around: string; score: number },
+    hit: { record: PageRecord; text: string; around: string; context?: string; score: number },
     counts: ReadonlyMap<PageId, number>,
     copies: ReadonlyMap<PageId, { of: PageId | null }>,
   ): SearchResult {
@@ -3792,7 +3809,7 @@ export class VaultStore {
     if (copy) page.conflictOf = copy.of;
     return {
       page,
-      snippet: makeSnippet(hit.text, hit.around, 80),
+      snippet: hit.context !== undefined ? hit.context : makeSnippet(hit.text, hit.around, 80),
       score: hit.score,
     };
   }
