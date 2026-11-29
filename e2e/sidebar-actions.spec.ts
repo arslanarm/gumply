@@ -293,3 +293,29 @@ test.describe('boards (#ux5cukze)', () => {
     }
   });
 });
+
+test.describe('sidebar rename focus (#78iuh2u8)', () => {
+  test('Escape and Enter in an F2 rename return focus to the row, and arrows move from it', async ({ page, vault }) => {
+    await vault.seed([{ title: 'Alpha' }, { title: 'Beta' }]);
+    await page.goto(`/${hashOf('Alpha')}`);
+    const row = page.getByTestId('page-item-Alpha');
+    await expect(row).toBeVisible();
+    await row.focus();
+    await page.keyboard.press('F2');
+    const input = page.getByTestId('page-rename-input-Alpha');
+    await expect(input).toBeFocused();
+
+    await page.keyboard.press('Escape');
+    await expect(row).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByTestId('page-item-Beta')).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(row).toBeFocused();
+
+    // Enter with the name unchanged also goes back to the row.
+    await page.keyboard.press('F2');
+    await expect(input).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(row).toBeFocused();
+  });
+});

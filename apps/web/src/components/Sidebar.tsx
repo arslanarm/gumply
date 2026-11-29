@@ -137,6 +137,14 @@ export function Sidebar(props: SidebarProps) {
   // row (already visible) never moves the list.
   const treeRef = useRef<HTMLDivElement | null>(null);
   const scrollPending = useRef<PageId | null>(null);
+  /** #78iuh2u8: a row focused after its rename input goes away (also after a renamed id remounts it). */
+  const pendingRenameFocus = useRef<{ id: PageId; title: string } | null>(null);
+  const focusRow = useCallback((id: PageId) => {
+    const tree = treeRef.current;
+    if (!tree) return;
+    const row = [...tree.querySelectorAll<HTMLElement>("[data-page-id]")].find((item) => item.dataset.pageId === id);
+    row?.focus();
+  }, []);
   useEffect(() => {
     const id = scrollPending.current;
     if (!id || id !== selectedId) return;
@@ -148,10 +156,30 @@ export function Sidebar(props: SidebarProps) {
       scrollPending.current = null;
       const view = tree.getBoundingClientRect();
       const box = row.getBoundingClientRect();
-      if (box.top >= view.top && box.bottom <= view.bottom) return;
+      // #78iuh2u8: the sticky fade at the list's bottom (`.page-tree::after`)
+      // covers its last 1.5rem; a row there isn't really in view.
+      const fade = Number.parseFloat(getComputedStyle(tree, "::after").height) || 0;
+      if (box.top >= view.top && box.bottom <= view.bottom - fade) return;
       row.scrollIntoView({ block: "nearest" });
     });
     return () => cancelAnimationFrame(frame);
+  });
+
+  // #78iuh2u8: Escape (or Enter) in a rename returns focus to the row. After a
+  // rename that changes the page's id the row remounts, so retry by its new title.
+  useEffect(() => {
+    const pending = pendingRenameFocus.current;
+    if (!pending || renamingId !== null) return;
+    const tree = treeRef.current;
+    if (!tree) return;
+    const rows = [...tree.querySelectorAll<HTMLElement>("[data-page-id]")];
+    const label = pending.title.trim();
+    const row =
+      rows.find((item) => item.dataset.pageId === pending.id) ??
+      (label ? rows.find((item) => item.querySelector(".page-item-label")?.textContent?.trim() === label) : undefined);
+    if (!row) return; // not rendered yet: the next render tries again
+    pendingRenameFocus.current = null;
+    row.focus();
   });
 
   /*
@@ -266,13 +294,22 @@ export function Sidebar(props: SidebarProps) {
     const title = renameDraft.trim();
     setRenamingId(null);
     setRenameDraft("");
+    // #78iuh2u8: the input is going away; the row takes focus back at once.
+    pendingRenameFocus.current = { id, title };
+    focusRow(id);
     const current = pages.find((page) => page.id === id);
     if (title.length > 0 && title !== current?.title) void props.onRename(id, title);
   };
 
   const cancelRename = () => {
+    const id = renamingId;
     setRenamingId(null);
     setRenameDraft("");
+    // #78iuh2u8: Escape keeps the keyboard on the row, not on <body>.
+    if (id) {
+      pendingRenameFocus.current = { id, title: "" };
+      focusRow(id);
+    }
   };
 
   const toggle = (id: PageId) => {
