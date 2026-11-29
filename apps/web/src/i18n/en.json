@@ -832,6 +832,7 @@
     "text": "Text",
     "noMatch": "No pages match “{{query}}”",
     "searching": "Searching…",
+    "layoutGuess": "Showing results for “{{query}}”",
     "navigate": "navigate",
     "open": "open",
     "run": "run",

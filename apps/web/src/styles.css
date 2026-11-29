@@ -3543,6 +3543,14 @@ input {
   color: var(--muted);
 }
 
+/* #ekrg6ns6: results found after trying the other keyboard layout. */
+.quick-switcher-alt {
+  margin: 0;
+  padding: 0.35rem 0.6rem 0.1rem;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
 .quick-switcher-option {
   display: flex;
   align-items: flex-start;
