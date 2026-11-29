@@ -78,6 +78,27 @@ const FILES = {
   'Work/Delta.md': '---\nstatus: Todo\n---\nD\n',
 };
 
+/**
+ * A Kanban drop without Playwright's mouse drag: the board re-renders while a
+ * fresh vault settles, which can cancel a pointer drag mid-way. Dispatch the
+ * same drag events the card and column listen for, in one page task.
+ */
+async function dragBaseCard(page: Page, card: string, column: string) {
+  await page.evaluate(
+    ({ card, column }) => {
+      const source = document.querySelector(`[data-testid="${card}"]`);
+      const target = document.querySelector(`[data-testid="${column}"]`);
+      if (!source || !target) throw new Error(`missing ${card} or ${column}`);
+      const data = new DataTransfer();
+      source.dispatchEvent(new DragEvent('dragstart', { dataTransfer: data, bubbles: true, cancelable: true }));
+      target.dispatchEvent(new DragEvent('dragover', { dataTransfer: data, bubbles: true, cancelable: true }));
+      target.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+      source.dispatchEvent(new DragEvent('dragend', { dataTransfer: data, bubbles: true, cancelable: true }));
+    },
+    { card, column },
+  );
+}
+
 async function open(page: Page, request: APIRequestContext, tab: string) {
   await writeVault(request, FILES);
   await page.goto('/#/Work/Tasks.base');
@@ -127,7 +148,13 @@ views:
     await expect(page.getByTestId('base-column-Done').locator('.base-title-text')).toHaveText(['Beta']);
 
     // Alpha was Doing's only card: dragging it out must leave the column, not remove it.
-    await page.getByTestId('base-card-Work/Alpha').dragTo(page.getByTestId('base-column-Done'));
+    const alphaWrite = page.waitForResponse(
+      (response) => response.request().method() === 'PUT' && response.url().includes('/api/pages/Work%2FAlpha') && response.ok(),
+    );
+    await dragBaseCard(page, 'base-card-Work/Alpha', 'base-column-Done');
+    // The drop writes the row and the view; wait for both before reloading.
+    await alphaWrite;
+    await expect.poll(() => read('Work/List.base')).toContain('groupOrder');
     await page.reload();
     await expect(page.getByTestId('base-column-Done').locator('.base-title-text')).toHaveText(['Alpha', 'Beta']);
     await expect(page.getByTestId('base-column-Doing')).toBeVisible();
@@ -135,8 +162,16 @@ views:
     await expect.poll(() => read('Work/List.base')).toContain('    groupOrder:\n      - Doing\n      - Done\n');
 
     // The kept column accepts a card back; a row with no value comes back as a one-item list.
-    await page.getByTestId('base-card-Work/Gamma').dragTo(page.getByTestId('base-column-Doing'));
+    const gammaWrite = page.waitForRequest(
+      (request) =>
+        request.method() === 'PUT' &&
+        request.url().includes('/api/pages/Work%2FGamma') &&
+        (request.postData() ?? '').includes('"set"'),
+    );
+    await dragBaseCard(page, 'base-card-Work/Gamma', 'base-column-Doing');
     await expect(page.getByTestId('base-column-Doing').locator('.base-title-text')).toHaveText(['Gamma']);
+    const sent = (await gammaWrite).postDataJSON() as { properties: { set: { stage: unknown } } };
+    expect(sent.properties.set.stage).toEqual(['Doing']);
     await expect.poll(() => read('Work/Gamma.md')).toContain('stage:\n  - Doing\n');
   });
 
@@ -171,7 +206,11 @@ views:
     await page.goto('/#/Work/Select.base');
     await expect(page.getByTestId('base-column-Doing')).toBeVisible();
 
-    await page.getByTestId('base-card-Work/Alpha').dragTo(page.getByTestId('base-column-Done'));
+    const alphaWrite = page.waitForResponse(
+      (response) => response.request().method() === 'PUT' && response.url().includes('/api/pages/Work%2FAlpha') && response.ok(),
+    );
+    await dragBaseCard(page, 'base-card-Work/Alpha', 'base-column-Done');
+    await alphaWrite;
     await page.reload();
     // The Select's options already keep the column; the file must not gain a key.
     await expect(page.getByTestId('base-column-Doing')).toBeVisible();
