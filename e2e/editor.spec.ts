@@ -128,6 +128,42 @@ test.describe('editor', () => {
     await expect(body.locator('h1')).toHaveCount(0);
   });
 
+  test('the slash menu filters across spaces, and a query with no match closes it (#vcbjketm)', async ({
+    page,
+    vault,
+  }) => {
+    await vault.seed([{ title: 'Slash spaces' }, { title: 'Roadmap', content: '## Goals\n\nShip it.\n' }]);
+    await page.goto(`/#/${encodeURIComponent('Slash spaces')}`);
+    await expectPageTitle(page, 'Slash spaces');
+    const body = page.getByTestId('editor-content');
+    await body.click();
+    const menu = page.getByTestId('slash-menu');
+
+    // A space inside the name keeps filtering, as in Notion.
+    await page.keyboard.type('/page preview');
+    await expect(page.getByTestId('slash-menu-item-page-preview')).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(menu).toHaveCount(0);
+    // It started the page-preview picker: a page, then a heading.
+    await page.keyboard.type('Road');
+    const links = page.getByTestId('link-menu');
+    await links.getByText('Roadmap', { exact: true }).click();
+    await links.getByText('Goals').click();
+    await expect(page.getByTestId('page-embed')).toHaveAttribute('data-part', 'Goals');
+    await expect(body).not.toContainText('/page preview');
+
+    // Nothing matches: the menu closes instead of hanging open over the text.
+    await page.keyboard.press('Control+End');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('/');
+    await expect(menu).toBeVisible();
+    await page.keyboard.type('xyz');
+    await expect(menu).toHaveCount(0);
+    await page.keyboard.type(' qq');
+    await expect(menu).toHaveCount(0);
+    await expect(body).toContainText('/xyz qq');
+  });
+
   test('markdown from the API renders and edits round-trip to disk', async ({
     page,
     vault,

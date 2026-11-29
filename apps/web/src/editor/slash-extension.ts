@@ -31,14 +31,18 @@ export function createSlashExtension(handlers: { current: SlashHandlers }) {
           pluginKey: slashPluginKey,
           char: "/",
           startOfLine: false,
-          allowSpaces: false,
+          // #vcbjketm: names have spaces ("Page preview", "2 columns"), so the
+          // query keeps filtering across them, as in Notion.
+          allowSpaces: true,
           items: ({ query }) => filterSlashItems(SLASH_ITEMS, query),
           command: ({ editor, range, props }) => {
             props.run(editor, range);
           },
           render: () => ({
-            onStart: (props) => handlers.current.onStart(props),
-            onUpdate: (props) => handlers.current.onUpdate(props),
+            // #vcbjketm: no match closes the menu; while the suggestion stays
+            // open (`/` then ordinary words) it must not hang over the text.
+            onStart: (props) => (props.items.length > 0 ? handlers.current.onStart(props) : handlers.current.onExit()),
+            onUpdate: (props) => (props.items.length > 0 ? handlers.current.onUpdate(props) : handlers.current.onExit()),
             onKeyDown: (props) => handlers.current.onKeyDown(props),
             onExit: () => handlers.current.onExit(),
           }),

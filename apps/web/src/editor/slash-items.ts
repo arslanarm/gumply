@@ -540,9 +540,13 @@ export function filterSlashItems(items: readonly SlashItem[], query: string): Sl
   const needle = query.trim().toLowerCase();
   if (needle.length === 0) return [...items];
 
-  return items.filter((item) => {
+  const matches = items.filter((item) => {
     if (item.title.toLowerCase().includes(needle)) return true;
     if (item.key.toLowerCase().includes(needle)) return true;
     return item.keywords.some((keyword) => keyword.toLowerCase().includes(needle));
   });
+  // #vcbjketm: a name that starts with the query comes first ("/page" →
+  // "Page preview" before "Insert page template…"); ties keep the menu order.
+  const startsWith = (item: SlashItem) => item.title.toLowerCase().startsWith(needle);
+  return [...matches.filter(startsWith), ...matches.filter((item) => !startsWith(item))];
 }

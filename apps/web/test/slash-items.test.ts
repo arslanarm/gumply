@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { setLanguage } from "../src/i18n/index.js";
 import { filterSlashItems, SLASH_ITEMS } from "../src/editor/slash-items.js";
 
 const keys = (items: readonly { key: string }[]): string[] => items.map((item) => item.key);
@@ -82,5 +83,32 @@ describe("filterSlashItems", () => {
   it("\"template\" finds both the board and the page template (#5hrsrqsj)", () => {
     expect(keys(filterSlashItems(SLASH_ITEMS, "template"))).toEqual(["board-template", "page-template"]);
   });
+
+  it("matches a whole name across spaces (#vcbjketm)", () => {
+    expect(keys(filterSlashItems(SLASH_ITEMS, "page preview"))).toEqual(["page-preview"]);
+    expect(keys(filterSlashItems(SLASH_ITEMS, "embed existing board"))).toEqual(["embed-whiteboard"]);
+    expect(keys(filterSlashItems(SLASH_ITEMS, "page template"))).toEqual(["page-template"]);
+    expect(keys(filterSlashItems(SLASH_ITEMS, "2 columns"))).toEqual(["columns-2"]);
+  });
+
+  it("ranks a name that starts with the query above one that only contains it (#vcbjketm)", () => {
+    // "Page preview" starts with "page"; "Insert page template…" only contains it.
+    expect(keys(filterSlashItems(SLASH_ITEMS, "page"))).toEqual(["page-preview", "page-template"]);
+    // Ties keep the menu order.
+    expect(keys(filterSlashItems(SLASH_ITEMS, "board"))).toEqual([
+      "board-template",
+      "whiteboard",
+      "embed-whiteboard",
+    ]);
+  });
+
+  it("ranks the same way in Russian (#vcbjketm)", async () => {
+    await setLanguage("ru");
+    expect(keys(filterSlashItems(SLASH_ITEMS, "заг"))).toEqual(["heading-1", "heading-2", "heading-3"]);
+  });
+});
+
+afterEach(async () => {
+  await setLanguage("en");
 });
 
