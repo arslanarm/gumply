@@ -11,7 +11,7 @@ import { useContext, useState, type DragEvent } from "react";
 import { noteKey, propertyId, type BaseConfig, type BaseGroup, type BaseRow, type BaseValue, type BaseView, type BaseViewResult } from "@gumply/core";
 import { Icon } from "../components/Icon.js";
 import { useT } from "../i18n/index.js";
-import { propertyLabel } from "./labels.js";
+import { propertyLabel, propertyType } from "./labels.js";
 import { BaseSelects, detailColumns, ImageBox, numberSetting, ValueText } from "./values.js";
 
 export interface LayoutProps {
@@ -232,6 +232,10 @@ export function KanbanView(props: LayoutProps & { onPickGroup: () => void }) {
   // #7prbquxu (§8 follow-up): grouped by a Select, each column's head is a chip in its option's colour.
   const selects = useContext(BaseSelects);
   const select = key ? selects.get(`note.${key}`) : undefined;
+  // Only a List (multitext) groups by the values present, so only it needs the
+  // groupOrder trick below. A Select's columns already come from its options,
+  // and a Multi-select's grouping stays as it is (#4sswah4j review).
+  const listGrouping = key !== null && propertyType(propertyId(key), result) === "multitext" && select?.kind !== "multiselect";
 
   if (!view.groupBy?.property || !result.groups) {
     return (
@@ -257,14 +261,15 @@ export function KanbanView(props: LayoutProps & { onPickGroup: () => void }) {
     const current = row.values[propertyId(key)] ?? null;
     if (JSON.stringify(current) === JSON.stringify(group.value)) return;
     // A List row holds a list; a kept-empty group's value comes from
-    // `groupOrder` as plain text, so wrap it back into one.
-    const next = Array.isArray(current) && typeof group.value === "string" ? [group.value] : group.value;
+    // `groupOrder` as plain text, so wrap it back into one by the property's
+    // type, whatever the row held before (it may have had no value).
+    const next = listGrouping && typeof group.value === "string" ? [group.value] : group.value;
     // The dragged card was its group's last: keep that group as an empty
     // column by recording the visible order in `groupOrder` (the same key a
     // manual column reorder writes). Without it the group would be gone on
     // the reload and the card couldn't be dragged back (#4sswah4j).
     const source = groups.find((candidate) => candidate.rows.some((index) => result.rows[index]!.id === row.id));
-    if (source && source !== group && source.label !== "" && source.rows.length === 1 && props.onChangeView && !Array.isArray(view.groupOrder)) {
+    if (listGrouping && source && source !== group && source.label !== "" && source.rows.length === 1 && props.onChangeView && !Array.isArray(view.groupOrder)) {
       await props.onChangeView({
         ...view,
         groupOrder: groups.map((candidate) => (candidate.label === "" ? null : candidate.label)),

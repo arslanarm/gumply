@@ -120,6 +120,7 @@ views:
       'Work/List.base': listBase,
       'Work/Alpha.md': '---\nstage:\n  - Doing\n---\nAlpha\n',
       'Work/Beta.md': '---\nstage:\n  - Done\n---\nBeta\n',
+      'Work/Gamma.md': 'Gamma\n',
     });
     await page.goto('/#/Work/List.base');
     await expect(page.getByTestId('base-column-Doing')).toBeVisible();
@@ -133,9 +134,49 @@ views:
     await expect(page.getByTestId('base-column-Doing').locator('.base-kanban-card')).toHaveCount(0);
     await expect.poll(() => read('Work/List.base')).toContain('    groupOrder:\n      - Doing\n      - Done\n');
 
-    // The kept column accepts the card back.
-    await page.getByTestId('base-card-Work/Alpha').dragTo(page.getByTestId('base-column-Doing'));
-    await expect.poll(() => read('Work/Alpha.md')).toBe('---\nstage:\n  - Doing\n---\nAlpha\n');
+    // The kept column accepts a card back; a row with no value comes back as a one-item list.
+    await page.getByTestId('base-card-Work/Gamma').dragTo(page.getByTestId('base-column-Doing'));
+    await expect(page.getByTestId('base-column-Doing').locator('.base-title-text')).toHaveText(['Gamma']);
+    await expect.poll(() => read('Work/Gamma.md')).toContain('stage:\n  - Doing\n');
+  });
+
+  test('Kanban: emptying a Select column leaves a clean .base, no groupOrder (#4sswah4j review)', async ({ page, request, vault }) => {
+    void vault;
+    const selectBase = `filters:
+  and:
+    - file.inFolder("Work")
+properties:
+  note.stage:
+    gumplyType: select
+    gumplyOptions:
+      - value: Doing
+        color: blue
+      - value: Done
+        color: green
+views:
+  - type: kanban
+    name: Board
+    groupBy:
+      property: stage
+      direction: ASC
+    order:
+      - file.name
+      - stage
+`;
+    await writeVault(request, {
+      'Work/Select.base': selectBase,
+      'Work/Alpha.md': '---\nstage: Doing\n---\nAlpha\n',
+      'Work/Beta.md': '---\nstage: Done\n---\nBeta\n',
+    });
+    await page.goto('/#/Work/Select.base');
+    await expect(page.getByTestId('base-column-Doing')).toBeVisible();
+
+    await page.getByTestId('base-card-Work/Alpha').dragTo(page.getByTestId('base-column-Done'));
+    await page.reload();
+    // The Select's options already keep the column; the file must not gain a key.
+    await expect(page.getByTestId('base-column-Doing')).toBeVisible();
+    await expect(page.getByTestId('base-column-Doing').locator('.base-kanban-card')).toHaveCount(0);
+    expect(await read('Work/Select.base')).toBe(selectBase);
   });
 
   test('Kanban without a group asks for one; the Group panel writes groupBy', async ({ page, request, vault }) => {
