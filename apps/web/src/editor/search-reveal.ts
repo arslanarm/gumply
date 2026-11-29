@@ -89,7 +89,7 @@ export const SearchReveal = Extension.create({
   name: "searchReveal",
   addProseMirrorPlugins() {
     return [
-      new Plugin({
+      new Plugin<ReadonlyArray<RevealRange> | null>({
         key: revealKey,
         state: {
           init: () => null,
