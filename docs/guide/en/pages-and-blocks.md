@@ -32,7 +32,7 @@ Type, and the text becomes blocks as you go:
 
 ### The `/` menu
 
-Type `/` to insert any block: headings, lists, to-dos, quotes, callouts (note, tip, warning), toggles, code, Mermaid diagrams, math, tables, emoji, images and files, a whiteboard, a page or board template, a page preview, a database view, and dividers. Keep typing to filter the list, use the arrow keys to choose, and press `Enter`.
+Type `/` to insert any block: headings, lists, to-dos, quotes, callouts (note, tip, warning), toggles, code, Mermaid diagrams, math, tables, emoji, images and files, a whiteboard, a page or board template, a page preview, a database view, and dividers. Keep typing to filter the list, use the arrow keys to choose, and press `Enter`. You can type an item's whole name, spaces and all, such as `/page preview`. `Esc` closes the menu for the rest of that word, so a line like `/api/v1` or `/etc/hosts` is typed as usual.
 
 ![The / menu, open under the cursor](../img/slash-menu.en.png)
 
