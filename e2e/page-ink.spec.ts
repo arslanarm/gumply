@@ -627,3 +627,29 @@ test("a red star shape survives a reload", async ({ page, request, vault }) => {
   await expect(page.getByTestId("page-ink-shape")).toHaveCount(1);
   await expect(page.getByTestId("page-ink-shape")).toHaveAttribute("data-shape", "star");
 });
+
+test("a strikethrough through a middle-line word saves that word", async ({ page, request, vault }) => {
+  await vault.seed([
+    {
+      title: "Strike ink",
+      content:
+        "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty\n",
+    },
+  ]);
+  await page.setViewportSize({ width: 520, height: 720 });
+  await openPage(page, "Strike ink");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  const word = await textRect(page, "thirteen");
+  const below = await textRect(page, "twenty");
+  if (!word || !below) throw new Error("no words");
+  expect(below.y).toBeGreaterThan(word.y + 10);
+  const y = word.y + word.height / 2;
+  await page.mouse.move(word.x + 2, y);
+  await page.mouse.down();
+  for (let i = 0; i <= 16; i += 1) await page.mouse.move(word.x + 2 + (word.width - 4) * (i / 16), y);
+  await page.mouse.up();
+
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  await expect.poll(async () => (await inkOf(request, "Strike ink")).ink.strokes[0]?.range?.text).toBe("thirteen");
+});

@@ -653,10 +653,25 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     let from = Infinity;
     let to = -Infinity;
     if (flat) {
-      // A flat stroke marks one line: aim ~10 px above its middle (underlines
-      // sit below the glyphs) and probe every sample at that same y.
-      const strokeY = layerRect.top + (minY + maxY) / 2 - 10;
-      const lineY = Math.max(blockRect.top + 1, Math.min(strokeY, blockRect.bottom - 1));
+      // A flat stroke marks one line. A strike sits on its middle; an underline
+      // sits below the glyphs, so aim ~10 px above the middle unless the exact
+      // middle already hits this block's line box.
+      const strokeCentreY = layerRect.top + (minY + maxY) / 2;
+      const clampY = (y: number) => Math.max(blockRect.top + 1, Math.min(y, blockRect.bottom - 1));
+      let lineY = clampY(strokeCentreY - 10);
+      const middle = sampled[Math.floor(sampled.length / 2)];
+      if (middle) {
+        const x = Math.max(blockRect.left + 1, Math.min(layerRect.left + middle[0], blockRect.right - 1));
+        const at = current.view.posAtCoords({ left: x, top: clampY(strokeCentreY) });
+        if (at && topLevelIndex(doc, at.pos) === blockIndex) {
+          try {
+            const coords = current.view.coordsAtPos(at.pos);
+            if (strokeCentreY >= coords.top - 2 && strokeCentreY <= coords.bottom + 2) lineY = clampY(strokeCentreY);
+          } catch {
+            // Keep the underline aim.
+          }
+        }
+      }
       for (const point of sampled) {
         const x = Math.max(blockRect.left + 1, Math.min(layerRect.left + point[0], blockRect.right - 1));
         const at = current.view.posAtCoords({ left: x, top: lineY });
