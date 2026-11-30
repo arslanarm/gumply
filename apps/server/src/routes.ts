@@ -28,8 +28,19 @@ import type {
   BaseViewResult,
   VaultImage,
   LinkableFile,
+  GalleryResponse,
 } from "@gumply/core";
-import { PAGE_LOOK_KEYS, formatImportLimit, indexGraphLinks, notionReportLanguage, type IndexedGraphData } from "@gumply/core";
+import {
+  PAGE_LOOK_KEYS,
+  formatImportLimit,
+  indexGraphLinks,
+  notionReportLanguage,
+  pageGallery,
+  rankGallery,
+  type GalleryItem,
+  type GallerySource,
+  type IndexedGraphData,
+} from "@gumply/core";
 import { Hono, type Context } from "hono";
 import {
   listAttachments,
@@ -40,6 +51,7 @@ import {
 import { badRequest, notFound, payloadTooLarge } from "./errors.js";
 import { readGraphSettings, writeGraphSettings } from "./graph-settings.js";
 import { importAllowList, importRemoteImage } from "./remote-image.js";
+import { GalleryFiles } from "./gallery-files.js";
 
 // Tests only: host:port pairs the image import may reach on localhost.
 const importAllow = importAllowList(process.env.GUMPLY_IMPORT_ALLOW);
@@ -150,6 +162,12 @@ async function listVaultFiles(store: VaultStore, keep: (path: string) => boolean
 export function createApiRoutes(store: VaultStore): Hono {
   const bases = new BaseQueries(store);
   const imports = new NotionImports(store);
+  const galleryFiles = new GalleryFiles(store.root);
+  // #6iqdzmnp: the gallery's expensive half (index + header stats) is computed
+  // once per version, and the filtered ranking once per version and filters, so
+  // each infinite-scroll page does not re-stat every image.
+  let gallerySources: { version: string; items: GallerySource[] } | null = null;
+  let galleryRanking: { version: string; key: string; items: GalleryItem[] } | null = null;
   const api = new Hono();
 
   api.get("/pages", async (c) => {
@@ -173,6 +191,9 @@ export function createApiRoutes(store: VaultStore): Hono {
     if (store.syncing) c.header("X-Gumply-Syncing", "1");
     // v1.33 (#g95wkd9y): the links of a vault just opened are still being indexed.
     if (store.indexing) c.header("X-Gumply-Indexing", "1");
+    // v1.37 (#6iqdzmnp): the poll carries the gallery's version too, so the
+    // gallery refetches only when what it shows actually changed.
+    c.header("X-Gumply-Gallery", store.galleryVersion);
     // v1.35 (#xgnvipyd): renames whose link rewrite is still running, so a click on
     // an `[[Old]]` link not yet rewritten opens the renamed page (JSON, percent-encoded).
     const renames = store.renamesInProgress;
@@ -698,6 +719,48 @@ export function createApiRoutes(store: VaultStore): Hono {
 
   api.get("/attachments", async (c) => {
     return c.json<Attachment[]>(await listAttachments(store.root));
+  });
+
+  // #6iqdzmnp (spec/api v1.37): the image gallery. One tile per vault image
+  // used by a page's embeds or its cover; paged, filterable and sortable. The
+  // server only adds header-derived dimensions and the file's mtime; the image
+  // itself is served by /files (originals; no native resizing).
+  api.get("/gallery", async (c) => {
+    const version = store.galleryVersion;
+    if (!gallerySources || gallerySources.version !== version) {
+      const sources = await store.gallerySources();
+      const files = await galleryFiles.metadata(sources.map((source) => source.path));
+      gallerySources = {
+        version,
+        items: sources.map((source) => {
+          const info = files.get(source.path);
+          return info ? { ...source, ...info } : source;
+        }),
+      };
+      // The ranking is only valid for this version's pages and files.
+      galleryRanking = null;
+    }
+    const rawLimit = c.req.query("limit");
+    const limit = rawLimit !== undefined && /^[0-9]+$/.test(rawLimit) ? Number(rawLimit) : undefined;
+    const q = c.req.query("q");
+    const folder = c.req.query("folder");
+    const tag = c.req.query("tag");
+    const sort = c.req.query("sort") === "file" ? "file" : "page";
+    const rankKey = `${q ?? ""}\u0000${folder ?? ""}\u0000${tag ?? ""}\u0000${sort}`;
+    if (!galleryRanking || galleryRanking.version !== version || galleryRanking.key !== rankKey) {
+      galleryRanking = { version, key: rankKey, items: rankGallery(gallerySources.items, { q, folder, tag, sort }) };
+    }
+    const response = pageGallery(galleryRanking.items, {
+      cursor: c.req.query("cursor"),
+      limit,
+      q,
+      folder,
+      tag,
+      sort,
+      version,
+    });
+    c.header("X-Gumply-Gallery", version);
+    return c.json<GalleryResponse>(response);
   });
 
   // #3ht5gh6q: every image in the vault (the cover picker), from the

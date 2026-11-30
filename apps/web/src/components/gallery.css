@@ -1,0 +1,247 @@
+/* Image gallery (#6iqdzmnp): a Pinterest-like wall of every page image. */
+
+.gallery-view {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  height: 100%;
+  min-width: 0;
+  padding: 1.1rem 1.5rem 1rem;
+  overflow-y: auto;
+}
+
+.gallery-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  flex: none;
+}
+
+.gallery-header h2 {
+  margin: 0;
+  font-size: 1.1rem;
+  letter-spacing: -0.01em;
+}
+
+.gallery-subtitle {
+  margin: 0.2rem 0 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.gallery-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  flex: none;
+}
+
+.gallery-filter-search {
+  flex: 1 1 14rem;
+  min-width: 10rem;
+  max-width: 24rem;
+  appearance: none;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.85rem;
+  outline: none;
+}
+
+.gallery-filter-search::-webkit-search-cancel-button,
+.gallery-filter-search::-webkit-search-decoration {
+  appearance: none;
+}
+
+.gallery-filter-search:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.gallery-filter-select select {
+  max-width: 12rem;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+.gallery-filter-select select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.gallery-result-count {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  flex: none;
+}
+
+.gallery-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 8rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.gallery-grid {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.gallery-column {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* One tile. `content-visibility` keeps far-off tiles out of layout and paint,
+   so a 2,000-image wall still scrolls smoothly; the intrinsic size is the
+   common tile height, refined once the image loads. */
+.gallery-tile {
+  position: relative;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--surface-2, var(--hover));
+  content-visibility: auto;
+  /* `auto`: once a tile has rendered, its real size is remembered, so off-screen
+     columns stop being estimated at the 180 px guess. */
+  contain-intrinsic-size: auto 180px;
+}
+
+.gallery-tile-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.gallery-tile-open:disabled {
+  cursor: default;
+}
+
+.gallery-tile-image {
+  display: block;
+  width: 100%;
+  min-height: 80px;
+  max-height: 640px;
+  overflow: hidden;
+  background: var(--hover);
+}
+
+/* A 50 × 10,000 strip would otherwise be a 44,000 px tile: clamp it and crop
+   with `cover`, keeping at least a sliver (80 px) for a panorama. */
+.gallery-tile-image img {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 80px;
+  max-height: 640px;
+  object-fit: cover;
+}
+
+.gallery-tile-overlay {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2.2rem 0.65rem 0.6rem;
+  color: #fff;
+  background: linear-gradient(to top, rgb(0 0 0 / 0.72), rgb(0 0 0 / 0));
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.gallery-tile-title {
+  overflow: hidden;
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gallery-tile-count {
+  color: rgb(255 255 255 / 0.82);
+  font-size: 0.72rem;
+}
+
+.gallery-tile-action {
+  position: absolute;
+  top: 0.4rem;
+  right: 0.4rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  color: #fff;
+  background: rgb(0 0 0 / 0.55);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.gallery-tile:hover .gallery-tile-overlay,
+.gallery-tile:focus-within .gallery-tile-overlay,
+.gallery-tile:hover .gallery-tile-action,
+.gallery-tile:focus-within .gallery-tile-action {
+  opacity: 1;
+}
+
+.gallery-tile-open:focus-visible,
+.gallery-tile-action:focus-visible {
+  outline: 2px solid var(--accent, #3b82f6);
+  outline-offset: 2px;
+}
+
+.gallery-sentinel {
+  height: 1px;
+}
+
+.gallery-more {
+  margin: 0.5rem 0 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+/* Touch screens have no hover: show the page title, and keep the image action
+   visible at low opacity so it is discoverable and tappable. */
+@media (hover: none) {
+  .gallery-tile-overlay {
+    opacity: 1;
+  }
+  .gallery-tile-action {
+    opacity: 0.6;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gallery-tile-overlay,
+  .gallery-tile-action {
+    transition: none;
+  }
+}

@@ -45,7 +45,7 @@ import { SettingsMenu } from "./components/SettingsMenu.js";
 import { UndoToast } from "./components/UndoToast.js";
 import type { SaveState } from "./editor/autosave.js";
 // Graph and dialogs load on demand (#evh35bn7).
-import { GraphView, LocalGraphPanel, MoveDialog, ShortcutsDialog, TemplateGallery, preloadWhenIdle } from "./lazy-parts.js";
+import { GalleryView, GraphView, LocalGraphPanel, MoveDialog, ShortcutsDialog, TemplateGallery, preloadWhenIdle } from "./lazy-parts.js";
 // Only the small colour helpers (core and i18n): the graph itself stays lazy.
 import { firstTagCounts, firstTagCountsKey, tagColorSlotsFromCounts } from "./graph/graph-model.js";
 import type { BoardTemplateId } from "./board/templates.js";
@@ -64,8 +64,11 @@ import { TagRenameDialog } from "./components/TagRenameDialog.js";
 import { SHOW_TAGS_EVENT, type TagRenameRequest } from "./components/TagsPane.js";
 import {
   CONFLICTS_HASH,
+  GALLERY_HASH,
   GRAPH_HASH,
+  imageFromHash,
   isConflictsHash,
+  isGalleryHash,
   isGraphHash,
   pageHash,
   pageIdFromHash,
@@ -320,6 +323,8 @@ export function App() {
     return window.innerWidth > 900;
   });
   const [graphOpen, setGraphOpen] = useState(() => isGraphHash(window.location.hash));
+  const [galleryOpen, setGalleryOpen] = useState(() => isGalleryHash(window.location.hash));
+  const [imageTarget, setImageTarget] = useState<string | null>(() => imageFromHash(window.location.hash));
   // #ppag3ugh: the trash list (`#trash`) or a trashed page (`#trash/<id>`).
   const [trashRoute, setTrashRoute] = useState<TrashRoute | null>(() => trashRouteFromHash(window.location.hash));
   const [trashItems, setTrashItems] = useState<TrashItem[] | null>(null);
@@ -642,6 +647,8 @@ export function App() {
     }
     setSelectedId(id);
     setGraphOpen(false);
+    setGalleryOpen(false);
+    setImageTarget(null);
     setTrashRoute(null);
     setConflictsOpen(false);
   }, []);
@@ -650,6 +657,8 @@ export function App() {
     if (window.location.hash !== GRAPH_HASH) window.location.hash = GRAPH_HASH;
     setSelectedId(null);
     setGraphOpen(true);
+    setGalleryOpen(false);
+    setImageTarget(null);
     setTrashRoute(null);
     setConflictsOpen(false);
   }, []);
@@ -658,9 +667,33 @@ export function App() {
     if (window.location.hash !== CONFLICTS_HASH) window.location.hash = CONFLICTS_HASH;
     setSelectedId(null);
     setGraphOpen(false);
+    setGalleryOpen(false);
+    setImageTarget(null);
     setTrashRoute(null);
     setConflictsOpen(true);
     setConflictsStamp((value) => value + 1);
+  }, []);
+
+  const navigateGallery = useCallback(() => {
+    if (window.location.hash !== GALLERY_HASH) window.location.hash = GALLERY_HASH;
+    setSelectedId(null);
+    setGraphOpen(false);
+    setGalleryOpen(true);
+    setImageTarget(null);
+    setTrashRoute(null);
+    setConflictsOpen(false);
+  }, []);
+
+  /** Open a page from the gallery, scrolled to the image it was clicked on. */
+  const openFromGallery = useCallback((id: PageId, image: string) => {
+    const hash = pageHash(id, { image });
+    if (window.location.hash !== hash) window.location.hash = hash;
+    setSelectedId(id);
+    setGraphOpen(false);
+    setGalleryOpen(false);
+    setImageTarget(image);
+    setTrashRoute(null);
+    setConflictsOpen(false);
   }, []);
 
   const loadTrash = useCallback(async () => {
@@ -679,6 +712,8 @@ export function App() {
       if (window.location.hash !== hash) window.location.hash = hash;
       setSelectedId(null);
       setGraphOpen(false);
+      setGalleryOpen(false);
+      setImageTarget(null);
       setConflictsOpen(false);
       setTrashRoute({ trashId: trashId ?? null, id: id ?? null });
       if (!trashId) void loadTrash();
@@ -1093,6 +1128,7 @@ export function App() {
       const userWentElsewhere = () =>
         selectedRef.current !== null ||
         isGraphHash(window.location.hash) ||
+        isGalleryHash(window.location.hash) ||
         isConflictsHash(window.location.hash) ||
         trashRouteFromHash(window.location.hash) !== null;
       if (userWentElsewhere()) return;
@@ -1162,6 +1198,8 @@ export function App() {
     const onHashChange = () => {
       setSelectedId(pageIdFromHash(window.location.hash));
       setGraphOpen(isGraphHash(window.location.hash));
+      setGalleryOpen(isGalleryHash(window.location.hash));
+      setImageTarget(imageFromHash(window.location.hash));
       setConflictsOpen(isConflictsHash(window.location.hash));
       const trash = trashRouteFromHash(window.location.hash);
       setTrashRoute(trash);
@@ -1171,6 +1209,40 @@ export function App() {
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, [loadTrash]);
+
+  // #6iqdzmnp: a gallery click opens the page at the image. The editor reveals
+  // it (opening any closed Gumply toggle around it, view state only). Retry
+  // briefly while the editor mounts.
+  useEffect(() => {
+    if (imageTarget === null || !page) return;
+    let cancelled = false;
+    let timer = 0;
+    let attempts = 0;
+    const reveal = (): boolean => {
+      if (cancelled) return false;
+      const controls = editorControls.current;
+      if (!controls || controls.pageId !== page.id) return false;
+      if (!controls.revealImage(imageTarget)) return false;
+      // Done: don't scroll again when an autosave updates the page object.
+      setImageTarget(null);
+      return true;
+    };
+    const tryReveal = () => {
+      if (reveal()) return;
+      if (attempts++ < 20) {
+        timer = window.setTimeout(tryReveal, 100);
+        return;
+      }
+      // A cover image has no node in the body: the page already opened at the top.
+      if (!cancelled) setImageTarget(null);
+    };
+    const frame = window.requestAnimationFrame(() => window.requestAnimationFrame(tryReveal));
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [imageTarget, page]);
 
   // The trash count in the sidebar, and whether this is the desktop app.
   useEffect(() => {
@@ -2687,7 +2759,7 @@ export function App() {
   // v0.9 H (#snuin2ja): every action in Cmd+K, from one registry (lib/commands.ts).
   // The open page, board or base is what page commands act on.
   // A view (Trash, graph, Conflicts) in front means no page is in view.
-  const pageInView = showingPage && trashRoute === null && !graphOpen && !conflictsOpen;
+  const pageInView = showingPage && trashRoute === null && !graphOpen && !galleryOpen && !conflictsOpen;
   const commandPage = pageInView ? selectedMeta : null;
   const commandContext: CommandContext = {
     page: commandPage,
@@ -2751,6 +2823,7 @@ export function App() {
     "view.local-graph": () => toggleRightPanel("graph"),
     "view.search": () => openSearch(),
     "view.graph": () => navigateGraph(),
+    "view.gallery": () => navigateGallery(),
     "view.trash": () => navigateTrash(),
     "view.conflicts": () => navigateConflicts(),
     "view.tags": () => {
@@ -2903,6 +2976,7 @@ export function App() {
           error={listError}
           focusTarget={focusTarget}
           graphActive={graphOpen}
+          galleryActive={galleryOpen}
           trashActive={trashRoute !== null}
           trashCount={trashItems ? trashedCount(trashItems) : 0}
           onTrash={closingSidebar(() => navigateTrash())}
@@ -2922,6 +2996,7 @@ export function App() {
           onRetry={handleRetry}
           onSearch={closingSidebar(() => openSearch())}
           onGraph={closingSidebar(navigateGraph)}
+          onGallery={closingSidebar(navigateGallery)}
           onOpenTag={closingSidebar(openTagSearch)}
           onRenameTag={setTagRename}
           onToday={() => void openToday()}
@@ -3004,6 +3079,8 @@ export function App() {
                 }}
               />
             </div>
+          ) : galleryOpen ? (
+            <GalleryView pages={pages} onOpenPage={openFromGallery} onOpenImage={openVaultPath} />
           ) : graphOpen ? (
             <GraphView
               tagSlots={tagSlots}

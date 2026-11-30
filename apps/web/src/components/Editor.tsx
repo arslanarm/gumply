@@ -62,7 +62,8 @@ import {
 import { RawBlock, RawInline } from "../editor/raw-markdown/nodes.js";
 import { MarkdownListSource } from "../editor/raw-markdown/list-source.js";
 import { MarkdownBlockJoins, MarkdownBlockquote } from "../editor/raw-markdown/block-joins.js";
-import { Callout, CalloutTitle } from "../editor/callout/callout.js";
+import { Callout, CalloutTitle, isCalloutOpen, isFoldable, toggleCalloutAt } from "../editor/callout/callout.js";
+import { obsidianVaultPath, resolveLink } from "../lib/attachment-links.js";
 import { Column, Columns } from "../editor/columns/columns.js";
 import { lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.js";
 import { MarkdownBlockSource, registerBlockSources, restoreSliceEscapes, stripBlockSourceMarkers } from "../editor/raw-markdown/block-source.js";
@@ -138,6 +139,12 @@ export interface EditorControls {
   headingElement: (pos: number) => HTMLElement | null;
   /** Scroll a heading near the top of the page, caret at its end, focus in the editor. */
   revealHeading: (pos: number) => void;
+  /**
+   * #6iqdzmnp: reveal an image by its resolved vault path, opening any closed
+   * foldable callouts around it (view state only, never written), then scroll
+   * to it. False when the page has no such image.
+   */
+  revealImage: (path: string) => boolean;
   /**
    * #snuin2ja (Cmd+K → Insert: …): run a `/` menu item at the caret, in the
    * empty block the caret is in, else in a new one right below its block.
@@ -1032,6 +1039,46 @@ export function Editor({
         editor.view.focus();
         const dom = editor.view.nodeDOM(pos);
         if (dom instanceof HTMLElement) revealNearTop(dom);
+      },
+      revealImage: (path) => {
+        let position: number | null = null;
+        editor.state.doc.descendants((node, pos) => {
+          if (position !== null) return false;
+          if (node.type.name !== "image" && node.type.name !== "inlineImage") return true;
+          const obsidian = obsidianVaultPath(node.attrs.obsidian as string | null);
+          const resolved = obsidian !== undefined ? obsidian : resolveLink(String(node.attrs.src ?? ""));
+          if (resolved === path) {
+            position = pos;
+            return false;
+          }
+          return true;
+        });
+        if (position === null) return false;
+        const at = position;
+        // A closed Gumply toggle (a foldable callout) keeps its body in the DOM
+        // but hidden. Opening is a decoration, not a doc change, so nothing saves.
+        const $pos = editor.state.doc.resolve(at);
+        const closed: number[] = [];
+        for (let depth = $pos.depth; depth > 0; depth -= 1) {
+          const node = $pos.node(depth);
+          if (node.type.name !== "callout" || !isFoldable(node)) continue;
+          const calloutPos = $pos.before(depth);
+          if (!isCalloutOpen(editor.state, calloutPos, node)) closed.push(calloutPos);
+        }
+        for (const calloutPos of closed.reverse()) toggleCalloutAt(editor.view, calloutPos);
+        let tries = 0;
+        const scroll = () => {
+          const dom = editor.view.nodeDOM(at);
+          const element = dom instanceof HTMLElement ? dom : null;
+          const target = element?.matches("img") ? element : (element?.querySelector("img") ?? element);
+          if (target) {
+            target.scrollIntoView({ block: "center", behavior: scrollBehavior() });
+            return;
+          }
+          if (tries++ < 5) window.requestAnimationFrame(scroll);
+        };
+        window.requestAnimationFrame(scroll);
+        return true;
       },
       insertBlock: (key) => {
         const item = SLASH_ITEMS.find((candidate) => candidate.key === key);

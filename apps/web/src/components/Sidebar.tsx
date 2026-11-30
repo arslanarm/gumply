@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { PageId, PageMeta } from "@gumply/core";
-import { preloadGraph } from "../lazy-parts.js";
+import { preloadGallery, preloadGraph } from "../lazy-parts.js";
 import { buildPageTree, canMovePage, pageTrail, shareTree, sidebarSelection, type PageTreeNode } from "../lib/tree.js";
 import { createRowStateStore } from "./sidebar-row-state.js";
 import { Icon } from "./Icon.js";
@@ -42,6 +42,7 @@ export interface SidebarProps {
   onRetry: () => void;
   onSearch: () => void;
   onGraph: () => void;
+  onGallery: () => void;
   /** v0.7 C: open (or make) today's daily note. */
   onToday?: () => void;
   /** v0.7 C: ⋯ → New page from template… inside a page or folder. */
@@ -58,6 +59,8 @@ export interface SidebarProps {
   onExportBoard?: (id: PageId) => void;
   /** The global graph view is open (sidebar active state). */
   graphActive?: boolean;
+  /** The gallery view is open (sidebar active state). */
+  galleryActive?: boolean;
   /** #ppag3ugh: the Trash row (with how many pages and boards are in it). */
   trashActive?: boolean;
   trashCount?: number;
@@ -566,6 +569,20 @@ export function Sidebar(props: SidebarProps) {
         <TagsPane pages={pages} onOpenTag={props.onOpenTag} onRenameTag={props.onRenameTag} />
       ) : null}
 
+      <button
+        type="button"
+        className={`sidebar-row sidebar-row-bottom${props.galleryActive ? " sidebar-row-active" : ""}`}
+        data-testid="sidebar-gallery"
+        aria-current={props.galleryActive ? "page" : undefined}
+        onPointerEnter={preloadGallery}
+        onFocus={preloadGallery}
+        onClick={props.onGallery}
+      >
+        <span className="sidebar-row-icon" aria-hidden="true">
+          <Icon name="image" size={16} />
+        </span>
+        {t("gallery.title")}
+      </button>
       <button
         type="button"
         className={`sidebar-row sidebar-row-bottom${props.graphActive ? " sidebar-row-active" : ""}`}

@@ -183,4 +183,13 @@ describe("GET /api/graph?include=attachments", () => {
       { source: "Home", path: "Docs/report.pdf" },
     ]);
   });
+
+  it("resolves a note-relative ../ link from a nested page (#6iqdzmnp)", async () => {
+    const { app } = await vault({
+      "att/pic.png": PNG,
+      "Notes/Trip.md": "![](../att/pic.png)\n",
+    });
+    const graph = await getJson<GraphData>(app, "/api/graph?include=attachments");
+    expect(graph.attachments).toEqual([{ source: "Notes/Trip", path: "att/pic.png" }]);
+  });
 });
