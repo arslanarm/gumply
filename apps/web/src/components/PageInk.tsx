@@ -12,7 +12,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as
 import { api } from "../api/client.js";
 import { PALETTE } from "../board/colors.js";
 import { BoardIcon } from "../board/icons.js";
-import { inkPath } from "../board/ink.js";
 import { loadPenPref, PEN_WIDTHS, PEN_WIDTH_KEYS, savePenPref, type PenPref } from "../board/pen.js";
 import { t, useT } from "../i18n/index.js";
 import { registerSaver } from "../lib/pending-saves.js";
@@ -21,6 +20,7 @@ import { isTypingTarget, layoutKey } from "../lib/shortcuts.js";
 import "./page-ink.css";
 
 type InkMode = "off" | "pen" | "eraser";
+type InkPath = (points: readonly (readonly number[])[], width: number, complete?: boolean) => string;
 
 const PRESET_INK: Record<string, string> = {
   "1": "var(--page-ink-c1)",
@@ -60,7 +60,13 @@ export function PageInk({ pageId, editor, readOnly = false }: {
   const [failed, setFailed] = useState(false);
   const [blocks, setBlocks] = useState<InkBlock[]>([]);
   const measureFrame = useRef<number | null>(null);
-  const paths = useMemo(() => new Map(ink.strokes.map((stroke) => [stroke.id, inkPath(stroke.points, stroke.width)])), [ink]);
+  // `perfect-freehand` is heavy: keep it out of page startup and load it only
+  // once this page has ink or the pen is opened (spec/whiteboard §3).
+  const [inkPathFn, setInkPathFn] = useState<InkPath | null>(null);
+  const paths = useMemo(() => {
+    if (!inkPathFn) return new Map<string, string>();
+    return new Map(ink.strokes.map((stroke) => [stroke.id, inkPathFn(stroke.points, stroke.width)]));
+  }, [ink, inkPathFn]);
   const layerRef = useRef<HTMLDivElement | null>(null);
   const inkRef = useRef(ink);
   inkRef.current = ink;
@@ -75,6 +81,17 @@ export function PageInk({ pageId, editor, readOnly = false }: {
   useEffect(() => {
     savePenPref(window.localStorage, pen);
   }, [pen]);
+
+  useEffect(() => {
+    if (inkPathFn || (ink.strokes.length === 0 && mode === "off")) return;
+    let cancelled = false;
+    void import("../board/ink.js").then((module) => {
+      if (!cancelled) setInkPathFn(() => module.inkPath);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [ink.strokes.length, mode, inkPathFn]);
 
   /**
    * Write what is pending. `dirty` clears only after the server confirms, so a
@@ -491,8 +508,8 @@ export function PageInk({ pageId, editor, readOnly = false }: {
               </g>
             );
           })}
-          {live && live.length > 1 ? (
-            <path d={inkPath(live, pen.width, false)} fill={inkColor(pen.color)} className="page-ink-live" />
+          {live && live.length > 1 && inkPathFn ? (
+            <path d={inkPathFn(live, pen.width, false)} fill={inkColor(pen.color)} className="page-ink-live" />
           ) : null}
         </svg>
       </div>

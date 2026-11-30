@@ -70,6 +70,6 @@ describe("top-level block indexing", () => {
     expect(startOfChild(doc, 0)).toBe(0);
     expect(startOfChild(doc, 1)).toBe(doc.child(0).nodeSize);
     expect(topLevelIndex(doc, doc.content.size)).toBe(doc.childCount - 1);
-    expect(topLevelIndex(defaultMarkdownParser.parse(""), 0)).toBeNull();
+    expect(topLevelIndex({ childCount: 0 } as unknown as Parameters<typeof topLevelIndex>[0], 0)).toBeNull();
   });
 });

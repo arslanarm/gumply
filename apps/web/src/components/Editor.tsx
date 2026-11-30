@@ -1207,7 +1207,6 @@ export function Editor({
 
   return (
     <div className={`editor-host${readOnly ? " is-read-only" : ""}`}>
-      {editor ? <PageInk pageId={page.id} editor={editor} readOnly={readOnly} /> : null}
       <input
         ref={fileInputRef}
         type="file"
@@ -1222,6 +1221,9 @@ export function Editor({
         }}
       />
       <EditorContent editor={editor} />
+      {/* After the editor in DOM order, so the ink toolbar never sits before the
+          body in the Tab order; its fixed position is unchanged. */}
+      {editor ? <PageInk pageId={page.id} editor={editor} readOnly={readOnly} /> : null}
       {editor && !readOnly ? <BlockGutter editor={editor} /> : null}
       {editor && !readOnly ? <TableControls editor={editor} /> : null}
       {/* A trashed page is read-only: no formatting, and the browser's own
