@@ -28,7 +28,7 @@ import { FolderView } from "./components/FolderView.js";
 import { TemplatePicker } from "./components/TemplatePicker.js";
 import type { PageTemplateRequest } from "./editor/page-template.js";
 import { dailyNeighbours, todayDay } from "./lib/daily.js";
-import { copyInkForDuplicate } from "./lib/duplicate-ink.js";
+import { copyInkForDuplicates } from "./lib/duplicate-ink.js";
 import { TrashedPageView } from "./components/TrashedPageView.js";
 import { TrashView } from "./components/TrashView.js";
 import { Editor, type EditorControls } from "./components/Editor.js";
@@ -1538,8 +1538,10 @@ export function App() {
             ...(meta.icon ? { icon: meta.icon } : {}),
           });
           createdId = created.id;
-          // plan/page-ink: a duplicate carries the drawing too (best effort).
-          await copyInkForDuplicate(api, id, createdId);
+          // plan/page-ink: a duplicate carries the drawing too (best effort). This
+          // duplicate remaps the page itself; the helper loops over more pairs if
+          // a duplicate ever brings sub-pages with it.
+          await copyInkForDuplicates(api, [{ from: id, to: createdId }]);
         }
         await loadPages();
         setEditTitleId(createdId);

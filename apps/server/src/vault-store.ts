@@ -8491,9 +8491,11 @@ export class VaultStore {
   private async freshHistory(filePath: string): Promise<void> {
     const path = relative(this.root, filePath).split(sep).join("/");
     if (!/\.(md|canvas|base)$/i.test(path)) return;
-    const id = path.replace(/\.(md|canvas|base)$/i, "");
-    // A new file at an old path must not inherit ink left by an outside delete.
-    await dropInk(this.root, id).catch((error) => console.warn(`[gumply] stale ink at ${path} not dropped:`, error));
+    // A new page at an old path must not inherit ink left by an outside delete.
+    // Only `.md` has ink: a board or base of the same name must not drop it.
+    if (/\.md$/i.test(path)) {
+      await dropInk(this.root, path.slice(0, -3)).catch((error) => console.warn(`[gumply] stale ink at ${path} not dropped:`, error));
+    }
     try {
       await setAsideHistory(this.root, path.replace(/\.md$/i, ""));
     } catch (error) {

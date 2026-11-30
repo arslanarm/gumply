@@ -36,6 +36,11 @@ export async function writeInk(root: string, id: string, ink: unknown): Promise<
   if (typeof version === "number" && version > PAGE_INK_VERSION) {
     throw conflict("This page's ink was written by a newer Gumply; this version won't overwrite it.");
   }
+  // The body alone isn't enough: a client starting from an empty document would
+  // send version 1 over a newer file. Refuse when the file on disk is newer.
+  if ((await readInk(root, id)).version > PAGE_INK_VERSION) {
+    throw conflict("This page's ink was written by a newer Gumply; this version won't overwrite it.");
+  }
   const doc = parsePageInk(ink);
   const serialized = serializePageInk(doc);
   // The budget is on the bytes on disk (one stroke per line), not compact JSON.

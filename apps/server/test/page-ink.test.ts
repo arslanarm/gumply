@@ -1,4 +1,4 @@
-import { readFile, rm, stat } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PageInkDocument } from "@gumply/core";
 import { afterEach, describe, expect, it } from "vitest";
@@ -67,6 +67,14 @@ describe("GET/PUT /api/ink/:id (#u5biwz4b)", () => {
     expect(await getInk(app, "X")).toEqual({ version: 1, strokes: [] });
   });
 
+  it("creating a board with a page's name keeps the page's ink", async () => {
+    const { app, store } = await createTestServer();
+    await createPage(app, { title: "Plan" });
+    await putInk(app, "Plan");
+    await store.createBoard({ title: "Plan" });
+    expect(await getInk(app, "Plan")).toEqual(ink);
+  });
+
   it("counts the bytes on disk against the 2 MB budget", async () => {
     const { app } = await createTestServer();
     await createPage(app, { title: "Big" });
@@ -76,10 +84,15 @@ describe("GET/PUT /api/ink/:id (#u5biwz4b)", () => {
   });
 
   it("refuses to overwrite a sidecar written by a newer version", async () => {
-    const { app } = await createTestServer();
+    const { app, dir } = await createTestServer();
     await createPage(app, { title: "Future" });
-    const response = await putInk(app, "Future", { version: 2, strokes: [] });
-    expect(response.status).toBe(409);
+    await mkdir(join(dir, ".gumply", "ink"), { recursive: true });
+    await writeFile(inkFile(dir, "Future"), JSON.stringify({ version: 2, strokes: [] }));
+
+    // The body says version 1 (a client that started from empty): the file on
+    // disk still wins.
+    expect((await putInk(app, "Future", { version: 1, strokes: [] })).status).toBe(409);
+    expect((await putInk(app, "Future", { version: 2, strokes: [] })).status).toBe(409);
   });
 
   it("rejects a non-note page and a missing page", async () => {
