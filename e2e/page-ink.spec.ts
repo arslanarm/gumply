@@ -251,3 +251,30 @@ test("pen mode has its own undo and redo, leaving the text alone", async ({ page
   await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
   await expect.poll(async () => (await inkOf(request, "Undo ink")).ink.strokes.length).toBe(1);
 });
+
+test("an eraser drag released outside the layer does not eat the next stroke", async ({ page, vault }) => {
+  await vault.seed([{ title: "Eraser capture", content: "Some words.\n" }]);
+  await openPage(page, "Eraser capture");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  await draw(page, layer);
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  const box = await layer.boundingBox();
+  if (!box) throw new Error("no ink layer");
+
+  await page.getByTestId("page-ink-eraser").click();
+  const toolbar = page.getByTestId("page-ink-toolbar");
+  const pill = await toolbar.boundingBox();
+  if (!pill) throw new Error("no toolbar");
+  // Start on the stroke, drag onto the toolbar (above the layer) and release there.
+  await page.mouse.move(box.x + 40, box.y + 40);
+  await page.mouse.down();
+  await page.mouse.move(pill.x + pill.width / 2, pill.y + pill.height / 2);
+  await page.mouse.up();
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(0);
+
+  // The next pen stroke still commits.
+  await page.getByTestId("page-ink-pen").click();
+  await draw(page, layer);
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+});

@@ -359,6 +359,15 @@ export function PageInk({ pageId, editor, readOnly = false }: {
       liveRef.current = null;
       setLive(null);
     }
+    // Leaving the eraser (or the page) ends its gesture, keeping one undo step.
+    const start = eraserStart.current;
+    if (start !== null) {
+      eraserStart.current = null;
+      if (inkRef.current !== start) {
+        pushCapped(undoStack.current, start);
+        redoStack.current = [];
+      }
+    }
   }, [mode, live]);
 
   const drawable = !readOnly && loaded;
@@ -388,6 +397,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     const point = localPoint(event);
     if (mode === "eraser") {
       // One snapshot for the whole drag, not one per touched stroke.
+      event.currentTarget.setPointerCapture(event.pointerId);
       eraserStart.current = inkRef.current;
       eraseAt(point, false);
       return;
