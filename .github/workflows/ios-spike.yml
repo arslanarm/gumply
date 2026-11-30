@@ -75,3 +75,52 @@ jobs:
           name: ios-spike-screenshot
           path: ios-spike.png
           if-no-files-found: warn
+
+  # The real WebKit numbers: macOS Playwright WebKit needs no extra libraries.
+  # Serves the built app with `vite preview`, runs the same iPhone-15 script on
+  # 1k and 10k generated notes, uploads the screenshots and the JSON numbers.
+  webkit-measure:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --ignore-scripts
+
+      - name: Build core
+        run: npm run build -w @gumply/core
+
+      - name: Build the engine Worker
+        run: node apps/web/scripts/build-spike-worker.mjs
+
+      - name: Build the web app (Worker transport on)
+        run: VITE_GUMPLY_WORKER=1 npm run build -w @gumply/web
+
+      - name: Install Playwright WebKit
+        run: npx playwright install webkit
+
+      - name: Serve and measure (WebKit, iPhone 15)
+        run: |
+          set -euo pipefail
+          npm run preview -w @gumply/web -- --port 4173 --host 127.0.0.1 &
+          PREVIEW=$!
+          trap 'kill "$PREVIEW" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:4173/ >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:4173/ >/dev/null
+          node apps/web/spike/measure.mjs 1000 http://127.0.0.1:4173 spike-shots
+          node apps/web/spike/measure.mjs 10000 http://127.0.0.1:4173 spike-shots
+
+      - name: Upload the numbers and screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: webkit-measure
+          path: spike-shots/
+          if-no-files-found: error

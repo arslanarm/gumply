@@ -1,14 +1,16 @@
-// Headless WebKit (iPhone 15) run of the mobile spike: open, edit, save, reload,
-// search, backlinks, the graph, and the numbers on a generated vault.
+// Headless iPhone-15 run of the mobile spike: open, edit, save, reload, search,
+// backlinks, the graph, and the numbers on a generated vault. WebKit by default
+// (the real target); SPIKE_BROWSER=chromium for the local fallback.
 //
-//   node apps/web/spike/measure.mjs <notes> [baseUrl] [shotsDir]
+//   SPIKE_BROWSER=chromium node apps/web/spike/measure.mjs <notes> [baseUrl] [shotsDir]
 //
-// Expects a Vite dev server started with VITE_GUMPLY_WORKER=1.
+// Expects the app served with VITE_GUMPLY_WORKER=1 (vite dev, or vite preview).
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { devices, webkit } from "playwright";
+import { chromium, devices, webkit } from "playwright";
 
+const engineName = process.env.SPIKE_BROWSER === "chromium" ? "chromium" : "webkit";
 const notes = Number(process.argv[2] ?? 1000);
 const baseUrl = process.argv[3] ?? "http://127.0.0.1:16610";
 const shotsDir = process.argv[4] ?? "/tmp/gumply-mobile-spike";
@@ -18,7 +20,8 @@ const PAGE = "Page 1";
 const pageHash = `#/${encodeURIComponent(PAGE)}`;
 const url = `${baseUrl}/?notes=${notes}${pageHash}`;
 
-const browser = await webkit.launch({ headless: true });
+const browserType = engineName === "chromium" ? chromium : webkit;
+const browser = await browserType.launch({ headless: true });
 const context = await browser.newContext({ ...devices["iPhone 15"] });
 const page = await context.newPage();
 const consoleErrors = [];
@@ -26,8 +29,11 @@ page.on("console", (message) => {
   if (message.type() === "error") consoleErrors.push(message.text());
 });
 page.on("pageerror", (error) => consoleErrors.push(String(error)));
+page.on("response", (response) => {
+  if (response.status() >= 400) consoleErrors.push(`${response.status()} ${response.url()}`);
+});
 
-const result = { notes, url, steps: {} };
+const result = { engine: engineName, label: `${engineName === "webkit" ? "WebKit" : "Chromium, not WebKit"} / iPhone 15`, notes, url, steps: {} };
 
 async function shot(name) {
   await page.screenshot({ path: join(shotsDir, `${notes}-${name}.png`), fullPage: false });
@@ -35,7 +41,8 @@ async function shot(name) {
 
 async function bootAndOpen() {
   await page.goto(url, { waitUntil: "load" });
-  await page.waitForSelector('[data-testid="page-tree"]', { state: "visible", timeout: 60_000 });
+  // On a phone the sidebar is an overlay and starts collapsed: attached, not visible.
+  await page.waitForSelector('[data-testid="page-tree"]', { state: "attached", timeout: 60_000 });
   await page.waitForSelector('[data-testid="editor-content"]', { state: "visible", timeout: 60_000 });
 }
 
@@ -48,12 +55,17 @@ try {
   await shot("open");
 
   // Edit and save.
-  const editor = page.locator('[data-testid="editor-content"] .ProseMirror');
+  const editor = page.locator('[data-testid="editor-content"]');
   await editor.click();
   await page.keyboard.press("Control+End");
   const marker = `SPIKE-MARKER-${Date.now()}`;
   await page.keyboard.type(`\n\n${marker}`);
-  await page.waitForSelector('[data-testid="save-status"][data-state="saved"]', { timeout: 30_000 });
+  // The label is hidden below 600 px, so wait on the state attribute, not visibility.
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="save-status"]')?.getAttribute("data-state") === "saved",
+    undefined,
+    { timeout: 30_000 },
+  );
   result.steps.editSaved = true;
   await shot("saved");
 

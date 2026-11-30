@@ -193,38 +193,37 @@ function enqueueWrite(tx: () => Promise<void>): Promise<void> {
   return writeQueue;
 }
 
-async function putFile(path: string, rec: FileRec): Promise<void> {
-  if (!db) return;
-  const norm = normalize(path);
-  await enqueueWrite(async () => {
+function stored(rec: FileRec): StoredFile {
+  return { data: rec.data, mtimeMs: rec.mtimeMs, birthtimeMs: rec.birthtimeMs };
+}
+
+/** Run one readwrite transaction, queued; the mutator must not await another write. */
+function writeTransaction(mutator: (store: IDBObjectStore) => void): Promise<void> {
+  if (!db) return Promise.resolve();
+  return enqueueWrite(async () => {
     const tx = db!.transaction(SCORE, "readwrite");
-    tx.objectStore(SCORE).put({ data: rec.data, mtimeMs: rec.mtimeMs, birthtimeMs: rec.birthtimeMs }, norm);
+    mutator(tx.objectStore(SCORE));
     await txDone(tx);
   });
 }
 
+async function putFile(path: string, rec: FileRec): Promise<void> {
+  await writeTransaction((store) => store.put(stored(rec), normalize(path)));
+}
+
 async function deletePaths(paths: string[]): Promise<void> {
-  if (!db || paths.length === 0) return;
-  await enqueueWrite(async () => {
-    const tx = db!.transaction(SCORE, "readwrite");
-    const store = tx.objectStore(SCORE);
+  if (paths.length === 0) return;
+  await writeTransaction((store) => {
     for (const path of paths) store.delete(normalize(path));
-    await txDone(tx);
   });
 }
 
 /** Write every in-memory file to IndexedDB (first seed). */
 export async function persistAll(): Promise<void> {
-  if (!db) return;
   const entries = [...files.entries()];
-  await enqueueWrite(async () => {
-    const tx = db!.transaction(SCORE, "readwrite");
-    const store = tx.objectStore(SCORE);
+  await writeTransaction((store) => {
     store.clear();
-    for (const [path, rec] of entries) {
-      store.put({ data: rec.data, mtimeMs: rec.mtimeMs, birthtimeMs: rec.birthtimeMs }, path);
-    }
-    await txDone(tx);
+    for (const [path, rec] of entries) store.put(stored(rec), path);
   });
 }
 
@@ -384,10 +383,9 @@ export async function rename(from: string, to: string): Promise<void> {
     const meta = nextMeta();
     const rec: FileRec = { data: file.data, mtimeMs: meta.mtimeMs, birthtimeMs: file.birthtimeMs, ino: file.ino };
     files.set(toNorm, rec);
-    await enqueueWrite(async () => {
-      if (!db) return;
-      await deletePaths([fromNorm]);
-      await putFile(toNorm, rec);
+    await writeTransaction((store) => {
+      store.delete(fromNorm);
+      store.put(stored(rec), toNorm);
     });
     return;
   }
@@ -405,11 +403,11 @@ export async function rename(from: string, to: string): Promise<void> {
       files.delete(path);
       files.set(toNorm + path.slice(fromNorm.length), rec);
     }
-    await enqueueWrite(async () => {
-      if (!db) return;
-      await deletePaths(movedFiles.map((path) => path));
+    await writeTransaction((store) => {
+      for (const path of movedFiles) store.delete(path);
       for (const path of movedFiles) {
-        await putFile(toNorm + path.slice(fromNorm.length), files.get(toNorm + path.slice(fromNorm.length))!);
+        const next = toNorm + path.slice(fromNorm.length);
+        store.put(stored(files.get(next)!), normalize(next));
       }
     });
     return;

@@ -77,6 +77,12 @@ function bodyOf(init: RequestInit | undefined): string | ArrayBuffer | undefined
   throw new Error("worker transport: unsupported request body");
 }
 
+/** `/api/...` goes to the Worker when the flag is on; everything else to the network. */
+export function apiTransportFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  return workerTransportEnabled() && url.startsWith("/api") ? workerFetch(url, init) : fetch(input, init);
+}
+
 /** `fetch` that goes to the Worker's `app.fetch` instead of the network. */
 export function workerFetch(url: string, init?: RequestInit): Promise<Response> {
   const instance = ensureWorker();
