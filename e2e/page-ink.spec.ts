@@ -27,7 +27,7 @@ async function readyLayer(page: Page) {
 async function inkOf(request: APIRequestContext, id: string) {
   const response = await request.get(`${API_URL}/api/ink/${enc(id)}`);
   expect(response.ok()).toBe(true);
-  return (await response.json()) as { ink: { strokes: Array<{ color?: string; width: number; range?: { blockIndex?: number } }> } };
+  return (await response.json()) as { ink: { strokes: Array<{ color?: string; width: number; range?: { blockIndex?: number; from?: number; to?: number; text?: string; charX?: number; charY?: number } }> } };
 }
 
 async function draw(page: Page, layer: Awaited<ReturnType<typeof readyLayer>>): Promise<void> {
@@ -277,4 +277,59 @@ test("an eraser drag released outside the layer does not eat the next stroke", a
   await page.getByTestId("page-ink-pen").click();
   await draw(page, layer);
   await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+});
+
+test("a word underline follows the word when the line re-wraps", async ({ page, request, vault }) => {
+  await vault.seed([
+    {
+      title: "Wrap ink",
+      content:
+        "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty\n",
+    },
+  ]);
+  await openPage(page, "Wrap ink");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  // A word inside one paragraph is not its own element: measure a DOM Range.
+  const wordRect = () =>
+    page.evaluate((needle) => {
+      const root = document.querySelector<HTMLElement>(".ProseMirror");
+      if (!root) return null;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const text = node.textContent ?? "";
+        const index = text.indexOf(needle);
+        if (index < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, index);
+        range.setEnd(node, index + needle.length);
+        const rect = range.getBoundingClientRect();
+        return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+      }
+      return null;
+    }, "seventeen");
+  const wordBefore = await wordRect();
+  if (!wordBefore) throw new Error("no word");
+  const y = wordBefore.y + wordBefore.height - 2;
+  await page.mouse.move(wordBefore.x + 2, y);
+  await page.mouse.down();
+  for (let i = 0; i <= 16; i += 1) await page.mouse.move(wordBefore.x + 2 + (wordBefore.width - 4) * (i / 16), y);
+  await page.mouse.up();
+
+  const stroke = page.getByTestId("page-ink-stroke");
+  await expect(stroke).toHaveCount(1);
+  await expect(stroke).toHaveAttribute("d", /^M/);
+  // The stroke saved a character range, not just a block anchor.
+  await expect.poll(async () => (await inkOf(request, "Wrap ink")).ink.strokes[0]?.range?.from).toEqual(expect.any(Number));
+  const strokeBefore = await stroke.boundingBox();
+  if (!strokeBefore) throw new Error("no stroke");
+
+  await page.setViewportSize({ width: 520, height: 720 });
+  await expect.poll(async () => (await wordRect())?.y ?? 0).toBeGreaterThan(wordBefore.y + 5);
+  await expect.poll(async () => {
+    const after = await stroke.boundingBox();
+    const wordAfter = await wordRect();
+    if (!after || !wordAfter) return false;
+    return Math.abs(after.y - strokeBefore.y - (wordAfter.y - wordBefore.y)) < 5;
+  }).toBe(true);
 });

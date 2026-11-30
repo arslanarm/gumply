@@ -15,7 +15,16 @@ import { BoardIcon } from "../board/icons.js";
 import { loadPenPref, PEN_WIDTHS, PEN_WIDTH_KEYS, savePenPref, type PenPref } from "../board/pen.js";
 import { t, useT } from "../i18n/index.js";
 import { registerSaver } from "../lib/pending-saves.js";
-import { anchorDelta, matchBlock, startOfChild, topLevelIndex, type InkBlock } from "./page-ink-anchor.js";
+import {
+  anchorDelta,
+  matchBlock,
+  matchDocumentBlock,
+  plainOffsetOf,
+  pmPosForOffset,
+  startOfChild,
+  topLevelIndex,
+  type InkBlock,
+} from "./page-ink-anchor.js";
 import { isTypingTarget, layoutKey } from "../lib/shortcuts.js";
 import "./page-ink.css";
 
@@ -52,6 +61,15 @@ const pushCapped = (stack: PageInkDocument[], doc: PageInkDocument): void => {
 const sameBlocks = (a: readonly InkBlock[], b: readonly InkBlock[]): boolean =>
   a.length === b.length && a.every((block, index) => block.left === b[index]?.left && block.top === b[index]?.top && block.text === b[index]?.text);
 
+const sameDeltas = (a: ReadonlyMap<string, [number, number]>, b: ReadonlyMap<string, [number, number]>): boolean => {
+  if (a.size !== b.size) return false;
+  for (const [id, delta] of a) {
+    const other = b.get(id);
+    if (!other || other[0] !== delta[0] || other[1] !== delta[1]) return false;
+  }
+  return true;
+};
+
 export function PageInk({ pageId, editor, readOnly = false }: {
   pageId: string;
   editor: TipTapEditor | null;
@@ -66,6 +84,8 @@ export function PageInk({ pageId, editor, readOnly = false }: {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [blocks, setBlocks] = useState<InkBlock[]>([]);
+  /** Where a text-range stroke's first character is now, per stroke. */
+  const [rangeDeltas, setRangeDeltas] = useState<Map<string, [number, number]>>(() => new Map());
   const measureFrame = useRef<number | null>(null);
   // `perfect-freehand` is heavy: keep it out of page startup and load it only
   // once this page has ink or the pen is opened (spec/whiteboard §3).
@@ -220,6 +240,23 @@ export function PageInk({ pageId, editor, readOnly = false }: {
       pos += node.nodeSize;
     }
     setBlocks((previous) => (sameBlocks(previous, next) ? previous : next));
+
+    // Text-range strokes follow their first character's line box.
+    const deltas = new Map<string, [number, number]>();
+    for (const stroke of inkRef.current.strokes) {
+      const range = stroke.range;
+      if (!range || range.from === undefined || range.to === undefined || range.charX === undefined || range.charY === undefined) continue;
+      const index = matchDocumentBlock(doc, range);
+      if (index === null) continue;
+      try {
+        const start = startOfChild(doc, index);
+        const coords = current.view.coordsAtPos(start + pmPosForOffset(doc, start, range.from));
+        deltas.set(stroke.id, [round(coords.left - layerRect.left - range.charX), round(coords.top - layerRect.top - range.charY)]);
+      } catch {
+        // A range the document no longer has: the block/absolute fallback handles it.
+      }
+    }
+    setRangeDeltas((previous) => (sameDeltas(previous, deltas) ? previous : deltas));
   }, [editor]);
 
   const scheduleMeasure = useCallback(() => {
@@ -381,7 +418,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
   const eraseAt = (point: PageInkPoint, record = true): void => {
     const [x, y] = point;
     const hits = inkRef.current.strokes.filter((stroke) => {
-      const [dx, dy] = anchorDelta(stroke.range, matchBlock(blocks, stroke.range));
+      const [dx, dy] = rangeDeltas.get(stroke.id) ?? anchorDelta(stroke.range, matchBlock(blocks, stroke.range));
       return stroke.points.some(([px, py]) => Math.hypot(px + dx - x, py + dy - y) <= stroke.width / 2 + 5);
     });
     if (hits.length === 0) return;
@@ -447,6 +484,45 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     };
   };
 
+  /** The character range a finished stroke covers, when it stays inside one block. */
+  const textRangeFor = (points: readonly PageInkPoint[], layerRect: DOMRect, blockIndex: number): Partial<PageInkRange> | null => {
+    const current = editor;
+    if (!current) return null;
+    let left = points[0];
+    let right = points[0];
+    for (const point of points) {
+      if (!left || point[0] < left[0]) left = point;
+      if (!right || point[0] > right[0]) right = point;
+    }
+    if (!left || !right) return null;
+    const atLeft = current.view.posAtCoords({ left: layerRect.left + left[0], top: layerRect.top + left[1] });
+    const atRight = current.view.posAtCoords({ left: layerRect.left + right[0], top: layerRect.top + right[1] });
+    if (!atLeft || !atRight) return null;
+    const doc = current.state.doc;
+    const indexLeft = topLevelIndex(doc, atLeft.pos);
+    const indexRight = topLevelIndex(doc, atRight.pos);
+    if (indexLeft === null || indexLeft !== indexRight || indexLeft !== blockIndex) return null;
+    const start = startOfChild(doc, indexLeft);
+    let from = plainOffsetOf(doc, start, atLeft.pos);
+    let to = plainOffsetOf(doc, start, atRight.pos);
+    if (from > to) [from, to] = [to, from];
+    const text = doc.child(indexLeft).textContent ?? "";
+    if (to <= from || from >= text.length) return null;
+    to = Math.min(to, text.length);
+    try {
+      const coords = current.view.coordsAtPos(start + pmPosForOffset(doc, start, from));
+      return {
+        from,
+        to,
+        text: text.slice(from, to),
+        charX: round(coords.left - layerRect.left),
+        charY: round(coords.top - layerRect.top),
+      };
+    } catch {
+      return null;
+    }
+  };
+
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (eraserStart.current !== null) {
       const start = eraserStart.current;
@@ -476,6 +552,10 @@ export function PageInk({ pageId, editor, readOnly = false }: {
       }
       const layerRect = layer.getBoundingClientRect();
       range = rangeAtPoint(layerRect.left + (minX + maxX) / 2, layerRect.top + (minY + maxY) / 2);
+      if (range && range.blockIndex !== undefined) {
+        const textRange = textRangeFor(points, layerRect, range.blockIndex);
+        if (textRange) Object.assign(range, textRange);
+      }
     }
     event.currentTarget.releasePointerCapture?.(event.pointerId);
     liveRef.current = null;
@@ -579,7 +659,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
       >
         <svg className="page-ink-svg" width="100%" height="100%" aria-hidden="true">
           {ink.strokes.map((stroke) => {
-            const [dx, dy] = anchorDelta(stroke.range, matchBlock(blocks, stroke.range));
+            const [dx, dy] = rangeDeltas.get(stroke.id) ?? anchorDelta(stroke.range, matchBlock(blocks, stroke.range));
             return (
               <g key={stroke.id} transform={dx === 0 && dy === 0 ? undefined : `translate(${dx} ${dy})`}>
                 <path
