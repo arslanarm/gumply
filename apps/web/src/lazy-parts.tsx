@@ -147,7 +147,7 @@ function reloadApp(): void {
 }
 
 /** The message and button(s) for a failed part, shared by every error state. */
-function failureText(failure: PartFailure, what: "graph" | "localGraph" | "dialog") {
+function failureText(failure: PartFailure, what: "graph" | "localGraph" | "gallery" | "dialog") {
   return failure.updated
     ? { title: t("parts.updated"), hint: t("parts.updatedHint"), action: t("save.reload"), onAction: reloadApp }
     : { title: t(`parts.failed.${what}`), hint: t("parts.failedHint"), action: t("parts.tryAgain"), onAction: failure.retry };
@@ -185,6 +185,7 @@ function PartBody<P extends object>({ part, fallback, props }: { part: LazyPart<
 }
 
 const graphViewPart = lazyPart(() => import("./graph/GraphView.js").then((module) => module.GraphView));
+const galleryPart = lazyPart(() => import("./components/GalleryView.js").then((module) => module.GalleryView));
 const localGraphPart = lazyPart(() =>
   import("./graph/LocalGraphPanel.js").then((module) => module.LocalGraphPanel),
 );
@@ -197,10 +198,16 @@ const templatePart = lazyPart(() =>
 );
 
 type GraphViewProps = ComponentProps<typeof import("./graph/GraphView.js").GraphView>;
+type GalleryViewProps = ComponentProps<typeof import("./components/GalleryView.js").GalleryView>;
 type LocalGraphPanelProps = ComponentProps<typeof import("./graph/LocalGraphPanel.js").LocalGraphPanel>;
 type ShortcutsDialogProps = ComponentProps<typeof import("./components/ShortcutsDialog.js").ShortcutsDialog>;
 type MoveDialogProps = ComponentProps<typeof import("./components/MoveDialog.js").MoveDialog>;
 type TemplateGalleryProps = ComponentProps<typeof import("./components/TemplateGallery.js").TemplateGallery>;
+
+/** Start loading the gallery code. */
+export function preloadGallery(): void {
+  void galleryPart.preload().catch(() => undefined);
+}
 
 /** Start loading the graph code (both views share most of it). */
 export function preloadGraph(): void {
@@ -212,6 +219,7 @@ export function preloadGraph(): void {
 export function preloadWhenIdle(): () => void {
   const run = () => {
     preloadGraph();
+    preloadGallery();
     void shortcutsPart.preload().catch(() => undefined);
     void movePart.preload().catch(() => undefined);
     void templatePart.preload().catch(() => undefined);
@@ -271,6 +279,40 @@ export function GraphView(props: GraphViewProps) {
               </button>
             </div>
           </GraphShell>
+        );
+      }}
+    />
+  );
+}
+
+/** The image gallery (#6iqdzmnp), with a loading shell while its code loads. */
+export function GalleryView(props: GalleryViewProps) {
+  return (
+    <Part
+      part={galleryPart}
+      props={props}
+      fallback={
+        <section className="gallery-view" aria-label={t("gallery.title")} aria-busy="true">
+          <div className="gallery-state" data-testid="gallery-loading">
+            <p>{t("gallery.loading")}</p>
+          </div>
+        </section>
+      }
+      renderError={(failure) => {
+        const text = failureText(failure, "gallery");
+        return (
+          <section className="gallery-view" aria-label={t("gallery.title")}>
+            <div className="empty-state" data-testid="gallery-error">
+              <span className="empty-state-icon" aria-hidden="true">
+                <Icon name="monitor" size={26} />
+              </span>
+              <h2>{text.title}</h2>
+              <p>{text.hint}</p>
+              <button type="button" className="button-primary" onClick={text.onAction}>
+                {text.action}
+              </button>
+            </div>
+          </section>
         );
       }}
     />

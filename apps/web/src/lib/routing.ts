@@ -6,18 +6,21 @@
  */
 import { isValidPageId, type PageId } from "@gumply/core";
 
-export function pageHash(id: PageId): string {
+export function pageHash(id: PageId, options: { image?: string } = {}): string {
   const encoded = id
     .split("/")
     .map((segment) => encodeURIComponent(segment))
     .join("/");
-  return `#/${encoded}`;
+  const image = options.image ? `?image=${encodeURIComponent(options.image)}` : "";
+  return `#/${encoded}${image}`;
 }
 
 export function pageIdFromHash(hash: string): PageId | null {
   if (!hash.startsWith("#/")) return null;
 
-  const raw = hash.slice(2);
+  // A gallery click opens a page with `?image=<vault path>` (#6iqdzmnp); the
+  // page id is everything before the query.
+  const raw = hash.slice(2).split("?")[0] ?? "";
   if (raw.length === 0) return null;
 
   let id: string;
@@ -31,6 +34,25 @@ export function pageIdFromHash(hash: string): PageId | null {
   }
 
   return isValidPageId(id) ? id : null;
+}
+
+/**
+ * The image gallery (#6iqdzmnp) lives at `#gallery`, like `#graph`: no slash
+ * after `#`, so no page id can collide with it.
+ */
+export const GALLERY_HASH = "#gallery";
+
+export function isGalleryHash(hash: string): boolean {
+  return hash === GALLERY_HASH;
+}
+
+/** The image a page was opened at (`#/<id>?image=<vault path>`), or null. */
+export function imageFromHash(hash: string): string | null {
+  if (!hash.startsWith("#/")) return null;
+  const query = hash.slice(2).split("?")[1];
+  if (!query) return null;
+  const value = new URLSearchParams(query).get("image");
+  return value && value.length > 0 ? value : null;
 }
 
 /**

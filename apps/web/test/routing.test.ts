@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GRAPH_HASH, isGraphHash, pageHash, pageIdFromHash } from "../src/lib/routing.js";
+import { GALLERY_HASH, GRAPH_HASH, imageFromHash, isGalleryHash, isGraphHash, pageHash, pageIdFromHash } from "../src/lib/routing.js";
 
 describe("pageHash", () => {
   it("keeps root and nested ids readable", () => {
@@ -44,5 +44,23 @@ describe("graph route", () => {
   it("does not shadow a page called Graph", () => {
     expect(isGraphHash("#/graph")).toBe(false);
     expect(pageIdFromHash("#/graph")).toBe("graph");
+  });
+});
+
+describe("gallery route and image target (#6iqdzmnp)", () => {
+  it("lives outside the page-id namespace, like the graph", () => {
+    expect(GALLERY_HASH).toBe("#gallery");
+    expect(isGalleryHash("#gallery")).toBe(true);
+    expect(pageIdFromHash("#gallery")).toBeNull();
+    expect(isGalleryHash("#/gallery")).toBe(false);
+    expect(pageIdFromHash("#/gallery")).toBe("gallery");
+  });
+
+  it("opens a page at an image with ?image=, still yielding the page id", () => {
+    const hash = pageHash("Trips/Alps", { image: "attachments/a.png" });
+    expect(hash).toBe("#/Trips/Alps?image=attachments%2Fa.png");
+    expect(pageIdFromHash(hash)).toBe("Trips/Alps");
+    expect(imageFromHash(hash)).toBe("attachments/a.png");
+    expect(imageFromHash("#/Trips/Alps")).toBeNull();
   });
 });

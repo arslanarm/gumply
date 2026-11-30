@@ -158,6 +158,40 @@
     "pinnedNowSpoken": "«{{title}}» закреплена",
     "unpinnedSpoken": "«{{title}}» откреплена"
   },
+  "gallery": {
+    "title": "Галерея",
+    "subtitle": "Картинки из ваших страниц",
+    "loading": "Загрузка галереи…",
+    "loadFailed": "Не удалось загрузить галерею.",
+    "empty": "Пока нет картинок.",
+    "emptyHint": "Здесь появятся картинки, вставленные в страницы или выбранные обложками.",
+    "searchPlaceholder": "Поиск по страницам или файлам…",
+    "searchLabel": "Поиск по галерее",
+    "folderFilter": "Папка",
+    "allFolders": "Все папки",
+    "tagFilter": "Тег",
+    "allTags": "Все теги",
+    "sort": "Сортировка",
+    "sortPage": "Новые страницы",
+    "sortFile": "Новые файлы",
+    "openImage": "Открыть картинку",
+    "openPage": "Открыть страницу",
+    "inPage": "На странице «{{title}}»",
+    "pageCount_one": "{{count}} страница",
+    "pageCount_few": "{{count}} страницы",
+    "pageCount_many": "{{count}} страниц",
+    "pageCount_other": "{{count}} страницы",
+    "resultCount_one": "{{count}} картинка",
+    "resultCount_few": "{{count}} картинки",
+    "resultCount_many": "{{count}} картинок",
+    "resultCount_other": "{{count}} картинки",
+    "noMatch": "Нет картинок с такими фильтрами.",
+    "clearFilters": "Сбросить фильтры",
+    "retry": "Повторить",
+    "tileLabel": "{{name}}, на странице «{{title}}»",
+    "keysHint": "Стрелки — перемещение · Enter — открыть страницу · O — открыть картинку",
+    "loadingMore": "Загрузка…"
+  },
   "sidebar": {
     "hide": "Скрыть боковую панель",
     "show": "Показать боковую панель",
@@ -937,7 +971,8 @@
     "failed": {
       "graph": "Не удалось загрузить граф.",
       "localGraph": "Не удалось загрузить локальный граф.",
-      "dialog": "Не удалось загрузить."
+      "dialog": "Не удалось загрузить.",
+      "gallery": "Не удалось загрузить галерею."
     }
   },
   "settings": {
@@ -2172,7 +2207,8 @@
       "trash": "Открыть корзину",
       "tags": "Показать теги",
       "sidebar": "Показать или скрыть боковую панель",
-      "search": "Найти страницу"
+      "search": "Найти страницу",
+      "gallery": "Открыть галерею"
     },
     "settings": {
       "themeSystem": "Тема: как в системе",

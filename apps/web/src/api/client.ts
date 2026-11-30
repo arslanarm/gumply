@@ -42,6 +42,7 @@ import type {
   ConflictResolveInput,
   ConflictResolveResult,
   ConflictsList,
+  GalleryResponse,
 } from "@gumply/core";
 import { expandGraphLinks, type IndexedGraphData } from "@gumply/core";
 import { currentLanguage, t } from "../i18n/index.js";
@@ -169,6 +170,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   const files = response.headers.get("x-gumply-files");
   if (files !== null) noteFileIndexVersion(files);
+  // v1.37 (#6iqdzmnp): the gallery's version, so it can skip a refetch.
+  const gallery = response.headers.get("x-gumply-gallery");
+  if (gallery !== null) galleryVersion = gallery;
   // v1.29 (D43): the page list says whether a sync tool is changing many files.
   if (path === "/pages" || path.startsWith("/pages?")) {
     vaultSyncing = response.headers.get("x-gumply-syncing") === "1";
@@ -362,6 +366,13 @@ function mutate<T>(task: () => Promise<T>): Promise<T> {
 
 /** The server's linkable-files version last seen on `GET /pages` (#jxww67d9). */
 let fileIndexVersion: string | null = null;
+/** The server's gallery version last seen (#6iqdzmnp, spec/api v1.37). */
+let galleryVersion: string | null = null;
+
+/** The last `X-Gumply-Gallery` value, or null before the first gallery request. */
+export function getGalleryVersion(): string | null {
+  return galleryVersion;
+}
 const fileIndexListeners = new Set<() => void>();
 
 /**
@@ -432,6 +443,26 @@ export const api = {
 
   /** #3ht5gh6q: every image in the vault, newest first. */
   listImages: (): Promise<VaultImage[]> => request("/files/images"),
+
+  /** #6iqdzmnp (spec/api v1.37): one page of the image gallery. */
+  gallery: (query: {
+    cursor?: string;
+    limit?: number;
+    q?: string;
+    folder?: string;
+    tag?: string;
+    sort?: "page" | "file";
+  } = {}): Promise<GalleryResponse> => {
+    const params = new URLSearchParams();
+    if (query.cursor) params.set("cursor", query.cursor);
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    if (query.q) params.set("q", query.q);
+    if (query.folder) params.set("folder", query.folder);
+    if (query.tag) params.set("tag", query.tag);
+    if (query.sort) params.set("sort", query.sort);
+    const suffix = params.toString();
+    return request(`/gallery${suffix ? `?${suffix}` : ""}`);
+  },
 
   /** v0.8 B2 (spec/api-import): start importing a Notion export zip into `parentId` (null = the vault root). */
   startNotionImport: (file: File, parentId: string | null): Promise<NotionImportJob> => {

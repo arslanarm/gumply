@@ -148,6 +148,36 @@
     "pinnedNowSpoken": "{{title}} pinned",
     "unpinnedSpoken": "{{title}} unpinned"
   },
+  "gallery": {
+    "title": "Gallery",
+    "subtitle": "Images from your pages",
+    "loading": "Loading gallery…",
+    "loadFailed": "Could not load the gallery.",
+    "empty": "No images yet.",
+    "emptyHint": "Images you embed in pages or use as covers show up here.",
+    "searchPlaceholder": "Search pages or files…",
+    "searchLabel": "Search the gallery",
+    "folderFilter": "Folder",
+    "allFolders": "All folders",
+    "tagFilter": "Tag",
+    "allTags": "All tags",
+    "sort": "Sort",
+    "sortPage": "Newest page",
+    "sortFile": "Newest file",
+    "openImage": "Open image",
+    "openPage": "Open page",
+    "inPage": "In “{{title}}”",
+    "pageCount_one": "{{count}} page",
+    "pageCount_other": "{{count}} pages",
+    "resultCount_one": "{{count}} image",
+    "resultCount_other": "{{count}} images",
+    "noMatch": "No images match these filters.",
+    "clearFilters": "Clear filters",
+    "retry": "Retry",
+    "tileLabel": "{{name}}, in “{{title}}”",
+    "keysHint": "Arrow keys move · Enter opens the page · O opens the image",
+    "loadingMore": "Loading more…"
+  },
   "sidebar": {
     "hide": "Hide sidebar",
     "show": "Show sidebar",
@@ -919,7 +949,8 @@
     "failed": {
       "graph": "Could not load the graph.",
       "localGraph": "Could not load the local graph.",
-      "dialog": "Could not load this."
+      "dialog": "Could not load this.",
+      "gallery": "Could not load the gallery."
     }
   },
   "settings": {
@@ -2105,7 +2136,8 @@
       "trash": "Open Trash",
       "tags": "Show tags",
       "sidebar": "Toggle sidebar",
-      "search": "Search pages"
+      "search": "Search pages",
+      "gallery": "Open gallery"
     },
     "settings": {
       "themeSystem": "Theme: system",

@@ -191,6 +191,7 @@ const OTHER_COMMANDS = {
   "view.local-graph": { group: "views", icon: "graph", label: "commands.view.localGraph", en: "local graph links connections", when: onPage },
   "view.search": { group: "views", icon: "search", label: "commands.view.search", en: "search find pages quick switcher", shortcut: "searchPages", hidden: true },
   "view.graph": { group: "views", icon: "graph", label: "commands.view.graph", en: "graph view all pages links" },
+  "view.gallery": { group: "views", icon: "image", label: "commands.view.gallery", en: "gallery images pictures photos wall" },
   "view.trash": { group: "views", icon: "trash", label: "commands.view.trash", en: "trash deleted bin restore" },
   "view.conflicts": { group: "views", icon: "alert", label: "conflicts.command", words: "conflicts.commandWords", en: "conflicts show conflicts sync conflicts conflicted copy", testId: "search-conflicts" },
   "view.tags": { group: "views", icon: "tag", label: "commands.view.tags", en: "tags tag pane hashtags" },
