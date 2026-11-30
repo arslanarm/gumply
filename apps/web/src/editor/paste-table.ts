@@ -332,6 +332,7 @@ export function googleDocsHtmlToBlocks(html: string): string {
   // Candidates for the body: a size the heading table doesn't name, or a heading
   // size used by at least two paragraphs (a 14pt body). A lone heading has no
   // candidate, so it still converts; Title + Heading 1 alone is all headings.
+  // Edge: two H1s around one short caption can make the heading size the body.
   const candidates = [...stats].filter(
     ([size, info]) => !(size in GOOGLE_DOCS_TITLE_PT) || info.paragraphs > 1,
   );

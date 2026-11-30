@@ -40,6 +40,8 @@ export function SelectPicker(props: {
   value: BaseValue;
   /** The first typed character, when typing on the active cell opened the picker. */
   initialQuery?: string;
+  /** Opened by a click: start on the cell's current value, so Enter keeps it. */
+  startAtCurrent?: boolean;
   onChange: (next: string | string[] | null) => Promise<boolean>;
   /** Add a value to this base's options (its colour is chosen there). */
   onAddOption: (value: string) => Promise<void>;
@@ -47,8 +49,14 @@ export function SelectPicker(props: {
 }) {
   const t = useT();
   const multi = props.settings.kind === "multiselect";
+  const current = selectedValues(props.value);
+  // A picker opened by a click starts on the cell's value, so Enter there keeps it (no extra render).
+  const initialHighlight =
+    !multi && props.startAtCurrent && (props.initialQuery ?? "").trim() === ""
+      ? Math.max(0, props.settings.options.findIndex((option) => option.value === current[0]))
+      : 0;
   const [query, setQuery] = useState(props.initialQuery ?? "");
-  const [highlight, setHighlight] = useState(0);
+  const [highlight, setHighlight] = useState(initialHighlight);
   const inputRef = useRef<HTMLInputElement | null>(null);
   // A combobox (the search) that controls the listbox: a screen reader hears the options and the highlighted one
   // wherever the picker sits in the page (it is in a portal).
@@ -145,7 +153,6 @@ export function SelectPicker(props: {
     };
   }, []);
 
-  const current = selectedValues(props.value);
   const trimmed = query.trim();
   const shown = useMemo(
     () => props.settings.options.filter((option) => option.value.toLowerCase().includes(trimmed.toLowerCase())),
@@ -157,7 +164,13 @@ export function SelectPicker(props: {
   const adding = shown.length === 0 && trimmed !== "" && !exact;
   const unknown = current.filter((item) => !props.settings.options.some((option) => option.value === item));
 
-  const pick = async (value: string) => {
+  const pick = async (value: string, fromKeyboard = false) => {
+    // Enter on the option that's already selected closes without rewriting it; a click on
+    // the tick still clears a single Select.
+    if (!multi && fromKeyboard && current[0] === value) {
+      props.onClose();
+      return;
+    }
     let next: string | string[] | null;
     if (multi) next = current.includes(value) ? current.filter((item) => item !== value) : [...current, value];
     else next = current[0] === value ? null : value;
@@ -167,7 +180,7 @@ export function SelectPicker(props: {
   };
   const add = async (value: string) => {
     await props.onAddOption(value);
-    await pick(value);
+    await pick(value, true);
   };
 
   const picker = (
@@ -213,7 +226,7 @@ export function SelectPicker(props: {
             event.preventDefault();
             // The highlighted match first (typing "C" and Enter picks "Cook"); a new option only when nothing
             // matches. Adding next to a match is the "Add “…”" item.
-            if (shown[highlight]) void pick(shown[highlight]!.value);
+            if (shown[highlight]) void pick(shown[highlight]!.value, true);
             else if (trimmed && !exact) void add(trimmed);
           } else if (event.key === "Escape") {
             event.preventDefault();

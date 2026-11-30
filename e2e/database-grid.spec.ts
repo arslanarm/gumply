@@ -147,8 +147,8 @@ test('a click selects a text or number cell, but opens a Select cell\'s picker (
   void vault;
   await writeVault(request, {
     'People.base':
-      'gumply:\n  rows: People\nfilters:\n  and:\n    - file.folder == "People"\nproperties:\n  note.stage:\n    gumplyType: select\n    gumplyOptions:\n      - value: Todo\n        color: gray\nviews:\n  - type: table\n    name: Table\n    order:\n      - file.name\n      - role\n      - age\n      - stage\n',
-    'People/Ann.md': '---\nrole: Cook\nage: 30\nstage: Todo\n---\nAnn\n',
+      'gumply:\n  rows: People\nfilters:\n  and:\n    - file.folder == "People"\nproperties:\n  note.stage:\n    gumplyType: select\n    gumplyOptions:\n      - value: Todo\n        color: gray\nviews:\n  - type: table\n    name: Table\n    order:\n      - file.name\n      - role\n      - age\n      - stage\n      - due\n',
+    'People/Ann.md': '---\nrole: Cook\nage: 30\nstage: Todo\ndue: 2026-03-02\n---\nAnn\n',
   });
   await openPeople(page, ['Ann']);
   const cell = page.getByTestId('base-grid-cell');
@@ -169,13 +169,26 @@ test('a click selects a text or number cell, but opens a Select cell\'s picker (
   await expect(cell).toHaveValue('42');
   await page.keyboard.press('Escape');
 
-  // Select: a click opens its picker at once, and an Enter right after the click
-  // must not close the picker it just opened (the trial-main52 race).
+  // Select: a click opens its picker at once. Enter on the option that is already
+  // selected closes the picker without writing (the trial-main52 data loss).
+  await expect(page.getByTestId('base-cell-People/Ann-note.stage')).toContainText('Todo');
   await row.locator('[data-grid-col]').nth(3).click();
   const picker = page.getByTestId('base-select-picker');
   await expect(picker).toBeVisible();
+  // The picker's search takes the focus on mount; until then a key can still fall to the cell.
+  await expect(page.getByTestId('base-select-search')).toBeFocused();
   await page.keyboard.press('Enter');
-  await expect(picker).toBeVisible();
+  await expect(picker).toHaveCount(0);
+  await expect(page.getByTestId('base-cell-People/Ann-note.stage')).toContainText('Todo');
+  await page.waitForTimeout(300);
+  expect(await read('People/Ann.md')).toContain('stage: Todo');
+
+  // Date: an Enter right after the click leaves the value alone.
+  await row.locator('[data-grid-col]').nth(4).click();
+  await expect(page.getByTestId('base-cell-editor-People/Ann-note.due')).toBeVisible();
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  expect(await read('People/Ann.md')).toContain('due: 2026-03-02');
 });
 
 test('"+" at the end of the header adds a property column; a key typed elsewhere keeps its type', async ({ page, request, vault }) => {
