@@ -8,6 +8,8 @@ import { useEffect, useRef, useState } from "react";
 import { LANGUAGES, useLanguage, useT, type LanguagePreference } from "../i18n/index.js";
 import { chooseLanguage, languagePreference } from "../i18n/preference.js";
 import { browserStorage, chooseTheme, loadThemePreference, themeName, type ThemePreference } from "../lib/theme.js";
+import { chooseLinkColor, loadLinkColor, type LinkColor } from "../lib/link-color.js";
+import { COLOR_NAMES } from "../editor/color.js";
 import {
   choosePageFont,
   choosePageWidth,
@@ -23,6 +25,7 @@ import {
   type StartupMode,
 } from "../lib/page-appearance.js";
 import { Icon } from "./Icon.js";
+import { ColorSample } from "./ColorPalette.js";
 import { useModal } from "../lib/modal.js";
 
 const THEMES: readonly ThemePreference[] = ["system", "light", "dark"];
@@ -54,6 +57,7 @@ export function SettingsMenu({
   const [theme, setTheme] = useState<ThemePreference>(() => loadThemePreference(browserStorage()));
   const [font, setFont] = useState<PageFont>(loadPageFont);
   const [width, setWidth] = useState<PageWidth>(loadPageWidth);
+  const [linkColor, setLinkColor] = useState<LinkColor>(loadLinkColor);
   const [startup, setStartup] = useState<StartupMode>(loadStartupMode);
   const ref = useRef<HTMLDivElement>(null);
   const firstRef = useRef<HTMLSelectElement>(null);
@@ -68,6 +72,7 @@ export function SettingsMenu({
     setTheme(loadThemePreference(browserStorage()));
     setFont(loadPageFont());
     setWidth(loadPageWidth());
+    setLinkColor(loadLinkColor());
     setStartup(loadStartupMode());
     firstRef.current?.focus();
     const onPointerDown = (event: PointerEvent) => {
@@ -100,6 +105,10 @@ export function SettingsMenu({
     choosePageWidth(next);
     setWidth(next);
   };
+  const pickLinkColor = (next: LinkColor) => {
+    chooseLinkColor(next);
+    setLinkColor(next);
+  };
   const pickStartup = (next: StartupMode) => {
     saveStartupMode(next);
     setStartup(next);
@@ -124,6 +133,36 @@ export function SettingsMenu({
             {themeName(option)}
           </button>
         ))}
+      </div>
+    </div>
+  );
+  const linkColorRow = (
+    <div className="settings-row">
+      <span className="settings-label" id="settings-link-color-label">
+        {t("settings.linkColor.title")}
+      </span>
+      <div className="settings-colors" role="radiogroup" aria-labelledby="settings-link-color-label">
+        {([null, ...COLOR_NAMES] as LinkColor[]).map((name) => {
+          const selected = linkColor === name;
+          const label = name
+            ? t("settings.linkColor.option", { name: t(`format.colors.${name}`) })
+            : t("settings.linkColor.default");
+          return (
+            <button
+              key={name ?? "default"}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              className={`color-swatch${selected ? " is-selected" : ""}`}
+              aria-label={label}
+              data-tooltip={label}
+              data-testid={`settings-link-color-${name ?? "default"}`}
+              onClick={() => pickLinkColor(name)}
+            >
+              <ColorSample choice={{ kind: "text", name }} />
+            </button>
+          );
+        })}
       </div>
     </div>
   );
@@ -261,6 +300,7 @@ export function SettingsMenu({
           {startupRow}
           <p className="settings-section-title">{t("settings.appearance")}</p>
           {themeRow}
+          {linkColorRow}
           {fontRow}
           {widthRow}
           {onOpenMcp ? (

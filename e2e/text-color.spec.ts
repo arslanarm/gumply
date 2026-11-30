@@ -376,4 +376,82 @@ test.describe('every colour works on links (#zvwk8irb)', () => {
     expect(fileBytes('Wiki code key')).toContain('Top!\n\n[[Target]]');
     expect(fileBytes('Wiki code key')).not.toContain('`');
   });
+
+  test('a text colour colours the #Heading of a heading wiki link too (#dssv5666)', async ({ page, request, vault }) => {
+    await vault.seed([
+      { title: 'Target', content: '## Section\n\nThe target.' },
+      { title: 'Heading link', content: 'Top\n\n[[Target#Section]]' },
+    ]);
+    await openPage(page, 'Heading link');
+    await selectLineUnderTop(page);
+    await pick(page, 'color-text-red');
+    await expectSaved(request, 'Heading link', `Top\n\n${RED_TEXT}[[Target#Section]]</span>`);
+    await page.reload();
+    const head = page.getByTestId('editor-content').locator('.wiki-link-heading', { hasText: '#Section' });
+    await expect(head).toBeVisible();
+    // Both parts take the colour; on be630e61 the suffix stayed --muted.
+    expect(await head.evaluate((element) => getComputedStyle(element).color)).toBe('rgb(233, 49, 71)');
+    const label = page.getByTestId('editor-content').locator('.wiki-link-label', { hasText: 'Target' });
+    expect(await label.evaluate((element) => getComputedStyle(element).color)).toBe('rgb(233, 49, 71)');
+  });
+});
+
+/**
+ * #dssv5666: Settings → Link colour. The default is the theme's accent; the
+ * palette colours recolour every link not coloured individually, in both
+ * themes, and survive a reload.
+ */
+test.describe('the Link colour setting (#dssv5666)', () => {
+  const openSettings = async (page: Page) => {
+    await page.getByTestId('settings-button').click();
+    await expect(page.getByTestId('settings-popover')).toBeVisible();
+  };
+
+  const linkColour = (page: Page, text: string) =>
+    page.getByTestId('editor-content').getByText(text, { exact: true }).first().evaluate((element) => getComputedStyle(element).color);
+
+  test('recolours wiki and Markdown links, leaves individually coloured links alone, and survives a reload', async ({ page, vault }) => {
+    await vault.seed([
+      { title: 'Target', content: 'x' },
+      { title: 'Links', content: `[[Target]] and [site](https://example.com) and ${GREEN_TEXT}[[Target]]</span>` },
+    ]);
+    await openPage(page, 'Links');
+    // Default: the accent, for both kinds.
+    expect(await linkColour(page, 'Target')).toBe(await linkColour(page, 'site'));
+
+    await openSettings(page);
+    await expect(page.getByTestId('settings-link-color-default')).toHaveAttribute('aria-checked', 'true');
+    await page.getByTestId('settings-link-color-red').click();
+    await page.keyboard.press('Escape');
+    expect(await linkColour(page, 'Target')).toBe('rgb(233, 49, 71)');
+    expect(await linkColour(page, 'site')).toBe('rgb(233, 49, 71)');
+    // The individually coloured link keeps its own colour.
+    expect(await linkColour(page, 'Target')).not.toBe('rgb(8, 185, 78)');
+    expect(
+      await page.getByTestId('editor-content').locator('.wiki-link-label', { hasText: 'Target' }).last().evaluate((element) => getComputedStyle(element).color),
+    ).toBe('rgb(8, 185, 78)');
+
+    await page.reload();
+    await expect(page.getByTestId('editor-content')).toContainText('site');
+    expect(await linkColour(page, 'Target')).toBe('rgb(233, 49, 71)');
+    await openSettings(page);
+    await expect(page.getByTestId('settings-link-color-red')).toHaveAttribute('aria-checked', 'true');
+    // Dark theme: the palette follows it.
+    await page.getByTestId('settings-theme-dark').click();
+    await page.keyboard.press('Escape');
+    expect(await linkColour(page, 'Target')).toBe('rgb(251, 70, 76)');
+    expect(await linkColour(page, 'site')).toBe('rgb(251, 70, 76)');
+  });
+
+  test('the default option goes back to the accent', async ({ page, vault }) => {
+    await page.addInitScript(() => window.localStorage.setItem('gumply:link-color', 'blue'));
+    await vault.seed([{ title: 'Target', content: 'x' }, { title: 'Links', content: '[[Target]]' }]);
+    await openPage(page, 'Links');
+    expect(await linkColour(page, 'Target')).toBe('rgb(8, 109, 221)');
+    await openSettings(page);
+    await expect(page.getByTestId('settings-link-color-blue')).toHaveAttribute('aria-checked', 'true');
+    await page.getByTestId('settings-link-color-default').click();
+    await page.keyboard.press('Escape');
+    expect(await linkColour(page, 'Target')).not.toBe('rgb(8, 109, 221)');
+  });
 });

@@ -3789,7 +3789,7 @@ input {
 /* Ordinary web links: Notion-style, text colour with a soft underline, so
    they stay distinct from accent-coloured [[wiki links]]. */
 .gumply-editor a[href]:not(.file-card-link) {
-  color: inherit;
+  color: var(--link-color);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
@@ -3827,7 +3827,7 @@ input {
 }
 
 .wiki-link-label {
-  color: var(--accent);
+  color: var(--link-color);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 2px;
@@ -3848,6 +3848,11 @@ input {
 /* #zvwk8irb: a coloured wiki link shows its colour (the span is around it); it keeps its underline,
    pointer and hover, so it still reads and works as a link. */
 .ProseMirror .md-text-color .wiki-link-label {
+  color: inherit;
+}
+
+/* #dssv5666: a coloured heading link colours its #Heading too (the audit found it stayed muted). */
+.ProseMirror .md-text-color .wiki-link-heading {
   color: inherit;
 }
 
@@ -4406,6 +4411,63 @@ input {
 .ProseMirror .md-bg-color {
   border-radius: 3px;
   padding: 0 1px;
+}
+
+/* #dssv5666: the "Link colour" setting. Unset means the accent; the options are the text palette,
+   so the value follows the theme in light and dark. Set by lib/link-color.ts on <html>. */
+:root {
+  --link-color: var(--accent);
+}
+
+:root[data-link-color="gray"] {
+  --link-color: var(--text-muted);
+}
+
+:root[data-link-color="red"] {
+  --link-color: var(--color-red);
+}
+
+:root[data-link-color="orange"] {
+  --link-color: var(--color-orange);
+}
+
+:root[data-link-color="yellow"] {
+  --link-color: var(--color-yellow);
+}
+
+:root[data-link-color="green"] {
+  --link-color: var(--color-green);
+}
+
+:root[data-link-color="cyan"] {
+  --link-color: var(--color-cyan);
+}
+
+:root[data-link-color="blue"] {
+  --link-color: var(--color-blue);
+}
+
+:root[data-link-color="purple"] {
+  --link-color: var(--color-purple);
+}
+
+:root[data-link-color="pink"] {
+  --link-color: var(--color-pink);
+}
+
+.settings-colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.settings-colors .color-swatch {
+  height: 24px;
+  min-width: 24px;
+}
+
+.settings-colors .color-sample[data-palette="default"] {
+  color: var(--accent);
 }
 
 /* The palette: "A" samples coloured like the text they make. */

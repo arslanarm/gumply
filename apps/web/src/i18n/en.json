@@ -910,6 +910,11 @@
       "dark": "Dark",
       "title": "Theme"
     },
+    "linkColor": {
+      "title": "Link colour",
+      "default": "Accent (default)",
+      "option": "{{name}} links"
+    },
     "title": "Settings",
     "language": "Language",
     "languageSystem": "Same as system",
