@@ -222,7 +222,8 @@
     "ink": {
       "title": "Ink",
       "pen": "Pen",
-      "eraser": "Eraser"
+      "eraser": "Eraser",
+      "saveFailed": "Ink not saved"
     }
   },
   "empty": {

@@ -7,7 +7,7 @@
  * so for now the layer follows the fixed content width.
  */
 import type { Editor as TipTapEditor } from "@tiptap/react";
-import { emptyPageInk, type PageInkDocument, type PageInkStroke } from "@gumply/core";
+import { emptyPageInk, type PageInkDocument, type PageInkPoint, type PageInkStroke } from "@gumply/core";
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../api/client.js";
 import { PALETTE } from "../board/colors.js";
@@ -15,6 +15,7 @@ import { BoardIcon } from "../board/icons.js";
 import { inkPath } from "../board/ink.js";
 import { loadPenPref, PEN_WIDTHS, PEN_WIDTH_KEYS, savePenPref, type PenPref } from "../board/pen.js";
 import { t, useT } from "../i18n/index.js";
+import { registerSaver } from "../lib/pending-saves.js";
 import { isTypingTarget, layoutKey } from "../lib/shortcuts.js";
 import "./page-ink.css";
 
@@ -49,28 +50,50 @@ export function PageInk({ pageId, editor, readOnly = false }: {
   const [ink, setInk] = useState<PageInkDocument>(emptyPageInk);
   const [pen, setPen] = useState<PenPref>(() => loadPenPref(window.localStorage));
   const [mode, setMode] = useState<InkMode>("off");
-  const [live, setLive] = useState<Array<[number, number]> | null>(null);
-  const liveRef = useRef<Array<[number, number]> | null>(null);
+  const [live, setLive] = useState<PageInkPoint[] | null>(null);
+  const liveRef = useRef<PageInkPoint[] | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
   const layerRef = useRef<HTMLDivElement | null>(null);
   const inkRef = useRef(ink);
   inkRef.current = ink;
+  const pageIdRef = useRef(pageId);
+  pageIdRef.current = pageId;
   const saveTimer = useRef<number | null>(null);
   const dirty = useRef(false);
+  const failedRef = useRef(false);
+  /** True only while PageInk itself made the editor non-editable. */
+  const tookEditable = useRef(false);
 
   useEffect(() => {
     savePenPref(window.localStorage, pen);
   }, [pen]);
 
-  const flush = useCallback(() => {
+  /**
+   * Write what is pending. `dirty` clears only after the server confirms, so a
+   * failed save is retried on the next change or flush and shows in the toolbar.
+   */
+  const persist = useCallback(async (): Promise<boolean> => {
     if (saveTimer.current !== null) {
       window.clearTimeout(saveTimer.current);
       saveTimer.current = null;
     }
-    if (!dirty.current) return;
-    dirty.current = false;
-    void api.saveInk(pageId, inkRef.current).catch(() => undefined);
-  }, [pageId]);
+    if (!dirty.current) return true;
+    const id = pageIdRef.current;
+    const snapshot = inkRef.current;
+    try {
+      await api.saveInk(id, snapshot);
+      // A change made while the PUT was in flight stays dirty.
+      if (inkRef.current === snapshot && pageIdRef.current === id) dirty.current = false;
+      failedRef.current = false;
+      setFailed(false);
+      return true;
+    } catch {
+      failedRef.current = true;
+      setFailed(true);
+      return false;
+    }
+  }, []);
 
   const update = useCallback(
     (next: PageInkDocument) => {
@@ -80,64 +103,102 @@ export function PageInk({ pageId, editor, readOnly = false }: {
       if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
       saveTimer.current = window.setTimeout(() => {
         saveTimer.current = null;
-        if (!dirty.current) return;
-        dirty.current = false;
-        void api.saveInk(pageId, inkRef.current).catch(() => undefined);
+        void persist();
       }, 400);
     },
-    [pageId],
+    [persist],
   );
 
   // Load the page's strokes; a missing or corrupt sidecar is just "no ink".
+  // A rename keeps this component mounted with a new pageId: save pending
+  // strokes to the new id first (the server already carried the sidecar).
   useEffect(() => {
     let cancelled = false;
     setLoaded(false);
-    setInk(emptyPageInk());
-    inkRef.current = emptyPageInk();
-    api
-      .ink(pageId)
-      .then((doc) => {
-        if (cancelled) return;
-        inkRef.current = doc;
-        setInk(doc);
-        setLoaded(true);
-      })
-      .catch(() => {
-        if (!cancelled) setLoaded(true);
-      });
+    const load = async () => {
+      if (dirty.current) await persist();
+      const doc = await api.ink(pageId).catch(() => emptyPageInk());
+      if (cancelled) return;
+      inkRef.current = doc;
+      setInk(doc);
+      setLoaded(true);
+    };
+    void load();
     return () => {
       cancelled = true;
     };
-  }, [pageId]);
+  }, [pageId, persist]);
 
   // Save whatever is pending when the page changes or the editor closes.
-  useEffect(() => () => flush(), [flush]);
+  useEffect(
+    () => () => {
+      void persist();
+    },
+    [persist],
+  );
 
-  // Drawing takes the caret and keyboard away from the text; leaving gives them back.
+  // Never lose a stroke to a reload or a closed tab: keepalive on the way out,
+  // and the registry asks before leaving with unsaved ink.
   useEffect(() => {
-    if (!editor || readOnly) return;
+    if (readOnly) return;
+    return registerSaver({
+      kind: "ink",
+      isDirty: () => dirty.current || failedRef.current,
+      hasFailed: () => failedRef.current,
+      flush: async () => {
+        await persist();
+      },
+      flushOnExit: () => {
+        if (!dirty.current) return true;
+        const request = api.saveInkOnExit(pageIdRef.current, inkRef.current);
+        if (!request) return false;
+        dirty.current = false;
+        return true;
+      },
+    });
+  }, [persist, readOnly]);
+
+  // Drawing takes the caret and keyboard away from the text; leaving gives them
+  // back — but only when PageInk was the one that took them.
+  useEffect(() => {
+    if (!editor || readOnly || editor.isDestroyed) return;
     if (mode === "off") {
-      editor.setEditable(true);
+      if (tookEditable.current) {
+        editor.setEditable(true, false);
+        tookEditable.current = false;
+      }
       return;
     }
-    editor.setEditable(false);
+    editor.setEditable(false, false);
+    tookEditable.current = true;
     editor.commands.blur();
     return () => {
-      if (!readOnly) editor.setEditable(true);
+      if (tookEditable.current && !editor.isDestroyed) {
+        editor.setEditable(true, false);
+        tookEditable.current = false;
+      }
     };
   }, [editor, mode, readOnly]);
 
-  // P toggles the pen and E the eraser when the text isn't taking the key; Escape leaves.
+  // P toggles the pen, E the eraser and Escape leaves, but only from the page
+  // body (or its chrome): never while typing, in the sidebar, or in an open
+  // menu/dialog.
   useEffect(() => {
+    if (readOnly) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && mode !== "off") {
+      if (event.defaultPrevented) return;
+      const target = event.target;
+      const inScope = target === document.body || (target instanceof Element && target.closest(".editor-host") !== null);
+      if (!inScope) return;
+      if (event.key === "Escape") {
+        if (mode === "off") return;
         event.preventDefault();
         setMode("off");
         liveRef.current = null;
         setLive(null);
         return;
       }
-      if (event.metaKey || event.ctrlKey || event.altKey || isTypingTarget(event.target)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || isTypingTarget(target)) return;
       const key = layoutKey(event);
       if (key === "p") {
         event.preventDefault();
@@ -149,7 +210,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [mode]);
+  }, [mode, readOnly]);
 
   useEffect(() => {
     if (mode === "off" && live) {
@@ -160,12 +221,13 @@ export function PageInk({ pageId, editor, readOnly = false }: {
 
   const drawable = !readOnly && loaded;
 
-  const localPoint = (event: ReactPointerEvent): [number, number] => {
+  const localPoint = (event: ReactPointerEvent): PageInkPoint => {
     const rect = layerRef.current?.getBoundingClientRect();
-    return [round(event.clientX - (rect?.left ?? 0)), round(event.clientY - (rect?.top ?? 0))];
+    const pressure = event.pressure > 0 ? event.pressure : 0.5;
+    return [round(event.clientX - (rect?.left ?? 0)), round(event.clientY - (rect?.top ?? 0)), pressure];
   };
 
-  const eraseAt = (point: [number, number]): void => {
+  const eraseAt = (point: PageInkPoint): void => {
     const [x, y] = point;
     const hits = inkRef.current.strokes.filter((stroke) =>
       stroke.points.some(([px, py]) => Math.hypot(px - x, py - y) <= stroke.width / 2 + 5),
@@ -249,6 +311,11 @@ export function PageInk({ pageId, editor, readOnly = false }: {
                 <path d="M12 9l5-5 5 5-5 5" />
               </svg>
             </button>
+            {failed ? (
+              <span className="page-ink-error" role="status" data-testid="page-ink-save-error">
+                {t("page.ink.saveFailed")}
+              </span>
+            ) : null}
             {mode === "off" ? null : (
               <>
                 <span className="page-ink-divider" aria-hidden="true" />
@@ -288,8 +355,9 @@ export function PageInk({ pageId, editor, readOnly = false }: {
       </div>
       <div
         ref={layerRef}
-        className={`page-ink-layer${mode === "off" ? "" : " is-active"}${mode === "eraser" ? " is-eraser" : ""}`}
+        className={`page-ink-layer${!readOnly && mode !== "off" ? " is-active" : ""}${!readOnly && mode === "eraser" ? " is-eraser" : ""}`}
         data-testid="page-ink-layer"
+        data-loaded={loaded ? "true" : "false"}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}

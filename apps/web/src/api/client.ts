@@ -412,6 +412,10 @@ export const api = {
   saveInk: (id: PageId, ink: PageInkDocument): Promise<PageInkDocument> =>
     mutate(() => request<{ ink: PageInkDocument }>(inkPath(id), { method: "PUT", body: JSON.stringify({ ink }) }).then((result) => result.ink)),
 
+  /** Save ink on the way out (reload, close): keepalive; null when too big. */
+  saveInkOnExit: (id: PageId, ink: PageInkDocument): Promise<{ ink: PageInkDocument }> | null =>
+    exitPut(inkPath(id), { ink }),
+
   /** Turn mentions of page `id` in `input.source` into links (conditional, D22). */
   linkMentions: (id: PageId, input: LinkMentionsInput): Promise<LinkMentionsResult> =>
     mutate(() => request(`${pagePath(id)}/mentions/link`, { method: "POST", body: JSON.stringify(input) })),

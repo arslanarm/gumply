@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { APIRequestContext, Page } from "@playwright/test";
-import { expect, test } from "./fixtures";
+import { api, expect, test } from "./fixtures";
 import { API_URL, E2E_VAULT } from "./support/env";
 
 /**
@@ -17,10 +17,26 @@ async function openPage(page: Page, id: string): Promise<void> {
   await expect(page.getByTestId("editor-content")).toBeVisible();
 }
 
+async function readyLayer(page: Page) {
+  const layer = page.getByTestId("page-ink-layer");
+  await layer.waitFor({ state: "visible" });
+  await expect(layer).toHaveAttribute("data-loaded", "true");
+  return layer;
+}
+
 async function inkOf(request: APIRequestContext, id: string) {
   const response = await request.get(`${API_URL}/api/ink/${enc(id)}`);
   expect(response.ok()).toBe(true);
   return (await response.json()) as { ink: { strokes: Array<{ color?: string; width: number }> } };
+}
+
+async function draw(page: Page, layer: Awaited<ReturnType<typeof readyLayer>>): Promise<void> {
+  const box = await layer.boundingBox();
+  if (!box) throw new Error("no ink layer");
+  await page.mouse.move(box.x + 40, box.y + 40);
+  await page.mouse.down();
+  for (let i = 0; i <= 20; i += 1) await page.mouse.move(box.x + 40 + i * 8, box.y + 40 + Math.sin(i / 3) * 20);
+  await page.mouse.up();
 }
 
 test("a pen stroke over a note survives a reload, and the note stays Markdown", async ({ page, request, vault }) => {
@@ -29,25 +45,24 @@ test("a pen stroke over a note survives a reload, and the note stays Markdown", 
   const before = readFileSync(notePath, "utf8");
 
   await openPage(page, "Ink note");
+  const layer = await readyLayer(page);
   await page.getByTestId("page-ink-pen").click();
   await page.getByTestId("page-ink-color-1").click();
   await page.getByTestId("page-ink-width-8").click();
-
-  const layer = page.getByTestId("page-ink-layer");
-  await layer.waitFor({ state: "visible" });
-  const box = await layer.boundingBox();
-  if (!box) throw new Error("no ink layer");
-  const start = { x: box.x + 40, y: box.y + 40 };
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  for (let i = 0; i <= 20; i += 1) await page.mouse.move(start.x + i * 8, start.y + Math.sin(i / 3) * 20);
-  await page.mouse.up();
+  await draw(page, layer);
 
   await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
   await expect(page.getByTestId("page-ink-stroke")).toHaveAttribute("data-color", "1");
   await expect.poll(async () => (await inkOf(request, "Ink note")).ink.strokes).toMatchObject([{ color: "1", width: 8 }]);
 
+  // Leaving pen mode must not rewrite the note.
+  await page.keyboard.press("Escape");
+  // Entering/leaving pen mode must not schedule a text save (setEditable(x, false)).
+  await expect(page.getByTestId("save-status")).toHaveAttribute("data-state", /^(saved|idle)$/);
+  expect(readFileSync(notePath, "utf8")).toBe(before);
+
   await page.reload();
+  await readyLayer(page);
   await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
   await expect(page.getByTestId("page-ink-stroke")).toHaveAttribute("data-color", "1");
   expect(readFileSync(notePath, "utf8")).toBe(before);
@@ -56,18 +71,70 @@ test("a pen stroke over a note survives a reload, and the note stays Markdown", 
 test("the eraser removes a whole stroke and the change is saved", async ({ page, request, vault }) => {
   await vault.seed([{ title: "Erase me", content: "Some words.\n" }]);
   await openPage(page, "Erase me");
+  const layer = await readyLayer(page);
   await page.getByTestId("page-ink-pen").click();
-  const layer = page.getByTestId("page-ink-layer");
-  const box = await layer.boundingBox();
-  if (!box) throw new Error("no ink layer");
-  await page.mouse.move(box.x + 40, box.y + 40);
-  await page.mouse.down();
-  for (let i = 0; i <= 10; i += 1) await page.mouse.move(box.x + 40 + i * 8, box.y + 40);
-  await page.mouse.up();
+  await draw(page, layer);
   await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
 
   await page.getByTestId("page-ink-eraser").click();
-  await page.mouse.click(box.x + 70, box.y + 40);
+  const box = await layer.boundingBox();
+  if (!box) throw new Error("no ink layer");
+  // The stroke starts at (40, 40): click that point, not the undulating middle.
+  await page.mouse.click(box.x + 40, box.y + 40);
   await expect(page.getByTestId("page-ink-stroke")).toHaveCount(0);
   await expect.poll(async () => (await inkOf(request, "Erase me")).ink.strokes).toEqual([]);
+});
+
+test("Escape gives the keyboard back to the note", async ({ page, request, vault }) => {
+  await vault.seed([{ title: "Type after ink", content: "abc\n" }]);
+  await openPage(page, "Type after ink");
+  await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("page-ink-pen")).toHaveAttribute("aria-pressed", "false");
+
+  await page.getByTestId("editor-content").click();
+  await page.keyboard.type("z");
+  await expect(page.getByTestId("editor-content")).toContainText("z");
+  await expect.poll(async () => (await api.getPage(request, "Type after ink")).content).toContain("z");
+});
+
+test("p inside the editor types a letter, not pen mode", async ({ page, vault }) => {
+  await vault.seed([{ title: "Typing", content: "abc\n" }]);
+  await openPage(page, "Typing");
+  await readyLayer(page);
+
+  await page.getByTestId("editor-content").click();
+  await page.keyboard.type("p");
+  await expect(page.getByTestId("page-ink-pen")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByTestId("editor-content")).toContainText("p");
+});
+
+test("p does not start pen mode while the sidebar has focus", async ({ page, vault }) => {
+  await vault.seed([
+    { title: "Alpha", content: "First.\n" },
+    { title: "Projects", content: "Second.\n" },
+  ]);
+  await openPage(page, "Alpha");
+  await readyLayer(page);
+
+  await page.getByTestId("page-item-Projects").focus();
+  await page.keyboard.press("p");
+  await expect(page.getByTestId("page-ink-pen")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByTestId("page-ink-layer")).not.toHaveClass(/is-active/);
+});
+
+test("a stroke drawn just before a reload is flushed with keepalive", async ({ page, request, vault }) => {
+  await vault.seed([{ title: "Quick reload", content: "Fast.\n" }]);
+  await openPage(page, "Quick reload");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  await draw(page, layer);
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+
+  // No waiting for the debounce: pagehide must send it.
+  await page.reload();
+  await readyLayer(page);
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  await expect.poll(async () => (await inkOf(request, "Quick reload")).ink.strokes.length).toBe(1);
 });

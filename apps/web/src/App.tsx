@@ -1925,6 +1925,8 @@ export function App() {
         // unsaved typing must be on disk before it does.
         if (id === selectedRef.current) await documentControls()?.flush();
         else await documentControls()?.flush().catch(() => undefined);
+        // plan/page-ink: pending ink goes to the old id before the path changes.
+        await flushAllSaves();
 
         renamesInFlight.current.add(id);
         renameEpoch.current += 1;
@@ -2362,6 +2364,8 @@ export function App() {
       if (open === id || (open !== null && open.startsWith(`${id}/`))) {
         await documentControls()?.flush();
       }
+      // plan/page-ink: pending ink goes to the old id before the path changes.
+      await flushAllSaves();
       const previousParent = pages.find((page) => page.id === id)?.parentId ?? null;
       try {
         const moved = await api.movePage(id, parentId);

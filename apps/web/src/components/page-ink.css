@@ -74,6 +74,13 @@
   background: var(--border);
 }
 
+.page-ink-error {
+  padding: 0 6px;
+  color: var(--danger);
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
 .page-ink-colors,
 .page-ink-widths {
   display: flex;
