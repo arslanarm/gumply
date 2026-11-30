@@ -125,9 +125,13 @@ export interface ParsedBlockSource {
   source: string;
   /** Plain text the source describes (text + code_inline), for the per-pair check at load. */
   text: string;
+  /** Which parse produced it; a marker from another parse is a stale module array and is rejected. */
+  generation: number;
 }
 
 let lastBlockSources: ParsedBlockSource[] = [];
+/** Incremented for every parse that runs rawBlocksRule; copied into each marker. */
+let lastBlockGeneration = 0;
 
 /**
  * #2e82b7a7: sources of the top-level paragraphs and headings of the last parse, in document
@@ -160,6 +164,7 @@ function nestedTableSource(lines: string[], [start, end]: [number, number]): str
 }
 
 function rawBlocksRule(state: any): void {
+  const generation = (lastBlockGeneration += 1);
   const lines: string[] = state.src.split("\n");
   const tokens: any[] = state.tokens;
   const out: any[] = [];
@@ -197,8 +202,13 @@ function rawBlocksRule(state: any): void {
     if (topLevel && !kind && (token.type === "paragraph_open" || token.type === "heading_open")) {
       // The slice travels with the rendered element, so the editor can pair it with exactly this
       // node instead of guessing by order (#2e82b7a7 review).
-      token.attrSet(BLOCK_SOURCE_ATTR, String(blockSources.length));
-      blockSources.push({ kind: token.type === "paragraph_open" ? "paragraph" : "heading", source, text: "" });
+      token.attrSet(BLOCK_SOURCE_ATTR, `${generation}:${blockSources.length}`);
+      blockSources.push({
+        kind: token.type === "paragraph_open" ? "paragraph" : "heading",
+        source,
+        text: "",
+        generation,
+      });
     }
 
     if (!kind) {
@@ -230,10 +240,12 @@ function blockSourceTextRule(state: any): void {
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
     if (token.level !== 0 || (token.type !== "paragraph_open" && token.type !== "heading_open")) continue;
-    const id = Number(token.attrGet?.(BLOCK_SOURCE_ATTR));
-    const slice = Number.isInteger(id) ? lastBlockSources[id] : undefined;
+    const marker = String(token.attrGet?.(BLOCK_SOURCE_ATTR) ?? "");
+    const [generation, id] = marker.split(":");
+    const index = Number(id);
+    const slice = Number.isInteger(index) ? lastBlockSources[index] : undefined;
     const inline = tokens[i + 1];
-    if (!slice || !inline || inline.type !== "inline" || !inline.children) continue;
+    if (!slice || slice.generation !== Number(generation) || !inline || inline.type !== "inline" || !inline.children) continue;
     let text = "";
     for (const child of inline.children as any[]) {
       if (child.type === "text" || child.type === "code_inline") text += String(child.content ?? "");

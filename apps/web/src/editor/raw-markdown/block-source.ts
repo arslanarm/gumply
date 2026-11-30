@@ -90,10 +90,12 @@ export function registerBlockSources(doc: PMNode, sources: readonly ParsedBlockS
     if (node.type.name !== "paragraph" && node.type.name !== "heading") return;
     const raw = node.attrs.blockSourceId;
     if (raw === null || raw === undefined) return;
-    const index = Number(raw);
+    const [generationRaw, indexRaw] = String(raw).split(":");
+    const index = Number(indexRaw);
     const parsed = Number.isInteger(index) ? sources[index] : undefined;
     if (
       !parsed ||
+      parsed.generation !== Number(generationRaw) ||
       parsed.kind !== node.type.name ||
       parsed.text !== node.textContent ||
       hasReferenceLink(node) ||
