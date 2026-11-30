@@ -27,7 +27,7 @@ async function readyLayer(page: Page) {
 async function inkOf(request: APIRequestContext, id: string) {
   const response = await request.get(`${API_URL}/api/ink/${enc(id)}`);
   expect(response.ok()).toBe(true);
-  return (await response.json()) as { ink: { strokes: Array<{ color?: string; width: number; range?: { blockIndex?: number; from?: number; to?: number; text?: string; charX?: number; charY?: number } }> } };
+  return (await response.json()) as { ink: { strokes: Array<{ color?: string; width: number; range?: { blockIndex?: number; from?: number; to?: number; text?: string; charX?: number; charY?: number }; kind?: string; shape?: string; fill?: boolean }> } };
 }
 
 /** A word's box inside one paragraph: measure a DOM Range, not a block element. */
@@ -596,4 +596,34 @@ test("a wavy underline under a middle line still stays on its word", async ({ pa
 
   await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
   await expect.poll(async () => (await inkOf(request, "Wavy line ink")).ink.strokes[0]?.range?.text).toBe("thirteen");
+});
+
+test("a red star shape survives a reload", async ({ page, request, vault }) => {
+  await vault.seed([{ title: "Star ink", content: "Shapes on a page.\n" }]);
+  await openPage(page, "Star ink");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-shape-tool").click();
+  await page.getByTestId("page-ink-shape-star").click();
+  await page.getByTestId("page-ink-color-1").click();
+  await page.getByTestId("page-ink-fill").click();
+  const box = await layer.boundingBox();
+  if (!box) throw new Error("no ink layer");
+  await page.mouse.move(box.x + 60, box.y + 60);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 220, box.y + 190);
+  await page.mouse.up();
+
+  const shape = page.getByTestId("page-ink-shape");
+  await expect(shape).toHaveCount(1);
+  await expect(shape).toHaveAttribute("data-shape", "star");
+  await expect(shape).toHaveAttribute("data-color", "1");
+  await expect.poll(async () => {
+    const stroke = (await inkOf(request, "Star ink")).ink.strokes[0];
+    return { kind: stroke?.kind, shape: stroke?.shape, fill: stroke?.fill };
+  }).toEqual({ kind: "shape", shape: "star", fill: true });
+
+  await page.reload();
+  await readyLayer(page);
+  await expect(page.getByTestId("page-ink-shape")).toHaveCount(1);
+  await expect(page.getByTestId("page-ink-shape")).toHaveAttribute("data-shape", "star");
 });
