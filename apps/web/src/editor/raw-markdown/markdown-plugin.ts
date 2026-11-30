@@ -123,6 +123,8 @@ export const BLOCK_SOURCE_ATTR = "data-md-source-id";
 export interface ParsedBlockSource {
   kind: "paragraph" | "heading";
   source: string;
+  /** Plain text the source describes (text + code_inline), for the per-pair check at load. */
+  text: string;
 }
 
 let lastBlockSources: ParsedBlockSource[] = [];
@@ -196,7 +198,7 @@ function rawBlocksRule(state: any): void {
       // The slice travels with the rendered element, so the editor can pair it with exactly this
       // node instead of guessing by order (#2e82b7a7 review).
       token.attrSet(BLOCK_SOURCE_ATTR, String(blockSources.length));
-      blockSources.push({ kind: token.type === "paragraph_open" ? "paragraph" : "heading", source });
+      blockSources.push({ kind: token.type === "paragraph_open" ? "paragraph" : "heading", source, text: "" });
     }
 
     if (!kind) {
@@ -216,6 +218,28 @@ function rawBlocksRule(state: any): void {
   state.tokens = out;
   lastTableSources = tableSources;
   lastBlockSources = blockSources;
+}
+
+/**
+ * #2e82b7a7: fill each slice's plain text from its inline tokens (text + code_inline, as the reviewer
+ * asked). Atoms (wiki links, images, math, escapes) have no text in the editor either, so they are
+ * skipped on both sides; a mismatch at load means the slice isn't this block's and nothing is reused.
+ */
+function blockSourceTextRule(state: any): void {
+  const tokens: any[] = state.tokens;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token.level !== 0 || (token.type !== "paragraph_open" && token.type !== "heading_open")) continue;
+    const id = Number(token.attrGet?.(BLOCK_SOURCE_ATTR));
+    const slice = Number.isInteger(id) ? lastBlockSources[id] : undefined;
+    const inline = tokens[i + 1];
+    if (!slice || !inline || inline.type !== "inline" || !inline.children) continue;
+    let text = "";
+    for (const child of inline.children as any[]) {
+      if (child.type === "text" || child.type === "code_inline") text += String(child.content ?? "");
+    }
+    slice.text = text;
+  }
 }
 
 /** A top-level (or column-level) paragraph that is a `$$…$$` math block (F1 previews share this rule). */
@@ -609,6 +633,7 @@ export function rawMarkdownPlugin(md: any): void {
   md.core.ruler.after("gumply_markup", "gumply_list_source", listSourceRule);
   md.core.ruler.after("gumply_list_source", "gumply_block_joins", blockJoinRule);
   md.core.ruler.after("inline", "gumply_break_style", breakStyleRule);
+  md.core.ruler.after("gumply_break_style", "gumply_block_source_text", blockSourceTextRule);
   md.core.ruler.after("gumply_break_style", "gumply_inline_images", inlineImageRule);
   if (!md[IMAGE_ALT]) md.core.ruler.after("gumply_inline_images", "gumply_image_alt", imageAltRule);
   md[IMAGE_ALT] = true;

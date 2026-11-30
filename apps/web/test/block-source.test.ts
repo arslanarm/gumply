@@ -35,9 +35,9 @@ describe("untouched blocks keep their source (#2e82b7a7)", () => {
     const first = paragraph("**<https://x.com>**", 0);
     const second = paragraph("plain", 2);
     registerBlockSources(doc(first, heading("Head", 1), second), [
-      { kind: "paragraph", source: "**<https://x.com>**" },
-      { kind: "heading", source: "## Head" },
-      { kind: "paragraph", source: "plain" },
+      { kind: "paragraph", source: "**<https://x.com>**", text: "**<https://x.com>**" },
+      { kind: "heading", source: "## Head", text: "Head" },
+      { kind: "paragraph", source: "plain", text: "plain" },
     ]);
     expect(keptBlockSource(first)).toBe("**<https://x.com>**");
     expect(keptBlockSource(second)).toBe("plain");
@@ -47,8 +47,8 @@ describe("untouched blocks keep their source (#2e82b7a7)", () => {
     const first = paragraph("**<https://x.com>**", 0);
     const second = paragraph("plain", 1);
     registerBlockSources(doc(first, second), [
-      { kind: "paragraph", source: "**<https://x.com>**" },
-      { kind: "paragraph", source: "plain" },
+      { kind: "paragraph", source: "**<https://x.com>**", text: "**<https://x.com>**" },
+      { kind: "paragraph", source: "plain", text: "plain" },
     ]);
     const edited = paragraph("edited", 1);
     expect(keptBlockSource(edited)).toBeNull();
@@ -58,8 +58,8 @@ describe("untouched blocks keep their source (#2e82b7a7)", () => {
   it("a slice no node claims is fine (that block vanished)", () => {
     const only = paragraph("x", 0);
     registerBlockSources(doc(only), [
-      { kind: "paragraph", source: "x" },
-      { kind: "paragraph", source: "vanished" },
+      { kind: "paragraph", source: "x", text: "x" },
+      { kind: "paragraph", source: "vanished", text: "vanished" },
     ]);
     expect(keptBlockSource(only)).toBe("x");
   });
@@ -70,9 +70,9 @@ describe("untouched blocks keep their source (#2e82b7a7)", () => {
     const first = paragraph("a", 0);
     const twin = paragraph("b", 0);
     registerBlockSources(doc(first, twin, heading("c", 1)), [
-      { kind: "paragraph", source: "a" },
-      { kind: "heading", source: "## c" },
-      { kind: "paragraph", source: "gone" },
+      { kind: "paragraph", source: "a", text: "a" },
+      { kind: "heading", source: "## c", text: "c" },
+      { kind: "paragraph", source: "gone", text: "gone" },
     ]);
     expect(keptBlockSource(first)).toBeNull();
     expect(keptBlockSource(twin)).toBeNull();
@@ -81,22 +81,28 @@ describe("untouched blocks keep their source (#2e82b7a7)", () => {
   it("registers nothing on an unknown or kind-mismatched marker", () => {
     const first = paragraph("a", 0);
     const second = paragraph("b", 9);
-    registerBlockSources(doc(first, second), [{ kind: "paragraph", source: "a" }]);
+    registerBlockSources(doc(first, second), [{ kind: "paragraph", source: "a", text: "a" }]);
     expect(keptBlockSource(first)).toBeNull();
 
     const wrongKind = paragraph("b", 1);
     registerBlockSources(doc(paragraph("a", 0), wrongKind), [
-      { kind: "paragraph", source: "a" },
-      { kind: "heading", source: "## b" },
+      { kind: "paragraph", source: "a", text: "a" },
+      { kind: "heading", source: "## b", text: "b" },
     ]);
     expect(keptBlockSource(wrongKind)).toBeNull();
+  });
+
+  it("registers nothing when the slice's text doesn't describe the node", () => {
+    const node = paragraph("other words", 0);
+    registerBlockSources(doc(node), [{ kind: "paragraph", source: "some words", text: "some words" }]);
+    expect(keptBlockSource(node)).toBeNull();
   });
 
   it("leaves a reference-style link's paragraph to its own source logic", () => {
     const source = JSON.stringify({ href: "https://x.com", title: null, label: "x", tail: "[r1]" });
     const link = schema.marks.link!.create({ href: "https://x.com", markdownSource: source });
     const reference = schema.node("paragraph", { blockSourceId: "0" }, [schema.text("x", [link])]);
-    registerBlockSources(schema.node("doc", null, [reference]), [{ kind: "paragraph", source: "[x][r1]" }]);
+    registerBlockSources(schema.node("doc", null, [reference]), [{ kind: "paragraph", source: "[x][r1]", text: "x" }]);
     expect(keptBlockSource(reference)).toBeNull();
   });
 });

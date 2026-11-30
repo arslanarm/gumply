@@ -29,9 +29,9 @@ describe("top-level block sources for untouched reuse (#2e82b7a7)", () => {
   it("collects plain top-level paragraphs and headings, not nested or raw blocks", () => {
     md.parse("**<https://x.com>**\n\n## Head\n\n> nested quote\n\n- item\n\nplain\n\n$$\nx\n$$\n", {});
     expect(lastParsedBlockSources()).toEqual([
-      { kind: "paragraph", source: "**<https://x.com>**" },
-      { kind: "heading", source: "## Head" },
-      { kind: "paragraph", source: "plain" },
+      { kind: "paragraph", source: "**<https://x.com>**", text: "https://x.com" },
+      { kind: "heading", source: "## Head", text: "Head" },
+      { kind: "paragraph", source: "plain", text: "plain" },
     ]);
   });
 });

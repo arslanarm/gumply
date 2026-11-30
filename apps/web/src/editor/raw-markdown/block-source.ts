@@ -76,7 +76,13 @@ export function registerBlockSources(doc: PMNode, sources: readonly ParsedBlockS
     if (raw === null || raw === undefined) return;
     const index = Number(raw);
     const parsed = Number.isInteger(index) ? sources[index] : undefined;
-    if (!parsed || parsed.kind !== node.type.name || hasReferenceLink(node) || seen.has(index)) {
+    if (
+      !parsed ||
+      parsed.kind !== node.type.name ||
+      parsed.text !== node.textContent ||
+      hasReferenceLink(node) ||
+      seen.has(index)
+    ) {
       valid = false;
       return;
     }
