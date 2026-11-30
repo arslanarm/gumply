@@ -155,4 +155,25 @@ describe("GET /api/gallery (#6iqdzmnp)", () => {
     expect(uncovered.version).not.toBe(covered.version);
     expect(uncovered.paths).toEqual([]);
   });
+
+  it("moves the version when a tag is renamed, so the new tag filter finds the tile", async () => {
+    const { app, store, dir } = await createTestServer();
+    await mkdir(join(dir, "attachments"), { recursive: true });
+    await writeFile(join(dir, "attachments", "a.png"), png(10, 10));
+    await writeFile(join(dir, "Work.md"), ["---", "tags: [trip]", "---", "![[a.png]]", ""].join("\n"));
+    await store.rescan();
+
+    const before = await app.request("/api/gallery?tag=trip");
+    expect(((await before.json()) as GalleryResponse).items.map((item) => item.path)).toEqual(["attachments/a.png"]);
+    const beforeVersion = before.headers.get("x-gumply-gallery");
+
+    const result = await store.renameTag("trip", "travel");
+    expect(result.rewrittenPages).toContain("Work");
+
+    const after = await app.request("/api/gallery?tag=travel");
+    expect(after.headers.get("x-gumply-gallery")).not.toBe(beforeVersion);
+    expect(((await after.json()) as GalleryResponse).items.map((item) => item.path)).toEqual(["attachments/a.png"]);
+    const old = await app.request("/api/gallery?tag=trip");
+    expect(((await old.json()) as GalleryResponse).items).toEqual([]);
+  });
 });

@@ -5815,6 +5815,9 @@ export class VaultStore {
       ? writtenVersion(rewrittenAt, otherWritten.mtimeMs)
       : mtimeVersion(otherWritten.mtimeMs);
     other.fileMtimeMs = otherWritten.mtimeMs;
+    // #6iqdzmnp: this edits a page body in place without going through
+    // `updateNow`; the gallery's version must move with it.
+    this.pageRevision += 1;
     this.setPropertyLinks(other, otherWritten.text);
     this.refreshTags(other);
   }
@@ -6252,6 +6255,8 @@ export class VaultStore {
       record.fileMtimeMs = written.mtimeMs;
       changed.push(record.id);
     }
+    // #6iqdzmnp: rewriting a note's attachment links edits its body in place.
+    if (changed.length > 0) this.pageRevision += 1;
     return changed;
   }
 
@@ -7365,6 +7370,9 @@ export class VaultStore {
       }
       rewrittenPages.push(record.id);
     }
+    // #6iqdzmnp: a tag rename edits page bodies and frontmatter in place
+    // (neither `updateNow` nor the watcher runs), so move the gallery's version.
+    if (rewrittenPages.length > 0) this.pageRevision += 1;
     return { renamed: rewrittenPages.length, rewrittenPages, skippedPages };
   }
 
