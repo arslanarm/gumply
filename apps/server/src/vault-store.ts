@@ -5095,7 +5095,9 @@ export class VaultStore {
     // line, so a Keep mine from the editor's version before the rename walks into this rename's link
     // rewrites of the page (folder links, self-links) whether or not the rename came with a writer.
     // `deferRewrites` = inside a user rename (renameInBatches); other relocations have no editor save in flight.
-    const renameWrite = this.deferRewrites && replaced !== record.updated ? { content: record.content, replaced, updated: record.updated } : null;
+    // #sfpf9xyj: record it even when the version didn't move (a plain note written within the same floored
+    // millisecond as the file it replaced). Dropping that no-line step broke the Keep-mine chain (Node 24 CI).
+    const renameWrite = this.deferRewrites ? { content: record.content, replaced, updated: record.updated } : null;
     if (renameWrite) {
       this.rememberRenameRewrite(targetId, renameWrite.content, renameWrite.content, renameWrite.replaced, renameWrite.updated, nextTitle);
     }
