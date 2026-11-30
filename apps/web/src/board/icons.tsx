@@ -38,6 +38,12 @@ const PATHS = {
   star: <path d="M12 3l2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9z" />,
   hexagon: <path d="M7.5 4h9L21 12l-4.5 8h-9L3 12z" />,
   arrow: <path d="M3 9h9V4l9 8-9 8v-5H3z" />,
+  fill: (
+    <>
+      <path d="M4 12l8-8 6 6-8 8H4z" />
+      <path d="M3 20h18" />
+    </>
+  ),
   connector: (
     <>
       <path d="M5 19C5 11 19 13 19 5" />

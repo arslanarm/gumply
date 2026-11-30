@@ -27,7 +27,7 @@ async function readyLayer(page: Page) {
 async function inkOf(request: APIRequestContext, id: string) {
   const response = await request.get(`${API_URL}/api/ink/${enc(id)}`);
   expect(response.ok()).toBe(true);
-  return (await response.json()) as { ink: { strokes: Array<{ color?: string; width: number; range?: { blockIndex?: number; from?: number; to?: number; text?: string; charX?: number; charY?: number }; kind?: string; shape?: string; fill?: boolean }> } };
+  return (await response.json()) as { ink: { strokes: Array<{ color?: string; width: number; range?: { blockIndex?: number; from?: number; to?: number; text?: string; charX?: number; charY?: number }; kind?: string; shape?: string; fill?: boolean; points?: Array<[number, number]> }> } };
 }
 
 /** A word's box inside one paragraph: measure a DOM Range, not a block element. */
@@ -622,10 +622,37 @@ test("a red star shape survives a reload", async ({ page, request, vault }) => {
     return { kind: stroke?.kind, shape: stroke?.shape, fill: stroke?.fill };
   }).toEqual({ kind: "shape", shape: "star", fill: true });
 
+  await expect.poll(async () => (await inkOf(request, "Star ink")).ink.strokes[0]?.points?.length).toBe(11);
+
   await page.reload();
   await readyLayer(page);
   await expect(page.getByTestId("page-ink-shape")).toHaveCount(1);
   await expect(page.getByTestId("page-ink-shape")).toHaveAttribute("data-shape", "star");
+});
+
+test("a line follows a right-to-left upward drag", async ({ page, request, vault }) => {
+  await vault.seed([{ title: "Line ink", content: "A line.\n" }]);
+  await openPage(page, "Line ink");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-shape-tool").click();
+  await page.getByTestId("page-ink-shape-line").click();
+  const box = await layer.boundingBox();
+  if (!box) throw new Error("no ink layer");
+  const start = { x: box.x + 300, y: box.y + 200 };
+  const end = { x: box.x + 80, y: box.y + 60 };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(end.x, end.y);
+  await page.mouse.up();
+
+  await expect(page.getByTestId("page-ink-shape")).toHaveCount(1);
+  await expect(page.getByTestId("page-ink-shape")).toHaveAttribute("data-shape", "line");
+  await expect.poll(async () => {
+    const points = (await inkOf(request, "Line ink")).ink.strokes[0]?.points ?? [];
+    const first = points[0];
+    const last = points[points.length - 1];
+    return first && last ? { rightward: first[0] > last[0], upward: first[1] > last[1], count: points.length } : null;
+  }).toEqual({ rightward: true, upward: true, count: 2 });
 });
 
 test("a strikethrough through a middle-line word saves that word", async ({ page, request, vault }) => {

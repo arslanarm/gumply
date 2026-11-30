@@ -51,9 +51,10 @@ export interface PageInkStroke {
   color?: string;
   width: number;
   range?: PageInkRange;
-  /** Absent or `"ink"` for the pen; `"shape"` for a dragged shape. */
-  kind?: "ink" | "shape";
-  shape?: PageShapeKind;
+  /** Absent or `"ink"` for the pen; `"shape"` for a dragged shape. Kept verbatim when unknown. */
+  kind?: string;
+  /** A known page shape, or a future name kept verbatim and drawn from `points`. */
+  shape?: string;
   rect?: PageInkRect;
   /** Fill a shape with its colour at low opacity (never lines). */
   fill?: boolean;
@@ -69,24 +70,29 @@ const isShapeKind = (value: unknown): value is PageShapeKind =>
  * coordinates. Older Gumply versions render these points directly, so they see
  * the star/arrow/etc. rather than its bounding box.
  */
+const closeOutline = (points: PageInkPoint[]): PageInkPoint[] => {
+  const first = points[0];
+  return first ? [...points, first] : points;
+};
+
 export function pageInkShapeOutline(shape: PageShapeKind, rect: PageInkRect): PageInkPoint[] {
   const { x, y, width, height } = rect;
   const point = (px: number, py: number): PageInkPoint => [x + px, y + py];
   switch (shape) {
     case "rect":
-      return [point(0, 0), point(width, 0), point(width, height), point(0, height)];
+      return closeOutline([point(0, 0), point(width, 0), point(width, height), point(0, height)]);
     case "ellipse": {
       const points: PageInkPoint[] = [];
       for (let index = 0; index < 32; index += 1) {
         const angle = (Math.PI * 2 * index) / 32;
         points.push(point(width / 2 + (width / 2) * Math.cos(angle), height / 2 + (height / 2) * Math.sin(angle)));
       }
-      return points;
+      return closeOutline(points);
     }
     case "diamond":
-      return [point(width / 2, 0), point(width, height / 2), point(width / 2, height), point(0, height / 2)];
+      return closeOutline([point(width / 2, 0), point(width, height / 2), point(width / 2, height), point(0, height / 2)]);
     case "triangle":
-      return [point(width / 2, 0), point(width, height), point(0, height)];
+      return closeOutline([point(width / 2, 0), point(width, height), point(0, height)]);
     case "star": {
       const points: PageInkPoint[] = [];
       for (let index = 0; index < 10; index += 1) {
@@ -94,12 +100,12 @@ export function pageInkShapeOutline(shape: PageShapeKind, rect: PageInkRect): Pa
         const radius = index % 2 === 0 ? 1 : 0.45;
         points.push(point(width / 2 + (width / 2) * radius * Math.cos(angle), height / 2 + (height / 2) * radius * Math.sin(angle)));
       }
-      return points;
+      return closeOutline(points);
     }
     case "line":
       return [point(0, 0), point(width, height)];
     case "arrow":
-      return [
+      return closeOutline([
         point(0, height * 0.32),
         point(width * 0.6, height * 0.32),
         point(width * 0.6, 0),
@@ -107,8 +113,60 @@ export function pageInkShapeOutline(shape: PageShapeKind, rect: PageInkRect): Pa
         point(width * 0.6, height),
         point(width * 0.6, height * 0.68),
         point(0, height * 0.68),
-      ];
+      ]);
   }
+}
+
+/** A straight line between the drag's two ends. */
+export function pageInkLineOutline(start: PageInkPoint, end: PageInkPoint): PageInkPoint[] {
+  return [start, end];
+}
+
+/** An arrow from `start` to `end`; the points are closed and follow that vector. */
+export function pageInkArrowOutline(start: PageInkPoint, end: PageInkPoint, width = 4): PageInkPoint[] {
+  const [x1, y1] = start;
+  const [x2, y2] = end;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const length = Math.hypot(dx, dy);
+  if (length === 0) return [start, end, start];
+  const ux = dx / length;
+  const uy = dy / length;
+  const px = -uy;
+  const py = ux;
+  const head = Math.min(length * 0.9, Math.max(10, length * 0.35));
+  const headHalf = Math.max(7, Math.min(head * 0.7, length * 0.45));
+  const shaftHalf = Math.max(2, Math.min(headHalf * 0.38, width * 1.5));
+  const neck = Math.max(0, length - head);
+  const at = (along: number, side: number): PageInkPoint => [
+    x1 + ux * along + px * side,
+    y1 + uy * along + py * side,
+  ];
+  return closeOutline([
+    at(0, shaftHalf),
+    at(neck, shaftHalf),
+    at(neck, headHalf),
+    end,
+    at(neck, -headHalf),
+    at(neck, -shaftHalf),
+    at(0, -shaftHalf),
+  ]);
+}
+
+/** The bounds of an outline, for a saved `rect` (a flat line may have zero width or height). */
+export function pageInkOutlineBounds(points: readonly PageInkPoint[]): PageInkRect {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const [x, y] of points) {
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
+  }
+  if (!Number.isFinite(minX)) return { x: 0, y: 0, width: 0, height: 0 };
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
 }
 
 export interface PageInkDocument {
@@ -152,7 +210,8 @@ function parseRect(value: unknown): PageInkRect | undefined {
   if (!value || typeof value !== "object") return undefined;
   const raw = value as Record<string, unknown>;
   if (![raw.x, raw.y, raw.width, raw.height].every(isFiniteNumber)) return undefined;
-  if ((raw.width as number) <= 0 || (raw.height as number) <= 0) return undefined;
+  if ((raw.width as number) < 0 || (raw.height as number) < 0) return undefined;
+  if ((raw.width as number) === 0 && (raw.height as number) === 0) return undefined;
   return { x: raw.x as number, y: raw.y as number, width: raw.width as number, height: raw.height as number };
 }
 
@@ -177,14 +236,10 @@ function parseStroke(value: unknown): PageInkStroke | null {
   );
   if (points.length === 0) return null;
   const range = parseRange(rawRange);
-  let shape: PageShapeKind | undefined;
-  let rect: PageInkRect | undefined;
-  if (rawKind === "shape") {
-    if (!isShapeKind(rawShape)) return null;
-    rect = parseRect(rawRect);
-    if (!rect) return null;
-    shape = rawShape;
-  }
+  const rect = parseRect(rawRect);
+  const shape = isShapeKind(rawShape) ? rawShape : undefined;
+  const closed = shape !== "line" && shape !== "arrow";
+  const validShape = rawKind === "shape" && shape !== undefined && rect !== undefined && (!closed || (rect.width > 0 && rect.height > 0));
   return {
     ...rest,
     id,
@@ -192,7 +247,15 @@ function parseStroke(value: unknown): PageInkStroke | null {
     points,
     ...(typeof rawColor === "string" && rawColor !== "" ? { color: rawColor } : {}),
     ...(range ? { range } : {}),
-    ...(shape && rect ? { kind: "shape" as const, shape, rect, ...(rawFill === true ? { fill: true } : {}) } : {}),
+    ...(validShape && rect && shape
+      ? { kind: "shape" as const, shape, rect, ...(rawFill === true ? { fill: true } : {}) }
+      : {
+          // Unknown or future values stay verbatim; the points still draw a stroke.
+          ...(rawKind !== undefined ? { kind: rawKind as string } : {}),
+          ...(rawShape !== undefined ? { shape: rawShape as string } : {}),
+          ...(rect ? { rect } : {}),
+          ...(rawFill !== undefined ? { fill: rawFill === true } : {}),
+        }),
   } as PageInkStroke;
 }
 
