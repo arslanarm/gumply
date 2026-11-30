@@ -407,6 +407,7 @@ const INLINE_FORMS: Record<string, string> = {
   'angle autolink in highlight': '==<https://x.com>==\n\nTarget paragraph.\n',
   'underscore and star emphasis': '__bold__ and _italic_ and *also italic*\n\nTarget paragraph.\n',
   'escaped characters': 'Escapes \\* \\_ \\` \\[ \\] stay.\n\nTarget paragraph.\n',
+  'escaped literal brackets': 'Not a link: \\[\\[Page\\]\\] stays.\n\nTarget paragraph.\n',
   'an angle autolink and bold in one line': 'a **<https://x.com>** and _b_ here\n\nTarget paragraph.\n',
 };
 

@@ -65,7 +65,7 @@ import { MarkdownBlockJoins, MarkdownBlockquote } from "../editor/raw-markdown/b
 import { Callout, CalloutTitle } from "../editor/callout/callout.js";
 import { Column, Columns } from "../editor/columns/columns.js";
 import { lastParsedBlockSources, lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.js";
-import { registerBlockSources } from "../editor/raw-markdown/block-source.js";
+import { MarkdownBlockSource, registerBlockSources, restoreSliceEscapes } from "../editor/raw-markdown/block-source.js";
 import { applyMergedRenameLinks, type RenameMergeIo } from "../editor/rename-merge-apply.js";
 import { mergeRenameLinks } from "@gumply/core";
 import {
@@ -226,7 +226,7 @@ interface MarkdownStorage {
 
 function readMarkdown(editor: TipTapEditor): string {
   const storage = editor.storage as unknown as MarkdownStorage;
-  return normalizeEditorMarkdown(storage.markdown?.getMarkdown?.() ?? "");
+  return restoreSliceEscapes(normalizeEditorMarkdown(storage.markdown?.getMarkdown?.() ?? ""));
 }
 
 /** N10: how the in-place apply reads and parses this editor's Markdown. */
@@ -849,6 +849,7 @@ export function Editor({
       MarkdownMarkup,
       MarkdownListSource,
       MarkdownBlockJoins,
+      MarkdownBlockSource,
       MarkdownBlockquote,
       EmptyLineParagraph,
       MarkdownText,

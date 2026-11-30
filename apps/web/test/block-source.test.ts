@@ -5,21 +5,36 @@ import { keptBlockSource, registerBlockSources } from "../src/editor/raw-markdow
 const schema = new Schema({
   nodes: {
     doc: { content: "block+" },
-    paragraph: { group: "block", content: "inline*", toDOM: () => ["p", 0] },
-    heading: { group: "block", content: "inline*", attrs: { level: { default: 1 } }, toDOM: () => ["h1", 0] },
+    paragraph: {
+      group: "block",
+      content: "inline*",
+      attrs: { blockSourceId: { default: null } },
+      toDOM: () => ["p", 0],
+    },
+    heading: {
+      group: "block",
+      content: "inline*",
+      attrs: { level: { default: 1 }, blockSourceId: { default: null } },
+      toDOM: () => ["h1", 0],
+    },
     text: { group: "inline" },
+  },
+  marks: {
+    link: { attrs: { href: {}, markdownSource: { default: null } }, toDOM: () => ["a", 0] },
   },
 });
 
-const paragraph = (text: string) => schema.node("paragraph", null, text ? [schema.text(text)] : []);
-const heading = (text: string) => schema.node("heading", { level: 2 }, [schema.text(text)]);
+const paragraph = (text: string, id: number | null = null) =>
+  schema.node("paragraph", { blockSourceId: id === null ? null : String(id) }, text ? [schema.text(text)] : []);
+const heading = (text: string, id: number | null = null) =>
+  schema.node("heading", { level: 2, blockSourceId: id === null ? null : String(id) }, [schema.text(text)]);
+const doc = (...nodes: ReturnType<typeof paragraph>[]) => schema.node("doc", null, nodes);
 
 describe("untouched blocks keep their source (#2e82b7a7)", () => {
   it("remembers a block by its node object", () => {
-    const first = paragraph("**<https://x.com>**");
-    const second = paragraph("plain");
-    const doc = schema.node("doc", null, [first, heading("Head"), second]);
-    registerBlockSources(doc, [
+    const first = paragraph("**<https://x.com>**", 0);
+    const second = paragraph("plain", 2);
+    registerBlockSources(doc(first, heading("Head", 1), second), [
       { kind: "paragraph", source: "**<https://x.com>**" },
       { kind: "heading", source: "## Head" },
       { kind: "paragraph", source: "plain" },
@@ -29,34 +44,59 @@ describe("untouched blocks keep their source (#2e82b7a7)", () => {
   });
 
   it("an edited block is a new node and is re-serialized; untouched siblings still keep theirs", () => {
-    const first = paragraph("**<https://x.com>**");
-    const second = paragraph("plain");
-    registerBlockSources(schema.node("doc", null, [first, second]), [
+    const first = paragraph("**<https://x.com>**", 0);
+    const second = paragraph("plain", 1);
+    registerBlockSources(doc(first, second), [
       { kind: "paragraph", source: "**<https://x.com>**" },
       { kind: "paragraph", source: "plain" },
     ]);
-    const edited = paragraph("edited");
-    const next = schema.node("doc", null, [first, edited]);
+    const edited = paragraph("edited", 1);
     expect(keptBlockSource(edited)).toBeNull();
     expect(keptBlockSource(first)).toBe("**<https://x.com>**");
-    expect(keptBlockSource(next.child(0))).toBe("**<https://x.com>**");
   });
 
-  it("does nothing when the block counts don't pair", () => {
-    const only = paragraph("x");
-    registerBlockSources(schema.node("doc", null, [only]), []);
-    expect(keptBlockSource(only)).toBeNull();
+  it("a slice no node claims is fine (that block vanished)", () => {
+    const only = paragraph("x", 0);
+    registerBlockSources(doc(only), [
+      { kind: "paragraph", source: "x" },
+      { kind: "paragraph", source: "vanished" },
+    ]);
+    expect(keptBlockSource(only)).toBe("x");
   });
 
-  it("registers nothing when a kind doesn't pair (no near-pairing guess)", () => {
-    const first = paragraph("a");
-    const second = paragraph("b");
-    registerBlockSources(schema.node("doc", null, [first, second]), [
+  // The review's off-by-one: one early paragraph became two nodes and a later one vanished, so the
+  // count and kinds still match. Two nodes claim slice 0 here; nothing may be registered.
+  it("registers nothing when two nodes claim one slice", () => {
+    const first = paragraph("a", 0);
+    const twin = paragraph("b", 0);
+    registerBlockSources(doc(first, twin, heading("c", 1)), [
+      { kind: "paragraph", source: "a" },
+      { kind: "heading", source: "## c" },
+      { kind: "paragraph", source: "gone" },
+    ]);
+    expect(keptBlockSource(first)).toBeNull();
+    expect(keptBlockSource(twin)).toBeNull();
+  });
+
+  it("registers nothing on an unknown or kind-mismatched marker", () => {
+    const first = paragraph("a", 0);
+    const second = paragraph("b", 9);
+    registerBlockSources(doc(first, second), [{ kind: "paragraph", source: "a" }]);
+    expect(keptBlockSource(first)).toBeNull();
+
+    const wrongKind = paragraph("b", 1);
+    registerBlockSources(doc(paragraph("a", 0), wrongKind), [
       { kind: "paragraph", source: "a" },
       { kind: "heading", source: "## b" },
     ]);
-    // Not even the first, matching entry is registered.
-    expect(keptBlockSource(first)).toBeNull();
-    expect(keptBlockSource(second)).toBeNull();
+    expect(keptBlockSource(wrongKind)).toBeNull();
+  });
+
+  it("leaves a reference-style link's paragraph to its own source logic", () => {
+    const source = JSON.stringify({ href: "https://x.com", title: null, label: "x", tail: "[r1]" });
+    const link = schema.marks.link!.create({ href: "https://x.com", markdownSource: source });
+    const reference = schema.node("paragraph", { blockSourceId: "0" }, [schema.text("x", [link])]);
+    registerBlockSources(schema.node("doc", null, [reference]), [{ kind: "paragraph", source: "[x][r1]" }]);
+    expect(keptBlockSource(reference)).toBeNull();
   });
 });

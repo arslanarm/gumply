@@ -27,7 +27,7 @@ import { Extension } from "@tiptap/core";
 import Blockquote from "@tiptap/extension-blockquote";
 import { MarkdownSerializerState } from "@tiptap/pm/markdown";
 import type { Node as PMNode } from "@tiptap/pm/model";
-import { keptBlockSource } from "./block-source.js";
+import { keptBlockSource, protectSliceEscapes } from "./block-source.js";
 
 export const JOIN_ATTR = "data-md-join";
 
@@ -295,7 +295,7 @@ export function installBlockJoins(): void {
     if (parent?.type.name === "doc") {
       const source = keptBlockSource(node);
       if (source !== null) {
-        this.text(source, false);
+        this.text(protectSliceEscapes(source), false);
         this.closeBlock(node);
         return;
       }

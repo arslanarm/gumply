@@ -89,3 +89,17 @@ test.describe('a refused block drop is converted or refused (#2kafk39m)', () => 
     await expect(page.getByTestId('editor-content').locator('h2')).toHaveText('Head');
   });
 });
+
+// #2e82b7a7: a moved block keeps its node object, so its source slice follows it; the paragraph must
+// not be canonicalised by the move.
+test('a dragged __bold__ paragraph keeps its bytes after a list (#2e82b7a7)', async ({ page, vault }) => {
+  await vault.seed([{ title: 'Drag bold', content: 'First\n\n- a\n- b\n\n__bold__ para\n\nEnd' }]);
+  await open(page, 'Drag bold');
+  await drag(page, '__bold__ para', 'End', 'above');
+  await saved(page);
+  const raw = await readFile(path.join(E2E_VAULT, 'Drag bold.md'), 'utf8');
+  expect(raw).toContain('__bold__ para');
+  expect(raw).not.toContain('**bold**');
+  await page.reload();
+  await expect(page.getByTestId('editor-content').getByText('bold para', { exact: true })).toBeVisible();
+});

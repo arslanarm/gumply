@@ -116,6 +116,9 @@ export function lastParsedTableSources(): Array<string | null> {
   return lastTableSources;
 }
 
+/** Marks a rendered top-level paragraph/heading with its slice index (#2e82b7a7). */
+export const BLOCK_SOURCE_ATTR = "data-md-source-id";
+
 /** A top-level paragraph or heading whose source can be reused while its node is untouched. */
 export interface ParsedBlockSource {
   kind: "paragraph" | "heading";
@@ -189,8 +192,12 @@ function rawBlocksRule(state: any): void {
     if (token.type === "table_open" && !kind) tableSources.push(source);
     // #2e82b7a7: a plain top-level paragraph/heading keeps its exact inline source byte for byte
     // while its node object is unchanged; raw blocks keep their own source instead.
-    if (topLevel && !kind && token.type === "paragraph_open") blockSources.push({ kind: "paragraph", source });
-    if (topLevel && !kind && token.type === "heading_open") blockSources.push({ kind: "heading", source });
+    if (topLevel && !kind && (token.type === "paragraph_open" || token.type === "heading_open")) {
+      // The slice travels with the rendered element, so the editor can pair it with exactly this
+      // node instead of guessing by order (#2e82b7a7 review).
+      token.attrSet(BLOCK_SOURCE_ATTR, String(blockSources.length));
+      blockSources.push({ kind: token.type === "paragraph_open" ? "paragraph" : "heading", source });
+    }
 
     if (!kind) {
       open.push(token.type);
