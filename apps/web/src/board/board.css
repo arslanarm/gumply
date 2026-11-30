@@ -264,20 +264,58 @@
   inset: 22%;
 }
 
+/* The new shapes put their label in a usable inner box, centred and clipped:
+   a triangle's lower band, a star's central pentagon, a hexagon's middle, an
+   arrow's shaft. */
 .board-shape-triangle > .board-shape-text {
-  inset: 46% 24% 8%;
+  position: absolute;
+  top: 55%;
+  right: 26%;
+  bottom: 6%;
+  left: 26%;
 }
 
 .board-shape-star > .board-shape-text {
-  inset: 34% 28%;
+  position: absolute;
+  top: 34%;
+  right: 30%;
+  bottom: 34%;
+  left: 30%;
 }
 
 .board-shape-hexagon > .board-shape-text {
-  inset: 18%;
+  position: absolute;
+  top: 20%;
+  right: 20%;
+  bottom: 20%;
+  left: 20%;
 }
 
 .board-shape-arrow > .board-shape-text {
-  inset: 34% 38% 34% 12%;
+  position: absolute;
+  top: 32%;
+  right: 40%;
+  bottom: 32%;
+  left: 8%;
+}
+
+.board-shape-triangle > .board-shape-text,
+.board-shape-star > .board-shape-text,
+.board-shape-hexagon > .board-shape-text,
+.board-shape-arrow > .board-shape-text {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  text-align: center;
+}
+
+.board-shape-triangle > .board-shape-text > .board-text,
+.board-shape-star > .board-shape-text > .board-text,
+.board-shape-hexagon > .board-shape-text > .board-text,
+.board-shape-arrow > .board-shape-text > .board-text {
+  width: 100%;
+  max-width: 100%;
 }
 
 .board-shape-svg {
