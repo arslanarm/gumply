@@ -99,8 +99,12 @@ describe("GET /api/gallery (#6iqdzmnp)", () => {
 
     const first = await getJson<GalleryResponse>(app, "/api/gallery?limit=1");
     expect(first.items).toHaveLength(1);
-    expect(first.nextCursor).toBe("1");
+    // The cursor carries the gallery's version: `<version>.<offset>`.
+    expect(first.nextCursor).toMatch(/\.1$/);
     const second = await getJson<GalleryResponse>(app, `/api/gallery?limit=1&cursor=${first.nextCursor}`);
     expect(second.items[0]!.path).not.toBe(first.items[0]!.path);
+    // A cursor from another version restarts at the top, so the same tile returns.
+    const restarted = await getJson<GalleryResponse>(app, "/api/gallery?limit=1&cursor=other.1");
+    expect(restarted.items[0]!.path).toBe(first.items[0]!.path);
   });
 });

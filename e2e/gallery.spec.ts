@@ -42,7 +42,7 @@ test.describe('gallery (#6iqdzmnp)', () => {
     await alpsTile.hover();
     await expect(alpsTile.getByText('Trips')).toBeVisible();
 
-    await alpsTile.getByRole('button', { name: /alps\.svg/ }).click();
+    await alpsTile.locator('.gallery-tile-open').click();
 
     await expectPageTitle(page, 'Trips');
     const image = page.getByTestId('image-block-img').first();
@@ -63,10 +63,7 @@ test.describe('gallery (#6iqdzmnp)', () => {
 
     await page.goto('/');
     await page.getByTestId('sidebar-gallery').click();
-    await page
-      .locator(`[data-testid="gallery-tile"][data-path="${alps}"]`)
-      .getByRole('button', { name: /alps\.svg/ })
-      .click();
+    await page.locator(`[data-testid="gallery-tile"][data-path="${alps}"] .gallery-tile-open`).click();
 
     await expectPageTitle(page, 'Trips');
     const image = page.getByTestId('image-block-img').first();
