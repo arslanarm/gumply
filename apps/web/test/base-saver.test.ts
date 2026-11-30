@@ -207,3 +207,19 @@ describe("a view's saves in the pending-saves registry (#wrr9fjn9)", () => {
     }
   });
 });
+
+describe("#g2zntfs8: a deleted view's held save is retired", () => {
+  it("retire drops a conflict holding a change, and a later change is not sent", async () => {
+    const { instance } = saver(async () => {
+      throw conflict();
+    });
+    await instance.save(config("a"));
+    expect(instance.inConflict()).toBe(true);
+    expect(instance.isDirty()).toBe(true);
+
+    instance.retire();
+    expect(instance.inConflict()).toBe(false);
+    expect(instance.isDirty()).toBe(false);
+    expect(await instance.save(config("b"))).toBe(false);
+  });
+});

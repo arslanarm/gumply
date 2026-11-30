@@ -273,3 +273,37 @@ test('#g2zntfs8: typing then deleting at once keeps every word in the Trash, in 
   await expectPageTitle(page, 'E1Delete');
   expect(readFileSync(path.join(E2E_VAULT, `${note.id}.md`), 'utf8')).toContain('More-unsaved-words.');
 });
+
+test('#g2zntfs8 review: a failed save blocks the delete instead of trashing older text', async ({ page, vault, request }) => {
+  const [note] = await vault.seed([{ title: 'E1Blocked', content: 'Saved body.\n' }]);
+  await page.goto(`/#/${note.id}`);
+  await expectPageTitle(page, 'E1Blocked');
+  let fail = true;
+  await page.route('**/api/pages/E1Blocked', async (route) => {
+    if (fail && route.request().method() === 'PUT') {
+      await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'boom' }) });
+      return;
+    }
+    await route.continue();
+  });
+  const body = page.getByTestId('editor-content');
+  await body.click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type(' Unsaved-kept.');
+  await page.evaluate(() => (document.querySelector('[data-testid="delete-page-button-page"]') as HTMLElement).click());
+  // The flush failed: the page stays, with its words, and says why.
+  await expect(page.getByRole('alert')).toContainText("Couldn't save the page, so it wasn't deleted.");
+  await expectPageTitle(page, 'E1Blocked');
+  await expect(body).toContainText('Unsaved-kept.');
+  expect((await api.listPages(request)).some((item) => item.id === 'E1Blocked')).toBe(true);
+  expect(await api.listTrash(request)).toEqual([]);
+
+  // Once saving works, delete goes through and the Trash copy holds every word.
+  fail = false;
+  await page.getByTestId('delete-page-button-page').click();
+  await expect(page.getByTestId('undo-toast')).toContainText('Page deleted');
+  await page.getByTestId('sidebar-trash').click();
+  const entry = page.getByTestId('trash-item-E1Blocked');
+  await entry.getByRole('button', { name: /E1Blocked/ }).first().click();
+  await expect(page.getByTestId('trashed-page').locator('.ProseMirror')).toContainText('Unsaved-kept.');
+});

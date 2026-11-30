@@ -87,6 +87,16 @@ describe("graph pins: only live pages count", () => {
     expect([...pins.keys()]).toEqual([tag, file]);
   });
 
+  it("keeps a pinned ghost while its unresolved link is still there (#g2zntfs8 review)", () => {
+    const ghost = "ghost:future note";
+    const pins = new Map<string, readonly [number, number]>([
+      [ghost, [1, 2]],
+      ["Gone", [3, 4]],
+    ]);
+    expect(pruneMissingPins(pins, (id) => id === ghost)).toBe(1);
+    expect([...pins.keys()]).toEqual([ghost]);
+  });
+
   it("is quiet when everything still exists", () => {
     const pins = new Map([["Here", [0, 0] as const]]);
     expect(pruneMissingPins(pins, () => true)).toBe(0);

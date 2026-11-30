@@ -192,7 +192,8 @@
     "subPages_one": "Its {{count}} sub-page will be deleted too.",
     "subPages_other": "Its {{count}} sub-pages will be deleted too.",
     "title": "Delete “{{title}}”?",
-    "folderBody": "Its {{list}} will be moved to the trash."
+    "folderBody": "Its {{list}} will be moved to the trash.",
+    "unsavedNotDeleted": "Couldn't save the page, so it wasn't deleted. Your text is still here."
   },
   "page": {
     "path": "Page path",

@@ -155,18 +155,24 @@ export function GraphView({ highlightId, onOpenPage, onCreatePage, onNewPage, ta
   }, [wantAttachments, data]);
 
   const model = useMemo(() => (data ? buildGraphModel(data) : null), [data]);
-  // #g2zntfs8: a pin is only good while its page exists. Outside renames and
+  // #g2zntfs8: a pin is only good while its node exists. Outside renames and
   // deletes orphan them; drop those quietly (and count only the live ones).
-  const pageIds = useMemo(() => new Set((data?.nodes ?? []).map((node) => node.id)), [data]);
+  // Ghosts count too: a page not created yet is still a draggable, pinnable node.
+  const nodeIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const node of model?.nodes ?? []) ids.add(node.id);
+    for (const ghost of model?.ghosts ?? []) ids.add(ghost.id);
+    return ids;
+  }, [model]);
   const pinnedCount = useMemo(() => {
     if (!pins) return 0;
     let count = 0;
-    for (const id of pins.positions.keys()) if (pageIds.has(id) || id.startsWith("\u0001")) count += 1;
+    for (const id of pins.positions.keys()) if (nodeIds.has(id) || id.startsWith("\u0001")) count += 1;
     return count;
-  }, [pins, pageIds]);
+  }, [pins, nodeIds]);
   useEffect(() => {
-    if (pins && data) pins.prune((id) => pageIds.has(id));
-  }, [pins, data, pageIds]);
+    if (pins && model) pins.prune((id) => nodeIds.has(id));
+  }, [pins, model, nodeIds]);
   const filters = settings?.filters;
   const filtered = useMemo(
     () =>

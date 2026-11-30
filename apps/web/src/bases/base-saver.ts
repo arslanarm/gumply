@@ -40,6 +40,8 @@ export class BaseSaver {
   private chain: Promise<void> = Promise.resolve();
   /** #bg7c9bzk: failed sends (errors and conflicts) so far, so a save can tell whether its change landed. */
   private failures = 0;
+  /** The view was deleted: drop pending/held changes and ignore a late answer (#g2zntfs8). */
+  private retired = false;
 
   constructor(
     version: string,
@@ -55,7 +57,16 @@ export class BaseSaver {
 
   /** Changes not yet on disk: queued, being written (also on the way out), or held by a conflict. */
   isDirty(): boolean {
+    if (this.retired) return false;
     return this.pending !== null || this.writing || this.conflicted || this.exiting !== null;
+  }
+
+  /** The view was deleted: drop anything pending and any failed/held change; nothing retries it. */
+  retire(): void {
+    this.retired = true;
+    this.pending = null;
+    this.conflicted = false;
+    this.exiting = null;
   }
 
   /**
@@ -63,6 +74,7 @@ export class BaseSaver {
    * nothing is left unsent; false when it couldn't be (a conflict waits for the user, or too big).
    */
   flushOnExit(): boolean {
+    if (this.retired) return true;
     if (this.conflicted) return false;
     const config = this.pending ?? (this.writing ? this.inFlight : null);
     if (config === null) return true;
@@ -95,6 +107,7 @@ export class BaseSaver {
    * false when a send failed meanwhile (an error, or a conflict that now holds it) or a conflict already held it.
    */
   async save(config: BaseConfig): Promise<boolean> {
+    if (this.retired) return false;
     this.pending = config;
     if (this.conflicted) {
       await this.chain;
@@ -147,6 +160,7 @@ export class BaseSaver {
         this.writing = false;
         this.inFlight = null;
         this.failures += 1;
+        if (this.retired) return;
         if (this.options.isConflict(error)) {
           // Keep the newest change: the one that failed, unless the user made a newer one since.
           if (this.pending === null) this.pending = config;

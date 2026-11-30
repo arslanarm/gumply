@@ -201,3 +201,18 @@ test('#g2zntfs8: pins whose page is gone (deleted or renamed outside) are droppe
   await openForces(page);
   await expect(count).toHaveText('No pages pinned');
 });
+
+test('#g2zntfs8 review: a pinned ghost (a page not created yet) survives a reload', async ({ page, vault }) => {
+  await vault.seed([{ title: 'Hub', content: 'See [[Ghostly]].' }]);
+  const canvas = await openGraph(page);
+  const box = (await canvas.boundingBox())!;
+  await drag(page, 'ghost:ghostly', { x: box.x + box.width * 0.2, y: box.y + box.height * 0.25 });
+  await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
+  await openForces(page);
+  await expect(page.getByTestId('graph-pins-count')).toHaveText(/^1 page pinned/);
+
+  await page.reload();
+  await openGraph(page);
+  await openForces(page);
+  await expect(page.getByTestId('graph-pins-count')).toHaveText(/^1 page pinned/);
+});

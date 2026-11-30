@@ -92,7 +92,7 @@ export interface BaseViewControls {
   isDirty: () => boolean;
   keepMine: () => Promise<void>;
   /** The view was deleted: drop pending/failed saves so nothing retries it. */
-  retire?: () => void;
+  retire: () => void;
 }
 
 export function BaseView(props: BaseViewProps) {
@@ -281,6 +281,7 @@ export function BaseView(props: BaseViewProps) {
       flush: () => saverRef.current!.flush(),
       isDirty: () => saverRef.current!.isDirty(),
       keepMine: () => saverRef.current!.keepMine(),
+      retire: () => saverRef.current!.retire(),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

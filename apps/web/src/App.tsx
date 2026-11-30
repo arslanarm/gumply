@@ -2127,12 +2127,25 @@ export function App() {
       // save so nothing retries against a page that no longer exists.
       const current = selectedRef.current;
       const deletingOpen = current !== null && isSelfOrDescendant(id, current);
-      if (deletingOpen) await documentControls()?.flush().catch(() => undefined);
+      // The same controls for both steps: if the user opens another page while
+      // this flush runs, its editor must not be checked or retired instead.
+      const deletingControls = deletingOpen ? documentControls() : null;
+      if (deletingControls) {
+        // #g2zntfs8 review: flush() never rejects (a failure is kept as pending),
+        // so ask isDirty afterwards. Deleting then would trash the older text and
+        // retire() would drop the unsaved words silently: keep the page instead.
+        await deletingControls.flush().catch(() => undefined);
+        if (deletingControls.isDirty()) {
+          setActionError(t("delete.unsavedNotDeleted"));
+          return;
+        }
+      }
       try {
         const result = await api.deletePage(id, withRows ? { withRows: true } : {});
         // Only this editor: if the user opened another page while it flushed,
-        // that page's pending save must not be retired.
-        if (deletingOpen && current === selectedRef.current) documentControls()?.retire?.();
+        // that page's pending save must not be retired. (Words typed during the
+        // DELETE request are lost by the retired 404 save; the page is going.)
+        if (deletingControls && current === selectedRef.current) deletingControls.retire?.();
         const nextId = focusAfterDelete(pages, id);
         const list = await loadPages();
 
