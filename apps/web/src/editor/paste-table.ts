@@ -244,6 +244,33 @@ export function wordHtmlToBlocks(html: string): string {
   return out.join("");
 }
 
+/**
+ * Google Docs' clipboard HTML styles headings as paragraphs: `<p><span
+ * style="font-size:26pt">Title</span></p>`, 20pt for Heading 1, 16pt for
+ * Heading 2 and 14pt for Heading 3. (Sometimes it sends real `<h1>`–`<h3>`
+ * with an `id="h.…"`, which need no change.) ProseMirror keeps them all as
+ * plain paragraphs, so turn each into its heading before the editor parses
+ * the paste. Docs also sends an empty `<p>` holding a single space between
+ * blocks; it carries nothing and would save as a blank paragraph, so drop it.
+ * Bullets, links and bold inside the text stay as they are.
+ */
+const GOOGLE_DOCS_HEADING_PT: Record<string, number> = { "26": 1, "20": 2, "16": 3, "14": 4 };
+
+export function googleDocsHtmlToBlocks(html: string): string {
+  // Only Docs' own HTML: its paste marker, or the Title style (26pt) it alone writes.
+  const docs = /docs-internal-guid/i.test(html) || /font-size:\s*26pt/i.test(html);
+  if (!docs) return html;
+  return html.replace(/<p\b([^>]*)>([\s\S]*?)<\/p>/gi, (whole, _attrs: string, inner: string) => {
+    const size = /font-size\s*:\s*(\d+(?:\.\d+)?)pt/i.exec(inner)?.[1];
+    const level = size ? GOOGLE_DOCS_HEADING_PT[size] : undefined;
+    if (level) return `<h${level}>${inner}</h${level}>`;
+    // A paragraph with nothing but a space (or `&nbsp;`) is Docs' block spacing.
+    const text = inner.replace(/<[^>]*>/g, "").replace(/&nbsp;/gi, " ").trim();
+    if (text === "" && !/<(?:img|table|br)\b/i.test(inner)) return "";
+    return whole;
+  });
+}
+
 function escapeAttr(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
@@ -259,6 +286,7 @@ export function pastedTablesToMarkdown(html: string, renderMarkdown?: (markdown:
   // Word's title and list paragraphs first (a string pass, so it also works
   // without a table or image in the paste).
   html = wordHtmlToBlocks(html);
+  html = googleDocsHtmlToBlocks(html);
   const hasTable = /<table[\s>]/i.test(html);
   const hasImage = /<img[\s>]/i.test(html);
   if (!hasTable && !hasImage) return html;

@@ -79,3 +79,39 @@ describe("pasted HTML tables → GFM (#y5iqswjf)", () => {
     expect(rowsToMarkdown([["Only"]])).toBe("| Only |\n|---|");
   });
 });
+
+// The exact clipboard HTML from hunter-a's probe5.mjs GD1 (report/hunt-1-0-a, finding 2).
+const GOOGLE_DOCS = `<meta charset="utf-8"><b id="docs-internal-guid-1" style="font-weight:normal">
+<p dir="ltr"><span style="font-size:26pt;font-weight:400">Doc title</span></p>
+<p dir="ltr"><span style="font-size:20pt;font-weight:400">Heading one</span></p>
+<p dir="ltr"><span style="font-size:16pt;font-weight:400">Heading two</span></p>
+<p dir="ltr"><span style="font-size:11pt;font-weight:400">A normal paragraph.</span></p>
+<ul><li dir="ltr"><p><span style="font-size:11pt;font-weight:400">Bullet one</span></p></li><li dir="ltr"><p><span style="font-size:11pt;font-weight:400">Bullet two</span></p></li></ul>
+</b>`;
+
+describe("pasted Google Docs HTML → headings (report/hunt-1-0-a finding 2)", () => {
+  it("turns Docs' Title, Heading 1 and Heading 2 into headings and keeps the body a paragraph", () => {
+    const out = pastedTablesToMarkdown(GOOGLE_DOCS);
+    expect(out).toContain("<h1>");
+    expect(out).toContain("Doc title");
+    expect(out).toContain("<h2>");
+    expect(out).toContain("Heading one");
+    expect(out).toContain("<h3>");
+    expect(out).toContain("Heading two");
+    expect(out).toMatch(/<p dir="ltr"><span style="font-size:11pt[^>]*>A normal paragraph\.<\/span><\/p>/);
+  });
+
+  it("keeps Docs' bullets and drops its space-only paragraph", () => {
+    const html = `<b id="docs-internal-guid-2" style="font-weight:normal"><p><span style="font-size:26pt">Title</span></p><p><span style="font-size:11pt"> </span></p><p><span style="font-size:11pt">Body</span></p><ul><li><p><span style="font-size:11pt">One</span></p></li></ul></b>`;
+    const out = pastedTablesToMarkdown(html);
+    expect(out).toContain("<h1>");
+    expect(out).toContain("<ul><li>");
+    expect(out).toContain("One");
+    expect(out).not.toMatch(/<p><span style="font-size:11pt"> <\/span><\/p>/);
+  });
+
+  it("leaves ordinary HTML with a 20pt span alone", () => {
+    const web = '<p><span style="font-size:20pt">Not a Docs title</span></p>';
+    expect(pastedTablesToMarkdown(web)).toBe(web);
+  });
+});
