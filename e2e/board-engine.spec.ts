@@ -156,6 +156,29 @@ test.describe('board engine (W1)', () => {
     expect((await board(page)).nodes).toHaveLength(0);
   });
 
+  test('a long label stays inside the new shape kinds', async ({ page }) => {
+    await openLab(page);
+    const shapes = ['triangle', 'star', 'hexagon', 'arrow'] as const;
+    for (let index = 0; index < shapes.length; index += 1) {
+      const shape = shapes[index]!;
+      await page.keyboard.press('s');
+      await page.getByTestId(`board-shape-${shape}`).click();
+      await page.mouse.click(360 + index * 180, 360);
+      await page.keyboard.type('A longer label here');
+      await page.keyboard.press('Escape');
+      const outline = page.locator(`[data-shape="${shape}"]`).first();
+      const label = outline.locator('.board-text');
+      const box = await outline.boundingBox();
+      const text = await label.boundingBox();
+      if (!box || !text) throw new Error(`no box for ${shape}`);
+      // The text box (and its wrapping) stays inside the shape's node box.
+      expect(text.x).toBeGreaterThanOrEqual(box.x - 1);
+      expect(text.y).toBeGreaterThanOrEqual(box.y - 1);
+      expect(text.x + text.width).toBeLessThanOrEqual(box.x + box.width + 1);
+      expect(text.y + text.height).toBeLessThanOrEqual(box.y + box.height + 1);
+    }
+  });
+
   test('the new shape kinds save as Gumply extras and render', async ({ page }) => {
     await openLab(page);
     const shapes = ['triangle', 'star', 'hexagon', 'arrow'] as const;
