@@ -28,13 +28,9 @@ export function renameMergeTarget(sent: string, written: string, current: string
 }
 
 /**
- * A transaction that turns `state`'s document into `next` by replacing only the range that
- * differs, kept out of the undo history; null when they're the same.
- */
-/**
  * A copy of the document without `blockSourceId` (#2e82b7a7): the editor's nodes carry the marker of
- * the parse they came from, the merged document a new generation, so `sameMarkup` would see every
- * marked block as changed. Only the diff uses this copy; node sizes (positions) are unchanged.
+ * the parse they came from and the merged document a new generation, so `sameMarkup` would see
+ * every marked block as changed. Only the diff uses this copy; node sizes (positions) are unchanged.
  */
 function withoutBlockSource(node: PMNode): PMNode {
   if (node.isText || node.isLeaf) return node;
@@ -47,6 +43,12 @@ function withoutBlockSource(node: PMNode): PMNode {
   return node.type.create(attrs, content, node.marks);
 }
 
+/**
+ * A transaction that turns `state`'s document into `next` by replacing only the range that
+ * differs, kept out of the undo history; null when they're the same. The diff ignores
+ * `blockSourceId` (#2e82b7a7): the editor's nodes carry the parse they came from and the merged
+ * document a new generation, while node sizes (positions) are unchanged.
+ */
 export function replaceChangedRange(state: EditorState, next: PMNode): Transaction | null {
   const before = withoutBlockSource(state.doc);
   const after = withoutBlockSource(next);

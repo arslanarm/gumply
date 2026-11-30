@@ -130,6 +130,9 @@ export interface ParsedBlockSource {
 }
 
 let lastBlockSources: ParsedBlockSource[] = [];
+/** Every parse's slices, by generation: a parse running between the constructor and onCreate can't
+ * replace the array the editor's markers belong to. */
+const blockSourcesByGeneration = new Map<number, ParsedBlockSource[]>();
 /** Incremented for every parse that runs rawBlocksRule; copied into each marker. */
 let lastBlockGeneration = 0;
 
@@ -139,6 +142,11 @@ let lastBlockGeneration = 0;
  */
 export function lastParsedBlockSources(): ParsedBlockSource[] {
   return lastBlockSources;
+}
+
+/** The slices of one parse (the generation its markers carry). */
+export function blockSourcesForGeneration(generation: number): ParsedBlockSource[] | undefined {
+  return blockSourcesByGeneration.get(generation);
 }
 
 /**
@@ -228,6 +236,12 @@ function rawBlocksRule(state: any): void {
   state.tokens = out;
   lastTableSources = tableSources;
   lastBlockSources = blockSources;
+  blockSourcesByGeneration.set(generation, blockSources);
+  // Keep the map small: only the current editor's parses matter.
+  if (blockSourcesByGeneration.size > 16) {
+    const oldest = blockSourcesByGeneration.keys().next().value;
+    if (oldest !== undefined) blockSourcesByGeneration.delete(oldest);
+  }
 }
 
 /**

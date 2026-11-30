@@ -16,7 +16,7 @@
  */
 import { Extension } from "@tiptap/core";
 import { Fragment, Slice, type Node as PMNode } from "@tiptap/pm/model";
-import { BLOCK_SOURCE_ATTR, type ParsedBlockSource } from "./markdown-plugin.js";
+import { BLOCK_SOURCE_ATTR, blockSourcesForGeneration, type ParsedBlockSource } from "./markdown-plugin.js";
 
 const blockSources = new WeakMap<PMNode, string>();
 
@@ -68,7 +68,7 @@ function hasReferenceLink(node: PMNode): boolean {
  * (a duplicate marker, an unknown index, a kind that doesn't match): never a near-pair guess.
  * A slice no node claims is fine — that block vanished (e.g. an empty line).
  */
-export function registerBlockSources(doc: PMNode, sources: readonly ParsedBlockSource[]): void {
+export function registerBlockSources(doc: PMNode, sources?: readonly ParsedBlockSource[]): void {
   const pairs: Array<[PMNode, string]> = [];
   const seen = new Set<number>();
   let valid = true;
@@ -80,8 +80,11 @@ export function registerBlockSources(doc: PMNode, sources: readonly ParsedBlockS
     const raw = node.attrs.blockSourceId;
     if (raw === null || raw === undefined) return;
     const [generationRaw, indexRaw] = String(raw).split(":");
+    const generation = Number(generationRaw);
     const index = Number(indexRaw);
-    const parsed = Number.isInteger(index) ? sources[index] : undefined;
+    // The slice comes from the parse the marker was made by, not from a "latest" module slot.
+    const table = sources ?? blockSourcesForGeneration(generation);
+    const parsed = table && Number.isInteger(index) ? table[index] : undefined;
     if (
       !parsed ||
       parsed.generation !== Number(generationRaw) ||
