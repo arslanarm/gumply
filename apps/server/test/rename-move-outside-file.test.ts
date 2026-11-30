@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupVaults, createTestServer } from "./helpers";
@@ -11,6 +11,7 @@ import { cleanupVaults, createTestServer } from "./helpers";
  */
 
 const outside = vi.hoisted(() => ({ before: null as null | { target: string; text: string } }));
+const pin = vi.hoisted(() => ({ at: null as null | Date, target: "" }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -20,9 +21,17 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     outside.before = null;
     await actual.writeFile(String(to), plan.text, "utf8");
   };
+  // #sfpf9xyj: a write can land in the same floored millisecond as the file it
+  // replaces (fast machines, Node 24 CI): pin a write's mtime to force that.
+  const pinMtime = async (to: unknown) => {
+    if (!pin.at || !String(to).endsWith(pin.target)) return;
+    await actual.utimes(String(to), pin.at, pin.at);
+  };
   const rename: typeof actual.rename = async (from, to) => {
     await outsideFirst(to);
-    return actual.rename(from, to);
+    const result = await actual.rename(from, to);
+    await pinMtime(to);
+    return result;
   };
   const link: typeof actual.link = async (from, to) => {
     await outsideFirst(to);
@@ -33,9 +42,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 beforeEach(() => {
   outside.before = null;
+  pin.at = null;
+  pin.target = "";
 });
 afterEach(async () => {
   outside.before = null;
+  pin.at = null;
+  pin.target = "";
   await cleanupVaults();
 });
 
@@ -85,6 +98,27 @@ describe("a page rename or move never replaces a file another app just made at t
     expect(all["Draft.md"]).toBeUndefined();
     // The rename chain's first step (#ber4hvce) sits under the name the rename ended at, not the taken one
     // (another app's file now) (@opus-editor's nit, @lead).
+    const chains = (store as unknown as { renameRewrites: Map<string, unknown[]> }).renameRewrites;
+    expect(chains.has("Final 2")).toBe(true);
+    expect(chains.has("Final")).toBe(false);
+  });
+
+  it("rename: the chain step is recorded even when the write lands in the same version millisecond (#sfpf9xyj)", async () => {
+    const { dir, store } = await vault();
+    const at = new Date("2020-01-01T00:00:00.000Z");
+    await utimes(join(dir, "Draft.md"), at, at);
+    await store.rescan();
+    const before = store.list().find((page) => page.id === "Draft")!.updated;
+    // Force the rename's own write to keep the floored version of the file it replaces.
+    pin.target = "Draft.md";
+    pin.at = at;
+    outside.before = { target: "Final.md", text: OUTSIDE };
+    const renamed = await store.update("Draft", { title: "Final" });
+    pin.at = null;
+    expect(renamed.id).toBe("Final 2");
+    expect(store.list().find((page) => page.id === "Final 2")!.updated).toBe(before);
+    // Even with no version move, the chain's first step belongs to the final name:
+    // a Keep mine from before the rename needs it to walk the link rewrites (N10).
     const chains = (store as unknown as { renameRewrites: Map<string, unknown[]> }).renameRewrites;
     expect(chains.has("Final 2")).toBe(true);
     expect(chains.has("Final")).toBe(false);
