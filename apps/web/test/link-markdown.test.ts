@@ -3,12 +3,19 @@ import StarterKit from "@tiptap/starter-kit";
 import { MarkdownSerializer, defaultMarkdownSerializer } from "prosemirror-markdown";
 import { describe, expect, it } from "vitest";
 import { MarkdownLink, markdownLink } from "../src/editor/link.js";
+import { colorSerializer, TextColor } from "../src/editor/color.js";
+import { Highlight } from "../src/editor/highlight.js";
 
-const schema = getSchema([StarterKit, MarkdownLink]);
+const schema = getSchema([StarterKit, MarkdownLink, TextColor, Highlight]);
 const d = defaultMarkdownSerializer.nodes;
 const serializer = new MarkdownSerializer(
   { doc: d.doc!, text: d.text!, paragraph: d.paragraph! },
-  { ...defaultMarkdownSerializer.marks, link: markdownLink as never },
+  {
+    ...defaultMarkdownSerializer.marks,
+    link: markdownLink as never,
+    textColor: { ...colorSerializer, mixable: false, expelEnclosingWhitespace: false } as never,
+    highlight: { open: "==", close: "==", mixable: true, expelEnclosingWhitespace: true },
+  },
 );
 
 const link = (href: string, title: string | null = null) => schema.marks.link!.create({ href, title });
@@ -32,6 +39,32 @@ describe("Markdown links (#jmg9g5t3 hunt)", () => {
   it("keeps a link whose text is a URL but points elsewhere", () => {
     const doc = para(schema.text("https://a.com", [link("https://b.com")]));
     expect(serializer.serialize(doc)).toBe("[https://a.com](https://b.com)");
+  });
+
+  // #dssv5666: a colour or highlight inside a bare URL used to swallow the link (the span was
+  // written without brackets, or an angle autolink came out as `<<span>…</span>>`). The link falls
+  // back to `[text](href)` so the mark and the link both survive.
+  it("keeps a coloured bare URL a link", () => {
+    const url = "https://example.com";
+    const colour = schema.marks.textColor!.create({ color: "var(--color-cyan)" });
+    expect(serializer.serialize(para(schema.text(url, [link(url), colour])))).toBe(
+      `[<span style="color: var(--color-cyan);">${url}</span>](${url})`,
+    );
+  });
+
+  it("keeps a highlighted bare URL a link", () => {
+    const url = "https://example.com";
+    const mark = schema.marks.highlight!.create();
+    expect(serializer.serialize(para(schema.text(url, [link(url), mark])))).toBe(`[==${url}==](${url})`);
+  });
+
+  it("keeps a coloured angle autolink a link", () => {
+    const url = "https://example.com";
+    const colour = schema.marks.textColor!.create({ color: "var(--color-cyan)" });
+    const angle = schema.marks.link!.create({ href: url, autolink: "angle" });
+    expect(serializer.serialize(para(schema.text(url, [angle, colour])))).toBe(
+      `[<span style="color: var(--color-cyan);">${url}</span>](${url})`,
+    );
   });
 
   it("keeps link titles", () => {

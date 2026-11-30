@@ -136,6 +136,11 @@ export function isBareUrl(mark: Mark, parent: PMNode, index: number): boolean {
   const href = String(mark.attrs.href ?? "");
   const text = content.text;
   if (/\s/.test(text)) return false;
+  // #dssv5666: a bare URL written without brackets has nowhere to put an inner mark (a colour or a
+  // highlight). Keep the link by falling back to `[text](href)`; otherwise the span swallowed the
+  // link and the file lost it (`<span>google.com</span>`), or an angle autolink came out as
+  // `<<span>https://x</span>>`.
+  if (content.marks.some((other) => other.type !== mark.type)) return false;
   return (
     (href === text && /^https?:\/\//i.test(text)) ||
     href === `http://${text}` ||

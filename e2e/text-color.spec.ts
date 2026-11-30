@@ -377,6 +377,34 @@ test.describe('every colour works on links (#zvwk8irb)', () => {
     expect(fileBytes('Wiki code key')).not.toContain('`');
   });
 
+  test('a colour on a bare URL or an angle autolink keeps the link in the file (#dssv5666)', async ({ page, request, vault }) => {
+    // On be630e61 the colour span swallowed the bracket-less link: the bare URL was saved as
+    // `<span>…</span>` (no link), and the angle autolink as `<<span>…</span>>`.
+    await vault.seed([
+      { title: 'Bare', content: 'Top\n\nhttps://google.com' },
+      { title: 'Angle', content: 'Top\n\n<https://example.com>' },
+    ]);
+    const cyan = '<span style="color: var(--color-cyan);">';
+    await openPage(page, 'Bare');
+    await selectLineUnderTop(page);
+    await pick(page, 'color-text-cyan');
+    await expectSaved(request, 'Bare', `Top\n\n[${cyan}https://google.com</span>](https://google.com)`);
+    await page.reload();
+    const bare = page.getByTestId('editor-content').locator('.md-text-color', { hasText: 'https://google.com' });
+    await expect(bare).toBeVisible();
+    expect(await bare.evaluate((element) => element.closest('a')?.getAttribute('href'))).toBe('https://google.com');
+    expect(await bare.evaluate((element) => getComputedStyle(element).color)).toBe('rgb(0, 191, 188)');
+
+    await openPage(page, 'Angle');
+    await selectLineUnderTop(page);
+    await pick(page, 'color-text-cyan');
+    await expectSaved(request, 'Angle', `Top\n\n[${cyan}https://example.com</span>](https://example.com)`);
+    await page.reload();
+    const angle = page.getByTestId('editor-content').locator('.md-text-color', { hasText: 'https://example.com' });
+    await expect(angle).toBeVisible();
+    expect(await angle.evaluate((element) => element.closest('a')?.getAttribute('href'))).toBe('https://example.com');
+  });
+
   test('a text colour colours the #Heading of a heading wiki link too (#dssv5666)', async ({ page, request, vault }) => {
     await vault.seed([
       { title: 'Target', content: '## Section\n\nThe target.' },
