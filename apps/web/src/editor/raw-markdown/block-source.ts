@@ -21,12 +21,10 @@ export function registerBlockSources(doc: PMNode, sources: readonly ParsedBlockS
   doc.forEach((child) => {
     if (child.type.name === "paragraph" || child.type.name === "heading") blocks.push(child);
   });
-  // Only when every block can be paired: otherwise re-serialize them all.
+  // Only when every block pairs exactly (count and kind): never guess a near pairing.
   if (blocks.length !== sources.length) return;
-  blocks.forEach((node, index) => {
-    const parsed = sources[index]!;
-    if (node.type.name === parsed.kind) blockSources.set(node, parsed.source);
-  });
+  if (blocks.some((node, index) => node.type.name !== sources[index]!.kind)) return;
+  blocks.forEach((node, index) => blockSources.set(node, sources[index]!.source));
 }
 
 /** The block's source when the same node object is still in the document. */

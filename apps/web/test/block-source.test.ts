@@ -47,4 +47,16 @@ describe("untouched blocks keep their source (#2e82b7a7)", () => {
     registerBlockSources(schema.node("doc", null, [only]), []);
     expect(keptBlockSource(only)).toBeNull();
   });
+
+  it("registers nothing when a kind doesn't pair (no near-pairing guess)", () => {
+    const first = paragraph("a");
+    const second = paragraph("b");
+    registerBlockSources(schema.node("doc", null, [first, second]), [
+      { kind: "paragraph", source: "a" },
+      { kind: "heading", source: "## b" },
+    ]);
+    // Not even the first, matching entry is registered.
+    expect(keptBlockSource(first)).toBeNull();
+    expect(keptBlockSource(second)).toBeNull();
+  });
 });

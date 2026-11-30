@@ -383,3 +383,26 @@ test('the reload after the rename never pulls focus into the body when the user 
   await page.waitForTimeout(500);
   expect(await page.evaluate(() => Boolean(document.activeElement?.closest('[data-testid="editor-content"]'))), 'focus stays out of the body').toBe(false);
 });
+
+// #2e82b7a7: the rename rewrite (applyOwnRewrite) changes only the link paragraph; another paragraph
+// with non-canonical inline spelling must keep its exact bytes.
+test('a rename rewrite that changes one paragraph leaves an untouched __bold__ paragraph byte-identical', async ({ page, vault }) => {
+  void vault; // resets the vault before and after
+  await fs.mkdir(path.join(E2E_VAULT, 'Parent'), { recursive: true });
+  await fs.writeFile(path.join(E2E_VAULT, 'Parent.md'), 'See [[Parent/Sub]] here.\n\n__bold__ stays.\n');
+  await fs.writeFile(path.join(E2E_VAULT, 'Parent', 'Sub.md'), 'Sub.\n');
+
+  await page.goto('/#/Parent');
+  await expect(page.getByTestId('editor-content')).toContainText('here.');
+  await page.getByTestId('page-title').click();
+  const input = page.getByTestId('page-title-input');
+  await input.fill('Moved');
+  await input.press('Enter');
+  await expect(page).toHaveURL(/#\/Moved$/);
+  // Force a save after the rewrite: the untouched __bold__ paragraph must not be canonicalised.
+  await page.getByTestId('editor-content').getByText('here.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' Typed.');
+  const file = path.join(E2E_VAULT, 'Moved.md');
+  await expect.poll(() => fs.readFile(file, 'utf8').catch(() => ''), { timeout: 15_000 }).toBe('See [[Moved/Sub]] here. Typed.\n\n__bold__ stays.\n');
+});
