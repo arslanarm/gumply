@@ -18,6 +18,7 @@ const schema = new Schema({
       toDOM: () => ["h1", 0],
     },
     text: { group: "inline" },
+    wikiLink: { inline: true, group: "inline", atom: true, attrs: { target: { default: "" } }, toDOM: () => ["wiki-link"] },
   },
   marks: {
     link: { attrs: { href: {}, markdownSource: { default: null } }, toDOM: () => ["a", 0] },
@@ -96,6 +97,14 @@ describe("untouched blocks keep their source (#2e82b7a7)", () => {
     const node = paragraph("other words", 0);
     registerBlockSources(doc(node), [{ kind: "paragraph", source: "some words", text: "some words" }]);
     expect(keptBlockSource(node)).toBeNull();
+  });
+
+  it("pairs a block with an atom: its text is empty in the source and on the node", () => {
+    const link = schema.nodes.wikiLink!.create({ target: "Page" });
+    const node = schema.node("paragraph", { blockSourceId: "0" }, [schema.text("see "), link, schema.text(" now")]);
+    // `[[Page]]` contributes no text on either side.
+    registerBlockSources(schema.node("doc", null, [node]), [{ kind: "paragraph", source: "see [[Page]] now", text: "see  now" }]);
+    expect(keptBlockSource(node)).toBe("see [[Page]] now");
   });
 
   it("leaves a reference-style link's paragraph to its own source logic", () => {
