@@ -109,26 +109,15 @@ export function remapRange(
   range: PageInkRange,
 ): Partial<PageInkRange> | null {
   if (range.blockIndex === undefined || range.from === undefined || range.to === undefined) return null;
-  // Resolve a stale index by the same nearest-text match the renderer uses.
-  // If nothing matches, leave the range untouched rather than rewrite it.
-  const textAt = (index: number) => (before.child(index).textContent ?? "").slice(0, 200);
-  let index = range.blockIndex;
-  const indexMatches = index < before.childCount && (range.blockText === undefined || textAt(index) === range.blockText);
-  if (!indexMatches) {
-    if (range.blockText === undefined) return null;
-    let best: number | null = null;
-    let bestDistance = Infinity;
-    for (let candidate = 0; candidate < before.childCount; candidate += 1) {
-      if (textAt(candidate) !== range.blockText) continue;
-      const distance = Math.abs(candidate - index);
-      if (distance < bestDistance) {
-        best = candidate;
-        bestDistance = distance;
-      }
-    }
-    if (best === null) return null;
-    index = best;
-  }
+  // Resolve a stale index with the renderer's single matcher. If nothing
+  // matches, leave the range untouched rather than rewrite it.
+  const blocks = Array.from({ length: before.childCount }, (_, index) => ({
+    left: 0,
+    top: 0,
+    text: (before.child(index).textContent ?? "").slice(0, 200),
+  }));
+  const index = matchBlockIndex(blocks, range);
+  if (index === null) return null;
   const oldStart = startOfChild(before, index);
   const start = mapping.map(pmPosForOffset(before, oldStart, range.from), 1);
   const end = mapping.map(pmPosForOffset(before, oldStart, range.to), -1);

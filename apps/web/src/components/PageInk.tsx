@@ -554,9 +554,11 @@ export function PageInk({ pageId, editor, readOnly = false }: {
       minY = Math.min(minY, y);
       maxY = Math.max(maxY, y);
     }
-    // A flat stroke is an underline/strikethrough: prefer the line just above.
-    // A shaped stroke (a circle) gets its exact hit first.
-    const nudges = maxY - minY <= 4 ? [-6, -12, 0, 6] : [0, -6, -12, 6];
+    // Decide by shape, not a fixed height: a slightly wavy underline is still
+    // flat. Flat strokes prefer the line just above; a shape gets its exact hit.
+    const strokeWidth = Math.abs((points[maxX]?.[0] ?? 0) - (points[minX]?.[0] ?? 0));
+    const flat = maxY - minY < Math.max(6, strokeWidth / 4);
+    const nudges = flat ? [-6, -12, 0, 6] : [0, -6, -12, 6];
     const probe = (point: PageInkPoint): number | null => {
       const x = Math.max(blockRect.left + 1, Math.min(layerRect.left + point[0], blockRect.right - 1));
       const pointY = layerRect.top + point[1];
@@ -589,12 +591,27 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     }
     let from = Infinity;
     let to = -Infinity;
-    for (const point of sampled) {
-      const pos = probe(point);
-      if (pos === null) continue;
-      const offset = plainOffsetOf(doc, start, pos);
-      from = Math.min(from, offset);
-      to = Math.max(to, offset);
+    if (flat) {
+      // A flat stroke marks one line: aim ~10 px above its middle (underlines
+      // sit below the glyphs) and probe every sample at that same y.
+      const strokeY = layerRect.top + (minY + maxY) / 2 - 10;
+      const lineY = Math.max(blockRect.top + 1, Math.min(strokeY, blockRect.bottom - 1));
+      for (const point of sampled) {
+        const x = Math.max(blockRect.left + 1, Math.min(layerRect.left + point[0], blockRect.right - 1));
+        const at = current.view.posAtCoords({ left: x, top: lineY });
+        if (!at || topLevelIndex(doc, at.pos) !== blockIndex) continue;
+        const offset = plainOffsetOf(doc, start, at.pos);
+        from = Math.min(from, offset);
+        to = Math.max(to, offset);
+      }
+    } else {
+      for (const point of sampled) {
+        const pos = probe(point);
+        if (pos === null) continue;
+        const offset = plainOffsetOf(doc, start, pos);
+        from = Math.min(from, offset);
+        to = Math.max(to, offset);
+      }
     }
     if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return null;
     if (from >= text.length) return null;

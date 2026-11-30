@@ -568,3 +568,32 @@ test("circling a word on the second line saves that word's range", async ({ page
   await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
   await expect.poll(async () => (await inkOf(request, "Circle ink")).ink.strokes[0]?.range?.text).toBe("thirteen");
 });
+
+test("a wavy underline under a middle line still stays on its word", async ({ page, request, vault }) => {
+  await vault.seed([
+    {
+      title: "Wavy line ink",
+      content:
+        "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty\n",
+    },
+  ]);
+  await page.setViewportSize({ width: 520, height: 720 });
+  await openPage(page, "Wavy line ink");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  const word = await textRect(page, "thirteen");
+  const below = await textRect(page, "twenty");
+  if (!word || !below) throw new Error("no words");
+  expect(below.y).toBeGreaterThan(word.y + 10);
+  // Hand-drawn underlines wobble: ±3 px is still an underline, not a shape.
+  const baseY = word.y + word.height + 4;
+  const x0 = word.x + 2;
+  const span = word.width - 4;
+  await page.mouse.move(x0, baseY + 3);
+  await page.mouse.down();
+  for (let i = 1; i <= 16; i += 1) await page.mouse.move(x0 + (span * i) / 16, baseY + (i % 2 === 0 ? 3 : -3));
+  await page.mouse.up();
+
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  await expect.poll(async () => (await inkOf(request, "Wavy line ink")).ink.strokes[0]?.range?.text).toBe("thirteen");
+});
