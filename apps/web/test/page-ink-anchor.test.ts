@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { defaultMarkdownParser } from "prosemirror-markdown";
-import { anchorDelta, matchBlock, startOfChild, topLevelIndex, type InkBlock } from "../src/components/page-ink-anchor.js";
+import {
+  anchorDelta,
+  matchBlock,
+  matchDocumentBlock,
+  plainOffsetOf,
+  pmPosForOffset,
+  startOfChild,
+  topLevelIndex,
+  type InkBlock,
+} from "../src/components/page-ink-anchor.js";
 
 const blocks: InkBlock[] = [
   { left: 0, top: 0, text: "First" },
@@ -71,5 +80,37 @@ describe("top-level block indexing", () => {
     expect(startOfChild(doc, 1)).toBe(doc.child(0).nodeSize);
     expect(topLevelIndex(doc, doc.content.size)).toBe(doc.childCount - 1);
     expect(topLevelIndex({ childCount: 0 } as unknown as Parameters<typeof topLevelIndex>[0], 0)).toBeNull();
+  });
+});
+
+describe("plain text offsets in a top-level block", () => {
+  const textPos = (doc: ReturnType<typeof defaultMarkdownParser.parse>, needle: string) => {
+    let found = -1;
+    doc.descendants((node, pos) => {
+      if (found >= 0) return false;
+      if (node.isText && node.text === needle) found = pos;
+      return true;
+    });
+    if (found < 0) throw new Error(`not found: ${needle}`);
+    return found;
+  };
+
+  it("maps a paragraph position both ways", () => {
+    const doc = defaultMarkdownParser.parse("hello world\n");
+    expect(plainOffsetOf(doc, 0, 6)).toBe(5);
+    expect(pmPosForOffset(doc, 0, 5)).toBe(6);
+  });
+
+  it("maps a position inside a list item to the top-level list text", () => {
+    const doc = defaultMarkdownParser.parse("- one\n- two\n\nAfter\n");
+    const two = textPos(doc, "two");
+    expect(plainOffsetOf(doc, 0, two + 2)).toBe(5);
+    expect(pmPosForOffset(doc, 0, 5)).toBe(two + 2);
+  });
+
+  it("matches the document block by nearest text when the index moved", () => {
+    const doc = defaultMarkdownParser.parse("- one\n- two\n\nAfter\n");
+    expect(matchDocumentBlock(doc, { blockIndex: 0, blockText: "onetwo", anchorX: 0, anchorY: 0 })).toBe(0);
+    expect(matchDocumentBlock(doc, { blockIndex: 1, blockText: "Gone", anchorX: 0, anchorY: 0 })).toBeNull();
   });
 });

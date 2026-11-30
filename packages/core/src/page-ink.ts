@@ -22,6 +22,9 @@ export interface PageInkRange {
   /** The block's top-left in the ink layer when the stroke was drawn (step 3). */
   anchorX?: number;
   anchorY?: number;
+  /** The first marked character's line-box origin at draw time (step 4). */
+  charX?: number;
+  charY?: number;
   /** Character offsets into the block's plain text (step 4). */
   from?: number;
   to?: number;
@@ -72,6 +75,8 @@ function parseRange(value: unknown): PageInkRange | undefined {
     ...(typeof raw.blockText === "string" ? { blockText: raw.blockText.slice(0, 200) } : {}),
     ...(isFiniteNumber(raw.anchorX) ? { anchorX: raw.anchorX } : {}),
     ...(isFiniteNumber(raw.anchorY) ? { anchorY: raw.anchorY } : {}),
+    ...(isFiniteNumber(raw.charX) ? { charX: raw.charX } : {}),
+    ...(isFiniteNumber(raw.charY) ? { charY: raw.charY } : {}),
     ...(from !== undefined && to !== undefined ? { from, to } : {}),
     ...(typeof raw.text === "string" ? { text: raw.text } : {}),
   };

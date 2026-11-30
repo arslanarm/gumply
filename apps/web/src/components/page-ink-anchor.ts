@@ -58,3 +58,57 @@ export function startOfChild(doc: ProseMirrorNode, index: number): number {
   for (let child = 0; child < index; child += 1) pos += doc.child(child).nodeSize;
   return pos;
 }
+
+/** The plain offset inside the top-level block at `blockStart` for a document position. */
+export function plainOffsetOf(doc: ProseMirrorNode, blockStart: number, pos: number): number {
+  const node = doc.nodeAt(blockStart);
+  if (!node) return 0;
+  const end = blockStart + node.nodeSize;
+  const clamped = Math.max(blockStart, Math.min(pos, end));
+  return doc.textBetween(blockStart, clamped, "", "").length;
+}
+
+/** The document position inside the top-level block at `blockStart` for a plain offset. */
+export function pmPosForOffset(doc: ProseMirrorNode, blockStart: number, offset: number): number {
+  const node = doc.nodeAt(blockStart);
+  if (!node) return blockStart;
+  let remaining = Math.max(0, offset);
+  let found: number | null = null;
+  doc.nodesBetween(blockStart, blockStart + node.nodeSize, (child, pos) => {
+    if (found !== null) return false;
+    if (!child.isText) return true;
+    const text = child.text ?? "";
+    // At a node boundary, continue into the next text node: in a list that is
+    // the next item's line, not the end of the previous one.
+    if (remaining < text.length) {
+      found = pos + remaining;
+      return false;
+    }
+    remaining -= text.length;
+    return true;
+  });
+  return found ?? blockStart + 1 + node.textContent.length;
+}
+
+/** The current top-level index for a range's block, matching by text when the index moved. */
+export function matchDocumentBlock(doc: ProseMirrorNode, range: PageInkRange | undefined): number | null {
+  if (!range || range.blockIndex === undefined) return null;
+  const textAt = (index: number) => (doc.child(index).textContent ?? "").slice(0, 200);
+  if (range.blockIndex < doc.childCount && (range.blockText === undefined || textAt(range.blockIndex) === range.blockText)) {
+    return range.blockIndex;
+  }
+  if (range.blockText !== undefined) {
+    let best: number | null = null;
+    let bestDistance = Infinity;
+    for (let index = 0; index < doc.childCount; index += 1) {
+      if (textAt(index) !== range.blockText) continue;
+      const distance = Math.abs(index - range.blockIndex);
+      if (distance < bestDistance) {
+        best = index;
+        bestDistance = distance;
+      }
+    }
+    if (best !== null) return best;
+  }
+  return null;
+}
