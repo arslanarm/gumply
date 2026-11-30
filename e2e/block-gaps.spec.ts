@@ -421,3 +421,22 @@ test.describe('untouched inline spelling is kept (#2e82b7a7)', () => {
     });
   }
 });
+
+// #2e82b7a7: empty paragraphs must keep empty-lines.ts's contextual form; giving them a slice would
+// freeze `&nbsp;`/blank and change the count on reload.
+test('a run of two empty lines becomes three after inserting one and reloading (#2e82b7a7)', async ({ page, request, vault }) => {
+  void vault;
+  await fs.writeFile(file(), 'First\n\n\n\nSecond\n');
+  await expect.poll(async () => (await api.listPages(request)).map((meta) => meta.id)).toContain('Gaps');
+  await page.goto('/#/Gaps');
+  const editor = page.getByTestId('editor-content');
+  await expect(editor).toContainText('First');
+  await editor.getByText('First', { exact: true }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await saved(page);
+  await page.reload();
+  await expect(editor).toContainText('First');
+  const empties = await editor.locator(':scope > p').evaluateAll((paragraphs) => paragraphs.filter((p) => (p.textContent ?? '').trim() === '').length);
+  expect(empties).toBe(3);
+});
