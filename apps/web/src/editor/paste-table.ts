@@ -254,11 +254,11 @@ export function wordHtmlToBlocks(html: string): string {
  * so a Doc that sends one keeps it whatever the map says.
  *
  * Only a paragraph whose every text span has that one size becomes a heading:
- * one 20pt word inside a paragraph stays body text. A size the heading table
- * doesn't name is the document's body, so it never becomes a heading; a heading
- * size used by at least two paragraphs is the body too (a 14pt body). A lone
- * heading therefore still converts. Paragraphs inside a list item are left
- * alone (a `<li><p>` must not become `<li><h4>`). Docs' empty `<p>` holding a
+ * one 20pt word inside a paragraph stays body text. The body is the size with
+ * the most text (a 14pt body with a short caption stays body; headings are
+ * short), so it never becomes a heading. A lone heading (and Title + Heading 1
+ * alone) has no body candidate and still converts. Paragraphs inside a list
+ * item are left alone (a `<li><p>` must not become `<li><h4>`). Docs' empty `<p>` holding a
  * single space between blocks would save as a blank paragraph, so drop it.
  *
  * One pass over the HTML: list depth is counted as the `<li>`/`<p>` tokens are
@@ -320,30 +320,27 @@ export function googleDocsHtmlToBlocks(html: string): string {
     });
   }
 
-  const counts = new Map<string, number>();
+  // The body is the size with the most text (headings are short, body is long).
+  // A heading size used by a single paragraph is a lone heading, not a body.
+  const stats = new Map<string, { chars: number; paragraphs: number }>();
   for (const paragraph of paragraphs) {
-    if (paragraph.size) counts.set(paragraph.size, (counts.get(paragraph.size) ?? 0) + 1);
+    if (!paragraph.size) continue;
+    const chars = paragraph.inner.replace(/<[^>]*>/g, "").replace(/&nbsp;/gi, " ").trim().length;
+    const current = stats.get(paragraph.size) ?? { chars: 0, paragraphs: 0 };
+    stats.set(paragraph.size, { chars: current.chars + chars, paragraphs: current.paragraphs + 1 });
   }
-  // The body is a size the heading table doesn't name, if the paste has one (the
-  // most common such size; ties: smaller). Otherwise a heading size used by at
-  // least two paragraphs is the body (a 14pt body), and with no candidate there
-  // is no body, so a lone heading still converts.
+  // Candidates for the body: a size the heading table doesn't name, or a heading
+  // size used by at least two paragraphs (a 14pt body). A lone heading has no
+  // candidate, so it still converts; Title + Heading 1 alone is all headings.
+  const candidates = [...stats].filter(
+    ([size, info]) => !(size in GOOGLE_DOCS_TITLE_PT) || info.paragraphs > 1,
+  );
   let bodySize: string | null = null;
-  let most = 0;
-  for (const [size, count] of counts) {
-    if (size in GOOGLE_DOCS_TITLE_PT) continue;
-    if (count > most || (count === most && bodySize !== null && Number(size) < Number(bodySize))) {
+  let most = -1;
+  for (const [size, info] of candidates) {
+    if (info.chars > most || (info.chars === most && bodySize !== null && Number(size) < Number(bodySize))) {
       bodySize = size;
-      most = count;
-    }
-  }
-  if (bodySize === null) {
-    for (const [size, count] of counts) {
-      if (!(size in GOOGLE_DOCS_TITLE_PT) || count < 2) continue;
-      if (count > most || (count === most && bodySize !== null && Number(size) < Number(bodySize))) {
-        bodySize = size;
-        most = count;
-      }
+      most = info.chars;
     }
   }
 

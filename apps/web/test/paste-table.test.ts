@@ -168,12 +168,29 @@ describe("pasted Google Docs HTML: heading levels and body size", () => {
     expect(out).toContain("Only heading");
   });
 
-  it("keeps two H1s around a short paragraph as headings", () => {
-    const out = pastedTablesToMarkdown(docs(p(20, "First heading") + p(11, "A short paragraph.") + p(20, "Second heading")));
+  it("keeps two H1s around a long paragraph as headings", () => {
+    const paragraph = "A normal paragraph of body text that is longer than both of the headings around it put together.";
+    const out = pastedTablesToMarkdown(docs(p(20, "First heading") + p(11, paragraph) + p(20, "Second heading")));
     expect(out.match(/<h1>/g)).toHaveLength(2);
     expect(out).toContain("First heading");
     expect(out).toContain("Second heading");
-    expect(out).toContain("A short paragraph.");
+    expect(out).toContain(paragraph);
+  });
+
+  it("a 14pt body with a short caption and one heading stays body text", () => {
+    const html = docs(
+      p(14, "First line of body text, long enough to be the body of the document.") +
+        p(14, "Second line of body text, also long and clearly body copy.") +
+        p(14, "Third line of body text, still body copy.") +
+        p(10, "Caption") +
+        p(20, "Heading"),
+    );
+    const out = pastedTablesToMarkdown(html);
+    expect(out.match(/<h1>/g)).toHaveLength(1);
+    expect(out).toContain("Heading");
+    expect(out).not.toContain("<h2>");
+    expect(out.match(/<p><span style="font-size:14pt/g)).toHaveLength(3);
+    expect(out).toContain("Caption");
   });
 
   it("with a Title, Title is h1 and Heading 1 is h2", () => {
