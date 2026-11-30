@@ -14,7 +14,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { GALLERY_LIMIT_MAX, type GalleryItem, type PageId, type PageMeta } from "@gumply/core";
-import { api, fileUrl, onFileIndexChanged } from "../api/client.js";
+import { api, fileUrl, onGalleryChanged } from "../api/client.js";
 import { errorMessage } from "../lib/errors.js";
 import {
   EMPTY_GALLERY_ROUTE,
@@ -30,6 +30,9 @@ import "./gallery.css";
 const PAGE_SIZE = 60;
 const SEARCH_DEBOUNCE_MS = 250;
 const LIVE_DEBOUNCE_MS = 300;
+const COLUMN_GAP = 12;
+const TILE_MAX_HEIGHT = 640;
+const TILE_MIN_HEIGHT = 80;
 
 export interface GalleryViewProps {
   /** Every page meta, for the folder and tag filter options. */
@@ -77,25 +80,34 @@ export function GalleryView({ pages, onOpenPage, onOpenImage }: GalleryViewProps
   const [error, setError] = useState<string | null>(null);
   const [moreError, setMoreError] = useState<string | null>(null);
   const [focusIndex, setFocusIndex] = useState(0);
-  const [fileSignal, setFileSignal] = useState(0);
+  const [gallerySignal, setGallerySignal] = useState(0);
+  const [gridWidth, setGridWidth] = useState(0);
   const requestRef = useRef(0);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const viewRef = useRef<HTMLElement | null>(null);
   const tileRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const routeRef = useRef(route);
   routeRef.current = route;
   const itemsRef = useRef(items);
   itemsRef.current = items;
-  const pagesKey = useMemo(() => pages.map((page) => `${page.id}:${page.updated}`).join("|"), [pages]);
-  const pagesKeyRef = useRef(pagesKey);
-  pagesKeyRef.current = pagesKey;
-  /** The page set the current tiles were built from, for the live refetch guard. */
-  const loadedKeyRef = useRef<string | null>(null);
-  const lastSignalRef = useRef(fileSignal);
-  const firstLive = useRef(true);
 
   const folders = useMemo(() => folderOptions(pages), [pages]);
   const tags = useMemo(() => tagOptions(pages), [pages]);
+
+  // The wall's width drives the column count (2–5); the observer keeps it in
+  // step with a resized window or a hidden/shown sidebar.
+  const columnCount = gridWidth < 480 ? 2 : gridWidth < 860 ? 3 : gridWidth < 1280 ? 4 : 5;
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const update = () => setGridWidth(view.clientWidth);
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(update);
+    observer.observe(view);
+    return () => observer.disconnect();
+  }, []);
 
   const load = useCallback(async (target: GalleryRoute, from: string | undefined, mode: "reset" | "append" | "silent") => {
     const token = requestRef.current + 1;
@@ -114,29 +126,46 @@ export function GalleryView({ pages, onOpenPage, onOpenImage }: GalleryViewProps
         // are on screen now, so the live refresh neither jumps nor drops them.
         const targetCount = Math.max(itemsRef.current.length, PAGE_SIZE);
         const collected: GalleryItem[] = [];
+        const seen = new Set<string>();
         let next: string | undefined;
         let resultTotal = 0;
         do {
           const limit = Math.min(GALLERY_LIMIT_MAX, Math.max(1, targetCount - collected.length));
           const page = await api.gallery({ ...target, cursor: next, limit });
           if (requestRef.current !== token) return;
-          collected.push(...page.items);
+          let added = 0;
+          for (const item of page.items) {
+            if (seen.has(item.path)) continue;
+            seen.add(item.path);
+            collected.push(item);
+            added += 1;
+          }
           resultTotal = page.total;
           next = page.nextCursor;
+          // A version bump restarted the cursor: stop once a page adds nothing.
+          if (added === 0) break;
         } while (next !== undefined && collected.length < targetCount);
         setItems(collected);
         setCursor(next);
         setTotal(resultTotal);
-        loadedKeyRef.current = pagesKeyRef.current;
         setMoreError(null);
         return;
       }
       const page = await api.gallery({ ...target, cursor: from, limit: PAGE_SIZE });
       if (requestRef.current !== token) return;
-      setItems((current) => (mode === "append" ? [...current, ...page.items] : page.items));
+      if (mode === "append") {
+        // A version bump restarts the cursor at the top: overlap means replace,
+        // never append a path twice (React keys must stay unique).
+        setItems((current) => {
+          const seen = new Set(current.map((item) => item.path));
+          const fresh = page.items.filter((item) => !seen.has(item.path));
+          return fresh.length === page.items.length ? [...current, ...fresh] : page.items;
+        });
+      } else {
+        setItems(page.items);
+      }
       setCursor(page.nextCursor);
       setTotal(page.total);
-      loadedKeyRef.current = pagesKeyRef.current;
       if (mode === "reset") setError(null);
     } catch (failure) {
       if (requestRef.current !== token) return;
@@ -192,22 +221,18 @@ export function GalleryView({ pages, onOpenPage, onOpenImage }: GalleryViewProps
     return () => window.clearTimeout(timer);
   }, [searchText, route.q, applyRoute]);
 
-  // Live updates: a page edit (its `updated` moves on the 2 s poll) or a file
-  // add/remove/rename (`X-Gumply-Files`) refetches the first page quietly.
-  useEffect(() => onFileIndexChanged(() => setFileSignal((value) => value + 1)), []);
+  // Live updates: the page poll carries `X-Gumply-Gallery`; when it moves (a
+  // page edit, an image added or removed), refetch quietly, keeping the scroll.
+  const firstLive = useRef(true);
+  useEffect(() => onGalleryChanged(() => setGallerySignal((value) => value + 1)), []);
   useEffect(() => {
     if (firstLive.current) {
       firstLive.current = false;
-      lastSignalRef.current = fileSignal;
       return;
     }
-    const pagesChanged = loadedKeyRef.current !== pagesKey;
-    const filesChanged = lastSignalRef.current !== fileSignal;
-    if (!pagesChanged && !filesChanged) return;
-    lastSignalRef.current = fileSignal;
     const timer = window.setTimeout(() => void load(routeRef.current, undefined, "silent"), LIVE_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [pagesKey, fileSignal, load]);
+  }, [gallerySignal, load]);
 
   // Load the next page when the end of the grid comes near.
   useEffect(() => {
@@ -253,6 +278,27 @@ export function GalleryView({ pages, onOpenPage, onOpenImage }: GalleryViewProps
     applyRoute({ q: "", folder: "", tag: "" });
   };
 
+  // Shortest-column placement: a stable, even masonry. Putting each tile in
+  // column order with CSS columns re-balanced every column on each appended
+  // page (tiles above the viewport jumped); a prefix's placement never moves.
+  const layout = useMemo(() => {
+    const count = Math.max(1, columnCount);
+    const columns = Array.from({ length: count }, () => [] as Array<{ item: GalleryItem; index: number }>);
+    const heights = new Array<number>(count).fill(0);
+    const columnWidth = gridWidth > 0 ? Math.max(120, (gridWidth - COLUMN_GAP * (count - 1)) / count) : 220;
+    items.forEach((item, index) => {
+      const ratio = item.width && item.height && item.width > 0 ? item.height / item.width : 0.75;
+      const height = Math.min(TILE_MAX_HEIGHT, Math.max(TILE_MIN_HEIGHT, columnWidth * ratio));
+      let target = 0;
+      for (let column = 1; column < count; column += 1) {
+        if (heights[column]! < heights[target]!) target = column;
+      }
+      columns[target]!.push({ item, index });
+      heights[target]! += height + COLUMN_GAP;
+    });
+    return columns;
+  }, [items, columnCount, gridWidth]);
+
   const tile = (item: GalleryItem, index: number) => {
     const primary = item.pages[0];
     const name = item.path.slice(item.path.lastIndexOf("/") + 1);
@@ -275,7 +321,7 @@ export function GalleryView({ pages, onOpenPage, onOpenImage }: GalleryViewProps
           <span className="gallery-tile-image">
             <img
               src={fileUrl(item.path)}
-              alt={name}
+              alt=""
               loading="lazy"
               decoding="async"
               width={item.width ?? undefined}
@@ -309,7 +355,7 @@ export function GalleryView({ pages, onOpenPage, onOpenImage }: GalleryViewProps
   const showResultCount = !loading && error === null;
 
   return (
-    <section className="gallery-view" aria-label={t("gallery.title")} data-testid="gallery-view">
+    <section ref={viewRef} className="gallery-view" aria-label={t("gallery.title")} data-testid="gallery-view">
       <header className="gallery-header">
         <div>
           <h2>{t("gallery.title")}</h2>
@@ -411,7 +457,11 @@ export function GalleryView({ pages, onOpenPage, onOpenImage }: GalleryViewProps
       ) : (
         <>
           <div className="gallery-grid" role="list" data-testid="gallery-grid">
-            {items.map(tile)}
+            {layout.map((column, columnIndex) => (
+              <div className="gallery-column" role="presentation" key={columnIndex}>
+                {column.map(({ item, index }) => tile(item, index))}
+              </div>
+            ))}
           </div>
           <div ref={sentinelRef} className="gallery-sentinel" data-testid="gallery-sentinel" aria-hidden="true" />
           {loadingMore ? <p className="gallery-more">{t("gallery.loadingMore")}</p> : null}

@@ -260,6 +260,9 @@ for (const theme of ['light', 'dark'] as const) {
       ['#ec4899', 420, 280],
       ['#14b8a6', 340, 300],
       ['#84cc16', 380, 220],
+      // A tall strip and a panorama: the clamped tiles (80–640 px, object-fit cover).
+      ['#64748b', 90, 520],
+      ['#f97316', 960, 140],
     ] as const;
     const upload = async (index: number, name: string): Promise<string> => {
       const [colour, width, height] = palette[index]!;
@@ -280,17 +283,22 @@ for (const theme of ['light', 'dark'] as const) {
       await upload(6, 'market.svg'),
       await upload(7, 'harbour.svg'),
       await upload(8, 'meadow.svg'),
+      await upload(9, 'tower.svg'),
+      await upload(10, 'panorama.svg'),
     ];
     await vault.seed([
       { title: 'Trips', content: `# Trips\n\n![[${images[0]}]]\n\n![[${images[1]}]]\n\n![[${images[5]}]]\n` },
       { title: 'Work', content: `# Work\n\n![[${images[2]}]]\n\n![[${images[4]}]]\n\n![[${images[8]}]]\n` },
-      { title: 'Home', content: `# Home\n\n![[${images[3]}]]\n\n![[${images[6]}]]\n\n![[${images[7]}]]\n` },
+      {
+        title: 'Home',
+        content: `# Home\n\n![[${images[3]}]]\n\n![[${images[6]}]]\n\n![[${images[7]}]]\n\n![[${images[9]}]]\n\n![[${images[10]}]]\n`,
+      },
     ]);
 
     await page.addInitScript(({ key, value }) => window.localStorage.setItem(key, value), { key: THEME_KEY, value: theme });
     await page.goto('/#gallery');
     await expect(page.getByTestId('gallery-view')).toBeVisible();
-    await expect(page.getByTestId('gallery-tile')).toHaveCount(9);
+    await expect(page.getByTestId('gallery-tile')).toHaveCount(11);
     await page.getByTestId('gallery-tile').first().hover();
     await page.waitForTimeout(400);
     await shot(page, `${theme}-50-gallery.png`);

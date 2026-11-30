@@ -94,4 +94,18 @@ describe("gallery ranking (#6iqdzmnp)", () => {
     expect(queryGallery(sources, { cursor: "nope", limit: 1 }).items[0]!.path).toBe("att/0.png");
     expect(queryGallery(sources, { limit: GALLERY_LIMIT_MAX + 10 }).items).toHaveLength(5);
   });
+
+  it("carries the version in the cursor and restarts at the top when it moves", () => {
+    const sources: GallerySource[] = Array.from({ length: 4 }, (_, i) => ({
+      path: `att/${i}.png`,
+      pages: [page(`P${i}`, `2026-01-0${4 - i}T00:00:00.000Z`)],
+    }));
+    const first = queryGallery(sources, { limit: 2, version: "v1" });
+    expect(first.nextCursor).toBe("v1.2");
+    const next = queryGallery(sources, { limit: 2, cursor: first.nextCursor, version: "v1" });
+    expect(next.items.map((item) => item.path)).toEqual(["att/2.png", "att/3.png"]);
+    // A vault change moved the version: the old offset is meaningless, start over.
+    const restarted = queryGallery(sources, { limit: 2, cursor: first.nextCursor, version: "v2" });
+    expect(restarted.items.map((item) => item.path)).toEqual(first.items.map((item) => item.path));
+  });
 });

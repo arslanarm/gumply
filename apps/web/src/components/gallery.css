@@ -96,8 +96,17 @@
 }
 
 .gallery-grid {
-  column-width: 220px;
-  column-gap: 12px;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.gallery-column {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
 }
 
 /* One tile. `content-visibility` keeps far-off tiles out of layout and paint,
@@ -105,13 +114,13 @@
    common tile height, refined once the image loads. */
 .gallery-tile {
   position: relative;
-  break-inside: avoid;
-  margin: 0 0 12px;
   border-radius: 10px;
   overflow: hidden;
   background: var(--surface-2, var(--hover));
   content-visibility: auto;
-  contain-intrinsic-size: 220px 180px;
+  /* `auto`: once a tile has rendered, its real size is remembered, so off-screen
+     columns stop being estimated at the 180 px guess. */
+  contain-intrinsic-size: auto 180px;
 }
 
 .gallery-tile-open {
@@ -133,13 +142,21 @@
 .gallery-tile-image {
   display: block;
   width: 100%;
+  min-height: 80px;
+  max-height: 640px;
+  overflow: hidden;
   background: var(--hover);
 }
 
+/* A 50 × 10,000 strip would otherwise be a 44,000 px tile: clamp it and crop
+   with `cover`, keeping at least a sliver (80 px) for a panorama. */
 .gallery-tile-image img {
   display: block;
   width: 100%;
   height: auto;
+  min-height: 80px;
+  max-height: 640px;
+  object-fit: cover;
 }
 
 .gallery-tile-overlay {
@@ -211,11 +228,14 @@
   text-align: center;
 }
 
-/* Touch screens have no hover: show the page title and the image action. */
+/* Touch screens have no hover: show the page title, and keep the image action
+   visible at low opacity so it is discoverable and tappable. */
 @media (hover: none) {
-  .gallery-tile-overlay,
-  .gallery-tile-action {
+  .gallery-tile-overlay {
     opacity: 1;
+  }
+  .gallery-tile-action {
+    opacity: 0.6;
   }
 }
 

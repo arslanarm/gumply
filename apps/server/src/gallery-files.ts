@@ -150,9 +150,17 @@ export class GalleryFiles {
       }
     }
     if (this.entries.size > MAX_ENTRIES) {
-      const keep = [...this.entries.entries()].sort((a, b) => b[1].checkedAt - a[1].checkedAt).slice(0, MAX_ENTRIES);
-      this.entries = new Map(keep);
-      removed = true;
+      // Never evict a path this scan just saw: otherwise a vault with more
+      // images than the cap evicts (and then re-reads) the seen ones on every
+      // call, including every infinite-scroll page. Cap the unseen instead.
+      const overflow = this.entries.size - MAX_ENTRIES;
+      const unseen = [...this.entries.entries()]
+        .filter(([path]) => !seen.has(path))
+        .sort((a, b) => a[1].checkedAt - b[1].checkedAt);
+      for (const [path] of unseen.slice(0, overflow)) {
+        this.entries.delete(path);
+        removed = true;
+      }
     }
     if (this.dirty || removed) await this.save();
     return out;

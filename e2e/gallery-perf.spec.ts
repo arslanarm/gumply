@@ -64,6 +64,31 @@ test.describe('gallery performance (#6iqdzmnp)', () => {
     await expect(page.getByTestId('gallery-view')).toBeVisible();
     await expect(page.getByTestId('gallery-tile').first()).toBeVisible();
 
+    // Masonry placement must not reflow: the first tile keeps its content
+    // position after another page of tiles is appended.
+    const firstTileOffset = () =>
+      page.evaluate(() => {
+        const view = document.querySelector<HTMLElement>('[data-testid="gallery-view"]');
+        const tile = document.querySelector<HTMLElement>('[data-testid="gallery-tile"]');
+        if (!view || !tile) throw new Error('gallery missing');
+        const viewRect = view.getBoundingClientRect();
+        const tileRect = tile.getBoundingClientRect();
+        return { left: tileRect.left - viewRect.left, top: tileRect.top - viewRect.top + view.scrollTop };
+      });
+    const before = await firstTileOffset();
+    await page.evaluate(() => {
+      const view = document.querySelector<HTMLElement>('[data-testid="gallery-view"]');
+      if (view) view.scrollTop = view.scrollHeight;
+    });
+    await expect.poll(() => page.getByTestId('gallery-tile').count()).toBeGreaterThan(60);
+    const after = await firstTileOffset();
+    expect(Math.abs(after.left - before.left)).toBeLessThan(1);
+    expect(Math.abs(after.top - before.top)).toBeLessThan(1);
+    await page.evaluate(() => {
+      const view = document.querySelector<HTMLElement>('[data-testid="gallery-view"]');
+      if (view) view.scrollTop = 0;
+    });
+
     const result = await measure(
       testInfo,
       'gallery 2k scroll',

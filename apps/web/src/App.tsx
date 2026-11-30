@@ -1210,48 +1210,33 @@ export function App() {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, [loadTrash]);
 
-  // #6iqdzmnp: a gallery click opens the page at the image. Once the editor has
-  // rendered, scroll to the img whose source is that vault file. A collapsed
-  // toggle or callout may hide it; open its details (the page's own toggles) and
-  // try again, so the click always lands on the image or its block.
+  // #6iqdzmnp: a gallery click opens the page at the image. The editor reveals
+  // it (opening any closed Gumply toggle around it, view state only). Retry
+  // briefly while the editor mounts.
   useEffect(() => {
     if (imageTarget === null || !page) return;
     let cancelled = false;
     let timer = 0;
-    const want = fileUrl(imageTarget);
-    const same = (src: string | null): boolean => {
-      if (!src) return false;
-      try {
-        return new URL(src, window.location.href).pathname === new URL(want, window.location.href).pathname;
-      } catch {
-        return false;
-      }
+    let attempts = 0;
+    const reveal = (): boolean => {
+      if (cancelled) return false;
+      const controls = editorControls.current;
+      if (!controls || controls.pageId !== page.id) return false;
+      if (!controls.revealImage(imageTarget)) return false;
+      // Done: don't scroll again when an autosave updates the page object.
+      setImageTarget(null);
+      return true;
     };
-    const reveal = () => {
-      if (cancelled) return;
-      const pane = document.querySelector<HTMLElement>('[data-testid="editor"]');
-      if (!pane) return;
-      const match = Array.from(pane.querySelectorAll<HTMLImageElement>("img")).find((img) =>
-        same(img.getAttribute("src")),
-      );
-      if (match) {
-        for (let element: Element | null = match; element; element = element.parentElement) {
-          if (element instanceof HTMLDetailsElement && !element.open) element.open = true;
-        }
-        (match.closest("figure.image-block") ?? match).scrollIntoView({ block: "center" });
-        // Done: don't scroll again when an autosave updates the page object.
-        setImageTarget(null);
+    const tryReveal = () => {
+      if (reveal()) return;
+      if (attempts++ < 20) {
+        timer = window.setTimeout(tryReveal, 100);
         return;
       }
-      // Not in the DOM: a closed toggle keeps its content unmounted. Open them and retry once.
-      const closed = Array.from(pane.querySelectorAll<HTMLDetailsElement>("details:not([open])"));
-      if (closed.length > 0) {
-        for (const details of closed) details.open = true;
-        window.requestAnimationFrame(reveal);
-      }
+      // A cover image has no node in the body: the page already opened at the top.
+      if (!cancelled) setImageTarget(null);
     };
-    const frame = window.requestAnimationFrame(() => window.requestAnimationFrame(reveal));
-    timer = window.setTimeout(reveal, 400);
+    const frame = window.requestAnimationFrame(() => window.requestAnimationFrame(tryReveal));
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(frame);

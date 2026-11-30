@@ -172,7 +172,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (files !== null) noteFileIndexVersion(files);
   // v1.37 (#6iqdzmnp): the gallery's version, so it can skip a refetch.
   const gallery = response.headers.get("x-gumply-gallery");
-  if (gallery !== null) galleryVersion = gallery;
+  if (gallery !== null) noteGalleryVersion(gallery);
   // v1.29 (D43): the page list says whether a sync tool is changing many files.
   if (path === "/pages" || path.startsWith("/pages?")) {
     vaultSyncing = response.headers.get("x-gumply-syncing") === "1";
@@ -372,6 +372,23 @@ let galleryVersion: string | null = null;
 /** The last `X-Gumply-Gallery` value, or null before the first gallery request. */
 export function getGalleryVersion(): string | null {
   return galleryVersion;
+}
+const galleryListeners = new Set<() => void>();
+
+/**
+ * Call `listener` when what the gallery shows changed, seen on the page-list
+ * poll (`X-Gumply-Gallery`, v1.37): a page edit, or an image added/removed.
+ * The gallery then refetches once instead of on every poll.
+ */
+export function onGalleryChanged(listener: () => void): () => void {
+  galleryListeners.add(listener);
+  return () => galleryListeners.delete(listener);
+}
+
+function noteGalleryVersion(version: string): void {
+  const before = galleryVersion;
+  galleryVersion = version;
+  if (before !== null && before !== version) for (const listener of galleryListeners) listener();
 }
 const fileIndexListeners = new Set<() => void>();
 

@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { test, expect, api } from './fixtures';
-import { API_URL } from './support/env';
+import { API_URL, E2E_VAULT } from './support/env';
 import { expectPageTitle } from './support/ui';
 
 const svg = (label: string): Buffer =>
@@ -47,6 +49,33 @@ test.describe('gallery (#6iqdzmnp)', () => {
     await expect(image).toHaveAttribute('src', /alps\.svg$/);
     await expect(image).toBeInViewport();
     expect(page.url()).toContain('image=');
+  });
+
+  test('an image inside a closed toggle opens the toggle, scrolls to it, and saves nothing', async ({
+    page,
+    vault,
+    request,
+  }) => {
+    const alps = await upload(request, 'alps.svg');
+    await vault.seed([{ title: 'Trips', content: `> [!note]- Photos\n> ![[${alps}]]\n` }]);
+    const file = path.join(E2E_VAULT, 'Trips.md');
+    const before = readFileSync(file, 'utf8');
+
+    await page.goto('/');
+    await page.getByTestId('sidebar-gallery').click();
+    await page
+      .locator(`[data-testid="gallery-tile"][data-path="${alps}"]`)
+      .getByRole('button', { name: /alps\.svg/ })
+      .click();
+
+    await expectPageTitle(page, 'Trips');
+    const image = page.getByTestId('image-block-img').first();
+    await expect(image).toBeVisible();
+    await expect(image).toBeInViewport();
+    // The foldable callout was closed; opening it is view state, so no save.
+    await expect(page.locator('[data-testid="callout"]').first()).not.toHaveClass(/is-closed/);
+    await page.waitForTimeout(600);
+    expect(readFileSync(file, 'utf8')).toBe(before);
   });
 
   test('the Cmd+K command opens it', async ({ page }) => {

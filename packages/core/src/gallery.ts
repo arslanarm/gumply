@@ -38,6 +38,10 @@ export interface GallerySource {
 }
 
 export interface GalleryQuery {
+  /**
+   * The gallery's version (`<version>.<offset>`). A cursor from another version
+   * restarts at the top, since filters, sorts or a vault change move the order.
+   */
   cursor?: string;
   limit?: number;
   q?: string;
@@ -46,6 +50,8 @@ export interface GalleryQuery {
   /** A tag, with or without a leading `#`. */
   tag?: string;
   sort?: GallerySort;
+  /** The version to check `cursor` against; omitted: a bare offset cursor is accepted. */
+  version?: string;
 }
 
 interface Entry {
@@ -131,18 +137,29 @@ function pageLimit(limit: number | undefined): number {
   return Math.min(Math.floor(limit), GALLERY_LIMIT_MAX);
 }
 
-function offsetOf(cursor: string | undefined): number {
+/**
+ * The offset a cursor points at. `"<version>.<offset>"` whose version no longer
+ * matches restarts at the top; a bare offset stays valid for callers without a
+ * version (unit tests, older clients).
+ */
+function offsetOf(cursor: string | undefined, version: string | undefined): number {
   if (!cursor) return 0;
+  const dot = cursor.lastIndexOf(".");
+  if (dot > 0 && /^[0-9]+$/.test(cursor.slice(dot + 1))) {
+    if (version !== undefined && cursor.slice(0, dot) !== version) return 0;
+    return Number(cursor.slice(dot + 1));
+  }
   if (!/^[0-9]+$/.test(cursor)) return 0;
   return Number(cursor);
 }
 
 /**
- * Build the gallery ranking: one tile per image, filtered and sorted, then one
- * cursor page of it. A page that embeds the same image twice still adds the
- * image once; pages are de-duplicated by id.
+ * The full ranking: one tile per image, filtered and sorted. A page that embeds
+ * the same image twice still adds the image once; pages are de-duplicated by id.
+ * The server memoises this by version and filters, then pages it with
+ * `pageGallery`.
  */
-export function queryGallery(sources: Iterable<GallerySource>, query: GalleryQuery = {}): GalleryResponse {
+export function rankGallery(sources: Iterable<GallerySource>, query: GalleryQuery = {}): GalleryItem[] {
   const ranked: Array<{ entry: Entry; pages: GallerySourcePage[] }> = [];
   for (const entry of group(sources)) {
     const pages = [...entry.pages.values()].sort(newerPage);
@@ -151,14 +168,27 @@ export function queryGallery(sources: Iterable<GallerySource>, query: GalleryQue
   }
   const sort: GallerySort = query.sort === "file" ? "file" : "page";
   ranked.sort((a, b) => compare(sort, a, b));
+  return ranked.map(({ entry, pages }) => toItem(entry, pages));
+}
 
+/** One cursor page of an already-ranked list. */
+export function pageGallery(ranked: readonly GalleryItem[], query: GalleryQuery = {}): GalleryResponse {
   const limit = pageLimit(query.limit);
-  const offset = Math.min(offsetOf(query.cursor), ranked.length);
+  const offset = Math.min(offsetOf(query.cursor, query.version), ranked.length);
   const slice = ranked.slice(offset, offset + limit);
-  const next = offset + limit < ranked.length ? String(offset + limit) : undefined;
+  const nextOffset = offset + limit < ranked.length ? String(offset + limit) : undefined;
+  const next = nextOffset === undefined ? undefined : query.version === undefined ? nextOffset : `${query.version}.${nextOffset}`;
   return {
-    items: slice.map(({ entry, pages }) => toItem(entry, pages)),
+    items: slice,
     ...(next ? { nextCursor: next } : {}),
     total: ranked.length,
   };
+}
+
+/**
+ * Build the gallery ranking (one tile per image, filtered and sorted), then one
+ * cursor page of it.
+ */
+export function queryGallery(sources: Iterable<GallerySource>, query: GalleryQuery = {}): GalleryResponse {
+  return pageGallery(rankGallery(sources, query), query);
 }

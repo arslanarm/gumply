@@ -51,6 +51,8 @@ export {
   GALLERY_LIMIT,
   GALLERY_LIMIT_MAX,
   queryGallery,
+  rankGallery,
+  pageGallery,
   type GallerySource,
   type GallerySourcePage,
   type GalleryQuery,
