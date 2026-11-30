@@ -34,6 +34,8 @@ export const MarkdownBlockSource = Extension.create({
         attributes: {
           blockSourceId: {
             default: null,
+            // Never copy the marker onto a paragraph Enter splits off: that would be a second claim.
+            keepOnSplit: false,
             parseHTML: (element: HTMLElement) => element.getAttribute(BLOCK_SOURCE_ATTR),
             renderHTML: () => ({}),
           },
@@ -73,6 +75,8 @@ export function registerBlockSources(doc: PMNode, sources: readonly ParsedBlockS
   doc.forEach((node) => {
     if (!valid) return;
     if (node.type.name !== "paragraph" && node.type.name !== "heading") return;
+    // An empty paragraph is written by empty-lines.ts by its context; a slice would freeze one form.
+    if (node.type.name === "paragraph" && node.childCount === 0) return;
     const raw = node.attrs.blockSourceId;
     if (raw === null || raw === undefined) return;
     const [generationRaw, indexRaw] = String(raw).split(":");

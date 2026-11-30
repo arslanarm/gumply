@@ -17,7 +17,7 @@
  * list markers, table text).
  */
 import { createDocument, type Editor } from "@tiptap/core";
-import type { Node as PMNode } from "@tiptap/pm/model";
+import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
 import type { EditorState, Transaction } from "@tiptap/pm/state";
 import { mergeRenameLinks } from "@gumply/core";
 
@@ -31,10 +31,28 @@ export function renameMergeTarget(sent: string, written: string, current: string
  * A transaction that turns `state`'s document into `next` by replacing only the range that
  * differs, kept out of the undo history; null when they're the same.
  */
+/**
+ * A copy of the document without `blockSourceId` (#2e82b7a7): the editor's nodes carry the marker of
+ * the parse they came from, the merged document a new generation, so `sameMarkup` would see every
+ * marked block as changed. Only the diff uses this copy; node sizes (positions) are unchanged.
+ */
+function withoutBlockSource(node: PMNode): PMNode {
+  if (node.isText || node.isLeaf) return node;
+  const children: PMNode[] = [];
+  node.forEach((child) => children.push(withoutBlockSource(child)));
+  const content = node.content.size > 0 ? Fragment.fromArray(children) : node.content;
+  const marked = node.type.name === "paragraph" || node.type.name === "heading";
+  const attrs = marked ? { ...node.attrs, blockSourceId: null } : node.attrs;
+  if (content === node.content && attrs === node.attrs) return node;
+  return node.type.create(attrs, content, node.marks);
+}
+
 export function replaceChangedRange(state: EditorState, next: PMNode): Transaction | null {
-  const start = state.doc.content.findDiffStart(next.content);
+  const before = withoutBlockSource(state.doc);
+  const after = withoutBlockSource(next);
+  const start = before.content.findDiffStart(after.content);
   if (start === null) return null;
-  const end = state.doc.content.findDiffEnd(next.content);
+  const end = before.content.findDiffEnd(after.content);
   if (!end) return null;
   let endA = end.a;
   let endB = end.b;

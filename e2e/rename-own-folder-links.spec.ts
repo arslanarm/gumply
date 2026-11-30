@@ -384,9 +384,9 @@ test('the reload after the rename never pulls focus into the body when the user 
   expect(await page.evaluate(() => Boolean(document.activeElement?.closest('[data-testid="editor-content"]'))), 'focus stays out of the body').toBe(false);
 });
 
-// #2e82b7a7: the rename rewrite (applyOwnRewrite) changes only the link paragraph; another paragraph
-// with non-canonical inline spelling must keep its exact bytes.
-test('a rename rewrite that changes one paragraph leaves an untouched __bold__ paragraph byte-identical', async ({ page, vault }) => {
+// #2e82b7a7: the rename rewrite (applyOwnRewrite) changes only the link paragraph; an untouched
+// paragraph keeps its bytes and its caret, and earlier typing is still undoable after the merge.
+test('a rename rewrite changes one paragraph and leaves an untouched __bold__ paragraph byte-identical', async ({ page, vault }) => {
   void vault; // resets the vault before and after
   await fs.mkdir(path.join(E2E_VAULT, 'Parent'), { recursive: true });
   await fs.writeFile(path.join(E2E_VAULT, 'Parent.md'), 'See [[Parent/Sub]] here.\n\n__bold__ stays.\n');
@@ -394,15 +394,21 @@ test('a rename rewrite that changes one paragraph leaves an untouched __bold__ p
 
   await page.goto('/#/Parent');
   await expect(page.getByTestId('editor-content')).toContainText('here.');
+  // Typing before the rename must stay undoable after it.
+  await page.getByTestId('editor-content').getByText('here.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' Typed.');
+  // Put the caret in the untouched bold paragraph; the merge must not move it.
+  await page.getByTestId('editor-content').getByText('bold para', { exact: true }).click();
   await page.getByTestId('page-title').click();
   const input = page.getByTestId('page-title-input');
   await input.fill('Moved');
   await input.press('Enter');
   await expect(page).toHaveURL(/#\/Moved$/);
-  // Force a save after the rewrite: the untouched __bold__ paragraph must not be canonicalised.
-  await page.getByTestId('editor-content').getByText('here.').click();
-  await page.keyboard.press('End');
-  await page.keyboard.type(' Typed.');
+  // Back into the untouched paragraph, then undo reaches the typing done before the rename
+  // (the merge kept its replace out of the history).
+  await page.getByTestId('editor-content').getByText('bold para', { exact: true }).click();
+  await page.keyboard.press('ControlOrMeta+z');
   const file = path.join(E2E_VAULT, 'Moved.md');
-  await expect.poll(() => fs.readFile(file, 'utf8').catch(() => ''), { timeout: 15_000 }).toBe('See [[Moved/Sub]] here. Typed.\n\n__bold__ stays.\n');
+  await expect.poll(() => fs.readFile(file, 'utf8').catch(() => ''), { timeout: 15_000 }).toBe('See [[Moved/Sub]] here.\n\n__bold__ stays.\n');
 });

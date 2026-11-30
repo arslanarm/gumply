@@ -128,6 +128,14 @@ describe("untouched blocks keep their source (#2e82b7a7)", () => {
     expect(stripped.content.firstChild!.eq(paragraph("pasted"))).toBe(true);
   });
 
+  it("gives an empty paragraph (&nbsp; empty line) no slice", () => {
+    const empty = schema.node("paragraph", { blockSourceId: "1:0" }, []);
+    registerBlockSources(schema.node("doc", null, [empty]), [
+      { kind: "paragraph", source: "&nbsp;", text: "", generation: 1 },
+    ]);
+    expect(keptBlockSource(empty)).toBeNull();
+  });
+
   it("leaves a reference-style link's paragraph to its own source logic", () => {
     const source = JSON.stringify({ href: "https://x.com", title: null, label: "x", tail: "[r1]" });
     const link = schema.marks.link!.create({ href: "https://x.com", markdownSource: source });
