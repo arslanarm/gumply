@@ -312,4 +312,17 @@ test('Escape focuses the language button visibly, and a printable key goes back 
   await expect(page.locator('.ProseMirror')).toBeFocused();
   await waitSaved(page);
   expect(await fileOf(doc!.id)).toContain('const a = 1;ZZ\n');
+
+  // Backspace at the very start of the block goes through the editor's keymap and
+  // doesn't break the block (it must not delete into the document structure).
+  const beforeStart = await fileOf(doc!.id);
+  await block.getByText('const a = 1;ZZ').click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Escape');
+  await expect(button).toBeFocused();
+  await page.keyboard.press('Backspace');
+  await expect(page.getByTestId('code-block')).toHaveCount(1);
+  await expect(page.getByTestId('code-language-button')).toBeVisible();
+  await waitSaved(page);
+  expect(await fileOf(doc!.id)).toBe(beforeStart);
 });

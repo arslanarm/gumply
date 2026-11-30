@@ -148,3 +148,40 @@ describe("pasted Google Docs HTML: body text is not a heading", () => {
     expect(out).not.toContain("<li><h");
   });
 });
+
+describe("pasted Google Docs HTML: heading levels and body size", () => {
+  const docs = (body: string) => `<b id="docs-internal-guid-4" style="font-weight:normal">${body}</b>`;
+  const p = (pt: number, text: string) => `<p><span style="font-size:${pt}pt">${text}</span></p>`;
+
+  it("without a Title, Docs Heading 1 is h1 and Heading 2 is h2", () => {
+    const out = pastedTablesToMarkdown(docs(p(20, "Heading one") + p(16, "Heading two") + p(11, "Body one.") + p(11, "Body two.")));
+    expect(out).toContain("<h1>");
+    expect(out).toContain("Heading one");
+    expect(out).toContain("<h2>");
+    expect(out).toContain("Heading two");
+    expect(out).not.toContain("<h3>");
+  });
+
+  it("keeps a single 20pt heading alone as h1, not body", () => {
+    const out = pastedTablesToMarkdown(docs(p(20, "Only heading")));
+    expect(out).toContain("<h1>");
+    expect(out).toContain("Only heading");
+  });
+
+  it("with a Title, Title is h1 and Heading 1 is h2", () => {
+    const out = pastedTablesToMarkdown(docs(p(26, "Doc title") + p(20, "Heading one")));
+    expect(out).toContain("<h1>");
+    expect(out).toContain("Doc title");
+    expect(out).toContain("<h2>");
+    expect(out).toContain("Heading one");
+  });
+
+  it("handles a 5,000-paragraph Docs paste in one pass", () => {
+    const html = docs(p(11, "A line of body text in a long document.").repeat(5000));
+    const started = performance.now();
+    const out = pastedTablesToMarkdown(html);
+    const elapsed = performance.now() - started;
+    expect(out.match(/<p>/g)).toHaveLength(5000);
+    expect(elapsed).toBeLessThan(300);
+  });
+});

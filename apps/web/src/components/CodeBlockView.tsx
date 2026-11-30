@@ -153,19 +153,50 @@ export function CodeBlockView({ node, updateAttributes, editor, getPos }: NodeVi
               return;
             }
             // Backspace, Delete and the arrows are likely next keys: act on the code at the
-            // caret rather than losing the keypress.
-            const { from, to, empty } = editor.state.selection;
+            // caret rather than losing the keypress. Backspace/Delete go through the editor's
+            // own keymap, which keeps them inside the code block; the arrows are clamped to the
+            // block's content so a caret at its first/last character can't step into the node.
+            const pos = typeof getPos === "function" ? getPos() : undefined;
+            const contentStart = typeof pos === "number" ? pos + 1 : 0;
+            const contentEnd = typeof pos === "number" ? pos + 1 + node.content.size : editor.state.doc.content.size;
             if (native.key === "Backspace" || native.key === "Delete") {
-              backToEditor();
-              if (!empty) editor.chain().focus().deleteSelection().run();
-              else if (native.key === "Backspace" && from > 0) editor.chain().focus().deleteRange({ from: from - 1, to: from }).run();
-              else if (native.key === "Delete" && to < editor.state.doc.content.size)
-                editor.chain().focus().deleteRange({ from: to, to: to + 1 }).run();
+              const { from, to, empty } = editor.state.selection;
+              // At the block's own edges do nothing: never join/delete into the document around it.
+              const atEdge =
+                empty && (native.key === "Backspace" ? from <= contentStart : to >= contentEnd);
+              if (atEdge) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+              }
+              editor.chain().focus().run();
+              // Structural Backspace/Delete goes through the editor's own keymap first.
+              if (editor.view.someProp("handleKeyDown", (handler) => handler(editor.view, native))) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+              }
+              // A plain character deletion is the browser's job on a focused editor; here the
+              // event came from the button, so delete within the block's content ourselves.
+              event.preventDefault();
+              event.stopPropagation();
+              const selection = editor.state.selection;
+              if (!selection.empty) {
+                if (selection.from >= contentStart && selection.to <= contentEnd) editor.chain().focus().deleteSelection().run();
+              } else if (native.key === "Backspace" && selection.from > contentStart) {
+                editor.chain().focus().deleteRange({ from: selection.from - 1, to: selection.from }).run();
+              } else if (native.key === "Delete" && selection.to < contentEnd) {
+                editor.chain().focus().deleteRange({ from: selection.to, to: selection.to + 1 }).run();
+              }
               return;
             }
             if (native.key === "ArrowLeft" || native.key === "ArrowRight") {
               backToEditor();
-              const next = native.key === "ArrowLeft" ? Math.max(0, from - 1) : Math.min(editor.state.doc.content.size, to + 1);
+              const { from, to } = editor.state.selection;
+              const next =
+                native.key === "ArrowLeft"
+                  ? Math.max(contentStart, from - 1)
+                  : Math.min(contentEnd, to + 1);
               editor.chain().focus().setTextSelection(next).run();
               return;
             }

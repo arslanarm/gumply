@@ -248,19 +248,24 @@ export function wordHtmlToBlocks(html: string): string {
  * Google Docs' clipboard HTML styles headings as paragraphs: its Title is a
  * 26pt span, Heading 1 20pt, Heading 2 16pt and Heading 3 14pt (real
  * `<h1>`–`<h3>` with an `id="h.…"` sometimes instead, which need no change).
- * Because the Title is the top level, those sizes map to h1–h4 below it, so
- * the same document keeps its hierarchy: Docs Heading 1 becomes h2, under the
- * h1 Title. ProseMirror would otherwise keep them all as plain paragraphs, so
- * turn each into its heading before the editor parses the paste.
+ * When the paste has a Title, the map shifts down by one (Title→h1, Docs
+ * Heading 1→h2) so the hierarchy stays under the Title; without a Title the
+ * usual levels apply (Docs Heading 1→h1). A real `<h1>` is always left as h1,
+ * so a Doc that sends one keeps it whatever the map says.
  *
  * Only a paragraph whose every text span has that one size becomes a heading:
- * one 20pt word inside a paragraph stays body text. A size most paragraphs use
- * is the document's body, so it never becomes a heading (a 14pt body stays
- * paragraphs). Paragraphs inside a list item are left alone (a `<li><p>` must
- * not become `<li><h4>`). Docs' empty `<p>` holding a single space between
- * blocks would save as a blank paragraph, so drop it.
+ * one 20pt word inside a paragraph stays body text. A size used by at least
+ * two paragraphs is the document's body, so it never becomes a heading (a
+ * 14pt body stays paragraphs); without such a size, the smallest size is the
+ * body only when it isn't a heading size. Paragraphs inside a list item are
+ * left alone (a `<li><p>` must not become `<li><h4>`). Docs' empty `<p>` holding
+ * a single space between blocks would save as a blank paragraph, so drop it.
+ *
+ * One pass over the HTML: list depth is counted as the `<li>`/`<p>` tokens are
+ * walked, so a 100-page paste is linear, not quadratic.
  */
-const GOOGLE_DOCS_HEADING_PT: Record<string, number> = { "26": 1, "20": 2, "16": 3, "14": 4 };
+const GOOGLE_DOCS_TITLE_PT: Record<string, number> = { "26": 1, "20": 2, "16": 3, "14": 4 };
+const GOOGLE_DOCS_PT: Record<string, number> = { "20": 1, "16": 2, "14": 3 };
 
 /** The one font size every text span in `inner` shares, when they all do. */
 function paragraphSize(inner: string): string | null {
@@ -282,53 +287,76 @@ function paragraphSize(inner: string): string | null {
   return text && uniform ? size : null;
 }
 
-/** Whether the `<p>` starting at `index` sits inside a list item. */
-function insideListItem(html: string, index: number): boolean {
-  const before = html.slice(0, index);
-  const opens = (before.match(/<li\b/gi) ?? []).length;
-  const closes = (before.match(/<\/li>/gi) ?? []).length;
-  return opens > closes;
+interface DocsParagraph {
+  index: number;
+  end: number;
+  attrs: string;
+  inner: string;
+  inList: boolean;
+  size: string | null;
 }
 
 export function googleDocsHtmlToBlocks(html: string): string {
   // Only Docs' own HTML: its paste marker, or the Title style (26pt) it alone writes.
   const docs = /docs-internal-guid/i.test(html) || /font-size:\s*26pt/i.test(html);
   if (!docs) return html;
-  const paragraphs = [...html.matchAll(/<p\b([^>]*)>([\s\S]*?)<\/p>/gi)];
-  const infos = paragraphs.map((match) => ({
-    size: insideListItem(html, match.index ?? 0) ? null : paragraphSize(match[2] ?? ""),
-  }));
-  // The size most paragraphs use is the body's (ties: the smaller size).
+
+  // One walk: `<li>`/`</li>` keep the list depth, `<p>` records the paragraph.
+  const paragraphs: DocsParagraph[] = [];
+  let listDepth = 0;
+  for (const match of html.matchAll(/<(\/?)li\b[^>]*>|<p\b([^>]*)>([\s\S]*?)<\/p>/gi)) {
+    if (match[1] !== undefined) {
+      listDepth = match[1] ? Math.max(0, listDepth - 1) : listDepth + 1;
+      continue;
+    }
+    const inner = match[3] ?? "";
+    paragraphs.push({
+      index: match.index ?? 0,
+      end: (match.index ?? 0) + match[0].length,
+      attrs: match[2] ?? "",
+      inner,
+      inList: listDepth > 0,
+      size: listDepth > 0 ? null : paragraphSize(inner),
+    });
+  }
+
   const counts = new Map<string, number>();
-  for (const info of infos) if (info.size) counts.set(info.size, (counts.get(info.size) ?? 0) + 1);
+  for (const paragraph of paragraphs) {
+    if (paragraph.size) counts.set(paragraph.size, (counts.get(paragraph.size) ?? 0) + 1);
+  }
+  // The body is the most common size used by at least two paragraphs (ties: smaller).
   let bodySize: string | null = null;
   let most = 0;
   for (const [size, count] of counts) {
+    if (count < 2) continue;
     if (count > most || (count === most && bodySize !== null && Number(size) < Number(bodySize))) {
       bodySize = size;
       most = count;
     }
   }
+  if (bodySize === null) {
+    const smallest = [...counts.keys()].sort((a, b) => Number(a) - Number(b))[0];
+    if (smallest && !(smallest in GOOGLE_DOCS_TITLE_PT)) bodySize = smallest;
+  }
+
+  // A Title shifts every heading down one level; without one, Docs Heading 1 is h1.
+  const hasTitle = paragraphs.some((paragraph) => !paragraph.inList && paragraph.size === "26");
+  const levels = hasTitle ? GOOGLE_DOCS_TITLE_PT : GOOGLE_DOCS_PT;
 
   let out = "";
   let last = 0;
-  paragraphs.forEach((match, at) => {
-    const index = match.index ?? 0;
-    out += html.slice(last, index);
-    last = index + match[0].length;
-    const attrs = match[1] ?? "";
-    const inner = match[2] ?? "";
-    const inList = insideListItem(html, index);
-    const size = inList ? null : paragraphSize(inner);
-    const level = size && size !== bodySize ? GOOGLE_DOCS_HEADING_PT[size] : undefined;
+  for (const paragraph of paragraphs) {
+    out += html.slice(last, paragraph.index);
+    last = paragraph.end;
+    const level = paragraph.size && paragraph.size !== bodySize ? levels[paragraph.size] : undefined;
     if (level) {
-      out += `<h${level}>${inner}</h${level}>`;
-      return;
+      out += `<h${level}>${paragraph.inner}</h${level}>`;
+      continue;
     }
-    const text = inner.replace(/<[^>]*>/g, "").replace(/&nbsp;/gi, " ").trim();
-    if (!inList && text === "" && !/<(?:img|table|br)\b/i.test(inner)) return; // Docs' block spacing
-    out += `<p${attrs}>${inner}</p>`;
-  });
+    const text = paragraph.inner.replace(/<[^>]*>/g, "").replace(/&nbsp;/gi, " ").trim();
+    if (!paragraph.inList && text === "" && !/<(?:img|table|br)\b/i.test(paragraph.inner)) continue;
+    out += `<p${paragraph.attrs}>${paragraph.inner}</p>`;
+  }
   out += html.slice(last);
   return out;
 }
