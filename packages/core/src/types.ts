@@ -307,6 +307,8 @@ export interface GalleryResponse {
   items: GalleryItem[];
   /** Pass as `cursor` for the next page; absent on the last one. */
   nextCursor?: string;
+  /** How many images match the filters (before paging). */
+  total: number;
 }
 
 /** A file stored under `vault/attachments/` (D18). */

@@ -14,6 +14,7 @@ describe("gallery ranking (#6iqdzmnp)", () => {
     expect(items).toHaveLength(1);
     expect(items[0]!.pages.map((entry) => entry.id)).toEqual(["New", "Old"]);
     expect(items[0]!.pageCount).toBe(2);
+    expect(queryGallery(sources).total).toBe(1);
   });
 
   it("caps the pages list but not the count", () => {

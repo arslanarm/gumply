@@ -42,8 +42,42 @@ export function pageIdFromHash(hash: string): PageId | null {
  */
 export const GALLERY_HASH = "#gallery";
 
+/** The gallery's filters, kept in the hash so the view is linkable (#6iqdzmnp). */
+export interface GalleryRoute {
+  q: string;
+  folder: string;
+  tag: string;
+  sort: "page" | "file";
+}
+
+export const EMPTY_GALLERY_ROUTE: GalleryRoute = { q: "", folder: "", tag: "", sort: "page" };
+
 export function isGalleryHash(hash: string): boolean {
-  return hash === GALLERY_HASH;
+  return hash === GALLERY_HASH || hash.startsWith(`${GALLERY_HASH}?`);
+}
+
+export function galleryRouteFromHash(hash: string): GalleryRoute {
+  if (!isGalleryHash(hash)) return EMPTY_GALLERY_ROUTE;
+  const query = hash.slice(GALLERY_HASH.length + 1);
+  const params = new URLSearchParams(query);
+  const sort = params.get("sort") === "file" ? "file" : "page";
+  return {
+    q: params.get("q") ?? "",
+    folder: params.get("folder") ?? "",
+    tag: params.get("tag") ?? "",
+    sort,
+  };
+}
+
+/** `#gallery`, with only the filters that are set. */
+export function galleryHash(route: Partial<GalleryRoute>): string {
+  const params = new URLSearchParams();
+  if (route.q) params.set("q", route.q);
+  if (route.folder) params.set("folder", route.folder);
+  if (route.tag) params.set("tag", route.tag);
+  if (route.sort === "file") params.set("sort", "file");
+  const suffix = params.toString();
+  return suffix ? `${GALLERY_HASH}?${suffix}` : GALLERY_HASH;
 }
 
 /** The image a page was opened at (`#/<id>?image=<vault path>`), or null. */

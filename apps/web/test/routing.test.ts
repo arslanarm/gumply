@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GALLERY_HASH, GRAPH_HASH, imageFromHash, isGalleryHash, isGraphHash, pageHash, pageIdFromHash } from "../src/lib/routing.js";
+import { GALLERY_HASH, GRAPH_HASH, galleryHash, galleryRouteFromHash, imageFromHash, isGalleryHash, isGraphHash, pageHash, pageIdFromHash } from "../src/lib/routing.js";
 
 describe("pageHash", () => {
   it("keeps root and nested ids readable", () => {
@@ -62,5 +62,16 @@ describe("gallery route and image target (#6iqdzmnp)", () => {
     expect(pageIdFromHash(hash)).toBe("Trips/Alps");
     expect(imageFromHash(hash)).toBe("attachments/a.png");
     expect(imageFromHash("#/Trips/Alps")).toBeNull();
+  });
+});
+
+describe("gallery filters in the hash (#6iqdzmnp)", () => {
+  it("round-trips q, folder, tag and sort", () => {
+    const route = { q: "alps", folder: "Trips", tag: "travel", sort: "file" as const };
+    expect(galleryHash(route)).toBe("#gallery?q=alps&folder=Trips&tag=travel&sort=file");
+    expect(galleryRouteFromHash(galleryHash(route))).toEqual(route);
+    expect(galleryHash({})).toBe("#gallery");
+    expect(galleryRouteFromHash("#gallery")).toEqual({ q: "", folder: "", tag: "", sort: "page" });
+    expect(isGalleryHash("#gallery?q=x")).toBe(true);
   });
 });

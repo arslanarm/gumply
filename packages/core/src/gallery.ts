@@ -156,5 +156,9 @@ export function queryGallery(sources: Iterable<GallerySource>, query: GalleryQue
   const offset = Math.min(offsetOf(query.cursor), ranked.length);
   const slice = ranked.slice(offset, offset + limit);
   const next = offset + limit < ranked.length ? String(offset + limit) : undefined;
-  return { items: slice.map(({ entry, pages }) => toItem(entry, pages)), ...(next ? { nextCursor: next } : {}) };
+  return {
+    items: slice.map(({ entry, pages }) => toItem(entry, pages)),
+    ...(next ? { nextCursor: next } : {}),
+    total: ranked.length,
+  };
 }
