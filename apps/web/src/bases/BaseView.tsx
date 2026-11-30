@@ -135,7 +135,13 @@ export function BaseView(props: BaseViewProps) {
   };
   const [loadError, setLoadError] = useState<string | null>(null);
   /** A deleted view, so its Undo toast can put it back byte for byte. */
-  const [viewUndo, setViewUndo] = useState<{ name: string; message: string; previous: BaseConfig; version: string | null } | null>(null);
+  const [viewUndo, setViewUndo] = useState<{
+    name: string;
+    message: string;
+    view: BaseViewConfig;
+    index: number;
+    version: string | null;
+  } | null>(null);
   /** #7prbquxu (@lead): rows a paste is writing, while it runs (a big one holds every other save meanwhile). */
   const [pasting, setPasting] = useState<number | null>(null);
   const [renameRowId, setRenameRowId] = useState<string | null>(null);
@@ -315,21 +321,26 @@ export function BaseView(props: BaseViewProps) {
   const deleteView = useCallback(
     (name: string) => {
       const before = docRef.current.config;
-      if (before.views.length <= 1) return;
+      const index = before.views.findIndex((view) => view.name === name);
+      if (index < 0 || before.views.length <= 1) return;
+      const deleted = before.views[index]!;
       const rest = before.views.filter((view) => view.name !== name);
-      if (rest.length === before.views.length) return;
+      const beforeUpdated = docRef.current.meta.updated;
       void (async () => {
         if (!(await saveConfig({ ...before, views: rest }))) return;
         setActiveName(rest[0]?.name ?? null);
-        // The save kept the file's pre-delete bytes as a History version; restoring
-        // it brings the view back byte for byte, flow-style YAML included.
+        // The save normally keeps the file's pre-delete bytes as a History version, which
+        // restores them byte for byte. A recent app version is coalesced (not written), so
+        // use the newest one only when it is exactly the version we had before the delete;
+        // otherwise it predates an edit the Undo would silently drop.
         let version: string | null = null;
         try {
-          version = (await api.history(baseIdRef.current)).items[0]?.file ?? null;
+          const newest = (await api.history(baseIdRef.current)).items[0];
+          if (newest?.version === beforeUpdated) version = newest.file;
         } catch {
           version = null;
         }
-        setViewUndo({ name, message: t("bases.viewDeleted", { name }), previous: before, version });
+        setViewUndo({ name, message: t("bases.viewDeleted", { name }), view: deleted, index, version });
       })();
     },
     [saveConfig, t],
@@ -348,10 +359,17 @@ export function BaseView(props: BaseViewProps) {
           setActiveName(undo.name);
           return;
         } catch {
-          // The file changed meanwhile: fall back to the config save below (the view still comes back).
+          // The file changed meanwhile: re-insert the view below (the view still comes back).
         }
       }
-      if (await saveConfig(undo.previous)) setActiveName(undo.name);
+      // Re-insert at its old index in the config as it is now, so an edit made after the
+      // delete (a sort, a filter, another view) is kept instead of being overwritten.
+      const current = docRef.current.config;
+      const views = [...current.views];
+      if (!views.some((view) => view.name === undo.view.name)) {
+        views.splice(Math.max(0, Math.min(undo.index, views.length)), 0, undo.view);
+      }
+      if (await saveConfig({ ...current, views })) setActiveName(undo.name);
     })();
   }, [saveConfig, viewUndo]);
 

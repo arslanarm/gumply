@@ -261,6 +261,32 @@ views:
     expect(await read('Films.base')).not.toContain('note.finished');
   });
 
+  test('Undo of Delete view keeps a config edit made just before it (coalesced History, review of #hqm4nuu9)', async ({ page, request, vault }) => {
+    void vault;
+    await writeVault(request, PROJECT_FILES);
+    await page.goto('/#/Projects/Tasks.base');
+    await expect(titles(page)).toHaveCount(3);
+    // A recent app version: rename a view, then delete another within the 5-min coalescing window.
+    await page.getByTestId('base-tab-All tasks').dblclick();
+    await page.getByTestId('base-tab-rename').fill('Everything');
+    await page.getByTestId('base-tab-rename').press('Enter');
+    await expect(page.getByTestId('base-tab-Everything')).toBeVisible();
+    await expect.poll(() => read('Projects/Tasks.base')).toContain('name: Everything');
+
+    await page.getByTestId('base-tab-Places').click();
+    await page.getByTestId('base-tab-Places').click();
+    await page.getByTestId('base-delete-view').click();
+    await expect(page.getByTestId('base-tab-Places')).toHaveCount(0);
+
+    // Undo brings the view back and keeps the rename, not the stale pre-rename bytes.
+    await page.getByTestId('undo-delete').click();
+    await expect(page.getByTestId('base-tab-Places')).toBeVisible();
+    await expect(page.getByTestId('base-tab-Everything')).toBeVisible();
+    await expect.poll(() => read('Projects/Tasks.base')).toContain('name: Places');
+    expect(await read('Projects/Tasks.base')).toContain('name: Everything');
+    expect(await read('Projects/Tasks.base')).not.toContain('name: All tasks');
+  });
+
   test('Delete view offers an Undo toast that restores the .base byte for byte (report/hunt-1-0-b finding 4)', async ({ page, request, vault }) => {
     void vault;
     await writeVault(request, PROJECT_FILES);

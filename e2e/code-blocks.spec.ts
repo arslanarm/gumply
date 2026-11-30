@@ -301,4 +301,15 @@ test('Escape focuses the language button visibly, and a printable key goes back 
   await expect(button).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('code-language-search')).toBeFocused();
+
+  // Backspace on the focused button goes back to the code too (the likely next key).
+  await page.keyboard.press('Escape');
+  await block.getByText('const a = 1;ZZZ').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Escape');
+  await expect(button).toBeFocused();
+  await page.keyboard.press('Backspace');
+  await expect(page.locator('.ProseMirror')).toBeFocused();
+  await waitSaved(page);
+  expect(await fileOf(doc!.id)).toContain('const a = 1;ZZ\n');
 });

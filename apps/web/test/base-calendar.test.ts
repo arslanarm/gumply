@@ -45,3 +45,13 @@ describe("a new Calendar view's date property (spec/file-format §2.5)", () => {
     expect(defaultCalendarDateProperty(config, filmsResult)).toBe("note.finished");
   });
 });
+
+describe("a date property declared only in the base's properties", () => {
+  it("is used even when no view lists it", () => {
+    const config: BaseConfig = {
+      properties: { "note.finished": { displayName: "Finished" } },
+      views: [{ type: "table", name: "Table", order: ["file.name"] }],
+    };
+    expect(defaultCalendarDateProperty(config, filmsResult)).toBe("note.finished");
+  });
+});

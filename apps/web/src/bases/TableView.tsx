@@ -1442,12 +1442,13 @@ function ValueCell(props: {
         if (props.onSelectCell) event.preventDefault();
       }}
       onClick={() => {
-        if (!editable) return;
-        // The grid's click selects the cell; typing replaces the value (spec §4).
+        // The grid's click selects the cell, even a read-only one (arrows and Copy still work);
+        // typing replaces the value (spec §4).
         if (props.onSelectCell) {
           props.onSelectCell(row.id, props.col);
           return;
         }
+        if (!editable) return;
         if (props.onRequestEdit) props.onRequestEdit(row.id, props.col);
         else setEditing(true);
       }}

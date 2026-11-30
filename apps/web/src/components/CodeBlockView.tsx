@@ -135,13 +135,44 @@ export function CodeBlockView({ node, updateAttributes, editor, getPos }: NodeVi
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => setOpen((value) => !value)}
           onKeyDown={(event) => {
-            // Printable keys on the focused button (Escape reached it) go back into the
-            // code at the same caret; Enter still opens the picker.
-            if (event.nativeEvent.isComposing) return;
-            if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey) return;
-            event.preventDefault();
-            event.stopPropagation();
-            editor.chain().focus().insertContent({ type: "text", text: event.key }).run();
+            // Keys on the focused button (Escape reached it) go back into the code at the
+            // same caret; Enter still opens the picker. AltGr is Ctrl+Alt on Windows, so
+            // allow it (`@`, `{`, `[` on German and Polish layouts).
+            const native = event.nativeEvent;
+            if (native.isComposing) return;
+            const altGraph = native.getModifierState?.("AltGraph") ?? false;
+            if (native.metaKey || (native.ctrlKey && !altGraph) || (native.altKey && !altGraph)) return;
+            const backToEditor = () => {
+              event.preventDefault();
+              event.stopPropagation();
+              editor.chain().focus().run();
+            };
+            if (native.key.length === 1) {
+              backToEditor();
+              editor.chain().focus().insertContent({ type: "text", text: native.key }).run();
+              return;
+            }
+            // Backspace, Delete and the arrows are likely next keys: act on the code at the
+            // caret rather than losing the keypress.
+            const { from, to, empty } = editor.state.selection;
+            if (native.key === "Backspace" || native.key === "Delete") {
+              backToEditor();
+              if (!empty) editor.chain().focus().deleteSelection().run();
+              else if (native.key === "Backspace" && from > 0) editor.chain().focus().deleteRange({ from: from - 1, to: from }).run();
+              else if (native.key === "Delete" && to < editor.state.doc.content.size)
+                editor.chain().focus().deleteRange({ from: to, to: to + 1 }).run();
+              return;
+            }
+            if (native.key === "ArrowLeft" || native.key === "ArrowRight") {
+              backToEditor();
+              const next = native.key === "ArrowLeft" ? Math.max(0, from - 1) : Math.min(editor.state.doc.content.size, to + 1);
+              editor.chain().focus().setTextSelection(next).run();
+              return;
+            }
+            if (native.key === "ArrowUp" || native.key === "ArrowDown") {
+              backToEditor();
+              editor.view.someProp("handleKeyDown", (handler) => handler(editor.view, native));
+            }
           }}
         >
           <span className="code-block-language-text">{label}</span>

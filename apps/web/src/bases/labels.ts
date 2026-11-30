@@ -89,6 +89,7 @@ export function defaultCalendarDateProperty(config: BaseConfig | null, result: B
     const full = id.startsWith("note.") || id.startsWith("file.") || id.startsWith("formula.") ? id : `note.${id}`;
     ids.add(full);
   };
+  for (const id of Object.keys(config?.properties ?? {})) add(id);
   for (const view of config?.views ?? []) {
     for (const id of view.order ?? []) add(id);
     for (const sort of view.sort ?? []) add(sort.property);

@@ -115,3 +115,36 @@ describe("pasted Google Docs HTML → headings (report/hunt-1-0-a finding 2)", (
     expect(pastedTablesToMarkdown(web)).toBe(web);
   });
 });
+
+describe("pasted Google Docs HTML: body text is not a heading", () => {
+  const docs = (body: string) => `<b id="docs-internal-guid-3" style="font-weight:normal">${body}</b>`;
+
+  it("keeps a document written in 14pt body text as paragraphs", () => {
+    const html = docs(
+      '<p><span style="font-size:14pt">First line.</span></p>' +
+        '<p><span style="font-size:14pt">Second line.</span></p>' +
+        '<p><span style="font-size:14pt">Third line.</span></p>',
+    );
+    const out = pastedTablesToMarkdown(html);
+    expect(out).not.toMatch(/<h[1-6]>/);
+    expect(out.match(/<p>/g)).toHaveLength(3);
+  });
+
+  it("keeps a paragraph with one 20pt word a paragraph", () => {
+    const html = docs(
+      '<p><span style="font-size:20pt">big</span><span style="font-size:11pt"> word in a normal line.</span></p>',
+    );
+    const out = pastedTablesToMarkdown(html);
+    expect(out).not.toMatch(/<h[1-6]>/);
+    expect(out).toContain("word in a normal line");
+  });
+
+  it("leaves a paragraph inside a list item alone", () => {
+    const html = docs(
+      '<p><span style="font-size:11pt">Body.</span></p><ul><li><p><span style="font-size:14pt">Item</span></p></li></ul>',
+    );
+    const out = pastedTablesToMarkdown(html);
+    expect(out).toContain("<li><p><span");
+    expect(out).not.toContain("<li><h");
+  });
+});
