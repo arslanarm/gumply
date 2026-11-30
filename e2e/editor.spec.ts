@@ -181,6 +181,20 @@ test.describe('editor', () => {
     await expect(body.locator('ul, ol')).toHaveCount(0);
   });
 
+  test('Escape over prose is not taken by the hidden suggestion (#vcbjketm)', async ({ page, vault }) => {
+    const { body } = await openPage(page, vault, 'Escape prose');
+    const menu = page.getByTestId('slash-menu');
+    await page.keyboard.type('A / B');
+    await expect(menu).toHaveCount(0);
+    // Escape goes through (the suggestion is hidden): deleting back to a
+    // matching query (just "/") opens the menu again.
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('Backspace');
+    await expect(body).toContainText('A /');
+    await expect(menu).toBeVisible();
+  });
+
   test('Escape dismisses the slash menu for the rest of that suggestion (#vcbjketm)', async ({ page, vault }) => {
     const { body } = await openPage(page, vault, 'Escape slash');
     await page.keyboard.type('/');

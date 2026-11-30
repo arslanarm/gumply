@@ -53,10 +53,11 @@ export function createSlashExtension(handlers: { current: SlashHandlers }) {
               onUpdate: (props) => show(props, handlers.current.onUpdate),
               onKeyDown: (props) => {
                 // #vcbjketm: Escape keeps this suggestion closed for the rest
-                // of the run (the plugin is still active over the line).
+                // of the run (the plugin is still active over the line). Only
+                // take Escape while the menu is showing; otherwise let it through.
                 if (props.event.key === "Escape") {
+                  if (!handlers.current.onKeyDown(props)) return false;
                   dismissedFrom = props.range.from;
-                  handlers.current.onExit();
                   return true;
                 }
                 return handlers.current.onKeyDown(props);
