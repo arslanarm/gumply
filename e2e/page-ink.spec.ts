@@ -43,6 +43,11 @@ test("a pen stroke over a note survives a reload, and the note stays Markdown", 
   await vault.seed([{ title: "Ink note", content: "Words to mark up.\n" }]);
   const notePath = path.join(E2E_VAULT, "Ink note.md");
   const before = readFileSync(notePath, "utf8");
+  // Pen mode only toggles editability; it must never PUT the page body.
+  const pagePuts: string[] = [];
+  page.on("request", (sent) => {
+    if (sent.method() === "PUT" && new URL(sent.url()).pathname.startsWith("/api/pages/")) pagePuts.push(sent.url());
+  });
 
   await openPage(page, "Ink note");
   const layer = await readyLayer(page);
@@ -57,8 +62,9 @@ test("a pen stroke over a note survives a reload, and the note stays Markdown", 
 
   // Leaving pen mode must not rewrite the note.
   await page.keyboard.press("Escape");
-  // Entering/leaving pen mode must not schedule a text save (setEditable(x, false)).
+  // Entering/leaving pen mode must not schedule or send a text save (setEditable(x, false)).
   await expect(page.getByTestId("save-status")).toHaveAttribute("data-state", /^(saved|idle)$/);
+  expect(pagePuts).toEqual([]);
   expect(readFileSync(notePath, "utf8")).toBe(before);
 
   await page.reload();
@@ -132,11 +138,12 @@ test("a stroke drawn just before a reload is flushed with keepalive", async ({ p
   await draw(page, layer);
   await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
 
-  // No waiting for the debounce: pagehide must send it.
+  // No waiting for the debounce: pagehide must send it. Poll the API first,
+  // then reload again so a slow keepalive can't race the first GET.
+  await expect.poll(async () => (await inkOf(request, "Quick reload")).ink.strokes.length).toBe(1);
   await page.reload();
   await readyLayer(page);
   await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
-  await expect.poll(async () => (await inkOf(request, "Quick reload")).ink.strokes.length).toBe(1);
 });
 
 test("a stroke follows its block when an edit above moves it", async ({ page, request, vault }) => {
