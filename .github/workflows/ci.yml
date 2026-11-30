@@ -63,11 +63,21 @@ jobs:
         # esbuild bundles are made again, in memory.
         run: npm run notices:check -- --from-build
 
-  # The full browser suite on the Node in .nvmrc (24 LTS).
+  # The full browser suite on the Node in .nvmrc (24 LTS), sharded across 3
+  # runners (#sg2uetnu). The suite grew from ~11 min to ~35 min as one job and
+  # was cancelled by its own 35-minute cap on the v0.10.0 tag and recent main
+  # runs, mid-suite with 0 failures. Three shards of ~12 min each keep the same
+  # tests and the same serial-per-run model: every shard starts its own app and
+  # vault (e2e/support/env.ts), so the shards share no state.
   e2e:
+    name: e2e (shard ${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
-    # A normal run takes ~11 min; the ceiling leaves room for one slow apt mirror.
-    timeout-minutes: 35
+    # ~12 min per shard; the ceiling leaves room for one slow apt mirror.
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     env:
       CI: "1"
     steps:
@@ -133,15 +143,17 @@ jobs:
         run: npx playwright install chromium firefox
 
       # The suite builds core itself and starts its own app on its own ports
-      # with a fresh temp vault per run (e2e/support/env.ts).
-      - name: E2E
-        run: npm run test:e2e
+      # with a fresh temp vault per run (e2e/support/env.ts). `--shard` splits
+      # by test file, so each shard stays serial (`workers: 1`) like the whole
+      # suite did; the shards run on separate runners, so ports never collide.
+      - name: E2E (shard ${{ matrix.shard }}/3)
+        run: npm run test:e2e -- --shard=${{ matrix.shard }}/3
 
-      - name: Upload Playwright report
+      - name: Upload Playwright report (shard ${{ matrix.shard }})
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: playwright-report
+          name: playwright-report-shard-${{ matrix.shard }}
           path: |
             playwright-report/
             test-results/
