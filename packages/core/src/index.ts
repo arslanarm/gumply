@@ -222,6 +222,16 @@ export {
 } from "./templates.js";
 export { patchCanvasFile } from "./canvas-patch.js";
 export {
+  emptyPageInk,
+  MAX_PAGE_INK_BYTES,
+  PAGE_INK_VERSION,
+  parsePageInk,
+  serializePageInk,
+  type PageInkDocument,
+  type PageInkRange,
+  type PageInkStroke,
+} from "./page-ink.js";
+export {
   encodePropertyValue,
   propertyLinks,
   propertyLinkSpans,

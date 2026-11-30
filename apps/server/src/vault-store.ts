@@ -3,8 +3,10 @@ import { constants as fsConstants, existsSync, readdirSync, statSync, watch, typ
 import { access, copyFile, link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import {
+  MAX_PAGE_INK_BYTES,
   MAX_PASTE_OPTIONS,
   coercePropertyValue,
+  type PageInkDocument,
   frontmatterKeys,
   HEADER_KEYS,
   inferPropertyType,
@@ -171,6 +173,13 @@ import {
   type HistoryUndid,
   type HistoryUsage,
 } from "./history.js";
+import {
+  readInk as readInkFile,
+  restoreInk,
+  trashInk,
+  moveInk,
+  writeInk as writeInkFile,
+} from "./ink.js";
 
 /** One version in `GET /api/history/:id` (spec/version-history §7). */
 export interface HistoryItem {
@@ -3287,6 +3296,10 @@ export class VaultStore {
         await rename(record.filePath, to);
         moved.push({ from: record.filePath, to });
       }
+      // plan/page-ink: the rows keep their ink in the entry too.
+      for (const record of records) {
+        await trashInk(this.root, trashDir, record.id).catch((error) => console.warn(`[gumply] ink of ${record.id} didn't go to the Trash:`, error));
+      }
     } catch (error) {
       for (const { from, to } of moved.reverse()) await rename(to, from).catch(() => undefined);
       await rm(trashDir, { recursive: true, force: true }).catch(() => undefined);
@@ -3311,6 +3324,8 @@ export class VaultStore {
       if (isEexist(error)) throw conflict(`“${id.split("/").pop() ?? id}” exists again (made in another app meanwhile).`);
       throw error;
     }
+    // plan/page-ink: a row brought back by a redo keeps its ink.
+    await restoreInk(entry.dir, this.root, id, id).catch((error) => console.warn(`[gumply] ink of ${id} didn't come back:`, error));
     const record = await this.readRecord(target, id);
     record.parentId = parentOf(id);
     this.pages.set(id, record);
@@ -6225,6 +6240,11 @@ export class VaultStore {
       throw error;
     }
 
+    // plan/page-ink: each deleted page's ink goes into the same Trash entry, so Restore brings it back.
+    for (const deletedId of deleted) {
+      await trashInk(this.root, trashDir, deletedId).catch((error) => console.warn(`[gumply] ink of ${deletedId} didn't go to the Trash:`, error));
+    }
+
     for (const deletedId of deleted) this.pages.delete(deletedId);
     await this.syncFolders();
     this.reindexAll();
@@ -6608,10 +6628,14 @@ export class VaultStore {
         throw error;
       }
     }
+    const remap = (id: PageId) => (id === entry.id || id.startsWith(`${entry.id}/`) ? `${newId}${id.slice(entry.id.length)}` : id);
+    // plan/page-ink: the pages' ink comes out of the entry before it goes.
+    for (const deletedId of entry.deleted) {
+      await restoreInk(entry.dir, this.root, deletedId, remap(deletedId)).catch((error) => console.warn(`[gumply] ink of ${deletedId} didn't come back:`, error));
+    }
     await rm(entry.dir, { recursive: true, force: true });
     await this.rebuild();
 
-    const remap = (id: PageId) => (id === entry.id || id.startsWith(`${entry.id}/`) ? `${newId}${id.slice(entry.id.length)}` : id);
     if (newId !== entry.id) {
       const moves = entry.deleted.map((id) => ({ from: id, to: remap(id) })).filter(({ to }) => this.pages.has(to));
       // D20: the history comes back with it, unless another page has that place (and history) now.
@@ -6687,6 +6711,10 @@ export class VaultStore {
       }
       finished = true;
     } finally {
+      // plan/page-ink: the rows' ink comes out of the entry before it can go.
+      for (const { from, to } of moved) {
+        await restoreInk(entry.dir, this.root, from, to).catch((error) => console.warn(`[gumply] ink of ${from} didn't come back:`, error));
+      }
       // Also when a row fails part way (@opus-hunter's nit i): the rows already back are in the store at once,
       // and the item lists only what's still in it (it goes when nothing is).
       await this.takeRowsOutOfTrashEntry(entry, new Set([...moved.map((move) => move.from), ...(finished ? skipped : [])]));
@@ -6754,10 +6782,14 @@ export class VaultStore {
 
     await mkdir(dirname(target), { recursive: true });
     await rename(source, target);
+    const remap = (id: PageId) => (id === entry.id || id.startsWith(`${entry.id}/`) ? `${newId}${id.slice(entry.id.length)}` : id);
+    // plan/page-ink: the pages' ink comes out of the entry before it goes.
+    for (const deletedId of entry.deleted) {
+      await restoreInk(entry.dir, this.root, deletedId, remap(deletedId)).catch((error) => console.warn(`[gumply] ink of ${deletedId} didn't come back:`, error));
+    }
     await rm(entry.dir, { recursive: true, force: true });
     await this.rebuild();
 
-    const remap = (id: PageId) => (id === entry.id || id.startsWith(`${entry.id}/`) ? `${newId}${id.slice(entry.id.length)}` : id);
     if (newId !== entry.id) {
       const moves = entry.deleted.map((id) => ({ from: id, to: remap(id) })).filter(({ to }) => this.pages.has(to));
       // D20: the history comes back with it, unless another page has that place (and history) now.
@@ -7298,6 +7330,10 @@ export class VaultStore {
       await rm(trashDir, { recursive: true, force: true }).catch(() => undefined);
       throw error;
     }
+    // plan/page-ink: every page inside the folder keeps its ink in the entry.
+    for (const deletedId of deleted) {
+      await trashInk(this.root, trashDir, deletedId).catch((error) => console.warn(`[gumply] ink of ${deletedId} didn't go to the Trash:`, error));
+    }
     for (const key of deleted) this.pages.delete(key);
     await this.syncFolders();
     this.reindexAll();
@@ -7753,6 +7789,31 @@ export class VaultStore {
     };
     if (meta.icon) record.icon = meta.icon;
     return this.noteReadHash(record, readHash);
+  }
+
+  // --- page ink (#u5biwz4b, plan/page-ink) -------------------------------
+
+  /** A note page's ink; a missing sidecar means no strokes. */
+  readInk(id: PageId): Promise<PageInkDocument> {
+    return this.enqueue(async () => {
+      const record = this.requireInkPage(id);
+      return readInkFile(this.root, record.id);
+    });
+  }
+
+  /** Replace a note page's ink. The note file is never touched. */
+  writeInk(id: PageId, ink: unknown): Promise<PageInkDocument> {
+    return this.enqueue(async () => {
+      const record = this.requireInkPage(id);
+      if (JSON.stringify(ink).length > MAX_PAGE_INK_BYTES) throw payloadTooLarge(`Ink is over the ${Math.round(MAX_PAGE_INK_BYTES / 1024)} KB limit`);
+      return writeInkFile(this.root, record.id, ink);
+    });
+  }
+
+  private requireInkPage(id: PageId): PageRecord {
+    const record = this.require(this.resolveId(id));
+    if (record.kind !== "page") throw badRequest("Ink is only for note pages");
+    return record;
   }
 
   // --- version history (spec/version-history, D41) -----------------------
@@ -8450,6 +8511,12 @@ export class VaultStore {
     if (written) {
       this.sessionBytes.set(to, written);
       this.sessionBytesTotal += written.length;
+    }
+    // plan/page-ink: a page's ink is keyed by its path, so it must follow a rename or move too.
+    try {
+      await moveInk(this.root, from, to);
+    } catch (error) {
+      console.warn(`[gumply] ink of ${from} didn't follow it to ${to}:`, error);
     }
     try {
       await moveHistory(this.root, from, to, parentOf(from) === parentOf(to) ? "rename" : "move");

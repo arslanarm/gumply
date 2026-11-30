@@ -12,6 +12,7 @@ import type {
   GraphSettingsResponse,
   LinkMentionsInput,
   LinkMentionsResult,
+  PageInkDocument,
   PageMentions,
   Page,
   PageId,
@@ -266,6 +267,16 @@ export function createApiRoutes(store: VaultStore): Hono {
   });
 
   api.delete("/trash", async (c) => c.json({ deleted: await store.emptyTrash() }));
+
+  // --- page ink (#u5biwz4b, plan/page-ink) ---
+  // A note's ink lives in `.gumply/ink/`, never in the `.md`; the note file is not written here.
+  api.get("/ink/:id", async (c) => c.json<{ ink: PageInkDocument }>({ ink: await store.readInk(c.req.param("id")) }));
+
+  api.put("/ink/:id", async (c) => {
+    const body = await readJson(c);
+    if (body.ink === null || typeof body.ink !== "object" || Array.isArray(body.ink)) throw badRequest("ink must be an object");
+    return c.json<{ ink: PageInkDocument }>({ ink: await store.writeInk(c.req.param("id"), body.ink) });
+  });
 
   // --- version history (spec/version-history §7, D41; spec/api v1.28) ---
   api.get("/history/:id", async (c) => {

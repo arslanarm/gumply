@@ -1,0 +1,77 @@
+/**
+ * A note page's ink sidecar (#u5biwz4b, plan/page-ink).
+ *
+ *   .gumply/ink/<page key>.json   the strokes over that page
+ *
+ * Kept out of the note (D2/D37): the `.md` file is never written for ink. The
+ * page key is `history.ts`'s, so a rename changes the file name and the ink has
+ * to follow the page (rename, move, trash and restore carry it).
+ */
+import { emptyPageInk, parsePageInk, serializePageInk, type PageInkDocument } from "@gumply/core";
+import { lstat, mkdir, readFile, rename, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { pageKey } from "./history.js";
+import { writeAtomic } from "./temp-files.js";
+
+export const INK_DIR = join(".gumply", "ink");
+
+export const inkFile = (root: string, id: string): string => join(root, INK_DIR, `${pageKey(id)}.json`);
+const trashInkFile = (trashDir: string, id: string): string => join(trashDir, INK_DIR, `${pageKey(id)}.json`);
+
+const isMissing = (error: unknown): boolean => (error as { code?: string }).code === "ENOENT";
+
+/** The page's ink; a missing or corrupt sidecar means "no ink", never an error. */
+export async function readInk(root: string, id: string): Promise<PageInkDocument> {
+  try {
+    return parsePageInk(JSON.parse(await readFile(inkFile(root, id), "utf8")));
+  } catch {
+    return emptyPageInk();
+  }
+}
+
+/** Validate and write atomically (the same temp-then-rename as every Gumply write). */
+export async function writeInk(root: string, id: string, ink: unknown): Promise<PageInkDocument> {
+  const doc = parsePageInk(ink);
+  const file = inkFile(root, id);
+  await mkdir(dirname(file), { recursive: true });
+  await writeAtomic(file, serializePageInk(doc));
+  return doc;
+}
+
+async function moveIfExists(from: string, to: string): Promise<void> {
+  // Only touch the target folder when there is something to move: a page
+  // without ink must not leave an empty `.gumply/ink` behind.
+  try {
+    await lstat(from);
+  } catch (error) {
+    if (isMissing(error)) return;
+    throw error;
+  }
+  await mkdir(dirname(to), { recursive: true });
+  try {
+    await rename(from, to);
+  } catch (error) {
+    if (!isMissing(error)) throw error;
+  }
+}
+
+/** The page was renamed or moved: its ink goes with it. */
+export async function moveInk(root: string, from: string, to: string): Promise<void> {
+  if (from === to) return;
+  await moveIfExists(inkFile(root, from), inkFile(root, to));
+}
+
+/** Delete and Empty trash: the entry folder takes its ink with it. */
+export async function dropInk(root: string, id: string): Promise<void> {
+  await rm(inkFile(root, id), { force: true });
+}
+
+/** A page went to the Trash: keep its ink inside that entry, so Restore brings it back. */
+export async function trashInk(root: string, trashDir: string, id: string): Promise<void> {
+  await moveIfExists(inkFile(root, id), trashInkFile(trashDir, id));
+}
+
+/** A page came back from the Trash (possibly at a new id): its ink comes back too. */
+export async function restoreInk(trashDir: string, root: string, from: string, to: string): Promise<void> {
+  await moveIfExists(trashInkFile(trashDir, from), inkFile(root, to));
+}

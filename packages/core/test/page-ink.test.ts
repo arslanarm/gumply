@@ -1,0 +1,75 @@
+import { describe, expect, it } from "vitest";
+import {
+  emptyPageInk,
+  PAGE_INK_VERSION,
+  parsePageInk,
+  serializePageInk,
+  type PageInkDocument,
+} from "../src/page-ink";
+
+describe("page ink document", () => {
+  it("starts empty", () => {
+    expect(emptyPageInk()).toEqual({ version: PAGE_INK_VERSION, strokes: [] });
+  });
+
+  it("keeps a valid stroke and its anchoring range", () => {
+    const ink = parsePageInk({
+      version: 1,
+      strokes: [
+        {
+          id: "s1",
+          color: "1",
+          width: 4,
+          range: { blockId: "b1", from: 2, to: 8.9, text: "marked" },
+          points: [
+            [1, 2],
+            [3, 4],
+          ],
+        },
+      ],
+    });
+    expect(ink.strokes).toEqual([
+      {
+        id: "s1",
+        color: "1",
+        width: 4,
+        range: { blockId: "b1", from: 2, to: 8, text: "marked" },
+        points: [
+          [1, 2],
+          [3, 4],
+        ],
+      },
+    ]);
+  });
+
+  it("drops bad strokes and bad points, and never throws", () => {
+    const ink = parsePageInk({
+      strokes: [
+        { id: "", width: 4, points: [[0, 0]] },
+        { id: "no-width", points: [[0, 0]] },
+        { id: "no-points", width: 4, points: [] },
+        { id: "bad-points", width: 4, points: [["x", 0], [1]] },
+        { id: "ok", width: 2, points: [[1, 2], ["bad", 5], [3, 4, 9]] },
+      ],
+    });
+    expect(ink.strokes.map((stroke) => stroke.id)).toEqual(["ok"]);
+    expect(ink.strokes[0]?.points).toEqual([
+      [1, 2],
+      [3, 4],
+    ]);
+    expect(parsePageInk(null)).toEqual(emptyPageInk());
+    expect(parsePageInk("nope")).toEqual(emptyPageInk());
+  });
+
+  it("keeps unknown top-level and stroke keys, and round-trips", () => {
+    const ink: PageInkDocument = parsePageInk({
+      version: 99,
+      future: true,
+      strokes: [{ id: "s", width: 4, points: [[0, 0]], futureStroke: "kept" }],
+    });
+    expect(ink.version).toBe(PAGE_INK_VERSION);
+    expect(ink.future).toBe(true);
+    expect((ink.strokes[0] as unknown as Record<string, unknown>).futureStroke).toBe("kept");
+    expect(parsePageInk(JSON.parse(serializePageInk(ink)))).toEqual(ink);
+  });
+});
