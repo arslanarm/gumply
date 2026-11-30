@@ -184,3 +184,37 @@ test("a stroke follows its block when an edit above moves it", async ({ page, re
     return Math.abs(after.y - before.y - (blockAfter.y - secondBefore.y)) < 5 && after.y > before.y + 10;
   }).toBe(true);
 });
+
+test("a stroke over a list item follows the list, not the block after it", async ({ page, request, vault }) => {
+  await vault.seed([{ title: "List ink", content: "Intro\n\n- one\n- two\n" }]);
+  await openPage(page, "List ink");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  const second = page.getByTestId("editor-content").getByText("two", { exact: true });
+  const beforeItem = await second.boundingBox();
+  if (!beforeItem) throw new Error("no list item");
+  const startX = beforeItem.x + 2;
+  const startY = beforeItem.y + beforeItem.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  for (let i = 0; i <= 12; i += 1) await page.mouse.move(startX + i * 6, startY + Math.sin(i / 4) * 3);
+  await page.mouse.up();
+
+  const stroke = page.getByTestId("page-ink-stroke");
+  await expect(stroke).toHaveCount(1);
+  // The list is top-level child 1 (after Intro), not its items.
+  await expect.poll(async () => (await inkOf(request, "List ink")).ink.strokes[0]?.range?.blockIndex).toBe(1);
+  const before = await stroke.boundingBox();
+  if (!before) throw new Error("no stroke box");
+
+  await page.keyboard.press("Escape");
+  await page.getByTestId("editor-content").getByText("Intro", { exact: true }).click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => {
+    const after = await stroke.boundingBox();
+    const itemAfter = await second.boundingBox();
+    if (!after || !itemAfter) return false;
+    return Math.abs(after.y - before.y - (itemAfter.y - beforeItem.y)) < 5 && after.y > before.y + 10;
+  }).toBe(true);
+});

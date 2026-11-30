@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { anchorDelta, matchBlock, type InkBlock } from "../src/components/page-ink-anchor.js";
+import { defaultMarkdownParser } from "prosemirror-markdown";
+import { anchorDelta, matchBlock, startOfChild, topLevelIndex, type InkBlock } from "../src/components/page-ink-anchor.js";
 
 const blocks: InkBlock[] = [
   { left: 0, top: 0, text: "First" },
@@ -49,5 +50,26 @@ describe("page ink block anchoring", () => {
     expect(anchorDelta({ blockIndex: 1, blockText: "Second", anchorX: 0, anchorY: 40 }, moved)).toEqual([0, 50]);
     expect(anchorDelta({ anchorX: 0, anchorY: 40 }, moved)).toEqual([0, 0]);
     expect(anchorDelta({ blockIndex: 1, anchorX: 0, anchorY: 40 }, null)).toEqual([0, 0]);
+  });
+});
+
+describe("top-level block indexing", () => {
+  it("uses the list, not its item, for a position inside a list item", () => {
+    const doc = defaultMarkdownParser.parse("- one\n- two\n\nAfter\n");
+    const list = doc.child(0);
+    const item = list.child(1);
+    const insideSecondItem = startOfChild(doc, 0) + list.child(0).nodeSize + 2;
+    expect(insideSecondItem).toBeLessThan(startOfChild(doc, 1));
+    expect(topLevelIndex(doc, insideSecondItem)).toBe(0);
+    expect(doc.child(0).textContent).toBe("onetwo");
+    expect(item.textContent).toBe("two");
+  });
+
+  it("returns the top-level child start and clamps an end position", () => {
+    const doc = defaultMarkdownParser.parse("Intro\n\n- one\n- two\n");
+    expect(startOfChild(doc, 0)).toBe(0);
+    expect(startOfChild(doc, 1)).toBe(doc.child(0).nodeSize);
+    expect(topLevelIndex(doc, doc.content.size)).toBe(doc.childCount - 1);
+    expect(topLevelIndex(defaultMarkdownParser.parse(""), 0)).toBeNull();
   });
 });

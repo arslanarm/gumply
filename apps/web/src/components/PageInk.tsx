@@ -15,9 +15,8 @@ import { BoardIcon } from "../board/icons.js";
 import { inkPath } from "../board/ink.js";
 import { loadPenPref, PEN_WIDTHS, PEN_WIDTH_KEYS, savePenPref, type PenPref } from "../board/pen.js";
 import { t, useT } from "../i18n/index.js";
-import { blockAt } from "../lib/blocks.js";
 import { registerSaver } from "../lib/pending-saves.js";
-import { anchorDelta, matchBlock, type InkBlock } from "./page-ink-anchor.js";
+import { anchorDelta, matchBlock, startOfChild, topLevelIndex, type InkBlock } from "./page-ink-anchor.js";
 import { isTypingTarget, layoutKey } from "../lib/shortcuts.js";
 import "./page-ink.css";
 
@@ -193,6 +192,12 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     };
   }, [editor, measureBlocks, scheduleMeasure]);
 
+  // The ink arrives after the first measure: re-measure once it is loaded, so
+  // anchored strokes settle into their blocks before the user touches the page.
+  useEffect(() => {
+    if (loaded) scheduleMeasure();
+  }, [ink, loaded, scheduleMeasure]);
+
   // Save whatever is pending when the page changes or the editor closes.
   useEffect(
     () => () => {
@@ -338,21 +343,18 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     const at = current.view.posAtCoords({ left: clientX, top: clientY });
     if (!at) return undefined;
     const doc = current.state.doc;
-    const block = blockAt(doc, at.pos);
-    if (!block) return undefined;
-    // ProseMirror's own top-level index, not the DOM's children count.
-    let index = 0;
-    for (let pos = 0; index < doc.childCount; index += 1) {
-      if (pos >= block.from) break;
-      pos += doc.child(index).nodeSize;
-    }
-    const dom = current.view.nodeDOM(block.from);
+    // The top-level block, not a list item: measureBlocks measures top-level children.
+    const index = topLevelIndex(doc, at.pos);
+    if (index === null) return undefined;
+    const node = doc.child(index);
+    const start = startOfChild(doc, index);
+    const dom = current.view.nodeDOM(start);
     if (!(dom instanceof HTMLElement)) return undefined;
     const rect = dom.getBoundingClientRect();
     const layerRect = layer.getBoundingClientRect();
     return {
       blockIndex: index,
-      blockText: (block.node.textContent ?? "").slice(0, 200),
+      blockText: (node.textContent ?? "").slice(0, 200),
       anchorX: round(rect.left - layerRect.left),
       anchorY: round(rect.top - layerRect.top),
     };

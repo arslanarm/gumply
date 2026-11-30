@@ -5,6 +5,7 @@
  * (an edit above it, a resize), the stroke moves by the same delta.
  */
 import type { PageInkRange } from "@gumply/core";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 
 export interface InkBlock {
   /** The block's top-left in the ink layer's coordinates. */
@@ -42,4 +43,18 @@ export function matchBlock(blocks: readonly InkBlock[], range: PageInkRange | un
 export function anchorDelta(range: PageInkRange | undefined, block: InkBlock | null): [number, number] {
   if (!range || range.blockIndex === undefined || range.anchorX === undefined || range.anchorY === undefined || !block) return [0, 0];
   return [block.left - range.anchorX, block.top - range.anchorY];
+}
+
+/** The top-level block's index for a document position, or null for an empty document. */
+export function topLevelIndex(doc: ProseMirrorNode, pos: number): number | null {
+  if (doc.childCount === 0) return null;
+  const $pos = doc.resolve(Math.max(0, Math.min(pos, doc.content.size)));
+  return Math.max(0, Math.min($pos.index(0), doc.childCount - 1));
+}
+
+/** The position just before a top-level child (the argument `nodeDOM` takes). */
+export function startOfChild(doc: ProseMirrorNode, index: number): number {
+  let pos = 0;
+  for (let child = 0; child < index; child += 1) pos += doc.child(child).nodeSize;
+  return pos;
 }
