@@ -128,6 +128,89 @@ test.describe('editor', () => {
     await expect(body.locator('h1')).toHaveCount(0);
   });
 
+  test('the slash menu filters across spaces, and a query with no match closes it (#vcbjketm)', async ({
+    page,
+    vault,
+  }) => {
+    await vault.seed([{ title: 'Slash spaces' }, { title: 'Roadmap', content: '## Goals\n\nShip it.\n' }]);
+    await page.goto(`/#/${encodeURIComponent('Slash spaces')}`);
+    await expectPageTitle(page, 'Slash spaces');
+    const body = page.getByTestId('editor-content');
+    await body.click();
+    const menu = page.getByTestId('slash-menu');
+
+    // A space inside the name keeps filtering, as in Notion.
+    await page.keyboard.type('/page preview');
+    await expect(page.getByTestId('slash-menu-item-page-preview')).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(menu).toHaveCount(0);
+    // It started the page-preview picker: a page, then a heading.
+    await page.keyboard.type('Road');
+    const links = page.getByTestId('link-menu');
+    await links.getByText('Roadmap', { exact: true }).click();
+    await links.getByText('Goals').click();
+    await expect(page.getByTestId('page-embed')).toHaveAttribute('data-part', 'Goals');
+    await expect(body).not.toContainText('/page preview');
+
+    // Nothing matches: the menu closes instead of hanging open over the text.
+    await page.keyboard.press('Control+End');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('/');
+    await expect(menu).toBeVisible();
+    await page.keyboard.type('xyz');
+    await expect(menu).toHaveCount(0);
+    await page.keyboard.type(' qq');
+    await expect(menu).toHaveCount(0);
+    await expect(body).toContainText('/xyz qq');
+    // The hidden suggestion doesn't swallow Enter: it makes a new paragraph.
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('next');
+    await expect(body.locator('p').last()).toHaveText('next');
+  });
+
+  test('a slash after a space in ordinary text stays prose (#vcbjketm)', async ({ page, vault }) => {
+    const { body } = await openPage(page, vault, 'Prose slash');
+    await page.keyboard.type('A / B');
+    const menu = page.getByTestId('slash-menu');
+    // A leading space is prose, not a query: no menu over "B".
+    await expect(menu).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('next');
+    await expect(body.locator('p').last()).toHaveText('next');
+    await expect(body).toContainText('A / B');
+    await expect(body.locator('ul, ol')).toHaveCount(0);
+  });
+
+  test('Escape over prose is not taken by the hidden suggestion (#vcbjketm)', async ({ page, vault }) => {
+    const { body } = await openPage(page, vault, 'Escape prose');
+    const menu = page.getByTestId('slash-menu');
+    await page.keyboard.type('A / B');
+    await expect(menu).toHaveCount(0);
+    // Escape goes through (the suggestion is hidden): deleting back to a
+    // matching query (just "/") opens the menu again.
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('Backspace');
+    await expect(body).toContainText('A /');
+    await expect(menu).toBeVisible();
+  });
+
+  test('Escape dismisses the slash menu for the rest of that suggestion (#vcbjketm)', async ({ page, vault }) => {
+    const { body } = await openPage(page, vault, 'Escape slash');
+    await page.keyboard.type('/');
+    const menu = page.getByTestId('slash-menu');
+    await expect(menu).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    // Typing on must not bring it back for the same "/" ("to" matched To-do).
+    await page.keyboard.type('to');
+    await expect(menu).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('next');
+    await expect(body).toContainText('/to');
+    await expect(body.locator('p').last()).toHaveText('next');
+  });
+
   test('markdown from the API renders and edits round-trip to disk', async ({
     page,
     vault,

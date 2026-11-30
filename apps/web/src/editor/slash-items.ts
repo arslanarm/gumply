@@ -537,12 +537,20 @@ export const SLASH_ITEMS: SlashItem[] = [
 
 /** Case-insensitive filter over title, key and keywords, preserving order. */
 export function filterSlashItems(items: readonly SlashItem[], query: string): SlashItem[] {
+  // #vcbjketm: a query that starts with a space is prose, not a command ("A / B",
+  // "Either / or"): the slash is punctuation, so nothing matches. A trailing
+  // space is just a name being typed ("page ").
+  if (/^\s/.test(query)) return [];
   const needle = query.trim().toLowerCase();
   if (needle.length === 0) return [...items];
 
-  return items.filter((item) => {
+  const matches = items.filter((item) => {
     if (item.title.toLowerCase().includes(needle)) return true;
     if (item.key.toLowerCase().includes(needle)) return true;
     return item.keywords.some((keyword) => keyword.toLowerCase().includes(needle));
   });
+  // #vcbjketm: a name that starts with the query comes first ("/page" →
+  // "Page preview" before "Insert page template…"); ties keep the menu order.
+  const startsWith = (item: SlashItem) => item.title.toLowerCase().startsWith(needle);
+  return [...matches.filter(startsWith), ...matches.filter((item) => !startsWith(item))];
 }
