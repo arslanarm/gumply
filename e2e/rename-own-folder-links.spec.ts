@@ -399,7 +399,7 @@ test('a rename rewrite changes one paragraph and leaves an untouched __bold__ pa
   await page.keyboard.press('End');
   await page.keyboard.type(' Typed.');
   // Put the caret in the untouched bold paragraph; the merge must not move it.
-  await page.getByTestId('editor-content').getByText('bold para', { exact: true }).click();
+  await page.getByTestId('editor-content').getByText('bold stays.', { exact: true }).click();
   await page.getByTestId('page-title').click();
   const input = page.getByTestId('page-title-input');
   await input.fill('Moved');
@@ -407,7 +407,7 @@ test('a rename rewrite changes one paragraph and leaves an untouched __bold__ pa
   await expect(page).toHaveURL(/#\/Moved$/);
   // Back into the untouched paragraph, then undo reaches the typing done before the rename
   // (the merge kept its replace out of the history).
-  await page.getByTestId('editor-content').getByText('bold para', { exact: true }).click();
+  await page.getByTestId('editor-content').getByText('bold stays.', { exact: true }).click();
   await page.keyboard.press('ControlOrMeta+z');
   const file = path.join(E2E_VAULT, 'Moved.md');
   await expect.poll(() => fs.readFile(file, 'utf8').catch(() => ''), { timeout: 15_000 }).toBe('See [[Moved/Sub]] here.\n\n__bold__ stays.\n');
