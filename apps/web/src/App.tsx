@@ -163,6 +163,8 @@ interface DocumentControls {
   flush: () => Promise<void>;
   isDirty: () => boolean;
   keepMine: () => Promise<void>;
+  /** The document was deleted: drop pending/failed saves so nothing retries it. */
+  retire?: () => void;
 }
 
 interface PendingHeading {
@@ -2111,12 +2113,21 @@ export function App() {
 
       const wasBoard = isBoardId(id);
       const wasBase = isBaseId(id);
+      // #g2zntfs8: deleting the open page (or one containing it) must not lose
+      // the typing still waiting for autosave. Flush first, so the Trash copy
+      // holds every word; then, once it is gone, retire the pending/failed
+      // save so nothing retries against a page that no longer exists.
+      const current = selectedRef.current;
+      const deletingOpen = current !== null && isSelfOrDescendant(id, current);
+      if (deletingOpen) await documentControls()?.flush().catch(() => undefined);
       try {
         const result = await api.deletePage(id, withRows ? { withRows: true } : {});
+        // Only this editor: if the user opened another page while it flushed,
+        // that page's pending save must not be retired.
+        if (deletingOpen && current === selectedRef.current) documentControls()?.retire?.();
         const nextId = focusAfterDelete(pages, id);
         const list = await loadPages();
 
-        const current = selectedRef.current;
         if (current && isSelfOrDescendant(id, current)) {
           const fallback = list ? (buildPageTree(list)[0]?.page.id ?? null) : null;
           const target = nextId && list?.some((item) => item.id === nextId) ? nextId : fallback;

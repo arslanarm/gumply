@@ -6,6 +6,51 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("Autosave after the document is deleted (#g2zntfs8)", () => {
+  it("retire drops a failed save and stops retrying it, back to idle", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn(async () => {
+      throw new Error("404 gone");
+    });
+    const states: SaveState[] = [];
+    const autosave = new Autosave({ save, delay: 100, onState: (state) => states.push(state) });
+    autosave.schedule("words typed before delete");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(autosave.state).toBe("error");
+    expect(autosave.isDirty()).toBe(true);
+
+    autosave.retire();
+    expect(autosave.state).toBe("idle");
+    expect(autosave.isDirty()).toBe(false);
+    const beforeRetire = states.length;
+    // Nothing is sent for a page that no longer exists.
+    autosave.schedule("typed while the delete was on its way");
+    await autosave.flush();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(states.slice(beforeRetire)).toEqual([]);
+  });
+
+  it("retire ignores a write that was already on its way when the page went", async () => {
+    vi.useFakeTimers();
+    let reject: ((error: Error) => void) | undefined;
+    const save = vi.fn(
+      () =>
+        new Promise<void>((_resolve, fail) => {
+          reject = fail;
+        }),
+    );
+    const auto = new Autosave({ save, delay: 100 });
+    auto.schedule("sent");
+    await vi.advanceTimersByTimeAsync(100);
+    auto.retire();
+    reject?.(new Error("404 gone"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(auto.state).toBe("idle");
+    expect(auto.isDirty()).toBe(false);
+  });
+});
+
 describe("Autosave", () => {
   it("#z9hufufn: rebase moves the baseline only; a held write returning the server's text leaves the merged edit to save next", async () => {
     vi.useFakeTimers();

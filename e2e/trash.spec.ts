@@ -240,3 +240,36 @@ test('a toast that replaces another gets its own 8 s (restore right after a dele
   await page.waitForTimeout(7_000);
   await expect(toast).toContainText('Restored “Quick”.');
 });
+
+test('#g2zntfs8: typing then deleting at once keeps every word in the Trash, in Undo and in the file', async ({ page, vault }) => {
+  const [note] = await vault.seed([{ title: 'E1Delete', content: 'Saved body.\n' }]);
+  await page.goto(`/#/${note.id}`);
+  await expectPageTitle(page, 'E1Delete');
+  const body = page.getByTestId('editor-content');
+  await body.click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type(' Unsaved-before-delete.');
+  // Click Delete at once, before the 600 ms autosave: the editor's pending save
+  // must be flushed first, so the Trash copy holds the new words.
+  await page.evaluate(() => (document.querySelector('[data-testid="delete-page-button-page"]') as HTMLElement).click());
+  const toast = page.getByTestId('undo-toast');
+  await expect(toast).toContainText('Page deleted');
+  await toast.getByRole('button', { name: 'Undo' }).click();
+  await expectPageTitle(page, 'E1Delete');
+  await expect(page.getByTestId('editor-content')).toContainText('Unsaved-before-delete.');
+  expect(readFileSync(path.join(E2E_VAULT, `${note.id}.md`), 'utf8')).toContain('Saved body. Unsaved-before-delete.');
+
+  // Again, then restore from the Trash view: its copy holds the words too.
+  await page.getByTestId('editor-content').click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type(' More-unsaved-words.');
+  await page.evaluate(() => (document.querySelector('[data-testid="delete-page-button-page"]') as HTMLElement).click());
+  await expect(toast).toContainText('Page deleted');
+  await page.getByTestId('sidebar-trash').click();
+  const entry = page.getByTestId('trash-item-E1Delete');
+  await entry.getByRole('button', { name: /E1Delete/ }).first().click();
+  await expect(page.getByTestId('trashed-page').locator('.ProseMirror')).toContainText('More-unsaved-words.');
+  await page.getByTestId('trashed-restore').click();
+  await expectPageTitle(page, 'E1Delete');
+  expect(readFileSync(path.join(E2E_VAULT, `${note.id}.md`), 'utf8')).toContain('More-unsaved-words.');
+});

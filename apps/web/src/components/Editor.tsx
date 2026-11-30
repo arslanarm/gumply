@@ -103,6 +103,8 @@ export interface EditorControls {
   /** Id of the page this editor shows (controls outlive a page switch). */
   pageId: string;
   flush: () => Promise<void>;
+  /** The page was deleted: drop pending/failed saves so nothing retries it. */
+  retire: () => void;
   focusBody: () => void;
   /** Current Markdown buffer (for Restore page). */
   getMarkdown: () => string;
@@ -1044,6 +1046,7 @@ export function Editor({
         return block ? turnIntoBlock(editor, block, kind) : false;
       },
       flush: () => autosave.flush(),
+      retire: () => autosave.retire(),
       pageId: page.id,
       // Synchronous on purpose: TipTap's focus() command waits a frame, and
       // keys typed right after Enter in the title were lost meanwhile (#d636gdxx).

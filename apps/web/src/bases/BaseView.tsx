@@ -91,6 +91,8 @@ export interface BaseViewControls {
   flush: () => Promise<void>;
   isDirty: () => boolean;
   keepMine: () => Promise<void>;
+  /** The view was deleted: drop pending/failed saves so nothing retries it. */
+  retire?: () => void;
 }
 
 export function BaseView(props: BaseViewProps) {

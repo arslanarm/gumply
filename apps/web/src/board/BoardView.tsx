@@ -16,6 +16,8 @@ import { t, useT } from "../i18n/index.js";
 export interface BoardViewControls {
   /** Write pending changes now (navigation, Cmd+S). */
   flush: () => Promise<void>;
+  /** The board was deleted: drop pending/failed saves so nothing retries it. */
+  retire: () => void;
   isDirty: () => boolean;
   /** Conflict: save this tab's version over the disk one (backed up first). */
   keepMine: () => Promise<void>;
@@ -202,6 +204,7 @@ export function BoardView(props: BoardViewProps) {
       editorRef.current = controls;
       latest.current.onReady?.({
         flush: () => autosave.flush(),
+        retire: () => autosave.retire(),
         // Unsaved also means "mid-gesture": text being typed in a sticky or a
         // drag isn't in the save queue yet, and a reload would drop it (#x74uu7c3).
         isDirty: () => autosave.isDirty() || (editorRef.current?.isBusy() ?? false),

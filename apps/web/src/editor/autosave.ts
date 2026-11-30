@@ -63,6 +63,8 @@ export class Autosave {
   /** The value an exit (keepalive) write is sending right now. */
   private exiting: string | null = null;
   private chain: Promise<void> = Promise.resolve();
+  /** The document is gone (deleted): nothing more is sent or reported for it. */
+  private retired = false;
 
   constructor(options: AutosaveOptions) {
     this.saveValue = options.save;
@@ -86,12 +88,14 @@ export class Autosave {
     this.writing = false;
     this.inFlight = null;
     this.exiting = null;
+    this.retired = false;
     this.lastSaved = value;
     this.setStatus("idle");
   }
 
   /** Queue `value`; writes happen after `delay` of quiet. */
   schedule(value: string): void {
+    if (this.retired) return;
     if (value === this.lastSaved && this.pending === null) {
       this.clearTimer();
       return;
@@ -121,6 +125,21 @@ export class Autosave {
   retry(): Promise<void> {
     if (this.status === "conflict") this.setStatus("idle");
     return this.flush();
+  }
+
+  /**
+   * The document was deleted: drop anything pending and any failed save, so
+   * nothing retries it and no "Couldn't save" stays for a page that is gone.
+   * Call it after the delete (and after a flush, when the words must reach the
+   * Trash copy first); anything sent after this is ignored.
+   */
+  retire(): void {
+    this.retired = true;
+    this.clearTimer();
+    this.clearIndicatorTimer();
+    this.pending = null;
+    this.exiting = null;
+    this.setStatus("idle");
   }
 
   /** #z9hufufn: the persisted baseline (what the server last had from or gave this editor). */
@@ -206,11 +225,13 @@ export class Autosave {
         this.lastSaved = typeof written === "string" ? written : value;
         wrote = true;
       } catch (error) {
-        // Keep the newest unsaved snapshot for the next attempt.
-        if (this.pending === null) this.pending = value;
         this.writing = false;
         this.inFlight = null;
         this.clearIndicatorTimer();
+        // The document is gone: this write can't land anywhere, and no error belongs to it.
+        if (this.retired) return;
+        // Keep the newest unsaved snapshot for the next attempt.
+        if (this.pending === null) this.pending = value;
         this.onError?.(error);
         if (this.isConflict?.(error)) {
           this.setStatus("conflict");
@@ -224,7 +245,7 @@ export class Autosave {
       this.clearIndicatorTimer();
     }
 
-    if (wrote && !this.isDirty()) this.setStatus("saved");
+    if (wrote && !this.retired && !this.isDirty()) this.setStatus("saved");
   }
 
   private startIndicatorTimer(): void {
