@@ -40,7 +40,23 @@ export type {
   LinkMentionsInput,
   LinkMentionsResult,
   PageMentions,
+  GallerySort,
+  GalleryPage,
+  GalleryItem,
+  GalleryResponse,
 } from "./types.js";
+
+export {
+  GALLERY_PAGE_LIMIT,
+  GALLERY_LIMIT,
+  GALLERY_LIMIT_MAX,
+  queryGallery,
+  type GallerySource,
+  type GallerySourcePage,
+  type GalleryQuery,
+} from "./gallery.js";
+
+export { imageDimensions, type ImageSize } from "./image-size.js";
 
 export {
   childPageId,

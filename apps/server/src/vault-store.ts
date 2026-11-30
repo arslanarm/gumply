@@ -71,6 +71,7 @@ import {
   ATTACHMENTS_DIR,
   noteFolder,
   relinkAttachments,
+  resolveAttachmentHref,
   relinkFolderFiles,
   type RelinkOptions,
   canvasLinks,
@@ -94,6 +95,8 @@ import {
   maskCode,
   obsidianFileLinks,
   parseEmbeds,
+  parseCover,
+  type GallerySource,
   propertyLinks,
   type PropertyLinks,
   type WikiLink,
@@ -180,6 +183,9 @@ import {
   moveInk,
   writeInk as writeInkFile,
 } from "./ink.js";
+
+/** The gallery's images (#6iqdzmnp): raster images and SVG, never PDFs or office files. */
+const GALLERY_IMAGE = /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i;
 
 /** One version in `GET /api/history/:id` (spec/version-history §7). */
 export interface HistoryItem {
@@ -512,6 +518,13 @@ interface PageRecord extends Omit<Page, "childCount"> {
   createdInFile?: boolean;
   /** D25: a Markdown page or a JSON Canvas whiteboard. */
   kind: PageKind;
+  /**
+   * #6iqdzmnp: the page's image cover as written (`cover:` / the Banners
+   * `banner:`), resolved against the link index when the gallery asks. Kept
+   * from the frontmatter the scan or a save already parsed, so the gallery
+   * never re-reads every page's file for it.
+   */
+  coverLink?: string;
   /**
    * Whiteboards only: the parsed board. `content` then holds its searchable
    * text (`canvasText`), so search, tags and `[[link]]` edges work unchanged.
@@ -3676,7 +3689,60 @@ export class VaultStore {
   }
 
   /** Attachment links per page, cached until the page's content changes. */
-  private readonly attachmentLinks = new Map<PageId, { content: string; fromProperties: string; paths: string[] }>();
+  private readonly attachmentLinks = new Map<PageId, { content: string; fromProperties: string; files: number; paths: string[] }>();
+  /** A page's resolved attachment links, cached until its content or frontmatter file links change. */
+  private attachmentPathsOf(record: PageRecord): string[] {
+    const id = record.id;
+    // #rpugpydh: a frontmatter value that is one whole file link (`"[[report.pdf]]"`) counts too.
+    const fromProperties = record.propertyLinks?.files.map((entry) => entry.name) ?? [];
+    const propertyKey = fromProperties.join("\u0000");
+    let cached = this.attachmentLinks.get(id);
+    if (
+      !cached ||
+      cached.content !== record.content ||
+      cached.fromProperties !== propertyKey ||
+      cached.files !== this.fileIndexEpoch
+    ) {
+      const from = relative(this.root, record.filePath).split(sep).join("/");
+      const links = new Set(obsidianFileLinks(record.content, maskCode));
+      for (const name of fromProperties) links.add(name);
+      const paths = new Set<string>();
+      for (const link of links) {
+        const path = this.linkIndex.resolve(link, from);
+        if (path) paths.add(path);
+      }
+      // Markdown embeds may be note-relative (`../attachments/x.png`, D23); resolve those
+      // against the note, then keep the file's real casing from the link index.
+      for (const embed of parseEmbeds(record.content)) {
+        if (embed.syntax === "obsidian") continue;
+        const resolved = resolveAttachmentHref(record.id, embed.path, (path) => this.linkIndex.resolve(path, null) !== null);
+        const path = resolved ? this.linkIndex.resolve(resolved, null) : this.linkIndex.resolve(embed.path, from);
+        if (path) paths.add(path);
+      }
+      cached = { content: record.content, fromProperties: propertyKey, files: this.fileIndexEpoch, paths: [...paths].sort() };
+      this.attachmentLinks.set(id, cached);
+    }
+    return cached.paths;
+  }
+
+  /** The page's image cover as a vault path (#6iqdzmnp), or null. */
+  private coverPathOf(record: PageRecord): string | null {
+    return record.coverLink ? this.linkIndex.resolve(record.coverLink, this.notePathOf(record.id)) : null;
+  }
+
+  /** Record the page's image cover from the frontmatter the scan or a save parsed (#6iqdzmnp). */
+  private setCoverLink(record: PageRecord, frontmatter: Frontmatter): void {
+    const value = (name: string): PropertyValue | undefined => {
+      const key = Object.keys(frontmatter).find((candidate) => candidate.toLowerCase() === name);
+      return key === undefined ? undefined : (frontmatter[key] as PropertyValue | undefined);
+    };
+    const raw = value("cover");
+    let cover = parseCover(raw);
+    // The Banners plugin's key is read only when there is no `cover:` at all (D38, as pageLook does).
+    if (cover === null && raw === undefined) cover = parseCover(value("banner"));
+    if (cover && cover !== "none" && cover.kind === "image") record.coverLink = cover.link;
+    else delete record.coverLink;
+  }
 
   /**
    * v1.19: each included page's links to attachment files (`![[pic.png]]`,
@@ -3688,29 +3754,40 @@ export class VaultStore {
     for (const id of included) {
       const record = this.pages.get(id);
       if (!record) continue;
-      // #rpugpydh: a frontmatter value that is one whole file link (`"[[report.pdf]]"`) counts too.
-      const fromProperties = record.propertyLinks?.files.map((entry) => entry.name) ?? [];
-      const propertyKey = fromProperties.join("\u0000");
-      let cached = this.attachmentLinks.get(id);
-      if (!cached || cached.content !== record.content || cached.fromProperties !== propertyKey) {
-        const from = relative(this.root, record.filePath).split(sep).join("/");
-        const links = new Set(obsidianFileLinks(record.content, maskCode));
-        for (const embed of parseEmbeds(record.content)) if (embed.syntax !== "obsidian") links.add(embed.path);
-        for (const name of fromProperties) links.add(name);
-        const paths = new Set<string>();
-        for (const link of links) {
-          const path = this.linkIndex.resolve(link, from);
-          if (path) paths.add(path);
-        }
-        cached = { content: record.content, fromProperties: propertyKey, paths: [...paths].sort() };
-        this.attachmentLinks.set(id, cached);
-      }
-      for (const path of cached.paths) out.push({ source: id, path });
+      for (const path of this.attachmentPathsOf(record)) out.push({ source: id, path });
     }
     if (this.attachmentLinks.size > this.pages.size * 2 + 100) {
       for (const id of this.attachmentLinks.keys()) if (!this.pages.has(id)) this.attachmentLinks.delete(id);
     }
     return out.sort((a, b) => a.source.localeCompare(b.source) || a.path.localeCompare(b.path));
+  }
+
+  /**
+   * #6iqdzmnp (spec/api v1.37): every page's gallery images — its resolved
+   * attachment links plus an image cover — one entry per (image, page), for
+   * `queryGallery` to de-duplicate and rank. Conflict copies aren't link
+   * sources (D43), so they're left out like the graph.
+   */
+  async gallerySources(): Promise<GallerySource[]> {
+    return this.enqueue(async () => {
+      const copies = this.copyIds();
+      const out: GallerySource[] = [];
+      for (const record of this.pages.values()) {
+        if ((record.kind ?? "page") !== "page" || copies.has(record.id)) continue;
+        const paths = new Set(this.attachmentPathsOf(record).filter((path) => GALLERY_IMAGE.test(path)));
+        const cover = this.coverPathOf(record);
+        if (cover) paths.add(cover);
+        if (paths.size === 0) continue;
+        const page = { id: record.id, title: record.title, updated: record.updated, tags: record.tags };
+        for (const path of paths) out.push({ path, pages: [page] });
+      }
+      return out;
+    });
+  }
+
+  /** An opaque version of what the gallery shows (#6iqdzmnp): moves when pages or files change. */
+  get galleryVersion(): string {
+    return `${this.pages.generation}:${this.fileIndexEpoch}:${this.indexGeneration}`;
   }
 
   /**
@@ -5119,6 +5196,9 @@ export class VaultStore {
     record.explicitTitle = record.explicitTitle || written.titleKey;
     record.fmTags = fmTags;
     this.setPropertyLinks(record, written.text);
+    // The written file, not the patch-built frontmatter: untouched keys (a
+    // Banners `banner:`, an existing `cover:`) stay in the file and count.
+    this.setCoverLink(record, parseFrontmatter(written.text).frontmatter);
     if (nextIcon) record.icon = nextIcon;
     else delete record.icon;
 
@@ -7740,6 +7820,7 @@ export class VaultStore {
     if (toIso(frontmatter.created) !== undefined) record.createdInFile = true;
     if (icon) record.icon = icon;
     this.setPropertyLinks(record, raw);
+    this.setCoverLink(record, frontmatter);
     // #kguq5bc5: the frontmatter for the properties index, so nothing reads this file again for it.
     // #y5k39njn: this read may hold other bytes under the same file time as the cached properties
     // (a tool that keeps the mtime): what was cached for this file goes, and this read's YAML is kept.

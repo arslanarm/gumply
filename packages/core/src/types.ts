@@ -277,6 +277,38 @@ export interface LinkableFile extends VaultImage {
   link: string;
 }
 
+/** spec/api v1.37 (#6iqdzmnp): how the gallery's tiles are ordered. */
+export type GallerySort = "page" | "file";
+
+/** A page that uses a gallery image. */
+export interface GalleryPage {
+  id: PageId;
+  title: string;
+  updated: string;
+}
+
+/** One image tile: a vault image and the pages that embed it or use it as a cover. */
+export interface GalleryItem {
+  /** Vault path, e.g. `att/photo.png`. */
+  path: string;
+  /** From the file header; null when it couldn't be read. */
+  width: number | null;
+  height: number | null;
+  /** The pages using it, newest first, at most {@link GALLERY_PAGE_LIMIT}. */
+  pages: GalleryPage[];
+  /** How many pages use it in all (the `pages` list is capped). */
+  pageCount: number;
+  /** The image file's last modification, ISO; null when unknown. */
+  fileModified: string | null;
+}
+
+/** `GET /api/gallery` (spec/api v1.37, #6iqdzmnp). */
+export interface GalleryResponse {
+  items: GalleryItem[];
+  /** Pass as `cursor` for the next page; absent on the last one. */
+  nextCursor?: string;
+}
+
 /** A file stored under `vault/attachments/` (D18). */
 export interface Attachment {
   /** Vault-relative path, e.g. `attachments/photo.png`. */

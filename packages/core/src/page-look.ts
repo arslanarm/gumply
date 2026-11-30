@@ -86,8 +86,8 @@ function number(raw: PropertyValue | undefined): number | null {
 
 const clamp = (value: number) => Math.min(100, Math.max(0, Math.round(value * 10) / 10));
 
-/** The page's look from its properties (`Page.properties`). */
-export function pageLook(properties: readonly Property[] | undefined): PageLook {
+/** The page's look from its properties (`Page.properties`; key and value are all it reads). */
+export function pageLook(properties: readonly Pick<Property, "key" | "value">[] | undefined): PageLook {
   const value = (key: string) => properties?.find((property) => property.key === key)?.value;
   let cover: PageCover | null = null;
   let coverSource: PageLook["coverSource"] = null;
