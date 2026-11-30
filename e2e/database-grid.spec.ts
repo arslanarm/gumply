@@ -169,9 +169,13 @@ test('a click selects a text or number cell, but opens a Select cell\'s picker (
   await expect(cell).toHaveValue('42');
   await page.keyboard.press('Escape');
 
-  // Select: a click opens its picker at once.
+  // Select: a click opens its picker at once, and an Enter right after the click
+  // must not close the picker it just opened (the trial-main52 race).
   await row.locator('[data-grid-col]').nth(3).click();
-  await expect(page.getByTestId('base-select-picker')).toBeVisible();
+  const picker = page.getByTestId('base-select-picker');
+  await expect(picker).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(picker).toBeVisible();
 });
 
 test('"+" at the end of the header adds a property column; a key typed elsewhere keeps its type', async ({ page, request, vault }) => {
@@ -791,7 +795,6 @@ test('"+" offers Select and Multi-select: the new column is a Select with no opt
   // A cell opens the Select picker; a typed value becomes the first option.
   // The columns are Name, role, age, then stage (grid column 3).
   await page.locator('[data-row-id="People/Ann"] [data-grid-col="3"]').click();
-  await page.keyboard.press('Enter');
   const picker = page.getByTestId('base-select-picker');
   await expect(picker).toBeVisible();
   await page.keyboard.type('Todo');

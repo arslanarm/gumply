@@ -42,7 +42,6 @@ test('Escape in a database list cell cancels the typed item: nothing is added, t
   await page.getByTestId('page-item-People.base').click();
   await expect(page.getByTestId('base-table').locator('.base-title-text')).toHaveText(['Ann']);
   await page.getByTestId('base-row-People/Ann').locator('[data-grid-col]').nth(1).click();
-  await page.keyboard.press('Enter');
   const input = page.getByTestId('base-cell-editor-People/Ann-note.skills').locator('input.property-chip-input');
   await expect(input).toBeFocused();
   await page.keyboard.type('pies');
