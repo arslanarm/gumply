@@ -22,14 +22,17 @@ export interface PageInkRange {
   text?: string;
 }
 
+/** A point in the page's content space; the optional third value is pen pressure. */
+export type PageInkPoint = [number, number] | [number, number, number];
+
 export interface PageInkStroke {
   id: string;
   /** A palette colour (`"1"`–`"6"`), a hex colour, or absent for the default ink. */
   color?: string;
   width: number;
   range?: PageInkRange;
-  /** Absolute points in the page's content space. */
-  points: Array<[number, number]>;
+  /** Absolute points in the page's content space; an optional pressure keeps the board pen's look. */
+  points: PageInkPoint[];
 }
 
 export interface PageInkDocument {
@@ -43,7 +46,7 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
-function validPoint(value: unknown): value is [number, number] {
+function validPoint(value: unknown): value is PageInkPoint {
   return Array.isArray(value) && value.length >= 2 && isFiniteNumber(value[0]) && isFiniteNumber(value[1]);
 }
 
@@ -66,7 +69,9 @@ function parseStroke(value: unknown): PageInkStroke | null {
   const { range: rawRange, points: rawPoints, color: rawColor, id, width, ...rest } = value as Record<string, unknown>;
   if (typeof id !== "string" || id === "" || !isFiniteNumber(width) || width <= 0) return null;
   if (!Array.isArray(rawPoints)) return null;
-  const points = rawPoints.filter(validPoint).map(([x, y]) => [x, y] as [number, number]);
+  const points = rawPoints.filter(validPoint).map(([x, y, pressure]) =>
+    isFiniteNumber(pressure) ? ([x, y, pressure] as PageInkPoint) : ([x, y] as PageInkPoint),
+  );
   if (points.length === 0) return null;
   const range = parseRange(rawRange);
   return {
@@ -91,14 +96,21 @@ export function parsePageInk(value: unknown): PageInkDocument {
     : [];
   return {
     ...raw,
-    version: PAGE_INK_VERSION,
+    // A newer file's version is kept, so a save can refuse to overwrite it.
+    version: isFiniteNumber(raw.version) && raw.version > 0 ? raw.version : PAGE_INK_VERSION,
     strokes,
   } as PageInkDocument;
 }
 
-/** Stable pretty JSON, the same shape on every platform. */
+/**
+ * Stable JSON with one stroke per line: the numbers inside a stroke stay
+ * compact, so the byte budget bounds the actual file (not a compact copy).
+ */
 export function serializePageInk(ink: PageInkDocument): string {
-  return `${JSON.stringify(ink, null, 2)}\n`;
+  const { strokes, ...rest } = ink;
+  const head = JSON.stringify(rest);
+  const body = strokes.length === 0 ? "[]" : `[\n${strokes.map((stroke) => JSON.stringify(stroke)).join(",\n")}\n]`;
+  return `${head.slice(0, -1)}${head.trim() === "{}" ? "" : ","}"strokes":${body}}\n`;
 }
 
 /** The sidecar's byte budget (a page's ink is kept small; large boards stay boards). */

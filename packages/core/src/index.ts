@@ -228,6 +228,7 @@ export {
   parsePageInk,
   serializePageInk,
   type PageInkDocument,
+  type PageInkPoint,
   type PageInkRange,
   type PageInkStroke,
 } from "./page-ink.js";

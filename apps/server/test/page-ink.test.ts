@@ -1,4 +1,4 @@
-import { readFile, stat } from "node:fs/promises";
+import { readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { PageInkDocument } from "@gumply/core";
 import { afterEach, describe, expect, it } from "vitest";
@@ -54,6 +54,32 @@ describe("GET/PUT /api/ink/:id (#u5biwz4b)", () => {
     // D37 / plan/page-ink: the note's bytes are unchanged by drawing.
     expect(await readFile(join(dir, "Plan.md"))).toEqual(before);
     expect(await exists(inkFile(dir, "Plan"))).toBe(true);
+  });
+
+  it("a new page at a path where an outside delete left ink starts clean", async () => {
+    const { app, dir, store } = await createTestServer();
+    await createPage(app, { title: "X", content: "Old body.\n" });
+    await putInk(app, "X");
+    await rm(join(dir, "X.md"));
+    await store.rescan();
+
+    await createPage(app, { title: "X" });
+    expect(await getInk(app, "X")).toEqual({ version: 1, strokes: [] });
+  });
+
+  it("counts the bytes on disk against the 2 MB budget", async () => {
+    const { app } = await createTestServer();
+    await createPage(app, { title: "Big" });
+    const points = Array.from({ length: 100_000 }, (_, i) => [123456.789 + i, 98765.432 + i]);
+    const response = await putInk(app, "Big", { version: 1, strokes: [{ id: "s", width: 4, points }] });
+    expect(response.status).toBe(413);
+  });
+
+  it("refuses to overwrite a sidecar written by a newer version", async () => {
+    const { app } = await createTestServer();
+    await createPage(app, { title: "Future" });
+    const response = await putInk(app, "Future", { version: 2, strokes: [] });
+    expect(response.status).toBe(409);
   });
 
   it("rejects a non-note page and a missing page", async () => {

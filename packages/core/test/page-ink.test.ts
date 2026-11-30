@@ -42,6 +42,11 @@ describe("page ink document", () => {
     ]);
   });
 
+  it("keeps an optional pressure on a point", () => {
+    const ink = parsePageInk({ strokes: [{ id: "s", width: 4, points: [[1, 2, 0.7], [3, 4]] }] });
+    expect(ink.strokes[0]?.points).toEqual([[1, 2, 0.7], [3, 4]]);
+  });
+
   it("drops bad strokes and bad points, and never throws", () => {
     const ink = parsePageInk({
       strokes: [
@@ -55,7 +60,7 @@ describe("page ink document", () => {
     expect(ink.strokes.map((stroke) => stroke.id)).toEqual(["ok"]);
     expect(ink.strokes[0]?.points).toEqual([
       [1, 2],
-      [3, 4],
+      [3, 4, 9],
     ]);
     expect(parsePageInk(null)).toEqual(emptyPageInk());
     expect(parsePageInk("nope")).toEqual(emptyPageInk());
@@ -67,9 +72,19 @@ describe("page ink document", () => {
       future: true,
       strokes: [{ id: "s", width: 4, points: [[0, 0]], futureStroke: "kept" }],
     });
-    expect(ink.version).toBe(PAGE_INK_VERSION);
+    // A newer file's version is kept so a save can refuse to overwrite it.
+    expect(ink.version).toBe(99);
     expect(ink.future).toBe(true);
     expect((ink.strokes[0] as unknown as Record<string, unknown>).futureStroke).toBe("kept");
     expect(parsePageInk(JSON.parse(serializePageInk(ink)))).toEqual(ink);
+  });
+
+  it("serializes a stroke on one line, so the byte budget bounds the file", () => {
+    const text = serializePageInk({
+      version: 1,
+      strokes: [{ id: "s", width: 4, points: [[1.5, 2.5], [3.25, 4.75]] }],
+    });
+    expect(text).toContain('{"id":"s","width":4,"points":[[1.5,2.5],[3.25,4.75]]}');
+    expect(text.split("\n").filter((line) => line.trim() !== "")).toHaveLength(3);
   });
 });

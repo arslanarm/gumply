@@ -7,9 +7,10 @@
  * page key is `history.ts`'s, so a rename changes the file name and the ink has
  * to follow the page (rename, move, trash and restore carry it).
  */
-import { emptyPageInk, parsePageInk, serializePageInk, type PageInkDocument } from "@gumply/core";
+import { emptyPageInk, MAX_PAGE_INK_BYTES, PAGE_INK_VERSION, parsePageInk, serializePageInk, type PageInkDocument } from "@gumply/core";
 import { lstat, mkdir, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { conflict, payloadTooLarge } from "./errors.js";
 import { pageKey } from "./history.js";
 import { writeAtomic } from "./temp-files.js";
 
@@ -31,10 +32,19 @@ export async function readInk(root: string, id: string): Promise<PageInkDocument
 
 /** Validate and write atomically (the same temp-then-rename as every Gumply write). */
 export async function writeInk(root: string, id: string, ink: unknown): Promise<PageInkDocument> {
+  const version = (ink as { version?: unknown } | null)?.version;
+  if (typeof version === "number" && version > PAGE_INK_VERSION) {
+    throw conflict("This page's ink was written by a newer Gumply; this version won't overwrite it.");
+  }
   const doc = parsePageInk(ink);
+  const serialized = serializePageInk(doc);
+  // The budget is on the bytes on disk (one stroke per line), not compact JSON.
+  if (Buffer.byteLength(serialized) > MAX_PAGE_INK_BYTES) {
+    throw payloadTooLarge(`Ink is over the ${MAX_PAGE_INK_BYTES / 1024} KB limit`);
+  }
   const file = inkFile(root, id);
   await mkdir(dirname(file), { recursive: true });
-  await writeAtomic(file, serializePageInk(doc));
+  await writeAtomic(file, serialized);
   return doc;
 }
 

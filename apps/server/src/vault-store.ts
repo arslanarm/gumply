@@ -3,7 +3,6 @@ import { constants as fsConstants, existsSync, readdirSync, statSync, watch, typ
 import { access, copyFile, link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import {
-  MAX_PAGE_INK_BYTES,
   MAX_PASTE_OPTIONS,
   coercePropertyValue,
   type PageInkDocument,
@@ -174,6 +173,7 @@ import {
   type HistoryUsage,
 } from "./history.js";
 import {
+  dropInk,
   readInk as readInkFile,
   restoreInk,
   trashInk,
@@ -7805,7 +7805,6 @@ export class VaultStore {
   writeInk(id: PageId, ink: unknown): Promise<PageInkDocument> {
     return this.enqueue(async () => {
       const record = this.requireInkPage(id);
-      if (JSON.stringify(ink).length > MAX_PAGE_INK_BYTES) throw payloadTooLarge(`Ink is over the ${Math.round(MAX_PAGE_INK_BYTES / 1024)} KB limit`);
       return writeInkFile(this.root, record.id, ink);
     });
   }
@@ -8492,6 +8491,9 @@ export class VaultStore {
   private async freshHistory(filePath: string): Promise<void> {
     const path = relative(this.root, filePath).split(sep).join("/");
     if (!/\.(md|canvas|base)$/i.test(path)) return;
+    const id = path.replace(/\.(md|canvas|base)$/i, "");
+    // A new file at an old path must not inherit ink left by an outside delete.
+    await dropInk(this.root, id).catch((error) => console.warn(`[gumply] stale ink at ${path} not dropped:`, error));
     try {
       await setAsideHistory(this.root, path.replace(/\.md$/i, ""));
     } catch (error) {
