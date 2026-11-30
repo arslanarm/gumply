@@ -37,6 +37,8 @@ A row's values are the note's [properties](properties-tags-templates.md), at the
 | **Space** | Ticks or unticks a checkbox. |
 | **Shift+arrows**, then **Ctrl/Cmd+C** | Copies a block of cells, to paste into a spreadsheet. |
 
+<!-- TODO(#hqm4nuu9): once it lands, confirm "typing in a table cell replaces its value" (the Start typing row). -->
+
 Typing in Russian, Japanese or any other input method works the same: the first letter is never lost.
 
 The name cell is the note's title: changing it renames the note, and links to it are updated.

@@ -72,6 +72,7 @@ Hover the title to add an **icon** (an emoji), a **cover** (a vault image, a col
 ## Delete and restore
 
 - Delete a page from its **⋯** menu. It goes to the **Trash**, with an **Undo** button for a few seconds.
+- A page with unsaved changes is never deleted until it is saved: if saving fails, Gumply keeps the page and says so, so nothing you typed is lost.
 - A page with sub-pages asks first.
 - **Trash** at the bottom of the sidebar lists what you deleted. **Restore** puts a page back where it was; **Delete forever** removes it and its [version history](version-history.md).
 - If that name is taken now, the page comes back as **Ideas 2**, and a message says **Restored “Ideas” as “Ideas 2”: that name was taken.** If the folder it was in is gone too, it goes to the top level and the message says so. Both messages have **Open**, which takes you to the restored page. A plain restore shows the usual **Restored “…”** message, without **Open**.

@@ -62,6 +62,8 @@ Your notes are plain files in a folder you choose (your *vault*). You can read a
 | Table | a pipe table (`\| a \| b \|`) |
 | Empty lines | each empty line you leave is one extra blank line; `&nbsp;` only where Markdown can't hold a blank line (the very top, between two lists) |
 
+A coloured link keeps its link: a Markdown link's colour goes inside its text (`[<span style="color: var(--color-red);">label</span>](Note.md)`), a wiki link's colour around it (`<span style="color: var(--color-red);">[[Page]]</span>`). Images, math and file cards don't take colour. A span that wraps other formatting (a file from another app) is kept as written.
+
 ### Boards (`.canvas`)
 
 - **The open JSON Canvas format** (Obsidian's canvas). Cards, files, links, frames and arrows are standard canvas objects.
@@ -74,8 +76,10 @@ Your notes are plain files in a folder you choose (your *vault*). You can read a
 
 ### Database views (`.base`)
 
-- **Obsidian Bases YAML.** Table, cards, list and Kanban are Obsidian's own layouts. Calendar (`type: calendar` with `dateProperty`) is Gumply's; Obsidian keeps it but doesn't show it.
-- Editing a view changes only that part of the YAML; comments and order stay.
+- **Obsidian Bases YAML.** Table, cards, list and Kanban are Obsidian's own layouts. Calendar (`type: calendar` with `dateProperty`, default `file.ctime`, and an optional `endDateProperty`) is Gumply's; Obsidian keeps it but doesn't show it.
+- Editing a view changes only that part of the YAML; comments and order stay. A key Gumply adds goes where Obsidian 1.14 puts it (`gumply`, `filters`, `formulas`, `properties`, `summaries`, `views`); a file's existing keys are never moved.
+- **A database can own its rows folder.** Next to `Team.base` sits `Team/`, and the file says so with `gumply: {rows: "Team"}` plus `filters: {and: ["file.folder == \"Team\""]}`. The table lists the pages directly in that folder; `showRows: true` in the same `gumply:` block also shows them in the sidebar. Renaming or moving the database moves the folder and updates both lines. A new row's file carries `created` and `updated`; it gets `title:` only when the file name can't hold the title, and no empty `tags: []`.
+- **Select and Multi-select options** live in the view's `properties` settings: `properties.<id>.gumplyType: select` (or `multiselect`) and `gumplyOptions` (a list of `{value, color}`, colours gray, brown, orange, yellow, green, blue, purple, pink, red). The rows themselves hold plain text or a list, so Obsidian's filters and sorts work on them.
 
 ### Images and files
 
@@ -95,7 +99,7 @@ All of these are hidden, and none of them are your notes. When Gumply replaces o
 | `.gumply/mcp.json` | AI app access for this vault: `{"enabled": true, "access": "read"}` (`read`, `append` or `edit`). Missing means read-only. | Yes. AI apps go back to read-only. |
 | `.gumply/mcp-log.jsonl` (+ `.1`, `.2`) | One line per change an AI app made: when, which tool, which page, the before and after versions, and which app. No note text. Rotated at 5 MB. | Yes. |
 | `.gumply/types.json` | Property types, when the vault has no `.obsidian/` folder. | Yes. Types are guessed from values again. |
-| `.gumply/graph.json` | Graph colour groups, filters and forces (the Forces sliders, saved once you change them: each a multiplier on Gumply's own force, 1 = unchanged; Obsidian's force values aren't read). Saving keeps any settings Gumply doesn't know; a damaged file is moved aside as `graph.json.invalid-<time>`. | Yes. |
+| `.gumply/graph.json` | Graph colour groups and filters, plus `forces: {center, repel, linkStrength, linkDistance}` (the Forces sliders: each a multiplier on Gumply's own force, 1 = unchanged; ranges 0–2, 0–3, 0–2 and 0.25–4; Obsidian's force values aren't read). Written once a force changes, or when `forces` is already in the file; saving keeps any settings Gumply doesn't know, and a damaged file is moved aside as `graph.json.invalid-<time>`. | Yes. |
 | `.gumply/sync-dismissed.json` | Pages you marked **Not a copy**. | Yes. They may be flagged again. |
 | `.gumply/demo-seeded.json` | Remembers that the demo pages were added once. | Yes. |
 | `.gumply/import/` | A Notion import while it's running. Removed when it ends. | Yes, when no import is running. |
@@ -104,7 +108,7 @@ All of these are hidden, and none of them are your notes. When Gumply replaces o
 
 Gumply never writes your sync tool's settings (such as `.stignore`). Settings → Version history shows the lines to add, so each device keeps its own history.
 
-No window positions, recent vaults, font or startup page are stored in the vault: those are settings of the app on each computer.
+No window positions, recent vaults, font or startup page are stored in the vault: those are settings of the app on each computer. **Graph pins are per-browser too** (kept in the browser's own storage, per vault), so they don't travel with the vault; only the graph's groups, filters and forces are in `.gumply/graph.json`.
 
 ## Obsidian's settings
 
