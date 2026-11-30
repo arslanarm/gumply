@@ -167,6 +167,8 @@ test("a stroke follows its block when an edit above moves it", async ({ page, re
 
   const stroke = page.getByTestId("page-ink-stroke");
   await expect(stroke).toHaveCount(1);
+  // The lazier ink path may still be loading: wait for a real path before the box.
+  await expect(stroke).toHaveAttribute("d", /^M/);
   await expect.poll(async () => (await inkOf(request, "Anchor")).ink.strokes[0]?.range?.blockIndex).toBe(1);
   const before = await stroke.boundingBox();
   if (!before) throw new Error("no stroke box");
@@ -202,6 +204,7 @@ test("a stroke over a list item follows the list, not the block after it", async
 
   const stroke = page.getByTestId("page-ink-stroke");
   await expect(stroke).toHaveCount(1);
+  await expect(stroke).toHaveAttribute("d", /^M/);
   // The list is top-level child 1 (after Intro), not its items.
   await expect.poll(async () => (await inkOf(request, "List ink")).ink.strokes[0]?.range?.blockIndex).toBe(1);
   const before = await stroke.boundingBox();
@@ -217,4 +220,34 @@ test("a stroke over a list item follows the list, not the block after it", async
     if (!after || !itemAfter) return false;
     return Math.abs(after.y - before.y - (itemAfter.y - beforeItem.y)) < 5 && after.y > before.y + 10;
   }).toBe(true);
+});
+
+test("pen mode has its own undo and redo, leaving the text alone", async ({ page, request, vault }) => {
+  await vault.seed([{ title: "Undo ink", content: "Words.\n" }]);
+  await openPage(page, "Undo ink");
+  const layer = await readyLayer(page);
+  // Text typed before the pen: no ink undo may touch it.
+  await page.getByTestId("editor-content").click();
+  await page.keyboard.type("z");
+  await expect(page.getByTestId("editor-content")).toContainText("z");
+
+  await page.getByTestId("page-ink-pen").click();
+  await draw(page, layer);
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  // The stroke must be saved before undo proves anything.
+  await expect.poll(async () => (await inkOf(request, "Undo ink")).ink.strokes.length).toBe(1);
+
+  await page.keyboard.press("Control+z");
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(0);
+  await expect.poll(async () => (await inkOf(request, "Undo ink")).ink.strokes).toEqual([]);
+  await expect(page.getByTestId("editor-content")).toContainText("z");
+
+  // A second undo has no ink left to undo; the text is still untouched.
+  await page.keyboard.press("Control+z");
+  await expect(page.getByTestId("editor-content")).toContainText("z");
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(0);
+
+  await page.keyboard.press("Control+Shift+z");
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  await expect.poll(async () => (await inkOf(request, "Undo ink")).ink.strokes.length).toBe(1);
 });

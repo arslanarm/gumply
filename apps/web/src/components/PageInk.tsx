@@ -42,6 +42,13 @@ const strokeId = (): string => `ink-${Date.now().toString(36)}-${(strokeSeq++).t
 
 const round = (value: number): number => Math.round(value * 10) / 10;
 
+/** Ink undo is capped so a long drawing session can't grow without bound. */
+const MAX_INK_UNDO = 100;
+const pushCapped = (stack: PageInkDocument[], doc: PageInkDocument): void => {
+  stack.push(doc);
+  if (stack.length > MAX_INK_UNDO) stack.shift();
+};
+
 const sameBlocks = (a: readonly InkBlock[], b: readonly InkBlock[]): boolean =>
   a.length === b.length && a.every((block, index) => block.left === b[index]?.left && block.top === b[index]?.top && block.text === b[index]?.text);
 
@@ -75,6 +82,11 @@ export function PageInk({ pageId, editor, readOnly = false }: {
   const saveTimer = useRef<number | null>(null);
   const dirty = useRef(false);
   const failedRef = useRef(false);
+  /** Ink's own undo history, used while pen mode is on (the text history stays ProseMirror's). */
+  const undoStack = useRef<PageInkDocument[]>([]);
+  const redoStack = useRef<PageInkDocument[]>([]);
+  /** The ink before an eraser drag: one undo step for the whole gesture. */
+  const eraserStart = useRef<PageInkDocument | null>(null);
   /** True only while PageInk itself made the editor non-editable. */
   const tookEditable = useRef(false);
 
@@ -119,7 +131,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     }
   }, []);
 
-  const update = useCallback(
+  const applyInk = useCallback(
     (next: PageInkDocument) => {
       inkRef.current = next;
       setInk(next);
@@ -133,12 +145,39 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     [persist],
   );
 
+  /** A user action in pen mode: remember the previous document for ink undo. */
+  const update = useCallback(
+    (next: PageInkDocument) => {
+      pushCapped(undoStack.current, inkRef.current);
+      redoStack.current = [];
+      applyInk(next);
+    },
+    [applyInk],
+  );
+
+  const undoInk = useCallback(() => {
+    const previous = undoStack.current.pop();
+    if (!previous) return;
+    pushCapped(redoStack.current, inkRef.current);
+    applyInk(previous);
+  }, [applyInk]);
+
+  const redoInk = useCallback(() => {
+    const next = redoStack.current.pop();
+    if (!next) return;
+    pushCapped(undoStack.current, inkRef.current);
+    applyInk(next);
+  }, [applyInk]);
+
   // Load the page's strokes; a missing or corrupt sidecar is just "no ink".
   // A rename keeps this component mounted with a new pageId: save pending
   // strokes to the new id first (the server already carried the sidecar).
   useEffect(() => {
     let cancelled = false;
     setLoaded(false);
+    undoStack.current = [];
+    redoStack.current = [];
+    eraserStart.current = null;
     const load = async () => {
       if (dirty.current) await persist();
       const doc = await api.ink(pageId).catch(() => emptyPageInk());
@@ -276,6 +315,23 @@ export function PageInk({ pageId, editor, readOnly = false }: {
       const target = event.target;
       const inScope = target === document.body || (target instanceof Element && target.closest(".editor-host") !== null);
       if (!inScope) return;
+      // An embedded board owns its own keys (its P, its undo): don't take them.
+      if (target instanceof Element && target.closest('[data-testid="board"]') !== null) return;
+      // Pen mode has its own undo: strokes and erases, never ProseMirror's text history.
+      if (mode !== "off" && (event.metaKey || event.ctrlKey) && !event.altKey) {
+        const key = layoutKey(event);
+        if (key === "z") {
+          event.preventDefault();
+          if (event.shiftKey) redoInk();
+          else undoInk();
+          return;
+        }
+        if (key === "y") {
+          event.preventDefault();
+          redoInk();
+          return;
+        }
+      }
       if (event.key === "Escape") {
         if (mode === "off") return;
         event.preventDefault();
@@ -296,7 +352,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [mode, readOnly]);
+  }, [mode, readOnly, undoInk, redoInk]);
 
   useEffect(() => {
     if (mode === "off" && live) {
@@ -313,7 +369,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     return [round(event.clientX - (rect?.left ?? 0)), round(event.clientY - (rect?.top ?? 0)), pressure];
   };
 
-  const eraseAt = (point: PageInkPoint): void => {
+  const eraseAt = (point: PageInkPoint, record = true): void => {
     const [x, y] = point;
     const hits = inkRef.current.strokes.filter((stroke) => {
       const [dx, dy] = anchorDelta(stroke.range, matchBlock(blocks, stroke.range));
@@ -321,7 +377,9 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     });
     if (hits.length === 0) return;
     const gone = new Set(hits.map((stroke) => stroke.id));
-    update({ ...inkRef.current, strokes: inkRef.current.strokes.filter((stroke) => !gone.has(stroke.id)) });
+    const next = { ...inkRef.current, strokes: inkRef.current.strokes.filter((stroke) => !gone.has(stroke.id)) };
+    if (record) update(next);
+    else applyInk(next);
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
@@ -329,7 +387,9 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     event.preventDefault();
     const point = localPoint(event);
     if (mode === "eraser") {
-      eraseAt(point);
+      // One snapshot for the whole drag, not one per touched stroke.
+      eraserStart.current = inkRef.current;
+      eraseAt(point, false);
       return;
     }
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -340,7 +400,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (!drawable || mode === "off") return;
     if (mode === "eraser") {
-      if (event.buttons === 1) eraseAt(localPoint(event));
+      if (event.buttons === 1) eraseAt(localPoint(event), false);
       return;
     }
     const current = liveRef.current;
@@ -378,6 +438,15 @@ export function PageInk({ pageId, editor, readOnly = false }: {
   };
 
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (eraserStart.current !== null) {
+      const start = eraserStart.current;
+      eraserStart.current = null;
+      if (inkRef.current !== start) {
+        pushCapped(undoStack.current, start);
+        redoStack.current = [];
+      }
+      return;
+    }
     const points = liveRef.current;
     if (!points) return;
     // Anchor at the stroke's centre, not the pointer-up point (which may be in
@@ -421,6 +490,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
               type="button"
               className={`page-ink-button${mode === "pen" ? " is-active" : ""}`}
               aria-label={t("page.ink.pen")}
+              aria-keyshortcuts="P"
               aria-pressed={mode === "pen"}
               data-tooltip={`${t("page.ink.pen")} · P`}
               data-testid="page-ink-pen"
@@ -432,6 +502,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
               type="button"
               className={`page-ink-button${mode === "eraser" ? " is-active" : ""}`}
               aria-label={t("page.ink.eraser")}
+              aria-keyshortcuts="E"
               aria-pressed={mode === "eraser"}
               data-tooltip={`${t("page.ink.eraser")} · E`}
               data-testid="page-ink-eraser"
@@ -458,6 +529,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
                       className={`page-ink-swatch${entry.value === undefined ? " is-default" : ""}${pen.color === entry.value ? " is-active" : ""}`}
                       style={entry.value === undefined ? undefined : { background: inkColor(entry.value) }}
                       aria-label={entry.value === undefined ? t("board.pen.defaultInk") : entry.label}
+                      data-tooltip={entry.value === undefined ? t("board.pen.defaultInk") : entry.label}
                       aria-pressed={pen.color === entry.value}
                       data-testid={`page-ink-color-${entry.value ?? "default"}`}
                       onClick={() => setPen((current) => ({ ...current, color: entry.value }))}
@@ -471,6 +543,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
                       type="button"
                       className={`page-ink-width${pen.width === width ? " is-active" : ""}`}
                       aria-label={t(PEN_WIDTH_KEYS[width])}
+                      data-tooltip={t(PEN_WIDTH_KEYS[width])}
                       aria-pressed={pen.width === width}
                       data-testid={`page-ink-width-${width}`}
                       onClick={() => setPen((current) => ({ ...current, width }))}

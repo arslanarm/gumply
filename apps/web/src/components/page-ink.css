@@ -24,13 +24,15 @@
   position: relative;
 }
 
-/* A floating toolbar at the content area's bottom-right (where the board keeps
-   its zoom chrome), so it never covers the note's text while scrolling. */
+/* The toolbar sits at the end of the editor content (after the body, above
+   "Linked from") and sticks near the bottom while a long page scrolls. */
 .page-ink-toolbar-anchor {
-  position: fixed;
-  right: 1.5rem;
-  bottom: 1.25rem;
+  position: sticky;
+  bottom: 1rem;
   z-index: 6;
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.5rem;
   pointer-events: none;
 }
 
