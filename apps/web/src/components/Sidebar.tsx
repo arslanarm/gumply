@@ -90,6 +90,9 @@ export function Sidebar(props: SidebarProps) {
 
   const [renamingId, setRenamingId] = useState<PageId | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  // #78iuh2u8: Enter or Escape already handled this rename; the blur that follows
+  // (focusing the row) must not commit it a second time (or commit an Escape).
+  const renameSettled = useRef(false);
   const [draggingId, setDraggingId] = useState<PageId | null>(null);
   // Rows toggled away from their default (pages expanded, D33 folders collapsed).
   const [toggled, setToggled] = useState<ReadonlySet<PageId>>(() => new Set());
@@ -288,13 +291,16 @@ export function Sidebar(props: SidebarProps) {
   }, [focusTarget]);
 
   const startRename = (id: PageId, title: string) => {
+    renameSettled.current = false;
     setRenamingId(id);
     setRenameDraft(title);
   };
 
   const commitRename = async (focusBack = true) => {
+    if (renameSettled.current) return;
     const id = renamingId;
     if (!id) return;
+    renameSettled.current = true;
     const title = renameDraft.trim();
     setRenamingId(null);
     setRenameDraft("");
@@ -311,7 +317,10 @@ export function Sidebar(props: SidebarProps) {
   };
 
   const cancelRename = () => {
+    if (renameSettled.current) return;
     const id = renamingId;
+    if (!id) return;
+    renameSettled.current = true;
     setRenamingId(null);
     setRenameDraft("");
     // #78iuh2u8: Escape keeps the keyboard on the row, not on <body>.
