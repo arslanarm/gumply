@@ -3786,10 +3786,10 @@ input {
   border: 0;
 }
 
-/* Ordinary web links: Notion-style, text colour with a soft underline, so
-   they stay distinct from accent-coloured [[wiki links]]. */
+/* Ordinary web links: Notion-style, text colour with a soft underline, so they stay distinct from
+   accent-coloured [[wiki links]] until a Link colour is chosen, which recolours both. */
 .gumply-editor a[href]:not(.file-card-link) {
-  color: var(--link-color);
+  color: var(--web-link-color);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
@@ -4414,45 +4414,89 @@ input {
 }
 
 /* #dssv5666: the "Link colour" setting. Unset means the accent; the options are the text palette,
-   so the value follows the theme in light and dark. Set by lib/link-color.ts on <html>. */
+   so the value follows the theme in light and dark. Set by lib/link-color.ts on <html>.
+   Link use only: each option is mixed toward the text colour enough to reach 4.5:1 on the page
+   background (`link-colour-contrast.test.ts` pins it); per-run text colours keep `--color-*`. */
 :root {
   --link-color: var(--accent);
+  /* Should 2: web/Markdown links keep the text colour until the user picks a Link colour. */
+  --web-link-color: inherit;
+}
+
+:root[data-link-color] {
+  --web-link-color: var(--link-color);
 }
 
 :root[data-link-color="gray"] {
-  --link-color: var(--text-muted);
+  --link-color: rgb(101, 99, 92);
 }
 
 :root[data-link-color="red"] {
-  --link-color: var(--color-red);
+  --link-color: rgb(223, 48, 69);
 }
 
 :root[data-link-color="orange"] {
-  --link-color: var(--color-orange);
+  --link-color: rgb(183, 95, 8);
 }
 
 :root[data-link-color="yellow"] {
-  --link-color: var(--color-yellow);
+  --link-color: rgb(144, 114, 13);
 }
 
 :root[data-link-color="green"] {
-  --link-color: var(--color-green);
+  --link-color: rgb(18, 136, 62);
 }
 
 :root[data-link-color="cyan"] {
-  --link-color: var(--color-cyan);
+  --link-color: rgb(14, 132, 128);
 }
 
 :root[data-link-color="blue"] {
-  --link-color: var(--color-blue);
+  --link-color: rgb(8, 109, 221);
 }
 
 :root[data-link-color="purple"] {
-  --link-color: var(--color-purple);
+  --link-color: rgb(120, 82, 238);
 }
 
 :root[data-link-color="pink"] {
-  --link-color: var(--color-pink);
+  --link-color: rgb(210, 57, 130);
+}
+
+:root[data-theme="dark"][data-link-color="gray"] {
+  --link-color: rgb(163, 163, 155);
+}
+
+:root[data-theme="dark"][data-link-color="red"] {
+  --link-color: rgb(251, 72, 78);
+}
+
+:root[data-theme="dark"][data-link-color="orange"] {
+  --link-color: rgb(233, 151, 63);
+}
+
+:root[data-theme="dark"][data-link-color="yellow"] {
+  --link-color: rgb(224, 222, 113);
+}
+
+:root[data-theme="dark"][data-link-color="green"] {
+  --link-color: rgb(68, 207, 110);
+}
+
+:root[data-theme="dark"][data-link-color="cyan"] {
+  --link-color: rgb(83, 223, 221);
+}
+
+:root[data-theme="dark"][data-link-color="blue"] {
+  --link-color: rgb(35, 138, 252);
+}
+
+:root[data-theme="dark"][data-link-color="purple"] {
+  --link-color: rgb(168, 130, 255);
+}
+
+:root[data-theme="dark"][data-link-color="pink"] {
+  --link-color: rgb(250, 153, 205);
 }
 
 .settings-colors {

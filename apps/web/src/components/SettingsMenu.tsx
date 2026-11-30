@@ -4,7 +4,7 @@
  * dialogs (AI apps, version history, updates). The topbar keeps its one-click
  * theme toggle, and Cmd+K → "Language…" opens this too.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { LANGUAGES, useLanguage, useT, type LanguagePreference } from "../i18n/index.js";
 import { chooseLanguage, languagePreference } from "../i18n/preference.js";
 import { browserStorage, chooseTheme, loadThemePreference, themeName, type ThemePreference } from "../lib/theme.js";
@@ -136,14 +136,35 @@ export function SettingsMenu({
       </div>
     </div>
   );
+  // Roving tabindex: the group is one Tab stop; ←/→ (also ↑/↓) move and pick, as a radio group.
+  const onLinkColorKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    if (buttons.length === 0) return;
+    event.preventDefault();
+    const current = Math.max(0, buttons.indexOf(document.activeElement as HTMLButtonElement));
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? buttons.length - 1
+          : event.key === "ArrowLeft" || event.key === "ArrowUp"
+            ? (current - 1 + buttons.length) % buttons.length
+            : (current + 1) % buttons.length;
+    buttons[next]?.focus();
+    buttons[next]?.click();
+  };
   const linkColorRow = (
     <div className="settings-row">
       <span className="settings-label" id="settings-link-color-label">
         {t("settings.linkColor.title")}
       </span>
-      {/* Plain pressed buttons: 10 swatches as separate Tab stops, no roving-tabindex radiogroup
-          (a radio group's arrows must move the choice, which these don't). */}
-      <div className="settings-colors" role="group" aria-labelledby="settings-link-color-label">
+      <div
+        className="settings-colors"
+        role="radiogroup"
+        aria-labelledby="settings-link-color-label"
+        onKeyDown={onLinkColorKeyDown}
+      >
         {([null, ...COLOR_NAMES] as LinkColor[]).map((name) => {
           const selected = linkColor === name;
           const label = name
@@ -153,7 +174,9 @@ export function SettingsMenu({
             <button
               key={name ?? "default"}
               type="button"
-              aria-pressed={selected}
+              role="radio"
+              aria-checked={selected}
+              tabIndex={selected ? 0 : -1}
               className={`color-swatch${selected ? " is-selected" : ""}`}
               aria-label={label}
               data-tooltip={label}

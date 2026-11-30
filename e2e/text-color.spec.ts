@@ -431,15 +431,20 @@ test.describe('the Link colour setting (#dssv5666)', () => {
       { title: 'Links', content: `[[Target]] and [site](https://example.com) and ${GREEN_TEXT}[[Target]]</span>` },
     ]);
     await openPage(page, 'Links');
-    // Default: the accent, for both kinds.
-    expect(await linkColour(page, 'Target')).toBe(await linkColour(page, 'site'));
+    // Default: wiki links stay the accent, web links keep the text colour (should 2).
+    expect(await linkColour(page, 'Target')).not.toBe(await linkColour(page, 'site'));
 
     await openSettings(page);
-    await expect(page.getByTestId('settings-link-color-default')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('settings-link-color-default')).toHaveAttribute('aria-checked', 'true');
+    // One Tab stop: ←/→ move the choice (roving tabindex).
+    await page.getByTestId('settings-link-color-default').focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(page.getByTestId('settings-link-color-gray')).toHaveAttribute('aria-checked', 'true');
     await page.getByTestId('settings-link-color-red').click();
     await page.keyboard.press('Escape');
-    expect(await linkColour(page, 'Target')).toBe('rgb(233, 49, 71)');
-    expect(await linkColour(page, 'site')).toBe('rgb(233, 49, 71)');
+    // Readable link variants: red is mixed toward the text colour in light (4.5:1).
+    expect(await linkColour(page, 'Target')).toBe('rgb(223, 48, 69)');
+    expect(await linkColour(page, 'site')).toBe('rgb(223, 48, 69)');
     // The individually coloured link keeps its own colour.
     expect(await linkColour(page, 'Target')).not.toBe('rgb(8, 185, 78)');
     expect(
@@ -448,14 +453,14 @@ test.describe('the Link colour setting (#dssv5666)', () => {
 
     await page.reload();
     await expect(page.getByTestId('editor-content')).toContainText('site');
-    expect(await linkColour(page, 'Target')).toBe('rgb(233, 49, 71)');
+    expect(await linkColour(page, 'Target')).toBe('rgb(223, 48, 69)');
     await openSettings(page);
-    await expect(page.getByTestId('settings-link-color-red')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('settings-link-color-red')).toHaveAttribute('aria-checked', 'true');
     // Dark theme: the palette follows it.
     await page.getByTestId('settings-theme-dark').click();
     await page.keyboard.press('Escape');
-    expect(await linkColour(page, 'Target')).toBe('rgb(251, 70, 76)');
-    expect(await linkColour(page, 'site')).toBe('rgb(251, 70, 76)');
+    expect(await linkColour(page, 'Target')).toBe('rgb(251, 72, 78)');
+    expect(await linkColour(page, 'site')).toBe('rgb(251, 72, 78)');
   });
 
   test('the default option goes back to the accent', async ({ page, vault }) => {
@@ -464,7 +469,7 @@ test.describe('the Link colour setting (#dssv5666)', () => {
     await openPage(page, 'Links');
     expect(await linkColour(page, 'Target')).toBe('rgb(8, 109, 221)');
     await openSettings(page);
-    await expect(page.getByTestId('settings-link-color-blue')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('settings-link-color-blue')).toHaveAttribute('aria-checked', 'true');
     await page.getByTestId('settings-link-color-default').click();
     await page.keyboard.press('Escape');
     expect(await linkColour(page, 'Target')).not.toBe('rgb(8, 109, 221)');
