@@ -1442,15 +1442,24 @@ function ValueCell(props: {
         if (props.onSelectCell) event.preventDefault();
       }}
       onClick={() => {
-        // The grid's click selects the cell, even a read-only one (arrows and Copy still work);
-        // typing replaces the value (spec §4).
+        // A read-only cell can still be selected (arrows and Copy work).
+        if (!editable) {
+          props.onSelectCell?.(row.id, props.col);
+          return;
+        }
+        // Ruling on the 1.0 hunt: text and number cells only select on a click (typing
+        // replaces, Enter or a double-click edits); Select, date and the other picker
+        // cells open their picker at once, as before and as in Notion.
+        const clickSelects = !select && (column.type === "text" || column.type === "number") && !!props.onSelectCell;
+        if (!clickSelects && props.onRequestEdit) {
+          props.onRequestEdit(row.id, props.col);
+          return;
+        }
         if (props.onSelectCell) {
           props.onSelectCell(row.id, props.col);
           return;
         }
-        if (!editable) return;
-        if (props.onRequestEdit) props.onRequestEdit(row.id, props.col);
-        else setEditing(true);
+        setEditing(true);
       }}
       onDoubleClick={() => {
         if (!editable) return;

@@ -25,7 +25,7 @@ A row's values are the note's [properties](properties-tags-templates.md), at the
 
 **Add rows:** the last line of the table says **Type a name…**. Type a name and press **Enter** to add a row and start the next one, or **Tab** to add it and go on to its next column.
 
-**Move around and edit:** click a cell, or use the arrow keys, to make it the *active cell* (it has an outline). A click only selects it: the value stays until you type over it. **Enter** or a double-click opens the value to edit at the end.
+**Move around and edit:** click a cell, or use the arrow keys, to make it the *active cell* (it has an outline). A click on a text or number cell only selects it: the value stays until you type over it. **Enter** or a double-click opens the value to edit at the end; a Select or date cell opens its picker on a click.
 
 | Key | What it does |
 |---|---|

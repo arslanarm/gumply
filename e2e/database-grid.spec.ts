@@ -143,6 +143,37 @@ test('Tab from a clicked checkbox moves through the grid (the next row\'s Name),
   await expect(page.getByTestId('base-grid-cell')).toHaveAttribute('data-active', /^People\/Ann\|.*role$/);
 });
 
+test('a click selects a text or number cell, but opens a Select cell\'s picker (1.0 hunt ruling)', async ({ page, request, vault }) => {
+  void vault;
+  await writeVault(request, {
+    'People.base':
+      'gumply:\n  rows: People\nfilters:\n  and:\n    - file.folder == "People"\nproperties:\n  note.stage:\n    gumplyType: select\n    gumplyOptions:\n      - value: Todo\n        color: gray\nviews:\n  - type: table\n    name: Table\n    order:\n      - file.name\n      - role\n      - age\n      - stage\n',
+    'People/Ann.md': '---\nrole: Cook\nage: 30\nstage: Todo\n---\nAnn\n',
+  });
+  await openPeople(page, ['Ann']);
+  const cell = page.getByTestId('base-grid-cell');
+  const row = page.getByTestId('base-row-People/Ann');
+
+  // Text: click selects (no editor); typing replaces the value.
+  await row.locator('[data-grid-col]').nth(1).click();
+  await expect(cell).toBeFocused();
+  await expect(page.getByTestId('base-cell-editor-People/Ann-note.role')).toHaveCount(0);
+  await page.keyboard.type('Chef');
+  await expect(cell).toHaveValue('Chef');
+  await page.keyboard.press('Escape');
+
+  // Number: the same.
+  await row.locator('[data-grid-col]').nth(2).click();
+  await expect(cell).toBeFocused();
+  await page.keyboard.type('42');
+  await expect(cell).toHaveValue('42');
+  await page.keyboard.press('Escape');
+
+  // Select: a click opens its picker at once.
+  await row.locator('[data-grid-col]').nth(3).click();
+  await expect(page.getByTestId('base-select-picker')).toBeVisible();
+});
+
 test('"+" at the end of the header adds a property column; a key typed elsewhere keeps its type', async ({ page, request, vault }) => {
   void vault;
   await writeVault(request, { ...PEOPLE, 'Elsewhere.md': '---\nstarted: 2026-01-05\n---\nNot a row\n' });
