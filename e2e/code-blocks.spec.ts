@@ -214,3 +214,61 @@ test('ArrowRight at the end of the last code block makes a paragraph below (#jnk
   await expect(page.getByTestId('editor-content').locator('p').last()).toHaveText('right');
   await expect(block).toContainText('const x = 1;');
 });
+
+test('ArrowRight at the end of a mermaid source stays in the block (#jnk3tsbw)', async ({ page, vault }) => {
+  const [doc] = await vault.seed([{ title: 'Mermaid right', content: '```mermaid\nflowchart LR\n  A --> B\n```' }]);
+  await page.goto(`/#/${doc!.id}`);
+  const block = page.getByTestId('code-block');
+  await expect(block.getByTestId('mermaid-diagram').locator('svg')).toBeVisible({ timeout: 10_000 });
+  await block.getByTestId('mermaid-diagram').click();
+  const pre = block.locator('pre');
+  await expect(pre).toBeVisible();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.type('%%x');
+  await expect(pre).toContainText('%%x');
+  await expect(page.getByTestId('editor-content').locator('p')).toHaveCount(0);
+});
+
+test('ArrowRight at the end of a code block inside a callout moves on after it (#jnk3tsbw)', async ({ page, vault }) => {
+  const content = '> [!example] With code\n> ```js\n> const x = 1;\n> ```\n\nNext';
+  const [doc] = await vault.seed([{ title: 'Callout code', content }]);
+  await page.goto(`/#/${doc!.id}`);
+  const block = page.getByTestId('code-block');
+  await expect(block).toContainText('const x = 1;');
+  await block.getByText('const x = 1;').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.type('x');
+  await expect(page.getByTestId('callout')).toContainText('const x = 1;');
+  // No empty paragraph was made inside the callout; the native move reached "Next".
+  await expect(page.getByTestId('callout').locator('p')).toHaveCount(0);
+  await expect(page.getByTestId('editor-content')).toContainText('xNext');
+});
+
+test('ArrowRight inside a code line moves one character and does not leave (#jnk3tsbw)', async ({ page, vault }) => {
+  const [doc] = await vault.seed([{ title: 'Mid code', content: '```js\nconst x = 1;\n```' }]);
+  await page.goto(`/#/${doc!.id}`);
+  const block = page.getByTestId('code-block');
+  await expect(block).toContainText('const x = 1;');
+  await block.getByText('const x = 1;').click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.type('Z');
+  await expect(block).toContainText('cZonst x = 1;');
+  await expect(page.getByTestId('editor-content').locator('p')).toHaveCount(0);
+});
+
+test('ArrowRight with a selection at the end collapses it and does not leave (#jnk3tsbw)', async ({ page, vault }) => {
+  const [doc] = await vault.seed([{ title: 'Selected end', content: '```js\nconst x = 1;\n```' }]);
+  await page.goto(`/#/${doc!.id}`);
+  const block = page.getByTestId('code-block');
+  await expect(block).toContainText('const x = 1;');
+  await block.getByText('const x = 1;').click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.press('Shift+ArrowLeft');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.type('x');
+  await expect(block).toContainText('const x = 1;x');
+  await expect(page.getByTestId('editor-content').locator('p')).toHaveCount(0);
+});

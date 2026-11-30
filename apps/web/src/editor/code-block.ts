@@ -175,16 +175,15 @@ export const NotionCodeBlock = CodeBlock.extend({
         const { selection, doc } = state;
         const { $from, empty } = selection;
         if (!empty || $from.parent.type !== this.type) return false;
-        if ($from.parentOffset !== $from.parent.nodeSize - 2) return false;
+        // A mermaid block renders its diagram; its source is a deliberate mode
+        // (Escape/F2). ArrowRight must not leave it, as Escape below doesn't.
+        if (findLanguage(String($from.parent.attrs.language ?? ""))?.id === "mermaid") return false;
+        if ($from.parentOffset !== $from.parent.content.size) return false;
         const after = $from.after();
         if (after === undefined) return false;
-        const nodeAfter = doc.nodeAt(after);
-        if (nodeAfter) {
-          return editor.commands.command(({ tr }) => {
-            tr.setSelection(Selection.near(doc.resolve(after)));
-            return true;
-          });
-        }
+        // Inside a callout, column or list item, let the native move go to what
+        // follows the container; only exit when nothing follows anywhere.
+        if (Selection.findFrom(doc.resolve(after), 1, true)) return false;
         return editor.commands.exitCode();
       },
       // A deliberate keyboard route to the block's toolbar: Esc focuses the
