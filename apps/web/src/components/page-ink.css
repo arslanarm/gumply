@@ -1,0 +1,153 @@
+/* Ink over a note page (#u5biwz4b step 2). The palette mirrors the board's
+   JSON Canvas presets; the default follows the theme's text colour. */
+
+:root {
+  --page-ink-default: var(--text);
+  --page-ink-c1: #e5484d;
+  --page-ink-c2: #e8730c;
+  --page-ink-c3: #c99a00;
+  --page-ink-c4: #2f9e5b;
+  --page-ink-c5: #0e9bb0;
+  --page-ink-c6: #8b5cf6;
+}
+
+:root[data-theme="dark"] {
+  --page-ink-c1: #ff7a7a;
+  --page-ink-c2: #ffa257;
+  --page-ink-c3: #f2c94c;
+  --page-ink-c4: #52c98e;
+  --page-ink-c5: #4cc9de;
+  --page-ink-c6: #ab8ffb;
+}
+
+.editor-host {
+  position: relative;
+}
+
+/* A floating toolbar at the content area's bottom-right (where the board keeps
+   its zoom chrome), so it never covers the note's text while scrolling. */
+.page-ink-toolbar-anchor {
+  position: fixed;
+  right: 1.5rem;
+  bottom: 1.25rem;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.page-ink-toolbar {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 2px 8px rgb(15 15 15 / 10%);
+}
+
+.page-ink-button {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.page-ink-button:hover {
+  background: var(--hover);
+}
+
+.page-ink-button.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.page-ink-divider {
+  width: 1px;
+  height: 20px;
+  margin: 0 2px;
+  background: var(--border);
+}
+
+.page-ink-colors,
+.page-ink-widths {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.page-ink-swatch {
+  width: 20px;
+  height: 20px;
+  margin: 0 1px;
+  border-radius: 50%;
+  border: 2px solid var(--panel);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 22%, transparent);
+  cursor: pointer;
+}
+
+.page-ink-swatch:hover {
+  transform: scale(1.1);
+}
+
+.page-ink-swatch.is-default {
+  background: linear-gradient(135deg, var(--text) 0 50%, var(--panel) 50% 100%);
+}
+
+.page-ink-swatch.is-active {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.page-ink-width {
+  width: 28px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.page-ink-width:hover {
+  background: var(--hover);
+}
+
+.page-ink-width.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.page-ink-width > span {
+  display: block;
+  width: 18px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.page-ink-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.page-ink-layer.is-active {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+
+.page-ink-svg {
+  display: block;
+  pointer-events: none;
+}
+
+.page-ink-live {
+  opacity: 0.85;
+}

@@ -24,6 +24,7 @@ import type {
   LinkMentionsInput,
   LinkMentionsResult,
   PageMentions,
+  PageInkDocument,
   Page,
   PageId,
   PageMeta,
@@ -256,6 +257,7 @@ function exitPut<T>(path: string, body: unknown): Promise<T> | null {
 }
 const boardPath = (id: PageId): string => `/boards/${encodeURIComponent(id)}`;
 const basePath = (id: PageId): string => `/bases/${encodeURIComponent(id)}`;
+const inkPath = (id: PageId): string => `/ink/${encodeURIComponent(id)}`;
 
 /** spec/api-bases: a database view file (`meta.kind === "base"`). `error`: its YAML can't be read. */
 export interface BaseDocument {
@@ -402,6 +404,13 @@ export const api = {
 
   /** v1.21 (C1, spec/api-mentions): pages mentioning this one as plain text. */
   mentions: (id: PageId): Promise<PageMentions[]> => request(`${pagePath(id)}/mentions`),
+
+  /** plan/page-ink: a note's strokes (kept in `.gumply/ink/`, never in the `.md`). */
+  ink: (id: PageId): Promise<PageInkDocument> =>
+    request<{ ink: PageInkDocument }>(inkPath(id)).then((result) => result.ink),
+
+  saveInk: (id: PageId, ink: PageInkDocument): Promise<PageInkDocument> =>
+    mutate(() => request<{ ink: PageInkDocument }>(inkPath(id), { method: "PUT", body: JSON.stringify({ ink }) }).then((result) => result.ink)),
 
   /** Turn mentions of page `id` in `input.source` into links (conditional, D22). */
   linkMentions: (id: PageId, input: LinkMentionsInput): Promise<LinkMentionsResult> =>

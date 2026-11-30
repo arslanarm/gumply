@@ -50,6 +50,7 @@ import { ColorMarks } from "../editor/color.js";
 import { LinkShortcut } from "../editor/formatting.js";
 import { SelectionToolbar } from "./SelectionToolbar.js";
 import { EditorContextMenu } from "./EditorContextMenu.js";
+import { PageInk } from "./PageInk.js";
 import type { EmojiEntry } from "../lib/emoji/data.js";
 import { MarkdownLink } from "../editor/link.js";
 import {
@@ -1206,6 +1207,7 @@ export function Editor({
 
   return (
     <div className={`editor-host${readOnly ? " is-read-only" : ""}`}>
+      {editor ? <PageInk pageId={page.id} editor={editor} readOnly={readOnly} /> : null}
       <input
         ref={fileInputRef}
         type="file"

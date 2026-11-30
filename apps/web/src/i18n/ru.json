@@ -232,7 +232,12 @@
     "waitingForServer": "Страница откроется, как только локальный сервер Gumply снова заработает.",
     "conflictKeptLinks": "Ваш текст сохранён, ссылка на «{{title}}» обновлена.",
     "conflictKeptLinksMany": "Ваш текст сохранён, ссылки на «{{title}}» обновлены.",
-    "conflictKeptLinksUntitled": "Ваш текст сохранён, ссылки обновлены."
+    "conflictKeptLinksUntitled": "Ваш текст сохранён, ссылки обновлены.",
+    "ink": {
+      "title": "Рисование",
+      "pen": "Перо",
+      "eraser": "Ластик"
+    }
   },
   "empty": {
     "noPages": "Страниц пока нет.",
