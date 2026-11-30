@@ -42,5 +42,4 @@ describe("the Link colour setting (#dssv5666)", () => {
     applyLinkColor(null, root);
     expect(root.dataset.linkColor).toBeUndefined();
   });
-
 });

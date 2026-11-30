@@ -141,7 +141,9 @@ export function SettingsMenu({
       <span className="settings-label" id="settings-link-color-label">
         {t("settings.linkColor.title")}
       </span>
-      <div className="settings-colors" role="radiogroup" aria-labelledby="settings-link-color-label">
+      {/* Plain pressed buttons: 10 swatches as separate Tab stops, no roving-tabindex radiogroup
+          (a radio group's arrows must move the choice, which these don't). */}
+      <div className="settings-colors" role="group" aria-labelledby="settings-link-color-label">
         {([null, ...COLOR_NAMES] as LinkColor[]).map((name) => {
           const selected = linkColor === name;
           const label = name
@@ -151,8 +153,7 @@ export function SettingsMenu({
             <button
               key={name ?? "default"}
               type="button"
-              role="radio"
-              aria-checked={selected}
+              aria-pressed={selected}
               className={`color-swatch${selected ? " is-selected" : ""}`}
               aria-label={label}
               data-tooltip={label}

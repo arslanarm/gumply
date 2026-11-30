@@ -435,7 +435,7 @@ test.describe('the Link colour setting (#dssv5666)', () => {
     expect(await linkColour(page, 'Target')).toBe(await linkColour(page, 'site'));
 
     await openSettings(page);
-    await expect(page.getByTestId('settings-link-color-default')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('settings-link-color-default')).toHaveAttribute('aria-pressed', 'true');
     await page.getByTestId('settings-link-color-red').click();
     await page.keyboard.press('Escape');
     expect(await linkColour(page, 'Target')).toBe('rgb(233, 49, 71)');
@@ -450,7 +450,7 @@ test.describe('the Link colour setting (#dssv5666)', () => {
     await expect(page.getByTestId('editor-content')).toContainText('site');
     expect(await linkColour(page, 'Target')).toBe('rgb(233, 49, 71)');
     await openSettings(page);
-    await expect(page.getByTestId('settings-link-color-red')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('settings-link-color-red')).toHaveAttribute('aria-pressed', 'true');
     // Dark theme: the palette follows it.
     await page.getByTestId('settings-theme-dark').click();
     await page.keyboard.press('Escape');
@@ -464,7 +464,7 @@ test.describe('the Link colour setting (#dssv5666)', () => {
     await openPage(page, 'Links');
     expect(await linkColour(page, 'Target')).toBe('rgb(8, 109, 221)');
     await openSettings(page);
-    await expect(page.getByTestId('settings-link-color-blue')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('settings-link-color-blue')).toHaveAttribute('aria-pressed', 'true');
     await page.getByTestId('settings-link-color-default').click();
     await page.keyboard.press('Escape');
     expect(await linkColour(page, 'Target')).not.toBe('rgb(8, 109, 221)');
