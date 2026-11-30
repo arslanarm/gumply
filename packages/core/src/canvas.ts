@@ -23,8 +23,8 @@ export type CanvasEnd = "none" | "arrow";
 export const CANVAS_PRESET_COLORS = ["1", "2", "3", "4", "5", "6"] as const;
 export type CanvasPresetColor = (typeof CANVAS_PRESET_COLORS)[number];
 
-export type GumplyShape = "rect" | "rounded" | "ellipse" | "diamond";
-export const GUMPLY_SHAPES: readonly GumplyShape[] = ["rect", "rounded", "ellipse", "diamond"];
+export type GumplyShape = "rect" | "rounded" | "ellipse" | "diamond" | "triangle" | "star" | "hexagon" | "arrow";
+export const GUMPLY_SHAPES: readonly GumplyShape[] = ["rect", "rounded", "ellipse", "diamond", "triangle", "star", "hexagon", "arrow"];
 
 /** One ink sample: `[x, y, pressure]`, relative to the node's x/y. */
 export type InkPoint = [number, number, number];

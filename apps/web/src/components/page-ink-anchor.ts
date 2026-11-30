@@ -6,6 +6,7 @@
  */
 import type { PageInkRange } from "@gumply/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { Mapping } from "@tiptap/pm/transform";
 
 export interface InkBlock {
   /** The block's top-left in the ink layer's coordinates. */
@@ -15,28 +16,34 @@ export interface InkBlock {
   text: string;
 }
 
-/** The block a stroke belongs to: its stored index while the text still matches, else the text. */
-export function matchBlock(blocks: readonly InkBlock[], range: PageInkRange | undefined): InkBlock | null {
+/** The index of the block a stroke belongs to: its stored index while the text matches, else the nearest same text. */
+export function matchBlockIndex(blocks: readonly InkBlock[], range: PageInkRange | undefined): number | null {
   if (!range || range.blockIndex === undefined) return null;
   const at = blocks[range.blockIndex];
-  if (at && (range.blockText === undefined || at.text === range.blockText)) return at;
+  if (at && (range.blockText === undefined || at.text === range.blockText)) return range.blockIndex;
   if (range.blockText !== undefined) {
     // Repeated lines and empty paragraphs share text: pick the one nearest the
     // stored index, not the first match anywhere in the note.
-    let best: InkBlock | null = null;
+    let best: number | null = null;
     let bestDistance = Infinity;
     for (let index = 0; index < blocks.length; index += 1) {
       const block = blocks[index];
       if (!block || block.text !== range.blockText) continue;
-      const distance = Math.abs(index - (range.blockIndex ?? 0));
+      const distance = Math.abs(index - range.blockIndex);
       if (distance < bestDistance) {
-        best = block;
+        best = index;
         bestDistance = distance;
       }
     }
     if (best !== null) return best;
   }
   return null;
+}
+
+/** The block a stroke belongs to. */
+export function matchBlock(blocks: readonly InkBlock[], range: PageInkRange | undefined): InkBlock | null {
+  const index = matchBlockIndex(blocks, range);
+  return index === null ? null : (blocks[index] ?? null);
 }
 
 /** How far a stroke moves when its block moved (none when it has no anchor). */
@@ -57,4 +64,73 @@ export function startOfChild(doc: ProseMirrorNode, index: number): number {
   let pos = 0;
   for (let child = 0; child < index; child += 1) pos += doc.child(child).nodeSize;
   return pos;
+}
+
+/** The plain offset inside the top-level block at `blockStart` for a document position. */
+export function plainOffsetOf(doc: ProseMirrorNode, blockStart: number, pos: number): number {
+  const node = doc.nodeAt(blockStart);
+  if (!node) return 0;
+  const end = blockStart + node.nodeSize;
+  const clamped = Math.max(blockStart, Math.min(pos, end));
+  return doc.textBetween(blockStart, clamped, "", "").length;
+}
+
+/** The document position inside the top-level block at `blockStart` for a plain offset. */
+export function pmPosForOffset(doc: ProseMirrorNode, blockStart: number, offset: number): number {
+  const node = doc.nodeAt(blockStart);
+  if (!node) return blockStart;
+  let remaining = Math.max(0, offset);
+  let found: number | null = null;
+  doc.nodesBetween(blockStart, blockStart + node.nodeSize, (child, pos) => {
+    if (found !== null) return false;
+    if (!child.isText) return true;
+    const text = child.text ?? "";
+    // At a node boundary, continue into the next text node: in a list that is
+    // the next item's line, not the end of the previous one.
+    if (remaining < text.length) {
+      found = pos + remaining;
+      return false;
+    }
+    remaining -= text.length;
+    return true;
+  });
+  return found ?? blockStart + 1 + node.textContent.length;
+}
+
+/**
+ * Keep a stored text range on the same words through one ProseMirror change.
+ * The positions go through `mapping` with assoc 1 / -1, then become plain
+ * offsets again. A range whose text was deleted is clamped to the block.
+ */
+export function remapRange(
+  before: ProseMirrorNode,
+  after: ProseMirrorNode,
+  mapping: Mapping,
+  range: PageInkRange,
+): Partial<PageInkRange> | null {
+  if (range.blockIndex === undefined || range.from === undefined || range.to === undefined) return null;
+  // Resolve a stale index with the renderer's single matcher. If nothing
+  // matches, leave the range untouched rather than rewrite it.
+  const blocks = Array.from({ length: before.childCount }, (_, index) => ({
+    left: 0,
+    top: 0,
+    text: (before.child(index).textContent ?? "").slice(0, 200),
+  }));
+  const index = matchBlockIndex(blocks, range);
+  if (index === null) return null;
+  const oldStart = startOfChild(before, index);
+  const start = mapping.map(pmPosForOffset(before, oldStart, range.from), 1);
+  const end = mapping.map(pmPosForOffset(before, oldStart, range.to), -1);
+  const newIndex = topLevelIndex(after, start);
+  if (newIndex === null) return null;
+  const newStart = startOfChild(after, newIndex);
+  const text = after.child(newIndex).textContent ?? "";
+  let from = Math.min(plainOffsetOf(after, newStart, start), text.length);
+  let to = Math.min(plainOffsetOf(after, newStart, end), text.length);
+  if (from > to) [from, to] = [to, from];
+  return {
+    blockIndex: newIndex,
+    blockText: text.slice(0, 200),
+    ...(to > from ? { from, to, text: text.slice(from, to) } : {}),
+  };
 }

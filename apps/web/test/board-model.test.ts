@@ -58,6 +58,9 @@ describe("factories", () => {
       kind: "shape",
       shape: "ellipse",
     });
+    for (const shape of ["triangle", "star", "hexagon", "arrow"] as const) {
+      expect(createShape({ x: 0, y: 0, width: 1, height: 1 }, shape).gumply).toEqual({ kind: "shape", shape });
+    }
     // Real Obsidian writes a group's label after its geometry and colour.
     expect(Object.keys(createFrame({ x: 0, y: 0, width: 1, height: 1 }, "F", "2")).slice(2)).toEqual([
       "x",

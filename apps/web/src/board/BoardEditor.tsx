@@ -290,6 +290,10 @@ const SHAPES: readonly { shape: GumplyShape; readonly label: string }[] = [
   { shape: "rounded", get label() { return t("board.shapes.rounded"); } },
   { shape: "ellipse", get label() { return t("board.shapes.ellipse"); } },
   { shape: "diamond", get label() { return t("board.shapes.diamond"); } },
+  { shape: "triangle", get label() { return t("board.shapes.triangle"); } },
+  { shape: "star", get label() { return t("board.shapes.star"); } },
+  { shape: "hexagon", get label() { return t("board.shapes.hexagon"); } },
+  { shape: "arrow", get label() { return t("board.shapes.arrow"); } },
 ];
 
 function ToolButton({ active, icon, label, keys, onClick, disabled, testId, children }: {

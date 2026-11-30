@@ -306,6 +306,8 @@ export const TextNode = memo(function TextNode({ id, data, selected }: BoardNode
   );
 });
 
+const fmtPoint = (value: number): number => Math.round(value * 100) / 100;
+
 function ShapeOutline({ shape, width, height }: { shape: GumplyShape; width: number; height: number }) {
   const inset = 1;
   const w = Math.max(1, width - inset * 2);
@@ -322,6 +324,47 @@ function ShapeOutline({ shape, width, height }: { shape: GumplyShape; width: num
       break;
     case "rounded":
       outline = <rect x={inset} y={inset} width={w} height={h} rx={Math.min(18, w / 4, h / 4)} />;
+      break;
+    case "triangle":
+      outline = <polygon points={`${width / 2},${inset} ${width - inset},${height - inset} ${inset},${height - inset}`} />;
+      break;
+    case "hexagon": {
+      const points = Array.from({ length: 6 }, (_, index) => {
+        const angle = (Math.PI / 3) * index;
+        const x = width / 2 + (w / 2) * Math.cos(angle);
+        const y = height / 2 + (h / 2) * Math.sin(angle);
+        return `${fmtPoint(x)},${fmtPoint(y)}`;
+      });
+      outline = <polygon points={points.join(" ")} />;
+      break;
+    }
+    case "star": {
+      const points = Array.from({ length: 10 }, (_, index) => {
+        const angle = -Math.PI / 2 + (Math.PI / 5) * index;
+        const radius = index % 2 === 0 ? 1 : 0.45;
+        const x = width / 2 + (w / 2) * radius * Math.cos(angle);
+        const y = height / 2 + (h / 2) * radius * Math.sin(angle);
+        return `${fmtPoint(x)},${fmtPoint(y)}`;
+      });
+      outline = <polygon points={points.join(" ")} />;
+      break;
+    }
+    case "arrow":
+      outline = (
+        <polygon
+          points={[
+            [inset, height * 0.32],
+            [width * 0.6, height * 0.32],
+            [width * 0.6, inset],
+            [width - inset, height / 2],
+            [width * 0.6, height - inset],
+            [width * 0.6, height * 0.68],
+            [inset, height * 0.68],
+          ]
+            .map(([x, y]) => `${fmtPoint(x ?? 0)},${fmtPoint(y ?? 0)}`)
+            .join(" ")}
+        />
+      );
       break;
     default:
       outline = <rect x={inset} y={inset} width={w} height={h} rx={2} />;

@@ -169,7 +169,10 @@ describe("node kinds and Gumply extras", () => {
     expect(ink?.kind === "ink" && ink.points.length).toBe(4);
 
     const base = { id: "x", type: "text" as const, text: "t", x: 0, y: 0, width: 1, height: 1 };
-    expect(canvasNodeKind({ ...base, gumply: { kind: "shape", shape: "hexagon" } as never })).toBe("text");
+    expect(canvasNodeKind({ ...base, gumply: { kind: "shape", shape: "octagon" } as never })).toBe("text");
+    for (const shape of ["triangle", "star", "hexagon", "arrow"]) {
+      expect(canvasNodeKind({ ...base, gumply: { kind: "shape", shape } })).toBe("shape");
+    }
     expect(canvasNodeKind({ ...base, gumply: { kind: "ink", points: [["a", 1]], width: 2 } as never })).toBe("text");
     expect(canvasNodeKind({ ...base, gumply: { kind: "ink", points: [[1, 2]], width: 2 } })).toBe("ink");
     expect(canvasNodeKind({ ...base, gumply: { kind: "laser" } as never })).toBe("text");

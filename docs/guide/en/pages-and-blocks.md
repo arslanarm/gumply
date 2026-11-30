@@ -69,6 +69,10 @@ Paste text copied from Word or Google Docs and its lists stay lists, nested ones
 
 Choose the pen at the bottom of the page (or press `P`), pick a colour and width, and draw anywhere over the text. The eraser removes whole strokes; `Esc` goes back to typing. The drawing is kept beside the note in the vault's `.gumply` folder, so the Markdown itself is untouched, and ink has its own undo while the pen is on. **Export and print leave drawings out in this version.**
 
+Underlines and circles stay on their words when the text moves or is edited.
+
+If you delete underlined words and then undo, the mark stays near its paragraph rather than on the restored words.
+
 ## Give a page a look
 
 Hover the title to add an **icon** (an emoji), a **cover** (a vault image, a colour or a gradient) or a **background** tint. They're stored as properties in the page's frontmatter.

@@ -49,11 +49,11 @@ describe("page ink document", () => {
           id: "s",
           width: 4,
           points: [[0, 0]],
-          range: { blockIndex: 2, blockText: "Second", anchorX: 12.5, anchorY: 40 },
+          range: { blockIndex: 2, blockText: "Second", anchorX: 12.5, anchorY: 40, charX: 3.5, charY: 40 },
         },
       ],
     });
-    expect(ink.strokes[0]?.range).toEqual({ blockIndex: 2, blockText: "Second", anchorX: 12.5, anchorY: 40 });
+    expect(ink.strokes[0]?.range).toEqual({ blockIndex: 2, blockText: "Second", anchorX: 12.5, anchorY: 40, charX: 3.5, charY: 40 });
     const none = parsePageInk({ strokes: [{ id: "s", width: 4, points: [[0, 0]], range: {} }] });
     expect(none.strokes[0]?.range).toBeUndefined();
   });
