@@ -139,8 +139,10 @@ export function isBareUrl(mark: Mark, parent: PMNode, index: number): boolean {
   // #dssv5666: an angle autolink has nowhere to put a mark that serializes inside it: the bare form
   // writes `<` + the span + `>`, i.e. `<<span>https://x</span>>`. Fall back to `[text](href)` when
   // another mark ranks after the link (MarkType.rank: lower opens first, so a higher rank is
-  // inside). A bracket-less URL is left alone: a colour span around it reads back as the colour
-  // wrapping the link (markdown-it linkifies inside the span), so its bytes stay as they are.
+  // inside). Bold, italic, strike and highlight all rank after `link` (Link's priority is 1000), so
+  // `<…>` cannot be kept around one of them: it would need that mark to open outside the link. A
+  // bracket-less URL is left alone: a colour span around it reads back as the colour wrapping the
+  // link (markdown-it linkifies inside the span), so its bytes stay as they are.
   if (mark.attrs.autolink && content.marks.some((other) => other.type.rank > mark.type.rank)) return false;
   return (
     (href === text && /^https?:\/\//i.test(text)) ||
