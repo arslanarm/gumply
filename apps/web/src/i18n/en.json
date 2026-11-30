@@ -223,7 +223,9 @@
       "title": "Ink",
       "pen": "Pen",
       "eraser": "Eraser",
-      "saveFailed": "Ink not saved"
+      "saveFailed": "Ink not saved",
+      "shapes": "Shapes",
+      "fill": "Fill"
     }
   },
   "empty": {
@@ -566,7 +568,8 @@
       "triangle": "Triangle",
       "star": "Star",
       "hexagon": "Hexagon",
-      "arrow": "Arrow"
+      "arrow": "Arrow",
+      "line": "Line"
     },
     "addPage": "Add page",
     "addPageEllipsis": "Add page…",

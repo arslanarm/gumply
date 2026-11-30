@@ -160,3 +160,25 @@
 .page-ink-live {
   opacity: 0.85;
 }
+
+.page-ink-shape-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 2px 8px rgb(15 15 15 / 10%);
+}
+
+.page-ink-fill {
+  width: auto;
+  padding: 0 8px;
+  font-size: 0.72rem;
+  white-space: nowrap;
+}

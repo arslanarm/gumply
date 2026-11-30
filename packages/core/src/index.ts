@@ -225,11 +225,18 @@ export {
   emptyPageInk,
   MAX_PAGE_INK_BYTES,
   PAGE_INK_VERSION,
+  PAGE_SHAPE_KINDS,
+  pageInkArrowOutline,
+  pageInkLineOutline,
+  pageInkOutlineBounds,
+  pageInkShapeOutline,
   parsePageInk,
   serializePageInk,
   type PageInkDocument,
   type PageInkPoint,
   type PageInkRange,
+  type PageInkRect,
+  type PageShapeKind,
   type PageInkStroke,
 } from "./page-ink.js";
 export {

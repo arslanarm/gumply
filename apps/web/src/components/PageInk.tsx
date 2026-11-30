@@ -8,13 +8,25 @@
  */
 import type { Editor as TipTapEditor } from "@tiptap/react";
 import type { Transaction } from "@tiptap/pm/state";
-import { emptyPageInk, type PageInkDocument, type PageInkPoint, type PageInkRange, type PageInkStroke } from "@gumply/core";
+import {
+  emptyPageInk,
+  pageInkArrowOutline,
+  pageInkLineOutline,
+  pageInkOutlineBounds,
+  pageInkShapeOutline,
+  type PageInkDocument,
+  type PageInkPoint,
+  type PageInkRange,
+  type PageInkRect,
+  type PageInkStroke,
+  type PageShapeKind,
+} from "@gumply/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../api/client.js";
 import { PALETTE } from "../board/colors.js";
 import { BoardIcon } from "../board/icons.js";
 import { loadPenPref, PEN_WIDTHS, PEN_WIDTH_KEYS, savePenPref, type PenPref } from "../board/pen.js";
-import { t, useT } from "../i18n/index.js";
+import { t, useT, type MessageKey } from "../i18n/index.js";
 import { registerSaver } from "../lib/pending-saves.js";
 import {
   anchorDelta,
@@ -27,10 +39,26 @@ import {
   topLevelIndex,
   type InkBlock,
 } from "./page-ink-anchor.js";
+import { shapeHit, shapePoints } from "./page-ink-shape.js";
 import { isTypingTarget, layoutKey } from "../lib/shortcuts.js";
 import "./page-ink.css";
 
-type InkMode = "off" | "pen" | "eraser";
+type InkMode = "off" | "pen" | "eraser" | "shape";
+
+const PAGE_SHAPES: readonly {
+  shape: PageShapeKind;
+  icon: "rect" | "ellipse" | "diamond" | "triangle" | "star" | "arrow" | "minus";
+  labelKey: MessageKey;
+}[] = [
+  { shape: "rect", icon: "rect", labelKey: "board.shapes.rect" },
+  { shape: "ellipse", icon: "ellipse", labelKey: "board.shapes.ellipse" },
+  { shape: "diamond", icon: "diamond", labelKey: "board.shapes.diamond" },
+  { shape: "triangle", icon: "triangle", labelKey: "board.shapes.triangle" },
+  { shape: "star", icon: "star", labelKey: "board.shapes.star" },
+  { shape: "arrow", icon: "arrow", labelKey: "board.shapes.arrow" },
+  { shape: "line", icon: "minus", labelKey: "board.shapes.line" },
+];
+const PAGE_SHAPE_SET = new Set<string>(PAGE_SHAPES.map((item) => item.shape));
 type InkPath = (points: readonly (readonly number[])[], width: number, complete?: boolean) => string;
 
 const PRESET_INK: Record<string, string> = {
@@ -81,6 +109,10 @@ export function PageInk({ pageId, editor, readOnly = false }: {
   const [ink, setInk] = useState<PageInkDocument>(emptyPageInk);
   const [pen, setPen] = useState<PenPref>(() => loadPenPref(window.localStorage));
   const [mode, setMode] = useState<InkMode>("off");
+  const [shapeKind, setShapeKind] = useState<PageShapeKind>("rect");
+  const [fill, setFill] = useState(false);
+  const [shapeDraft, setShapeDraft] = useState<{ start: PageInkPoint; current: PageInkPoint; shift: boolean } | null>(null);
+  const shapeDraftRef = useRef<{ start: PageInkPoint; current: PageInkPoint; shift: boolean } | null>(null);
   const [live, setLive] = useState<PageInkPoint[] | null>(null);
   const liveRef = useRef<PageInkPoint[] | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -437,6 +469,10 @@ export function PageInk({ pageId, editor, readOnly = false }: {
       liveRef.current = null;
       setLive(null);
     }
+    if (mode !== "shape" && shapeDraftRef.current !== null) {
+      shapeDraftRef.current = null;
+      setShapeDraft(null);
+    }
     // Leaving the eraser (or the page) ends its gesture, keeping one undo step.
     const start = eraserStart.current;
     if (start !== null) {
@@ -460,6 +496,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     const [x, y] = point;
     const hits = inkRef.current.strokes.filter((stroke) => {
       const [dx, dy] = rangeDeltas.get(stroke.id) ?? anchorDelta(stroke.range, matchBlock(blocks, stroke.range));
+      if (stroke.kind === "shape" && stroke.shape && PAGE_SHAPE_SET.has(stroke.shape)) return shapeHit(stroke, x, y, dx, dy);
       return stroke.points.some(([px, py]) => Math.hypot(px + dx - x, py + dy - y) <= stroke.width / 2 + 5);
     });
     if (hits.length === 0) return;
@@ -467,6 +504,30 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     const next = { ...inkRef.current, strokes: inkRef.current.strokes.filter((stroke) => !gone.has(stroke.id)) };
     if (record) update(next);
     else applyInk(next);
+  };
+
+  /** The drag's end: square for box shapes, 45° steps for a line/arrow under Shift. */
+  const dragEnd = (draft: { start: PageInkPoint; current: PageInkPoint; shift: boolean }): PageInkPoint => {
+    const x1 = draft.start[0];
+    const y1 = draft.start[1];
+    let x2 = draft.current[0];
+    let y2 = draft.current[1];
+    if (!draft.shift) return [x2, y2];
+    if (shapeKind === "line" || shapeKind === "arrow") {
+      const length = Math.hypot(x2 - x1, y2 - y1);
+      const angle = Math.round(Math.atan2(y2 - y1, x2 - x1) / (Math.PI / 4)) * (Math.PI / 4);
+      return [x1 + Math.cos(angle) * length, y1 + Math.sin(angle) * length];
+    }
+    const size = Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1));
+    x2 = x1 + (x2 >= x1 ? size : -size);
+    y2 = y1 + (y2 >= y1 ? size : -size);
+    return [x2, y2];
+  };
+
+  const shapeBounds = (draft: { start: PageInkPoint; current: PageInkPoint; shift: boolean }): PageInkRect => {
+    const [x1, y1] = draft.start;
+    const [x2, y2] = dragEnd(draft);
+    return { x: Math.min(x1, x2), y: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) };
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
@@ -481,6 +542,12 @@ export function PageInk({ pageId, editor, readOnly = false }: {
       return;
     }
     event.currentTarget.setPointerCapture(event.pointerId);
+    if (mode === "shape") {
+      const draft = { start: point, current: point, shift: event.shiftKey };
+      shapeDraftRef.current = draft;
+      setShapeDraft(draft);
+      return;
+    }
     liveRef.current = [point];
     setLive([point]);
   };
@@ -489,6 +556,14 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     if (!drawable || mode === "off") return;
     if (mode === "eraser") {
       if (event.buttons === 1) eraseAt(localPoint(event), false);
+      return;
+    }
+    if (mode === "shape") {
+      const draft = shapeDraftRef.current;
+      if (!draft) return;
+      const next = { start: draft.start, current: localPoint(event), shift: event.shiftKey };
+      shapeDraftRef.current = next;
+      setShapeDraft(next);
       return;
     }
     const current = liveRef.current;
@@ -592,10 +667,25 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     let from = Infinity;
     let to = -Infinity;
     if (flat) {
-      // A flat stroke marks one line: aim ~10 px above its middle (underlines
-      // sit below the glyphs) and probe every sample at that same y.
-      const strokeY = layerRect.top + (minY + maxY) / 2 - 10;
-      const lineY = Math.max(blockRect.top + 1, Math.min(strokeY, blockRect.bottom - 1));
+      // A flat stroke marks one line. A strike sits on its middle; an underline
+      // sits below the glyphs, so aim ~10 px above the middle unless the exact
+      // middle already hits this block's line box.
+      const strokeCentreY = layerRect.top + (minY + maxY) / 2;
+      const clampY = (y: number) => Math.max(blockRect.top + 1, Math.min(y, blockRect.bottom - 1));
+      let lineY = clampY(strokeCentreY - 10);
+      const middle = sampled[Math.floor(sampled.length / 2)];
+      if (middle) {
+        const x = Math.max(blockRect.left + 1, Math.min(layerRect.left + middle[0], blockRect.right - 1));
+        const at = current.view.posAtCoords({ left: x, top: clampY(strokeCentreY) });
+        if (at && topLevelIndex(doc, at.pos) === blockIndex) {
+          try {
+            const coords = current.view.coordsAtPos(at.pos);
+            if (strokeCentreY >= coords.top - 2 && strokeCentreY <= coords.bottom + 2) lineY = clampY(strokeCentreY);
+          } catch {
+            // Keep the underline aim.
+          }
+        }
+      }
       for (const point of sampled) {
         const x = Math.max(blockRect.left + 1, Math.min(layerRect.left + point[0], blockRect.right - 1));
         const at = current.view.posAtCoords({ left: x, top: lineY });
@@ -638,6 +728,43 @@ export function PageInk({ pageId, editor, readOnly = false }: {
         pushCapped(undoStack.current, start);
         redoStack.current = [];
       }
+      return;
+    }
+    if (shapeDraftRef.current !== null) {
+      const draft = shapeDraftRef.current;
+      shapeDraftRef.current = null;
+      setShapeDraft(null);
+      event.currentTarget.releasePointerCapture?.(event.pointerId);
+      const end = dragEnd(draft);
+      let points: PageInkPoint[];
+      let rect: PageInkRect;
+      if (shapeKind === "line" || shapeKind === "arrow") {
+        if (Math.hypot(end[0] - draft.start[0], end[1] - draft.start[1]) < 3) return;
+        points = shapeKind === "line" ? pageInkLineOutline(draft.start, end) : pageInkArrowOutline(draft.start, end, pen.width);
+        rect = pageInkOutlineBounds(points);
+      } else {
+        rect = shapeBounds(draft);
+        if (rect.width < 3 || rect.height < 3) return;
+        points = pageInkShapeOutline(shapeKind, rect);
+      }
+      const layer = layerRef.current;
+      let range: PageInkRange | undefined;
+      if (layer) {
+        const layerRect = layer.getBoundingClientRect();
+        range = rangeAtPoint(layerRect.left + rect.x + rect.width / 2, layerRect.top + rect.y + rect.height / 2);
+      }
+      const stroke: PageInkStroke = {
+        id: strokeId(),
+        width: pen.width,
+        points,
+        kind: "shape",
+        shape: shapeKind,
+        rect,
+        ...(fill && shapeKind !== "line" ? { fill: true } : {}),
+        ...(range ? { range } : {}),
+        ...(pen.color ? { color: pen.color } : {}),
+      };
+      update({ ...inkRef.current, strokes: [...inkRef.current.strokes, stroke] });
       return;
     }
     const points = liveRef.current;
@@ -710,6 +837,46 @@ export function PageInk({ pageId, editor, readOnly = false }: {
                 <path d="M12 9l5-5 5 5-5 5" />
               </svg>
             </button>
+            <button
+              type="button"
+              className={`page-ink-button${mode === "shape" ? " is-active" : ""}`}
+              aria-label={t("page.ink.shapes")}
+              aria-pressed={mode === "shape"}
+              data-tooltip={t("page.ink.shapes")}
+              data-testid="page-ink-shape-tool"
+              onClick={() => setMode((current) => (current === "shape" ? "off" : "shape"))}
+            >
+              <BoardIcon name="shape" size={16} />
+            </button>
+            {mode === "shape" ? (
+              <div className="page-ink-shape-menu" role="group" aria-label={t("page.ink.shapes")} data-testid="page-ink-shape-menu">
+                {PAGE_SHAPES.map((item) => (
+                  <button
+                    key={item.shape}
+                    type="button"
+                    className={`page-ink-button${shapeKind === item.shape ? " is-active" : ""}`}
+                    aria-label={t(item.labelKey)}
+                    aria-pressed={shapeKind === item.shape}
+                    data-tooltip={t(item.labelKey)}
+                    data-testid={`page-ink-shape-${item.shape}`}
+                    onClick={() => setShapeKind(item.shape)}
+                  >
+                    <BoardIcon name={item.icon} size={16} />
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className={`page-ink-button page-ink-fill${fill ? " is-active" : ""}`}
+                  aria-label={t("page.ink.fill")}
+                  aria-pressed={fill}
+                  data-tooltip={t("page.ink.fill")}
+                  data-testid="page-ink-fill"
+                  onClick={() => setFill((current) => !current)}
+                >
+                  <BoardIcon name="fill" size={16} />
+                </button>
+              </div>
+            ) : null}
             {failed ? (
               <span className="page-ink-error" role="status" data-testid="page-ink-save-error">
                 {t("page.ink.saveFailed")}
@@ -767,8 +934,36 @@ export function PageInk({ pageId, editor, readOnly = false }: {
         <svg className="page-ink-svg" width="100%" height="100%" aria-hidden="true">
           {ink.strokes.map((stroke) => {
             const [dx, dy] = rangeDeltas.get(stroke.id) ?? anchorDelta(stroke.range, matchBlock(blocks, stroke.range));
+            const transform = dx === 0 && dy === 0 ? undefined : `translate(${dx} ${dy})`;
+            if (stroke.kind === "shape" && stroke.shape && PAGE_SHAPE_SET.has(stroke.shape)) {
+              const color = inkColor(stroke.color);
+              const points = shapePoints(stroke.points, dx, dy);
+              const common = {
+                stroke: color,
+                strokeWidth: stroke.width,
+                strokeLinecap: "round" as const,
+                strokeLinejoin: "round" as const,
+                "data-testid": "page-ink-shape",
+                "data-shape": stroke.shape,
+                "data-color": stroke.color ?? "default",
+              };
+              return (
+                <g key={stroke.id}>
+                  {stroke.shape === "line" ? (
+                    <polyline points={points} fill="none" {...common} />
+                  ) : (
+                    <polygon
+                      points={points}
+                      fill={stroke.fill ? color : "none"}
+                      fillOpacity={stroke.fill ? 0.22 : undefined}
+                      {...common}
+                    />
+                  )}
+                </g>
+              );
+            }
             return (
-              <g key={stroke.id} transform={dx === 0 && dy === 0 ? undefined : `translate(${dx} ${dy})`}>
+              <g key={stroke.id} transform={transform}>
                 <path
                   d={paths.get(stroke.id) ?? ""}
                   fill={inkColor(stroke.color)}
@@ -778,6 +973,20 @@ export function PageInk({ pageId, editor, readOnly = false }: {
               </g>
             );
           })}
+          {shapeDraft ? (() => {
+            const end = dragEnd(shapeDraft);
+            const points =
+              shapeKind === "line" || shapeKind === "arrow"
+                ? shapePoints(shapeKind === "line" ? pageInkLineOutline(shapeDraft.start, end) : pageInkArrowOutline(shapeDraft.start, end, pen.width))
+                : shapePoints(pageInkShapeOutline(shapeKind, shapeBounds(shapeDraft)));
+            const color = inkColor(pen.color);
+            const common = { stroke: color, strokeWidth: pen.width, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
+            return shapeKind === "line" ? (
+              <polyline points={points} fill="none" className="page-ink-live" {...common} />
+            ) : (
+              <polygon points={points} fill={fill ? color : "none"} fillOpacity={fill ? 0.22 : undefined} className="page-ink-live" {...common} />
+            );
+          })() : null}
           {live && live.length > 1 && inkPathFn ? (
             <path d={inkPathFn(live, pen.width, false)} fill={inkColor(pen.color)} className="page-ink-live" />
           ) : null}

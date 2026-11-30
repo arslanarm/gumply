@@ -27,7 +27,7 @@ async function readyLayer(page: Page) {
 async function inkOf(request: APIRequestContext, id: string) {
   const response = await request.get(`${API_URL}/api/ink/${enc(id)}`);
   expect(response.ok()).toBe(true);
-  return (await response.json()) as { ink: { strokes: Array<{ color?: string; width: number; range?: { blockIndex?: number; from?: number; to?: number; text?: string; charX?: number; charY?: number } }> } };
+  return (await response.json()) as { ink: { strokes: Array<{ color?: string; width: number; range?: { blockIndex?: number; from?: number; to?: number; text?: string; charX?: number; charY?: number }; kind?: string; shape?: string; fill?: boolean; points?: Array<[number, number]> }> } };
 }
 
 /** A word's box inside one paragraph: measure a DOM Range, not a block element. */
@@ -504,6 +504,34 @@ test("an underline under a middle line stays on that line's word", async ({ page
   await expect.poll(async () => (await inkOf(request, "Middle line ink")).ink.strokes[0]?.range?.text).toBe("thirteen");
 });
 
+test("a straight underline under line 1 of 3 stays on its word", async ({ page, request, vault }) => {
+  await vault.seed([
+    {
+      title: "First line ink",
+      content:
+        "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty\n",
+    },
+  ]);
+  await page.setViewportSize({ width: 520, height: 720 });
+  await openPage(page, "First line ink");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  const word = await textRect(page, "one");
+  const below = await textRect(page, "thirteen");
+  if (!word || !below) throw new Error("no words");
+  // The word is on the first line; there are two lines below it.
+  expect(below.y).toBeGreaterThan(word.y + 10);
+  const y = word.y + word.height + 4;
+  await page.mouse.move(word.x + 2, y);
+  await page.mouse.down();
+  for (let i = 0; i <= 16; i += 1) await page.mouse.move(word.x + 2 + (word.width - 4) * (i / 16), y);
+  await page.mouse.up();
+
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  // The probe's exact middle is still this line's word, not the line below.
+  await expect.poll(async () => (await inkOf(request, "First line ink")).ink.strokes[0]?.range?.text).toBe("one");
+});
+
 test("a stale blockIndex is re-found by its text before remapping", async ({ page, request, vault }) => {
   await vault.seed([{ title: "Stale range", content: "alpha beta gamma\n\nother words\n" }]);
   await openPage(page, "Stale range");
@@ -596,4 +624,87 @@ test("a wavy underline under a middle line still stays on its word", async ({ pa
 
   await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
   await expect.poll(async () => (await inkOf(request, "Wavy line ink")).ink.strokes[0]?.range?.text).toBe("thirteen");
+});
+
+test("a red star shape survives a reload", async ({ page, request, vault }) => {
+  await vault.seed([{ title: "Star ink", content: "Shapes on a page.\n" }]);
+  await openPage(page, "Star ink");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-shape-tool").click();
+  await page.getByTestId("page-ink-shape-star").click();
+  await page.getByTestId("page-ink-color-1").click();
+  await page.getByTestId("page-ink-fill").click();
+  const box = await layer.boundingBox();
+  if (!box) throw new Error("no ink layer");
+  await page.mouse.move(box.x + 60, box.y + 60);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 220, box.y + 190);
+  await page.mouse.up();
+
+  const shape = page.getByTestId("page-ink-shape");
+  await expect(shape).toHaveCount(1);
+  await expect(shape).toHaveAttribute("data-shape", "star");
+  await expect(shape).toHaveAttribute("data-color", "1");
+  await expect.poll(async () => {
+    const stroke = (await inkOf(request, "Star ink")).ink.strokes[0];
+    return { kind: stroke?.kind, shape: stroke?.shape, fill: stroke?.fill };
+  }).toEqual({ kind: "shape", shape: "star", fill: true });
+
+  await expect.poll(async () => (await inkOf(request, "Star ink")).ink.strokes[0]?.points?.length).toBe(11);
+
+  await page.reload();
+  await readyLayer(page);
+  await expect(page.getByTestId("page-ink-shape")).toHaveCount(1);
+  await expect(page.getByTestId("page-ink-shape")).toHaveAttribute("data-shape", "star");
+});
+
+test("a line follows a right-to-left upward drag", async ({ page, request, vault }) => {
+  await vault.seed([{ title: "Line ink", content: "A line.\n" }]);
+  await openPage(page, "Line ink");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-shape-tool").click();
+  await page.getByTestId("page-ink-shape-line").click();
+  const box = await layer.boundingBox();
+  if (!box) throw new Error("no ink layer");
+  const start = { x: box.x + 300, y: box.y + 200 };
+  const end = { x: box.x + 80, y: box.y + 60 };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(end.x, end.y);
+  await page.mouse.up();
+
+  await expect(page.getByTestId("page-ink-shape")).toHaveCount(1);
+  await expect(page.getByTestId("page-ink-shape")).toHaveAttribute("data-shape", "line");
+  await expect.poll(async () => {
+    const points = (await inkOf(request, "Line ink")).ink.strokes[0]?.points ?? [];
+    const first = points[0];
+    const last = points[points.length - 1];
+    return first && last ? { rightward: first[0] > last[0], upward: first[1] > last[1], count: points.length } : null;
+  }).toEqual({ rightward: true, upward: true, count: 2 });
+});
+
+test("a strikethrough through a middle-line word saves that word", async ({ page, request, vault }) => {
+  await vault.seed([
+    {
+      title: "Strike ink",
+      content:
+        "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty\n",
+    },
+  ]);
+  await page.setViewportSize({ width: 520, height: 720 });
+  await openPage(page, "Strike ink");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  const word = await textRect(page, "thirteen");
+  const below = await textRect(page, "twenty");
+  if (!word || !below) throw new Error("no words");
+  expect(below.y).toBeGreaterThan(word.y + 10);
+  const y = word.y + word.height / 2;
+  await page.mouse.move(word.x + 2, y);
+  await page.mouse.down();
+  for (let i = 0; i <= 16; i += 1) await page.mouse.move(word.x + 2 + (word.width - 4) * (i / 16), y);
+  await page.mouse.up();
+
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  await expect.poll(async () => (await inkOf(request, "Strike ink")).ink.strokes[0]?.range?.text).toBe("thirteen");
 });
