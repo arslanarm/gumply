@@ -116,6 +116,22 @@ export function lastParsedTableSources(): Array<string | null> {
   return lastTableSources;
 }
 
+/** A top-level paragraph or heading whose source can be reused while its node is untouched. */
+export interface ParsedBlockSource {
+  kind: "paragraph" | "heading";
+  source: string;
+}
+
+let lastBlockSources: ParsedBlockSource[] = [];
+
+/**
+ * #2e82b7a7: sources of the top-level paragraphs and headings of the last parse, in document
+ * order. A block without a source is re-serialized (raw blocks, edited blocks).
+ */
+export function lastParsedBlockSources(): ParsedBlockSource[] {
+  return lastBlockSources;
+}
+
 /**
  * Source of a table nested in a list item, dedented to its own column so it
  * can be written back inside the item or quote (prefixes are re-added by the
@@ -143,6 +159,7 @@ function rawBlocksRule(state: any): void {
   const tokens: any[] = state.tokens;
   const out: any[] = [];
   const tableSources: Array<string | null> = [];
+  const blockSources: ParsedBlockSource[] = [];
 
   // Open block containers above the current token. A block directly inside
   // columns (#8uqd657j) is written unindented, like a top-level one, so its
@@ -170,6 +187,10 @@ function rawBlocksRule(state: any): void {
 
     const kind = rawKind(tokens, i, source);
     if (token.type === "table_open" && !kind) tableSources.push(source);
+    // #2e82b7a7: a plain top-level paragraph/heading keeps its exact inline source byte for byte
+    // while its node object is unchanged; raw blocks keep their own source instead.
+    if (topLevel && !kind && token.type === "paragraph_open") blockSources.push({ kind: "paragraph", source });
+    if (topLevel && !kind && token.type === "heading_open") blockSources.push({ kind: "heading", source });
 
     if (!kind) {
       open.push(token.type);
@@ -187,6 +208,7 @@ function rawBlocksRule(state: any): void {
   }
   state.tokens = out;
   lastTableSources = tableSources;
+  lastBlockSources = blockSources;
 }
 
 /** A top-level (or column-level) paragraph that is a `$$…$$` math block (F1 previews share this rule). */

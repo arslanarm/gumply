@@ -396,3 +396,27 @@ test.describe('Markdown file links keep their bytes (#he3ed9uz)', () => {
     await expect(page.getByTestId('editor-content').locator('a', { hasText: 'rQ1' })).toHaveAttribute('href', 'Files/report.pdf');
   });
 });
+
+// #2e82b7a7: an untouched block keeps its exact inline spelling too. Before this, only constructs
+// with their own source attribute survived a save; an angle autolink inside a mark, `__bold__` and
+// `_italic_` were canonicalised in blocks the user never touched.
+const INLINE_FORMS: Record<string, string> = {
+  'angle autolink in bold': '**<https://x.com>**\n\nTarget paragraph.\n',
+  'angle autolink in italic': '*<https://x.com>*\n\nTarget paragraph.\n',
+  'angle autolink in strike': '~~<https://x.com>~~\n\nTarget paragraph.\n',
+  'angle autolink in highlight': '==<https://x.com>==\n\nTarget paragraph.\n',
+  'underscore and star emphasis': '__bold__ and _italic_ and *also italic*\n\nTarget paragraph.\n',
+  'escaped characters': 'Escapes \\* \\_ \\` \\[ \\] stay.\n\nTarget paragraph.\n',
+  'an angle autolink and bold in one line': 'a **<https://x.com>** and _b_ here\n\nTarget paragraph.\n',
+};
+
+test.describe('untouched inline spelling is kept (#2e82b7a7)', () => {
+  for (const [name, text] of Object.entries(INLINE_FORMS)) {
+    test(name, async ({ page, request, vault }) => {
+      void vault;
+      await open(page, request, text);
+      await editTarget(page);
+      expect(await fs.readFile(file(), 'utf8')).toBe(text.replace('Target paragraph.', 'Target paragraph. X'));
+    });
+  }
+});

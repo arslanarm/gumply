@@ -27,6 +27,7 @@ import { Extension } from "@tiptap/core";
 import Blockquote from "@tiptap/extension-blockquote";
 import { MarkdownSerializerState } from "@tiptap/pm/markdown";
 import type { Node as PMNode } from "@tiptap/pm/model";
+import { keptBlockSource } from "./block-source.js";
 
 export const JOIN_ATTR = "data-md-join";
 
@@ -266,6 +267,8 @@ export const MarkdownBlockquote = Blockquote.extend({
 interface JoinState {
   closed: unknown;
   flushClose(size?: number): void;
+  text(text: string, escape?: boolean): void;
+  closeBlock(node: PMNode): void;
 }
 
 const PATCHED = Symbol.for("gumply.blockJoins");
@@ -286,6 +289,16 @@ export function installBlockJoins(): void {
   proto.render = function (this: JoinState, node: PMNode, parent: PMNode, index: number) {
     if (this.closed && parent && index > 0 && node.isBlock && joinsPrevious(parent.child(index - 1), node)) {
       this.flushClose(1);
+    }
+    // #2e82b7a7: an untouched top-level block is written from its exact source. The node-identity map
+    // misses an edited block, which then serializes normally (the join above still applies).
+    if (parent?.type.name === "doc") {
+      const source = keptBlockSource(node);
+      if (source !== null) {
+        this.text(source, false);
+        this.closeBlock(node);
+        return;
+      }
     }
     render.call(this, node, parent, index);
   };

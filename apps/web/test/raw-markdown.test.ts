@@ -1,7 +1,7 @@
 import MarkdownIt from "markdown-it";
 import { describe, expect, it } from "vitest";
 import { detectListStyle } from "../src/editor/raw-markdown/list-style.js";
-import { rawMarkdownPlugin } from "../src/editor/raw-markdown/markdown-plugin.js";
+import { lastParsedBlockSources, rawMarkdownPlugin } from "../src/editor/raw-markdown/markdown-plugin.js";
 import { escapeMarkdownText } from "../src/editor/raw-markdown/text.js";
 
 const md = new MarkdownIt({ html: false });
@@ -24,6 +24,17 @@ function rawInlines(source: string): Array<[string, string]> {
     (m) => [m[2]!, decode(m[1]!)],
   );
 }
+
+describe("top-level block sources for untouched reuse (#2e82b7a7)", () => {
+  it("collects plain top-level paragraphs and headings, not nested or raw blocks", () => {
+    md.parse("**<https://x.com>**\n\n## Head\n\n> nested quote\n\n- item\n\nplain\n\n$$\nx\n$$\n", {});
+    expect(lastParsedBlockSources()).toEqual([
+      { kind: "paragraph", source: "**<https://x.com>**" },
+      { kind: "heading", source: "## Head" },
+      { kind: "paragraph", source: "plain" },
+    ]);
+  });
+});
 
 describe("raw Markdown blocks (#82x82ek7)", () => {
   it("leaves GFM tables to the editable table node, remembering their source (#7witbbun)", async () => {

@@ -64,7 +64,8 @@ import { MarkdownListSource } from "../editor/raw-markdown/list-source.js";
 import { MarkdownBlockJoins, MarkdownBlockquote } from "../editor/raw-markdown/block-joins.js";
 import { Callout, CalloutTitle } from "../editor/callout/callout.js";
 import { Column, Columns } from "../editor/columns/columns.js";
-import { lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.js";
+import { lastParsedBlockSources, lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.js";
+import { registerBlockSources } from "../editor/raw-markdown/block-source.js";
 import { applyMergedRenameLinks, type RenameMergeIo } from "../editor/rename-merge-apply.js";
 import { mergeRenameLinks } from "@gumply/core";
 import {
@@ -248,7 +249,10 @@ const renameMergeIo: RenameMergeIo = {
     return storage.markdown?.parser?.parse(markdown) ?? markdown;
   },
   // Tables parsed here keep their text as written, like a page's first load (#7witbbun).
-  afterParse: (doc) => registerTableSources(doc, lastParsedTableSources()),
+  afterParse: (doc) => {
+    registerTableSources(doc, lastParsedTableSources());
+    registerBlockSources(doc, lastParsedBlockSources());
+  },
 };
 
 function menuRect(props: { clientRect?: (() => DOMRect | null) | null }) {
@@ -955,6 +959,8 @@ export function Editor({
       setListStyle(instance, page.content);
       // Untouched tables are written back byte-for-byte (#7witbbun).
       registerTableSources(instance.state.doc, lastParsedTableSources());
+      // #2e82b7a7: untouched paragraphs/headings too, whatever their inline spelling.
+      registerBlockSources(instance.state.doc, lastParsedBlockSources());
     },
     onUpdate: ({ editor: instance }) => {
       if (readOnly) return;
