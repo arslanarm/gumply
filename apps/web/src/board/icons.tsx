@@ -34,6 +34,10 @@ const PATHS = {
   rounded: <rect x="3.5" y="6" width="17" height="12" rx="4" />,
   ellipse: <ellipse cx="12" cy="12" rx="9" ry="6.5" />,
   diamond: <path d="M12 3l9 9-9 9-9-9z" />,
+  triangle: <path d="M12 3.5 21 20H3z" />,
+  star: <path d="M12 3l2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9z" />,
+  hexagon: <path d="M7.5 4h9L21 12l-4.5 8h-9L3 12z" />,
+  arrow: <path d="M3 9h9V4l9 8-9 8v-5H3z" />,
   connector: (
     <>
       <path d="M5 19C5 11 19 13 19 5" />

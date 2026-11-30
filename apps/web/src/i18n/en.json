@@ -562,7 +562,11 @@
       "rect": "Rectangle",
       "rounded": "Rounded rectangle",
       "ellipse": "Ellipse",
-      "diamond": "Diamond"
+      "diamond": "Diamond",
+      "triangle": "Triangle",
+      "star": "Star",
+      "hexagon": "Hexagon",
+      "arrow": "Arrow"
     },
     "addPage": "Add page",
     "addPageEllipsis": "Add page…",

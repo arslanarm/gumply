@@ -156,6 +156,21 @@ test.describe('board engine (W1)', () => {
     expect((await board(page)).nodes).toHaveLength(0);
   });
 
+  test('the new shape kinds save as Gumply extras and render', async ({ page }) => {
+    await openLab(page);
+    const shapes = ['triangle', 'star', 'hexagon', 'arrow'] as const;
+    for (let index = 0; index < shapes.length; index += 1) {
+      await page.keyboard.press('s');
+      await page.getByTestId(`board-shape-${shapes[index]}`).click();
+      await page.mouse.click(360 + index * 220, 380);
+      await page.keyboard.press('Escape');
+    }
+    const saved = await board(page);
+    expect(saved.nodes.map((node) => node.gumply?.shape)).toEqual([...shapes]);
+    await expect(page.getByTestId('board-shape')).toHaveCount(4);
+    for (const shape of shapes) await expect(page.locator(`[data-shape="${shape}"]`)).toBeVisible();
+  });
+
   test('link cards open only http(s)/mailto URLs (a javascript: card is inert)', async ({ page }) => {
     const unsafe = {
       nodes: [

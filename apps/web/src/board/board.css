@@ -264,6 +264,22 @@
   inset: 22%;
 }
 
+.board-shape-triangle > .board-shape-text {
+  inset: 46% 24% 8%;
+}
+
+.board-shape-star > .board-shape-text {
+  inset: 34% 28%;
+}
+
+.board-shape-hexagon > .board-shape-text {
+  inset: 18%;
+}
+
+.board-shape-arrow > .board-shape-text {
+  inset: 34% 38% 34% 12%;
+}
+
 .board-shape-svg {
   position: absolute;
   inset: 0;
