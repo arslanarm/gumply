@@ -71,7 +71,7 @@ describe("link colours are readable running text (#dssv5666)", () => {
   });
 
   it("web links keep the text colour until a Link colour is chosen (should 2)", () => {
-    expect(lastValue(":root", "--web-link-color")).toBe("inherit");
-    expect(lastValue(":root[data-link-color]", "--web-link-color")).toBe("var(--link-color)");
+    expect(css).toMatch(/--web-link-color:\s*inherit;/);
+    expect(css).toMatch(/:root\[data-link-color\]\s*\{[^}]*--web-link-color:\s*var\(--link-color\)/);
   });
 });

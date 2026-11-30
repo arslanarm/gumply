@@ -143,7 +143,9 @@ export function isBareUrl(mark: Mark, parent: PMNode, index: number): boolean {
   // `<…>` cannot be kept around one of them: it would need that mark to open outside the link. A
   // bracket-less URL is left alone: a colour span around it reads back as the colour wrapping the
   // link (markdown-it linkifies inside the span), so its bytes stay as they are.
-  if (mark.attrs.autolink && content.marks.some((other) => other.type.rank > mark.type.rank)) return false;
+  // `rank` is on the runtime MarkType (its schema order) but not in prosemirror-model's typings.
+  const rank = (type: typeof mark.type) => (type as unknown as { rank: number }).rank;
+  if (mark.attrs.autolink && content.marks.some((other) => rank(other.type) > rank(mark.type))) return false;
   return (
     (href === text && /^https?:\/\//i.test(text)) ||
     href === `http://${text}` ||
