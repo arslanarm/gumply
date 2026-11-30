@@ -327,6 +327,9 @@ input {
   overflow-y: auto;
   /* 1rem + the fade's own 1.5rem below the last row. */
   padding: 0.2rem 0.55rem 1rem;
+  /* #78iuh2u8: scrollIntoView leaves the sticky fade's own height free at the
+     bottom, so a revealed row isn't half under it. */
+  scroll-padding-bottom: 1.5rem;
   min-height: 80px;
 }
 

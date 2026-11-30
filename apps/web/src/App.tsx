@@ -1979,10 +1979,13 @@ export function App() {
         if (!appliedOwnInPlace && (open === id || open === updated.id) && (updated.rewrittenPages?.includes(updated.id) ?? false)) {
           reloadAfterOwnRewrite(updated.id);
         }
+        // #78iuh2u8: the sidebar's rename keeps focus on the row, whose id follows the title (D20).
+        return updated.id;
       } catch (error) {
         if (previousTitle !== null) showTitle(previousTitle);
         setActionError(errorMessage(error));
         void loadPages();
+        return null;
       }
     },
     [applySavedPage, loadPages, pages, reloadAfterOwnRewrite, requestPageReload],
@@ -3057,7 +3060,7 @@ export function App() {
                   <PageHeader
                     page={page}
                     autoFocusTitle={autoFocusTitle}
-                    onRename={(title) => handleRename(page.id, title)}
+                    onRename={(title) => handleRename(page.id, title).then(() => undefined)}
                     onDelete={() => requestDelete(page.id)}
                     onStartBody={() => document.querySelector<HTMLElement>('[data-testid="base-view"] button')?.focus()}
                     editTitleOnOpen={editTitleId === page.id}
@@ -3089,7 +3092,7 @@ export function App() {
                     onToggleLocalGraph={() => toggleRightPanel("graph")}
                     outlineOpen={rightPanel === "outline"}
                     onToggleOutline={() => toggleRightPanel("outline")}
-                    onRename={(title) => handleRename(page.id, title)}
+                    onRename={(title) => handleRename(page.id, title).then(() => undefined)}
                     onSetIcon={handleSetIcon}
                     onDelete={() => requestDelete(page.id)}
                     onStartBody={() => document.querySelector<HTMLElement>('[data-testid="board"]')?.focus()}
@@ -3144,7 +3147,7 @@ export function App() {
                     onToggleLocalGraph={() => toggleRightPanel("graph")}
                     outlineOpen={rightPanel === "outline"}
                     onToggleOutline={() => toggleRightPanel("outline")}
-                    onRename={(title) => handleRename(page.id, title)}
+                    onRename={(title) => handleRename(page.id, title).then(() => undefined)}
                     onSetIcon={handleSetIcon}
                     onDelete={() => requestDelete(page.id)}
                     onStartBody={handleStartBody}

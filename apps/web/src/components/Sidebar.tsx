@@ -31,7 +31,8 @@ export interface SidebarProps {
   onToggleRows?: (baseId: PageId, shown: boolean) => void;
   /** #7prbquxu: "New database", an empty table with its own rows folder. */
   onCreateDatabase?: (parentId: PageId | null) => void;
-  onRename: (id: PageId, title: string) => Promise<void>;
+  /** Resolves the renamed page's id (it follows the title, D20), or null if refused. */
+  onRename: (id: PageId, title: string) => Promise<PageId | null>;
   onDelete: (id: PageId) => void;
   onMove: (id: PageId, parentId: PageId | null) => void;
   onStartMove: (id: PageId) => void;
@@ -89,6 +90,9 @@ export function Sidebar(props: SidebarProps) {
 
   const [renamingId, setRenamingId] = useState<PageId | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  // #78iuh2u8: Enter or Escape already handled this rename; the blur that follows
+  // (focusing the row) must not commit it a second time (or commit an Escape).
+  const renameSettled = useRef(false);
   const [draggingId, setDraggingId] = useState<PageId | null>(null);
   // Rows toggled away from their default (pages expanded, D33 folders collapsed).
   const [toggled, setToggled] = useState<ReadonlySet<PageId>>(() => new Set());
@@ -137,6 +141,34 @@ export function Sidebar(props: SidebarProps) {
   // row (already visible) never moves the list.
   const treeRef = useRef<HTMLDivElement | null>(null);
   const scrollPending = useRef<PageId | null>(null);
+  /** #78iuh2u8: that page's row, by id (ids may contain spaces and slashes). */
+  const focusRow = useCallback((id: PageId) => {
+    treeRef.current?.querySelector<HTMLElement>(`[data-page-id="${CSS.escape(id)}"]`)?.focus();
+  }, []);
+  /**
+   * #78iuh2u8: focus the row once the rename's answer has rendered it. A rename
+   * that changes the title also changes the id (D20), so the old row is gone and
+   * a new one mounts; stop after a few frames instead of retrying forever.
+   */
+  const focusRowWhenReady = useCallback((id: PageId, anchor: HTMLElement | null, frames = 30) => {
+    const attempt = () => {
+      const tree = treeRef.current;
+      const active = document.activeElement;
+      // The user may have moved on (arrowed to another row, or a late refused
+      // answer): only take focus from <body>, the row the commit focused, or a
+      // detached element (the old row after a rename that changed its id).
+      const takeable =
+        active === null || active === document.body || active === anchor || (active instanceof Node && !document.contains(active));
+      if (!takeable) return;
+      const row = tree?.querySelector<HTMLElement>(`[data-page-id="${CSS.escape(id)}"]`);
+      if (row) {
+        row.focus();
+        return;
+      }
+      if (frames-- > 0) requestAnimationFrame(attempt);
+    };
+    requestAnimationFrame(attempt);
+  }, []);
   useEffect(() => {
     const id = scrollPending.current;
     if (!id || id !== selectedId) return;
@@ -148,7 +180,10 @@ export function Sidebar(props: SidebarProps) {
       scrollPending.current = null;
       const view = tree.getBoundingClientRect();
       const box = row.getBoundingClientRect();
-      if (box.top >= view.top && box.bottom <= view.bottom) return;
+      // #78iuh2u8: the sticky fade at the list's bottom (`.page-tree::after`)
+      // covers its last 1.5rem; a row there isn't really in view.
+      const fade = Number.parseFloat(getComputedStyle(tree, "::after").height) || 0;
+      if (box.top >= view.top && box.bottom <= view.bottom - fade) return;
       row.scrollIntoView({ block: "nearest" });
     });
     return () => cancelAnimationFrame(frame);
@@ -256,23 +291,40 @@ export function Sidebar(props: SidebarProps) {
   }, [focusTarget]);
 
   const startRename = (id: PageId, title: string) => {
+    renameSettled.current = false;
     setRenamingId(id);
     setRenameDraft(title);
   };
 
-  const commitRename = () => {
+  const commitRename = async (focusBack = true) => {
+    if (renameSettled.current) return;
     const id = renamingId;
     if (!id) return;
+    renameSettled.current = true;
     const title = renameDraft.trim();
     setRenamingId(null);
     setRenameDraft("");
-    const current = pages.find((page) => page.id === id);
-    if (title.length > 0 && title !== current?.title) void props.onRename(id, title);
+    const changed = title.length > 0 && title !== pages.find((page) => page.id === id)?.title;
+    // #78iuh2u8: on Enter (not on a blur, where the user went somewhere else)
+    // the row takes focus back at once.
+    if (focusBack) focusRow(id);
+    if (!changed) return;
+    const anchor = focusBack ? (treeRef.current?.querySelector<HTMLElement>(`[data-page-id="${CSS.escape(id)}"]`) ?? null) : null;
+    // The rename may move the file (a new id, D20): the answer names that row.
+    // A refused rename answers null and the old row keeps the focus.
+    const renamed = await props.onRename(id, title);
+    if (focusBack) focusRowWhenReady(renamed ?? id, anchor);
   };
 
   const cancelRename = () => {
+    if (renameSettled.current) return;
+    const id = renamingId;
+    if (!id) return;
+    renameSettled.current = true;
     setRenamingId(null);
     setRenameDraft("");
+    // #78iuh2u8: Escape keeps the keyboard on the row, not on <body>.
+    if (id) focusRow(id);
   };
 
   const toggle = (id: PageId) => {
@@ -365,7 +417,7 @@ export function Sidebar(props: SidebarProps) {
       onExportPdf: (id: PageId) => latest.current.onExportPdf?.(id),
       onShowHistory: (id: PageId) => latest.current.onShowHistory?.(id),
       onStartRename: (id: PageId, title: string) => latest.current.startRename(id, title),
-      onCommitRename: () => latest.current.commitRename(),
+      onCommitRename: (focusBack = true) => latest.current.commitRename(focusBack),
       onCancelRename: () => latest.current.cancelRename(),
       onDragEndItem: () => setDraggingId(null),
       onMove: (id: PageId, parentId: PageId | null) => latest.current.onMove(id, parentId),

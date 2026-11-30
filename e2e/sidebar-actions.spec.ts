@@ -293,3 +293,83 @@ test.describe('boards (#ux5cukze)', () => {
     }
   });
 });
+
+test.describe('sidebar rename focus (#78iuh2u8)', () => {
+  test('Escape and Enter in an F2 rename return focus to the row, and arrows move from it', async ({ page, vault }) => {
+    await vault.seed([{ title: 'Alpha' }, { title: 'Beta' }]);
+    await page.goto(`/${hashOf('Alpha')}`);
+    const row = page.getByTestId('page-item-Alpha');
+    await expect(row).toBeVisible();
+    await row.focus();
+    await page.keyboard.press('F2');
+    const input = page.getByTestId('page-rename-input-Alpha');
+    await expect(input).toBeFocused();
+
+    await page.keyboard.press('Escape');
+    await expect(row).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByTestId('page-item-Beta')).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(row).toBeFocused();
+
+    // Enter with the name unchanged also goes back to the row.
+    await page.keyboard.press('F2');
+    await expect(input).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(row).toBeFocused();
+  });
+
+  test('a rename that changes the id keeps focus on the renamed row', async ({ page, vault }) => {
+    await vault.seed([{ title: 'Alpha' }, { title: 'Beta' }]);
+    await page.goto(`/${hashOf('Alpha')}`);
+    const row = page.getByTestId('page-item-Alpha');
+    await expect(row).toBeVisible();
+    await row.focus();
+    await page.keyboard.press('F2');
+    const input = page.getByTestId('page-rename-input-Alpha');
+    await expect(input).toBeFocused();
+    await input.fill('Alpha renamed');
+    await page.keyboard.press('Enter');
+
+    // The row remounts under the new id; focus follows it, and arrows work.
+    const renamed = page.getByTestId('page-item-Alpha renamed');
+    await expect(renamed).toBeVisible({ timeout: 10_000 });
+    await expect(renamed).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByTestId('page-item-Beta')).toBeFocused();
+  });
+
+  test('clicking into the page while renaming keeps focus in the page', async ({ page, vault }) => {
+    await vault.seed([{ title: 'Alpha' }, { title: 'Beta' }]);
+    await page.goto(`/${hashOf('Alpha')}`);
+    const row = page.getByTestId('page-item-Alpha');
+    await row.focus();
+    await page.keyboard.press('F2');
+    const input = page.getByTestId('page-rename-input-Alpha');
+    await expect(input).toBeFocused();
+    await input.fill('Alpha renamed');
+    // A blur commit (the user went to the page) must not pull focus back.
+    await page.getByTestId('editor-content').click();
+    await expect(page.getByTestId('editor-content')).toBeFocused();
+    await expect(page.getByTestId('page-item-Alpha renamed')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('editor-content')).toBeFocused();
+  });
+
+  test('a refused rename leaves focus on the row and never steals it later', async ({ page, vault }) => {
+    await vault.seed([{ title: 'Pantry' }, { title: 'Notes' }]);
+    await page.goto(`/${hashOf('Notes')}`);
+    const row = page.getByTestId('page-item-Notes');
+    await row.focus();
+    await page.keyboard.press('F2');
+    const input = page.getByTestId('page-rename-input-Notes');
+    await input.fill('Pantry');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('alert')).toContainText('already used');
+    await expect(row).toBeFocused();
+
+    // The pending focus is gone: a later render can't move focus back to it.
+    await page.getByTestId('sidebar-search').focus();
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId('sidebar-search')).toBeFocused();
+  });
+});

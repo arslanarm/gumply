@@ -74,3 +74,33 @@ test.describe('the sidebar follows the opened page', () => {
     expect(Math.abs((await rowTop()) - before)).toBeLessThanOrEqual(1);
   });
 });
+
+test('a revealed row is not left under the tree\'s sticky fade or the Tags pane (#78iuh2u8)', async ({ page, vault }) => {
+  test.setTimeout(60_000);
+  await vault.seed(Array.from({ length: 60 }, (_, index) => ({ title: `Row ${String(index).padStart(2, '0')}` })));
+  await page.goto('/#/Row 00');
+  await page.getByTestId('page-title').first().waitFor({ timeout: 20_000 });
+  await page.keyboard.press(`${MOD}+k`);
+  await page.keyboard.type('Row 59');
+  await page.getByTestId('quick-switcher').waitFor();
+  await expect(page.getByTestId('quick-switcher')).toContainText('Row 59');
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('page-title').first()).toHaveText('Row 59', { timeout: 20_000 });
+
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const tree = document.querySelector<HTMLElement>('[data-testid="page-tree"]')!;
+          const row = [...document.querySelectorAll<HTMLElement>('[data-page-id]')].find((item) => item.dataset.pageId === 'Row 59')!;
+          const tags = document.querySelector<HTMLElement>('[data-testid="tags-pane"]')!;
+          // The sticky fade (`.page-tree::after`) covers the list's last 1.5rem.
+          const fade = Number.parseFloat(getComputedStyle(tree, '::after').height) || 0;
+          const view = tree.getBoundingClientRect();
+          const box = row.getBoundingClientRect();
+          return box.bottom <= view.bottom - fade + 1 && box.bottom <= tags.getBoundingClientRect().top + 1;
+        }),
+      { timeout: 10_000 },
+    )
+    .toBe(true);
+});
