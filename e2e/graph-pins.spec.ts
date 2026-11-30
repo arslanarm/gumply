@@ -1,5 +1,8 @@
+import { renameSync } from 'node:fs';
+import path from 'node:path';
 import type { Page } from '@playwright/test';
-import { expect, test } from './fixtures';
+import { api, expect, test } from './fixtures';
+import { E2E_VAULT } from './support/env';
 
 /**
  * #9ig2rdw5 (@plony): a graph you arrange by hand. A page dragged on the global graph stays where it's dropped
@@ -167,4 +170,34 @@ test('#9ig2rdw5: P pins the focused page (a ru «з» too) and says so; Shift+F1
   await page.keyboard.press('p');
   await expect(spoken).toHaveText('Hub unpinned');
   await expect(canvas).toHaveAttribute('data-graph-focused', 'Hub');
+});
+
+test('#g2zntfs8: pins whose page is gone (deleted or renamed outside) are dropped quietly, not counted', async ({ page, vault, request }) => {
+  await seed(vault);
+  const canvas = await openGraph(page);
+  const box = (await canvas.boundingBox())!;
+  await drag(page, 'Gamma', { x: box.x + box.width * 0.15, y: box.y + box.height * 0.2 });
+  await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
+  await openForces(page);
+  const count = page.getByTestId('graph-pins-count');
+  await expect(count).toHaveText(/^1 page pinned/);
+
+  // Gamma is deleted (an outside delete or the app's own): its pin is orphaned.
+  await api.deletePage(request, 'Gamma');
+  await page.reload();
+  await openGraph(page);
+  await openForces(page);
+  await expect(count).toHaveText('No pages pinned');
+
+  // An outside rename (following renames is #h6pzsd34): the old pin is stale too.
+  await page.getByTestId('graph-panel-toggle').click();
+  await drag(page, 'Alpha', { x: box.x + box.width * 0.85, y: box.y + box.height * 0.2 });
+  await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
+  await openForces(page);
+  await expect(count).toHaveText(/^1 page pinned/);
+  renameSync(path.join(E2E_VAULT, 'Alpha.md'), path.join(E2E_VAULT, 'Alpha synced.md'));
+  await page.reload();
+  await openGraph(page);
+  await openForces(page);
+  await expect(count).toHaveText('No pages pinned');
 });

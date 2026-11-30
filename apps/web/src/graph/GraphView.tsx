@@ -155,6 +155,18 @@ export function GraphView({ highlightId, onOpenPage, onCreatePage, onNewPage, ta
   }, [wantAttachments, data]);
 
   const model = useMemo(() => (data ? buildGraphModel(data) : null), [data]);
+  // #g2zntfs8: a pin is only good while its page exists. Outside renames and
+  // deletes orphan them; drop those quietly (and count only the live ones).
+  const pageIds = useMemo(() => new Set((data?.nodes ?? []).map((node) => node.id)), [data]);
+  const pinnedCount = useMemo(() => {
+    if (!pins) return 0;
+    let count = 0;
+    for (const id of pins.positions.keys()) if (pageIds.has(id) || id.startsWith("\u0001")) count += 1;
+    return count;
+  }, [pins, pageIds]);
+  useEffect(() => {
+    if (pins && data) pins.prune((id) => pageIds.has(id));
+  }, [pins, data, pageIds]);
   const filters = settings?.filters;
   const filtered = useMemo(
     () =>
@@ -475,7 +487,7 @@ export function GraphView({ highlightId, onOpenPage, onCreatePage, onNewPage, ta
         ) : null}
 
         {controlsOpen && settings && status === "ready" && hasPages ? (
-          <GraphControls settings={settings} listMode={listMode} usedColors={tagColors} pinnedCount={pins?.positions.size ?? 0} onResetLayout={pins ? () => dropPins(true) : undefined} onUnpinAll={() => dropPins(false)} pinOnDrop={!releaseOnDrop} onPinOnDropChange={(on) => setReleaseOnDrop(!on)} onChange={(next: GraphSettings) => updateSettings(next)} onClose={() => setControlsOpen(false)} />
+          <GraphControls settings={settings} listMode={listMode} usedColors={tagColors} pinnedCount={pinnedCount} onResetLayout={pins ? () => dropPins(true) : undefined} onUnpinAll={() => dropPins(false)} pinOnDrop={!releaseOnDrop} onPinOnDropChange={(on) => setReleaseOnDrop(!on)} onChange={(next: GraphSettings) => updateSettings(next)} onClose={() => setControlsOpen(false)} />
         ) : null}
 
         {pinsUndo ? (

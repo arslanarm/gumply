@@ -50,6 +50,23 @@ export function movePinIds(pins: Map<string, PinPosition>, from: string, to: str
   return moved;
 }
 
+/**
+ * Drops the pins whose page no longer exists (`exists` says which ids do).
+ * Tag and attachment nodes (`\u0001…`) aren't vault pages and are kept. Quiet:
+ * no toast, the caller saves the result. Returns how many were dropped.
+ */
+export function pruneMissingPins(pins: Map<string, PinPosition>, exists: (id: string) => boolean): number {
+  let removed = 0;
+  for (const id of [...pins.keys()]) {
+    if (id.startsWith("\u0001")) continue;
+    if (!exists(id)) {
+      pins.delete(id);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
 /** Open graph views, told about a rename so their pins (in memory, saved later) follow it. */
 const liveViews = new Set<(from: string, to: string) => void>();
 

@@ -5,7 +5,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { vaultPath } from "./GraphList.js";
-import { movePinIds, onPinsCarried, parsePins, pinsStorageKey as storageKey, serializePins, type PinPosition } from "../lib/graph-pins-store.js";
+import { movePinIds, onPinsCarried, parsePins, pinsStorageKey as storageKey, pruneMissingPins, serializePins, type PinPosition } from "../lib/graph-pins-store.js";
 
 export { parsePins, serializePins, type PinPosition };
 
@@ -19,6 +19,8 @@ export interface GraphPins {
   clear: () => void;
   /** Puts a set of pins back (Undo after Unpin all or Reset layout). */
   restore: (pins: ReadonlyMap<string, PinPosition>) => void;
+  /** Drops pins whose page is gone (a delete, an outside rename): quiet, no toast. */
+  prune: (exists: (id: string) => boolean) => void;
 }
 
 /** The global graph's pins, loaded once per view (null until the vault is known, so the first layout has them). */
@@ -88,6 +90,9 @@ export function useGraphPins(): GraphPins | null {
             restore: (pins) => {
               for (const [id, at] of pins) positions.current.set(id, at);
               changed();
+            },
+            prune: (exists) => {
+              if (pruneMissingPins(positions.current, exists) > 0) changed();
             },
           }
         : null,
