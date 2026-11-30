@@ -504,6 +504,34 @@ test("an underline under a middle line stays on that line's word", async ({ page
   await expect.poll(async () => (await inkOf(request, "Middle line ink")).ink.strokes[0]?.range?.text).toBe("thirteen");
 });
 
+test("a straight underline under line 1 of 3 stays on its word", async ({ page, request, vault }) => {
+  await vault.seed([
+    {
+      title: "First line ink",
+      content:
+        "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty\n",
+    },
+  ]);
+  await page.setViewportSize({ width: 520, height: 720 });
+  await openPage(page, "First line ink");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  const word = await textRect(page, "one");
+  const below = await textRect(page, "thirteen");
+  if (!word || !below) throw new Error("no words");
+  // The word is on the first line; there are two lines below it.
+  expect(below.y).toBeGreaterThan(word.y + 10);
+  const y = word.y + word.height + 4;
+  await page.mouse.move(word.x + 2, y);
+  await page.mouse.down();
+  for (let i = 0; i <= 16; i += 1) await page.mouse.move(word.x + 2 + (word.width - 4) * (i / 16), y);
+  await page.mouse.up();
+
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  // The probe's exact middle is still this line's word, not the line below.
+  await expect.poll(async () => (await inkOf(request, "First line ink")).ink.strokes[0]?.range?.text).toBe("one");
+});
+
 test("a stale blockIndex is re-found by its text before remapping", async ({ page, request, vault }) => {
   await vault.seed([{ title: "Stale range", content: "alpha beta gamma\n\nother words\n" }]);
   await openPage(page, "Stale range");

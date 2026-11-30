@@ -102,6 +102,8 @@ export function pageInkShapeOutline(shape: PageShapeKind, rect: PageInkRect): Pa
       }
       return closeOutline(points);
     }
+    // Box-only fallback for older callers/tests: drawing uses pageInkLineOutline
+    // and pageInkArrowOutline, which follow the drag's two ends, not the box.
     case "line":
       return [point(0, 0), point(width, height)];
     case "arrow":
@@ -253,8 +255,8 @@ function parseStroke(value: unknown): PageInkStroke | null {
           // Unknown or future values stay verbatim; the points still draw a stroke.
           ...(rawKind !== undefined ? { kind: rawKind as string } : {}),
           ...(rawShape !== undefined ? { shape: rawShape as string } : {}),
-          ...(rect ? { rect } : {}),
-          ...(rawFill !== undefined ? { fill: rawFill === true } : {}),
+          ...(rawRect !== undefined ? { rect: rawRect as PageInkRect } : {}),
+          ...(rawFill !== undefined ? { fill: rawFill as boolean } : {}),
         }),
   } as PageInkStroke;
 }

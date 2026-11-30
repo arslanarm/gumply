@@ -127,6 +127,14 @@ describe("page ink shapes", () => {
     expect(ink.strokes[0]).toMatchObject({ kind: "shape", shape: "octagon", rect, fill: true, points: [[0, 0]] });
   });
 
+  it("keeps a fallback stroke's rect and fill verbatim", () => {
+    const oddRect = { x: 1, y: 2, width: 0, height: 0 };
+    const ink = parsePageInk({
+      strokes: [{ id: "s", width: 4, kind: "shape", shape: "octagon", rect: oddRect, fill: "yes", points: [[0, 0]] }],
+    });
+    expect(ink.strokes[0]).toMatchObject({ rect: oddRect, fill: "yes" });
+  });
+
   it("lays out each shape's real outline for older builds, closing closed shapes", () => {
     const counts = Object.fromEntries(PAGE_SHAPE_KINDS.map((shape) => [shape, pageInkShapeOutline(shape, rect).length]));
     expect(counts).toEqual({ rect: 5, ellipse: 33, diamond: 5, triangle: 4, star: 11, line: 2, arrow: 8 });
