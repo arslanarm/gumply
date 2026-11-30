@@ -147,28 +147,75 @@ test.describe('gallery (#6iqdzmnp)', () => {
     await expect(page.locator(`[data-testid="gallery-tile"][data-path="${desk}"]`)).toBeVisible();
   });
 
-  test('the keyboard moves between tiles and Enter opens the page', async ({ page, vault, request }) => {
+  test('the keyboard moves by column and row, and Enter opens the page', async ({ page, vault, request }) => {
     const alps = await upload(request, 'alps.svg');
     const desk = await upload(request, 'desk.svg');
+    const lake = await upload(request, 'lake.svg');
+    const peak = await upload(request, 'peak.svg');
     await vault.seed([
-      { title: 'Trips', content: `![[${alps}]]\n` },
-      { title: 'Work', content: `![[${desk}]]\n` },
+      { title: 'Trips', content: `![[${alps}]]\n\n![[${desk}]]\n\n![[${lake}]]\n\n![[${peak}]]\n` },
     ]);
 
+    // Three columns: 1,000 px wide minus the sidebar.
+    await page.setViewportSize({ width: 1000, height: 720 });
     await page.goto('/');
     await page.getByTestId('sidebar-gallery').click();
     const tiles = page.getByTestId('gallery-tile');
-    await expect(tiles).toHaveCount(2);
+    await expect(tiles).toHaveCount(4);
 
-    const first = tiles.nth(0).getByRole('button', { name: /\.svg/ });
-    const second = tiles.nth(1).getByRole('button', { name: /\.svg/ });
+    const focusedPath = () =>
+      page.evaluate(() => document.activeElement?.closest('[data-testid="gallery-tile"]')?.getAttribute('data-path') ?? null);
+    const offsets = () =>
+      page.evaluate(() => {
+        const view = document.querySelector('[data-testid="gallery-view"]');
+        if (!view) return {} as Record<string, [number, number]>;
+        const viewRect = view.getBoundingClientRect();
+        const out: Record<string, [number, number]> = {};
+        for (const tile of Array.from(document.querySelectorAll('[data-testid="gallery-tile"]'))) {
+          const rect = tile.getBoundingClientRect();
+          out[tile.getAttribute('data-path') ?? ''] = [Math.round(rect.left - viewRect.left), Math.round(rect.top - viewRect.top)];
+        }
+        return out;
+      });
+
+    const first = page.locator('[data-testid="gallery-tile"] .gallery-tile-open').first();
+    await first.focus();
+    const firstPath = await focusedPath();
+    const positions = await offsets();
+
+    // Left/Right follow the item order: a different column.
+    await page.keyboard.press('ArrowRight');
+    const rightPath = await focusedPath();
+    expect(rightPath).not.toBe(firstPath);
+    expect(Math.abs(positions[rightPath!]![0] - positions[firstPath!]![0])).toBeGreaterThan(2);
+
+    // Up/Down stay in the same column: with four equal tiles, column 0 holds the first and the fourth.
     await first.focus();
     await page.keyboard.press('ArrowDown');
-    await expect(second).toBeFocused();
-    await page.keyboard.press('Enter');
+    const downPath = await focusedPath();
+    expect(downPath).not.toBe(firstPath);
+    expect(Math.abs(positions[downPath!]![0] - positions[firstPath!]![0])).toBeLessThan(2);
+    expect(positions[downPath!]![1]).toBeGreaterThan(positions[firstPath!]![1]);
 
+    await page.keyboard.press('Enter');
     await expect(page.getByTestId('gallery-view')).toHaveCount(0);
     await expect(page.getByTestId('editor')).toBeVisible();
+  });
+
+  test('editing an existing page adds and removes its image without a reload', async ({ page, vault, request }) => {
+    const [trips] = await vault.seed([{ title: 'Trips', content: 'No image yet\n' }]);
+    await page.goto('/');
+    await page.getByTestId('sidebar-gallery').click();
+    await expect(page.getByTestId('gallery-empty')).toBeVisible();
+
+    const alps = await upload(request, 'alps.svg');
+    await api.updatePage(request, trips!.id, { content: `![[${alps}]]\n` });
+    await expect(page.getByTestId('gallery-tile')).toHaveCount(1, { timeout: 10_000 });
+    await expect(page.locator(`[data-testid="gallery-tile"][data-path="${alps}"]`)).toBeVisible();
+
+    await api.updatePage(request, trips!.id, { content: 'No image yet\n' });
+    await expect(page.getByTestId('gallery-tile')).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.getByTestId('gallery-empty')).toBeVisible();
   });
 
   test('a new page with an image appears without a reload', async ({ page, vault, request }) => {

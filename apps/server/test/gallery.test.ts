@@ -107,4 +107,43 @@ describe("GET /api/gallery (#6iqdzmnp)", () => {
     const restarted = await getJson<GalleryResponse>(app, "/api/gallery?limit=1&cursor=other.1");
     expect(restarted.items[0]!.path).toBe(first.items[0]!.path);
   });
+
+  it("moves the version and the list when an existing page's embed, tag or cover changes", async () => {
+    const { app, store, dir } = await createTestServer();
+    await mkdir(join(dir, "attachments"), { recursive: true });
+    await writeFile(join(dir, "attachments", "a.png"), png(10, 10));
+    await writeFile(join(dir, "attachments", "b.png"), png(20, 20));
+    await writeFile(join(dir, "Work.md"), "no image yet\n");
+    await store.rescan();
+
+    const gallery = async () => {
+      const response = await app.request("/api/gallery?limit=50");
+      const body = (await response.json()) as GalleryResponse;
+      return { version: response.headers.get("x-gumply-gallery"), paths: body.items.map((item) => item.path) };
+    };
+
+    const empty = await gallery();
+    expect(empty.paths).toEqual([]);
+
+    await store.update("Work", { content: "![[a.png]]\n" });
+    const added = await gallery();
+    expect(added.version).not.toBe(empty.version);
+    expect(added.paths).toEqual(["attachments/a.png"]);
+
+    await store.update("Work", { content: "no image yet\n" });
+    const removed = await gallery();
+    expect(removed.version).not.toBe(added.version);
+    expect(removed.paths).toEqual([]);
+
+    await store.update("Work", { tags: ["travel"] });
+    const tagged = await gallery();
+    expect(tagged.version).not.toBe(removed.version);
+
+    // A cover added outside Gumply: the watcher's rescan moves it too.
+    await writeFile(join(dir, "Work.md"), '---\ncover: "[[b.png]]"\n---\nno image yet\n');
+    await store.rescan();
+    const covered = await gallery();
+    expect(covered.version).not.toBe(tagged.version);
+    expect(covered.paths).toEqual(["attachments/b.png"]);
+  });
 });

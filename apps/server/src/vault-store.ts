@@ -1271,6 +1271,12 @@ export class VaultStore {
    * an open page asks again about links that had no file.
    */
   private fileIndexEpoch = 0;
+  /**
+   * #6iqdzmnp: moves on any existing page's content, tag or cover edit (an app
+   * save or a watcher change), not only when the set of files changes, so the
+   * gallery's version and list follow those edits.
+   */
+  private pageRevision = 0;
   /** D33: plain folders (no `<Folder>.md`); never link targets or graph nodes. */
   private folders = new Map<PageId, FolderRecord>();
   private readonly edgesBySource = new Map<PageId, LinkEdge[]>();
@@ -2022,6 +2028,9 @@ export class VaultStore {
     for (const id of this.pages.keys()) if (!next.has(id)) removedIds.push(id);
     const removed = removedIds.length > 0;
     this.lastRefreshChanges = [...changedIds, ...removedIds];
+    // #6iqdzmnp: an existing page edited outside (an embed, cover or tag) moves
+    // the gallery's version too, not only a change to the set of files.
+    if (changedIds.length > 0) this.pageRevision += 1;
     const changed = changedIds.length > 0 || removed;
     const foldersChanged = VaultStore.folderSignature(folders) !== VaultStore.folderSignature(this.folders);
     this.folders = folders;
@@ -3715,7 +3724,12 @@ export class VaultStore {
       // against the note, then keep the file's real casing from the link index.
       for (const embed of parseEmbeds(record.content)) {
         if (embed.syntax === "obsidian") continue;
-        const resolved = resolveAttachmentHref(record.id, embed.path, (path) => this.linkIndex.resolve(path, null) !== null);
+        const resolved = resolveAttachmentHref(record.id, embed.path, (path) => {
+          // Compare the exact path: `resolve` also matches by suffix, which
+          // would let a deeper `Old/Notes/att/x.png` stand in for root `att/x.png`.
+          const found = this.linkIndex.resolve(path, null);
+          return found !== null && found.toLowerCase() === path.toLowerCase();
+        });
         const path = resolved ? this.linkIndex.resolve(resolved, null) : this.linkIndex.resolve(embed.path, from);
         if (path) paths.add(path);
       }
@@ -3787,7 +3801,9 @@ export class VaultStore {
 
   /** An opaque version of what the gallery shows (#6iqdzmnp): moves when pages or files change. */
   get galleryVersion(): string {
-    return `${this.pages.generation}:${this.fileIndexEpoch}:${this.indexGeneration}`;
+    // `pageRevision` covers edits to existing pages (an embed, cover or tag):
+    // `pages.generation` only moves when the set of files changes.
+    return `${this.pages.generation}:${this.pageRevision}:${this.fileIndexEpoch}:${this.indexGeneration}`;
   }
 
   /**
@@ -5181,6 +5197,9 @@ export class VaultStore {
     const replaced = record.updated;
     record.updated = written.frontmatter ? writtenVersion(updated, fileMtimeMs) : mtimeVersion(fileMtimeMs);
     record.fileMtimeMs = fileMtimeMs;
+    // #6iqdzmnp: an app save moves the gallery's version, even when the file set
+    // and the page list's generation stay put (an embed, cover or tag edit).
+    this.pageRevision += 1;
     if (patch.writer) record.ownWrite = { version: record.updated, replaced, writer: patch.writer };
     else delete record.ownWrite;
     // #ber4hvce (N10): a rename's own write is the chain's first step, recorded as a step that changes no

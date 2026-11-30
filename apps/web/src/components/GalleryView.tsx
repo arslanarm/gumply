@@ -101,7 +101,13 @@ export function GalleryView({ pages, onOpenPage, onOpenImage }: GalleryViewProps
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    const update = () => setGridWidth(view.clientWidth);
+    const update = () => {
+      // The grid's content width, without the section's padding: the estimate
+      // must match the tiles' real width, or a loaded image shifts the column.
+      const style = window.getComputedStyle(view);
+      const padding = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
+      setGridWidth(Math.max(0, view.clientWidth - padding));
+    };
     update();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(update);
@@ -154,13 +160,17 @@ export function GalleryView({ pages, onOpenPage, onOpenImage }: GalleryViewProps
       const page = await api.gallery({ ...target, cursor: from, limit: PAGE_SIZE });
       if (requestRef.current !== token) return;
       if (mode === "append") {
-        // A version bump restarts the cursor at the top: overlap means replace,
-        // never append a path twice (React keys must stay unique).
-        setItems((current) => {
-          const seen = new Set(current.map((item) => item.path));
-          const fresh = page.items.filter((item) => !seen.has(item.path));
-          return fresh.length === page.items.length ? [...current, ...fresh] : page.items;
-        });
+        const current = itemsRef.current;
+        const seen = new Set(current.map((item) => item.path));
+        const fresh = page.items.filter((item) => !seen.has(item.path));
+        if (fresh.length !== page.items.length) {
+          // The vault moved under the cursor (a version bump restarted it at
+          // the top). Refetch what we already show from the top, quietly,
+          // instead of collapsing the wall to one page.
+          void load(target, undefined, "silent");
+          return;
+        }
+        setItems([...current, ...fresh]);
       } else {
         setItems(page.items);
       }
@@ -249,7 +259,41 @@ export function GalleryView({ pages, onOpenPage, onOpenImage }: GalleryViewProps
     return () => observer.disconnect();
   }, [cursor, loading, loadingMore, moreError, load, items.length]);
 
-  // Arrow keys, Home/End and `o` move the roving focus between tiles.
+  const clearFilters = () => {
+    setSearchText("");
+    applyRoute({ q: "", folder: "", tag: "" });
+  };
+
+  // Shortest-column placement: a stable, even masonry. Putting each tile in
+  // column order with CSS columns re-balanced every column on each appended
+  // page (tiles above the viewport jumped); a prefix's placement never moves.
+  const layout = useMemo(() => {
+    const count = Math.max(1, columnCount);
+    const columns = Array.from({ length: count }, () => [] as Array<{ item: GalleryItem; index: number; height: number }>);
+    const heights = new Array<number>(count).fill(0);
+    const columnWidth = gridWidth > 0 ? Math.max(120, (gridWidth - COLUMN_GAP * (count - 1)) / count) : 220;
+    items.forEach((item, index) => {
+      const ratio = item.width && item.height && item.width > 0 ? item.height / item.width : 0.75;
+      const height = Math.min(TILE_MAX_HEIGHT, Math.max(TILE_MIN_HEIGHT, columnWidth * ratio));
+      let target = 0;
+      for (let column = 1; column < count; column += 1) {
+        if (heights[column]! < heights[target]!) target = column;
+      }
+      columns[target]!.push({ item, index, height });
+      heights[target]! += height + COLUMN_GAP;
+    });
+    return columns;
+  }, [items, columnCount, gridWidth]);
+
+  // Where each item sits, so Up/Down can move within its column.
+  const placement = useMemo(() => {
+    const map = new Map<number, { column: number; row: number }>();
+    layout.forEach((column, columnIndex) => column.forEach(({ index }, row) => map.set(index, { column: columnIndex, row })));
+    return map;
+  }, [layout]);
+
+  // Arrow keys, Home/End and `o` move the roving focus between tiles. Left and
+  // Right follow the item order; Up and Down stay in the same visual column.
   const activeIndex = items.length === 0 ? 0 : Math.min(focusIndex, items.length - 1);
   const focusTile = (index: number) => {
     setFocusIndex(index);
@@ -258,9 +302,14 @@ export function GalleryView({ pages, onOpenPage, onOpenImage }: GalleryViewProps
   const onTileKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const last = items.length - 1;
     let next: number | null = null;
-    if (event.key === "ArrowRight" || event.key === "ArrowDown") next = Math.min(index + 1, last);
-    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") next = Math.max(index - 1, 0);
-    else if (event.key === "Home") next = 0;
+    if (event.key === "ArrowRight") next = Math.min(index + 1, last);
+    else if (event.key === "ArrowLeft") next = Math.max(index - 1, 0);
+    else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const spot = placement.get(index);
+      const column = spot ? layout[spot.column] : undefined;
+      const row = spot ? spot.row + (event.key === "ArrowDown" ? 1 : -1) : -1;
+      if (column && row >= 0 && row < column.length) next = column[row]!.index;
+    } else if (event.key === "Home") next = 0;
     else if (event.key === "End") next = last;
     else if (event.key === "o" || event.key === "O") {
       event.preventDefault();
@@ -273,38 +322,21 @@ export function GalleryView({ pages, onOpenPage, onOpenImage }: GalleryViewProps
     }
   };
 
-  const clearFilters = () => {
-    setSearchText("");
-    applyRoute({ q: "", folder: "", tag: "" });
-  };
-
-  // Shortest-column placement: a stable, even masonry. Putting each tile in
-  // column order with CSS columns re-balanced every column on each appended
-  // page (tiles above the viewport jumped); a prefix's placement never moves.
-  const layout = useMemo(() => {
-    const count = Math.max(1, columnCount);
-    const columns = Array.from({ length: count }, () => [] as Array<{ item: GalleryItem; index: number }>);
-    const heights = new Array<number>(count).fill(0);
-    const columnWidth = gridWidth > 0 ? Math.max(120, (gridWidth - COLUMN_GAP * (count - 1)) / count) : 220;
-    items.forEach((item, index) => {
-      const ratio = item.width && item.height && item.width > 0 ? item.height / item.width : 0.75;
-      const height = Math.min(TILE_MAX_HEIGHT, Math.max(TILE_MIN_HEIGHT, columnWidth * ratio));
-      let target = 0;
-      for (let column = 1; column < count; column += 1) {
-        if (heights[column]! < heights[target]!) target = column;
-      }
-      columns[target]!.push({ item, index });
-      heights[target]! += height + COLUMN_GAP;
-    });
-    return columns;
-  }, [items, columnCount, gridWidth]);
-
-  const tile = (item: GalleryItem, index: number) => {
+  const tile = (item: GalleryItem, index: number, height: number) => {
     const primary = item.pages[0];
     const name = item.path.slice(item.path.lastIndexOf("/") + 1);
     const title = primary?.title ?? name;
     return (
-      <article key={item.path} className="gallery-tile" role="listitem" data-testid="gallery-tile" data-path={item.path}>
+      <article
+        key={item.path}
+        className="gallery-tile"
+        role="listitem"
+        data-testid="gallery-tile"
+        data-path={item.path}
+        // The layout's own estimate, so an off-screen tile reserves the right
+        // height instead of the 180 px fallback and the scrollbar stays steady.
+        style={{ containIntrinsicSize: `auto ${Math.round(height)}px` }}
+      >
         <button
           ref={(element) => {
             tileRefs.current[index] = element;
@@ -459,7 +491,7 @@ export function GalleryView({ pages, onOpenPage, onOpenImage }: GalleryViewProps
           <div className="gallery-grid" role="list" data-testid="gallery-grid">
             {layout.map((column, columnIndex) => (
               <div className="gallery-column" role="presentation" key={columnIndex}>
-                {column.map(({ item, index }) => tile(item, index))}
+                {column.map(({ item, index, height }) => tile(item, index, height))}
               </div>
             ))}
           </div>
