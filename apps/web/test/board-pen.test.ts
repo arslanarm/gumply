@@ -20,6 +20,9 @@ describe("board pen preferences", () => {
   it("defaults to the default width and no colour", () => {
     expect(parsePenPref(null)).toEqual({ width: DEFAULT_PEN_WIDTH });
     expect(parsePenPref("not json")).toEqual({ width: DEFAULT_PEN_WIDTH });
+    // Valid JSON that is not an object: null throws when read, [] has neither key.
+    expect(parsePenPref("null")).toEqual({ width: DEFAULT_PEN_WIDTH });
+    expect(parsePenPref("[]")).toEqual({ width: DEFAULT_PEN_WIDTH });
   });
 
   it("keeps a preset colour and an offered width", () => {

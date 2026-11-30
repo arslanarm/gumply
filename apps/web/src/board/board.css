@@ -877,6 +877,13 @@ img.board-card-image {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--board-ink) 30%, transparent);
 }
 
+/* The pen's default: theme-following ink, drawn as a half-ink/half-panel dot so it
+   reads as "auto" rather than as a real colour (stickies keep the paper swatch). */
+.board-swatch.is-default.is-ink {
+  background: linear-gradient(135deg, var(--board-ink) 0 50%, var(--panel) 50% 100%);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--board-ink) 45%, transparent);
+}
+
 .board-swatch.is-active {
   box-shadow: 0 0 0 2px var(--accent);
 }

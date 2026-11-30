@@ -331,7 +331,7 @@ function PenMenu({ color, width, onColor, onWidth }: {
   return (
     <div className="board-popover board-pen-menu" data-testid="board-pen-menu" role="group" aria-label={t("board.pen.title")}>
       <div role="group" aria-label={t("board.pen.color")}>
-        <Palette current={color} onPick={onColor} />
+        <Palette current={color} onPick={onColor} defaultLook="ink" defaultLabel={t("board.pen.defaultInk")} />
       </div>
       <div className="board-pen-widths" role="group" aria-label={t("board.pen.width")}>
         {PEN_WIDTHS.map((option) => (
@@ -582,19 +582,14 @@ function BoardCanvas(props: BoardEditorProps) {
   const [shapeMenu, setShapeMenu] = useState(false);
   // The Pen's last chosen colour and width (#u5biwz4b), remembered per browser.
   const [pen, setPen] = useState<PenPref>(() => loadPenPref(window.localStorage));
+  useEffect(() => {
+    savePenPref(window.localStorage, pen);
+  }, [pen]);
   const pickPenColor = useCallback((color: string | undefined) => {
-    setPen((current) => {
-      const next: PenPref = { ...current, color };
-      savePenPref(window.localStorage, next);
-      return next;
-    });
+    setPen((current) => ({ ...current, color }));
   }, []);
   const pickPenWidth = useCallback((width: PenPref["width"]) => {
-    setPen((current) => {
-      const next: PenPref = { ...current, width };
-      savePenPref(window.localStorage, next);
-      return next;
-    });
+    setPen((current) => ({ ...current, width }));
   }, []);
   // #b9425ktw D: the context toolbar's Align panel (2+ objects selected).
   const [alignMenu, setAlignMenu] = useState(false);
@@ -1622,7 +1617,11 @@ function BoardCanvas(props: BoardEditorProps) {
       }
 
       if (key === "Escape") {
-        if (tool !== "select") chooseTool("select");
+        if (tool === "pen") {
+          // Leaving the pen closes its picker: keep the keyboard on the Pen button, not on <body>.
+          chooseTool("select");
+          rootRef.current?.querySelector<HTMLButtonElement>('[data-testid="board-tool-pen"]')?.focus({ preventScroll: true });
+        } else if (tool !== "select") chooseTool("select");
         else select([]);
         return;
       }
@@ -1994,6 +1993,8 @@ function BoardCanvas(props: BoardEditorProps) {
   );
   const commonColor =
     selectedNodes.length > 0 && selectedNodes.every((node) => node.color === selectedNodes[0]?.color) ? selectedNodes[0]?.color : null;
+  // plan/page-ink: a stroke's "default" is the theme-following ink, not sticky paper.
+  const inksOnly = selectedNodes.length > 0 && selectedNodes.every((node) => gumplyNodeData(node)?.kind === "ink");
   // #sdwrzdgx: frames always sit behind cards (as in Obsidian), so front/back can't move frames-only selections.
   const framesOnly = selectedNodes.length > 0 && selectedNodes.every((node) => node.type === "group");
   const shapesSelected = selectedNodes.length > 0 && selectedNodes.every((node) => gumplyNodeData(node)?.kind === "shape");
@@ -2213,7 +2214,12 @@ function BoardCanvas(props: BoardEditorProps) {
             <NodeToolbar nodeId={selectedNodeIds} isVisible position={Position.Top} offset={14}>
               <ClampedToolbar>
               <div className="board-context" data-testid="board-context-toolbar" onPointerDown={(event) => event.stopPropagation()}>
-                <Palette current={commonColor} onPick={recolour} />
+                <Palette
+                  current={commonColor}
+                  onPick={recolour}
+                  defaultLook={inksOnly ? "ink" : "paper"}
+                  {...(inksOnly ? { defaultLabel: t("board.pen.defaultInk") } : {})}
+                />
                 {shapesSelected ? (
                   <div className="board-context-group">
                     {SHAPES.map((item) => (

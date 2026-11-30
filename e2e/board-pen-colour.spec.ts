@@ -26,6 +26,8 @@ async function inkNode(page: Page) {
   });
 }
 
+const saves = (page: Page) => page.evaluate(() => (window as unknown as { __board: { saves: number } }).__board.saves);
+
 test("a pen stroke keeps its colour and width after a reload", async ({ page }) => {
   await open(page, true);
   await page.keyboard.press("p");
@@ -36,15 +38,14 @@ test("a pen stroke keeps its colour and width after a reload", async ({ page }) 
   await menu.getByTestId("board-pen-width-8").click();
   await expect(menu.getByTestId("board-pen-width-8")).toHaveAttribute("aria-pressed", "true");
 
+  const savesBefore = await saves(page);
   await draw(page);
-  const stroke = await inkNode(page);
-  expect(stroke?.color).toBe("1");
-  expect(stroke?.gumply?.width).toBe(8);
+  // Both reads race the lab's render + localStorage write, so poll instead of reading once.
+  await expect.poll(() => inkNode(page)).toMatchObject({ color: "1", gumply: { width: 8 } });
+  await expect.poll(() => saves(page)).toBeGreaterThan(savesBefore);
 
   await open(page, false);
-  const reloaded = await inkNode(page);
-  expect(reloaded?.color).toBe("1");
-  expect(reloaded?.gumply?.width).toBe(8);
+  await expect.poll(() => inkNode(page)).toMatchObject({ color: "1", gumply: { width: 8 } });
 
   // The choice is remembered for the next stroke too.
   await page.keyboard.press("p");

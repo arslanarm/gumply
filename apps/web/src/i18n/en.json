@@ -549,7 +549,8 @@
       "width": "Width",
       "thin": "Thin",
       "medium": "Medium",
-      "thick": "Thick"
+      "thick": "Thick",
+      "defaultInk": "Default ink (follows theme)"
     },
     "shapes": {
       "rect": "Rectangle",
