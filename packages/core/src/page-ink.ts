@@ -35,14 +35,80 @@ export interface PageInkRange {
 /** A point in the page's content space; the optional third value is pen pressure. */
 export type PageInkPoint = [number, number] | [number, number, number];
 
+export const PAGE_SHAPE_KINDS = ["rect", "ellipse", "diamond", "triangle", "star", "line", "arrow"] as const;
+export type PageShapeKind = (typeof PAGE_SHAPE_KINDS)[number];
+
+export interface PageInkRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface PageInkStroke {
   id: string;
   /** A palette colour (`"1"`–`"6"`), a hex colour, or absent for the default ink. */
   color?: string;
   width: number;
   range?: PageInkRange;
+  /** Absent or `"ink"` for the pen; `"shape"` for a dragged shape. */
+  kind?: "ink" | "shape";
+  shape?: PageShapeKind;
+  rect?: PageInkRect;
+  /** Fill a shape with its colour at low opacity (never lines). */
+  fill?: boolean;
   /** Absolute points in the page's content space; an optional pressure keeps the board pen's look. */
   points: PageInkPoint[];
+}
+
+const isShapeKind = (value: unknown): value is PageShapeKind =>
+  typeof value === "string" && (PAGE_SHAPE_KINDS as readonly string[]).includes(value);
+
+/**
+ * The real outline of a page shape, as a polyline in absolute content
+ * coordinates. Older Gumply versions render these points directly, so they see
+ * the star/arrow/etc. rather than its bounding box.
+ */
+export function pageInkShapeOutline(shape: PageShapeKind, rect: PageInkRect): PageInkPoint[] {
+  const { x, y, width, height } = rect;
+  const point = (px: number, py: number): PageInkPoint => [x + px, y + py];
+  switch (shape) {
+    case "rect":
+      return [point(0, 0), point(width, 0), point(width, height), point(0, height)];
+    case "ellipse": {
+      const points: PageInkPoint[] = [];
+      for (let index = 0; index < 32; index += 1) {
+        const angle = (Math.PI * 2 * index) / 32;
+        points.push(point(width / 2 + (width / 2) * Math.cos(angle), height / 2 + (height / 2) * Math.sin(angle)));
+      }
+      return points;
+    }
+    case "diamond":
+      return [point(width / 2, 0), point(width, height / 2), point(width / 2, height), point(0, height / 2)];
+    case "triangle":
+      return [point(width / 2, 0), point(width, height), point(0, height)];
+    case "star": {
+      const points: PageInkPoint[] = [];
+      for (let index = 0; index < 10; index += 1) {
+        const angle = -Math.PI / 2 + (Math.PI / 5) * index;
+        const radius = index % 2 === 0 ? 1 : 0.45;
+        points.push(point(width / 2 + (width / 2) * radius * Math.cos(angle), height / 2 + (height / 2) * radius * Math.sin(angle)));
+      }
+      return points;
+    }
+    case "line":
+      return [point(0, 0), point(width, height)];
+    case "arrow":
+      return [
+        point(0, height * 0.32),
+        point(width * 0.6, height * 0.32),
+        point(width * 0.6, 0),
+        point(width, height / 2),
+        point(width * 0.6, height),
+        point(width * 0.6, height * 0.68),
+        point(0, height * 0.68),
+      ];
+  }
 }
 
 export interface PageInkDocument {
@@ -82,9 +148,28 @@ function parseRange(value: unknown): PageInkRange | undefined {
   };
 }
 
+function parseRect(value: unknown): PageInkRect | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  if (![raw.x, raw.y, raw.width, raw.height].every(isFiniteNumber)) return undefined;
+  if ((raw.width as number) <= 0 || (raw.height as number) <= 0) return undefined;
+  return { x: raw.x as number, y: raw.y as number, width: raw.width as number, height: raw.height as number };
+}
+
 function parseStroke(value: unknown): PageInkStroke | null {
   if (!value || typeof value !== "object") return null;
-  const { range: rawRange, points: rawPoints, color: rawColor, id, width, ...rest } = value as Record<string, unknown>;
+  const {
+    range: rawRange,
+    points: rawPoints,
+    color: rawColor,
+    kind: rawKind,
+    shape: rawShape,
+    rect: rawRect,
+    fill: rawFill,
+    id,
+    width,
+    ...rest
+  } = value as Record<string, unknown>;
   if (typeof id !== "string" || id === "" || !isFiniteNumber(width) || width <= 0) return null;
   if (!Array.isArray(rawPoints)) return null;
   const points = rawPoints.filter(validPoint).map(([x, y, pressure]) =>
@@ -92,6 +177,14 @@ function parseStroke(value: unknown): PageInkStroke | null {
   );
   if (points.length === 0) return null;
   const range = parseRange(rawRange);
+  let shape: PageShapeKind | undefined;
+  let rect: PageInkRect | undefined;
+  if (rawKind === "shape") {
+    if (!isShapeKind(rawShape)) return null;
+    rect = parseRect(rawRect);
+    if (!rect) return null;
+    shape = rawShape;
+  }
   return {
     ...rest,
     id,
@@ -99,6 +192,7 @@ function parseStroke(value: unknown): PageInkStroke | null {
     points,
     ...(typeof rawColor === "string" && rawColor !== "" ? { color: rawColor } : {}),
     ...(range ? { range } : {}),
+    ...(shape && rect ? { kind: "shape" as const, shape, rect, ...(rawFill === true ? { fill: true } : {}) } : {}),
   } as PageInkStroke;
 }
 

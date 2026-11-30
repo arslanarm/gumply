@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   emptyPageInk,
+  PAGE_SHAPE_KINDS,
+  pageInkShapeOutline,
   PAGE_INK_VERSION,
   parsePageInk,
   serializePageInk,
@@ -102,5 +104,36 @@ describe("page ink document", () => {
     });
     expect(text).toContain('{"id":"s","width":4,"points":[[1.5,2.5],[3.25,4.75]]}');
     expect(text.split("\n").filter((line) => line.trim() !== "")).toHaveLength(3);
+  });
+});
+
+describe("page ink shapes", () => {
+  const rect = { x: 10, y: 20, width: 100, height: 60 };
+
+  it("keeps a shape stroke and its outline points", () => {
+    const points = pageInkShapeOutline("star", rect);
+    const ink = parsePageInk({
+      strokes: [{ id: "s", width: 4, kind: "shape", shape: "star", rect, fill: true, points }],
+    });
+    expect(ink.strokes[0]).toMatchObject({ kind: "shape", shape: "star", rect, fill: true });
+    expect(ink.strokes[0]?.points).toHaveLength(10);
+  });
+
+  it("drops a shape with an unknown kind or a bad rect", () => {
+    expect(parsePageInk({ strokes: [{ id: "s", width: 4, kind: "shape", shape: "octagon", rect, points: [[0, 0]] }] }).strokes).toEqual([]);
+    expect(parsePageInk({ strokes: [{ id: "s", width: 4, kind: "shape", shape: "star", rect: { x: 0, y: 0, width: 0, height: 4 }, points: [[0, 0]] }] }).strokes).toEqual([]);
+  });
+
+  it("lays out each shape's real outline for older builds", () => {
+    const counts = Object.fromEntries(PAGE_SHAPE_KINDS.map((shape) => [shape, pageInkShapeOutline(shape, rect).length]));
+    expect(counts).toEqual({ rect: 4, ellipse: 32, diamond: 4, triangle: 3, star: 10, line: 2, arrow: 7 });
+    for (const shape of PAGE_SHAPE_KINDS) {
+      for (const [x, y] of pageInkShapeOutline(shape, rect)) {
+        expect(x).toBeGreaterThanOrEqual(rect.x - 0.001);
+        expect(x).toBeLessThanOrEqual(rect.x + rect.width + 0.001);
+        expect(y).toBeGreaterThanOrEqual(rect.y - 0.001);
+        expect(y).toBeLessThanOrEqual(rect.y + rect.height + 0.001);
+      }
+    }
   });
 });
