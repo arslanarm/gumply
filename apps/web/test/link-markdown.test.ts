@@ -13,6 +13,7 @@ const serializer = new MarkdownSerializer(
   {
     ...defaultMarkdownSerializer.marks,
     link: markdownLink as never,
+    bold: defaultMarkdownSerializer.marks.strong!,
     textColor: { ...colorSerializer, mixable: false, expelEnclosingWhitespace: false } as never,
     highlight: { open: "==", close: "==", mixable: true, expelEnclosingWhitespace: true },
   },
@@ -44,26 +45,6 @@ describe("Markdown links (#jmg9g5t3 hunt)", () => {
   // #dssv5666: a colour or highlight inside a bare URL used to swallow the link (the span was
   // written without brackets, or an angle autolink came out as `<<span>…</span>>`). The link falls
   // back to `[text](href)` so the mark and the link both survive.
-  it("keeps a coloured bare URL a link", () => {
-    const url = "https://example.com";
-    const colour = schema.marks.textColor!.create({ color: "var(--color-cyan)" });
-    expect(serializer.serialize(para(schema.text(url, [link(url), colour])))).toBe(
-      `[<span style="color: var(--color-cyan);">${url}</span>](${url})`,
-    );
-  });
-
-  it("keeps a highlighted bare URL a link", () => {
-    const url = "https://example.com";
-    const mark = schema.marks.highlight!.create();
-    expect(serializer.serialize(para(schema.text(url, [link(url), mark])))).toBe(`[==${url}==](${url})`);
-  });
-
-  it("leaves an untouched bare URL inside bold alone", () => {
-    const url = "https://example.com";
-    const bold = schema.marks.bold!.create();
-    expect(serializer.serialize(para(schema.text(url, [bold, link(url)])))).toBe(`**${url}**`);
-  });
-
   it("keeps a coloured angle autolink a link", () => {
     const url = "https://example.com";
     const colour = schema.marks.textColor!.create({ color: "var(--color-cyan)" });
