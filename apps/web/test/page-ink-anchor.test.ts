@@ -3,7 +3,7 @@ import { defaultMarkdownParser } from "prosemirror-markdown";
 import {
   anchorDelta,
   matchBlock,
-  matchDocumentBlock,
+  matchBlockIndex,
   plainOffsetOf,
   pmPosForOffset,
   startOfChild,
@@ -32,7 +32,7 @@ describe("page ink block anchoring", () => {
   it("matches a long block by its capped text after an insertion above it", () => {
     const long = "a".repeat(240).slice(0, 200);
     const shifted: InkBlock[] = [{ left: 0, top: 0, text: "Inserted" }, { left: 0, top: 40, text: long }];
-    expect(matchBlock(shifted, { blockIndex: 1, blockText: long, anchorX: 0, anchorY: 0 })).toEqual(shifted[1]);
+    expect(matchBlockIndex(shifted, { blockIndex: 1, blockText: long, anchorX: 0, anchorY: 0 })).toBe(1);
   });
 
   it("picks the nearest of repeated texts (empty paragraphs) to the stored index", () => {
@@ -108,9 +108,8 @@ describe("plain text offsets in a top-level block", () => {
     expect(pmPosForOffset(doc, 0, 5)).toBe(two + 2);
   });
 
-  it("matches the document block by nearest text when the index moved", () => {
-    const doc = defaultMarkdownParser.parse("- one\n- two\n\nAfter\n");
-    expect(matchDocumentBlock(doc, { blockIndex: 0, blockText: "onetwo", anchorX: 0, anchorY: 0 })).toBe(0);
-    expect(matchDocumentBlock(doc, { blockIndex: 1, blockText: "Gone", anchorX: 0, anchorY: 0 })).toBeNull();
+  it("returns the matched block index, or null when no text matches", () => {
+    expect(matchBlockIndex(blocks, { blockIndex: 1, blockText: "Second", anchorX: 0, anchorY: 0 })).toBe(1);
+    expect(matchBlockIndex(blocks, { blockIndex: 1, blockText: "Gone", anchorX: 0, anchorY: 0 })).toBeNull();
   });
 });

@@ -30,6 +30,26 @@ async function inkOf(request: APIRequestContext, id: string) {
   return (await response.json()) as { ink: { strokes: Array<{ color?: string; width: number; range?: { blockIndex?: number; from?: number; to?: number; text?: string; charX?: number; charY?: number } }> } };
 }
 
+/** A word's box inside one paragraph: measure a DOM Range, not a block element. */
+async function textRect(page: Page, needle: string) {
+  return page.evaluate((word) => {
+    const root = document.querySelector<HTMLElement>(".ProseMirror");
+    if (!root) return null;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const text = node.textContent ?? "";
+      const index = text.indexOf(word);
+      if (index < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, index);
+      range.setEnd(node, index + word.length);
+      const rect = range.getBoundingClientRect();
+      return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+    }
+    return null;
+  }, needle);
+}
+
 async function draw(page: Page, layer: Awaited<ReturnType<typeof readyLayer>>): Promise<void> {
   const box = await layer.boundingBox();
   if (!box) throw new Error("no ink layer");
@@ -290,25 +310,7 @@ test("a word underline follows the word when the line re-wraps", async ({ page, 
   await openPage(page, "Wrap ink");
   const layer = await readyLayer(page);
   await page.getByTestId("page-ink-pen").click();
-  // A word inside one paragraph is not its own element: measure a DOM Range.
-  const wordRect = () =>
-    page.evaluate((needle) => {
-      const root = document.querySelector<HTMLElement>(".ProseMirror");
-      if (!root) return null;
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        const text = node.textContent ?? "";
-        const index = text.indexOf(needle);
-        if (index < 0) continue;
-        const range = document.createRange();
-        range.setStart(node, index);
-        range.setEnd(node, index + needle.length);
-        const rect = range.getBoundingClientRect();
-        return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
-      }
-      return null;
-    }, "seventeen");
-  const wordBefore = await wordRect();
+  const wordBefore = await textRect(page, "seventeen");
   if (!wordBefore) throw new Error("no word");
   const y = wordBefore.y + wordBefore.height - 2;
   await page.mouse.move(wordBefore.x + 2, y);
@@ -325,11 +327,35 @@ test("a word underline follows the word when the line re-wraps", async ({ page, 
   if (!strokeBefore) throw new Error("no stroke");
 
   await page.setViewportSize({ width: 520, height: 720 });
-  await expect.poll(async () => (await wordRect())?.y ?? 0).toBeGreaterThan(wordBefore.y + 5);
+  await expect.poll(async () => (await textRect(page, "seventeen"))?.y ?? 0).toBeGreaterThan(wordBefore.y + 5);
   await expect.poll(async () => {
     const after = await stroke.boundingBox();
-    const wordAfter = await wordRect();
+    const wordAfter = await textRect(page, "seventeen");
     if (!after || !wordAfter) return false;
-    return Math.abs(after.y - strokeBefore.y - (wordAfter.y - wordBefore.y)) < 5;
+    // Both axes: the word moved to a new line, so x changes too.
+    return (
+      Math.abs(after.y - strokeBefore.y - (wordAfter.y - wordBefore.y)) < 5 &&
+      Math.abs(after.x - strokeBefore.x - (wordAfter.x - wordBefore.x)) < 5
+    );
   }).toBe(true);
+});
+
+test("an underline below the last line still saves its word range", async ({ page, request, vault }) => {
+  await vault.seed([{ title: "Low underline", content: "The last line of the note.\n" }]);
+  await openPage(page, "Low underline");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  const word = await textRect(page, "line");
+  if (!word) throw new Error("no word");
+  // People underline below the text box: this point is in the gap under it.
+  const y = word.y + word.height + 4;
+  await page.mouse.move(word.x + 1, y);
+  await page.mouse.down();
+  for (let i = 0; i <= 12; i += 1) await page.mouse.move(word.x + 1 + (word.width - 2) * (i / 12), y);
+  await page.mouse.up();
+
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  await expect
+    .poll(async () => (await inkOf(request, "Low underline")).ink.strokes[0]?.range?.from)
+    .toEqual(expect.any(Number));
 });

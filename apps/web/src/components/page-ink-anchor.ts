@@ -15,28 +15,34 @@ export interface InkBlock {
   text: string;
 }
 
-/** The block a stroke belongs to: its stored index while the text still matches, else the text. */
-export function matchBlock(blocks: readonly InkBlock[], range: PageInkRange | undefined): InkBlock | null {
+/** The index of the block a stroke belongs to: its stored index while the text matches, else the nearest same text. */
+export function matchBlockIndex(blocks: readonly InkBlock[], range: PageInkRange | undefined): number | null {
   if (!range || range.blockIndex === undefined) return null;
   const at = blocks[range.blockIndex];
-  if (at && (range.blockText === undefined || at.text === range.blockText)) return at;
+  if (at && (range.blockText === undefined || at.text === range.blockText)) return range.blockIndex;
   if (range.blockText !== undefined) {
     // Repeated lines and empty paragraphs share text: pick the one nearest the
     // stored index, not the first match anywhere in the note.
-    let best: InkBlock | null = null;
+    let best: number | null = null;
     let bestDistance = Infinity;
     for (let index = 0; index < blocks.length; index += 1) {
       const block = blocks[index];
       if (!block || block.text !== range.blockText) continue;
-      const distance = Math.abs(index - (range.blockIndex ?? 0));
+      const distance = Math.abs(index - range.blockIndex);
       if (distance < bestDistance) {
-        best = block;
+        best = index;
         bestDistance = distance;
       }
     }
     if (best !== null) return best;
   }
   return null;
+}
+
+/** The block a stroke belongs to. */
+export function matchBlock(blocks: readonly InkBlock[], range: PageInkRange | undefined): InkBlock | null {
+  const index = matchBlockIndex(blocks, range);
+  return index === null ? null : (blocks[index] ?? null);
 }
 
 /** How far a stroke moves when its block moved (none when it has no anchor). */
@@ -88,27 +94,4 @@ export function pmPosForOffset(doc: ProseMirrorNode, blockStart: number, offset:
     return true;
   });
   return found ?? blockStart + 1 + node.textContent.length;
-}
-
-/** The current top-level index for a range's block, matching by text when the index moved. */
-export function matchDocumentBlock(doc: ProseMirrorNode, range: PageInkRange | undefined): number | null {
-  if (!range || range.blockIndex === undefined) return null;
-  const textAt = (index: number) => (doc.child(index).textContent ?? "").slice(0, 200);
-  if (range.blockIndex < doc.childCount && (range.blockText === undefined || textAt(range.blockIndex) === range.blockText)) {
-    return range.blockIndex;
-  }
-  if (range.blockText !== undefined) {
-    let best: number | null = null;
-    let bestDistance = Infinity;
-    for (let index = 0; index < doc.childCount; index += 1) {
-      if (textAt(index) !== range.blockText) continue;
-      const distance = Math.abs(index - range.blockIndex);
-      if (distance < bestDistance) {
-        best = index;
-        bestDistance = distance;
-      }
-    }
-    if (best !== null) return best;
-  }
-  return null;
 }

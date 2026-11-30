@@ -18,7 +18,7 @@ import { registerSaver } from "../lib/pending-saves.js";
 import {
   anchorDelta,
   matchBlock,
-  matchDocumentBlock,
+  matchBlockIndex,
   plainOffsetOf,
   pmPosForOffset,
   startOfChild,
@@ -246,7 +246,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     for (const stroke of inkRef.current.strokes) {
       const range = stroke.range;
       if (!range || range.from === undefined || range.to === undefined || range.charX === undefined || range.charY === undefined) continue;
-      const index = matchDocumentBlock(doc, range);
+      const index = matchBlockIndex(next, range);
       if (index === null) continue;
       try {
         const start = startOfChild(doc, index);
@@ -464,50 +464,72 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     const current = editor;
     const layer = layerRef.current;
     if (!current || !layer) return undefined;
-    const at = current.view.posAtCoords({ left: clientX, top: clientY });
-    if (!at) return undefined;
     const doc = current.state.doc;
-    // The top-level block, not a list item: measureBlocks measures top-level children.
-    const index = topLevelIndex(doc, at.pos);
-    if (index === null) return undefined;
-    const node = doc.child(index);
-    const start = startOfChild(doc, index);
-    const dom = current.view.nodeDOM(start);
-    if (!(dom instanceof HTMLElement)) return undefined;
-    const rect = dom.getBoundingClientRect();
     const layerRect = layer.getBoundingClientRect();
-    return {
-      blockIndex: index,
-      blockText: (node.textContent ?? "").slice(0, 200),
-      anchorX: round(rect.left - layerRect.left),
-      anchorY: round(rect.top - layerRect.top),
-    };
+    // Underlines sit below the line box: probe a little above when the exact
+    // point falls in the gap between blocks.
+    for (const dy of [0, -8, -16, -24, 8, 16]) {
+      const at = current.view.posAtCoords({ left: clientX, top: clientY + dy });
+      if (!at) continue;
+      // The top-level block, not a list item: measureBlocks measures top-level children.
+      const index = topLevelIndex(doc, at.pos);
+      if (index === null) continue;
+      const start = startOfChild(doc, index);
+      const dom = current.view.nodeDOM(start);
+      if (!(dom instanceof HTMLElement)) continue;
+      const rect = dom.getBoundingClientRect();
+      return {
+        blockIndex: index,
+        blockText: (doc.child(index).textContent ?? "").slice(0, 200),
+        anchorX: round(rect.left - layerRect.left),
+        anchorY: round(rect.top - layerRect.top),
+      };
+    }
+    return undefined;
   };
 
   /** The character range a finished stroke covers, when it stays inside one block. */
   const textRangeFor = (points: readonly PageInkPoint[], layerRect: DOMRect, blockIndex: number): Partial<PageInkRange> | null => {
     const current = editor;
     if (!current) return null;
-    let left = points[0];
-    let right = points[0];
-    for (const point of points) {
-      if (!left || point[0] < left[0]) left = point;
-      if (!right || point[0] > right[0]) right = point;
-    }
-    if (!left || !right) return null;
-    const atLeft = current.view.posAtCoords({ left: layerRect.left + left[0], top: layerRect.top + left[1] });
-    const atRight = current.view.posAtCoords({ left: layerRect.left + right[0], top: layerRect.top + right[1] });
-    if (!atLeft || !atRight) return null;
     const doc = current.state.doc;
-    const indexLeft = topLevelIndex(doc, atLeft.pos);
-    const indexRight = topLevelIndex(doc, atRight.pos);
-    if (indexLeft === null || indexLeft !== indexRight || indexLeft !== blockIndex) return null;
-    const start = startOfChild(doc, indexLeft);
-    let from = plainOffsetOf(doc, start, atLeft.pos);
-    let to = plainOffsetOf(doc, start, atRight.pos);
-    if (from > to) [from, to] = [to, from];
-    const text = doc.child(indexLeft).textContent ?? "";
-    if (to <= from || from >= text.length) return null;
+    const start = startOfChild(doc, blockIndex);
+    const node = doc.child(blockIndex);
+    const dom = current.view.nodeDOM(start);
+    if (!(dom instanceof HTMLElement)) return null;
+    // Underlines sit below the line box: probe each point a little above its
+    // y as well, and accept only a line box near the point (so a circle's
+    // extreme points don't pull in another line).
+    const blockRect = dom.getBoundingClientRect();
+    const text = node.textContent ?? "";
+    const probe = (point: PageInkPoint): number | null => {
+      const x = Math.max(blockRect.left + 1, Math.min(layerRect.left + point[0], blockRect.right - 1));
+      const pointY = layerRect.top + point[1];
+      for (const dy of [-12, -6, 0, 6]) {
+        const y = Math.max(blockRect.top + 1, Math.min(pointY + dy, blockRect.bottom - 1));
+        const at = current.view.posAtCoords({ left: x, top: y });
+        if (!at || topLevelIndex(doc, at.pos) !== blockIndex) continue;
+        if (plainOffsetOf(doc, start, at.pos) >= text.length) continue;
+        try {
+          const coords = current.view.coordsAtPos(at.pos);
+          if (pointY >= coords.top - 6 && pointY <= coords.bottom + 6) return at.pos;
+        } catch {
+          // A position the view can't show: try the next nudge.
+        }
+      }
+      return null;
+    };
+    let from = Infinity;
+    let to = -Infinity;
+    for (const point of points) {
+      const pos = probe(point);
+      if (pos === null) continue;
+      const offset = plainOffsetOf(doc, start, pos);
+      from = Math.min(from, offset);
+      to = Math.max(to, offset);
+    }
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return null;
+    if (from >= text.length) return null;
     to = Math.min(to, text.length);
     try {
       const coords = current.view.coordsAtPos(start + pmPosForOffset(doc, start, from));
