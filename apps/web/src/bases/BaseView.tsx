@@ -11,6 +11,7 @@ import type { BaseColumn, BaseConfig, BaseRow, BaseValue, BaseView as BaseViewCo
 import { nextOptionColor, ownedRowsFolder, propertyId, selectedValues, selectSettings, withSelectSettings, type SelectKind, type SelectOption, type SelectSettings } from "@gumply/core";
 import { api, ApiRequestError, type BaseDocument, type UndoInput } from "../api/client.js";
 import { Icon, type IconName } from "../components/Icon.js";
+import { UndoToast } from "../components/UndoToast.js";
 import { t as translate, useT, type MessageKey } from "../i18n/index.js";
 import { Popover } from "./Popover.js";
 import { TableView, ROW_HEIGHT } from "./TableView.js";
@@ -18,6 +19,7 @@ import { ViewToolbar, type Panel } from "./ViewToolbar.js";
 import { CardsView, KanbanView, ListView } from "./layouts.js";
 import { CalendarView } from "./CalendarView.js";
 import { baseSource, viewClauses } from "./rules.js";
+import { defaultCalendarDateProperty } from "./labels.js";
 import { BaseLinks, BaseSelectActions, BaseSelects } from "./values.js";
 import { BaseSaver, pendingSaverFor } from "./base-saver.js";
 import { parseCsv, type PastedRow } from "./paste.js";
@@ -134,6 +136,14 @@ export function BaseView(props: BaseViewProps) {
     redoStack.current = [];
   };
   const [loadError, setLoadError] = useState<string | null>(null);
+  /** A deleted view, so its Undo toast can put it back byte for byte. */
+  const [viewUndo, setViewUndo] = useState<{
+    name: string;
+    message: string;
+    view: BaseViewConfig;
+    index: number;
+    version: string | null;
+  } | null>(null);
   /** #7prbquxu (@lead): rows a paste is writing, while it runs (a big one holds every other save meanwhile). */
   const [pasting, setPasting] = useState<number | null>(null);
   const [renameRowId, setRenameRowId] = useState<string | null>(null);
@@ -306,6 +316,65 @@ export function BaseView(props: BaseViewProps) {
     [active, saveConfig],
   );
   const changeView = useCallback((view: BaseViewConfig) => saveView(view), [saveView]);
+
+  /**
+   * Delete a view with an Undo toast (report/hunt-1-0-b finding 4): the previous
+   * config is saved back, so the `.base` returns to the same bytes.
+   */
+  const deleteView = useCallback(
+    (name: string) => {
+      const before = docRef.current.config;
+      const index = before.views.findIndex((view) => view.name === name);
+      if (index < 0 || before.views.length <= 1) return;
+      const deleted = before.views[index]!;
+      const rest = before.views.filter((view) => view.name !== name);
+      const beforeUpdated = docRef.current.meta.updated;
+      void (async () => {
+        if (!(await saveConfig({ ...before, views: rest }))) return;
+        setActiveName(rest[0]?.name ?? null);
+        // The save normally keeps the file's pre-delete bytes as a History version, which
+        // restores them byte for byte. A recent app version is coalesced (not written), so
+        // use the newest one only when it is exactly the version we had before the delete;
+        // otherwise it predates an edit the Undo would silently drop.
+        let version: string | null = null;
+        try {
+          const newest = (await api.history(baseIdRef.current)).items[0];
+          if (newest?.version === beforeUpdated) version = newest.file;
+        } catch {
+          version = null;
+        }
+        setViewUndo({ name, message: t("bases.viewDeleted", { name }), view: deleted, index, version });
+      })();
+    },
+    [saveConfig, t],
+  );
+
+  const undoDeleteView = useCallback(() => {
+    const undo = viewUndo;
+    setViewUndo(null);
+    if (!undo) return;
+    void (async () => {
+      if (undo.version) {
+        try {
+          const restored = (await api.restoreVersion(baseIdRef.current, undo.version, docRef.current.meta.updated)) as BaseDocument;
+          saverRef.current?.setVersion(restored.meta.updated);
+          setDoc(restored);
+          setActiveName(undo.name);
+          return;
+        } catch {
+          // The file changed meanwhile: re-insert the view below (the view still comes back).
+        }
+      }
+      // Re-insert at its old index in the config as it is now, so an edit made after the
+      // delete (a sort, a filter, another view) is kept instead of being overwritten.
+      const current = docRef.current.config;
+      const views = [...current.views];
+      if (!views.some((view) => view.name === undo.view.name)) {
+        views.splice(Math.max(0, Math.min(undo.index, views.length)), 0, undo.view);
+      }
+      if (await saveConfig({ ...current, views })) setActiveName(undo.name);
+    })();
+  }, [saveConfig, viewUndo]);
 
   /** #5q4vaacm: each row's cell writes in flight (chained), and the versions this view's own writes replaced. */
   const rowWrites = useRef(new Map<string, Promise<void>>());
@@ -840,7 +909,8 @@ export function BaseView(props: BaseViewProps) {
             views={views}
             active={active?.name ?? null}
             onSelect={setActiveName}
-            dateProperty={result?.properties?.find((property) => property.type === "date" || property.type === "datetime")?.id}
+            dateProperty={defaultCalendarDateProperty(config, result)}
+            onDeleteView={deleteView}
             onChange={(nextViews, select) => {
               void saveConfig({ ...docRef.current.config, views: nextViews });
               if (select !== undefined) setActiveName(select);
@@ -966,6 +1036,10 @@ export function BaseView(props: BaseViewProps) {
       ) : (
         <div className="base-loading" aria-busy="true" />
       )}
+
+      {viewUndo ? (
+        <UndoToast message={viewUndo.message} onUndo={undoDeleteView} onDismiss={() => setViewUndo(null)} />
+      ) : null}
     </div>
     </BaseSelectActions.Provider>
     </BaseSelects.Provider>
@@ -984,6 +1058,8 @@ function ViewTabs(props: {
   active: string | null;
   onSelect: (name: string) => void;
   onChange: (views: BaseViewConfig[], select?: string) => void;
+  /** Delete a view, with its Undo toast. */
+  onDeleteView: (name: string) => void;
   /** A date property to start a new Calendar view on. */
   dateProperty?: string;
 }) {
@@ -1120,9 +1196,9 @@ function ViewTabs(props: {
               className="menu-danger"
               data-testid="base-delete-view"
               onClick={() => {
-                const rest = views.filter((view) => view.name !== menu.name);
+                const name = menu.name;
                 setMenu(null);
-                props.onChange(rest, rest[0]?.name);
+                props.onDeleteView(name);
               }}
             >
               {t("bases.deleteView")}

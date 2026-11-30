@@ -48,6 +48,7 @@ const cellOf = (page: Page, rowId: string, key: string) => page.getByTestId(`bas
 /** Click a cell and wait until its editor has opened and holds the focus (keys sent before that go elsewhere). */
 async function openEditor(page: Page, rowId: string, key: string) {
   await cellOf(page, rowId, key).click();
+  await page.keyboard.press('Enter');
   await expect(page.getByTestId(`base-cell-editor-${rowId}-note.${key}`).locator('input').first()).toBeFocused();
 }
 

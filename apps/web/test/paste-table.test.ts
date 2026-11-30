@@ -79,3 +79,134 @@ describe("pasted HTML tables → GFM (#y5iqswjf)", () => {
     expect(rowsToMarkdown([["Only"]])).toBe("| Only |\n|---|");
   });
 });
+
+// The exact clipboard HTML from hunter-a's probe5.mjs GD1 (report/hunt-1-0-a, finding 2).
+const GOOGLE_DOCS = `<meta charset="utf-8"><b id="docs-internal-guid-1" style="font-weight:normal">
+<p dir="ltr"><span style="font-size:26pt;font-weight:400">Doc title</span></p>
+<p dir="ltr"><span style="font-size:20pt;font-weight:400">Heading one</span></p>
+<p dir="ltr"><span style="font-size:16pt;font-weight:400">Heading two</span></p>
+<p dir="ltr"><span style="font-size:11pt;font-weight:400">A normal paragraph.</span></p>
+<ul><li dir="ltr"><p><span style="font-size:11pt;font-weight:400">Bullet one</span></p></li><li dir="ltr"><p><span style="font-size:11pt;font-weight:400">Bullet two</span></p></li></ul>
+</b>`;
+
+describe("pasted Google Docs HTML → headings (report/hunt-1-0-a finding 2)", () => {
+  it("turns Docs' Title, Heading 1 and Heading 2 into headings and keeps the body a paragraph", () => {
+    const out = pastedTablesToMarkdown(GOOGLE_DOCS);
+    expect(out).toContain("<h1>");
+    expect(out).toContain("Doc title");
+    expect(out).toContain("<h2>");
+    expect(out).toContain("Heading one");
+    expect(out).toContain("<h3>");
+    expect(out).toContain("Heading two");
+    expect(out).toMatch(/<p dir="ltr"><span style="font-size:11pt[^>]*>A normal paragraph\.<\/span><\/p>/);
+  });
+
+  it("keeps Docs' bullets and drops its space-only paragraph", () => {
+    const html = `<b id="docs-internal-guid-2" style="font-weight:normal"><p><span style="font-size:26pt">Title</span></p><p><span style="font-size:11pt"> </span></p><p><span style="font-size:11pt">Body</span></p><ul><li><p><span style="font-size:11pt">One</span></p></li></ul></b>`;
+    const out = pastedTablesToMarkdown(html);
+    expect(out).toContain("<h1>");
+    expect(out).toContain("<ul><li>");
+    expect(out).toContain("One");
+    expect(out).not.toMatch(/<p><span style="font-size:11pt"> <\/span><\/p>/);
+  });
+
+  it("leaves ordinary HTML with a 20pt span alone", () => {
+    const web = '<p><span style="font-size:20pt">Not a Docs title</span></p>';
+    expect(pastedTablesToMarkdown(web)).toBe(web);
+  });
+});
+
+describe("pasted Google Docs HTML: body text is not a heading", () => {
+  const docs = (body: string) => `<b id="docs-internal-guid-3" style="font-weight:normal">${body}</b>`;
+
+  it("keeps a document written in 14pt body text as paragraphs", () => {
+    const html = docs(
+      '<p><span style="font-size:14pt">First line.</span></p>' +
+        '<p><span style="font-size:14pt">Second line.</span></p>' +
+        '<p><span style="font-size:14pt">Third line.</span></p>',
+    );
+    const out = pastedTablesToMarkdown(html);
+    expect(out).not.toMatch(/<h[1-6]>/);
+    expect(out.match(/<p>/g)).toHaveLength(3);
+  });
+
+  it("keeps a paragraph with one 20pt word a paragraph", () => {
+    const html = docs(
+      '<p><span style="font-size:20pt">big</span><span style="font-size:11pt"> word in a normal line.</span></p>',
+    );
+    const out = pastedTablesToMarkdown(html);
+    expect(out).not.toMatch(/<h[1-6]>/);
+    expect(out).toContain("word in a normal line");
+  });
+
+  it("leaves a paragraph inside a list item alone", () => {
+    const html = docs(
+      '<p><span style="font-size:11pt">Body.</span></p><ul><li><p><span style="font-size:14pt">Item</span></p></li></ul>',
+    );
+    const out = pastedTablesToMarkdown(html);
+    expect(out).toContain("<li><p><span");
+    expect(out).not.toContain("<li><h");
+  });
+});
+
+describe("pasted Google Docs HTML: heading levels and body size", () => {
+  const docs = (body: string) => `<b id="docs-internal-guid-4" style="font-weight:normal">${body}</b>`;
+  const p = (pt: number, text: string) => `<p><span style="font-size:${pt}pt">${text}</span></p>`;
+
+  it("without a Title, Docs Heading 1 is h1 and Heading 2 is h2", () => {
+    const out = pastedTablesToMarkdown(docs(p(20, "Heading one") + p(16, "Heading two") + p(11, "Body one.") + p(11, "Body two.")));
+    expect(out).toContain("<h1>");
+    expect(out).toContain("Heading one");
+    expect(out).toContain("<h2>");
+    expect(out).toContain("Heading two");
+    expect(out).not.toContain("<h3>");
+  });
+
+  it("keeps a single 20pt heading alone as h1, not body", () => {
+    const out = pastedTablesToMarkdown(docs(p(20, "Only heading")));
+    expect(out).toContain("<h1>");
+    expect(out).toContain("Only heading");
+  });
+
+  it("keeps two H1s around a long paragraph as headings", () => {
+    const paragraph = "A normal paragraph of body text that is longer than both of the headings around it put together.";
+    const out = pastedTablesToMarkdown(docs(p(20, "First heading") + p(11, paragraph) + p(20, "Second heading")));
+    expect(out.match(/<h1>/g)).toHaveLength(2);
+    expect(out).toContain("First heading");
+    expect(out).toContain("Second heading");
+    expect(out).toContain(paragraph);
+  });
+
+  it("a 14pt body with a short caption and one heading stays body text", () => {
+    const html = docs(
+      p(14, "First line of body text, long enough to be the body of the document.") +
+        p(14, "Second line of body text, also long and clearly body copy.") +
+        p(14, "Third line of body text, still body copy.") +
+        p(10, "Caption") +
+        p(20, "Heading"),
+    );
+    const out = pastedTablesToMarkdown(html);
+    expect(out.match(/<h1>/g)).toHaveLength(1);
+    expect(out).toContain("Heading");
+    expect(out).not.toContain("<h2>");
+    expect(out.match(/<p><span style="font-size:14pt/g)).toHaveLength(3);
+    expect(out).toContain("Caption");
+  });
+
+  it("with a Title, Title is h1 and Heading 1 is h2", () => {
+    const out = pastedTablesToMarkdown(docs(p(26, "Doc title") + p(20, "Heading one")));
+    expect(out).toContain("<h1>");
+    expect(out).toContain("Doc title");
+    expect(out).toContain("<h2>");
+    expect(out).toContain("Heading one");
+  });
+
+  it("handles a 5,000-paragraph Docs paste in one pass", () => {
+    const html = docs(p(11, "A line of body text in a long document.").repeat(5000));
+    const started = performance.now();
+    const out = pastedTablesToMarkdown(html);
+    const elapsed = performance.now() - started;
+    expect(out.match(/<p>/g)).toHaveLength(5000);
+    expect(elapsed).toBeLessThan(300);
+  });
+});

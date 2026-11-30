@@ -244,6 +244,129 @@ export function wordHtmlToBlocks(html: string): string {
   return out.join("");
 }
 
+/**
+ * Google Docs' clipboard HTML styles headings as paragraphs: its Title is a
+ * 26pt span, Heading 1 20pt, Heading 2 16pt and Heading 3 14pt (real
+ * `<h1>`–`<h3>` with an `id="h.…"` sometimes instead, which need no change).
+ * When the paste has a Title, the map shifts down by one (Title→h1, Docs
+ * Heading 1→h2) so the hierarchy stays under the Title; without a Title the
+ * usual levels apply (Docs Heading 1→h1). A real `<h1>` is always left as h1,
+ * so a Doc that sends one keeps it whatever the map says.
+ *
+ * Only a paragraph whose every text span has that one size becomes a heading:
+ * one 20pt word inside a paragraph stays body text. The body is the size with
+ * the most text (a 14pt body with a short caption stays body; headings are
+ * short), so it never becomes a heading. A lone heading (and Title + Heading 1
+ * alone) has no body candidate and still converts. Paragraphs inside a list
+ * item are left alone (a `<li><p>` must not become `<li><h4>`). Docs' empty `<p>` holding a
+ * single space between blocks would save as a blank paragraph, so drop it.
+ *
+ * One pass over the HTML: list depth is counted as the `<li>`/`<p>` tokens are
+ * walked, so a 100-page paste is linear, not quadratic.
+ */
+const GOOGLE_DOCS_TITLE_PT: Record<string, number> = { "26": 1, "20": 2, "16": 3, "14": 4 };
+const GOOGLE_DOCS_PT: Record<string, number> = { "20": 1, "16": 2, "14": 3 };
+
+/** The one font size every text span in `inner` shares, when they all do. */
+function paragraphSize(inner: string): string | null {
+  let size: string | null = null;
+  let text = false;
+  let uniform = true;
+  for (const match of inner.matchAll(/<span\b([^>]*)>([\s\S]*?)<\/span>/gi)) {
+    const content = (match[2] ?? "").replace(/<[^>]*>/g, "").replace(/&nbsp;/gi, " ").trim();
+    if (!content) continue;
+    text = true;
+    const found = /font-size\s*:\s*(\d+(?:\.\d+)?)pt/i.exec(match[1] ?? "")?.[1] ?? null;
+    if (found === null) uniform = false;
+    else if (size === null) size = found;
+    else if (size !== found) uniform = false;
+  }
+  // Text outside a span has no size of its own: the paragraph isn't uniformly styled.
+  const outside = inner.replace(/<span\b[^>]*>[\s\S]*?<\/span>/gi, "").replace(/<[^>]*>/g, "").replace(/&nbsp;/gi, " ").trim();
+  if (outside) uniform = false;
+  return text && uniform ? size : null;
+}
+
+interface DocsParagraph {
+  index: number;
+  end: number;
+  attrs: string;
+  inner: string;
+  inList: boolean;
+  size: string | null;
+}
+
+export function googleDocsHtmlToBlocks(html: string): string {
+  // Only Docs' own HTML: its paste marker, or the Title style (26pt) it alone writes.
+  const docs = /docs-internal-guid/i.test(html) || /font-size:\s*26pt/i.test(html);
+  if (!docs) return html;
+
+  // One walk: `<li>`/`</li>` keep the list depth, `<p>` records the paragraph.
+  const paragraphs: DocsParagraph[] = [];
+  let listDepth = 0;
+  for (const match of html.matchAll(/<(\/?)li\b[^>]*>|<p\b([^>]*)>([\s\S]*?)<\/p>/gi)) {
+    if (match[1] !== undefined) {
+      listDepth = match[1] ? Math.max(0, listDepth - 1) : listDepth + 1;
+      continue;
+    }
+    const inner = match[3] ?? "";
+    paragraphs.push({
+      index: match.index ?? 0,
+      end: (match.index ?? 0) + match[0].length,
+      attrs: match[2] ?? "",
+      inner,
+      inList: listDepth > 0,
+      size: listDepth > 0 ? null : paragraphSize(inner),
+    });
+  }
+
+  // The body is the size with the most text (headings are short, body is long).
+  // A heading size used by a single paragraph is a lone heading, not a body.
+  const stats = new Map<string, { chars: number; paragraphs: number }>();
+  for (const paragraph of paragraphs) {
+    if (!paragraph.size) continue;
+    const chars = paragraph.inner.replace(/<[^>]*>/g, "").replace(/&nbsp;/gi, " ").trim().length;
+    const current = stats.get(paragraph.size) ?? { chars: 0, paragraphs: 0 };
+    stats.set(paragraph.size, { chars: current.chars + chars, paragraphs: current.paragraphs + 1 });
+  }
+  // Candidates for the body: a size the heading table doesn't name, or a heading
+  // size used by at least two paragraphs (a 14pt body). A lone heading has no
+  // candidate, so it still converts; Title + Heading 1 alone is all headings.
+  // Edge: two H1s around one short caption can make the heading size the body.
+  const candidates = [...stats].filter(
+    ([size, info]) => !(size in GOOGLE_DOCS_TITLE_PT) || info.paragraphs > 1,
+  );
+  let bodySize: string | null = null;
+  let most = -1;
+  for (const [size, info] of candidates) {
+    if (info.chars > most || (info.chars === most && bodySize !== null && Number(size) < Number(bodySize))) {
+      bodySize = size;
+      most = info.chars;
+    }
+  }
+
+  // A Title shifts every heading down one level; without one, Docs Heading 1 is h1.
+  const hasTitle = paragraphs.some((paragraph) => !paragraph.inList && paragraph.size === "26");
+  const levels = hasTitle ? GOOGLE_DOCS_TITLE_PT : GOOGLE_DOCS_PT;
+
+  let out = "";
+  let last = 0;
+  for (const paragraph of paragraphs) {
+    out += html.slice(last, paragraph.index);
+    last = paragraph.end;
+    const level = paragraph.size && paragraph.size !== bodySize ? levels[paragraph.size] : undefined;
+    if (level) {
+      out += `<h${level}>${paragraph.inner}</h${level}>`;
+      continue;
+    }
+    const text = paragraph.inner.replace(/<[^>]*>/g, "").replace(/&nbsp;/gi, " ").trim();
+    if (!paragraph.inList && text === "" && !/<(?:img|table|br)\b/i.test(paragraph.inner)) continue;
+    out += `<p${paragraph.attrs}>${paragraph.inner}</p>`;
+  }
+  out += html.slice(last);
+  return out;
+}
+
 function escapeAttr(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
@@ -259,6 +382,7 @@ export function pastedTablesToMarkdown(html: string, renderMarkdown?: (markdown:
   // Word's title and list paragraphs first (a string pass, so it also works
   // without a table or image in the paste).
   html = wordHtmlToBlocks(html);
+  html = googleDocsHtmlToBlocks(html);
   const hasTable = /<table[\s>]/i.test(html);
   const hasImage = /<img[\s>]/i.test(html);
   if (!hasTable && !hasImage) return html;

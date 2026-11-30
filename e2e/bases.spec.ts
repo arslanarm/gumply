@@ -240,6 +240,75 @@ views:
     await expect.poll(() => read('Projects/Tasks.base')).toBe(TASKS_BASE);
   });
 
+  test('a new Calendar defaults to file.ctime, not another database\'s date property (report/hunt-1-0-b finding 1)', async ({ page, request, vault }) => {
+    void vault;
+    await writeVault(request, {
+      'Films.base':
+        'gumply:\n  rows: Films\nfilters:\n  and:\n    - file.folder == "Films"\nviews:\n  - type: table\n    name: Table\n    order:\n      - file.name\n      - year\n',
+      'Films/Dune.md': '---\nyear: 2021\n---\nDune\n',
+      'Reading/List.base':
+        'filters:\n  and:\n    - file.inFolder("Reading")\nviews:\n  - type: table\n    name: Table\n    order:\n      - file.name\n      - finished\n',
+      'Reading/Book.md': '---\nfinished: 2026-05-01\n---\nBook\n',
+    });
+    await page.goto('/#/Films.base');
+    await expect(titles(page)).toHaveText(['Dune']);
+
+    // The vault's other database has a date; this one has none, so the new Calendar uses file.ctime.
+    await page.getByTestId('base-add-view').click();
+    await page.getByTestId('base-add-view-calendar').click();
+    await expect(page.getByTestId('base-tab-Calendar')).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => read('Films.base')).toContain('  - type: calendar\n    name: Calendar\n    order:\n      - file.name\n    dateProperty: file.ctime\n');
+    expect(await read('Films.base')).not.toContain('note.finished');
+  });
+
+  test('Undo of Delete view keeps a config edit made just before it (coalesced History, review of #hqm4nuu9)', async ({ page, request, vault }) => {
+    void vault;
+    await writeVault(request, PROJECT_FILES);
+    await page.goto('/#/Projects/Tasks.base');
+    await expect(titles(page)).toHaveCount(3);
+    // A recent app version: rename a view, then delete another within the 5-min coalescing window.
+    await page.getByTestId('base-tab-All tasks').dblclick();
+    await page.getByTestId('base-tab-rename').fill('Everything');
+    await page.getByTestId('base-tab-rename').press('Enter');
+    await expect(page.getByTestId('base-tab-Everything')).toBeVisible();
+    await expect.poll(() => read('Projects/Tasks.base')).toContain('name: Everything');
+
+    await page.getByTestId('base-tab-Places').click();
+    await page.getByTestId('base-tab-Places').click();
+    await page.getByTestId('base-delete-view').click();
+    await expect(page.getByTestId('base-tab-Places')).toHaveCount(0);
+
+    // Undo brings the view back and keeps the rename, not the stale pre-rename bytes.
+    await page.getByTestId('undo-delete').click();
+    await expect(page.getByTestId('base-tab-Places')).toBeVisible();
+    await expect(page.getByTestId('base-tab-Everything')).toBeVisible();
+    await expect.poll(() => read('Projects/Tasks.base')).toContain('name: Places');
+    expect(await read('Projects/Tasks.base')).toContain('name: Everything');
+    expect(await read('Projects/Tasks.base')).not.toContain('name: All tasks');
+  });
+
+  test('Delete view offers an Undo toast that restores the .base byte for byte (report/hunt-1-0-b finding 4)', async ({ page, request, vault }) => {
+    void vault;
+    await writeVault(request, PROJECT_FILES);
+    await page.goto('/#/Projects/Tasks.base');
+    await expect(titles(page)).toHaveCount(3);
+    await page.getByTestId('base-tab-Places').click();
+    await expect(page.getByTestId('base-tab-Places')).toHaveAttribute('aria-selected', 'true');
+
+    // Delete the active view: its tab goes at once, with an Undo toast.
+    await page.getByTestId('base-tab-Places').click();
+    await page.getByTestId('base-delete-view').click();
+    await expect(page.getByTestId('base-tab-Places')).toHaveCount(0);
+    await expect(page.getByTestId('undo-toast')).toContainText('View “Places” deleted');
+    await expect.poll(() => read('Projects/Tasks.base')).not.toContain('name: Places');
+
+    // Undo puts the view back exactly as the file had it.
+    await page.getByTestId('undo-delete').click();
+    await expect(page.getByTestId('base-tab-Places')).toBeVisible();
+    await expect(page.getByTestId('undo-toast')).toHaveCount(0);
+    await expect.poll(() => read('Projects/Tasks.base')).toBe(TASKS_BASE);
+  });
+
   test('a view of pages inside a folder; + New adds a page to the source folder; the sidebar\'s New database owns its rows folder', async ({ page, request, vault }) => {
     void vault;
     await writeVault(request, PROJECT_FILES);

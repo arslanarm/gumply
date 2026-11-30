@@ -25,13 +25,14 @@ A row's values are the note's [properties](properties-tags-templates.md), at the
 
 **Add rows:** the last line of the table says **Type a name…**. Type a name and press **Enter** to add a row and start the next one, or **Tab** to add it and go on to its next column.
 
-**Move around and edit:** click a cell, or use the arrow keys, to make it the *active cell* (it has an outline).
+**Move around and edit:** click a cell, or use the arrow keys, to make it the *active cell* (it has an outline). A click on a text or number cell only selects it: the value stays until you type over it. **Enter** or a double-click opens the value to edit at the end; other cells (Select, date, …) open their editor on a click.
 
 | Key | What it does |
 |---|---|
 | Arrows, **Tab**, **Shift+Tab** | Move to the next cell. Tab wraps to the next row. |
 | Start typing | Replaces the value with what you type. |
 | **Enter** | Edits the value; in the editor, Enter saves and moves down. |
+| Double-click | Edits the value at the end. |
 | **Escape** | Cancels the edit; the cell stays active. |
 | **Delete** or **Backspace** | Clears the value. |
 | **Space** | Ticks or unticks a checkbox. |
