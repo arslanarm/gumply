@@ -14,3 +14,7 @@ playwright-report/
 playwright/.cache/
 apps/desktop/release/
 apps/desktop/update-test/
+
+# Mobile spike: generated Worker bundle
+apps/web/public/engine-worker.js
+apps/web/public/engine-worker.js.map

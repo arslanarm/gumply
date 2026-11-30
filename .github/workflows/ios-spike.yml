@@ -1,0 +1,77 @@
+name: iOS spike (Simulator, unsigned)
+
+# Mobile phase 0 spike: builds the Capacitor shell on a macOS runner, boots the
+# iOS Simulator, launches the app and uploads a screenshot. No signing, no
+# Apple account. Pushed and dispatched by @lead only.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - park/mobile-spike
+
+jobs:
+  simulator:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --ignore-scripts
+
+      - name: Build core
+        run: npm run build -w @gumply/core
+
+      - name: Build the engine Worker
+        run: node apps/web/scripts/build-spike-worker.mjs
+
+      - name: Build the web app (Worker transport on)
+        run: VITE_GUMPLY_WORKER=1 npm run build -w @gumply/web
+
+      - name: Copy the web app into the shell
+        run: npm run assets --workspace @gumply/mobile
+
+      - name: Add and sync the iOS platform
+        working-directory: apps/mobile
+        run: |
+          npx cap add ios
+          npx cap sync ios
+
+      - name: Build for the Simulator (unsigned)
+        working-directory: apps/mobile
+        run: |
+          xcodebuild \
+            -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Boot, install, launch, screenshot
+        run: |
+          set -euo pipefail
+          DEVICE=$(xcrun simctl list devices available | grep -E "iPhone (15|16|17)" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          echo "Simulator UDID: $DEVICE"
+          xcrun simctl boot "$DEVICE" || true
+          xcrun simctl bootstatus "$DEVICE" -b
+          APP=$(find apps/mobile/build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -1)
+          echo "App bundle: $APP"
+          xcrun simctl install "$DEVICE" "$APP"
+          xcrun simctl launch "$DEVICE" app.gumply.spike
+          sleep 10
+          xcrun simctl io "$DEVICE" screenshot ios-spike.png
+
+      - name: Upload the screenshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-spike-screenshot
+          path: ios-spike.png
+          if-no-files-found: warn

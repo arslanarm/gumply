@@ -45,6 +45,7 @@ import type {
 import { expandGraphLinks, type IndexedGraphData } from "@gumply/core";
 import { currentLanguage, t } from "../i18n/index.js";
 import { carryPins } from "../lib/graph-pins-store.js";
+import { workerFetch, workerTransportEnabled } from "./worker-transport.js";
 
 /** #9ig2rdw5: a renamed or moved page (a new id) takes its graph pins along, and its sub-pages theirs. */
 const carryGraphPins =
@@ -136,7 +137,8 @@ export function takeUnreachableSeen(): boolean {
 async function apiFetch(url: string, init?: RequestInit): Promise<Response> {
   let response: Response;
   try {
-    response = await fetch(url, init);
+    // Mobile spike (VITE_GUMPLY_WORKER=1): the engine runs in a Web Worker.
+    response = workerTransportEnabled() && url.startsWith("/api") ? await workerFetch(url, init) : await fetch(url, init);
   } catch (error) {
     unreachableSeen = true;
     throw error;
