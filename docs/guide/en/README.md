@@ -10,28 +10,29 @@ Gumply keeps your notes as plain Markdown files in a folder you choose. You writ
 2. [Pages and blocks](pages-and-blocks.md): write, format and organise pages.
 3. [Links and the graph](links-and-graph.md): connect pages and see how they connect.
 4. [Boards](boards.md): whiteboards with stickies, shapes and connectors, also from the keyboard.
+5. [Gallery](gallery.md): every image from your pages as one wall, and the page behind each one.
 
 ## Organise
 
-5. [Databases](databases.md): tables of your own, like a spreadsheet: paste from a sheet, Select options, undo.
-6. [Database views](database-views.md): tables, cards, lists, Kanban and calendars of your pages.
-7. [Properties, tags and templates](properties-tags-templates.md)
-8. [Daily notes](daily-notes.md)
-9. [Columns, math and diagrams](columns-math-diagrams.md)
+6. [Databases](databases.md): tables of your own, like a spreadsheet: paste from a sheet, Select options, undo.
+7. [Database views](database-views.md): tables, cards, lists, Kanban and calendars of your pages.
+8. [Properties, tags and templates](properties-tags-templates.md)
+9. [Daily notes](daily-notes.md)
+10. [Columns, math and diagrams](columns-math-diagrams.md)
 
 ## Move in and out
 
-10. [Import from Notion](import-from-notion.md)
-11. [Export as HTML or PDF](export.md)
+11. [Import from Notion](import-from-notion.md)
+12. [Export as HTML or PDF](export.md)
 
 ## Keep your work safe
 
-12. [Version history](version-history.md): see and restore earlier versions of a page or board.
-13. [Sync with other apps](sync-with-other-apps.md): Syncthing, Dropbox, iCloud, OneDrive, and conflict copies.
-14. [AI apps](ai-apps.md): let Claude and other AI apps use your vault.
+13. [Version history](version-history.md): see and restore earlier versions of a page or board.
+14. [Sync with other apps](sync-with-other-apps.md): Syncthing, Dropbox, iCloud, OneDrive, and conflict copies.
+15. [AI apps](ai-apps.md): let Claude and other AI apps use your vault.
 
 ## Reference
 
-15. [Settings and keyboard shortcuts](settings-and-shortcuts.md)
-16. [Accessibility](accessibility.md)
-17. [Troubleshooting, and where your data lives](troubleshooting.md)
+16. [Settings and keyboard shortcuts](settings-and-shortcuts.md)
+17. [Accessibility](accessibility.md)
+18. [Troubleshooting, and where your data lives](troubleshooting.md)

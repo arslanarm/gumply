@@ -3095,7 +3095,7 @@ export function App() {
               />
             </div>
           ) : galleryOpen ? (
-            <GalleryView onOpenPage={openFromGallery} onOpenImage={openVaultPath} />
+            <GalleryView pages={pages} onOpenPage={openFromGallery} onOpenImage={openVaultPath} />
           ) : graphOpen ? (
             <GraphView
               tagSlots={tagSlots}

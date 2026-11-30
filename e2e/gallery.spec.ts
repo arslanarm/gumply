@@ -1,4 +1,4 @@
-import { test, expect } from './fixtures';
+import { test, expect, api } from './fixtures';
 import { API_URL } from './support/env';
 import { expectPageTitle } from './support/ui';
 
@@ -63,5 +63,100 @@ test.describe('gallery (#6iqdzmnp)', () => {
     await page.goto('/');
     await page.getByTestId('sidebar-gallery').click();
     await expect(page.getByTestId('gallery-empty')).toBeVisible();
+  });
+
+  test('filters by search, folder and tag, and keeps them in the hash', async ({ page, vault, request }) => {
+    const alps = await upload(request, 'alps.svg');
+    const desk = await upload(request, 'desk.svg');
+    await vault.seed([{ title: 'Trips' }]);
+    const [work] = await vault.seed([
+      { title: 'Alps', parentId: 'Trips', content: `![[${alps}]]\n` },
+      { title: 'Work', content: `![[${desk}]]\n` },
+    ]);
+    await api.updatePage(request, work!.id, { tags: ['travel'] });
+
+    await page.goto('/');
+    await page.getByTestId('sidebar-gallery').click();
+    const tiles = page.getByTestId('gallery-tile');
+    await expect(tiles).toHaveCount(2);
+
+    // Search: the file name narrows the wall, and the filter lands in the URL.
+    await page.getByRole('searchbox', { name: /search/i }).fill('desk');
+    await expect(page.locator(`[data-testid="gallery-tile"][data-path="${desk}"]`)).toBeVisible();
+    await expect(tiles).toHaveCount(1);
+    await expect.poll(() => page.url()).toContain('q=desk');
+
+    // Folder: pages under "Trips" (and below) only.
+    await page.getByRole('button', { name: /clear/i }).click();
+    await expect(tiles).toHaveCount(2);
+    await page.getByRole('combobox', { name: /folder/i }).selectOption('Trips');
+    await expect(page.locator(`[data-testid="gallery-tile"][data-path="${alps}"]`)).toBeVisible();
+    await expect(tiles).toHaveCount(1);
+    await expect.poll(() => page.url()).toContain('folder=Trips');
+
+    // Tag: only pages carrying it.
+    await page.getByRole('button', { name: /clear/i }).click();
+    await page.getByRole('combobox', { name: /tag/i }).selectOption('travel');
+    await expect(page.locator(`[data-testid="gallery-tile"][data-path="${desk}"]`)).toBeVisible();
+    await expect(tiles).toHaveCount(1);
+
+    // A filter that matches nothing has its own empty state and a way back.
+    await page.getByRole('searchbox', { name: /search/i }).fill('no-such-image');
+    await expect(page.getByTestId('gallery-no-match')).toBeVisible();
+    await page.getByRole('button', { name: /clear/i }).first().click();
+    await expect(tiles).toHaveCount(2);
+  });
+
+  test('filters survive a reload', async ({ page, vault, request }) => {
+    const alps = await upload(request, 'alps.svg');
+    const desk = await upload(request, 'desk.svg');
+    await vault.seed([
+      { title: 'Trips', content: `![[${alps}]]\n` },
+      { title: 'Work', content: `![[${desk}]]\n` },
+    ]);
+
+    await page.goto('/#gallery?q=desk');
+    await expect(page.getByRole('searchbox', { name: /search/i })).toHaveValue('desk');
+    await expect(page.getByTestId('gallery-tile')).toHaveCount(1);
+    await expect(page.locator(`[data-testid="gallery-tile"][data-path="${desk}"]`)).toBeVisible();
+  });
+
+  test('the keyboard moves between tiles and Enter opens the page', async ({ page, vault, request }) => {
+    const alps = await upload(request, 'alps.svg');
+    const desk = await upload(request, 'desk.svg');
+    await vault.seed([
+      { title: 'Trips', content: `![[${alps}]]\n` },
+      { title: 'Work', content: `![[${desk}]]\n` },
+    ]);
+
+    await page.goto('/');
+    await page.getByTestId('sidebar-gallery').click();
+    const tiles = page.getByTestId('gallery-tile');
+    await expect(tiles).toHaveCount(2);
+
+    const first = tiles.nth(0).getByRole('button', { name: /\.svg/ });
+    const second = tiles.nth(1).getByRole('button', { name: /\.svg/ });
+    await first.focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(second).toBeFocused();
+    await page.keyboard.press('Enter');
+
+    await expect(page.getByTestId('gallery-view')).toHaveCount(0);
+    await expect(page.getByTestId('editor')).toBeVisible();
+  });
+
+  test('a new page with an image appears without a reload', async ({ page, vault, request }) => {
+    const alps = await upload(request, 'alps.svg');
+    await vault.seed([{ title: 'Trips', content: `![[${alps}]]\n` }]);
+
+    await page.goto('/');
+    await page.getByTestId('sidebar-gallery').click();
+    await expect(page.getByTestId('gallery-tile')).toHaveCount(1);
+
+    const desk = await upload(request, 'desk.svg');
+    await vault.seed([{ title: 'Work', content: `![[${desk}]]\n` }]);
+
+    await expect(page.getByTestId('gallery-tile')).toHaveCount(2, { timeout: 10_000 });
+    await expect(page.locator(`[data-testid="gallery-tile"][data-path="${desk}"]`)).toBeVisible();
   });
 });

@@ -88,6 +88,8 @@ describe("gallery ranking (#6iqdzmnp)", () => {
     const last = queryGallery(sources, { limit: 2, cursor: second.nextCursor });
     expect(last.items.map((item) => item.path)).toEqual(["att/4.png"]);
     expect(last.nextCursor).toBeUndefined();
+    // `total` counts everything the filters match, the same on every page.
+    expect([first.total, second.total, last.total]).toEqual([5, 5, 5]);
     // A bad cursor starts over, and the limit is capped.
     expect(queryGallery(sources, { cursor: "nope", limit: 1 }).items[0]!.path).toBe("att/0.png");
     expect(queryGallery(sources, { limit: GALLERY_LIMIT_MAX + 10 }).items).toHaveLength(5);
