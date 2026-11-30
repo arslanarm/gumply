@@ -1,6 +1,6 @@
-import { Schema } from "@tiptap/pm/model";
+import { Fragment, Schema, Slice } from "@tiptap/pm/model";
 import { describe, expect, it } from "vitest";
-import { keptBlockSource, protectSliceEscapes, registerBlockSources, restoreSliceEscapes } from "../src/editor/raw-markdown/block-source.js";
+import { keptBlockSource, protectSliceEscapes, registerBlockSources, restoreSliceEscapes, stripBlockSourceMarkers } from "../src/editor/raw-markdown/block-source.js";
 import { normalizeEditorMarkdown } from "../src/lib/markdown.js";
 
 const schema = new Schema({
@@ -121,6 +121,11 @@ describe("untouched blocks keep their source (#2e82b7a7)", () => {
       { kind: "paragraph", source: "a", text: "a", generation: 1 },
     ]);
     expect(keptBlockSource(node)).toBeNull();
+  });
+
+  it("strips the marker from a pasted slice, so it equals an unmarked paragraph", () => {
+    const stripped = stripBlockSourceMarkers(new Slice(Fragment.from(paragraph("pasted", 0)), 0, 0));
+    expect(stripped.content.firstChild!.eq(paragraph("pasted"))).toBe(true);
   });
 
   it("leaves a reference-style link's paragraph to its own source logic", () => {

@@ -65,13 +65,7 @@ import { MarkdownBlockJoins, MarkdownBlockquote } from "../editor/raw-markdown/b
 import { Callout, CalloutTitle } from "../editor/callout/callout.js";
 import { Column, Columns } from "../editor/columns/columns.js";
 import { lastParsedBlockSources, lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.js";
-import {
-  beginBlockSourceLoad,
-  endBlockSourceLoad,
-  MarkdownBlockSource,
-  registerBlockSources,
-  restoreSliceEscapes,
-} from "../editor/raw-markdown/block-source.js";
+import { MarkdownBlockSource, registerBlockSources, restoreSliceEscapes, stripBlockSourceMarkers } from "../editor/raw-markdown/block-source.js";
 import { applyMergedRenameLinks, type RenameMergeIo } from "../editor/rename-merge-apply.js";
 import { mergeRenameLinks } from "@gumply/core";
 import {
@@ -815,8 +809,6 @@ export function Editor({
 
   // ---------- editor ----------
 
-  // #2e82b7a7: accept block-source markers only for this constructor parse, never for pastes.
-  beginBlockSourceLoad();
   const editor = useEditor({
     immediatelyRender: false,
     editable: !readOnly,
@@ -928,6 +920,8 @@ export function Editor({
         "data-testid": "editor-content",
       },
       // Pasted HTML tables become a GFM table block (#y5iqswjf).
+      // #2e82b7a7: pare a pasted paragraph of the parser's source marker; pasted nodes are new.
+      transformPasted: stripBlockSourceMarkers,
       transformPastedHTML: (html) =>
         pastedTablesToMarkdown(html, (markdown) => {
           const storage = editorRef.current?.storage as unknown as {
@@ -977,7 +971,6 @@ export function Editor({
     },
   });
 
-  endBlockSourceLoad();
   editorRef.current = editor;
 
   useEffect(() => {

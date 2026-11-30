@@ -15,30 +15,11 @@
  * embed), would otherwise shift every later slice onto its neighbour and write the wrong text.
  */
 import { Extension } from "@tiptap/core";
-import type { Node as PMNode } from "@tiptap/pm/model";
+import { Fragment, Slice, type Node as PMNode } from "@tiptap/pm/model";
 import { BLOCK_SOURCE_ATTR, type ParsedBlockSource } from "./markdown-plugin.js";
 
 const blockSources = new WeakMap<PMNode, string>();
 
-/**
- * Parse the marker only while a page is being loaded (or an editor remounted), never for pasted
- * text: the paste parser runs the same pipeline and would otherwise leave `blockSourceId` on
- * pasted paragraphs, making otherwise identical paragraphs unequal.
- */
-let acceptMarkers = false;
-
-export function beginBlockSourceLoad(): void {
-  acceptMarkers = true;
-}
-
-export function endBlockSourceLoad(): void {
-  acceptMarkers = false;
-}
-
-/**
- * The marker attribute. `renderHTML` emits nothing, so copy/paste and the DOM never carry it.
- * Only `parseHTML` reads it, for the initial and merged documents.
- */
 export const MarkdownBlockSource = Extension.create({
   name: "markdownBlockSource",
   addGlobalAttributes() {
@@ -48,8 +29,7 @@ export const MarkdownBlockSource = Extension.create({
         attributes: {
           blockSourceId: {
             default: null,
-            parseHTML: (element: HTMLElement) =>
-              acceptMarkers ? element.getAttribute(BLOCK_SOURCE_ATTR) : null,
+            parseHTML: (element: HTMLElement) => element.getAttribute(BLOCK_SOURCE_ATTR),
             renderHTML: () => ({}),
           },
         },
@@ -134,4 +114,27 @@ export function protectSliceEscapes(source: string): string {
 
 export function restoreSliceEscapes(markdown: string): string {
   return markdown.replaceAll(SLICE_ESCAPED_OPEN, "\\[\\[").replaceAll(SLICE_ESCAPED_CLOSE, "\\]\\]");
+}
+
+/**
+ * Strip the marker from a pasted slice (both HTML and Markdown pastes run the same parser). Kept
+ * out of `parseHTML`, because a load-time flag in React is unreliable under StrictMode/concurrent
+ * renders and the tiptap `immediatelyRender: false` constructor effect.
+ */
+export function stripBlockSourceMarkers(slice: Slice): Slice {
+  const stripFragment = (fragment: Fragment): Fragment => {
+    const nodes: PMNode[] = [];
+    fragment.forEach((node) => nodes.push(stripNode(node)));
+    return Fragment.fromArray(nodes);
+  };
+  const stripNode = (node: PMNode): PMNode => {
+    // Text and leaf atoms never carry the marker; rebuilding a text node is not possible this way.
+    if (node.isText || node.isLeaf) return node;
+    const content = node.content.size > 0 ? stripFragment(node.content) : node.content;
+    const marked = node.type.name === "paragraph" || node.type.name === "heading";
+    const attrs = marked ? { ...node.attrs, blockSourceId: null } : node.attrs;
+    if (content === node.content && attrs === node.attrs) return node;
+    return node.type.create(attrs, content, node.marks);
+  };
+  return new Slice(stripFragment(slice.content), slice.openStart, slice.openEnd);
 }
