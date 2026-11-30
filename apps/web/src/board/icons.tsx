@@ -40,8 +40,12 @@ const PATHS = {
   arrow: <path d="M3 9h9V4l9 8-9 8v-5H3z" />,
   fill: (
     <>
-      <path d="M4 12l8-8 6 6-8 8H4z" />
-      <path d="M3 20h18" />
+      <rect x="3.5" y="3.5" width="17" height="17" rx="2" />
+      <path
+        d="M3.5 12h17v6.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        fill="currentColor"
+        fillOpacity="0.3"
+      />
     </>
   ),
   connector: (

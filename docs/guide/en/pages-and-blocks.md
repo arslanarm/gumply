@@ -69,7 +69,7 @@ Paste text copied from Word or Google Docs and its lists stay lists, nested ones
 
 Choose the pen at the bottom of the page (or press `P`), pick a colour and width, and draw anywhere over the text. The eraser removes whole strokes; `Esc` goes back to typing. The drawing is kept beside the note in the vault's `.gumply` folder, so the Markdown itself is untouched, and ink has its own undo while the pen is on. **Export and print leave drawings out in this version.**
 
-The Shapes tool draws rectangles, ellipses, diamonds, triangles, stars, straight lines and arrows in the chosen colour; **Fill** tints a shape behind the text, and Shift keeps boxes square (or snaps a line/arrow to 45°).
+The Shapes tool draws rectangles, ellipses, diamonds, triangles, stars, straight lines and arrows in the chosen colour; **Fill** tints a shape with a colour light enough that the text under it stays readable, and Shift keeps boxes square (or snaps a line/arrow to 45°).
 
 Underlines and circles stay on their words when the text moves or is edited.
 
