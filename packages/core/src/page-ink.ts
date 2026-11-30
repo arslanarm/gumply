@@ -15,9 +15,16 @@ export const PAGE_INK_VERSION = 1;
 export interface PageInkRange {
   /** The editor block's id. */
   blockId?: string;
-  /** Character offsets into the block's plain text. */
-  from: number;
-  to: number;
+  /** The top-level block's index in the note's document (step 3). */
+  blockIndex?: number;
+  /** The block's plain text at draw time, used to re-find it after an edit. */
+  blockText?: string;
+  /** The block's top-left in the ink layer when the stroke was drawn (step 3). */
+  anchorX?: number;
+  anchorY?: number;
+  /** Character offsets into the block's plain text (step 4). */
+  from?: number;
+  to?: number;
   /** The marked text as it was, for remapping or clamping after an edit. */
   text?: string;
 }
@@ -53,13 +60,19 @@ function validPoint(value: unknown): value is PageInkPoint {
 function parseRange(value: unknown): PageInkRange | undefined {
   if (!value || typeof value !== "object") return undefined;
   const raw = value as Record<string, unknown>;
-  if (!isFiniteNumber(raw.from) || !isFiniteNumber(raw.to)) return undefined;
-  const from = Math.max(0, Math.floor(raw.from));
-  const to = Math.max(from, Math.floor(raw.to));
+  const blockIndex = isFiniteNumber(raw.blockIndex) ? Math.max(0, Math.floor(raw.blockIndex)) : undefined;
+  const offsets = isFiniteNumber(raw.from) && isFiniteNumber(raw.to);
+  // A range needs at least a block anchor or character offsets.
+  if (blockIndex === undefined && !offsets) return undefined;
+  const from = offsets ? Math.max(0, Math.floor(raw.from as number)) : undefined;
+  const to = from === undefined ? undefined : Math.max(from, Math.floor(raw.to as number));
   return {
     ...(typeof raw.blockId === "string" ? { blockId: raw.blockId } : {}),
-    from,
-    to,
+    ...(blockIndex !== undefined ? { blockIndex } : {}),
+    ...(typeof raw.blockText === "string" ? { blockText: raw.blockText.slice(0, 200) } : {}),
+    ...(isFiniteNumber(raw.anchorX) ? { anchorX: raw.anchorX } : {}),
+    ...(isFiniteNumber(raw.anchorY) ? { anchorY: raw.anchorY } : {}),
+    ...(from !== undefined && to !== undefined ? { from, to } : {}),
     ...(typeof raw.text === "string" ? { text: raw.text } : {}),
   };
 }

@@ -27,7 +27,7 @@ async function readyLayer(page: Page) {
 async function inkOf(request: APIRequestContext, id: string) {
   const response = await request.get(`${API_URL}/api/ink/${enc(id)}`);
   expect(response.ok()).toBe(true);
-  return (await response.json()) as { ink: { strokes: Array<{ color?: string; width: number }> } };
+  return (await response.json()) as { ink: { strokes: Array<{ color?: string; width: number; range?: { blockIndex?: number } }> } };
 }
 
 async function draw(page: Page, layer: Awaited<ReturnType<typeof readyLayer>>): Promise<void> {
@@ -137,4 +137,31 @@ test("a stroke drawn just before a reload is flushed with keepalive", async ({ p
   await readyLayer(page);
   await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
   await expect.poll(async () => (await inkOf(request, "Quick reload")).ink.strokes.length).toBe(1);
+});
+
+test("a stroke follows its block when an edit above moves it", async ({ page, request, vault }) => {
+  await vault.seed([{ title: "Anchor", content: "First line.\n\nSecond line to mark.\n" }]);
+  await openPage(page, "Anchor");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  const box = await layer.boundingBox();
+  if (!box) throw new Error("no ink layer");
+  // Draw over the second block.
+  await page.mouse.move(box.x + 30, box.y + 44);
+  await page.mouse.down();
+  for (let i = 0; i <= 16; i += 1) await page.mouse.move(box.x + 30 + i * 8, box.y + 44 + Math.sin(i / 4) * 4);
+  await page.mouse.up();
+
+  const stroke = page.getByTestId("page-ink-stroke");
+  await expect(stroke).toHaveCount(1);
+  await expect.poll(async () => (await inkOf(request, "Anchor")).ink.strokes[0]?.range?.blockIndex).toBe(1);
+  const before = await stroke.boundingBox();
+  if (!before) throw new Error("no stroke box");
+
+  // A new paragraph above the marked block pushes it down.
+  await page.keyboard.press("Escape");
+  await page.getByTestId("editor-content").getByText("First line.").click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await stroke.boundingBox())?.y ?? 0).toBeGreaterThan(before.y + 10);
 });

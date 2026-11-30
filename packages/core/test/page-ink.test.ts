@@ -42,6 +42,22 @@ describe("page ink document", () => {
     ]);
   });
 
+  it("keeps a block anchor with no offsets, and drops an empty range", () => {
+    const ink = parsePageInk({
+      strokes: [
+        {
+          id: "s",
+          width: 4,
+          points: [[0, 0]],
+          range: { blockIndex: 2, blockText: "Second", anchorX: 12.5, anchorY: 40 },
+        },
+      ],
+    });
+    expect(ink.strokes[0]?.range).toEqual({ blockIndex: 2, blockText: "Second", anchorX: 12.5, anchorY: 40 });
+    const none = parsePageInk({ strokes: [{ id: "s", width: 4, points: [[0, 0]], range: {} }] });
+    expect(none.strokes[0]?.range).toBeUndefined();
+  });
+
   it("keeps an optional pressure on a point", () => {
     const ink = parsePageInk({ strokes: [{ id: "s", width: 4, points: [[1, 2, 0.7], [3, 4]] }] });
     expect(ink.strokes[0]?.points).toEqual([[1, 2, 0.7], [3, 4]]);

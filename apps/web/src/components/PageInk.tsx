@@ -7,7 +7,7 @@
  * so for now the layer follows the fixed content width.
  */
 import type { Editor as TipTapEditor } from "@tiptap/react";
-import { emptyPageInk, type PageInkDocument, type PageInkPoint, type PageInkStroke } from "@gumply/core";
+import { emptyPageInk, type PageInkDocument, type PageInkPoint, type PageInkRange, type PageInkStroke } from "@gumply/core";
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../api/client.js";
 import { PALETTE } from "../board/colors.js";
@@ -16,6 +16,7 @@ import { inkPath } from "../board/ink.js";
 import { loadPenPref, PEN_WIDTHS, PEN_WIDTH_KEYS, savePenPref, type PenPref } from "../board/pen.js";
 import { t, useT } from "../i18n/index.js";
 import { registerSaver } from "../lib/pending-saves.js";
+import { anchorDelta, matchBlock, type InkBlock } from "./page-ink-anchor.js";
 import { isTypingTarget, layoutKey } from "../lib/shortcuts.js";
 import "./page-ink.css";
 
@@ -54,6 +55,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
   const liveRef = useRef<PageInkPoint[] | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [blocks, setBlocks] = useState<InkBlock[]>([]);
   const layerRef = useRef<HTMLDivElement | null>(null);
   const inkRef = useRef(ink);
   inkRef.current = ink;
@@ -128,6 +130,36 @@ export function PageInk({ pageId, editor, readOnly = false }: {
       cancelled = true;
     };
   }, [pageId, persist]);
+
+  // Where the note's top-level blocks are right now: block anchoring moves a
+  // stroke when its block moves (an edit above it, a resize).
+  const measureBlocks = useCallback(() => {
+    const current = editor;
+    const layer = layerRef.current;
+    if (!current || !layer) return;
+    const layerRect = layer.getBoundingClientRect();
+    const next: InkBlock[] = [];
+    for (const node of Array.from(current.view.dom.children)) {
+      if (!(node instanceof HTMLElement)) continue;
+      const rect = node.getBoundingClientRect();
+      next.push({ left: rect.left - layerRect.left, top: rect.top - layerRect.top, text: node.textContent ?? "" });
+    }
+    setBlocks(next);
+  }, [editor]);
+
+  useEffect(() => {
+    measureBlocks();
+    const onResize = () => measureBlocks();
+    window.addEventListener("resize", onResize);
+    const observer = editor ? new ResizeObserver(onResize) : null;
+    if (editor && observer) observer.observe(editor.view.dom);
+    editor?.on("update", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      observer?.disconnect();
+      editor?.off("update", onResize);
+    };
+  }, [editor, measureBlocks]);
 
   // Save whatever is pending when the page changes or the editor closes.
   useEffect(
@@ -229,9 +261,10 @@ export function PageInk({ pageId, editor, readOnly = false }: {
 
   const eraseAt = (point: PageInkPoint): void => {
     const [x, y] = point;
-    const hits = inkRef.current.strokes.filter((stroke) =>
-      stroke.points.some(([px, py]) => Math.hypot(px - x, py - y) <= stroke.width / 2 + 5),
-    );
+    const hits = inkRef.current.strokes.filter((stroke) => {
+      const [dx, dy] = anchorDelta(stroke.range, matchBlock(blocks, stroke.range));
+      return stroke.points.some(([px, py]) => Math.hypot(px + dx - x, py + dy - y) <= stroke.width / 2 + 5);
+    });
     if (hits.length === 0) return;
     const gone = new Set(hits.map((stroke) => stroke.id));
     update({ ...inkRef.current, strokes: inkRef.current.strokes.filter((stroke) => !gone.has(stroke.id)) });
@@ -265,9 +298,33 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     setLive(liveRef.current);
   };
 
+  /** The top-level block under the pointer, with its current top-left in the layer. */
+  const rangeAtEvent = (event: ReactPointerEvent): PageInkRange | undefined => {
+    const current = editor;
+    const layer = layerRef.current;
+    if (!current || !layer) return undefined;
+    // The ink layer is on top of the text: look through it for the block beneath.
+    const block = document
+      .elementsFromPoint(event.clientX, event.clientY)
+      .map((element) => element.closest(".ProseMirror > *"))
+      .find((element): element is Element => element instanceof Element);
+    if (!(block instanceof HTMLElement)) return undefined;
+    const index = Array.from(current.view.dom.children).indexOf(block);
+    if (index < 0) return undefined;
+    const rect = block.getBoundingClientRect();
+    const layerRect = layer.getBoundingClientRect();
+    return {
+      blockIndex: index,
+      blockText: (block.textContent ?? "").slice(0, 200),
+      anchorX: round(rect.left - layerRect.left),
+      anchorY: round(rect.top - layerRect.top),
+    };
+  };
+
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
     const points = liveRef.current;
     if (!points) return;
+    const range = rangeAtEvent(event);
     event.currentTarget.releasePointerCapture?.(event.pointerId);
     liveRef.current = null;
     setLive(null);
@@ -276,6 +333,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
       id: strokeId(),
       width: pen.width,
       points,
+      ...(range ? { range } : {}),
       ...(pen.color ? { color: pen.color } : {}),
     };
     update({ ...inkRef.current, strokes: [...inkRef.current.strokes, stroke] });
@@ -364,15 +422,19 @@ export function PageInk({ pageId, editor, readOnly = false }: {
         onPointerCancel={onPointerUp}
       >
         <svg className="page-ink-svg" width="100%" height="100%" aria-hidden="true">
-          {ink.strokes.map((stroke) => (
-            <path
-              key={stroke.id}
-              d={inkPath(stroke.points, stroke.width)}
-              fill={inkColor(stroke.color)}
-              data-testid="page-ink-stroke"
-              data-color={stroke.color ?? "default"}
-            />
-          ))}
+          {ink.strokes.map((stroke) => {
+            const [dx, dy] = anchorDelta(stroke.range, matchBlock(blocks, stroke.range));
+            return (
+              <g key={stroke.id} transform={dx === 0 && dy === 0 ? undefined : `translate(${dx} ${dy})`}>
+                <path
+                  d={inkPath(stroke.points, stroke.width)}
+                  fill={inkColor(stroke.color)}
+                  data-testid="page-ink-stroke"
+                  data-color={stroke.color ?? "default"}
+                />
+              </g>
+            );
+          })}
           {live && live.length > 1 ? (
             <path d={inkPath(live, pen.width, false)} fill={inkColor(pen.color)} className="page-ink-live" />
           ) : null}
