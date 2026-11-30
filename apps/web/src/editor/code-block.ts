@@ -15,7 +15,7 @@ import CodeBlock from "@tiptap/extension-code-block";
 import { InputRule, type Editor } from "@tiptap/core";
 import type { Node as PMNode, NodeType } from "@tiptap/pm/model";
 import { closeHistory } from "@tiptap/pm/history";
-import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Plugin, PluginKey, Selection } from "@tiptap/pm/state";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 import { CodeBlockView } from "../components/CodeBlockView.js";
 import { codeHighlightPlugin } from "./code/highlight-plugin.js";
@@ -168,6 +168,25 @@ export const NotionCodeBlock = CodeBlock.extend({
       // Tab / Shift+Tab indent inside code and never move focus (#zyyce7rj).
       Tab: ({ editor }) => indentCommand(editor.view.state, editor.view.dispatch, typeName),
       "Shift-Tab": ({ editor }) => outdentCommand(editor.view.state, editor.view.dispatch, typeName),
+      // #jnk3tsbw: ArrowRight at the end of the last line leaves the block like
+      // ArrowDown (the parent's binding only covers ArrowDown).
+      ArrowRight: ({ editor }) => {
+        const { state } = editor;
+        const { selection, doc } = state;
+        const { $from, empty } = selection;
+        if (!empty || $from.parent.type !== this.type) return false;
+        if ($from.parentOffset !== $from.parent.nodeSize - 2) return false;
+        const after = $from.after();
+        if (after === undefined) return false;
+        const nodeAfter = doc.nodeAt(after);
+        if (nodeAfter) {
+          return editor.commands.command(({ tr }) => {
+            tr.setSelection(Selection.near(doc.resolve(after)));
+            return true;
+          });
+        }
+        return editor.commands.exitCode();
+      },
       // A deliberate keyboard route to the block's toolbar: Esc focuses the
       // language button (Tab then reaches Copy).
       Escape: ({ editor }) => {

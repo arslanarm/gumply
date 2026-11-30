@@ -188,3 +188,29 @@ test('Tab / Shift+Tab indent inside code, Enter keeps the indent, focus never le
   await waitSaved(page);
   expect(await fileOf(doc!.id)).toMatch(/\n```\n\nAfter the code\n$/);
 });
+
+test('ArrowDown at the end of the last code block makes a paragraph below (#jnk3tsbw)', async ({ page, vault }) => {
+  const [doc] = await vault.seed([{ title: 'Down out', content: '```js\nconst x = 1;\n```' }]);
+  await page.goto(`/#/${doc!.id}`);
+  const block = page.getByTestId('code-block');
+  await expect(block).toContainText('const x = 1;');
+  await block.getByText('const x = 1;').click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.type('below');
+  await expect(page.getByTestId('editor-content').locator('p').last()).toHaveText('below');
+  await expect(block).toContainText('const x = 1;');
+});
+
+test('ArrowRight at the end of the last code block makes a paragraph below (#jnk3tsbw)', async ({ page, vault }) => {
+  const [doc] = await vault.seed([{ title: 'Right out', content: '```js\nconst x = 1;\n```' }]);
+  await page.goto(`/#/${doc!.id}`);
+  const block = page.getByTestId('code-block');
+  await expect(block).toContainText('const x = 1;');
+  await block.getByText('const x = 1;').click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.type('right');
+  await expect(page.getByTestId('editor-content').locator('p').last()).toHaveText('right');
+  await expect(block).toContainText('const x = 1;');
+});
