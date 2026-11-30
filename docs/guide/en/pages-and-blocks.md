@@ -71,6 +71,8 @@ Choose the pen at the bottom of the page (or press `P`), pick a colour and width
 
 Underlines and circles stay on their words when the text moves or is edited.
 
+If you delete underlined words and then undo, the mark stays near its paragraph rather than on the restored words.
+
 ## Give a page a look
 
 Hover the title to add an **icon** (an emoji), a **cover** (a vault image, a colour or a gradient) or a **background** tint. They're stored as properties in the page's frontmatter.

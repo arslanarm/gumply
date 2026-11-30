@@ -318,6 +318,8 @@ export function PageInk({ pageId, editor, readOnly = false }: {
           delete next.charY;
         }
         if (JSON.stringify(next) !== JSON.stringify(range)) {
+          // Deliberately in place: ink undo snapshots share the stroke objects, so an
+          // ink undo restores the current ranges too. Don't copy here.
           stroke.range = next;
           changed = true;
         }
@@ -541,10 +543,24 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     // extreme points don't pull in another line).
     const blockRect = dom.getBoundingClientRect();
     const text = node.textContent ?? "";
+    let minX = 0;
+    let maxX = 0;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let index = 0; index < points.length; index += 1) {
+      const [x, y] = points[index] ?? [0, 0];
+      if (x < (points[minX]?.[0] ?? 0)) minX = index;
+      if (x > (points[maxX]?.[0] ?? 0)) maxX = index;
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+    }
+    // A flat stroke is an underline/strikethrough: prefer the line just above.
+    // A shaped stroke (a circle) gets its exact hit first.
+    const nudges = maxY - minY <= 4 ? [-6, -12, 0, 6] : [0, -6, -12, 6];
     const probe = (point: PageInkPoint): number | null => {
       const x = Math.max(blockRect.left + 1, Math.min(layerRect.left + point[0], blockRect.right - 1));
       const pointY = layerRect.top + point[1];
-      for (const dy of [-12, -6, 0, 6]) {
+      for (const dy of nudges) {
         const y = Math.max(blockRect.top + 1, Math.min(pointY + dy, blockRect.bottom - 1));
         const at = current.view.posAtCoords({ left: x, top: y });
         if (!at || topLevelIndex(doc, at.pos) !== blockIndex) continue;
@@ -558,9 +574,22 @@ export function PageInk({ pageId, editor, readOnly = false }: {
       }
       return null;
     };
+    // Sample long strokes, keep the ends and x extremes, and ignore the top and
+    // bottom of a circle: only the band through its middle marks the word.
+    const centerY = (minY + maxY) / 2;
+    const band = Math.max(4, (maxY - minY) / 4);
+    const step = Math.max(1, Math.floor(points.length / 24));
+    const sampled: PageInkPoint[] = [];
+    for (let index = 0; index < points.length; index += 1) {
+      const point = points[index];
+      if (!point) continue;
+      const extreme = index === 0 || index === points.length - 1 || index === minX || index === maxX;
+      if (!extreme && Math.abs(point[1] - centerY) > band) continue;
+      if (extreme || index % step === 0) sampled.push(point);
+    }
     let from = Infinity;
     let to = -Infinity;
-    for (const point of points) {
+    for (const point of sampled) {
       const pos = probe(point);
       if (pos === null) continue;
       const offset = plainOffsetOf(doc, start, pos);

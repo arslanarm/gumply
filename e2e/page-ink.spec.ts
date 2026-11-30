@@ -503,3 +503,68 @@ test("an underline under a middle line stays on that line's word", async ({ page
   // The saved range must be this word, not the next line's characters.
   await expect.poll(async () => (await inkOf(request, "Middle line ink")).ink.strokes[0]?.range?.text).toBe("thirteen");
 });
+
+test("a stale blockIndex is re-found by its text before remapping", async ({ page, request, vault }) => {
+  await vault.seed([{ title: "Stale range", content: "alpha beta gamma\n\nother words\n" }]);
+  await openPage(page, "Stale range");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  await underlineWord(page, layer, "gamma");
+  await expect.poll(async () => (await inkOf(request, "Stale range")).ink.strokes[0]?.range?.from).toEqual(expect.any(Number));
+
+  const raw = await (await request.get(`${API_URL}/api/ink/${enc("Stale range")}`)).json();
+  // A stale index one too high, with the right text and exact word offsets.
+  raw.ink.strokes[0].range = { ...raw.ink.strokes[0].range, blockIndex: 1, from: 11, to: 16, text: "gamma" };
+  const saved = await request.put(`${API_URL}/api/ink/${enc("Stale range")}`, { data: { ink: raw.ink } });
+  expect(saved.ok()).toBe(true);
+
+  await page.reload();
+  await readyLayer(page);
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  // Typing in the other block must not rewrite the range with block 1's text.
+  await wordSelection(page, "other", "caret");
+  await page.keyboard.type("X");
+  await expect
+    .poll(async () => {
+      const ink = (await (await request.get(`${API_URL}/api/ink/${enc("Stale range")}`)).json()).ink;
+      const range = ink.strokes[0]?.range;
+      return { blockIndex: range?.blockIndex, blockText: range?.blockText, text: range?.text };
+    })
+    .toEqual({ blockIndex: 0, blockText: "alpha beta gamma", text: "gamma" });
+  const word = await textRect(page, "gamma");
+  const stroke = await page.getByTestId("page-ink-stroke").boundingBox();
+  if (!word || !stroke) throw new Error("missing after edit");
+  expect(Math.abs(stroke.x - (word.x + 2))).toBeLessThan(8);
+});
+
+test("circling a word on the second line saves that word's range", async ({ page, request, vault }) => {
+  await vault.seed([
+    {
+      title: "Circle ink",
+      content:
+        "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty\n",
+    },
+  ]);
+  await page.setViewportSize({ width: 520, height: 720 });
+  await openPage(page, "Circle ink");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  const word = await textRect(page, "thirteen");
+  const below = await textRect(page, "twenty");
+  if (!word || !below) throw new Error("no words");
+  expect(below.y).toBeGreaterThan(word.y + 10);
+  const cx = word.x + word.width / 2;
+  const cy = word.y + word.height / 2;
+  const rx = Math.max(3, word.width / 2 - 1);
+  const ry = word.height / 2 + 4;
+  await page.mouse.move(cx + rx, cy);
+  await page.mouse.down();
+  for (let i = 0; i <= 60; i += 1) {
+    const angle = (2 * Math.PI * i) / 60;
+    await page.mouse.move(cx + rx * Math.cos(angle), cy + ry * Math.sin(angle));
+  }
+  await page.mouse.up();
+
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  await expect.poll(async () => (await inkOf(request, "Circle ink")).ink.strokes[0]?.range?.text).toBe("thirteen");
+});

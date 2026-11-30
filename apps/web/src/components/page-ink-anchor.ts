@@ -109,19 +109,38 @@ export function remapRange(
   range: PageInkRange,
 ): Partial<PageInkRange> | null {
   if (range.blockIndex === undefined || range.from === undefined || range.to === undefined) return null;
-  if (range.blockIndex >= before.childCount) return null;
-  const oldStart = startOfChild(before, range.blockIndex);
+  // Resolve a stale index by the same nearest-text match the renderer uses.
+  // If nothing matches, leave the range untouched rather than rewrite it.
+  const textAt = (index: number) => (before.child(index).textContent ?? "").slice(0, 200);
+  let index = range.blockIndex;
+  const indexMatches = index < before.childCount && (range.blockText === undefined || textAt(index) === range.blockText);
+  if (!indexMatches) {
+    if (range.blockText === undefined) return null;
+    let best: number | null = null;
+    let bestDistance = Infinity;
+    for (let candidate = 0; candidate < before.childCount; candidate += 1) {
+      if (textAt(candidate) !== range.blockText) continue;
+      const distance = Math.abs(candidate - index);
+      if (distance < bestDistance) {
+        best = candidate;
+        bestDistance = distance;
+      }
+    }
+    if (best === null) return null;
+    index = best;
+  }
+  const oldStart = startOfChild(before, index);
   const start = mapping.map(pmPosForOffset(before, oldStart, range.from), 1);
   const end = mapping.map(pmPosForOffset(before, oldStart, range.to), -1);
-  const index = topLevelIndex(after, start);
-  if (index === null) return null;
-  const newStart = startOfChild(after, index);
-  const text = after.child(index).textContent ?? "";
+  const newIndex = topLevelIndex(after, start);
+  if (newIndex === null) return null;
+  const newStart = startOfChild(after, newIndex);
+  const text = after.child(newIndex).textContent ?? "";
   let from = Math.min(plainOffsetOf(after, newStart, start), text.length);
   let to = Math.min(plainOffsetOf(after, newStart, end), text.length);
   if (from > to) [from, to] = [to, from];
   return {
-    blockIndex: index,
+    blockIndex: newIndex,
     blockText: text.slice(0, 200),
     ...(to > from ? { from, to, text: text.slice(from, to) } : {}),
   };
