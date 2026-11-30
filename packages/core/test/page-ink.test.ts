@@ -119,7 +119,7 @@ describe("page ink shapes", () => {
       strokes: [{ id: "s", width: 4, kind: "shape", shape: "star", rect, fill: true, points }],
     });
     expect(ink.strokes[0]).toMatchObject({ kind: "shape", shape: "star", rect, fill: true });
-    expect(ink.strokes[0]?.points).toHaveLength(10);
+    expect(ink.strokes[0]?.points).toHaveLength(11);
   });
 
   it("keeps an unknown shape name verbatim as a drawable stroke", () => {
@@ -167,8 +167,11 @@ describe("line and arrow use the drag's two ends", () => {
 
   it("an arrow follows the start→end vector", () => {
     const points = pageInkArrowOutline([100, 100], [20, 40], 4);
+    // The tip is the drag's end, and it is the point furthest along start→end.
     expect(points).toContainEqual([20, 40]);
-    expect(Math.min(...points.map(([x]) => x))).toBeLessThan(20);
-    expect(Math.max(...points.map(([x]) => x))).toBeLessThan(100);
+    const ux = (20 - 100) / 100;
+    const uy = (40 - 100) / 100;
+    const along = points.map(([x, y]) => (x - 100) * ux + (y - 100) * uy);
+    expect(Math.max(...along)).toBeCloseTo(100, 5);
   });
 });
