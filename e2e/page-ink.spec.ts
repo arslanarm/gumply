@@ -359,3 +359,119 @@ test("an underline below the last line still saves its word range", async ({ pag
     .poll(async () => (await inkOf(request, "Low underline")).ink.strokes[0]?.range?.from)
     .toEqual(expect.any(Number));
 });
+
+/** Put the caret at the start of a word, or select it, in the editor. */
+async function wordSelection(page: Page, needle: string, mode: "select" | "caret"): Promise<void> {
+  await page.evaluate(
+    ({ word, how }) => {
+      const root = document.querySelector<HTMLElement>(".ProseMirror");
+      if (!root) throw new Error("no editor");
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const text = node.textContent ?? "";
+        const index = text.indexOf(word);
+        if (index < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, index);
+        range.setEnd(node, how === "select" ? index + word.length : index);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        root.focus();
+        return;
+      }
+      throw new Error(`not found: ${word}`);
+    },
+    { word: needle, how: mode },
+  );
+}
+
+async function underlineWord(page: Page, layer: Awaited<ReturnType<typeof readyLayer>>, needle: string): Promise<void> {
+  const rect = await textRect(page, needle);
+  if (!rect) throw new Error(`no word: ${needle}`);
+  const y = rect.y + rect.height - 2;
+  await page.mouse.move(rect.x + 2, y);
+  await page.mouse.down();
+  for (let i = 0; i <= 16; i += 1) await page.mouse.move(rect.x + 2 + (rect.width - 4) * (i / 16), y);
+  await page.mouse.up();
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  await expect(page.getByTestId("page-ink-stroke")).toHaveAttribute("d", /^M/);
+}
+
+test("a word underline follows text inserted before it and survives a reload", async ({ page, request, vault }) => {
+  await vault.seed([{ title: "Edit ink", content: "alpha beta gamma\n" }]);
+  await openPage(page, "Edit ink");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  const before = await textRect(page, "gamma");
+  if (!before) throw new Error("no gamma");
+  await underlineWord(page, layer, "gamma");
+  await expect.poll(async () => (await inkOf(request, "Edit ink")).ink.strokes[0]?.range?.from).toEqual(expect.any(Number));
+  const strokeBefore = await page.getByTestId("page-ink-stroke").boundingBox();
+  if (!strokeBefore) throw new Error("no stroke");
+
+  await page.keyboard.press("Escape");
+  await wordSelection(page, "alpha", "caret");
+  await page.keyboard.type("ZZ ");
+  await expect.poll(async () => (await textRect(page, "gamma"))?.x ?? 0).toBeGreaterThan(before.x + 10);
+  await expect.poll(async () => {
+    const stroke = await page.getByTestId("page-ink-stroke").boundingBox();
+    const word = await textRect(page, "gamma");
+    if (!stroke || !word) return false;
+    return Math.abs(stroke.x - strokeBefore.x - (word.x - before.x)) < 5;
+  }).toBe(true);
+
+  await page.reload();
+  await readyLayer(page);
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  const wordAfter = await textRect(page, "gamma");
+  const strokeAfter = await page.getByTestId("page-ink-stroke").boundingBox();
+  if (!wordAfter || !strokeAfter) throw new Error("missing after reload");
+  expect(Math.abs(strokeAfter.x - (wordAfter.x + 2))).toBeLessThan(8);
+});
+
+test("splitting before the marked word keeps the underline on it", async ({ page, request, vault }) => {
+  await vault.seed([{ title: "Split ink", content: "alpha beta gamma\n" }]);
+  await openPage(page, "Split ink");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  const before = await textRect(page, "gamma");
+  if (!before) throw new Error("no gamma");
+  await underlineWord(page, layer, "gamma");
+  await expect.poll(async () => (await inkOf(request, "Split ink")).ink.strokes[0]?.range?.from).toEqual(expect.any(Number));
+
+  await page.keyboard.press("Escape");
+  await wordSelection(page, "gamma", "caret");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await textRect(page, "gamma"))?.y ?? 0).toBeGreaterThan(before.y + 10);
+  await expect.poll(async () => {
+    const stroke = await page.getByTestId("page-ink-stroke").boundingBox();
+    const word = await textRect(page, "gamma");
+    if (!stroke || !word) return false;
+    return Math.abs(stroke.y - (word.y + word.height - 8)) < 8;
+  }).toBe(true);
+
+  await page.reload();
+  await readyLayer(page);
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+});
+
+test("deleting the marked word leaves the stroke, falling back to its block", async ({ page, request, vault }) => {
+  await vault.seed([{ title: "Delete ink", content: "alpha beta gamma\n" }]);
+  await openPage(page, "Delete ink");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  await underlineWord(page, layer, "gamma");
+  await expect.poll(async () => (await inkOf(request, "Delete ink")).ink.strokes[0]?.range?.from).toEqual(expect.any(Number));
+
+  await page.keyboard.press("Escape");
+  await wordSelection(page, "gamma", "select");
+  await page.keyboard.press("Backspace");
+  await expect(page.getByTestId("editor-content")).not.toContainText("gamma");
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  await expect.poll(async () => (await inkOf(request, "Delete ink")).ink.strokes[0]?.range?.from).toBeUndefined();
+
+  await page.reload();
+  await readyLayer(page);
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+});

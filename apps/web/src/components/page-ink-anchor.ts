@@ -6,6 +6,7 @@
  */
 import type { PageInkRange } from "@gumply/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { Mapping } from "@tiptap/pm/transform";
 
 export interface InkBlock {
   /** The block's top-left in the ink layer's coordinates. */
@@ -94,4 +95,34 @@ export function pmPosForOffset(doc: ProseMirrorNode, blockStart: number, offset:
     return true;
   });
   return found ?? blockStart + 1 + node.textContent.length;
+}
+
+/**
+ * Keep a stored text range on the same words through one ProseMirror change.
+ * The positions go through `mapping` with assoc 1 / -1, then become plain
+ * offsets again. A range whose text was deleted is clamped to the block.
+ */
+export function remapRange(
+  before: ProseMirrorNode,
+  after: ProseMirrorNode,
+  mapping: Mapping,
+  range: PageInkRange,
+): Partial<PageInkRange> | null {
+  if (range.blockIndex === undefined || range.from === undefined || range.to === undefined) return null;
+  if (range.blockIndex >= before.childCount) return null;
+  const oldStart = startOfChild(before, range.blockIndex);
+  const start = mapping.map(pmPosForOffset(before, oldStart, range.from), 1);
+  const end = mapping.map(pmPosForOffset(before, oldStart, range.to), -1);
+  const index = topLevelIndex(after, start);
+  if (index === null) return null;
+  const newStart = startOfChild(after, index);
+  const text = after.child(index).textContent ?? "";
+  let from = Math.min(plainOffsetOf(after, newStart, start), text.length);
+  let to = Math.min(plainOffsetOf(after, newStart, end), text.length);
+  if (from > to) [from, to] = [to, from];
+  return {
+    blockIndex: index,
+    blockText: text.slice(0, 200),
+    ...(to > from ? { from, to, text: text.slice(from, to) } : {}),
+  };
 }

@@ -7,6 +7,7 @@
  * so for now the layer follows the fixed content width.
  */
 import type { Editor as TipTapEditor } from "@tiptap/react";
+import type { Transaction } from "@tiptap/pm/state";
 import { emptyPageInk, type PageInkDocument, type PageInkPoint, type PageInkRange, type PageInkStroke } from "@gumply/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../api/client.js";
@@ -21,6 +22,7 @@ import {
   matchBlockIndex,
   plainOffsetOf,
   pmPosForOffset,
+  remapRange,
   startOfChild,
   topLevelIndex,
   type InkBlock,
@@ -151,18 +153,22 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     }
   }, []);
 
+  const queueSave = useCallback(() => {
+    dirty.current = true;
+    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => {
+      saveTimer.current = null;
+      void persist();
+    }, 400);
+  }, [persist]);
+
   const applyInk = useCallback(
     (next: PageInkDocument) => {
       inkRef.current = next;
       setInk(next);
-      dirty.current = true;
-      if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
-      saveTimer.current = window.setTimeout(() => {
-        saveTimer.current = null;
-        void persist();
-      }, 400);
+      queueSave();
     },
-    [persist],
+    [queueSave],
   );
 
   /** A user action in pen mode: remember the previous document for ink undo. */
@@ -250,7 +256,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
       if (index === null) continue;
       try {
         const start = startOfChild(doc, index);
-        const coords = current.view.coordsAtPos(start + pmPosForOffset(doc, start, range.from));
+        const coords = current.view.coordsAtPos(pmPosForOffset(doc, start, range.from));
         deltas.set(stroke.id, [round(coords.left - layerRect.left - range.charX), round(coords.top - layerRect.top - range.charY)]);
       } catch {
         // A range the document no longer has: the block/absolute fallback handles it.
@@ -290,6 +296,39 @@ export function PageInk({ pageId, editor, readOnly = false }: {
   useEffect(() => {
     if (loaded) scheduleMeasure();
   }, [ink, loaded, scheduleMeasure]);
+
+  // Text ranges follow ProseMirror's own mapping on every change (no hand-rolled
+  // offset shifting): split/merge come from the mapping, then clamp to the block.
+  useEffect(() => {
+    if (!editor) return;
+    const onTransaction = ({ transaction }: { transaction: Transaction }) => {
+      if (!transaction.docChanged) return;
+      let changed = false;
+      for (const stroke of inkRef.current.strokes) {
+        const range = stroke.range;
+        if (!range || range.from === undefined || range.to === undefined) continue;
+        const mapped = remapRange(transaction.before, transaction.doc, transaction.mapping, range);
+        if (!mapped) continue;
+        const next = { ...range, ...mapped };
+        if (mapped.from === undefined) {
+          delete next.from;
+          delete next.to;
+          delete next.text;
+          delete next.charX;
+          delete next.charY;
+        }
+        if (JSON.stringify(next) !== JSON.stringify(range)) {
+          stroke.range = next;
+          changed = true;
+        }
+      }
+      if (changed) queueSave();
+    };
+    editor.on("transaction", onTransaction);
+    return () => {
+      editor.off("transaction", onTransaction);
+    };
+  }, [editor, queueSave]);
 
   // Save whatever is pending when the page changes or the editor closes.
   useEffect(
@@ -532,7 +571,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     if (from >= text.length) return null;
     to = Math.min(to, text.length);
     try {
-      const coords = current.view.coordsAtPos(start + pmPosForOffset(doc, start, from));
+      const coords = current.view.coordsAtPos(pmPosForOffset(doc, start, from));
       return {
         from,
         to,

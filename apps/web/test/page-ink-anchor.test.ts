@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { Transform } from "@tiptap/pm/transform";
 import { defaultMarkdownParser } from "prosemirror-markdown";
 import {
   anchorDelta,
@@ -6,6 +7,7 @@ import {
   matchBlockIndex,
   plainOffsetOf,
   pmPosForOffset,
+  remapRange,
   startOfChild,
   topLevelIndex,
   type InkBlock,
@@ -111,5 +113,53 @@ describe("plain text offsets in a top-level block", () => {
   it("returns the matched block index, or null when no text matches", () => {
     expect(matchBlockIndex(blocks, { blockIndex: 1, blockText: "Second", anchorX: 0, anchorY: 0 })).toBe(1);
     expect(matchBlockIndex(blocks, { blockIndex: 1, blockText: "Gone", anchorX: 0, anchorY: 0 })).toBeNull();
+  });
+});
+
+describe("remapRange through a document change", () => {
+  const range = { blockIndex: 0, from: 11, to: 16, text: "gamma", anchorX: 0, anchorY: 0, charX: 0, charY: 0 };
+
+  it("shifts the offsets when text is inserted before the word", () => {
+    const doc = defaultMarkdownParser.parse("alpha beta gamma\n");
+    const tr = new Transform(doc);
+    tr.insert(1, doc.type.schema.text("ZZ "));
+    expect(remapRange(doc, tr.doc, tr.mapping, range)).toMatchObject({ blockIndex: 0, from: 14, to: 19, text: "gamma" });
+  });
+
+  it("moves to the new block when the paragraph is split before the word", () => {
+    const doc = defaultMarkdownParser.parse("alpha beta gamma\n");
+    const gamma = startOfChild(doc, 0) + pmPosForOffset(doc, 0, 11);
+    const tr = new Transform(doc);
+    tr.split(gamma);
+    expect(remapRange(doc, tr.doc, tr.mapping, range)).toMatchObject({ blockIndex: 1, from: 0, to: 5, text: "gamma" });
+  });
+
+  it("keeps the block but drops the range when its text is deleted", () => {
+    const doc = defaultMarkdownParser.parse("alpha beta gamma\n");
+    const gamma = startOfChild(doc, 0) + pmPosForOffset(doc, 0, 11);
+    const tr = new Transform(doc);
+    tr.delete(gamma, gamma + 5);
+    const mapped = remapRange(doc, tr.doc, tr.mapping, range);
+    expect(mapped?.blockIndex).toBe(0);
+    expect(mapped?.from).toBeUndefined();
+    expect(mapped?.text).toBeUndefined();
+  });
+
+  it("keeps the range when two blocks are joined", () => {
+    const doc = defaultMarkdownParser.parse("one\n\ntwo\n");
+    const startTwo = startOfChild(doc, 1);
+    const tr = new Transform(doc);
+    tr.join(startTwo);
+    const mapped = remapRange(doc, tr.doc, tr.mapping, {
+      blockIndex: 1,
+      from: 0,
+      to: 3,
+      text: "two",
+      anchorX: 0,
+      anchorY: 0,
+      charX: 0,
+      charY: 0,
+    });
+    expect(mapped).toMatchObject({ blockIndex: 0, text: "two" });
   });
 });
