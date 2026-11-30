@@ -1036,6 +1036,14 @@ export function App() {
       return;
     }
 
+    // #g2zntfs8: deleted outside and re-created at the same path. The page was
+    // set aside as "doesn't exist" (loaded is null); now the file is back in
+    // the list, so load it again on this refresh, as an edit would.
+    if (!loaded && meta && pageStatusRef.current === "error") {
+      requestPageReload();
+      return;
+    }
+
     if (
       loaded &&
       loaded.id === currentId &&
