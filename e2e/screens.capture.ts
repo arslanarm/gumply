@@ -246,3 +246,53 @@ for (const theme of ['light', 'dark'] as const) {
     await shot(page, `${theme}-41-property-menu.png`);
   });
 }
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`Gallery (#6iqdzmnp) — ${theme}`, async ({ page, vault, request }) => {
+    test.setTimeout(60_000);
+    const palette = [
+      ['#4f46e5', 400, 300],
+      ['#0ea5e9', 300, 420],
+      ['#10b981', 380, 260],
+      ['#f59e0b', 360, 360],
+      ['#ef4444', 320, 240],
+      ['#8b5cf6', 300, 400],
+      ['#ec4899', 420, 280],
+      ['#14b8a6', 340, 300],
+      ['#84cc16', 380, 220],
+    ] as const;
+    const upload = async (index: number, name: string): Promise<string> => {
+      const [colour, width, height] = palette[index]!;
+      const body = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="${width}" height="${height}" fill="${colour}"/></svg>`;
+      const response = await request.post(`${API_BASE}/attachments`, {
+        multipart: { file: { name, mimeType: 'image/svg+xml', buffer: Buffer.from(body) } },
+      });
+      expect(response.ok()).toBeTruthy();
+      return ((await response.json()) as { path: string }).path;
+    };
+    const images = [
+      await upload(0, 'coast.svg'),
+      await upload(1, 'summit.svg'),
+      await upload(2, 'workshop.svg'),
+      await upload(3, 'garden.svg'),
+      await upload(4, 'studio.svg'),
+      await upload(5, 'route.svg'),
+      await upload(6, 'market.svg'),
+      await upload(7, 'harbour.svg'),
+      await upload(8, 'meadow.svg'),
+    ];
+    await vault.seed([
+      { title: 'Trips', content: `# Trips\n\n![[${images[0]}]]\n\n![[${images[1]}]]\n\n![[${images[5]}]]\n` },
+      { title: 'Work', content: `# Work\n\n![[${images[2]}]]\n\n![[${images[4]}]]\n\n![[${images[8]}]]\n` },
+      { title: 'Home', content: `# Home\n\n![[${images[3]}]]\n\n![[${images[6]}]]\n\n![[${images[7]}]]\n` },
+    ]);
+
+    await page.addInitScript(({ key, value }) => window.localStorage.setItem(key, value), { key: THEME_KEY, value: theme });
+    await page.goto('/#gallery');
+    await expect(page.getByTestId('gallery-view')).toBeVisible();
+    await expect(page.getByTestId('gallery-tile')).toHaveCount(9);
+    await page.getByTestId('gallery-tile').first().hover();
+    await page.waitForTimeout(400);
+    await shot(page, `${theme}-50-gallery.png`);
+  });
+}

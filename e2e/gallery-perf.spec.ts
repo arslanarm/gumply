@@ -37,6 +37,8 @@ test.describe('gallery performance (#6iqdzmnp)', () => {
   });
 
   test('2,000 images: the wall loads to the end with bounded heap and long tasks', async ({ page, vault, request }, testInfo) => {
+    // Loading and scrolling 2,000 tiles needs far more than the default budget.
+    testInfo.setTimeout(180_000);
     const pages: Array<{ title: string; content: string }> = [];
     for (let pageIndex = 0; pageIndex < IMAGE_COUNT / PER_PAGE; pageIndex += 1) {
       const embeds: string[] = [];

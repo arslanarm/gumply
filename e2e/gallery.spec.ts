@@ -69,7 +69,7 @@ test.describe('gallery (#6iqdzmnp)', () => {
     const alps = await upload(request, 'alps.svg');
     const desk = await upload(request, 'desk.svg');
     await vault.seed([{ title: 'Trips' }]);
-    const [work] = await vault.seed([
+    const [, work] = await vault.seed([
       { title: 'Alps', parentId: 'Trips', content: `![[${alps}]]\n` },
       { title: 'Work', content: `![[${desk}]]\n` },
     ]);
