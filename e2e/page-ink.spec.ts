@@ -62,13 +62,14 @@ test("a pen stroke over a note survives a reload, and the note stays Markdown", 
 
   // Leaving pen mode must not rewrite the note.
   await page.keyboard.press("Escape");
-  // Entering/leaving pen mode must not schedule or send a text save (setEditable(x, false)).
+  // Entering/leaving pen mode must not schedule a text save (setEditable(x, false)).
   await expect(page.getByTestId("save-status")).toHaveAttribute("data-state", /^(saved|idle)$/);
-  expect(pagePuts).toEqual([]);
   expect(readFileSync(notePath, "utf8")).toBe(before);
 
   await page.reload();
   await readyLayer(page);
+  // pagehide flushes anything pending; no page PUT proves none was scheduled.
+  expect(pagePuts).toEqual([]);
   await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
   await expect(page.getByTestId("page-ink-stroke")).toHaveAttribute("data-color", "1");
   expect(readFileSync(notePath, "utf8")).toBe(before);
@@ -138,8 +139,10 @@ test("a stroke drawn just before a reload is flushed with keepalive", async ({ p
   await draw(page, layer);
   await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
 
-  // No waiting for the debounce: pagehide must send it. Poll the API first,
-  // then reload again so a slow keepalive can't race the first GET.
+  // No waiting for the debounce: reload at once, then poll the API until the
+  // pagehide keepalive lands, then reload again and check the UI.
+  await page.reload();
+  await readyLayer(page);
   await expect.poll(async () => (await inkOf(request, "Quick reload")).ink.strokes.length).toBe(1);
   await page.reload();
   await readyLayer(page);
@@ -151,12 +154,15 @@ test("a stroke follows its block when an edit above moves it", async ({ page, re
   await openPage(page, "Anchor");
   const layer = await readyLayer(page);
   await page.getByTestId("page-ink-pen").click();
-  const box = await layer.boundingBox();
-  if (!box) throw new Error("no ink layer");
-  // Draw over the second block.
-  await page.mouse.move(box.x + 30, box.y + 44);
+  // Draw over the second block: use its own box, not a fixed offset.
+  const second = page.getByTestId("editor-content").getByText("Second line to mark.");
+  const secondBefore = await second.boundingBox();
+  if (!secondBefore) throw new Error("no second block");
+  const startX = secondBefore.x + 4;
+  const startY = secondBefore.y + secondBefore.height / 2;
+  await page.mouse.move(startX, startY);
   await page.mouse.down();
-  for (let i = 0; i <= 16; i += 1) await page.mouse.move(box.x + 30 + i * 8, box.y + 44 + Math.sin(i / 4) * 4);
+  for (let i = 0; i <= 16; i += 1) await page.mouse.move(startX + i * 8, startY + Math.sin(i / 4) * 4);
   await page.mouse.up();
 
   const stroke = page.getByTestId("page-ink-stroke");
@@ -165,10 +171,16 @@ test("a stroke follows its block when an edit above moves it", async ({ page, re
   const before = await stroke.boundingBox();
   if (!before) throw new Error("no stroke box");
 
-  // A new paragraph above the marked block pushes it down.
+  // A new paragraph above the marked block pushes it down; the stroke follows
+  // by the block's own shift.
   await page.keyboard.press("Escape");
   await page.getByTestId("editor-content").getByText("First line.").click();
   await page.keyboard.press("End");
   await page.keyboard.press("Enter");
-  await expect.poll(async () => (await stroke.boundingBox())?.y ?? 0).toBeGreaterThan(before.y + 10);
+  await expect.poll(async () => {
+    const after = await stroke.boundingBox();
+    const blockAfter = await second.boundingBox();
+    if (!after || !blockAfter) return false;
+    return Math.abs(after.y - before.y - (blockAfter.y - secondBefore.y)) < 5 && after.y > before.y + 10;
+  }).toBe(true);
 });

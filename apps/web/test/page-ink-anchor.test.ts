@@ -19,8 +19,24 @@ describe("page ink block anchoring", () => {
     );
   });
 
-  it("falls back to the block at the stored index when the text is gone", () => {
-    expect(matchBlock(blocks, { blockIndex: 1, blockText: "Gone", anchorX: 0, anchorY: 40 })).toEqual(blocks[1]);
+  it("matches a long block by its capped text after an insertion above it", () => {
+    const long = "a".repeat(240).slice(0, 200);
+    const shifted: InkBlock[] = [{ left: 0, top: 0, text: "Inserted" }, { left: 0, top: 40, text: long }];
+    expect(matchBlock(shifted, { blockIndex: 1, blockText: long, anchorX: 0, anchorY: 0 })).toEqual(shifted[1]);
+  });
+
+  it("picks the nearest of repeated texts (empty paragraphs) to the stored index", () => {
+    const repeated: InkBlock[] = [
+      { left: 0, top: 0, text: "" },
+      { left: 0, top: 40, text: "" },
+      { left: 0, top: 80, text: "" },
+      { left: 0, top: 120, text: "Last" },
+    ];
+    expect(matchBlock(repeated, { blockIndex: 2, blockText: "", anchorX: 0, anchorY: 80 })).toEqual(repeated[2]);
+  });
+
+  it("falls back to absolute (no block) when the text is gone and nothing matches", () => {
+    expect(matchBlock(blocks, { blockIndex: 1, blockText: "Gone", anchorX: 0, anchorY: 40 })).toBeNull();
   });
 
   it("has no block without an anchor", () => {

@@ -20,10 +20,22 @@ export function matchBlock(blocks: readonly InkBlock[], range: PageInkRange | un
   const at = blocks[range.blockIndex];
   if (at && (range.blockText === undefined || at.text === range.blockText)) return at;
   if (range.blockText !== undefined) {
-    const found = blocks.find((block) => block.text === range.blockText);
-    if (found) return found;
+    // Repeated lines and empty paragraphs share text: pick the one nearest the
+    // stored index, not the first match anywhere in the note.
+    let best: InkBlock | null = null;
+    let bestDistance = Infinity;
+    for (let index = 0; index < blocks.length; index += 1) {
+      const block = blocks[index];
+      if (!block || block.text !== range.blockText) continue;
+      const distance = Math.abs(index - (range.blockIndex ?? 0));
+      if (distance < bestDistance) {
+        best = block;
+        bestDistance = distance;
+      }
+    }
+    if (best !== null) return best;
   }
-  return at ?? null;
+  return null;
 }
 
 /** How far a stroke moves when its block moved (none when it has no anchor). */
