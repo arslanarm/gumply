@@ -475,3 +475,31 @@ test("deleting the marked word leaves the stroke, falling back to its block", as
   await readyLayer(page);
   await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
 });
+
+test("an underline under a middle line stays on that line's word", async ({ page, request, vault }) => {
+  await vault.seed([
+    {
+      title: "Middle line ink",
+      content:
+        "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty\n",
+    },
+  ]);
+  await page.setViewportSize({ width: 520, height: 720 });
+  await openPage(page, "Middle line ink");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  const word = await textRect(page, "thirteen");
+  const below = await textRect(page, "twenty");
+  if (!word || !below) throw new Error("no words");
+  // The word is on a middle line: there is a line above and one below.
+  expect(below.y).toBeGreaterThan(word.y + 10);
+  const y = word.y + word.height + 4;
+  await page.mouse.move(word.x + 2, y);
+  await page.mouse.down();
+  for (let i = 0; i <= 16; i += 1) await page.mouse.move(word.x + 2 + (word.width - 4) * (i / 16), y);
+  await page.mouse.up();
+
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  // The saved range must be this word, not the next line's characters.
+  await expect.poll(async () => (await inkOf(request, "Middle line ink")).ink.strokes[0]?.range?.text).toBe("thirteen");
+});
