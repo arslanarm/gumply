@@ -12,7 +12,7 @@ import {
   outdentCommand,
   outdentWidth,
 } from "../src/editor/code/indent.js";
-import { NotionCodeBlock, fenceFor, fenceInfo, serializeCodeBlock } from "../src/editor/code-block.js";
+import { NotionCodeBlock, exitCodeOnArrowRight, fenceFor, fenceInfo, serializeCodeBlock } from "../src/editor/code-block.js";
 import {
   CODE_LANGUAGES,
   findLanguage,
@@ -189,5 +189,47 @@ describe("indent in code blocks (#zyyce7rj)", () => {
   it("Enter keeps the indent; an unindented line falls back to the default", () => {
     expect(run(newlineKeepIndent, stateWith("def f():\n    return 1", 21)).text).toBe("def f():\n    return 1\n    ");
     expect(run(newlineKeepIndent, stateWith("x = 1", 5)).handled).toBe(false);
+  });
+});
+
+describe("ArrowRight at a code block's end (#jnk3tsbw)", () => {
+  function atEnd(doc: ReturnType<typeof code>, attrs: Record<string, unknown> = {}) {
+    const block = doc.firstChild!;
+    const node = schema.node("codeBlock", attrs, block.content);
+    return EditorState.create({
+      schema,
+      doc: schema.node("doc", null, [node]),
+      selection: TextSelection.create(schema.node("doc", null, [node]), 1 + node.content.size),
+    });
+  }
+
+  it("does not leave a mermaid block, and changes nothing", () => {
+    const state = atEnd(code("graph TD"), { language: "mermaid" });
+    const before = state.doc;
+    // The guard must return false: without it this is the last block, so it would exit.
+    expect(exitCodeOnArrowRight(state, "codeBlock")).toBe(false);
+    expect(state.doc).toBe(before);
+  });
+
+  it("does leave a plain block with nothing after it", () => {
+    const state = atEnd(code("const x = 1;"), { language: "js" });
+    expect(exitCodeOnArrowRight(state, "codeBlock")).toBe(true);
+  });
+
+  it("does not leave when an atom follows: the native move selects it", () => {
+    const block = schema.node("codeBlock", { language: "js" }, [schema.text("x")]);
+    const atom = schema.node("horizontalRule");
+    const doc = schema.node("doc", null, [block, atom]);
+    const state = EditorState.create({ schema, doc, selection: TextSelection.create(doc, 1 + block.content.size) });
+    // Text-only searching would miss the rule and insert a paragraph between them.
+    expect(exitCodeOnArrowRight(state, "codeBlock")).toBe(false);
+  });
+
+  it("does not leave when a paragraph follows (a callout's or list's end)", () => {
+    const block = schema.node("codeBlock", { language: "js" }, [schema.text("x")]);
+    const after = schema.node("paragraph", null, [schema.text("Next")]);
+    const doc = schema.node("doc", null, [block, after]);
+    const state = EditorState.create({ schema, doc, selection: TextSelection.create(doc, 1 + block.content.size) });
+    expect(exitCodeOnArrowRight(state, "codeBlock")).toBe(false);
   });
 });

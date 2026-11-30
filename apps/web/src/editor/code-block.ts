@@ -15,7 +15,7 @@ import CodeBlock from "@tiptap/extension-code-block";
 import { InputRule, type Editor } from "@tiptap/core";
 import type { Node as PMNode, NodeType } from "@tiptap/pm/model";
 import { closeHistory } from "@tiptap/pm/history";
-import { Plugin, PluginKey, Selection } from "@tiptap/pm/state";
+import { Plugin, PluginKey, Selection, type EditorState } from "@tiptap/pm/state";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 import { CodeBlockView } from "../components/CodeBlockView.js";
 import { codeHighlightPlugin } from "./code/highlight-plugin.js";
@@ -121,6 +121,26 @@ function fenceMarkdownPlugin(md: any): void {
     tag(codeRule(tokens, index, ...rest), "indent");
 }
 
+/**
+ * #jnk3tsbw: whether ArrowRight at the very end of a code block should leave it
+ * (the keymap then runs `exitCode()`). False for a mermaid block (its source is
+ * a deliberate editing mode, as Escape) and whenever anything follows the block
+ * anywhere: inside a callout, column or list item the native caret move should
+ * go on to what follows the container. Only a block with nothing after it exits.
+ */
+export function exitCodeOnArrowRight(state: EditorState, typeName: string): boolean {
+  const { selection, doc } = state;
+  const { $from, empty } = selection;
+  if (!empty || $from.parent.type.name !== typeName) return false;
+  if (findLanguage(String($from.parent.attrs.language ?? ""))?.id === "mermaid") return false;
+  if ($from.parentOffset !== $from.parent.content.size) return false;
+  const after = $from.after();
+  if (after === undefined) return false;
+  // `false`: an atom (image, embed) after the block counts too, and the native
+  // move can select it.
+  return !Selection.findFrom(doc.resolve(after), 1, false);
+}
+
 export const NotionCodeBlock = CodeBlock.extend({
   addAttributes() {
     return {
@@ -170,22 +190,7 @@ export const NotionCodeBlock = CodeBlock.extend({
       "Shift-Tab": ({ editor }) => outdentCommand(editor.view.state, editor.view.dispatch, typeName),
       // #jnk3tsbw: ArrowRight at the end of the last line leaves the block like
       // ArrowDown (the parent's binding only covers ArrowDown).
-      ArrowRight: ({ editor }) => {
-        const { state } = editor;
-        const { selection, doc } = state;
-        const { $from, empty } = selection;
-        if (!empty || $from.parent.type !== this.type) return false;
-        // A mermaid block renders its diagram; its source is a deliberate mode
-        // (Escape/F2). ArrowRight must not leave it, as Escape below doesn't.
-        if (findLanguage(String($from.parent.attrs.language ?? ""))?.id === "mermaid") return false;
-        if ($from.parentOffset !== $from.parent.content.size) return false;
-        const after = $from.after();
-        if (after === undefined) return false;
-        // Inside a callout, column or list item, let the native move go to what
-        // follows the container; only exit when nothing follows anywhere.
-        if (Selection.findFrom(doc.resolve(after), 1, true)) return false;
-        return editor.commands.exitCode();
-      },
+      ArrowRight: ({ editor }) => exitCodeOnArrowRight(editor.state, typeName) && editor.commands.exitCode(),
       // A deliberate keyboard route to the block's toolbar: Esc focuses the
       // language button (Tab then reaches Copy).
       Escape: ({ editor }) => {
