@@ -90,16 +90,15 @@ test.describe('a refused block drop is converted or refused (#2kafk39m)', () => 
   });
 });
 
-// #2e82b7a7: a moved block keeps its node object, so its source slice follows it; the paragraph must
-// not be canonicalised by the move.
-test('a dragged __bold__ paragraph keeps its bytes after a list (#2e82b7a7)', async ({ page, vault }) => {
+// #2e82b7a7: a drag is a paste of a slice, so the moved block is a new node without a source slice.
+// It reloads as the same paragraph (bold kept), not necessarily with its original `__` spelling.
+test('a dragged __bold__ paragraph reloads as the same bold paragraph after a list (#2e82b7a7)', async ({ page, vault }) => {
   await vault.seed([{ title: 'Drag bold', content: 'First\n\n- a\n- b\n\n__bold__ para\n\nEnd' }]);
   await open(page, 'Drag bold');
   await drag(page, '__bold__ para', 'End', 'above');
   await saved(page);
-  const raw = await readFile(path.join(E2E_VAULT, 'Drag bold.md'), 'utf8');
-  expect(raw).toContain('__bold__ para');
-  expect(raw).not.toContain('**bold**');
   await page.reload();
-  await expect(page.getByTestId('editor-content').getByText('bold para', { exact: true })).toBeVisible();
+  const paragraph = page.getByTestId('editor-content').getByText('bold para', { exact: true });
+  await expect(paragraph).toBeVisible();
+  await expect(page.getByTestId('editor-content').locator('strong', { hasText: 'bold' })).toBeVisible();
 });

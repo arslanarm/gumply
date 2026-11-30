@@ -20,6 +20,11 @@ import { BLOCK_SOURCE_ATTR, type ParsedBlockSource } from "./markdown-plugin.js"
 
 const blockSources = new WeakMap<PMNode, string>();
 
+/**
+ * The marker attribute. `renderHTML` emits nothing, so copy/paste and the DOM never carry it.
+ * Only `parseHTML` reads it, for the initial and merged documents; a pasted slice is stripped in
+ * `stripBlockSourceMarkers`.
+ */
 export const MarkdownBlockSource = Extension.create({
   name: "markdownBlockSource",
   addGlobalAttributes() {
