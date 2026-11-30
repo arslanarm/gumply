@@ -339,6 +339,22 @@ test.describe('sidebar rename focus (#78iuh2u8)', () => {
     await expect(page.getByTestId('page-item-Beta')).toBeFocused();
   });
 
+  test('clicking into the page while renaming keeps focus in the page', async ({ page, vault }) => {
+    await vault.seed([{ title: 'Alpha' }, { title: 'Beta' }]);
+    await page.goto(`/${hashOf('Alpha')}`);
+    const row = page.getByTestId('page-item-Alpha');
+    await row.focus();
+    await page.keyboard.press('F2');
+    const input = page.getByTestId('page-rename-input-Alpha');
+    await expect(input).toBeFocused();
+    await input.fill('Alpha renamed');
+    // A blur commit (the user went to the page) must not pull focus back.
+    await page.getByTestId('editor-content').click();
+    await expect(page.getByTestId('editor-content')).toBeFocused();
+    await expect(page.getByTestId('page-item-Alpha renamed')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('editor-content')).toBeFocused();
+  });
+
   test('a refused rename leaves focus on the row and never steals it later', async ({ page, vault }) => {
     await vault.seed([{ title: 'Pantry' }, { title: 'Notes' }]);
     await page.goto(`/${hashOf('Notes')}`);

@@ -52,7 +52,8 @@ export interface PageItemProps {
   onExportBoard?: (id: PageId) => void;
   onRenameDraft: (value: string) => void;
   onStartRename: (id: PageId, title: string) => void;
-  onCommitRename: () => void;
+  /** `focusBack`: the rename ended from the keyboard (Enter); a blur keeps focus where the user went. */
+  onCommitRename: (focusBack?: boolean) => void;
   onCancelRename: () => void;
   onDragStartItem: (id: PageId) => void;
   onDragEndItem: () => void;
@@ -361,11 +362,11 @@ function PageItemRow(props: PageItemProps) {
             value={renameValue ?? ""}
             onChange={(event) => props.onRenameDraft(event.target.value)}
             onClick={(event) => event.stopPropagation()}
-            onBlur={props.onCommitRename}
+            onBlur={() => props.onCommitRename(false)}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 event.preventDefault();
-                props.onCommitRename();
+                props.onCommitRename(true);
               } else if (event.key === "Escape") {
                 event.preventDefault();
                 props.onCancelRename();
