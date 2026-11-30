@@ -58,6 +58,12 @@ describe("Markdown links (#jmg9g5t3 hunt)", () => {
     expect(serializer.serialize(para(schema.text(url, [link(url), mark])))).toBe(`[==${url}==](${url})`);
   });
 
+  it("leaves an untouched bare URL inside bold alone", () => {
+    const url = "https://example.com";
+    const bold = schema.marks.bold!.create();
+    expect(serializer.serialize(para(schema.text(url, [bold, link(url)])))).toBe(`**${url}**`);
+  });
+
   it("keeps a coloured angle autolink a link", () => {
     const url = "https://example.com";
     const colour = schema.marks.textColor!.create({ color: "var(--color-cyan)" });

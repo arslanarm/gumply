@@ -139,8 +139,10 @@ export function isBareUrl(mark: Mark, parent: PMNode, index: number): boolean {
   // #dssv5666: a bare URL written without brackets has nowhere to put an inner mark (a colour or a
   // highlight). Keep the link by falling back to `[text](href)`; otherwise the span swallowed the
   // link and the file lost it (`<span>google.com</span>`), or an angle autolink came out as
-  // `<<span>https://x</span>>`.
-  if (content.marks.some((other) => other.type !== mark.type)) return false;
+  // `<<span>https://x</span>>`. Marks outside the link (bold, an outer colour) are fine: linkify
+  // finds the URL again on reload, and the bytes stay as they were.
+  const at = content.marks.findIndex((other) => other.type === mark.type);
+  if (at !== -1 && content.marks.slice(at + 1).length > 0) return false;
   return (
     (href === text && /^https?:\/\//i.test(text)) ||
     href === `http://${text}` ||
