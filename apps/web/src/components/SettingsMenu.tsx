@@ -25,7 +25,6 @@ import {
   type StartupMode,
 } from "../lib/page-appearance.js";
 import { Icon } from "./Icon.js";
-import { ColorSample } from "./ColorPalette.js";
 import { useModal } from "../lib/modal.js";
 
 const THEMES: readonly ThemePreference[] = ["system", "light", "dark"];
@@ -183,7 +182,15 @@ export function SettingsMenu({
               data-testid={`settings-link-color-${name ?? "default"}`}
               onClick={() => pickLinkColor(name)}
             >
-              <ColorSample choice={{ kind: "text", name }} />
+              {/* The letter previews the readable colour this option applies (not the raw palette),
+                  so it matches the result and passes the Settings contrast check. */}
+              <span
+                className="color-sample is-text"
+                aria-hidden="true"
+                style={{ color: name ? `var(--link-${name})` : "var(--accent)" }}
+              >
+                A
+              </span>
             </button>
           );
         })}

@@ -55,11 +55,11 @@ const DARK: [string, string] = ["dark", ':root[data-theme="dark"]'];
 
 describe("link colours are readable running text (#dssv5666)", () => {
   it.each([LIGHT, DARK])("every palette option reaches 4.5:1 on the page in %s", (theme, rootSelector) => {
-    const selector = theme === "light" ? (name: string) => `:root[data-link-color="${name}"]` : (name: string) => `:root[data-theme="dark"][data-link-color="${name}"]`;
     // The stricter of the surfaces links sit on: --panel is #fff light, #242424 dark.
     const page = rgb(lastValue(rootSelector, "--panel"));
     for (const name of COLOR_NAMES) {
-      const colour = rgb(lastValue(selector(name), "--link-color"));
+      // The swatch letters use these same values, so they are covered too.
+      const colour = rgb(lastValue(rootSelector, `--link-${name}`));
       expect(contrast(colour, page), `${theme} ${name}`).toBeGreaterThanOrEqual(4.5);
     }
   });

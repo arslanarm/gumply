@@ -445,6 +445,8 @@ test.describe('the Link colour setting (#dssv5666)', () => {
     // Readable link variants: red is mixed toward the text colour in light (4.5:1).
     expect(await linkColour(page, 'Target')).toBe('rgb(175, 45, 59)');
     expect(await linkColour(page, 'site')).toBe('rgb(175, 45, 59)');
+    // The link colour doesn't reach non-link text such as the "Linked from" hint.
+    expect(await page.locator('.backlinks-empty').first().evaluate((element) => getComputedStyle(element).color)).toBe('rgb(101, 99, 92)');
     // The individually coloured link keeps its own colour.
     expect(await linkColour(page, 'Target')).not.toBe('rgb(8, 185, 78)');
     expect(
@@ -461,6 +463,7 @@ test.describe('the Link colour setting (#dssv5666)', () => {
     await page.keyboard.press('Escape');
     expect(await linkColour(page, 'Target')).toBe('rgb(251, 72, 78)');
     expect(await linkColour(page, 'site')).toBe('rgb(251, 72, 78)');
+    expect(await page.locator('.backlinks-empty').first().evaluate((element) => getComputedStyle(element).color)).toBe('rgb(163, 163, 155)');
   });
 
   test('the default option goes back to the accent', async ({ page, vault }) => {

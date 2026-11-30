@@ -11,6 +11,16 @@
   --border: #e5e3dc;
   --accent: #4f46e5;
   --accent-soft: #eef2ff;
+  /* #dssv5666: readable link-use colours (>=4.5:1 on --panel); see the Link colour setting below. */
+  --link-gray: rgb(82, 80, 74);
+  --link-red: rgb(175, 45, 59);
+  --link-orange: rgb(177, 93, 9);
+  --link-yellow: rgb(131, 105, 16);
+  --link-green: rgb(20, 126, 59);
+  --link-cyan: rgb(15, 129, 125);
+  --link-blue: rgb(17, 87, 164);
+  --link-purple: rgb(95, 69, 176);
+  --link-pink: rgb(161, 51, 102);
   /* The sidebar's current row (pages, Graph, Trash). */
   --nav-selected: var(--accent-soft);
   --nav-selected-text: var(--accent);
@@ -79,6 +89,16 @@
   --border: #333331;
   --accent: #8b8bf0;
   --accent-soft: #26264a;
+  /* #dssv5666: link-use colours for dark (blue lightened); see the Link colour setting below. */
+  --link-gray: rgb(163, 163, 155);
+  --link-red: rgb(251, 72, 78);
+  --link-orange: rgb(233, 151, 63);
+  --link-yellow: rgb(224, 222, 113);
+  --link-green: rgb(68, 207, 110);
+  --link-cyan: rgb(83, 223, 221);
+  --link-blue: rgb(37, 139, 252);
+  --link-purple: rgb(168, 130, 255);
+  --link-pink: rgb(250, 153, 205);
   /* Dark: a neutral tint, as in Notion and Obsidian, not a saturated indigo (v0.7 RC audit). */
   --nav-selected: #343432;
   --nav-selected-text: var(--text);
@@ -4417,7 +4437,8 @@ input {
    so the value follows the theme in light and dark. Set by lib/link-color.ts on <html>.
    Link use only: light mixes each palette colour toward `--text` (70%, but 60% for green/cyan and
    50% for yellow, where 70% misses 4.5:1); dark lightens blue. The contrast test pins ≥4.5:1 on
-   `--panel`, and per-run text colours keep `--color-*`. */
+   `--panel`, and per-run text colours keep `--color-*`. The `--link-*` values are also the Settings
+   swatch letters, so a preview is exactly the colour it applies. */
 :root {
   --link-color: var(--accent);
   /* Should 2: web/Markdown links keep the text colour until the user picks a Link colour. */
@@ -4429,75 +4450,39 @@ input {
 }
 
 :root[data-link-color="gray"] {
-  --link-color: rgb(82, 80, 74);
+  --link-color: var(--link-gray);
 }
 
 :root[data-link-color="red"] {
-  --link-color: rgb(175, 45, 59);
+  --link-color: var(--link-red);
 }
 
 :root[data-link-color="orange"] {
-  --link-color: rgb(177, 93, 9);
+  --link-color: var(--link-orange);
 }
 
 :root[data-link-color="yellow"] {
-  --link-color: rgb(131, 105, 16);
+  --link-color: var(--link-yellow);
 }
 
 :root[data-link-color="green"] {
-  --link-color: rgb(20, 126, 59);
+  --link-color: var(--link-green);
 }
 
 :root[data-link-color="cyan"] {
-  --link-color: rgb(15, 129, 125);
+  --link-color: var(--link-cyan);
 }
 
 :root[data-link-color="blue"] {
-  --link-color: rgb(17, 87, 164);
+  --link-color: var(--link-blue);
 }
 
 :root[data-link-color="purple"] {
-  --link-color: rgb(95, 69, 176);
+  --link-color: var(--link-purple);
 }
 
 :root[data-link-color="pink"] {
-  --link-color: rgb(161, 51, 102);
-}
-
-:root[data-theme="dark"][data-link-color="gray"] {
-  --link-color: rgb(163, 163, 155);
-}
-
-:root[data-theme="dark"][data-link-color="red"] {
-  --link-color: rgb(251, 72, 78);
-}
-
-:root[data-theme="dark"][data-link-color="orange"] {
-  --link-color: rgb(233, 151, 63);
-}
-
-:root[data-theme="dark"][data-link-color="yellow"] {
-  --link-color: rgb(224, 222, 113);
-}
-
-:root[data-theme="dark"][data-link-color="green"] {
-  --link-color: rgb(68, 207, 110);
-}
-
-:root[data-theme="dark"][data-link-color="cyan"] {
-  --link-color: rgb(83, 223, 221);
-}
-
-:root[data-theme="dark"][data-link-color="blue"] {
-  --link-color: rgb(37, 139, 252);
-}
-
-:root[data-theme="dark"][data-link-color="purple"] {
-  --link-color: rgb(168, 130, 255);
-}
-
-:root[data-theme="dark"][data-link-color="pink"] {
-  --link-color: rgb(250, 153, 205);
+  --link-color: var(--link-pink);
 }
 
 .settings-colors {
@@ -4513,9 +4498,6 @@ input {
   padding: 0;
 }
 
-.settings-colors .color-sample[data-palette="default"] {
-  color: var(--accent);
-}
 
 /* The palette: "A" samples coloured like the text they make. */
 .color-sample {
