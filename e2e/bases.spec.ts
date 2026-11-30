@@ -240,6 +240,27 @@ views:
     await expect.poll(() => read('Projects/Tasks.base')).toBe(TASKS_BASE);
   });
 
+  test('a new Calendar defaults to file.ctime, not another database\'s date property (report/hunt-1-0-b finding 1)', async ({ page, request, vault }) => {
+    void vault;
+    await writeVault(request, {
+      'Films.base':
+        'gumply:\n  rows: Films\nfilters:\n  and:\n    - file.folder == "Films"\nviews:\n  - type: table\n    name: Table\n    order:\n      - file.name\n      - year\n',
+      'Films/Dune.md': '---\nyear: 2021\n---\nDune\n',
+      'Reading/List.base':
+        'filters:\n  and:\n    - file.inFolder("Reading")\nviews:\n  - type: table\n    name: Table\n    order:\n      - file.name\n      - finished\n',
+      'Reading/Book.md': '---\nfinished: 2026-05-01\n---\nBook\n',
+    });
+    await page.goto('/#/Films.base');
+    await expect(titles(page)).toHaveText(['Dune']);
+
+    // The vault's other database has a date; this one has none, so the new Calendar uses file.ctime.
+    await page.getByTestId('base-add-view').click();
+    await page.getByTestId('base-add-view-calendar').click();
+    await expect(page.getByTestId('base-tab-Calendar')).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => read('Films.base')).toContain('  - type: calendar\n    name: Calendar\n    order:\n      - file.name\n    dateProperty: file.ctime\n');
+    expect(await read('Films.base')).not.toContain('note.finished');
+  });
+
   test('Delete view offers an Undo toast that restores the .base byte for byte (report/hunt-1-0-b finding 4)', async ({ page, request, vault }) => {
     void vault;
     await writeVault(request, PROJECT_FILES);
