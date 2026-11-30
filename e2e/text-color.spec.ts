@@ -467,11 +467,11 @@ test.describe('the Link colour setting (#dssv5666)', () => {
     await page.addInitScript(() => window.localStorage.setItem('gumply:link-color', 'blue'));
     await vault.seed([{ title: 'Target', content: 'x' }, { title: 'Links', content: '[[Target]]' }]);
     await openPage(page, 'Links');
-    expect(await linkColour(page, 'Target')).toBe('rgb(8, 109, 221)');
+    expect(await linkColour(page, 'Target')).toBe('rgb(17, 87, 164)');
     await openSettings(page);
     await expect(page.getByTestId('settings-link-color-blue')).toHaveAttribute('aria-checked', 'true');
     await page.getByTestId('settings-link-color-default').click();
     await page.keyboard.press('Escape');
-    expect(await linkColour(page, 'Target')).not.toBe('rgb(8, 109, 221)');
+    expect(await linkColour(page, 'Target')).not.toBe('rgb(17, 87, 164)');
   });
 });

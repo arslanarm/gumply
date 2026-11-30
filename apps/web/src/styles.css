@@ -4507,8 +4507,10 @@ input {
 }
 
 .settings-colors .color-swatch {
+  width: 24px;
   height: 24px;
-  min-width: 24px;
+  min-width: 0;
+  padding: 0;
 }
 
 .settings-colors .color-sample[data-palette="default"] {
