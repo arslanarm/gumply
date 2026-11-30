@@ -48,6 +48,7 @@ const cellOf = (page: Page, rowId: string, key: string) => page.getByTestId(`bas
 /** Click a cell and wait until its editor has opened and holds the focus (keys sent before that go elsewhere). */
 async function openEditor(page: Page, rowId: string, key: string) {
   await cellOf(page, rowId, key).click();
+  await page.keyboard.press('Enter');
   await expect(page.getByTestId(`base-cell-editor-${rowId}-note.${key}`).locator('input').first()).toBeFocused();
 }
 
@@ -163,6 +164,7 @@ test('Enter in a text or number editor opened by a click commits and moves down;
 
   // Ann's status picker: type, Enter picks the match; the cell stays active (Notion), nothing moves down.
   await page.getByTestId('base-row-People/Ann').locator('[data-grid-col]').nth(3).click();
+  await page.keyboard.press('Enter');
   await expect(page.getByTestId('base-select-picker')).toBeVisible();
   await page.keyboard.type('Fr');
   await page.keyboard.press('Enter');
@@ -213,6 +215,7 @@ test('Tab inside a datetime cell\'s date picker moves inside the picker and reac
   });
   await openPeople(page, ['Ann', 'Bo']);
   await page.getByTestId('base-row-People/Ann').locator('[data-grid-col]').nth(3).click();
+  await page.keyboard.press('Enter');
   const editor = page.getByTestId('base-cell-editor-People/Ann-note.due');
   await expect(editor).toBeVisible();
   const picker = page.getByTestId('date-picker');

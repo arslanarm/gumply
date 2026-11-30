@@ -86,6 +86,37 @@ test('an owned database is a grid: arrows, typing in place, Tab from the typing 
   await expect(cell).toHaveCount(0);
 });
 
+test('a clicked cell is only active: the first key replaces its value; a double-click edits at the end (report/hunt-1-0-b finding 2)', async ({ page, request, vault }) => {
+  void vault;
+  await writeVault(request, PEOPLE);
+  await openPeople(page, ['Ann', 'Bo']);
+  const cell = page.getByTestId('base-grid-cell');
+
+  // Clicking Ann's age (a Number, 30) makes it active; it opens no editor.
+  await page.getByTestId('base-row-People/Ann').locator('[data-grid-col]').nth(2).click();
+  await expect(cell).toBeFocused();
+  await expect(cell).toHaveAttribute('data-active', /^People\/Ann\|.*age$/);
+  await expect(page.getByTestId('base-cell-editor-People/Ann-note.age')).toHaveCount(0);
+
+  // Typing 7 replaces the value, it doesn't append to 30.
+  await page.keyboard.type('7');
+  await expect(cell).toHaveValue('7');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => read('People/Ann.md')).toBe('---\nrole: Cook\nage: 7\n---\nAnn\n');
+
+  // Enter moved down: Bo's age is active. A double-click opens its editor; typing goes on at the end.
+  await expect(cell).toHaveAttribute('data-active', /^People\/Bo\|.*age$/);
+  // A real double-click at the cell's box (a locator dblclick keeps retrying the focused input itself).
+  const box = (await cell.boundingBox())!;
+  await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+  const editor = page.getByTestId('base-cell-editor-People/Bo-note.age').locator('input').first();
+  await expect(editor).toBeFocused();
+  await page.keyboard.press('End');
+  await page.keyboard.type('5');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => read('People/Bo.md')).toBe('---\nrole: Pilot\nage: 415\n---\nBo\n');
+});
+
 test('"+" at the end of the header adds a property column; a key typed elsewhere keeps its type', async ({ page, request, vault }) => {
   void vault;
   await writeVault(request, { ...PEOPLE, 'Elsewhere.md': '---\nstarted: 2026-01-05\n---\nNot a row\n' });
@@ -703,6 +734,7 @@ test('"+" offers Select and Multi-select: the new column is a Select with no opt
   // A cell opens the Select picker; a typed value becomes the first option.
   // The columns are Name, role, age, then stage (grid column 3).
   await page.locator('[data-row-id="People/Ann"] [data-grid-col="3"]').click();
+  await page.keyboard.press('Enter');
   const picker = page.getByTestId('base-select-picker');
   await expect(picker).toBeVisible();
   await page.keyboard.type('Todo');

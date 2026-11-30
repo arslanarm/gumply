@@ -91,6 +91,7 @@ test('R5: Ctrl/Cmd+Enter in an open editor commits, then opens the row; in the N
   await openPeople(page);
   // A value editor.
   await page.getByTestId('base-row-People/Bo').locator('[data-grid-col]').nth(1).click();
+  await page.keyboard.press('Enter');
   const editor = page.getByTestId('base-cell-editor-People/Bo-note.role').locator('input').first();
   await expect(editor).toBeFocused();
   await page.keyboard.press('ControlOrMeta+a');
@@ -133,6 +134,7 @@ test('R5: when the save is refused, Ctrl/Cmd+Enter stays on the table with the e
     else await route.fallback();
   });
   await page.getByTestId('base-row-People/Bo').locator('[data-grid-col]').nth(1).click();
+  await page.keyboard.press('Enter');
   const editor = page.getByTestId('base-cell-editor-People/Bo-note.role').locator('input').first();
   await expect(editor).toBeFocused();
   await page.keyboard.press('ControlOrMeta+a');

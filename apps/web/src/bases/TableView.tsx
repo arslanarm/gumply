@@ -282,6 +282,8 @@ export function TableView(props: TableViewProps) {
     setActive({ rowId, col });
     setEditRequest({ rowId, col });
   }, []);
+  /** A click makes the cell the active one (typing replaces the value; Enter or a double-click edits at the end). */
+  const selectCell = useCallback((rowId: string, col: number) => setActive({ rowId, col }), []);
   // #5q4vaacm: an editor closed by Tab or Shift+Tab hands the move on, so the next cell is active (as typing over a
   // cell does); before, focus came back to the same cell and the next value typed overwrote the one just entered.
   const [afterEdit, setAfterEdit] = useState<GridMove | null>(null);
@@ -562,7 +564,7 @@ export function TableView(props: TableViewProps) {
                 onEditValue={props.onEditValue}
                 onRename={props.onRename}
                 onRenameDone={grid ? renameDone : props.onRenameDone}
-                {...(grid ? { onRequestEdit: requestEdit, onEditDone: editDone, grid: true, onEnterGrid: enterGrid } : {})}
+                {...(grid ? { onRequestEdit: requestEdit, onSelectCell: selectCell, onEditDone: editDone, grid: true, onEnterGrid: enterGrid } : {})}
                 gridEntry={grid && !active && result.rows[rowOrder[0]?.row ?? -1]?.id === row.id}
               />
             );
@@ -600,6 +602,7 @@ export function TableView(props: TableViewProps) {
                 height: rowHeight,
               }}
               onKeyDown={onSinkKeyDown}
+              onDoubleClick={() => setEditRequest({ rowId: activeRow.id, col: activePos.col })}
               onInput={(event) => {
                 if (!typing && event.currentTarget.value) setTyping(true);
                 setAnchor(null);
@@ -1031,8 +1034,10 @@ interface TableRowProps {
   onEditValue: (row: BaseRow, column: BaseColumn, value: BaseValue) => Promise<boolean>;
   onRename: (row: BaseRow, title: string) => Promise<string | void>;
   onRenameDone?: () => void;
-  /** The database grid: a click opens the cell's editor through the grid. */
+  /** The database grid: a double-click opens the cell's editor through the grid. */
   onRequestEdit?: (rowId: string, col: number) => void;
+  /** The database grid: a single click makes the cell active (typing then replaces its value). */
+  onSelectCell?: (rowId: string, col: number) => void;
   onEditDone?: (move?: GridMove) => void;
   /**
    * #12 (#faqr8pj9): a database grid's rows are one Tab stop: cells and row buttons leave the Tab order, and while no
@@ -1063,6 +1068,7 @@ const TableRow = memo(function TableRow(props: TableRowProps) {
             editRequested={props.editCol === col}
             {...(props.editCol === col && props.editSeed ? { editSeed: props.editSeed } : {})}
             {...(props.onRequestEdit ? { onRequestEdit: props.onRequestEdit } : {})}
+            {...(props.onSelectCell ? { onSelectCell: props.onSelectCell } : {})}
             {...(props.onEditDone ? { onEditDone: props.onEditDone } : {})}
             {...(props.grid ? { onOpenRow: (col: number) => props.onOpen(row.id, col) } : {})}
           />
@@ -1201,6 +1207,7 @@ function ValueCell(props: {
   editRequested?: boolean;
   editSeed?: string;
   onRequestEdit?: (rowId: string, col: number) => void;
+  onSelectCell?: (rowId: string, col: number) => void;
   onEditDone?: (move?: GridMove) => void;
 }) {
   const t = useT();
@@ -1407,7 +1414,22 @@ function ValueCell(props: {
       tabIndex={editable ? (props.grid ? -1 : 0) : undefined}
       aria-label={editable ? label : undefined}
       title={column.editable ? undefined : t("bases.readOnlyCell")}
+      onMouseDown={(event) => {
+        // Don't let the click focus this div (tabIndex -1): the grid's active cell
+        // must take the focus, so Enter opens its editor through the grid.
+        if (props.onSelectCell) event.preventDefault();
+      }}
       onClick={() => {
+        if (!editable) return;
+        // The grid's click selects the cell; typing replaces the value (spec §4).
+        if (props.onSelectCell) {
+          props.onSelectCell(row.id, props.col);
+          return;
+        }
+        if (props.onRequestEdit) props.onRequestEdit(row.id, props.col);
+        else setEditing(true);
+      }}
+      onDoubleClick={() => {
         if (!editable) return;
         if (props.onRequestEdit) props.onRequestEdit(row.id, props.col);
         else setEditing(true);

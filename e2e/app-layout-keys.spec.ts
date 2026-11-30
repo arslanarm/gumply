@@ -54,6 +54,7 @@ test('ru layout: Ctrl+я (the Z key) undoes a rename in a database table', async
   await expect(page.getByTestId('base-table').locator('.base-title-text')).toHaveText(['Ann', 'Bo']);
   // Ann's role cell, Escape to the grid, ArrowLeft onto Name, then typing: a rename.
   await page.getByTestId('base-row-People/Ann').locator('[data-grid-col]').nth(1).click();
+  await page.keyboard.press('Enter');
   await expect(page.getByTestId('base-cell-editor-People/Ann-note.role').locator('input').first()).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('base-grid-cell')).toBeFocused();

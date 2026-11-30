@@ -110,6 +110,7 @@ test('Escape during an IME composition only ends the composition: the cell edito
   await writeVault(request, PEOPLE);
   await openPeople(page);
   await page.getByTestId('base-row-People/Ann').locator('[data-grid-col]').nth(1).click();
+  await page.keyboard.press('Enter');
   const input = page.getByTestId('base-cell-editor-People/Ann-note.role').locator('input').first();
   await expect(input).toBeFocused();
   await input.fill('Бейкер');
