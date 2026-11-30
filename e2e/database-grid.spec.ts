@@ -117,6 +117,32 @@ test('a clicked cell is only active: the first key replaces its value; a double-
   await expect.poll(() => read('People/Bo.md')).toBe('---\nrole: Pilot\nage: 415\n---\nBo\n');
 });
 
+test('Tab from a clicked checkbox moves through the grid (the next row\'s Name), not to the typing row (report/hunt-1-0-b finding 3)', async ({ page, request, vault }) => {
+  void vault;
+  await writeVault(request, {
+    'People.base':
+      'gumply:\n  rows: People\nfilters:\n  and:\n    - file.folder == "People"\nviews:\n  - type: table\n    name: Table\n    order:\n      - file.name\n      - role\n      - watched\n',
+    'People/Ann.md': '---\nrole: Cook\nwatched: true\n---\nAnn\n',
+    'People/Bo.md': '---\nrole: Pilot\nwatched: false\n---\nBo\n',
+    '.gumply/types.json': '{\n  "types": {\n    "watched": "checkbox"\n  }\n}\n',
+  });
+  await openPeople(page, ['Ann', 'Bo']);
+  const box = page.getByTestId('base-cell-People/Ann-note.watched');
+  await expect(box).toBeChecked();
+
+  // A click ticks it (and focuses it); Tab then moves like the grid's Tab used to.
+  await box.click();
+  await expect(box).not.toBeChecked();
+  await page.keyboard.press('Tab');
+  await expect(page.getByTestId('base-grid-cell')).toHaveAttribute('data-active', /^People\/Bo\|file\.name$/);
+  await expect(page.getByTestId('base-typing-input')).not.toBeFocused();
+
+  // Shift+Tab goes back the other way, still inside the grid.
+  await box.focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.getByTestId('base-grid-cell')).toHaveAttribute('data-active', /^People\/Ann\|.*role$/);
+});
+
 test('"+" at the end of the header adds a property column; a key typed elsewhere keeps its type', async ({ page, request, vault }) => {
   void vault;
   await writeVault(request, { ...PEOPLE, 'Elsewhere.md': '---\nstarted: 2026-01-05\n---\nNot a row\n' });

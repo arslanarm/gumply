@@ -236,6 +236,19 @@ export function TableView(props: TableViewProps) {
     if (row) setActive({ rowId: row.id, col: to.col });
   };
 
+  /**
+   * A checkbox is its own focus target (clicking it ticks it), so Tab from it
+   * has to move through the grid like Tab from an active cell instead of
+   * leaving for the typing row (report/hunt-1-0-b finding 3).
+   */
+  const moveFromCell = (rowId: string, col: number, shift: boolean) => {
+    const at = rowOrder.findIndex((entry) => result.rows[entry.row]?.id === rowId);
+    if (at < 0) return;
+    const from = { row: at, col: Math.min(col, columns.length - 1) };
+    setActive({ rowId, col: from.col });
+    go(moveCell(from, shift ? "prev" : "next", rowOrder.length, columns.length));
+  };
+
   const renameAndFollow = async (row: BaseRow, title: string, col: number) => {
     const id = await props.onRename(row, title);
     if (typeof id === "string" && id !== row.id) setActive((current) => (current?.rowId === row.id ? { rowId: id, col } : current));
@@ -564,7 +577,7 @@ export function TableView(props: TableViewProps) {
                 onEditValue={props.onEditValue}
                 onRename={props.onRename}
                 onRenameDone={grid ? renameDone : props.onRenameDone}
-                {...(grid ? { onRequestEdit: requestEdit, onSelectCell: selectCell, onEditDone: editDone, grid: true, onEnterGrid: enterGrid } : {})}
+                {...(grid ? { onRequestEdit: requestEdit, onSelectCell: selectCell, onTabFromCell: moveFromCell, onEditDone: editDone, grid: true, onEnterGrid: enterGrid } : {})}
                 gridEntry={grid && !active && result.rows[rowOrder[0]?.row ?? -1]?.id === row.id}
               />
             );
@@ -1038,6 +1051,8 @@ interface TableRowProps {
   onRequestEdit?: (rowId: string, col: number) => void;
   /** The database grid: a single click makes the cell active (typing then replaces its value). */
   onSelectCell?: (rowId: string, col: number) => void;
+  /** The database grid: Tab from a focusable cell (a checkbox) moves like the active cell's Tab. */
+  onTabFromCell?: (rowId: string, col: number, shift: boolean) => void;
   onEditDone?: (move?: GridMove) => void;
   /**
    * #12 (#faqr8pj9): a database grid's rows are one Tab stop: cells and row buttons leave the Tab order, and while no
@@ -1069,6 +1084,7 @@ const TableRow = memo(function TableRow(props: TableRowProps) {
             {...(props.editCol === col && props.editSeed ? { editSeed: props.editSeed } : {})}
             {...(props.onRequestEdit ? { onRequestEdit: props.onRequestEdit } : {})}
             {...(props.onSelectCell ? { onSelectCell: props.onSelectCell } : {})}
+            {...(props.onTabFromCell ? { onTabFromCell: props.onTabFromCell } : {})}
             {...(props.onEditDone ? { onEditDone: props.onEditDone } : {})}
             {...(props.grid ? { onOpenRow: (col: number) => props.onOpen(row.id, col) } : {})}
           />
@@ -1208,6 +1224,7 @@ function ValueCell(props: {
   editSeed?: string;
   onRequestEdit?: (rowId: string, col: number) => void;
   onSelectCell?: (rowId: string, col: number) => void;
+  onTabFromCell?: (rowId: string, col: number, shift: boolean) => void;
   onEditDone?: (move?: GridMove) => void;
 }) {
   const t = useT();
@@ -1298,6 +1315,11 @@ function ValueCell(props: {
           disabled={!editable}
           tabIndex={props.grid ? -1 : undefined}
           onChange={() => void props.onEditValue(row, column, value !== true)}
+          onKeyDown={(event) => {
+            if (!props.grid || event.key !== "Tab" || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            props.onTabFromCell?.(row.id, props.col, event.shiftKey);
+          }}
         />
       </div>
     );
