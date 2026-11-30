@@ -176,6 +176,19 @@ test.describe('board engine (W1)', () => {
       expect(text.y).toBeGreaterThanOrEqual(box.y - 1);
       expect(text.x + text.width).toBeLessThanOrEqual(box.x + box.width + 1);
       expect(text.y + text.height).toBeLessThanOrEqual(box.y + box.height + 1);
+      // And it is centred in the shape's usable box, not just somewhere inside.
+      const centres: Record<string, readonly [number, number]> = {
+        triangle: [0.5, 0.745],
+        star: [0.5, 0.5],
+        hexagon: [0.5, 0.5],
+        arrow: [0.34, 0.5],
+      };
+      const centre = centres[shape];
+      if (centre) {
+        const textCentre = { x: text.x + text.width / 2, y: text.y + text.height / 2 };
+        expect(Math.abs(textCentre.x - (box.x + centre[0] * box.width))).toBeLessThanOrEqual(box.width * 0.1);
+        expect(Math.abs(textCentre.y - (box.y + centre[1] * box.height))).toBeLessThanOrEqual(box.height * 0.1);
+      }
     }
   });
 
