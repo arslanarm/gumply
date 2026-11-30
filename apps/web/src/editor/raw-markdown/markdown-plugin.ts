@@ -116,6 +116,39 @@ export function lastParsedTableSources(): Array<string | null> {
   return lastTableSources;
 }
 
+/** Marks a rendered top-level paragraph/heading with its slice index (#2e82b7a7). */
+export const BLOCK_SOURCE_ATTR = "data-md-source-id";
+
+/** A top-level paragraph or heading whose source can be reused while its node is untouched. */
+export interface ParsedBlockSource {
+  kind: "paragraph" | "heading";
+  source: string;
+  /** Plain text the source describes (text + code_inline), for the per-pair check at load. */
+  text: string;
+  /** Which parse produced it; a marker from another parse is a stale module array and is rejected. */
+  generation: number;
+}
+
+let lastBlockSources: ParsedBlockSource[] = [];
+/** Every parse's slices, by generation: a parse running between the constructor and onCreate can't
+ * replace the array the editor's markers belong to. */
+const blockSourcesByGeneration = new Map<number, ParsedBlockSource[]>();
+/** Incremented for every parse that runs rawBlocksRule; copied into each marker. */
+let lastBlockGeneration = 0;
+
+/**
+ * #2e82b7a7: sources of the top-level paragraphs and headings of the last parse, in document
+ * order. A block without a source is re-serialized (raw blocks, edited blocks).
+ */
+export function lastParsedBlockSources(): ParsedBlockSource[] {
+  return lastBlockSources;
+}
+
+/** The slices of one parse (the generation its markers carry). */
+export function blockSourcesForGeneration(generation: number): ParsedBlockSource[] | undefined {
+  return blockSourcesByGeneration.get(generation);
+}
+
 /**
  * Source of a table nested in a list item, dedented to its own column so it
  * can be written back inside the item or quote (prefixes are re-added by the
@@ -139,10 +172,12 @@ function nestedTableSource(lines: string[], [start, end]: [number, number]): str
 }
 
 function rawBlocksRule(state: any): void {
+  const generation = (lastBlockGeneration += 1);
   const lines: string[] = state.src.split("\n");
   const tokens: any[] = state.tokens;
   const out: any[] = [];
   const tableSources: Array<string | null> = [];
+  const blockSources: ParsedBlockSource[] = [];
 
   // Open block containers above the current token. A block directly inside
   // columns (#8uqd657j) is written unindented, like a top-level one, so its
@@ -170,6 +205,19 @@ function rawBlocksRule(state: any): void {
 
     const kind = rawKind(tokens, i, source);
     if (token.type === "table_open" && !kind) tableSources.push(source);
+    // #2e82b7a7: a plain top-level paragraph/heading keeps its exact inline source byte for byte
+    // while its node object is unchanged; raw blocks keep their own source instead.
+    if (topLevel && !kind && (token.type === "paragraph_open" || token.type === "heading_open")) {
+      // The slice travels with the rendered element, so the editor can pair it with exactly this
+      // node instead of guessing by order (#2e82b7a7 review).
+      token.attrSet(BLOCK_SOURCE_ATTR, `${generation}:${blockSources.length}`);
+      blockSources.push({
+        kind: token.type === "paragraph_open" ? "paragraph" : "heading",
+        source,
+        text: "",
+        generation,
+      });
+    }
 
     if (!kind) {
       open.push(token.type);
@@ -187,6 +235,37 @@ function rawBlocksRule(state: any): void {
   }
   state.tokens = out;
   lastTableSources = tableSources;
+  lastBlockSources = blockSources;
+  blockSourcesByGeneration.set(generation, blockSources);
+  // Keep the map small: only the current editor's parses matter.
+  if (blockSourcesByGeneration.size > 16) {
+    const oldest = blockSourcesByGeneration.keys().next().value;
+    if (oldest !== undefined) blockSourcesByGeneration.delete(oldest);
+  }
+}
+
+/**
+ * #2e82b7a7: fill each slice's plain text from its inline tokens (text + code_inline, as the reviewer
+ * asked). Atoms (wiki links, images, math, escapes) have no text in the editor either, so they are
+ * skipped on both sides; a mismatch at load means the slice isn't this block's and nothing is reused.
+ */
+function blockSourceTextRule(state: any): void {
+  const tokens: any[] = state.tokens;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token.level !== 0 || (token.type !== "paragraph_open" && token.type !== "heading_open")) continue;
+    const marker = String(token.attrGet?.(BLOCK_SOURCE_ATTR) ?? "");
+    const [generation, id] = marker.split(":");
+    const index = Number(id);
+    const slice = Number.isInteger(index) ? lastBlockSources[index] : undefined;
+    const inline = tokens[i + 1];
+    if (!slice || slice.generation !== Number(generation) || !inline || inline.type !== "inline" || !inline.children) continue;
+    let text = "";
+    for (const child of inline.children as any[]) {
+      if (child.type === "text" || child.type === "code_inline") text += String(child.content ?? "");
+    }
+    slice.text = text;
+  }
 }
 
 /** A top-level (or column-level) paragraph that is a `$$…$$` math block (F1 previews share this rule). */
@@ -580,6 +659,7 @@ export function rawMarkdownPlugin(md: any): void {
   md.core.ruler.after("gumply_markup", "gumply_list_source", listSourceRule);
   md.core.ruler.after("gumply_list_source", "gumply_block_joins", blockJoinRule);
   md.core.ruler.after("inline", "gumply_break_style", breakStyleRule);
+  md.core.ruler.after("gumply_break_style", "gumply_block_source_text", blockSourceTextRule);
   md.core.ruler.after("gumply_break_style", "gumply_inline_images", inlineImageRule);
   if (!md[IMAGE_ALT]) md.core.ruler.after("gumply_inline_images", "gumply_image_alt", imageAltRule);
   md[IMAGE_ALT] = true;

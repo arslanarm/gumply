@@ -8,18 +8,21 @@ import { escapeParagraphInterrupt } from "../src/editor/raw-markdown/text.js";
 const md = new MarkdownIt({ html: false });
 rawMarkdownPlugin(md);
 
+/** The rendered HTML without #2e82b7a7's source marker (internal to the editor). */
+const renderHtml = (markdown: string) => md.render(markdown).replace(/ data-md-source-id="[^"]*"/g, "");
+
 const decode = (value: string) =>
   value.replace(/&quot;/g, '"').replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&amp;/g, "&");
 /** `[before, after, lead?, quotePrefix?]` of each soft break in rendered HTML. */
 const spaces = (markdown: string) =>
-  [...md.render(markdown).matchAll(/data-md-break="soft"(?: data-md-space="([^"]*)")?/g)].map((m) =>
+  [...renderHtml(markdown).matchAll(/data-md-break="soft"(?: data-md-space="([^"]*)")?/g)].map((m) =>
     m[1] === undefined ? null : JSON.parse(decode(m[1])),
   );
 
 describe("soft breaks: parse", () => {
   it("a single newline is a soft line break; hard breaks keep their styles", () => {
-    expect(md.render("Line one.\nLine two.")).toMatch(/^<p>Line one\.<br data-md-break="soft"[^>]*>Line two\.<\/p>/);
-    expect(md.render("a  \nb\\\nc\nd")).toMatch(
+    expect(renderHtml("Line one.\nLine two.")).toMatch(/^<p>Line one\.<br data-md-break="soft"[^>]*>Line two\.<\/p>/);
+    expect(renderHtml("a  \nb\\\nc\nd")).toMatch(
       /^<p>a<br data-md-break="spaces">b<br data-md-break="backslash">c<br data-md-break="soft"[^>]*>d<\/p>/,
     );
   });
@@ -42,7 +45,7 @@ describe("soft breaks: parse", () => {
   });
 
   it("a code span wrapped across lines stays raw (exact source); other breaks still soft", () => {
-    const html = md.render("A `x\ny` b\nnext");
+    const html = renderHtml("A `x\ny` b\nnext");
     expect(html).toContain('data-raw-md-inline="`x\ny`" data-raw-kind="code"');
     expect(spaces("A `x\ny` b\nnext")).toEqual([["", "", ""]]);
   });
@@ -73,7 +76,7 @@ describe("soft breaks: what a line after one needs escaped (CommonMark paragraph
 
   it("every escaped line reads back as paragraph text after a soft break", () => {
     for (const line of ["# Heading", "> quote", "- item", "1. first", "```js", "---", "==="]) {
-      const html = md.render(`First line\n${escapeParagraphInterrupt(line)}`);
+      const html = renderHtml(`First line\n${escapeParagraphInterrupt(line)}`);
       expect(html.startsWith("<p>First line<br")).toBe(true);
       expect(html.trim().endsWith("</p>")).toBe(true);
     }

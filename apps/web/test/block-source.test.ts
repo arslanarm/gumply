@@ -1,0 +1,146 @@
+import { Fragment, Schema, Slice } from "@tiptap/pm/model";
+import { describe, expect, it } from "vitest";
+import { keptBlockSource, protectSliceEscapes, registerBlockSources, restoreSliceEscapes, stripBlockSourceMarkers } from "../src/editor/raw-markdown/block-source.js";
+import { normalizeEditorMarkdown } from "../src/lib/markdown.js";
+
+const schema = new Schema({
+  nodes: {
+    doc: { content: "block+" },
+    paragraph: {
+      group: "block",
+      content: "inline*",
+      attrs: { blockSourceId: { default: null } },
+      toDOM: () => ["p", 0],
+    },
+    heading: {
+      group: "block",
+      content: "inline*",
+      attrs: { level: { default: 1 }, blockSourceId: { default: null } },
+      toDOM: () => ["h1", 0],
+    },
+    text: { group: "inline" },
+    wikiLink: { inline: true, group: "inline", atom: true, attrs: { target: { default: "" } }, toDOM: () => ["wiki-link"] },
+  },
+  marks: {
+    link: { attrs: { href: {}, markdownSource: { default: null } }, toDOM: () => ["a", 0] },
+  },
+});
+
+const paragraph = (text: string, id: number | null = null) =>
+  schema.node("paragraph", { blockSourceId: id === null ? null : `1:${id}` }, text ? [schema.text(text)] : []);
+const heading = (text: string, id: number | null = null) =>
+  schema.node("heading", { level: 2, blockSourceId: id === null ? null : `1:${id}` }, [schema.text(text)]);
+const doc = (...nodes: ReturnType<typeof paragraph>[]) => schema.node("doc", null, nodes);
+
+describe("untouched blocks keep their source (#2e82b7a7)", () => {
+  it("remembers a block by its node object", () => {
+    const first = paragraph("**<https://x.com>**", 0);
+    const second = paragraph("plain", 2);
+    registerBlockSources(doc(first, heading("Head", 1), second), [
+      { kind: "paragraph", source: "**<https://x.com>**", text: "**<https://x.com>**", generation: 1 },
+      { kind: "heading", source: "## Head", text: "Head", generation: 1 },
+      { kind: "paragraph", source: "plain", text: "plain", generation: 1 },
+    ]);
+    expect(keptBlockSource(first)).toBe("**<https://x.com>**");
+    expect(keptBlockSource(second)).toBe("plain");
+  });
+
+  it("an edited block is a new node and is re-serialized; untouched siblings still keep theirs", () => {
+    const first = paragraph("**<https://x.com>**", 0);
+    const second = paragraph("plain", 1);
+    registerBlockSources(doc(first, second), [
+      { kind: "paragraph", source: "**<https://x.com>**", text: "**<https://x.com>**", generation: 1 },
+      { kind: "paragraph", source: "plain", text: "plain", generation: 1 },
+    ]);
+    const edited = paragraph("edited", 1);
+    expect(keptBlockSource(edited)).toBeNull();
+    expect(keptBlockSource(first)).toBe("**<https://x.com>**");
+  });
+
+  it("a slice no node claims is fine (that block vanished)", () => {
+    const only = paragraph("x", 0);
+    registerBlockSources(doc(only), [
+      { kind: "paragraph", source: "x", text: "x", generation: 1 },
+      { kind: "paragraph", source: "vanished", text: "vanished", generation: 1 },
+    ]);
+    expect(keptBlockSource(only)).toBe("x");
+  });
+
+  // The review's off-by-one: one early paragraph became two nodes and a later one vanished, so the
+  // count and kinds still match. Two nodes claim slice 0 here; nothing may be registered.
+  it("registers nothing when two nodes claim one slice", () => {
+    const first = paragraph("a", 0);
+    const twin = paragraph("b", 0);
+    registerBlockSources(doc(first, twin, heading("c", 1)), [
+      { kind: "paragraph", source: "a", text: "a", generation: 1 },
+      { kind: "heading", source: "## c", text: "c", generation: 1 },
+      { kind: "paragraph", source: "gone", text: "gone", generation: 1 },
+    ]);
+    expect(keptBlockSource(first)).toBeNull();
+    expect(keptBlockSource(twin)).toBeNull();
+  });
+
+  it("registers nothing on an unknown or kind-mismatched marker", () => {
+    const first = paragraph("a", 0);
+    const second = paragraph("b", 9);
+    registerBlockSources(doc(first, second), [{ kind: "paragraph", source: "a", text: "a", generation: 1 }]);
+    expect(keptBlockSource(first)).toBeNull();
+
+    const wrongKind = paragraph("b", 1);
+    registerBlockSources(doc(paragraph("a", 0), wrongKind), [
+      { kind: "paragraph", source: "a", text: "a", generation: 1 },
+      { kind: "heading", source: "## b", text: "b", generation: 1 },
+    ]);
+    expect(keptBlockSource(wrongKind)).toBeNull();
+  });
+
+  it("registers nothing when the slice's text doesn't describe the node", () => {
+    const node = paragraph("other words", 0);
+    registerBlockSources(doc(node), [{ kind: "paragraph", source: "some words", text: "some words", generation: 1 }]);
+    expect(keptBlockSource(node)).toBeNull();
+  });
+
+  it("pairs a block with an atom: its text is empty in the source and on the node", () => {
+    const link = schema.nodes.wikiLink!.create({ target: "Page" });
+    const node = schema.node("paragraph", { blockSourceId: "1:0" }, [schema.text("see "), link, schema.text(" now")]);
+    // `[[Page]]` contributes no text on either side.
+    registerBlockSources(schema.node("doc", null, [node]), [{ kind: "paragraph", source: "see [[Page]] now", text: "see  now", generation: 1 }]);
+    expect(keptBlockSource(node)).toBe("see [[Page]] now");
+  });
+
+  it("never leaks the NUL sentinels into saved output", () => {
+    const source = protectSliceEscapes("Not a link: \\[\\[Page\\]\\] stays.");
+    const saved = restoreSliceEscapes(normalizeEditorMarkdown(source));
+    expect(saved).toBe("Not a link: \\[\\[Page\\]\\] stays.");
+    expect(saved).not.toContain("\u0000");
+  });
+
+  it("registers nothing for a marker from another parse (stale module array)", () => {
+    const node = schema.node("paragraph", { blockSourceId: "2:0" }, [schema.text("a")]);
+    registerBlockSources(schema.node("doc", null, [node]), [
+      { kind: "paragraph", source: "a", text: "a", generation: 1 },
+    ]);
+    expect(keptBlockSource(node)).toBeNull();
+  });
+
+  it("strips the marker from a pasted slice, so it equals an unmarked paragraph", () => {
+    const stripped = stripBlockSourceMarkers(new Slice(Fragment.from(paragraph("pasted", 0)), 0, 0));
+    expect(stripped.content.firstChild!.eq(paragraph("pasted"))).toBe(true);
+  });
+
+  it("gives an empty paragraph (&nbsp; empty line) no slice", () => {
+    const empty = schema.node("paragraph", { blockSourceId: "1:0" }, []);
+    registerBlockSources(schema.node("doc", null, [empty]), [
+      { kind: "paragraph", source: "&nbsp;", text: "", generation: 1 },
+    ]);
+    expect(keptBlockSource(empty)).toBeNull();
+  });
+
+  it("leaves a reference-style link's paragraph to its own source logic", () => {
+    const source = JSON.stringify({ href: "https://x.com", title: null, label: "x", tail: "[r1]" });
+    const link = schema.marks.link!.create({ href: "https://x.com", markdownSource: source });
+    const reference = schema.node("paragraph", { blockSourceId: "1:0" }, [schema.text("x", [link])]);
+    registerBlockSources(schema.node("doc", null, [reference]), [{ kind: "paragraph", source: "[x][r1]", text: "x", generation: 1 }]);
+    expect(keptBlockSource(reference)).toBeNull();
+  });
+});

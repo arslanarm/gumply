@@ -1,5 +1,6 @@
 import { history, undo } from "@tiptap/pm/history";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
+import { Schema } from "@tiptap/pm/model";
 import { defaultMarkdownParser, defaultMarkdownSerializer } from "prosemirror-markdown";
 import { describe, expect, it } from "vitest";
 import { renameMergeTarget, replaceChangedRange } from "../src/editor/rename-merge-apply.js";
@@ -120,3 +121,41 @@ function findText(state: EditorState, text: string): number {
   if (found < 0) throw new Error(`no "${text}"`);
   return found;
 }
+
+// #2e82b7a7 review: the editor's nodes and the merged parse carry different `blockSourceId`
+// generations; the diff must ignore the marker so only the rewritten block is replaced.
+describe("a merge keeps the marker out of the diff (#2e82b7a7)", () => {
+  const schema = new Schema({
+    nodes: {
+      doc: { content: "block+" },
+      paragraph: {
+        group: "block",
+        content: "inline*",
+        attrs: { blockSourceId: { default: null } },
+        toDOM: () => ["p", 0],
+      },
+      text: { group: "inline" },
+    },
+  });
+  const paragraph = (text: string, generation: number, index: number) =>
+    schema.node("paragraph", { blockSourceId: `${generation}:${index}` }, [schema.text(text)]);
+  const document = (generation: number, second: string) =>
+    schema.node("doc", null, [paragraph("one", generation, 0), paragraph(second, generation, 1), paragraph("three", generation, 2), paragraph("four", generation, 3)]);
+
+  it("replaces only the changed paragraph when only the generations differ elsewhere", () => {
+    const state = EditorState.create({ doc: document(1, "two") });
+    const next = document(2, "two changed");
+    const tr = replaceChangedRange(state, next);
+    expect(tr).not.toBeNull();
+    const step = tr!.steps[0] as unknown as { from: number; to: number };
+    const first = state.doc.child(0).nodeSize;
+    const second = state.doc.child(1).nodeSize;
+    // The change (an inserted suffix here) lies inside paragraph 2, not across paragraphs 1–4.
+    expect(step.from).toBeGreaterThanOrEqual(first);
+    expect(step.to).toBeLessThanOrEqual(first + second);
+    const after = state.apply(tr!);
+    expect(after.doc.child(0)).toBe(state.doc.child(0));
+    expect(after.doc.child(1)).not.toBe(state.doc.child(1));
+    expect(after.doc.child(2)).toBe(state.doc.child(2));
+  });
+});

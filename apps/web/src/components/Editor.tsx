@@ -65,6 +65,7 @@ import { MarkdownBlockJoins, MarkdownBlockquote } from "../editor/raw-markdown/b
 import { Callout, CalloutTitle } from "../editor/callout/callout.js";
 import { Column, Columns } from "../editor/columns/columns.js";
 import { lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.js";
+import { MarkdownBlockSource, registerBlockSources, restoreSliceEscapes, stripBlockSourceMarkers } from "../editor/raw-markdown/block-source.js";
 import { applyMergedRenameLinks, type RenameMergeIo } from "../editor/rename-merge-apply.js";
 import { mergeRenameLinks } from "@gumply/core";
 import {
@@ -225,7 +226,7 @@ interface MarkdownStorage {
 
 function readMarkdown(editor: TipTapEditor): string {
   const storage = editor.storage as unknown as MarkdownStorage;
-  return normalizeEditorMarkdown(storage.markdown?.getMarkdown?.() ?? "");
+  return restoreSliceEscapes(normalizeEditorMarkdown(storage.markdown?.getMarkdown?.() ?? ""));
 }
 
 /** N10: how the in-place apply reads and parses this editor's Markdown. */
@@ -248,7 +249,10 @@ const renameMergeIo: RenameMergeIo = {
     return storage.markdown?.parser?.parse(markdown) ?? markdown;
   },
   // Tables parsed here keep their text as written, like a page's first load (#7witbbun).
-  afterParse: (doc) => registerTableSources(doc, lastParsedTableSources()),
+  afterParse: (doc) => {
+    registerTableSources(doc, lastParsedTableSources());
+    registerBlockSources(doc);
+  },
 };
 
 function menuRect(props: { clientRect?: (() => DOMRect | null) | null }) {
@@ -845,6 +849,7 @@ export function Editor({
       MarkdownMarkup,
       MarkdownListSource,
       MarkdownBlockJoins,
+      MarkdownBlockSource,
       MarkdownBlockquote,
       EmptyLineParagraph,
       MarkdownText,
@@ -915,6 +920,8 @@ export function Editor({
         "data-testid": "editor-content",
       },
       // Pasted HTML tables become a GFM table block (#y5iqswjf).
+      // #2e82b7a7: pare a pasted paragraph of the parser's source marker; pasted nodes are new.
+      transformPasted: stripBlockSourceMarkers,
       transformPastedHTML: (html) =>
         pastedTablesToMarkdown(html, (markdown) => {
           const storage = editorRef.current?.storage as unknown as {
@@ -955,6 +962,8 @@ export function Editor({
       setListStyle(instance, page.content);
       // Untouched tables are written back byte-for-byte (#7witbbun).
       registerTableSources(instance.state.doc, lastParsedTableSources());
+      // #2e82b7a7: untouched paragraphs/headings too, whatever their inline spelling.
+      registerBlockSources(instance.state.doc);
     },
     onUpdate: ({ editor: instance }) => {
       if (readOnly) return;

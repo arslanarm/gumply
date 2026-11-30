@@ -396,3 +396,47 @@ test.describe('Markdown file links keep their bytes (#he3ed9uz)', () => {
     await expect(page.getByTestId('editor-content').locator('a', { hasText: 'rQ1' })).toHaveAttribute('href', 'Files/report.pdf');
   });
 });
+
+// #2e82b7a7: an untouched block keeps its exact inline spelling too. Before this, only constructs
+// with their own source attribute survived a save; an angle autolink inside a mark, `__bold__` and
+// `_italic_` were canonicalised in blocks the user never touched.
+const INLINE_FORMS: Record<string, string> = {
+  'angle autolink in bold': '**<https://x.com>**\n\nTarget paragraph.\n',
+  'angle autolink in italic': '*<https://x.com>*\n\nTarget paragraph.\n',
+  'angle autolink in strike': '~~<https://x.com>~~\n\nTarget paragraph.\n',
+  'angle autolink in highlight': '==<https://x.com>==\n\nTarget paragraph.\n',
+  'underscore and star emphasis': '__bold__ and _italic_ and *also italic*\n\nTarget paragraph.\n',
+  'escaped characters': 'Escapes \\* \\_ \\` \\[ \\] stay.\n\nTarget paragraph.\n',
+  'escaped literal brackets': 'Not a link: \\[\\[Page\\]\\] stays.\n\nTarget paragraph.\n',
+  'an angle autolink and bold in one line': 'a **<https://x.com>** and _b_ here\n\nTarget paragraph.\n',
+};
+
+test.describe('untouched inline spelling is kept (#2e82b7a7)', () => {
+  for (const [name, text] of Object.entries(INLINE_FORMS)) {
+    test(name, async ({ page, request, vault }) => {
+      void vault;
+      await open(page, request, text);
+      await editTarget(page);
+      expect(await fs.readFile(file(), 'utf8')).toBe(text.replace('Target paragraph.', 'Target paragraph. X'));
+    });
+  }
+});
+
+// #2e82b7a7: empty paragraphs must keep empty-lines.ts's contextual form; giving them a slice would
+// freeze `&nbsp;`/blank and change the count on reload.
+test('a run of two empty lines becomes three after inserting one and reloading (#2e82b7a7)', async ({ page, request, vault }) => {
+  void vault;
+  await fs.writeFile(file(), 'First\n\n\n\nSecond\n');
+  await expect.poll(async () => (await api.listPages(request)).map((meta) => meta.id)).toContain('Gaps');
+  await page.goto('/#/Gaps');
+  const editor = page.getByTestId('editor-content');
+  await expect(editor).toContainText('First');
+  await editor.getByText('First', { exact: true }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await saved(page);
+  await page.reload();
+  await expect(editor).toContainText('First');
+  const empties = await editor.locator(':scope > p').evaluateAll((paragraphs) => paragraphs.filter((p) => (p.textContent ?? '').trim() === '').length);
+  expect(empties).toBe(3);
+});

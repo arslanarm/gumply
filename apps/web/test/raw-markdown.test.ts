@@ -1,14 +1,15 @@
 import MarkdownIt from "markdown-it";
 import { describe, expect, it } from "vitest";
 import { detectListStyle } from "../src/editor/raw-markdown/list-style.js";
-import { rawMarkdownPlugin } from "../src/editor/raw-markdown/markdown-plugin.js";
+import { lastParsedBlockSources, rawMarkdownPlugin } from "../src/editor/raw-markdown/markdown-plugin.js";
 import { escapeMarkdownText } from "../src/editor/raw-markdown/text.js";
 
 const md = new MarkdownIt({ html: false });
 rawMarkdownPlugin(md);
 rawMarkdownPlugin(md); // idempotent: tiptap-markdown calls setup on every parse
 
-const render = (source: string) => md.render(source).trim();
+/** The rendered HTML without #2e82b7a7's source marker (internal to the editor). */
+const render = (source: string) => md.render(source).replace(/ data-md-source-id="[^"]*"/g, "").trim();
 const decode = (value: string) =>
   value.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
@@ -24,6 +25,17 @@ function rawInlines(source: string): Array<[string, string]> {
     (m) => [m[2]!, decode(m[1]!)],
   );
 }
+
+describe("top-level block sources for untouched reuse (#2e82b7a7)", () => {
+  it("collects plain top-level paragraphs and headings, not nested or raw blocks", () => {
+    md.parse("**<https://x.com>**\n\n## Head\n\n> nested quote\n\n- item\n\nplain\n\n$$\nx\n$$\n", {});
+    expect(lastParsedBlockSources().map(({ kind, source, text }) => ({ kind, source, text }))).toEqual([
+      { kind: "paragraph", source: "**<https://x.com>**", text: "https://x.com" },
+      { kind: "heading", source: "## Head", text: "Head" },
+      { kind: "paragraph", source: "plain", text: "plain" },
+    ]);
+  });
+});
 
 describe("raw Markdown blocks (#82x82ek7)", () => {
   it("leaves GFM tables to the editable table node, remembering their source (#7witbbun)", async () => {
