@@ -32,7 +32,7 @@ Type, and the text becomes blocks as you go:
 
 ### The `/` menu
 
-Type `/` to insert any block: headings, lists, to-dos, quotes, callouts (note, tip, warning), toggles, code, Mermaid diagrams, math, tables, emoji, images and files, a whiteboard, a page or board template, a page preview, a database view, and dividers. Keep typing to filter the list, use the arrow keys to choose, and press `Enter`.
+Type `/` to insert any block: headings, lists, to-dos, quotes, callouts (note, tip, warning), toggles, code, Mermaid diagrams, math, tables, emoji, images and files, a whiteboard, a page or board template, a page preview, a database view, and dividers. Keep typing to filter the list, use the arrow keys to choose, and press `Enter`. You can type an item's whole name, spaces and all, such as `/page preview`. `Esc` closes the menu for the rest of that word, so a line like `/api/v1` or `/etc/hosts` is typed as usual.
 
 ![The / menu, open under the cursor](../img/slash-menu.en.png)
 
@@ -61,6 +61,10 @@ A **callout** is a coloured box with a title, for a note, a tip or a warning. A 
 - **Images and files:** drag them onto the page, paste them, or use `/image` and `/file`. Gumply saves them in the vault's `attachments` folder and links them from the page.
 - **Image size:** click an image, then drag the handle on either side. It snaps to a quarter, half, three quarters or the full width of the page (hold `Alt` for any width). With the image selected, `Shift+←` and `Shift+→` do the same from the keyboard. The width is saved the way Obsidian writes it (`![[pic.png|300]]`), so the image is the same size there. Move an image like any block, with `⋮⋮`, or drag the image itself.
 
+### Paste from Word or Google Docs
+
+Paste text copied from Word or Google Docs and its lists stay lists, nested ones too. A title line at the top becomes a heading. For example, a copied "Trip plan" with a bulleted packing list and a numbered list of steps arrives as a heading, a bulleted list and a numbered list, ready to edit.
+
 ## Give a page a look
 
 Hover the title to add an **icon** (an emoji), a **cover** (a vault image, a colour or a gradient) or a **background** tint. They're stored as properties in the page's frontmatter.
@@ -70,6 +74,7 @@ Hover the title to add an **icon** (an emoji), a **cover** (a vault image, a col
 - Delete a page from its **⋯** menu. It goes to the **Trash**, with an **Undo** button for a few seconds.
 - A page with sub-pages asks first.
 - **Trash** at the bottom of the sidebar lists what you deleted. **Restore** puts a page back where it was; **Delete forever** removes it and its [version history](version-history.md).
+- If that name is taken now, the page comes back as **Ideas 2**, and a message says **Restored “Ideas” as “Ideas 2”: that name was taken.** If the folder it was in is gone too, it goes to the top level and the message says so. Both messages have **Open**, which takes you to the restored page. A plain restore shows the usual **Restored “…”** message, without **Open**.
 
 ## Good to know
 
