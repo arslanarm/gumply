@@ -2,6 +2,45 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 0.10.0: databases of your own, and a graph you can shape (2026-11-30)
+
+A feature release. It includes every fix from 0.9.1–0.9.8.
+
+**New**
+- **Databases:** **New database** makes a table you fill yourself, like a spreadsheet or a Notion database. Each row is an ordinary note in a folder next to it (`Team.base` and `Team/`), and Obsidian sees an ordinary Bases table. Add rows on the **Type a name…** row; move and edit with the arrows, Tab, Enter, Escape and Delete; `Shift`+arrows and `Ctrl/Cmd+C` copy a block. **+** adds a property (Text, Number, Checkbox, Date, Date & time, Select, Multi-select, List), and a column's header renames it, changes its type or deletes it from all rows.
+- **Paste from a spreadsheet** (Excel, Google Sheets, Numbers, Notion): one value into the active cell, a block down and to the right with new rows, or a **preview** with headers, guessed types and a Select hint when pasting on the **Type a name…** row. **Import CSV…** opens the same preview.
+- **Select and Multi-select:** coloured chips, a picker to choose or add an option, and **Edit options…** to rename, recolour, reorder or delete options in every row. A board grouped by a Select follows the options' order and colours.
+- **Database undo and Trash:** `Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z` while the table is open (a paste is one step; an undo that would overwrite a newer outside change is refused). Deleting a database can move its rows to the Trash as one item. The sidebar shows the database, not its rows folder, unless you choose **Show rows in the sidebar**.
+- **Several windows** (desktop app): **Open in new window**, `Ctrl/Cmd`+click on a sidebar row or a link, and **File → New Window**.
+- **Image size:** drag an image's side handle (snaps to 25/50/75/100%, `Alt` for any width) or use `Shift+←/→`. Saved as Obsidian writes it (`![[pic.png|300]]`).
+- **Paste from Word and Google Docs** keeps lists, nested ones too, and makes a title line a heading.
+- **Markdown links** (`[the plan](Roadmap.md)`) count as links: they open, show in Linked from and the graph, and follow renames and moves.
+- **Graph:** **Forces** sliders (Center, Repel, Link force, Link distance); drag a page to pin it, right-click to **Pin here** / **Unpin**; the 10 most used tags get distinct colours, listed in a **Legend**; the filter takes `tag:`, `path:`, `-word`, `OR` and `( )`, with **Show the rest** to dim instead of hide; the graph works from the keyboard and as a **List** of links.
+- **Whiteboards:** **Align** and distribute for two or more objects, also with `Alt+Shift` and a letter.
+- **Version history for database views:** History… in a view's ⋯ menu or `Ctrl/Cmd+K`.
+
+**Improved**
+- **Search:** `Ctrl/Cmd+K` finds pages by folder and tag words, ignores accents (`cafe` finds *Café ideas*), jumps to the matching text, and retries a query typed on the wrong keyboard layout.
+- **Shortcuts work on non-Latin layouts** (e.g. Russian) by the key's position: `Ctrl/Cmd+K`, `Ctrl/Cmd+Shift+D`, `Ctrl/Cmd+S`, table undo, whiteboard tool letters and the graph's keys.
+- **Editor:** the `/` menu matches whole names with spaces (`/page preview`) and `Esc` leaves the rest of the word alone (`/api/v1`); every text and background colour works on links.
+- **Whiteboards:** frames always sit behind cards and arrows, smaller over bigger, as in Obsidian; **Add page…** uses a free spot; **Export as image…** is also in the sidebar menu and `Ctrl/Cmd+K`.
+- **Database views:** a List filter's **has** matches a whole item; a List board keeps a column you empty.
+- **Renames:** a name already taken in the folder (any letter case) is refused; a page's links to itself follow; a big rename no longer holds up other saves and finishes after a restart; a rename that a sync tool delivers in two parts is followed.
+- **Trash:** restore messages say where a page went when its name was taken or its folder is gone, with **Open**; a restored page gets its history back.
+- **Speed:** a big graph opens laid out the second time, lays out about twice as fast above 5,000 notes, and hides its lines while moving; hover names a page without slowing it; the sidebar redraws only changed rows.
+- **Accessibility:** database menus and panels take the keyboard on opening; disabled buttons have readable contrast.
+
+**Fixed**
+- **Read-only files** are no longer replaced on save: the header says **Read-only file**, edits stay, and Gumply saves once the file is writable (**Retry** at once).
+- Sidebar rename: after Enter or Escape the keyboard goes back to the row, and clicking into the page while renaming leaves you there. Escape in a property value cancels instead of saving.
+- Editor: `→` leaves a code block at its end; no empty first line in a new code block; one space in pasted to-dos; `Ctrl/Cmd+End`/`Home` reach every page's end and start; blank lines in lists are kept; an image dragged between list items becomes an item.
+- **Keep mine** after a rename keeps the rename's link changes; a database view inside a page asks **Keep mine** or **Reload** in place.
+- A damaged Notion export fails as a whole, naming the file, and writes nothing; the delete question counts every sub-page.
+- Narrow windows keep notices, chips, toolbars and dialog buttons on screen; shortcuts read `Ctrl+K` (not `CtrlK`) and `⌘B` on a Mac.
+
+**Quality**
+- Typecheck clean; 2,731 unit tests, 32 desktop tests (12 skipped) and 1,066 of 1,066 end-to-end tests pass.
+
 ## 0.9.8: a new property is never lost, and heading links come out right (2026-11-29)
 
 A small fix release for 0.9.7, recommended for everyone on 0.9.
