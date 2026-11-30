@@ -240,6 +240,28 @@ views:
     await expect.poll(() => read('Projects/Tasks.base')).toBe(TASKS_BASE);
   });
 
+  test('Delete view offers an Undo toast that restores the .base byte for byte (report/hunt-1-0-b finding 4)', async ({ page, request, vault }) => {
+    void vault;
+    await writeVault(request, PROJECT_FILES);
+    await page.goto('/#/Projects/Tasks.base');
+    await expect(titles(page)).toHaveCount(3);
+    await page.getByTestId('base-tab-Places').click();
+    await expect(page.getByTestId('base-tab-Places')).toHaveAttribute('aria-selected', 'true');
+
+    // Delete the active view: its tab goes at once, with an Undo toast.
+    await page.getByTestId('base-tab-Places').click();
+    await page.getByTestId('base-delete-view').click();
+    await expect(page.getByTestId('base-tab-Places')).toHaveCount(0);
+    await expect(page.getByTestId('undo-toast')).toContainText('View “Places” deleted');
+    await expect.poll(() => read('Projects/Tasks.base')).not.toContain('name: Places');
+
+    // Undo puts the view back exactly as the file had it.
+    await page.getByTestId('undo-delete').click();
+    await expect(page.getByTestId('base-tab-Places')).toBeVisible();
+    await expect(page.getByTestId('undo-toast')).toHaveCount(0);
+    await expect.poll(() => read('Projects/Tasks.base')).toBe(TASKS_BASE);
+  });
+
   test('a view of pages inside a folder; + New adds a page to the source folder; the sidebar\'s New database owns its rows folder', async ({ page, request, vault }) => {
     void vault;
     await writeVault(request, PROJECT_FILES);
