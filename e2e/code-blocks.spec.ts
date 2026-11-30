@@ -272,3 +272,33 @@ test('ArrowRight with a selection at the end collapses it and does not leave (#j
   await expect(block).toContainText('const x = 1;x');
   await expect(page.getByTestId('editor-content').locator('p')).toHaveCount(0);
 });
+
+test('Escape focuses the language button visibly, and a printable key goes back into the code at the caret (report/hunt-1-0-a finding 2)', async ({ page, vault }) => {
+  const [doc] = await vault.seed([
+    { title: 'Escape code', content: '```js\nconst a = 1;\n```\n\nAfter.' },
+  ]);
+  await page.goto(`/#/${doc!.id}`);
+  const block = page.getByTestId('code-block');
+  await block.getByText('const a = 1;').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Escape');
+
+  // The button has the focus and shows a ring (it used to be invisible).
+  const button = page.getByTestId('code-language-button');
+  await expect(button).toBeFocused();
+  await expect(button).toHaveCSS('outline-style', 'solid');
+  await expect(button).toHaveCSS('outline-width', '2px');
+
+  // Typing goes back into the code at the caret instead of being dropped.
+  await page.keyboard.type('ZZZ');
+  await expect(page.locator('.ProseMirror')).toBeFocused();
+  await waitSaved(page);
+  expect(await fileOf(doc!.id)).toContain('const a = 1;ZZZ');
+  // Enter still opens the picker from the button.
+  await page.getByTestId('code-block').getByText('const a = 1;ZZZ').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Escape');
+  await expect(button).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('code-language-search')).toBeFocused();
+});

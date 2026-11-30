@@ -134,6 +134,15 @@ export function CodeBlockView({ node, updateAttributes, editor, getPos }: NodeVi
           title={language && !known ? t("code.unknownLanguage", { language }) : t("code.changeLanguage")}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => setOpen((value) => !value)}
+          onKeyDown={(event) => {
+            // Printable keys on the focused button (Escape reached it) go back into the
+            // code at the same caret; Enter still opens the picker.
+            if (event.nativeEvent.isComposing) return;
+            if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey) return;
+            event.preventDefault();
+            event.stopPropagation();
+            editor.chain().focus().insertContent({ type: "text", text: event.key }).run();
+          }}
         >
           <span className="code-block-language-text">{label}</span>
           <Icon name="chevronDown" size={12} />
