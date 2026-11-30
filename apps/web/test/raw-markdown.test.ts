@@ -8,7 +8,8 @@ const md = new MarkdownIt({ html: false });
 rawMarkdownPlugin(md);
 rawMarkdownPlugin(md); // idempotent: tiptap-markdown calls setup on every parse
 
-const render = (source: string) => md.render(source).trim();
+/** The rendered HTML without #2e82b7a7's source marker (internal to the editor). */
+const render = (source: string) => md.render(source).replace(/ data-md-source-id="[^"]*"/g, "").trim();
 const decode = (value: string) =>
   value.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 

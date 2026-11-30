@@ -93,9 +93,9 @@ test.describe('a refused block drop is converted or refused (#2kafk39m)', () => 
 // #2e82b7a7: a drag is a paste of a slice, so the moved block is a new node without a source slice.
 // It reloads as the same paragraph (bold kept), not necessarily with its original `__` spelling.
 test('a dragged __bold__ paragraph reloads as the same bold paragraph after a list (#2e82b7a7)', async ({ page, vault }) => {
-  await vault.seed([{ title: 'Drag bold', content: 'First\n\n- a\n- b\n\n__bold__ para\n\nEnd' }]);
+  await vault.seed([{ title: 'Drag bold', content: 'First\n\n__bold__ para\n\n- a\n- b\n\nEnd' }]);
   await open(page, 'Drag bold');
-  await drag(page, '__bold__ para', 'End', 'above');
+  await drag(page, 'bold para', 'End', 'above');
   await saved(page);
   await page.reload();
   const paragraph = page.getByTestId('editor-content').getByText('bold para', { exact: true });

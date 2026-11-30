@@ -102,7 +102,7 @@ describe("untouched blocks keep their source (#2e82b7a7)", () => {
 
   it("pairs a block with an atom: its text is empty in the source and on the node", () => {
     const link = schema.nodes.wikiLink!.create({ target: "Page" });
-    const node = schema.node("paragraph", { blockSourceId: "0" }, [schema.text("see "), link, schema.text(" now")]);
+    const node = schema.node("paragraph", { blockSourceId: "1:0" }, [schema.text("see "), link, schema.text(" now")]);
     // `[[Page]]` contributes no text on either side.
     registerBlockSources(schema.node("doc", null, [node]), [{ kind: "paragraph", source: "see [[Page]] now", text: "see  now", generation: 1 }]);
     expect(keptBlockSource(node)).toBe("see [[Page]] now");
@@ -131,7 +131,7 @@ describe("untouched blocks keep their source (#2e82b7a7)", () => {
   it("leaves a reference-style link's paragraph to its own source logic", () => {
     const source = JSON.stringify({ href: "https://x.com", title: null, label: "x", tail: "[r1]" });
     const link = schema.marks.link!.create({ href: "https://x.com", markdownSource: source });
-    const reference = schema.node("paragraph", { blockSourceId: "0" }, [schema.text("x", [link])]);
+    const reference = schema.node("paragraph", { blockSourceId: "1:0" }, [schema.text("x", [link])]);
     registerBlockSources(schema.node("doc", null, [reference]), [{ kind: "paragraph", source: "[x][r1]", text: "x", generation: 1 }]);
     expect(keptBlockSource(reference)).toBeNull();
   });
