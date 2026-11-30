@@ -443,8 +443,8 @@ test.describe('the Link colour setting (#dssv5666)', () => {
     await page.getByTestId('settings-link-color-red').click();
     await page.keyboard.press('Escape');
     // Readable link variants: red is mixed toward the text colour in light (4.5:1).
-    expect(await linkColour(page, 'Target')).toBe('rgb(223, 48, 69)');
-    expect(await linkColour(page, 'site')).toBe('rgb(223, 48, 69)');
+    expect(await linkColour(page, 'Target')).toBe('rgb(175, 45, 59)');
+    expect(await linkColour(page, 'site')).toBe('rgb(175, 45, 59)');
     // The individually coloured link keeps its own colour.
     expect(await linkColour(page, 'Target')).not.toBe('rgb(8, 185, 78)');
     expect(
@@ -453,7 +453,7 @@ test.describe('the Link colour setting (#dssv5666)', () => {
 
     await page.reload();
     await expect(page.getByTestId('editor-content')).toContainText('site');
-    expect(await linkColour(page, 'Target')).toBe('rgb(223, 48, 69)');
+    expect(await linkColour(page, 'Target')).toBe('rgb(175, 45, 59)');
     await openSettings(page);
     await expect(page.getByTestId('settings-link-color-red')).toHaveAttribute('aria-checked', 'true');
     // Dark theme: the palette follows it.

@@ -4415,8 +4415,9 @@ input {
 
 /* #dssv5666: the "Link colour" setting. Unset means the accent; the options are the text palette,
    so the value follows the theme in light and dark. Set by lib/link-color.ts on <html>.
-   Link use only: each option is mixed toward the text colour enough to reach 4.5:1 on the page
-   background (`link-colour-contrast.test.ts` pins it); per-run text colours keep `--color-*`. */
+   Link use only: light mixes each palette colour toward `--text` (70%, but 60% for green/cyan and
+   50% for yellow, where 70% misses 4.5:1); dark lightens blue. The contrast test pins ≥4.5:1 on
+   `--panel`, and per-run text colours keep `--color-*`. */
 :root {
   --link-color: var(--accent);
   /* Should 2: web/Markdown links keep the text colour until the user picks a Link colour. */
@@ -4428,39 +4429,39 @@ input {
 }
 
 :root[data-link-color="gray"] {
-  --link-color: rgb(101, 99, 92);
+  --link-color: rgb(82, 80, 74);
 }
 
 :root[data-link-color="red"] {
-  --link-color: rgb(223, 48, 69);
+  --link-color: rgb(175, 45, 59);
 }
 
 :root[data-link-color="orange"] {
-  --link-color: rgb(183, 95, 8);
+  --link-color: rgb(177, 93, 9);
 }
 
 :root[data-link-color="yellow"] {
-  --link-color: rgb(144, 114, 13);
+  --link-color: rgb(131, 105, 16);
 }
 
 :root[data-link-color="green"] {
-  --link-color: rgb(18, 136, 62);
+  --link-color: rgb(20, 126, 59);
 }
 
 :root[data-link-color="cyan"] {
-  --link-color: rgb(14, 132, 128);
+  --link-color: rgb(15, 129, 125);
 }
 
 :root[data-link-color="blue"] {
-  --link-color: rgb(8, 109, 221);
+  --link-color: rgb(17, 87, 164);
 }
 
 :root[data-link-color="purple"] {
-  --link-color: rgb(120, 82, 238);
+  --link-color: rgb(95, 69, 176);
 }
 
 :root[data-link-color="pink"] {
-  --link-color: rgb(210, 57, 130);
+  --link-color: rgb(161, 51, 102);
 }
 
 :root[data-theme="dark"][data-link-color="gray"] {
@@ -4488,7 +4489,7 @@ input {
 }
 
 :root[data-theme="dark"][data-link-color="blue"] {
-  --link-color: rgb(35, 138, 252);
+  --link-color: rgb(37, 139, 252);
 }
 
 :root[data-theme="dark"][data-link-color="purple"] {
