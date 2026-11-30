@@ -254,12 +254,12 @@ export function wordHtmlToBlocks(html: string): string {
  * so a Doc that sends one keeps it whatever the map says.
  *
  * Only a paragraph whose every text span has that one size becomes a heading:
- * one 20pt word inside a paragraph stays body text. A size used by at least
- * two paragraphs is the document's body, so it never becomes a heading (a
- * 14pt body stays paragraphs); without such a size, the smallest size is the
- * body only when it isn't a heading size. Paragraphs inside a list item are
- * left alone (a `<li><p>` must not become `<li><h4>`). Docs' empty `<p>` holding
- * a single space between blocks would save as a blank paragraph, so drop it.
+ * one 20pt word inside a paragraph stays body text. A size the heading table
+ * doesn't name is the document's body, so it never becomes a heading; a heading
+ * size used by at least two paragraphs is the body too (a 14pt body). A lone
+ * heading therefore still converts. Paragraphs inside a list item are left
+ * alone (a `<li><p>` must not become `<li><h4>`). Docs' empty `<p>` holding a
+ * single space between blocks would save as a blank paragraph, so drop it.
  *
  * One pass over the HTML: list depth is counted as the `<li>`/`<p>` tokens are
  * walked, so a 100-page paste is linear, not quadratic.
@@ -324,19 +324,27 @@ export function googleDocsHtmlToBlocks(html: string): string {
   for (const paragraph of paragraphs) {
     if (paragraph.size) counts.set(paragraph.size, (counts.get(paragraph.size) ?? 0) + 1);
   }
-  // The body is the most common size used by at least two paragraphs (ties: smaller).
+  // The body is a size the heading table doesn't name, if the paste has one (the
+  // most common such size; ties: smaller). Otherwise a heading size used by at
+  // least two paragraphs is the body (a 14pt body), and with no candidate there
+  // is no body, so a lone heading still converts.
   let bodySize: string | null = null;
   let most = 0;
   for (const [size, count] of counts) {
-    if (count < 2) continue;
+    if (size in GOOGLE_DOCS_TITLE_PT) continue;
     if (count > most || (count === most && bodySize !== null && Number(size) < Number(bodySize))) {
       bodySize = size;
       most = count;
     }
   }
   if (bodySize === null) {
-    const smallest = [...counts.keys()].sort((a, b) => Number(a) - Number(b))[0];
-    if (smallest && !(smallest in GOOGLE_DOCS_TITLE_PT)) bodySize = smallest;
+    for (const [size, count] of counts) {
+      if (!(size in GOOGLE_DOCS_TITLE_PT) || count < 2) continue;
+      if (count > most || (count === most && bodySize !== null && Number(size) < Number(bodySize))) {
+        bodySize = size;
+        most = count;
+      }
+    }
   }
 
   // A Title shifts every heading down one level; without one, Docs Heading 1 is h1.

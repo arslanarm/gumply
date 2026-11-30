@@ -168,6 +168,14 @@ describe("pasted Google Docs HTML: heading levels and body size", () => {
     expect(out).toContain("Only heading");
   });
 
+  it("keeps two H1s around a short paragraph as headings", () => {
+    const out = pastedTablesToMarkdown(docs(p(20, "First heading") + p(11, "A short paragraph.") + p(20, "Second heading")));
+    expect(out.match(/<h1>/g)).toHaveLength(2);
+    expect(out).toContain("First heading");
+    expect(out).toContain("Second heading");
+    expect(out).toContain("A short paragraph.");
+  });
+
   it("with a Title, Title is h1 and Heading 1 is h2", () => {
     const out = pastedTablesToMarkdown(docs(p(26, "Doc title") + p(20, "Heading one")));
     expect(out).toContain("<h1>");
