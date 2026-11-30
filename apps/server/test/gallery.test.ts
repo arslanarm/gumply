@@ -138,12 +138,21 @@ describe("GET /api/gallery (#6iqdzmnp)", () => {
     await store.update("Work", { tags: ["travel"] });
     const tagged = await gallery();
     expect(tagged.version).not.toBe(removed.version);
+    await store.update("Work", { tags: [] });
+    const untagged = await gallery();
+    expect(untagged.version).not.toBe(tagged.version);
 
-    // A cover added outside Gumply: the watcher's rescan moves it too.
+    // A cover added then removed outside Gumply: the watcher's rescan moves it too.
     await writeFile(join(dir, "Work.md"), '---\ncover: "[[b.png]]"\n---\nno image yet\n');
     await store.rescan();
     const covered = await gallery();
-    expect(covered.version).not.toBe(tagged.version);
+    expect(covered.version).not.toBe(untagged.version);
     expect(covered.paths).toEqual(["attachments/b.png"]);
+
+    await writeFile(join(dir, "Work.md"), "no image yet\n");
+    await store.rescan();
+    const uncovered = await gallery();
+    expect(uncovered.version).not.toBe(covered.version);
+    expect(uncovered.paths).toEqual([]);
   });
 });
