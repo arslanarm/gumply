@@ -21,6 +21,21 @@ import { BLOCK_SOURCE_ATTR, type ParsedBlockSource } from "./markdown-plugin.js"
 const blockSources = new WeakMap<PMNode, string>();
 
 /**
+ * Parse the marker only while a page is being loaded (or an editor remounted), never for pasted
+ * text: the paste parser runs the same pipeline and would otherwise leave `blockSourceId` on
+ * pasted paragraphs, making otherwise identical paragraphs unequal.
+ */
+let acceptMarkers = false;
+
+export function beginBlockSourceLoad(): void {
+  acceptMarkers = true;
+}
+
+export function endBlockSourceLoad(): void {
+  acceptMarkers = false;
+}
+
+/**
  * The marker attribute. `renderHTML` emits nothing, so copy/paste and the DOM never carry it.
  * Only `parseHTML` reads it, for the initial and merged documents.
  */
@@ -33,7 +48,8 @@ export const MarkdownBlockSource = Extension.create({
         attributes: {
           blockSourceId: {
             default: null,
-            parseHTML: (element: HTMLElement) => element.getAttribute(BLOCK_SOURCE_ATTR),
+            parseHTML: (element: HTMLElement) =>
+              acceptMarkers ? element.getAttribute(BLOCK_SOURCE_ATTR) : null,
             renderHTML: () => ({}),
           },
         },

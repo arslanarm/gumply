@@ -65,7 +65,13 @@ import { MarkdownBlockJoins, MarkdownBlockquote } from "../editor/raw-markdown/b
 import { Callout, CalloutTitle } from "../editor/callout/callout.js";
 import { Column, Columns } from "../editor/columns/columns.js";
 import { lastParsedBlockSources, lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.js";
-import { MarkdownBlockSource, registerBlockSources, restoreSliceEscapes } from "../editor/raw-markdown/block-source.js";
+import {
+  beginBlockSourceLoad,
+  endBlockSourceLoad,
+  MarkdownBlockSource,
+  registerBlockSources,
+  restoreSliceEscapes,
+} from "../editor/raw-markdown/block-source.js";
 import { applyMergedRenameLinks, type RenameMergeIo } from "../editor/rename-merge-apply.js";
 import { mergeRenameLinks } from "@gumply/core";
 import {
@@ -809,6 +815,8 @@ export function Editor({
 
   // ---------- editor ----------
 
+  // #2e82b7a7: accept block-source markers only for this constructor parse, never for pastes.
+  beginBlockSourceLoad();
   const editor = useEditor({
     immediatelyRender: false,
     editable: !readOnly,
@@ -969,6 +977,7 @@ export function Editor({
     },
   });
 
+  endBlockSourceLoad();
   editorRef.current = editor;
 
   useEffect(() => {

@@ -1,6 +1,7 @@
 import { Schema } from "@tiptap/pm/model";
 import { describe, expect, it } from "vitest";
-import { keptBlockSource, registerBlockSources } from "../src/editor/raw-markdown/block-source.js";
+import { keptBlockSource, protectSliceEscapes, registerBlockSources, restoreSliceEscapes } from "../src/editor/raw-markdown/block-source.js";
+import { normalizeEditorMarkdown } from "../src/lib/markdown.js";
 
 const schema = new Schema({
   nodes: {
@@ -105,6 +106,13 @@ describe("untouched blocks keep their source (#2e82b7a7)", () => {
     // `[[Page]]` contributes no text on either side.
     registerBlockSources(schema.node("doc", null, [node]), [{ kind: "paragraph", source: "see [[Page]] now", text: "see  now" }]);
     expect(keptBlockSource(node)).toBe("see [[Page]] now");
+  });
+
+  it("never leaks the NUL sentinels into saved output", () => {
+    const source = protectSliceEscapes("Not a link: \\[\\[Page\\]\\] stays.");
+    const saved = restoreSliceEscapes(normalizeEditorMarkdown(source));
+    expect(saved).toBe("Not a link: \\[\\[Page\\]\\] stays.");
+    expect(saved).not.toContain("\u0000");
   });
 
   it("leaves a reference-style link's paragraph to its own source logic", () => {
