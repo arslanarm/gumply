@@ -4,6 +4,7 @@ import { App } from "./App";
 import { initLanguage } from "./i18n/preference.js";
 import { restoreUiState } from "./lib/ui-state";
 import { applyPageAppearance } from "./lib/page-appearance";
+import { applyLinkColor } from "./lib/link-color";
 import "./styles.css";
 
 const root = document.getElementById("root");
@@ -16,6 +17,8 @@ const container = root;
 void restoreUiState()
   // v0.9 F: the page font and width before the first paint of a page.
   .finally(() => applyPageAppearance())
+  // #dssv5666: the "Link colour" setting, before the first paint of a link.
+  .finally(() => applyLinkColor())
   .finally(() => initLanguage())
   .finally(() => {
     createRoot(container).render(

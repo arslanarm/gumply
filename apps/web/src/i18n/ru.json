@@ -948,6 +948,11 @@
       "dark": "Тёмная",
       "title": "Тема"
     },
+    "linkColor": {
+      "title": "Цвет ссылок",
+      "default": "Акцент (по умолчанию)",
+      "option": "Ссылки: {{name}}"
+    },
     "title": "Настройки",
     "language": "Язык",
     "languageSystem": "Как в системе",

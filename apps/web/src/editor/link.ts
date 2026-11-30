@@ -136,6 +136,16 @@ export function isBareUrl(mark: Mark, parent: PMNode, index: number): boolean {
   const href = String(mark.attrs.href ?? "");
   const text = content.text;
   if (/\s/.test(text)) return false;
+  // #dssv5666: an angle autolink has nowhere to put a mark that serializes inside it: the bare form
+  // writes `<` + the span + `>`, i.e. `<<span>https://x</span>>`. Fall back to `[text](href)` when
+  // another mark ranks after the link (MarkType.rank: lower opens first, so a higher rank is
+  // inside). Bold, italic, strike and highlight all rank after `link` (Link's priority is 1000), so
+  // `<…>` cannot be kept around one of them: it would need that mark to open outside the link. A
+  // bracket-less URL is left alone: a colour span around it reads back as the colour wrapping the
+  // link (markdown-it linkifies inside the span), so its bytes stay as they are.
+  // `rank` is on the runtime MarkType (its schema order) but not in prosemirror-model's typings.
+  const rank = (type: typeof mark.type) => (type as unknown as { rank: number }).rank;
+  if (mark.attrs.autolink && content.marks.some((other) => rank(other.type) > rank(mark.type))) return false;
   return (
     (href === text && /^https?:\/\//i.test(text)) ||
     href === `http://${text}` ||

@@ -4,10 +4,12 @@
  * dialogs (AI apps, version history, updates). The topbar keeps its one-click
  * theme toggle, and Cmd+K → "Language…" opens this too.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { LANGUAGES, useLanguage, useT, type LanguagePreference } from "../i18n/index.js";
 import { chooseLanguage, languagePreference } from "../i18n/preference.js";
 import { browserStorage, chooseTheme, loadThemePreference, themeName, type ThemePreference } from "../lib/theme.js";
+import { chooseLinkColor, loadLinkColor, type LinkColor } from "../lib/link-color.js";
+import { COLOR_NAMES } from "../editor/color.js";
 import {
   choosePageFont,
   choosePageWidth,
@@ -54,6 +56,7 @@ export function SettingsMenu({
   const [theme, setTheme] = useState<ThemePreference>(() => loadThemePreference(browserStorage()));
   const [font, setFont] = useState<PageFont>(loadPageFont);
   const [width, setWidth] = useState<PageWidth>(loadPageWidth);
+  const [linkColor, setLinkColor] = useState<LinkColor>(loadLinkColor);
   const [startup, setStartup] = useState<StartupMode>(loadStartupMode);
   const ref = useRef<HTMLDivElement>(null);
   const firstRef = useRef<HTMLSelectElement>(null);
@@ -68,6 +71,7 @@ export function SettingsMenu({
     setTheme(loadThemePreference(browserStorage()));
     setFont(loadPageFont());
     setWidth(loadPageWidth());
+    setLinkColor(loadLinkColor());
     setStartup(loadStartupMode());
     firstRef.current?.focus();
     const onPointerDown = (event: PointerEvent) => {
@@ -100,6 +104,10 @@ export function SettingsMenu({
     choosePageWidth(next);
     setWidth(next);
   };
+  const pickLinkColor = (next: LinkColor) => {
+    chooseLinkColor(next);
+    setLinkColor(next);
+  };
   const pickStartup = (next: StartupMode) => {
     saveStartupMode(next);
     setStartup(next);
@@ -124,6 +132,68 @@ export function SettingsMenu({
             {themeName(option)}
           </button>
         ))}
+      </div>
+    </div>
+  );
+  // Roving tabindex: the group is one Tab stop; ←/→ (also ↑/↓) move and pick, as a radio group.
+  const onLinkColorKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    if (buttons.length === 0) return;
+    event.preventDefault();
+    const current = Math.max(0, buttons.indexOf(document.activeElement as HTMLButtonElement));
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? buttons.length - 1
+          : event.key === "ArrowLeft" || event.key === "ArrowUp"
+            ? (current - 1 + buttons.length) % buttons.length
+            : (current + 1) % buttons.length;
+    buttons[next]?.focus();
+    buttons[next]?.click();
+  };
+  const linkColorRow = (
+    <div className="settings-row">
+      <span className="settings-label" id="settings-link-color-label">
+        {t("settings.linkColor.title")}
+      </span>
+      <div
+        className="settings-colors"
+        role="radiogroup"
+        aria-labelledby="settings-link-color-label"
+        onKeyDown={onLinkColorKeyDown}
+      >
+        {([null, ...COLOR_NAMES] as LinkColor[]).map((name) => {
+          const selected = linkColor === name;
+          const label = name
+            ? t("settings.linkColor.option", { name: t(`format.colors.${name}`) })
+            : t("settings.linkColor.default");
+          return (
+            <button
+              key={name ?? "default"}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              tabIndex={selected ? 0 : -1}
+              className={`color-swatch${selected ? " is-selected" : ""}`}
+              aria-label={label}
+              data-tooltip={label}
+              data-testid={`settings-link-color-${name ?? "default"}`}
+              onClick={() => pickLinkColor(name)}
+            >
+              {/* The letter previews the readable colour this option applies (not the raw palette),
+                  so it matches the result and passes the Settings contrast check. */}
+              <span
+                className="color-sample is-text"
+                aria-hidden="true"
+                style={{ color: name ? `var(--link-${name})` : "var(--accent)" }}
+              >
+                A
+              </span>
+            </button>
+          );
+        })}
       </div>
     </div>
   );
@@ -261,6 +331,7 @@ export function SettingsMenu({
           {startupRow}
           <p className="settings-section-title">{t("settings.appearance")}</p>
           {themeRow}
+          {linkColorRow}
           {fontRow}
           {widthRow}
           {onOpenMcp ? (
