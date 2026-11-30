@@ -18,6 +18,7 @@ import { ViewToolbar, type Panel } from "./ViewToolbar.js";
 import { CardsView, KanbanView, ListView } from "./layouts.js";
 import { CalendarView } from "./CalendarView.js";
 import { baseSource, viewClauses } from "./rules.js";
+import { defaultCalendarDateProperty } from "./labels.js";
 import { BaseLinks, BaseSelectActions, BaseSelects } from "./values.js";
 import { BaseSaver, pendingSaverFor } from "./base-saver.js";
 import { parseCsv, type PastedRow } from "./paste.js";
@@ -837,7 +838,7 @@ export function BaseView(props: BaseViewProps) {
             views={views}
             active={active?.name ?? null}
             onSelect={setActiveName}
-            dateProperty={result?.properties?.find((property) => property.type === "date" || property.type === "datetime")?.id}
+            dateProperty={defaultCalendarDateProperty(config, result)}
             onChange={(nextViews, select) => {
               void saveConfig({ ...docRef.current.config, views: nextViews });
               if (select !== undefined) setActiveName(select);

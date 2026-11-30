@@ -76,6 +76,34 @@ export function writtenId(id: string): string {
   return id.startsWith("note.") ? id.slice(5) : id;
 }
 
+/**
+ * A new Calendar view's `dateProperty` (spec/file-format §2.5): the first date
+ * property of **this** database, else `file.ctime`. A base's properties are the
+ * ones its views mention (order, sort, groups, an existing calendar's date),
+ * never every date property in the vault (report/hunt-1-0-b finding 1).
+ */
+export function defaultCalendarDateProperty(config: BaseConfig | null, result: BaseViewResult | null): string {
+  const ids = new Set<string>();
+  const add = (id: string | undefined) => {
+    if (!id) return;
+    const full = id.startsWith("note.") || id.startsWith("file.") || id.startsWith("formula.") ? id : `note.${id}`;
+    ids.add(full);
+  };
+  for (const view of config?.views ?? []) {
+    for (const id of view.order ?? []) add(id);
+    for (const sort of view.sort ?? []) add(sort.property);
+    add(view.groupBy?.property);
+    if (typeof view.dateProperty === "string") add(view.dateProperty);
+  }
+  for (const id of ids) {
+    const type =
+      result?.columns.find((column) => column.id === id)?.type ??
+      result?.properties?.find((property) => property.id === id)?.type;
+    if (type === "date" || type === "datetime") return id;
+  }
+  return "file.ctime";
+}
+
 /** `file.name` and `file.basename` show the page itself (title, icon, link). */
 export function isTitleColumn(id: string): boolean {
   return id === "file.name" || id === "file.basename";
