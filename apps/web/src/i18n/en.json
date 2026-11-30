@@ -543,6 +543,14 @@
       "frame": "Frame",
       "pen": "Pen"
     },
+    "pen": {
+      "title": "Pen",
+      "color": "Colour",
+      "width": "Width",
+      "thin": "Thin",
+      "medium": "Medium",
+      "thick": "Thick"
+    },
     "shapes": {
       "rect": "Rectangle",
       "rounded": "Rounded rectangle",

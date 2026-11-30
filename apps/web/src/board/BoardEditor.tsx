@@ -31,6 +31,7 @@ import {
 import "@xyflow/react/dist/base.css";
 import "./board.css";
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -73,7 +74,7 @@ import {
   type BoardHistory,
 } from "./history.js";
 import { BoardIcon, type BoardIconName } from "./icons.js";
-import { DEFAULT_INK_WIDTH, inkPath } from "./ink.js";
+import { inkPath } from "./ink.js";
 import {
   addEdges,
   addFrame,
@@ -108,6 +109,8 @@ import {
   type Rect,
 } from "./model.js";
 import { NODE_TYPES } from "./nodes.js";
+import { loadPenPref, PEN_WIDTHS, PEN_WIDTH_KEYS, savePenPref, type PenPref } from "./pen.js";
+import { solidColor } from "./colors.js";
 import { Palette } from "./Swatch.js";
 import { t, useT } from "../i18n/index.js";
 import { describeNode, nextInOrder, readingOrder } from "./a11y.js";
@@ -314,6 +317,39 @@ function ToolButton({ active, icon, label, keys, onClick, disabled, testId, chil
       <BoardIcon name={icon} />
       {children}
     </button>
+  );
+}
+
+/** The Pen tool's colour and width picker, shown next to its tool button. */
+function PenMenu({ color, width, onColor, onWidth }: {
+  color: string | undefined;
+  width: PenPref["width"];
+  onColor: (color: string | undefined) => void;
+  onWidth: (width: PenPref["width"]) => void;
+}) {
+  useT();
+  return (
+    <div className="board-popover board-pen-menu" data-testid="board-pen-menu" role="group" aria-label={t("board.pen.title")}>
+      <div role="group" aria-label={t("board.pen.color")}>
+        <Palette current={color} onPick={onColor} />
+      </div>
+      <div className="board-pen-widths" role="group" aria-label={t("board.pen.width")}>
+        {PEN_WIDTHS.map((option) => (
+          <button
+            type="button"
+            key={option}
+            className={`board-pen-width${width === option ? " is-active" : ""}`}
+            aria-label={t(PEN_WIDTH_KEYS[option])}
+            aria-pressed={width === option}
+            data-tooltip={t(PEN_WIDTH_KEYS[option])}
+            data-testid={`board-pen-width-${option}`}
+            onClick={() => onWidth(option)}
+          >
+            <span style={{ width: "18px", height: `${option}px` }} />
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -544,6 +580,22 @@ function BoardCanvas(props: BoardEditorProps) {
   const [tool, setTool] = useState<BoardTool>("select");
   const [shape, setShape] = useState<GumplyShape>("rect");
   const [shapeMenu, setShapeMenu] = useState(false);
+  // The Pen's last chosen colour and width (#u5biwz4b), remembered per browser.
+  const [pen, setPen] = useState<PenPref>(() => loadPenPref(window.localStorage));
+  const pickPenColor = useCallback((color: string | undefined) => {
+    setPen((current) => {
+      const next: PenPref = { ...current, color };
+      savePenPref(window.localStorage, next);
+      return next;
+    });
+  }, []);
+  const pickPenWidth = useCallback((width: PenPref["width"]) => {
+    setPen((current) => {
+      const next: PenPref = { ...current, width };
+      savePenPref(window.localStorage, next);
+      return next;
+    });
+  }, []);
   // #b9425ktw D: the context toolbar's Align panel (2+ objects selected).
   const [alignMenu, setAlignMenu] = useState(false);
   const alignButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -1770,7 +1822,7 @@ function BoardCanvas(props: BoardEditorProps) {
 
   const onOverlayUp = (): void => {
     if (stroke) {
-      const node = createInk(stroke.flow, DEFAULT_INK_WIDTH);
+      const node = createInk(stroke.flow, pen.width, pen.color);
       setStroke(null);
       if (node) apply((current) => addNodes(current, [node]));
       return;
@@ -2018,20 +2070,28 @@ function BoardCanvas(props: BoardEditorProps) {
               on the board (it's first on screen); it's positioned absolutely, so where it sits on screen is unchanged. */}
           <div className="board-toolbar" role="toolbar" aria-label={t("board.toolsLabel")} aria-orientation="vertical" data-testid="board-toolbar">
             <div className="board-toolbar-group">
-              {TOOLS.map((spec) => (
-                <ToolButton
-                  key={spec.tool}
-                  active={tool === spec.tool}
-                  icon={spec.tool === "shape" ? shape : spec.icon}
-                  label={spec.label}
-                  keys={spec.tool === "connector" ? "C" : spec.keys}
-                  testId={`board-tool-${spec.tool}`}
-                  onClick={() => {
-                    chooseTool(spec.tool);
-                    if (spec.tool === "shape") setShapeMenu((open) => (tool === "shape" ? !open : true));
-                  }}
-                />
-              ))}
+              {TOOLS.map((spec) => {
+                const button = (
+                  <ToolButton
+                    active={tool === spec.tool}
+                    icon={spec.tool === "shape" ? shape : spec.icon}
+                    label={spec.label}
+                    keys={spec.tool === "connector" ? "C" : spec.keys}
+                    testId={`board-tool-${spec.tool}`}
+                    onClick={() => {
+                      chooseTool(spec.tool);
+                      if (spec.tool === "shape") setShapeMenu((open) => (tool === "shape" ? !open : true));
+                    }}
+                  />
+                );
+                if (spec.tool !== "pen") return <Fragment key={spec.tool}>{button}</Fragment>;
+                return (
+                  <div key={spec.tool} className="board-tool-anchor">
+                    {button}
+                    {tool === "pen" ? <PenMenu color={pen.color} width={pen.width} onColor={pickPenColor} onWidth={pickPenWidth} /> : null}
+                  </div>
+                );
+              })}
               <ToolButton
                 icon="image"
                 label={uploadFile ? t("board.imageOrFile") : t("board.imageOrFileUnavailable")}
@@ -2295,8 +2355,8 @@ function BoardCanvas(props: BoardEditorProps) {
                 />
               ) : null}
               {stroke ? (
-                <svg className="board-live-ink" width="100%" height="100%">
-                  <path d={inkPath(stroke.client, DEFAULT_INK_WIDTH * flow.getZoom(), false)} />
+                <svg className="board-live-ink" width="100%" height="100%" style={{ color: solidColor(pen.color) }}>
+                  <path d={inkPath(stroke.client, pen.width * flow.getZoom(), false)} />
                 </svg>
               ) : null}
             </div>

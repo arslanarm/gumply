@@ -97,6 +97,19 @@ describe("factories", () => {
     expect(createInk([], 4)).toBeNull();
   });
 
+  it("saves the chosen pen colour and width on the ink node", () => {
+    const ink = createInk(
+      [
+        [0, 0, 0.5],
+        [10, 10, 0.5],
+      ],
+      8,
+      "1",
+    ) as CanvasNode;
+    expect(ink.color).toBe("1");
+    expect(ink.gumply).toMatchObject({ kind: "ink", width: 8 });
+  });
+
   it("round-trips new nodes through the canvas format", () => {
     const b = addNodes([createSticky({ x: 0, y: 0, width: 200, height: 200 }, "1", "Hi [[Alice]]")]);
     expect(parseCanvas(serializeCanvas(b))).toEqual(b);
