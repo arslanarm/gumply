@@ -207,3 +207,15 @@ test('the picker is keyboard-complete and forced colours drop the wash', async (
   const image = await page.locator('main.content').evaluate((element) => getComputedStyle(element).backgroundImage);
   expect(image).toBe('none');
 });
+
+
+test('clicking the Background button closes the picker by applying the draft', async ({ page, request }) => {
+  await write('Button page.md', body);
+  await open(page, request, 'Button page');
+  await openPicker(page);
+  await page.getByTestId('page-background-gradient-meadow').click();
+  await page.getByTestId('page-background-button').click();
+  await expect(page.getByTestId('page-background-menu')).toHaveCount(0);
+  await expect.poll(() => read('Button page.md')).toBe('---\nbackground: gradient:meadow\n---\n\n' + body);
+  await expect(page.locator('main.content')).toHaveClass(/has-page-wash/);
+});

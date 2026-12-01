@@ -408,7 +408,7 @@ export function PageHeader({
                 data-testid="page-background-button"
                 aria-expanded={backgroundOpen}
                 aria-haspopup="dialog"
-                onClick={() => (backgroundOpen ? cancelBackground() : openBackgroundPicker())}
+                onClick={() => (backgroundOpen ? applyBackground() : openBackgroundPicker())}
               >
                 <span className={`page-icon-add${background ? " is-set" : ""}`}>
                   <span className="page-background-dot" aria-hidden="true" style={dotBackground ? { background: dotBackground } : undefined} />{" "}
