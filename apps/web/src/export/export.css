@@ -652,7 +652,6 @@ html[data-theme="dark"] .callout[data-callout-style="quote"] { --callout-rgb: 15
     --hover: #f2f1ed;
   }
 
-  body.export:not(.keep-background),
   body.export.has-tint:not(.keep-background),
   body.export.has-wash:not(.keep-background) {
     background: none;

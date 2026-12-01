@@ -322,7 +322,7 @@ describe("HTML export (G1)", () => {
       fileLinks: {},
       properties: [{ key: "background", type: "text", value: "gradient:135,#112233,#445566", editable: true }],
     } as Partial<Page>);
-    const print = { pageSize: "A4" as const, margins: "normal" as const };
+    const print = { pageSize: "A4" as const, margins: "normal" as const, theme: "light" as const };
     const off = await buildPageHtml(root, source({}, [root]).value, { ...options, print });
     expect(off).not.toContain("has-wash");
     const on = await buildPageHtml(root, source({}, [root]).value, { ...options, print: { ...print, background: true } });

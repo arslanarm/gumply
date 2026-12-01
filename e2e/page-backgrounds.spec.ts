@@ -161,7 +161,8 @@ test('an outside click applies the draft; Escape and Cancel do not', async ({ pa
   await open(page, request, 'Outside page');
   await openPicker(page);
   await page.getByTestId('page-background-gradient-forest').click();
-  await page.getByTestId('editor-content').click();
+  // Click clear of the popover: the editor content's centre is under it.
+  await page.locator('main.content').click({ position: { x: 120, y: 420 } });
   await expect(page.getByTestId('page-background-menu')).toHaveCount(0);
   await expect.poll(() => read('Outside page.md')).toBe('---\nbackground: gradient:forest\n---\n\n' + body);
 });
