@@ -17,6 +17,7 @@
 
 import type { Node as PMNode } from "@tiptap/pm/model";
 import type { CalloutFold } from "./types.js";
+import { imageBlockKind, readImageBlock, type ImageBlockMeta } from "../image-blocks/markdown.js";
 
 export const CALLOUT_ATTR = "data-gumply-callout";
 export const CALLOUT_TITLE_ATTR = "data-callout-title";
@@ -74,6 +75,30 @@ function closingIndex(tokens: any[], start: number): number {
   return tokens.length - 1;
 }
 
+/**
+ * Turn the callout's tokens into an image block (format v1.5): the marker
+ * line is dropped, and each image line is tokenized on its own so the node's
+ * children are image blocks only (`content: "image+"`).
+ */
+function convertImageBlock(state: any, tokens: any[], index: number, close: number, meta: ImageBlockMeta): void {
+  const closeToken = tokens[close];
+  const body: any[] = [];
+  for (const line of meta.images) {
+    const parsed: any[] = [];
+    state.md.block.parse(line, state.md, state.env, parsed);
+    for (const token of parsed) {
+      // No paragraph around a lone image: the block holds image blocks.
+      if (token.type === "paragraph_open" || token.type === "paragraph_close") continue;
+      body.push(token);
+    }
+  }
+  const open = tokens[index];
+  open.type = "gumply_image_block_open";
+  open.meta = meta;
+  tokens.splice(index + 1, close - index - 1, ...body);
+  closeToken.type = "gumply_image_block_close";
+}
+
 /** Core rule (after `block`): blockquotes starting with `[!type]` become callouts. */
 export function calloutRule(state: any): void {
   const lines: string[] = state.src.split("\n");
@@ -81,7 +106,7 @@ export function calloutRule(state: any): void {
   let quotes = 0;
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
-    if (token.type === "blockquote_close" || token.type === "gumply_callout_close") {
+    if (token.type === "blockquote_close" || token.type === "gumply_callout_close" || token.type === "gumply_image_block_close") {
       quotes -= 1;
       continue;
     }
@@ -96,6 +121,18 @@ export function calloutRule(state: any): void {
     if (!head) continue;
 
     const close = closingIndex(tokens, i);
+
+    // format v1.5: an exact-form gallery/carousel callout at the top level.
+    if (outer === 0 && token.level === 0) {
+      const kind = imageBlockKind(head.type, head.fold);
+      const source = kind && token.map ? calloutSource(lines, token.map, outer) : null;
+      const meta = kind && source !== null ? readImageBlock(kind, head.title, source) : null;
+      if (meta) {
+        convertImageBlock(state, tokens, i, close, meta);
+        continue;
+      }
+    }
+
     token.type = "gumply_callout_open";
     tokens[close].type = "gumply_callout_close";
     token.meta = {

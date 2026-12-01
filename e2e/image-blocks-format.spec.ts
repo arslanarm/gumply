@@ -1,0 +1,85 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import type { Page } from '@playwright/test';
+import { api, expect, test } from './fixtures';
+import { E2E_VAULT } from './support/env';
+
+/**
+ * Format v1.5 (D50, plan/image-blocks), the format half: an exact-form
+ * `> [!gallery]` / `> [!carousel]` callout around ordinary image lines is one
+ * block; a near miss stays a normal callout; an untouched block keeps every
+ * byte on a save (D37); and text can never land inside it (a paragraph there
+ * would re-read as a plain callout).
+ */
+
+/** A real 40×30 PNG. */
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAACgAAAAeCAIAAADRv8uKAAAAN0lEQVR4nGPQmts/IIhh1OLRoB5NXKPZabQAGS0yRyuJ0WpxtAUy2uYabWWOtqtHexJag7bvBAC2mEN7vU6FZQAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+const BODY = [
+  '# Notes',
+  '',
+  'Target paragraph.',
+  '',
+  '> [!gallery]  Weekend  photos',
+  '> ![[a.png]]',
+  '> ![[b.png|300x200]]',
+  '> ![A caption|400](attachments/c.png)',
+  '',
+  '> [!Gallery]',
+  '> ![[a.png]]',
+  '',
+  'Text after.',
+  '',
+].join('\n');
+
+const GALLERY = '> [!gallery]  Weekend  photos\n> ![[a.png]]\n> ![[b.png|300x200]]\n> ![A caption|400](attachments/c.png)';
+const file = () => path.join(E2E_VAULT, 'Notes.md');
+
+async function open(page: Page, request: Parameters<typeof api.listPages>[0]) {
+  await fs.writeFile(file(), BODY);
+  await fs.mkdir(path.join(E2E_VAULT, 'attachments'), { recursive: true });
+  for (const name of ['a.png', 'b.png', 'attachments/c.png']) await fs.writeFile(path.join(E2E_VAULT, name), PNG);
+  await expect.poll(async () => (await api.listPages(request)).map((meta) => meta.id)).toContain('Notes');
+  await page.goto('/#/Notes');
+  return page.getByTestId('editor-content');
+}
+
+async function saved(page: Page) {
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 10_000 });
+}
+
+test.describe('image blocks: the exact callout form only (format v1.5)', () => {
+  test('reads the gallery, leaves the near miss a callout, and keeps its bytes on a far edit', async ({ page, request, vault }) => {
+    void vault;
+    const body = await open(page, request);
+    const gallery = body.locator('[data-gumply-image-block="gallery"]');
+    await expect(gallery).toBeVisible();
+    await expect(gallery.locator('img')).toHaveCount(3);
+    await expect(body.locator('.callout[data-callout="Gallery"]')).toHaveCount(1);
+
+    await body.getByText('Target paragraph.', { exact: true }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' X');
+    await saved(page);
+    const savedText = await fs.readFile(file(), 'utf8');
+    expect(savedText).toContain(BODY.replace('Target paragraph.', 'Target paragraph. X'));
+    expect(savedText).toContain(GALLERY);
+    expect(savedText).toContain('> [!Gallery]\n> ![[a.png]]');
+  });
+
+  test('typed text never becomes a line inside the block', async ({ page, request, vault }) => {
+    void vault;
+    const body = await open(page, request);
+    await body.locator('[data-gumply-image-block="gallery"]').click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type(' ZZZ');
+    await saved(page);
+    const after = await fs.readFile(file(), 'utf8');
+    expect(after).not.toMatch(/>\s+ZZZ/);
+    expect(after).toContain(GALLERY);
+    expect(after).toContain('> [!Gallery]\n> ![[a.png]]');
+  });
+});

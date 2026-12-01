@@ -26,6 +26,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { calloutRule, installCalloutRenderer } from "../callout/markdown.js";
+import { installImageBlockRenderer } from "../image-blocks/markdown.js";
 import { markupRule } from "./markup.js";
 import { listSourceRule } from "./list-source.js";
 import { blockJoinRule, JOIN_ATTR } from "./block-joins.js";
@@ -883,6 +884,7 @@ export function rawMarkdownPlugin(md: any): void {
     `<span ${RAW_INLINE_ATTR}="${escapeAttr(source)}" data-raw-kind="${escapeAttr(kind)}"></span>`;
 
   installCalloutRenderer(md);
+  installImageBlockRenderer(md);
   md.renderer.rules.gumply_raw_block = (tokens: any[], index: number) =>
     block(tokens[index].content, tokens[index].info, tokens[index]);
   md.renderer.rules.gumply_raw_inline = (tokens: any[], index: number) =>

@@ -66,6 +66,7 @@ import { MarkdownBlockJoins, MarkdownBlockquote } from "../editor/raw-markdown/b
 import { Callout, CalloutTitle, isCalloutOpen, isFoldable, toggleCalloutAt } from "../editor/callout/callout.js";
 import { obsidianVaultPath, resolveLink } from "../lib/attachment-links.js";
 import { Column, Columns } from "../editor/columns/columns.js";
+import { Carousel, Gallery } from "../editor/image-blocks/nodes.js";
 import { lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.js";
 import { MarkdownBlockSource, registerBlockSources, restoreSliceEscapes, stripBlockSourceMarkers } from "../editor/raw-markdown/block-source.js";
 import { applyMergedRenameLinks, type RenameMergeIo } from "../editor/rename-merge-apply.js";
@@ -874,6 +875,9 @@ export function Editor({
       // spec/columns: Pandoc fenced-div columns (#d93qerr7).
       Columns,
       Column,
+      // format v1.5: exact-form gallery/carousel callouts (D50).
+      Gallery,
+      Carousel,
       MarkdownLink,
       MarkdownTaskList,
       AccessibleTaskItem.configure({
