@@ -71,7 +71,18 @@ export function imageBlockPastePlugin(name: string): Plugin {
         if (!block || block.node.type.name !== name) return false;
         if (onlyImages(slice.content)) return false;
         event.preventDefault();
-        return placeAfter(view, block, slice.content);
+        // An in-editor move is one transaction: delete the source, then place
+        // the slice after the block at its mapped position. Returning true
+        // skips ProseMirror's own drop, which would otherwise delete twice or
+        // duplicate the content.
+        const tr = view.state.tr;
+        let at = block.pos + block.node.nodeSize;
+        if (view.dragging?.move) {
+          tr.deleteSelection();
+          at = tr.mapping.map(at);
+        }
+        view.dispatch(tr.insert(at, slice.content).scrollIntoView());
+        return true;
       },
     },
   });

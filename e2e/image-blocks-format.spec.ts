@@ -104,13 +104,40 @@ test.describe('image blocks: structural changes stay out (format v1.5)', () => {
     expect(text).not.toMatch(/>\s+Pasted line/);
     expect(text.match(/> \[!gallery/g)?.length).toBe(1);
 
-    await body.getByText('Text after.', { exact: true }).dragTo(images.nth(1));
+    // A real in-editor move: select the paragraph in the editor, start the drag
+    // (so ProseMirror fills view.dragging), and drop it on the middle image.
+    const paragraph = body.getByText('Text after.', { exact: true });
+    await body.evaluate((editor) => {
+      const target = [...editor.querySelectorAll("p")].find((element) => element.textContent === "Text after.");
+      if (!target) throw new Error("paragraph not found");
+      const range = document.createRange();
+      range.selectNodeContents(target);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    });
+    await paragraph.evaluate((element) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", element.textContent ?? "");
+      element.dispatchEvent(new DragEvent("dragstart", { dataTransfer: data, bubbles: true, cancelable: true }));
+    });
+    const box = await images.nth(1).boundingBox();
+    await body.evaluate((editor, point) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", "Text after.");
+      editor.dispatchEvent(
+        new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true, clientX: point.x, clientY: point.y }),
+      );
+      editor.dispatchEvent(new DragEvent("dragend", { dataTransfer: data, bubbles: true, cancelable: true }));
+    }, { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 });
     await saved(page);
     text = await fs.readFile(file(), 'utf8');
-    expect(text).toContain('Text after.');
+    // Moved, not copied: exactly once, after the block.
+    expect(text.match(/Text after\./g)?.length).toBe(1);
     expect(text).not.toMatch(/>\s+Text after\./);
     expect(text.match(/> \[!gallery/g)?.length).toBe(1);
     expect(text).toContain(GALLERY);
+    expect(text.indexOf("Text after.")).toBeGreaterThan(text.indexOf("> ![A caption|400](attachments/c.png)"));
   });
 
   test('dragging a single image out cannot split the block (v1 leaves it in)', async ({ page, request, vault }) => {
