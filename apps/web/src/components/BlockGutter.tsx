@@ -1,5 +1,6 @@
 import type { Editor as TipTapEditor } from "@tiptap/react";
 import type { EditorView } from "@tiptap/pm/view";
+import { NodeSelection } from "@tiptap/pm/state";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -46,6 +47,26 @@ interface DropState {
   illegal?: boolean;
   /** spec/columns: dropped on a block's side edge, beside it (a vertical guide). */
   side?: { target: BlockRef; side: "left" | "right"; height: number };
+  /** #earjyuex: an image block dropped on a gallery/carousel, moved inside it. */
+  imageTarget?: BlockRef;
+}
+
+const IMAGE_BLOCKS = new Set(["gallery", "carousel"]);
+
+/** Move an image block into a gallery/carousel, appended at the end (one undo). */
+function moveImageIntoBlock(state: EditorView["state"], source: BlockRef, target: BlockRef): import("@tiptap/pm/state").Transaction | null {
+  if (source.node.type.name !== "image" || !IMAGE_BLOCKS.has(target.node.type.name)) return null;
+  const tr = state.tr;
+  tr.delete(source.from, source.to);
+  const at = tr.mapping.map(target.from);
+  const block = tr.doc.nodeAt(at);
+  if (!block || !IMAGE_BLOCKS.has(block.type.name)) return null;
+  const children: ProseMirrorNode[] = [];
+  block.forEach((child) => children.push(child));
+  children.push(source.node);
+  tr.replaceWith(at, at + block.nodeSize, block.type.create({ ...block.attrs, source: null }, children));
+  tr.setSelection(NodeSelection.create(tr.doc, at));
+  return tr;
 }
 
 /** How close to a block's left or right edge a drop counts as "beside it" (spec/columns). */
@@ -141,6 +162,13 @@ export function BlockGutter({ editor }: BlockGutterProps) {
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const menuElementRef = useRef<HTMLDivElement | null>(null);
   const hideOnType = useRef(false);
+  const dropHighlightRef = useRef<HTMLElement | null>(null);
+
+  const highlightDrop = (element: HTMLElement | null) => {
+    if (dropHighlightRef.current && dropHighlightRef.current !== element) dropHighlightRef.current.classList.remove("is-drop-target");
+    if (element) element.classList.add("is-drop-target");
+    dropHighlightRef.current = element;
+  };
 
   const closeMenu = useCallback(() => {
     setMenu(null);
@@ -271,9 +299,12 @@ export function BlockGutter({ editor }: BlockGutterProps) {
       event.preventDefault();
       event.stopPropagation();
       const next = computeDrop(event, source);
+      const targetDom = next?.imageTarget ? domForBlock(editor.view, next.imageTarget) : null;
+      const targetInner = targetDom?.querySelector<HTMLElement>(".image-block-gallery, .image-block-carousel") ?? targetDom;
+      highlightDrop(targetInner);
       if (event.dataTransfer) event.dataTransfer.dropEffect = next?.illegal ? "none" : "move";
       dropRef.current = next;
-      setDrop(next?.illegal ? null : next);
+      setDrop(next?.illegal || next?.imageTarget ? null : next);
     };
     const onDrop = (event: DragEvent) => {
       const source = draggingRef.current;
@@ -285,10 +316,13 @@ export function BlockGutter({ editor }: BlockGutterProps) {
       dropRef.current = null;
       setDragging(null);
       setDrop(null);
+      highlightDrop(null);
       if (!target || target.illegal) return;
-      const tr = target.side
-        ? dropBeside(editor.state, source, target.side.target, target.side.side)
-        : (moveBlockTo(editor.state, source, target.targetPos) ?? moveBlockConverting(editor.state, source, target.targetPos));
+      const tr = target.imageTarget
+        ? moveImageIntoBlock(editor.state, source, target.imageTarget)
+        : target.side
+          ? dropBeside(editor.state, source, target.side.target, target.side.side)
+          : (moveBlockTo(editor.state, source, target.targetPos) ?? moveBlockConverting(editor.state, source, target.targetPos));
       if (tr) {
         editor.view.dispatch(tr);
         editor.view.focus();
@@ -297,6 +331,7 @@ export function BlockGutter({ editor }: BlockGutterProps) {
     const onDragEnd = () => {
       draggingRef.current = null;
       dropRef.current = null;
+      highlightDrop(null);
       setDragging(null);
       setDrop(null);
     };
@@ -411,8 +446,17 @@ export function BlockGutter({ editor }: BlockGutterProps) {
     const left = Math.min(Math.max(event.clientX, editorRect.left + 4), editorRect.right - 4);
     const found = editor.view.posAtCoords({ left, top: event.clientY });
     if (!found) return null;
-    const block = blockAt(editor.state.doc, pointedPos(editor.state.doc, found));
+    let block = blockAt(editor.state.doc, pointedPos(editor.state.doc, found));
     if (!block) return null;
+    // A point over a gallery/carousel may resolve to one of its images; use the block itself.
+    const $block = editor.state.doc.resolve(block.from);
+    if (IMAGE_BLOCKS.has($block.parent.type.name)) {
+      block = { from: $block.before($block.depth), to: $block.before($block.depth) + $block.parent.nodeSize, node: $block.parent, depth: $block.depth };
+    }
+    // #earjyuex: an image block dropped on a gallery/carousel moves inside it.
+    if (source.node.type.name === "image" && IMAGE_BLOCKS.has(block.node.type.name) && block.from !== source.from) {
+      return { left: 0, top: 0, width: 0, targetPos: block.from, imageTarget: block };
+    }
 
     const sourceIsItem = source.node.type.name === "listItem" || source.node.type.name === "taskItem";
     const targetIsItem = block.node.type.name === "listItem" || block.node.type.name === "taskItem";

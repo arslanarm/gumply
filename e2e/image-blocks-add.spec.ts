@@ -122,3 +122,43 @@ test('a vault image whose name has brackets still reads back as a gallery', asyn
   await expect(page.locator('[data-gumply-image-block="gallery"]')).toHaveCount(1);
   await expect(page.getByTestId('gallery-block-tile')).toHaveCount(1);
 });
+
+test('a page image dragged onto a gallery moves to the end in one undo', async ({ page, vault }) => {
+  await fs.writeFile(path.join(E2E_VAULT, 'side.png'), PNG);
+  await fs.writeFile(path.join(E2E_VAULT, 'keep.png'), PNG);
+  await vault.seed([{ title: 'Drag ops', content: '![[side.png]]\n\n> [!gallery] Wall\n> ![[keep.png]]\n' }]);
+  await page.goto('/#/Drag%20ops');
+  await expectPageTitle(page, 'Drag ops');
+  const file = path.join(E2E_VAULT, 'Drag ops.md');
+  const original = await fs.readFile(file, 'utf8');
+  const withoutUpdated = (text: string) => text.replace(/^updated: .*$/m, 'updated: X');
+  const gallery = page.getByTestId('image-gallery');
+  const source = page.getByTestId('image-block').first();
+  await expect(gallery.getByTestId('gallery-block-tile')).toHaveCount(1);
+
+  const from = await source.boundingBox();
+  const to = await gallery.boundingBox();
+  expect(from).not.toBeNull();
+  expect(to).not.toBeNull();
+  await page.mouse.move(from!.x + from!.width / 2, from!.y + 30);
+  await page.mouse.down();
+  await page.mouse.move(from!.x + from!.width / 2 + 10, from!.y + 30, { steps: 2 });
+  await page.mouse.move(to!.x + to!.width / 2, to!.y + to!.height / 2, { steps: 10 });
+  await expect(gallery, 'the gallery shows the drop target').toHaveClass(/is-drop-target/);
+  await page.mouse.up();
+
+  await expect(gallery.getByTestId('gallery-block-tile')).toHaveCount(2);
+  await saved(page);
+  const moved = await fs.readFile(file, 'utf8');
+  const lines = moved.split('\n');
+  expect(lines.filter((line) => line === '![[side.png]]')).toEqual([]);
+  const galleryLines = lines.filter((line) => line.startsWith('> !'));
+  expect(galleryLines).toEqual(['> ![[keep.png]]', '> ![[side.png]]']);
+
+  // One undo brings back both: the page image and the gallery without it.
+  await page.keyboard.press('Control+z');
+  await saved(page);
+  expect(withoutUpdated(await fs.readFile(file, 'utf8'))).toBe(withoutUpdated(original));
+  await expect(gallery.getByTestId('gallery-block-tile')).toHaveCount(1);
+  await expect(page.getByTestId('image-block')).toHaveCount(1);
+});
