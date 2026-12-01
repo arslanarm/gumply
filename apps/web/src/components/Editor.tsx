@@ -48,6 +48,7 @@ import { clearSearchReveal, revealSearchMatch, SearchReveal, SEARCH_REVEAL_MS } 
 import { setTagOpener, TagChips } from "../editor/tag-chip.js";
 import { PlainSplitBold, PlainSplitItalic, PlainSplitStrike } from "../editor/plain-new-line.js";
 import { Highlight, InnermostCode } from "../editor/highlight.js";
+import { refuseLoneSurrogate, serializeMarkdownRefusingLoneSurrogate } from "../editor/raw-markdown/mark-sanitize.js";
 import { Spoiler } from "../editor/spoiler.js";
 import { ColorMarks } from "../editor/color.js";
 import { LinkShortcut } from "../editor/formatting.js";
@@ -234,12 +235,21 @@ interface EmojiMenuState {
 }
 
 interface MarkdownStorage {
-  markdown?: { getMarkdown?: () => string };
+  markdown?: {
+    getMarkdown?: () => string;
+    serializer?: { serialize(doc: import("@tiptap/pm/model").Node): string };
+  };
 }
 
 function readMarkdown(editor: TipTapEditor): string {
   const storage = editor.storage as unknown as MarkdownStorage;
-  return restoreSliceEscapes(normalizeEditorMarkdown(storage.markdown?.getMarkdown?.() ?? ""));
+  const serializer = storage.markdown?.serializer;
+  // #tzw8mjnd: serialize with the mark fix, then refuse (throw) if a lone surrogate remains, so
+  // autosave, Keep mine and restore-deleted all fail instead of writing a destroyed character.
+  const markdown = serializer
+    ? serializeMarkdownRefusingLoneSurrogate(editor.state.doc, (doc) => serializer.serialize(doc))
+    : storage.markdown?.getMarkdown?.() ?? "";
+  return restoreSliceEscapes(normalizeEditorMarkdown(markdown));
 }
 
 /** N10: how the in-place apply reads and parses this editor's Markdown. */
@@ -363,6 +373,8 @@ export function Editor({
   const autosave = useMemo(() => {
     const instance = new Autosave({
       save: async (content) => {
+        // #tzw8mjnd: never write a destroyed character. The normal save-error notice is shown.
+        refuseLoneSurrogate(content);
         const force = forceRef.current;
         try {
           const renaming = waitForRenameRef.current?.(pageIdRef.current);
@@ -1015,7 +1027,13 @@ export function Editor({
     },
     onUpdate: ({ editor: instance }) => {
       if (readOnly) return;
-      autosave.schedule(readMarkdown(instance));
+      try {
+        autosave.schedule(readMarkdown(instance));
+      } catch (error) {
+        // #tzw8mjnd: an unreadable/unwritable text (lone surrogate) must show the normal save
+        // error, not throw into ProseMirror's dispatch and leave "Saved" while edits are unsaved.
+        autosave.fail(error);
+      }
     },
   });
 
@@ -1199,7 +1217,13 @@ export function Editor({
           if (!ended || editor.isDestroyed || sendingRef.current > 0 || !(now === held || now === updated)) return false;
         }
         const sent = autosave.baseline();
-        const current = renameMergeIo.read(editor);
+        let current: string;
+        try {
+          current = renameMergeIo.read(editor);
+        } catch {
+          // A refused text cannot be merged in place: the caller reloads instead.
+          return false;
+        }
         // Typed since the last save: the rename's line changes must carry over whole, else reload.
         if (current !== sent && !mergesWhole(sent, written, current)) return false;
         autosave.rebase(written);

@@ -264,6 +264,8 @@ export const Spoiler = Mark.create({
   name: "spoiler",
   // Enter (and Shift+Enter) starts the new line plain, as with highlight.
   keepOnSplit: false,
+  // #tzw8mjnd: typing at the end of a spoiler starts plain text, like a link.
+  inclusive: false,
 
   parseHTML() {
     return [{ tag: "span.md-spoiler" }];

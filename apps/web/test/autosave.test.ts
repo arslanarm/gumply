@@ -52,6 +52,23 @@ describe("Autosave after the document is deleted (#g2zntfs8)", () => {
 });
 
 describe("Autosave", () => {
+  it("fail() shows the normal error state when the text can't be read", () => {
+    const states: string[] = [];
+    const errors: unknown[] = [];
+    const autosave = new Autosave({
+      save: async () => undefined,
+      delay: 600,
+      onState: (state) => states.push(state),
+      onError: (error) => errors.push(error),
+    });
+    const error = new Error("Refusing to save a lone surrogate");
+    autosave.fail(error);
+    expect(autosave.state).toBe("error");
+    expect(errors).toEqual([error]);
+    expect(states).toContain("error");
+  });
+
+
   it("#z9hufufn: rebase moves the baseline only; a held write returning the server's text leaves the merged edit to save next", async () => {
     vi.useFakeTimers();
     let release: (value: string) => void = () => undefined;

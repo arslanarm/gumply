@@ -121,6 +121,18 @@ export class Autosave {
     return this.chain;
   }
 
+  /**
+   * The text could not even be read/serialized (e.g. a lone surrogate was refused): show the normal
+   * save-error notice without scheduling a write. The last good file stays on disk.
+   */
+  fail(error: unknown): void {
+    if (this.retired) return;
+    this.clearTimer();
+    this.clearIndicatorTimer();
+    this.onError?.(error);
+    this.setStatus("error");
+  }
+
   /** Retry after a conflict (used by "Keep mine"). */
   retry(): Promise<void> {
     if (this.status === "conflict") this.setStatus("idle");

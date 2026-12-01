@@ -967,21 +967,22 @@ export function App() {
     if (decision === "keep-then-reload" && id !== null) {
       const board = isBoardId(id) ? (boardControls.current?.getBoard() ?? null) : null;
       // A database view has no "Before reload" version (no history until N1): Reload drops its change.
-      const input = isBoardId(id)
-        ? (board ? { board } : null)
-        : isBaseId(id)
-          ? null
-          : editorControls.current
-            ? { content: editorControls.current.getMarkdown() }
-            : null;
-      if (input) {
-        try {
+      try {
+        // Inside the try: getMarkdown can refuse (throw) rather than write a lone surrogate.
+        const input = isBoardId(id)
+          ? (board ? { board } : null)
+          : isBaseId(id)
+            ? null
+            : editorControls.current
+              ? { content: editorControls.current.getMarkdown() }
+              : null;
+        if (input) {
           await api.keepUnsaved(id, input);
           kept = true;
-        } catch {
-          setReloadNotKept(true);
-          return false;
         }
+      } catch {
+        setReloadNotKept(true);
+        return false;
       }
     }
     requestPageReload();
@@ -2696,10 +2697,11 @@ export function App() {
     const loaded = deletedOnDisk ?? pageRef.current;
     if (!loaded) return;
     const controls = editorControls.current;
-    const content = controls?.getMarkdown() ?? loaded.content;
     // Where the caret was before the click moved focus to the banner button.
     const selection = controls?.getSelection() ?? null;
     try {
+      // Inside the try: getMarkdown can refuse (throw) rather than write a lone surrogate.
+      const content = controls?.getMarkdown() ?? loaded.content;
       const created = await api.createPage({
         title: loaded.title,
         parentId: loaded.parentId,
