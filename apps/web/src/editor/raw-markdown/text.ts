@@ -149,6 +149,12 @@ export function escapeMarkdownText(text: string, startOfLine: boolean, context?:
   for (const match of text.matchAll(/(?<!=)==(?=[^\s=])(?:[^=]|=(?!=))*?[^\s=]==(?!=)/g)) {
     highlightOpeners.add(match.index ?? 0);
   }
+  // Same for a literal `||x||` in plain text (a real spoiler is a mark, v1.5):
+  // escape the opening pipe so it does not become a spoiler on reload.
+  const spoilerOpeners = new Set<number>();
+  for (const match of text.matchAll(/(?<!\|)\|\|(?=[^\s|])(?:[^|\n]|\|(?!\|))*?[^\s|]\|\|(?!\|)/g)) {
+    spoilerOpeners.add(match.index ?? 0);
+  }
   let out = "";
   for (let i = 0; i < text.length; i += 1) {
     const char = text[i]!;
@@ -198,6 +204,9 @@ export function escapeMarkdownText(text: string, startOfLine: boolean, context?:
         break;
       case "=":
         escape = highlightOpeners.has(i);
+        break;
+      case "|":
+        escape = spoilerOpeners.has(i);
         break;
       case "&":
         // Only something that reads as an entity (`&amp;`, `&#38;`).

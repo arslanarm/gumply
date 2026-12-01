@@ -46,6 +46,7 @@ import { clearSearchReveal, revealSearchMatch, SearchReveal, SEARCH_REVEAL_MS } 
 import { setTagOpener, TagChips } from "../editor/tag-chip.js";
 import { PlainSplitBold, PlainSplitItalic, PlainSplitStrike } from "../editor/plain-new-line.js";
 import { Highlight, InnermostCode } from "../editor/highlight.js";
+import { Spoiler } from "../editor/spoiler.js";
 import { ColorMarks } from "../editor/color.js";
 import { LinkShortcut } from "../editor/formatting.js";
 import { SelectionToolbar } from "./SelectionToolbar.js";
@@ -900,6 +901,7 @@ export function Editor({
       BlockIdChips,
       SearchReveal,
       Highlight,
+      Spoiler,
       ...ColorMarks,
       LinkShortcut,
       InlineImage,

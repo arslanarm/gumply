@@ -55,6 +55,7 @@ Your notes are plain files in a folder you choose (your *vault*). You can read a
 | Text colour | `<span style="color: var(--color-red);">text</span>` |
 | Background colour | `<span style="background-color: rgba(var(--color-red-rgb), 0.2);">text</span>` |
 | Highlight | `==text==` |
+| Spoiler | `\|\|hidden text\|\|` (an inline pair of pipes around the words; a literal pair in plain text stays text; inside a table cell Gumply writes the pipes escaped) |
 | Columns | `:::: {.columns}`, then each column as `::: {.column}` … `:::`, then `::::` |
 | Math | `$x^2$` inline, or a `$$` … `$$` block |
 | Diagram | a ```` ```mermaid ```` code block |
@@ -141,5 +142,6 @@ This page describes **version 1**.
 
 - **No silent conversions.** Gumply never rewrites your existing files into a new form on its own, when it opens a vault or when it saves.
 - **Additions** (a new optional key, file or syntax that older Gumply versions keep as they are) can come in any release. This page gets a new minor version.
+- **v1.5 (additive, in progress — not yet released; lands with rc.3+):** inline spoilers `||text||` and block spoilers as a `> [!spoiler]-` callout. Older Gumply shows the pipe pair and reads the callout as a callout; the bytes are kept.
 - **A change older versions would misread** only comes in a major release. It comes with a note in the release notes, and with an optional conversion you run yourself. That conversion shows what it will change first, and keeps every changed file's old version in history.
 - **Gumply is tolerant when reading.** Keys, files and fields it doesn't know are left as they are, never dropped.
