@@ -123,6 +123,19 @@ describe("the pipe-aware text rule keeps every other terminator (markdown-it dri
   });
 });
 
+describe("the editor's markdown → HTML path keeps the mark", () => {
+  const require = createRequire(import.meta.url);
+  const EditorMarkdownIt = require(`${process.cwd()}/node_modules/tiptap-markdown/node_modules/markdown-it`) as new (
+    options?: Record<string, unknown>,
+  ) => any;
+
+  it("renders span.md-spoiler, which is what parseHTML matches", () => {
+    const editorMd = new EditorMarkdownIt({ html: false });
+    spoilerMarkdownPlugin(editorMd);
+    expect(editorMd.render("a ||b|| c")).toContain('<span class="md-spoiler">b</span>');
+  });
+});
+
 describe("a literal ||x|| in plain text stays literal", () => {
   it("escapes the opening pipe so a save cannot turn it into a spoiler", () => {
     expect(escapeMarkdownText("show ||x|| as typed", false)).toBe("show \\||x|| as typed");

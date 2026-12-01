@@ -98,6 +98,9 @@ function tokenize(state: any, silent: boolean): boolean {
 }
 
 function markTokens(open: any, close: any): void {
+  // The editor parses markdown-it's HTML, and `parseHTML` matches `span.md-spoiler`;
+  // without the class the mark is dropped on load and an edit loses the `||` (#4vfadeem).
+  open.attrSet("class", "md-spoiler");
   open.type = "mark_open";
   open.tag = "span";
   open.nesting = 1;
@@ -182,7 +185,10 @@ function spoilerRanges(doc: PMNode): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
   doc.descendants((node, pos) => {
     if (!node.marks.some((mark) => mark.type.name === "spoiler")) return;
-    ranges.push([pos, pos + node.nodeSize]);
+    const last = ranges[ranges.length - 1];
+    // One range per mark: adjacent text nodes (a spoiler holding `**bold**`) reveal together.
+    if (last && last[1] === pos) last[1] = pos + node.nodeSize;
+    else ranges.push([pos, pos + node.nodeSize]);
   });
   return ranges;
 }
@@ -226,10 +232,14 @@ function spoilerRevealPlugin(): Plugin<RevealState> {
         const decorations = value.ranges.map(([from, to]) => {
           const revealed =
             (end > from && start < to) || value.revealed.some(([a, b]) => from < b && to > a);
+          // The decoration wraps the text inside the mark's span, so the state goes there:
+          // hidden gets a button role and a label instead of the words; revealed drops both so
+          // the words are the accessible text, and the class styles the inner span.
+          if (revealed) return Decoration.inline(from, to, { class: "is-revealed" });
           return Decoration.inline(from, to, {
-            class: revealed ? "is-revealed" : undefined,
-            "aria-expanded": revealed ? "true" : "false",
-            "aria-label": revealed ? t("format.spoilerRevealed") : undefined,
+            role: "button",
+            "aria-expanded": "false",
+            "aria-label": t("format.spoilerHidden"),
           });
         });
         return DecorationSet.create(state.doc, decorations);
@@ -238,16 +248,6 @@ function spoilerRevealPlugin(): Plugin<RevealState> {
         const range = spoilerRangeAt(view.state, pos);
         if (!range) return false;
         view.dispatch(view.state.tr.setMeta(revealKey, range));
-        return true;
-      },
-      handleKeyDown(view, event) {
-        if (event.key !== "Enter" && event.key !== " ") return false;
-        const target = event.target as HTMLElement | null;
-        if (!target?.classList.contains("md-spoiler")) return false;
-        const range = spoilerRangeAt(view.state, view.posAtDOM(target, 0));
-        if (!range) return false;
-        view.dispatch(view.state.tr.setMeta(revealKey, range));
-        event.preventDefault();
         return true;
       },
     },
@@ -264,17 +264,7 @@ export const Spoiler = Mark.create({
   },
 
   renderHTML({ HTMLAttributes }) {
-    return [
-      "span",
-      mergeAttributes(HTMLAttributes, {
-        class: "md-spoiler",
-        role: "button",
-        tabindex: "0",
-        "aria-expanded": "false",
-        "aria-label": t("format.spoilerHidden"),
-      }),
-      0,
-    ];
+    return ["span", mergeAttributes(HTMLAttributes, { class: "md-spoiler" }), 0];
   },
 
   addProseMirrorPlugins() {

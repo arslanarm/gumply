@@ -4410,12 +4410,16 @@ input {
   color: transparent;
 }
 
-.ProseMirror .md-spoiler.is-revealed,
-.ProseMirror .md-spoiler:focus-visible {
-  color: inherit;
+/* The reveal decoration wraps the text inside the mark's span, so the state is styled there. */
+.ProseMirror .md-spoiler .is-revealed {
+  color: var(--text);
   background: transparent;
   text-decoration: underline dotted var(--muted);
   text-underline-offset: 2px;
+}
+
+.ProseMirror .md-spoiler:has(.is-revealed) {
+  background: transparent;
 }
 
 /* Forced colours can't rely on a colour mask: show the words with a visible marker instead. */
@@ -4426,7 +4430,7 @@ input {
     text-decoration: underline dashed;
   }
 
-  .ProseMirror .md-spoiler.is-revealed {
+  .ProseMirror .md-spoiler .is-revealed {
     text-decoration: none;
   }
 }
