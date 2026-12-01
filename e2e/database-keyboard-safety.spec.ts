@@ -38,6 +38,13 @@ const PEOPLE = {
   'People/Bo.md': '---\nrole: Pilot\nage: 41\n---\nBo\n',
 };
 
+const MULTI = {
+  'People.base':
+    'gumply:\n  rows: People\nfilters:\n  and:\n    - file.folder == "People"\nproperties:\n  note.labels:\n    gumplyType: multiselect\n    gumplyOptions:\n      - value: Red\n        color: red\n      - value: Blue\n        color: blue\nviews:\n  - type: table\n    name: Table\n    order:\n      - file.name\n      - labels\n',
+  'People/Ann.md': '---\nlabels:\n  - Blue\n---\nAnn\n',
+  'People/Bo.md': '---\nrole: Pilot\n---\nBo\n',
+};
+
 async function openPeople(page: Page, names: string[]) {
   await page.goto('/');
   await page.getByTestId('page-item-People.base').click();
@@ -227,4 +234,77 @@ test('Tab inside a datetime cell\'s date picker moves inside the picker and reac
   // Nothing left the cell meanwhile: its editor is still open, and the value is as it was.
   await expect(editor).toBeVisible();
   expect(await read('People/Ann.md')).toContain('due: 2026-03-02T10:30\n');
+});
+
+test('a Multi-select opened by a click writes nothing on Enter; an arrow move or a typed filter still toggles (finding 1)', async ({ page, request, vault }) => {
+  void vault;
+  await writeVault(request, MULTI);
+  await openPeople(page, ['Ann', 'Bo']);
+  const picker = page.getByTestId('base-select-picker');
+  const search = page.getByTestId('base-select-search');
+  const cellOf = (rowId: string) => page.getByTestId(`base-row-${rowId}`).locator('[data-grid-col]').nth(1);
+  const open = async (rowId: string) => {
+    await cellOf(rowId).click();
+    await expect(picker).toBeVisible();
+    await expect(search).toBeFocused();
+  };
+  // A write would land within a few hundred ms (a save or a blur commit): read after a pause.
+  const settled = async () => page.waitForTimeout(600);
+
+  // The row with a value: the picker opens on Blue, its first selected value.
+  await open('People/Ann');
+  const active = (await search.getAttribute('aria-activedescendant'))!;
+  await expect(page.locator(`[id="${active}"]`)).toHaveText('Blue');
+  // Click then Enter only closes it; the file's bytes are unchanged.
+  await search.press('Enter');
+  await expect(picker).toHaveCount(0);
+  await settled();
+  expect(await read('People/Ann.md')).toBe(MULTI['People/Ann.md']);
+
+  // Click, Enter, Enter: the first closes, the second reopens the editor; still no write.
+  await open('People/Ann');
+  await search.press('Enter');
+  await expect(picker).toHaveCount(0);
+  await page.keyboard.press('Enter');
+  await expect(picker).toBeVisible();
+  await expect(search).toBeFocused();
+  await search.press('Escape');
+  await expect(picker).toHaveCount(0);
+  await settled();
+  expect(await read('People/Ann.md')).toBe(MULTI['People/Ann.md']);
+
+  // The row without a value: the same, open on the first option.
+  await open('People/Bo');
+  const first = (await search.getAttribute('aria-activedescendant'))!;
+  await expect(page.locator(`[id="${first}"]`)).toHaveText('Red');
+  await search.press('Enter');
+  await expect(picker).toHaveCount(0);
+  await settled();
+  expect(await read('People/Bo.md')).toBe(MULTI['People/Bo.md']);
+
+  await open('People/Bo');
+  await search.press('Enter');
+  await expect(picker).toHaveCount(0);
+  await page.keyboard.press('Enter');
+  await expect(picker).toBeVisible();
+  await expect(search).toBeFocused();
+  await search.press('Escape');
+  await expect(picker).toHaveCount(0);
+  await settled();
+  expect(await read('People/Bo.md')).toBe(MULTI['People/Bo.md']);
+
+  // A deliberate arrow move, then Enter, still toggles: Bo gains Blue.
+  await open('People/Bo');
+  await search.press('ArrowDown');
+  await search.press('Enter');
+  await expect.poll(() => read('People/Bo.md')).toContain('Blue');
+  await search.press('Escape');
+  await expect(picker).toHaveCount(0);
+
+  // A typed filter, then Enter, still toggles: Bo gains Red.
+  await open('People/Bo');
+  await search.pressSequentially('Re');
+  await search.press('Enter');
+  await expect.poll(() => read('People/Bo.md')).toContain('Red');
+  await search.press('Escape');
 });

@@ -51,12 +51,16 @@ export function SelectPicker(props: {
   const multi = props.settings.kind === "multiselect";
   const current = selectedValues(props.value);
   // A picker opened by a click starts on the cell's value, so Enter there keeps it (no extra render).
-  const initialHighlight =
-    !multi && props.startAtCurrent && (props.initialQuery ?? "").trim() === ""
-      ? Math.max(0, props.settings.options.findIndex((option) => option.value === current[0]))
-      : 0;
+  // A Multi-select opens on its first selected value too; Enter there only closes it (see `navigated`).
+  const startsAtCurrent = props.startAtCurrent === true && (props.initialQuery ?? "").trim() === "";
+  const initialHighlight = startsAtCurrent
+    ? Math.max(0, props.settings.options.findIndex((option) => option.value === current[0]))
+    : 0;
   const [query, setQuery] = useState(props.initialQuery ?? "");
   const [highlight, setHighlight] = useState(initialHighlight);
+  // A deliberate move (arrows) or a typed filter, after which Enter picks: a Multi-select opened by a click
+  // keeps the single-Select rule until then (an Enter right after the click only closes it, writing nothing).
+  const [navigated, setNavigated] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   // A combobox (the search) that controls the listbox: a screen reader hears the options and the highlighted one
   // wherever the picker sits in the page (it is in a portal).
@@ -212,18 +216,28 @@ export function SelectPicker(props: {
         onChange={(event) => {
           setQuery(event.target.value);
           setHighlight(0);
+          setNavigated(true);
         }}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === "ArrowDown") {
             event.preventDefault();
+            setNavigated(true);
             setHighlight((at) => Math.min(at + 1, Math.max(shown.length - 1, 0)));
           } else if (event.key === "ArrowUp") {
             event.preventDefault();
+            setNavigated(true);
             setHighlight((at) => Math.max(at - 1, 0));
           } else if (event.key === "Enter" && !event.ctrlKey && !event.metaKey) {
             // (Ctrl/Cmd+Enter goes on to the cell: it closes the picker and opens the row, #qchedmun R5.)
             event.preventDefault();
+            // A Multi-select opened by a click applies the single-Select rule: Enter right after opening
+            // only closes it, so the click can't add or remove a value (#1.0 hunt finding 1). A deliberate
+            // arrow move or a typed filter opts into picking.
+            if (multi && startsAtCurrent && !navigated && trimmed === "") {
+              props.onClose();
+              return;
+            }
             // The highlighted match first (typing "C" and Enter picks "Cook"); a new option only when nothing
             // matches. Adding next to a match is the "Add “…”" item.
             if (shown[highlight]) void pick(shown[highlight]!.value, true);
