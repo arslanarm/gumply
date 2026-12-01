@@ -216,7 +216,7 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
     }
   });
 
-  test('mid-line vertical arrows next to a gallery never lose an image when the user types', async ({ page, request, vault }) => {
+  test('mid-line vertical arrows select the block and typing lands after it', async ({ page, request, vault }) => {
     void vault;
     const file = path.join(E2E_VAULT, 'Keys3.md');
     const BODY = [
@@ -247,8 +247,8 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
     const bottom = editor.getByText('Bottom line here.', { exact: true });
     await expect(galleries).toHaveCount(2);
 
-    // Vertical motion from the middle of a line would land on a hidden gallery image;
-    // it must select the whole block instead, and typing must leave the file alone.
+    // Vertical motion from the middle of a line selects the whole gallery; typing
+    // goes into the textblock after it, never into the block.
     await top.click();
     await page.keyboard.press('Home');
     for (let i = 0; i < 4; i += 1) await page.keyboard.press('ArrowRight');
@@ -256,7 +256,14 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
     await expect(galleries.nth(0), 'ArrowDown mid-line selects the gallery').toHaveClass(/is-selected/);
     expect(await fs.readFile(file, 'utf8'), 'ArrowDown mid-line writes nothing').toBe(BODY);
     await page.keyboard.type('x');
-    expect(await fs.readFile(file, 'utf8'), 'typing on the selected gallery writes nothing').toBe(BODY);
+    await saved(page);
+    let text = await fs.readFile(file, 'utf8');
+    expect(text).toContain('> [!gallery] Wall');
+    for (const name of ['green.png', 'red.png', 'blue.png']) expect(text, `${name} survives typing`).toContain(`![[${name}]]`);
+    expect(text).toContain('xMiddle line here.');
+    await page.keyboard.press('Control+z');
+    await saved(page);
+    expect(await fs.readFile(file, 'utf8'), 'undo restores the exact bytes').toBe(BODY);
 
     await bottom.click();
     await page.keyboard.press('Home');
@@ -265,10 +272,17 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
     await expect(galleries.nth(1), 'ArrowUp mid-line selects the gallery').toHaveClass(/is-selected/);
     expect(await fs.readFile(file, 'utf8'), 'ArrowUp mid-line writes nothing').toBe(BODY);
     await page.keyboard.type('y');
-    expect(await fs.readFile(file, 'utf8'), 'typing on the selected gallery writes nothing').toBe(BODY);
+    await saved(page);
+    text = await fs.readFile(file, 'utf8');
+    expect(text).toContain('> [!gallery] Second');
+    expect(text).toContain('![[gold.png]]');
+    expect(text).toContain('yBottom line here.');
+    await page.keyboard.press('Control+z');
+    await saved(page);
+    expect(await fs.readFile(file, 'utf8'), 'undo restores the exact bytes').toBe(BODY);
   });
 
-  test('a list edge and the carousel never lift an image out, and Delete on a selected block keeps it', async ({ page, request, vault }) => {
+  test('Delete removes a selected block whole, and edges never lift an image out', async ({ page, request, vault }) => {
     void vault;
     const file = path.join(E2E_VAULT, 'Keys2.md');
     const BODY = [
@@ -332,24 +346,29 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
       expect(await fs.readFile(file, 'utf8'), `${key} at this edge writes nothing`).toBe(BODY);
     }
 
-    // "Arrow onto it, then Delete": the block is selected, and Delete must not
-    // remove it or take an image out.
-    const selectedThenDelete: Array<[typeof top, string, string, typeof wall]> = [
-      [top, 'End', 'ArrowRight', wall],
-      [middle, 'End', 'ArrowDown', carousel],
-      [bottom, 'Home', 'ArrowUp', carousel],
+    // Delete/Backspace on a selected block removes the whole block in one step,
+    // never a single image; undo restores the exact bytes.
+    const deletes: Array<[typeof top, string, string, typeof wall, string]> = [
+      [top, 'End', 'ArrowRight', wall, '> [!gallery] Wall'],
+      [bottom, 'Home', 'ArrowUp', carousel, '> [!carousel] Strip'],
     ];
-    for (const [line, edge, arrow, block] of selectedThenDelete) {
+    for (const [line, edge, arrow, block, marker] of deletes) {
       await line.click();
       await page.keyboard.press(edge);
       await page.keyboard.press(arrow);
       await expect(block, `${arrow} selects the block`).toHaveClass(/is-selected/);
       await page.keyboard.press('Delete');
-      expect(await fs.readFile(file, 'utf8'), `Delete on the selected block writes nothing`).toBe(BODY);
+      await saved(page);
+      const removed = await fs.readFile(file, 'utf8');
+      expect(removed, 'the whole block is gone').not.toContain(marker);
+      expect(removed, 'the rest of the page is untouched').toContain('Para A.');
+      await page.keyboard.press('Control+z');
+      await saved(page);
+      expect(await fs.readFile(file, 'utf8'), 'undo restores the exact bytes').toBe(BODY);
     }
 
-    // Vertical motion next to the carousel selects the carousel itself (it used to
-    // jump the caret to the top of the page), and typing leaves the file alone.
+    // Vertical motion next to the carousel selects the carousel itself (not the top
+    // of the page), and typing goes into the textblock after it.
     await middle.click();
     await page.keyboard.press('Home');
     for (let i = 0; i < 5; i += 1) await page.keyboard.press('ArrowRight');
@@ -357,21 +376,108 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
     await expect(carousel, 'ArrowDown mid-line selects the carousel').toHaveClass(/is-selected/);
     expect(await fs.readFile(file, 'utf8'), 'ArrowDown next to the carousel writes nothing').toBe(BODY);
     await page.keyboard.type('z');
-    expect(await fs.readFile(file, 'utf8'), 'typing on the selected carousel writes nothing').toBe(BODY);
-
-    await bottom.click();
-    await page.keyboard.press('Home');
-    for (let i = 0; i < 4; i += 1) await page.keyboard.press('ArrowRight');
-    await page.keyboard.press('ArrowUp');
-    await expect(carousel, 'ArrowUp mid-line selects the carousel').toHaveClass(/is-selected/);
-    expect(await fs.readFile(file, 'utf8'), 'ArrowUp next to the carousel writes nothing').toBe(BODY);
-    await page.keyboard.type('w');
-    expect(await fs.readFile(file, 'utf8'), 'typing on the selected carousel writes nothing').toBe(BODY);
+    await saved(page);
+    let text = await fs.readFile(file, 'utf8');
+    expect(text).toContain('> [!carousel] Strip');
+    expect(text).toContain('![[gold.png]]');
+    expect(text).toContain('zBottom line here.');
+    await page.keyboard.press('Control+z');
+    await saved(page);
+    expect(await fs.readFile(file, 'utf8')).toBe(BODY);
 
     // Shift+ArrowDown still extends a text selection; it must not turn into a block selection.
     await top.click();
     await page.keyboard.press('End');
     await page.keyboard.press('Shift+ArrowDown');
     await expect(wall, 'Shift+ArrowDown leaves the text selection').not.toHaveClass(/is-selected/);
+  });
+
+  test('vertical take-over only happens on the visual edge line', async ({ page, request, vault }) => {
+    void vault;
+    const file = path.join(E2E_VAULT, 'Keys5.md');
+    const alpha = `Alpha ${'word '.repeat(70)}end Alpha.`;
+    const bravo = `Bravo ${'word '.repeat(70)}end Bravo.`;
+    const charlie = `Charlie ${'word '.repeat(70)}end Charlie.`;
+    const BODY = [
+      '# Keys 5',
+      '',
+      alpha,
+      '',
+      '> [!carousel] Strip',
+      '> ![[gold.png]]',
+      '',
+      bravo,
+      '',
+      '> [!gallery] Wall',
+      '> ![[green.png]]',
+      '',
+      charlie,
+      '',
+      '- item one',
+      '- item two',
+      '',
+      '> [!gallery] Second',
+      '> ![[gold.png]]',
+      '',
+      'End line.',
+      '',
+    ].join('\n');
+    await page.setViewportSize({ width: 560, height: 900 });
+    await fs.writeFile(file, BODY);
+    for (const name of ['green.png', 'gold.png']) await fs.writeFile(path.join(E2E_VAULT, name), PNG);
+    await expect.poll(async () => (await api.listPages(request)).map((meta) => meta.id)).toContain('Keys5');
+    await page.goto('/#/Keys5');
+    const editor = page.getByTestId('editor-content');
+    const galleries = editor.locator('[data-gumply-image-block="gallery"]');
+    const carousel = editor.locator('[data-gumply-image-block="carousel"]');
+    const wall = galleries.nth(0);
+    const second = galleries.nth(1);
+    const longA = editor.getByText(/^Alpha /);
+    const longC = editor.getByText(/^Charlie /);
+    const itemOne = editor.getByText('item one', { exact: true });
+    const selectionText = () =>
+      page.evaluate(() => {
+        const selection = window.getSelection();
+        const node = selection?.anchorNode;
+        if (!node) return '';
+        const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as HTMLElement);
+        return element?.textContent ?? '';
+      });
+
+    // A 2-item list above a gallery: ArrowDown from item one stays in the list.
+    await itemOne.click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowDown');
+    await expect.poll(selectionText, 'ArrowDown reaches item two').toContain('item two');
+    await expect(second, 'ArrowDown does not skip to the gallery').not.toHaveClass(/is-selected/);
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowDown');
+    await expect(second, 'the second ArrowDown selects the gallery').toHaveClass(/is-selected/);
+
+    // A wrapped paragraph above a carousel: only the visual last line selects it.
+    await longA.scrollIntoViewIfNeeded();
+    const boxA = await longA.boundingBox();
+    expect(boxA).not.toBeNull();
+    await longA.click({ position: { x: 20, y: 8 } });
+    await expect.poll(selectionText, 'the caret is in the paragraph').toContain('Alpha');
+    await page.keyboard.press('ArrowDown');
+    await expect(carousel, 'ArrowDown inside the paragraph does not skip it').not.toHaveClass(/is-selected/);
+    await expect.poll(selectionText).toContain('Alpha');
+    await longA.click({ position: { x: 20, y: boxA!.height - 8 } });
+    await page.keyboard.press('ArrowDown');
+    await expect(carousel, 'ArrowDown on the last line selects the carousel').toHaveClass(/is-selected/);
+
+    // A wrapped paragraph below a gallery: only the visual first line selects it.
+    await longC.scrollIntoViewIfNeeded();
+    const boxC = await longC.boundingBox();
+    expect(boxC).not.toBeNull();
+    await longC.click({ position: { x: 20, y: boxC!.height - 8 } });
+    await expect.poll(selectionText, 'the caret is in the lower paragraph').toContain('Charlie');
+    await page.keyboard.press('ArrowUp');
+    await expect(wall, 'ArrowUp inside the paragraph does not skip it').not.toHaveClass(/is-selected/);
+    await expect.poll(selectionText).toContain('Charlie');
+    await longC.click({ position: { x: 20, y: 8 } });
+    await page.keyboard.press('ArrowUp');
+    await expect(wall, 'ArrowUp on the first line selects the gallery').toHaveClass(/is-selected/);
   });
 });

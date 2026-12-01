@@ -10,7 +10,7 @@
  */
 import { createDocument, Node, type Editor } from "@tiptap/core";
 import { ReactNodeViewRenderer } from "@tiptap/react";
-import { NodeSelection, Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
+import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import type { Node as PMNode, ResolvedPos, Schema } from "@tiptap/pm/model";
 import { ImageCarouselView } from "../../components/ImageCarouselView.js";
@@ -69,9 +69,10 @@ export function keptImageBlockSource(editor: Editor | undefined, node: PMNode, k
  *   content to a NodeSelection of the whole block, so a hidden image (or an
  *   image child) can never stay selected;
  * - `handleKeyDown` catches an image block next to a paragraph or list: a
- *   vertical arrow selects the block, and Delete/Backspace select it instead
- *   of editing it. A selected block is only removed from the gutter menu, so
- *   Delete/Backspace and typing on it leave the file unchanged.
+ *   vertical arrow selects the block (from its visual last/first line), and
+ *   Delete/Backspace select it instead of editing it. A selected block is
+ *   removed whole by Delete/Backspace; typing never replaces it — the text
+ *   goes into the textblock after it.
  */
 const IMAGE_BLOCKS = new Set(["gallery", "carousel"]);
 
@@ -85,6 +86,24 @@ function atEndOfTopBlock($pos: ResolvedPos): boolean {
 
 function atStartOfTopBlock($pos: ResolvedPos): boolean {
   if (!$pos.parent.isTextblock || $pos.parentOffset !== 0) return false;
+  for (let depth = $pos.depth - 1; depth >= 1; depth -= 1) {
+    if ($pos.index(depth) !== 0) return false;
+  }
+  return true;
+}
+
+/** Whether the caret's textblock is the last one inside its top-level block. */
+function isLastTextblock($pos: ResolvedPos): boolean {
+  if (!$pos.parent.isTextblock) return false;
+  for (let depth = $pos.depth - 1; depth >= 1; depth -= 1) {
+    if ($pos.index(depth) !== $pos.node(depth).childCount - 1) return false;
+  }
+  return true;
+}
+
+/** Whether the caret's textblock is the first one inside its top-level block. */
+function isFirstTextblock($pos: ResolvedPos): boolean {
+  if (!$pos.parent.isTextblock) return false;
   for (let depth = $pos.depth - 1; depth >= 1; depth -= 1) {
     if ($pos.index(depth) !== 0) return false;
   }
@@ -145,8 +164,33 @@ function guardImageBlockSelection(state: EditorState): Transaction | null {
   return null;
 }
 
-function isSelectedImageBlock(selection: EditorState["selection"]): boolean {
+function isSelectedImageBlock(selection: EditorState["selection"]): selection is NodeSelection {
   return selection instanceof NodeSelection && IMAGE_BLOCKS.has(selection.node.type.name);
+}
+
+/**
+ * Typing on a selected gallery/carousel never replaces it: the text goes into
+ * the textblock right after the block, creating an empty paragraph if the next
+ * node is not one.
+ */
+function insertTextAfterSelectedBlock(view: EditorView, text: string): boolean {
+  const selection = view.state.selection;
+  if (!isSelectedImageBlock(selection) || !text) return isSelectedImageBlock(selection);
+  const { schema } = view.state;
+  const after = selection.from + selection.node.nodeSize;
+  const nodeAfter = view.state.doc.resolve(after).nodeAfter;
+  const tr = view.state.tr;
+  if (nodeAfter?.isTextblock) {
+    tr.insertText(text, after + 1);
+    tr.setSelection(TextSelection.create(tr.doc, after + 1 + text.length));
+  } else {
+    const paragraph = schema.nodes.paragraph;
+    if (!paragraph) return false;
+    tr.insert(after, paragraph.create(null, schema.text(text)));
+    tr.setSelection(TextSelection.create(tr.doc, after + 1 + text.length));
+  }
+  view.dispatch(tr.scrollIntoView());
+  return true;
 }
 
 function imageBlockKeyboardPlugin(): Plugin {
@@ -163,20 +207,28 @@ function imageBlockKeyboardPlugin(): Plugin {
       handleKeyDown(view, event) {
         const { key } = event;
         const selection = view.state.selection;
-        // A selected block is only removed from the gutter menu: Delete/Backspace
-        // and typing must never replace it or take an image out of it.
+        // A selected block: Delete/Backspace remove the whole block in one undo
+        // step (the default); typing never replaces it — the text goes after it.
         if (isSelectedImageBlock(selection)) {
-          if (key === "Delete" || key === "Backspace") return true;
-          if (key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) return true;
+          if (key === "Delete" || key === "Backspace") return false;
+          if (key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing) {
+            return insertTextAfterSelectedBlock(view, key);
+          }
           return false;
         }
         if (!["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp", "Delete", "Backspace"].includes(key)) return false;
         // Shift+arrows extend a text selection; never swallow that.
         if (event.shiftKey && key.startsWith("Arrow")) return false;
-        // Vertical motion next to an image block selects the block: no jump to the
-        // page top, and no invisible image for the next key to edit.
+        // Vertical motion next to an image block selects the block, but only from the
+        // visual last/first line of the last/first textblock touching it; anywhere
+        // else ProseMirror moves normally (inside a list or a wrapped paragraph).
         if (key === "ArrowDown" || key === "ArrowUp") {
-          const adjacent = adjacentImageBlock(view.state, key === "ArrowDown" ? 1 : -1);
+          const $from = view.state.selection.$from;
+          const direction = key === "ArrowDown" ? 1 : -1;
+          const onEdgeLine = direction > 0
+            ? isLastTextblock($from) && view.endOfTextblock("down")
+            : isFirstTextblock($from) && view.endOfTextblock("up");
+          const adjacent = onEdgeLine ? adjacentImageBlock(view.state, direction) : null;
           if (adjacent !== null) return select(view, adjacent);
         }
         const edges = imageBlockAtCaret(view.state);
@@ -190,8 +242,23 @@ function imageBlockKeyboardPlugin(): Plugin {
         if (key === "Backspace" && edges.before !== null) return select(view, edges.before);
         return false;
       },
-      handleTextInput(view) {
-        return isSelectedImageBlock(view.state.selection);
+      handleTextInput(view, _from, _to, text) {
+        return insertTextAfterSelectedBlock(view, text);
+      },
+      handlePaste(view, _event, slice) {
+        const selection = view.state.selection;
+        if (!isSelectedImageBlock(selection)) return false;
+        // Paste never replaces the block either: the content lands after it.
+        const after = selection.from + selection.node.nodeSize;
+        view.dispatch(view.state.tr.insert(after, slice.content).scrollIntoView());
+        return true;
+      },
+      handleDOMEvents: {
+        // IME/composition on a selected block must not replace it; the text can be
+        // typed after selecting text or a block instead.
+        compositionstart(view) {
+          return isSelectedImageBlock(view.state.selection);
+        },
       },
     },
   });
