@@ -60,6 +60,38 @@ test.describe('a mark on punctuation alone never writes a lone delimiter', () =>
   }
 });
 
+const UNPAIRABLE: Array<[string, string, number, string, string]> = [
+  ['ellipsis with a spoiler', 'word…\n', 1, 'spoiler', 'word…\n'],
+  ['em dash with bold', 'word—\n', 1, 'bold', 'word—\n'],
+  ['Russian closing quote with a spoiler', '«цитата»\n', 1, 'spoiler', '«цитата»\n'],
+  ['euro sign with italic', 'price5€\n', 1, 'italic', 'price5€\n'],
+  ['emoji with a spoiler (surrogate pair stays whole)', 'word😀\n', 1, 'spoiler', 'word😀\n'],
+  ['a run of punctuation with a spoiler', 'word?!\n', 2, 'spoiler', 'word?!\n'],
+];
+
+test.describe('a mark on Unicode punctuation, a symbol or an emoji never writes a lone delimiter', () => {
+  for (const [name, source, presses, mark, expected] of UNPAIRABLE) {
+    test(name, async ({ page, request, vault }) => {
+      void vault;
+      await open(page, request, source);
+      const body = page.getByTestId('editor-content');
+      await body.locator('p').first().click();
+      await page.keyboard.press('End');
+      for (let i = 0; i < presses; i += 1) await page.keyboard.press('Shift+ArrowLeft');
+      const button = page.getByTestId(`format-${mark}`);
+      await expect(button).toBeVisible();
+      await button.click();
+      // The dropped mark serializes to the same text, so autosave may not write; the emoji case
+      // must keep the exact bytes after a reload.
+      await expect.poll(() => fs.readFile(file(), 'utf8')).toBe(expected);
+      await page.reload();
+      await expect(body).toBeVisible();
+      expect(await fs.readFile(file(), 'utf8')).toBe(expected);
+      if (name.startsWith('emoji')) await expect(body).toContainText('😀');
+    });
+  }
+});
+
 test('typing at the end of a spoiler starts plain text (#tzw8mjnd P3)', async ({ page, request, vault }) => {
   void vault;
   await open(page, request, 'Intro ||hidden||\n');

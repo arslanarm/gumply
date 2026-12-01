@@ -15,48 +15,74 @@ import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
 /** Marks whose delimiting rule is flanking-sensitive; a code span's backticks are not. */
 const FLANKED_MARKS = new Set(["bold", "italic", "strike", "highlight", "spoiler"]);
 
-const PUNCTUATION = /[!-/:-@[-`{-~]/;
+/** markdown-it's punctuation class, plus symbols (which includes emoji) and pictographs. */
+const NON_WORD = /[\p{P}\p{S}\p{Extended_Pictographic}]/u;
+const WORD = /[\p{L}\p{N}]/u;
 
-function unpairableMarks(node: PMNode, index: number, parent: PMNode): Set<string> {
-  const drop = new Set<string>();
-  if (!node.isText || node.text?.length !== 1 || !PUNCTUATION.test(node.text)) return drop;
-  const previous = index > 0 ? parent.child(index - 1) : null;
-  const next = index + 1 < parent.childCount ? parent.child(index + 1) : null;
-  const before = previous?.isText ? previous.text!.slice(-1) : "";
-  if (!/[\p{L}\p{N}]/u.test(before)) return drop;
-  for (const mark of node.marks) {
-    if (!FLANKED_MARKS.has(mark.type.name)) continue;
-    // Only a mark whose whole range is this one character is unpairable; a mark continuing into
-    // a neighbouring node is left to the normal serializer.
-    const continuesBefore = previous?.marks.some((other) => other.eq(mark)) ?? false;
-    const continuesAfter = next?.marks.some((other) => other.eq(mark)) ?? false;
-    if (!continuesBefore && !continuesAfter) drop.add(mark.type.name);
+/** The first/last code point of a string (surrogate pairs stay whole). */
+const codepoints = (text: string) => [...text];
+
+/**
+ * Marks to drop on each text child: a mark whose run begins right after a word with a
+ * punctuation/symbol character cannot be opened by CommonMark (`word?`, `word😀`, `word?!`). The
+ * trim also shifts delimiters by UTF-16 code units, which splits an astral character, so any such
+ * run drops the mark and keeps the text. Marks at a line start or after a space are valid and stay.
+ */
+function dropPlan(children: readonly PMNode[]): Map<number, Set<string>> {
+  const drops = new Map<number, Set<string>>();
+  const drop = (index: number, name: string) => {
+    const set = drops.get(index) ?? new Set<string>();
+    set.add(name);
+    drops.set(index, set);
+  };
+  for (let index = 0; index < children.length; index += 1) {
+    const child = children[index]!;
+    if (!child.isText) continue;
+    for (const mark of child.marks) {
+      if (!FLANKED_MARKS.has(mark.type.name)) continue;
+      let start = index;
+      while (start > 0) {
+        const previous = children[start - 1]!;
+        if (!previous.isText || !previous.marks.some((other) => other.eq(mark))) break;
+        start -= 1;
+      }
+      const previous = start > 0 ? children[start - 1] : null;
+      const before = previous?.isText ? codepoints(previous.text!).at(-1) ?? "" : "";
+      if (!WORD.test(before)) continue;
+      const first = codepoints(children[start]!.text ?? "")[0] ?? "";
+      if (!NON_WORD.test(first)) continue;
+      // The whole run this mark covers loses the mark; the characters stay as typed.
+      for (let end = start; end < children.length; end += 1) {
+        const current = children[end]!;
+        if (!current.isText || !current.marks.some((other) => other.eq(mark))) break;
+        drop(end, mark.type.name);
+      }
+    }
   }
-  return drop;
+  return drops;
 }
 
 function sanitizeNode(node: PMNode): PMNode {
   if (node.isText) return node;
-  let changed = false;
   const children: PMNode[] = [];
-  node.forEach((child, _offset, index) => {
-    if (child.isText) {
-      const drop = unpairableMarks(child, index, node);
-      if (drop.size === 0) {
-        children.push(child);
-        return;
-      }
-      changed = true;
-      const marks = child.marks.filter((mark) => !drop.has(mark.type.name));
-      children.push(node.type.schema.text(child.text ?? "", marks));
-      return;
+  node.forEach((child) => children.push(child));
+  const drops = dropPlan(children);
+  let changed = false;
+  const cleaned = children.map((child, index) => {
+    const dropped = drops.get(index);
+    if (!child.isText || !dropped || dropped.size === 0) {
+      const next = child.isText ? child : sanitizeNode(child);
+      if (next !== child) changed = true;
+      return next;
     }
-    const clean = sanitizeNode(child);
-    if (clean !== child) changed = true;
-    children.push(clean);
+    changed = true;
+    return node.type.schema.text(
+      child.text ?? "",
+      child.marks.filter((mark) => !dropped.has(mark.type.name)),
+    );
   });
   if (!changed) return node;
-  return node.copy(Fragment.fromArray(children));
+  return node.copy(Fragment.fromArray(cleaned));
 }
 
 /** A copy of the document for serialization only, with unpairable punctuation marks dropped. */
