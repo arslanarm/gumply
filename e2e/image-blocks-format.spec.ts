@@ -248,28 +248,24 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
     await expect(galleries).toHaveCount(2);
 
     // Vertical motion from the middle of a line would land on a hidden gallery image;
-    // typing there must never remove or split the block.
+    // it must select the whole block instead, and typing must leave the file alone.
     await top.click();
     await page.keyboard.press('Home');
     for (let i = 0; i < 4; i += 1) await page.keyboard.press('ArrowRight');
     await page.keyboard.press('ArrowDown');
+    await expect(galleries.nth(0), 'ArrowDown mid-line selects the gallery').toHaveClass(/is-selected/);
     expect(await fs.readFile(file, 'utf8'), 'ArrowDown mid-line writes nothing').toBe(BODY);
     await page.keyboard.type('x');
-    await saved(page);
-    let text = await fs.readFile(file, 'utf8');
-    expect(text).toContain('> [!gallery] Wall');
-    for (const name of ['green.png', 'red.png', 'blue.png']) expect(text, `${name} survives typing`).toContain(`![[${name}]]`);
-    expect(text.match(/> \[!gallery/g)?.length).toBe(2);
+    expect(await fs.readFile(file, 'utf8'), 'typing on the selected gallery writes nothing').toBe(BODY);
 
     await bottom.click();
     await page.keyboard.press('Home');
     for (let i = 0; i < 4; i += 1) await page.keyboard.press('ArrowRight');
     await page.keyboard.press('ArrowUp');
-    await saved(page);
-    text = await fs.readFile(file, 'utf8');
-    expect(text).toContain('> [!gallery] Second');
-    expect(text, 'gold.png survives typing').toContain('![[gold.png]]');
-    expect(text.match(/> \[!gallery/g)?.length).toBe(2);
+    await expect(galleries.nth(1), 'ArrowUp mid-line selects the gallery').toHaveClass(/is-selected/);
+    expect(await fs.readFile(file, 'utf8'), 'ArrowUp mid-line writes nothing').toBe(BODY);
+    await page.keyboard.type('y');
+    expect(await fs.readFile(file, 'utf8'), 'typing on the selected gallery writes nothing').toBe(BODY);
   });
 
   test('a list edge and the carousel never lift an image out, and Delete on a selected block keeps it', async ({ page, request, vault }) => {
@@ -351,6 +347,26 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
       await page.keyboard.press('Delete');
       expect(await fs.readFile(file, 'utf8'), `Delete on the selected block writes nothing`).toBe(BODY);
     }
+
+    // Vertical motion next to the carousel selects the carousel itself (it used to
+    // jump the caret to the top of the page), and typing leaves the file alone.
+    await middle.click();
+    await page.keyboard.press('Home');
+    for (let i = 0; i < 5; i += 1) await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowDown');
+    await expect(carousel, 'ArrowDown mid-line selects the carousel').toHaveClass(/is-selected/);
+    expect(await fs.readFile(file, 'utf8'), 'ArrowDown next to the carousel writes nothing').toBe(BODY);
+    await page.keyboard.type('z');
+    expect(await fs.readFile(file, 'utf8'), 'typing on the selected carousel writes nothing').toBe(BODY);
+
+    await bottom.click();
+    await page.keyboard.press('Home');
+    for (let i = 0; i < 4; i += 1) await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowUp');
+    await expect(carousel, 'ArrowUp mid-line selects the carousel').toHaveClass(/is-selected/);
+    expect(await fs.readFile(file, 'utf8'), 'ArrowUp next to the carousel writes nothing').toBe(BODY);
+    await page.keyboard.type('w');
+    expect(await fs.readFile(file, 'utf8'), 'typing on the selected carousel writes nothing').toBe(BODY);
 
     // Shift+ArrowDown still extends a text selection; it must not turn into a block selection.
     await top.click();

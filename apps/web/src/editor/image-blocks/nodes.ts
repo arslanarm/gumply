@@ -10,7 +10,7 @@
  */
 import { createDocument, Node, type Editor } from "@tiptap/core";
 import { ReactNodeViewRenderer } from "@tiptap/react";
-import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
+import { NodeSelection, Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import type { Node as PMNode, ResolvedPos, Schema } from "@tiptap/pm/model";
 import { ImageCarouselView } from "../../components/ImageCarouselView.js";
@@ -63,15 +63,15 @@ export function keptImageBlockSource(editor: Editor | undefined, node: PMNode, k
  * default keys can reach an image (or, in a gallery, the hidden source behind
  * the tiles) invisibly: an arrow from a neighbouring line rests a NodeSelection
  * on it, and the next Delete, Backspace or character then removes or replaces
- * an image. Two guards keep every key path safe:
+ * an image. The guards keep every key path safe:
  *
- * - an `appendTransaction` moves any selection that lands inside an image
- *   block to the nearest text, so a hidden image can never stay selected;
- * - `handleKeyDown` catches an image block next to a paragraph or list: at the
- *   edge the arrow selects the block, and Delete/Backspace select it instead
- *   of editing it; from mid-line a vertical arrow skips the block. Delete and
- *   Backspace on an already selected block also do nothing (the gutter menu
- *   removes it).
+ * - an `appendTransaction` maps any selection resting inside an image block's
+ *   content to a NodeSelection of the whole block, so a hidden image (or an
+ *   image child) can never stay selected;
+ * - `handleKeyDown` catches an image block next to a paragraph or list: a
+ *   vertical arrow selects the block, and Delete/Backspace select it instead
+ *   of editing it. A selected block is only removed from the gutter menu, so
+ *   Delete/Backspace and typing on it leave the file unchanged.
  */
 const IMAGE_BLOCKS = new Set(["gallery", "carousel"]);
 
@@ -140,13 +140,13 @@ function guardImageBlockSelection(state: EditorState): Transaction | null {
     if (!IMAGE_BLOCKS.has(node.type.name)) continue;
     // The whole block is a valid selection: the block is visibly selected.
     if (selection instanceof NodeSelection && selection.node === node) return null;
-    // An arrow's vertical motion can land on an image (hidden in a gallery): move
-    // to the nearest text instead, so typing and Delete never touch an image.
-    const near = TextSelection.near(state.doc.resolve($from.before(depth)), 1);
-    if (near instanceof TextSelection) return state.tr.setSelection(near);
     return state.tr.setSelection(NodeSelection.create(state.doc, $from.before(depth)));
   }
   return null;
+}
+
+function isSelectedImageBlock(selection: EditorState["selection"]): boolean {
+  return selection instanceof NodeSelection && IMAGE_BLOCKS.has(selection.node.type.name);
 }
 
 function imageBlockKeyboardPlugin(): Plugin {
@@ -162,36 +162,22 @@ function imageBlockKeyboardPlugin(): Plugin {
     props: {
       handleKeyDown(view, event) {
         const { key } = event;
+        const selection = view.state.selection;
+        // A selected block is only removed from the gutter menu: Delete/Backspace
+        // and typing must never replace it or take an image out of it.
+        if (isSelectedImageBlock(selection)) {
+          if (key === "Delete" || key === "Backspace") return true;
+          if (key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) return true;
+          return false;
+        }
         if (!["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp", "Delete", "Backspace"].includes(key)) return false;
         // Shift+arrows extend a text selection; never swallow that.
         if (event.shiftKey && key.startsWith("Arrow")) return false;
-        const selection = view.state.selection;
-        // A selected block is only removed from the gutter menu: Delete/Backspace
-        // must never take an image out of it.
-        if (selection instanceof NodeSelection && IMAGE_BLOCKS.has(selection.node.type.name)) {
-          if (key === "Delete" || key === "Backspace") return true;
-          return false;
-        }
-        // Vertical motion next to an image block: at the edge it selects the block;
-        // from mid-line it skips the block into the nearest text, so typing there
-        // can never replace or split it.
+        // Vertical motion next to an image block selects the block: no jump to the
+        // page top, and no invisible image for the next key to edit.
         if (key === "ArrowDown" || key === "ArrowUp") {
-          const direction = key === "ArrowDown" ? 1 : -1;
-          const adjacent = adjacentImageBlock(view.state, direction);
-          if (adjacent !== null) {
-            const $from = view.state.selection.$from;
-            if (direction > 0 ? atEndOfTopBlock($from) : atStartOfTopBlock($from)) return select(view, adjacent);
-            const block = view.state.doc.nodeAt(adjacent);
-            if (block) {
-              const beyond = direction > 0 ? adjacent + block.nodeSize : adjacent;
-              const near = TextSelection.near(view.state.doc.resolve(beyond), direction);
-              if (near instanceof TextSelection) {
-                view.dispatch(view.state.tr.setSelection(near));
-                return true;
-              }
-            }
-            return select(view, adjacent);
-          }
+          const adjacent = adjacentImageBlock(view.state, key === "ArrowDown" ? 1 : -1);
+          if (adjacent !== null) return select(view, adjacent);
         }
         const edges = imageBlockAtCaret(view.state);
         if (edges.inside !== null) {
@@ -203,6 +189,9 @@ function imageBlockKeyboardPlugin(): Plugin {
         if (key === "Delete" && edges.after !== null) return select(view, edges.after);
         if (key === "Backspace" && edges.before !== null) return select(view, edges.before);
         return false;
+      },
+      handleTextInput(view) {
+        return isSelectedImageBlock(view.state.selection);
       },
     },
   });
