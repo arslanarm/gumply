@@ -141,6 +141,23 @@ describe("image blocks: Markdown (format v1.5, D50)", () => {
     expect(out(() => null, a, b)).toBe("> [!gallery]\n> ![[a.png]]\n\n> [!carousel]\n> ![[b.png]]");
   });
 
+  it("keeps a Markdown image's title when the block is edited", () => {
+    const imageSerialize = (
+      ImageBlock.config.addStorage as unknown as () => { markdown: { serialize(state: never, node: PMNode): void } }
+    )().markdown.serialize;
+    const titled = new MarkdownSerializer(
+      {
+        ...d,
+        image: imageSerialize as never,
+        gallery: ((state: never, node: PMNode) => serializeImageBlock(state, node)) as never,
+      },
+      defaultMarkdownSerializer.marks,
+    );
+    const img = schema.node("image", { src: "attachments/a.png", alt: "Caption", title: "A title" });
+    const node = schema.node("gallery", {}, [img]);
+    expect(titled.serialize(schema.node("doc", null, [node]))).toBe('> [!gallery]\n> ![Caption](attachments/a.png "A title")');
+  });
+
   it("holds image blocks only: a paragraph or text is not valid content", () => {
     const gallery = schema.nodes.gallery!;
     const paragraph = schema.nodes.paragraph!.create();

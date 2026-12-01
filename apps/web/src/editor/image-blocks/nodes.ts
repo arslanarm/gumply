@@ -11,6 +11,7 @@
 import { createDocument, Node, type Editor } from "@tiptap/core";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 import { ImageCarouselView } from "../../components/ImageCarouselView.js";
+import { imageBlockPastePlugin } from "./paste.js";
 import type { Node as PMNode, Schema } from "@tiptap/pm/model";
 import {
   GALLERY_ATTR,
@@ -88,6 +89,10 @@ function imageBlockNode(name: ImageBlockKind, view?: typeof ImageCarouselView) {
     },
 
     ...(view ? { addNodeView: () => ReactNodeViewRenderer(view) } : {}),
+
+    addProseMirrorPlugins() {
+      return [imageBlockPastePlugin(name)];
+    },
 
 
     addStorage() {

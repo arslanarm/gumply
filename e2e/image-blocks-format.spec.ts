@@ -83,3 +83,47 @@ test.describe('image blocks: the exact callout form only (format v1.5)', () => {
     expect(after).toContain('> [!Gallery]\n> ![[a.png]]');
   });
 });
+
+test.describe('image blocks: structural changes stay out (format v1.5)', () => {
+  test('paste over a middle image and drop a paragraph: content lands after the block', async ({ page, request, vault }) => {
+    void vault;
+    const body = await open(page, request);
+    const gallery = body.locator('[data-gumply-image-block="gallery"]');
+    const images = gallery.locator('[data-testid="image-block"]');
+    await images.nth(1).click();
+
+    await body.evaluate((element) => {
+      const data = new DataTransfer();
+      data.setData('text/plain', 'Pasted line');
+      element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await saved(page);
+    let text = await fs.readFile(file(), 'utf8');
+    expect(text).toContain('Pasted line');
+    expect(text).not.toMatch(/>\s+Pasted line/);
+    expect(text.match(/> \[!gallery/g)?.length).toBe(1);
+
+    await body.getByText('Text after.', { exact: true }).dragTo(images.nth(1));
+    await saved(page);
+    text = await fs.readFile(file(), 'utf8');
+    expect(text).toContain('Text after.');
+    expect(text).not.toMatch(/>\s+Text after\./);
+    expect(text.match(/> \[!gallery/g)?.length).toBe(1);
+    expect(text).toContain(GALLERY);
+  });
+
+  test('dragging an image out of the block keeps one gallery and moves the image out', async ({ page, request, vault }) => {
+    void vault;
+    const body = await open(page, request);
+    const gallery = body.locator('[data-gumply-image-block="gallery"]');
+    await gallery.locator('[data-testid="image-block"]').first().dragTo(body.getByText('Text after.', { exact: true }));
+    await saved(page);
+    const text = await fs.readFile(file(), 'utf8');
+    expect(text.match(/> \[!gallery/g)?.length).toBe(1);
+    expect(text).not.toMatch(/ZZZ/);
+    expect(text).toContain('Text after.');
+    // The gallery now holds the two remaining images; the dragged one is outside.
+    expect(text).toMatch(/> \[!gallery[^\n]*\n(?:> .*\n)*> !\[\[b\.png/);
+    expect(text).toMatch(/\n!\[\[a\.png\]\]\n/);
+  });
+});
