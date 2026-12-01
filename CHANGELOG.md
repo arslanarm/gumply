@@ -2,6 +2,24 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.0.0-rc.5: safer formatting and safer image blocks (2026-12-01)
+
+The fifth release candidate for Gumply 1.0. It fixes what the careful test of rc.4 found.
+
+**Fixed**
+- **An emoji can no longer be destroyed by formatting.** Applying bold, italic, strikethrough, highlight or a spoiler to an emoji right next to a word could save it as two broken characters. Formatting that Markdown can't write at that spot is now left off, and the text is kept exactly as typed. As a last safety net, Gumply refuses to save, and keeps your last good file, rather than ever write a broken character.
+- **No stray `**` or `||`.** Formatting on punctuation or symbols right after a word (`?`, `…`, `—`, `»`, `€`, and in every script) no longer leaves a lone delimiter that showed up as text after a reload.
+- **Typing right after a spoiler** no longer extends the spoiler.
+- **Galleries and carousels:**
+  - The arrow keys, Delete, Backspace and typing can no longer silently remove or move a picture.
+  - Arrowing onto a block selects it. Delete removes the whole block, undoably. Typing goes to the next line.
+  - A single click selects a gallery or carousel, and a double-click opens the picture in the viewer at the right place, even when the same picture appears twice.
+  - "Turn into" gallery or carousel is greyed out on plain text.
+  - In previews and PDF, a lone last carousel picture is no longer stretched.
+
+**Quality**
+- Typecheck clean; 2,962 unit tests, 32 desktop tests (12 skipped) and 1,224 of 1,225 end-to-end tests pass. The one failure is a sidebar performance test that timed out once and passed 5 of 5 on its own.
+
 ## 1.0.0-rc.4: image galleries and carousels (2026-12-01)
 
 The fourth release candidate for Gumply 1.0. With it, every feature planned for 1.0 is in; from here on, only fixes until 1.0.0.
