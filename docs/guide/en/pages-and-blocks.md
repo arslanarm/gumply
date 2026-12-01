@@ -79,6 +79,8 @@ If you delete underlined words and then undo, the mark stays near its paragraph 
 
 Hover the title to add an **icon** (an emoji), a **cover** (a vault image, a colour or a gradient) or a **background** tint. They're stored as properties in the page's frontmatter.
 
+**Background** offers the palette colours, eight preset gradients and a custom gradient with two or three colours and an angle. The picker previews the choice on the page; **Apply** saves it and **Cancel** leaves the page as it was. Backgrounds are a soft wash under the content, so text, links, callouts and code stay readable in both themes. **Export as HTML** includes the background by default; **Export as PDF** leaves it out unless you tick **Include the page background**.
+
 ## Delete and restore
 
 - Delete a page from its **⋯** menu. It goes to the **Trash**, with an **Undo** button for a few seconds.

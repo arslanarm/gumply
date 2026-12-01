@@ -13,6 +13,7 @@ import {
 import { plannedTitleRename } from "../lib/rename.js";
 import { loadEmojiData } from "../lib/emoji/data.js";
 import { preloadGraph } from "../lazy-parts.js";
+import { useModal } from "../lib/modal.js";
 import { EmojiPicker } from "./EmojiPicker.js";
 import { colorRgb } from "./PageCover.js";
 import { backgroundWash } from "../lib/page-background.js";
@@ -117,6 +118,9 @@ export function PageHeader({
   const [backgroundOpen, setBackgroundOpen] = useState(false);
   const [backgroundDraft, setBackgroundDraft] = useState<PageBackground | null>(background);
   const backgroundRef = useRef<HTMLDivElement | null>(null);
+  const backgroundMenuRef = useRef<HTMLDivElement | null>(null);
+  // Focus moves into the picker and returns to the Background button on close.
+  useModal(backgroundMenuRef, { active: backgroundOpen, modal: false });
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const iconControlRef = useRef<HTMLDivElement | null>(null);
   const iconButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -385,7 +389,13 @@ export function PageHeader({
                 </span>
               </button>
               {backgroundOpen ? (
-                <div className="page-background-menu" role="dialog" aria-label={t("background.label")} data-testid="page-background-menu">
+                <div
+                  className="page-background-menu"
+                  role="dialog"
+                  aria-label={t("background.label")}
+                  data-testid="page-background-menu"
+                  ref={backgroundMenuRef}
+                >
                   <p className="page-background-heading">{t("background.colors")}</p>
                   <div className="page-background-grid">
                     {([null, ...PAGE_COLORS] as Array<PageColor | null>).map((color) => {

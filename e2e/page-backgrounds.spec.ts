@@ -12,6 +12,7 @@ import { E2E_VAULT } from './support/env';
 
 const filePath = (name: string) => path.join(E2E_VAULT, name);
 const read = (name: string) => fs.readFile(filePath(name), 'utf8');
+const readFile = (file: string, encoding: 'utf8') => fs.readFile(file, encoding);
 const write = (name: string, content: string) => fs.writeFile(filePath(name), content);
 const body = 'Plain body.\n';
 
@@ -104,4 +105,54 @@ test('Cancel drops the live preview and writes nothing', async ({ page, request 
   await page.getByTestId('page-background-cancel').click();
   await expect(page.locator('main.content')).not.toHaveClass(/has-page-wash/);
   expect(await read('Cancel page.md')).toBe(body);
+});
+
+
+test('Export includes the gradient wash by default and can leave it out', async ({ page, request }) => {
+  const id = 'Export page';
+  await write(`${id}.md`, '---\nbackground: gradient:meadow\n---\n\n' + body);
+  await open(page, request, id);
+
+  const run = async (include: boolean) => {
+    await page.getByTestId(`page-menu-button-${id}`).click();
+    await page.getByTestId(`export-html-${id}`).click();
+    await expect(page.getByTestId('export-dialog')).toBeVisible();
+    const toggle = page.getByTestId('export-background');
+    if (include) await expect(toggle).toBeChecked();
+    else await toggle.uncheck();
+    const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('export-confirm').click()]);
+    const html = await readFile((await download.path())!, 'utf8');
+    await expect(page.getByTestId('export-dialog')).toHaveCount(0);
+    return html;
+  };
+
+  const included = await run(true);
+  expect(included).toContain('class="export has-wash"');
+  expect(included).toContain('style="--page-wash:');
+  const without = await run(false);
+  expect(without).toContain('<body class="export">');
+  expect(without).not.toContain('class="export has-wash');
+  expect(without).not.toContain('style="--page-wash:');
+});
+
+test('the picker is keyboard-complete and forced colours drop the wash', async ({ page, request }) => {
+  await write('Keyboard page.md', body);
+  await open(page, request, 'Keyboard page');
+  await page.getByTestId('page-title').hover();
+  const opener = page.getByTestId('page-background-button');
+  await opener.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('page-background-menu')).toBeVisible();
+  await expect(page.getByTestId('page-background-default')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('page-background-menu')).toHaveCount(0);
+  await expect(opener).toBeFocused();
+
+  await page.emulateMedia({ forcedColors: 'active' });
+  await page.getByTestId('page-title').hover();
+  await opener.click();
+  await page.getByTestId('page-background-gradient-ocean').click();
+  await expect(page.locator('main.content')).toHaveClass(/has-page-wash/);
+  const image = await page.locator('main.content').evaluate((element) => getComputedStyle(element).backgroundImage);
+  expect(image).toBe('none');
 });

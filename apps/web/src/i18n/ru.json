@@ -1891,7 +1891,9 @@
       "margins": "Поля",
       "marginsNormal": "Обычные",
       "marginsNarrow": "Узкие"
-    }
+    },
+    "background": "Фон страницы",
+    "includeBackground": "Включить фон страницы"
   },
   "notionImport": {
     "menuItem": "Импорт из Notion…",

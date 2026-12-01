@@ -12,9 +12,10 @@ function savedOptions(): ExportOptions {
     return {
       theme: saved.theme === "dark" || saved.theme === "system" ? saved.theme : "light",
       links: saved.links === "files" ? "files" : "text",
+      background: saved.background !== false,
     };
   } catch {
-    return { theme: "light", links: "text" };
+    return { theme: "light", links: "text", background: true };
   }
 }
 
@@ -33,9 +34,10 @@ function savedPrint(): PrintOptions {
       margins: saved.margins === "narrow" ? "narrow" : "normal",
       // Light first: print-safe, and the safe default when nothing was saved.
       theme: saved.theme === "dark" ? "dark" : "light",
+      background: saved.background === true,
     };
   } catch {
-    return { pageSize: "A4", margins: "normal", theme: "light" };
+    return { pageSize: "A4", margins: "normal", theme: "light", background: false };
   }
 }
 
@@ -147,11 +149,35 @@ export function ExportDialog({ title, format = "html", onExport, onClose }: Expo
             {group("export.theme", "theme", PRINT_THEMES, print.theme, (theme) => setPrint((current) => ({ ...current, theme })))}
             {group("export.pdf.size", "size", SIZES, print.pageSize, (pageSize) => setPrint((current) => ({ ...current, pageSize })))}
             {group("export.pdf.margins", "margins", MARGINS, print.margins, (margins) => setPrint((current) => ({ ...current, margins })))}
+            <fieldset className="export-dialog-group">
+              <legend>{t("export.background")}</legend>
+              <label className="export-dialog-choice">
+                <input
+                  type="checkbox"
+                  data-testid="export-background"
+                  checked={print.background === true}
+                  onChange={(event) => setPrint((current) => ({ ...current, background: event.target.checked }))}
+                />
+                <span>{t("export.includeBackground")}</span>
+              </label>
+            </fieldset>
           </>
         ) : (
           <>
             {group("export.theme", "theme", THEMES, options.theme, (theme) => setOptions((current) => ({ ...current, theme })))}
             {group("export.links", "links", LINKS, options.links, (links) => setOptions((current) => ({ ...current, links })))}
+            <fieldset className="export-dialog-group">
+              <legend>{t("export.background")}</legend>
+              <label className="export-dialog-choice">
+                <input
+                  type="checkbox"
+                  data-testid="export-background"
+                  checked={options.background !== false}
+                  onChange={(event) => setOptions((current) => ({ ...current, background: event.target.checked }))}
+                />
+                <span>{t("export.includeBackground")}</span>
+              </label>
+            </fieldset>
           </>
         )}
         <div className="modal-actions">

@@ -37,7 +37,7 @@ Your notes are plain files in a folder you choose (your *vault*). You can read a
 - **Page look:**
   - `cover:` is an image in the vault (`"[[path/image.png]]"`), `color:<name>`, `gradient:<name>`, a web address, or `none`;
   - `cover-position:` is 0–100;
-  - `background:` is a colour name (gray, red, orange, yellow, green, cyan, blue, purple, pink).
+  - `background:` is a colour name (gray, red, orange, yellow, green, cyan, blue, purple, pink), a preset gradient `gradient:<name>` (sunrise, ocean, forest, dusk, peach, slate, aurora, meadow), or a custom gradient `gradient:<angle>,#rrggbb,#rrggbb[,#rrggbb]` (2–3 stops, angle 0–360). The reader accepts any-case `#rgb`/`#rrggbb` stops; Gumply writes lowercase `#rrggbb`. A gradient is drawn as a soft wash over the page. An unknown value means no background and is never rewritten (format v1.5, D50).
   - The Banners plugin's `banner`, `banner_y` and `banner_icon` are read and never changed.
 
 **Text in a page.** Gumply reads and writes standard Markdown plus these forms. A block you didn't change is written back exactly as it was.

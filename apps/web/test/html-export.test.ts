@@ -302,6 +302,34 @@ describe("HTML export (G1)", () => {
     expect(html).not.toContain("<th>cover</th>");
   });
 
+  it("a gradient background exports as a wash, and the include toggle can drop it", async () => {
+    const root = page("P", "Body", {
+      fileLinks: {},
+      properties: [{ key: "background", type: "text", value: "gradient:ocean", editable: true }],
+    } as Partial<Page>);
+    const html = await buildPageHtml(root, source({}, [root]).value, options);
+    expect(html).toContain('class="export has-wash"');
+    expect(html).toContain("--page-wash: linear-gradient(120deg, rgba(var(--color-blue-rgb), 0.12), rgba(var(--color-cyan-rgb), 0.12))");
+
+    const without = await buildPageHtml(root, source({}, [root]).value, { ...options, background: false });
+    expect(without).toContain('class="export"');
+    expect(without).not.toContain("has-wash");
+    expect(without).not.toContain("--page-wash");
+  });
+
+  it("print excludes the background by default and keeps it when ticked", async () => {
+    const root = page("P", "Body", {
+      fileLinks: {},
+      properties: [{ key: "background", type: "text", value: "gradient:135,#112233,#445566", editable: true }],
+    } as Partial<Page>);
+    const print = { pageSize: "A4" as const, margins: "normal" as const };
+    const off = await buildPageHtml(root, source({}, [root]).value, { ...options, print });
+    expect(off).not.toContain("has-wash");
+    const on = await buildPageHtml(root, source({}, [root]).value, { ...options, print: { ...print, background: true } });
+    expect(on).toContain('class="export has-wash keep-background"');
+    expect(on).toContain("135deg");
+  });
+
   it("helpers: sibling links by downloaded file name, safe file names, unescaping", () => {
     expect(siblingHref("Other")).toBe("Other.html");
     expect(siblingHref("Deep note")).toBe("Deep%20note.html");

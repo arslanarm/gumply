@@ -1849,7 +1849,9 @@
       "margins": "Margins",
       "marginsNormal": "Normal",
       "marginsNarrow": "Narrow"
-    }
+    },
+    "background": "Page background",
+    "includeBackground": "Include the page background"
   },
   "notionImport": {
     "menuItem": "Import from Notion…",

@@ -33,6 +33,7 @@ import {
 import { calloutIconMarkup } from "../editor/callout/types.js";
 import { escapeHtml, renderEmbeddedMarkdown } from "../editor/page-embed/render.js";
 import { obsidianLinkOf } from "../lib/file-links.js";
+import { backgroundWash } from "../lib/page-background.js";
 
 export type ExportTheme = "light" | "dark" | "system";
 export type ExportLinks = "text" | "files";
@@ -40,6 +41,8 @@ export type ExportLinks = "text" | "files";
 export interface ExportOptions {
   theme: ExportTheme;
   links: ExportLinks;
+  /** #6vgk9krn: include the page background. HTML defaults on; print defaults off. */
+  background?: boolean;
   /**
    * G2: a document for printing to PDF. Links as text (a PDF has no sibling
    * files), the chosen light/dark theme, and an `@page` rule for the paper.
@@ -56,6 +59,8 @@ export interface PrintOptions {
   margins: PrintMargins;
   /** Light is the default (print-safe); dark paints the dark tokens and page. */
   theme: PrintTheme;
+  /** #6vgk9krn: print the page background. Off by default (ink and paper). */
+  background?: boolean;
 }
 
 const MARGINS: Record<PrintMargins, string> = { normal: "18mm", narrow: "10mm" };
@@ -392,9 +397,17 @@ export async function buildPageHtml(page: Page, source: ExportSource, requested:
   const context: Context = { source, options, files: new Map() };
   const look = pageLook(page.properties);
   const [cover, body] = await Promise.all([coverHtml(context, page), renderBody(context, page.content, page.id, page.fileLinks, 1, [page.id])]);
-  const background = look.background;
+  const includeBackground = options.background ?? (options.print ? options.print.background === true : true);
+  const background = includeBackground ? look.background : null;
   const tintRgb = background?.kind === "color" ? (background.name === "gray" ? "var(--mono-rgb-100)" : `var(--color-${background.name}-rgb)`) : null;
-  const bodyAttrs = tintRgb ? ` class="export has-tint" style="--page-tint-rgb: ${tintRgb}"` : ' class="export"';
+  const wash = background && background.kind !== "color" ? backgroundWash(background) : null;
+  // A PDF keeps the background only when the user ticked it; print CSS strips it otherwise.
+  const keepPrint = options.print && includeBackground ? " keep-background" : "";
+  const bodyAttrs = wash
+    ? ` class="export has-wash${keepPrint}" style="--page-wash: ${escapeHtml(wash)}"`
+    : tintRgb
+      ? ` class="export has-tint${keepPrint}" style="--page-tint-rgb: ${tintRgb}"`
+      : ' class="export"';
   const icon = page.icon ? `<span class="export-icon">${escapeHtml(page.icon)}</span>` : "";
   return [
     "<!doctype html>",

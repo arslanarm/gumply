@@ -142,6 +142,11 @@ body.export.has-tint {
   min-height: 100vh;
 }
 
+body.export.has-wash {
+  background: var(--page-wash), var(--surface-page);
+  min-height: 100vh;
+}
+
 /* ---------- Page frame: cover, title, properties ---------- */
 
 .export-cover {
@@ -647,6 +652,12 @@ html[data-theme="dark"] .callout[data-callout-style="quote"] { --callout-rgb: 15
     --hover: #f2f1ed;
   }
 
+  body.export:not(.keep-background),
+  body.export.has-tint:not(.keep-background),
+  body.export.has-wash:not(.keep-background) {
+    background: none;
+  }
+
   body.export,
   body.export.has-tint {
     font-size: 11pt;
@@ -660,10 +671,12 @@ html[data-theme="dark"] .callout[data-callout-style="quote"] { --callout-rgb: 15
   }
 
   /* The page itself is the paper for light; the dark page keeps its surface. */
-  html[data-theme="light"] body.export,
-  html[data-theme="system"] body.export,
-  html[data-theme="light"] body.export.has-tint,
-  html[data-theme="system"] body.export.has-tint {
+  html[data-theme="light"] body.export:not(.keep-background),
+  html[data-theme="system"] body.export:not(.keep-background),
+  html[data-theme="light"] body.export.has-tint:not(.keep-background),
+  html[data-theme="system"] body.export.has-tint:not(.keep-background),
+  html[data-theme="light"] body.export.has-wash:not(.keep-background),
+  html[data-theme="system"] body.export.has-wash:not(.keep-background) {
     background: none;
   }
 
