@@ -11,10 +11,16 @@
 
 .graph-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 1rem;
   flex: none;
+  min-width: 0;
+}
+
+.graph-header > div:first-child {
+  min-width: 0;
 }
 
 .graph-header h2 {
@@ -31,14 +37,27 @@
 
 .graph-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 0.5rem;
+  min-width: 0;
+}
+
+.graph-unpin-all-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-inline: 0.4rem;
+  white-space: nowrap;
 }
 
 .graph-filter-wrap {
   position: relative;
   display: flex;
   align-items: center;
+  flex: 0 1 210px;
+  min-width: 90px;
 }
 
 .graph-filter-icon {
@@ -83,7 +102,8 @@
 }
 
 .graph-filter {
-  min-width: 210px;
+  width: 100%;
+  min-width: 0;
   padding: 0.4rem 2rem 0.4rem 1.9rem;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -474,7 +494,26 @@
   color: var(--accent);
 }
 
+@media (max-width: 700px) {
+  .graph-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .graph-toolbar {
+    justify-content: flex-start;
+  }
+}
+
 @media (max-width: 1100px) {
+  /* A compact gap and filter keep every graph toolbar control inside the window at 1000 px (ru,
+   * including the "show matches" button once filter text is typed). */
+  .graph-toolbar {
+    gap: 0.3rem;
+  }
+
+
+
   .layout-with-panel,
   .app.sidebar-collapsed .layout.layout-with-panel {
     grid-template-columns: var(--sidebar-width) 1fr 280px;

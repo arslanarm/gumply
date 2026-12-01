@@ -337,6 +337,20 @@ export function GraphView({ highlightId, onOpenPage, onOpenFile, onCreatePage, o
                   </button>
                 ) : null}
               </div>
+              {pinnedCount > 0 ? (
+                <button
+                  type="button"
+                  className="button-secondary graph-unpin-all-toolbar"
+                  data-testid="graph-unpin-all-toolbar"
+                  aria-label={t("graph.unpinAllCount", { count: pinnedCount })}
+                  data-tooltip={t("graph.unpinAllCount", { count: pinnedCount })}
+                  onClick={() => dropPins(false)}
+                >
+                  {/* The label lives in aria-label/tooltip: the toolbar must not overflow at 900–1130 px. */}
+                  <Icon name="pin" size={14} />
+                  <span>({pinnedCount})</span>
+                </button>
+              ) : null}
               {query.trim() && !listMode ? (
                 // #yy347xgi (4): show the search in context: matches bright, the rest dimmed, not hidden.
                 <button

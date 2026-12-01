@@ -216,3 +216,80 @@ test('#g2zntfs8 review: a pinned ghost (a page not created yet) survives a reloa
   await openForces(page);
   await expect(page.getByTestId('graph-pins-count')).toHaveText(/^1 page pinned/);
 });
+
+test('#94fgnj4c: the graph toolbar has one-click Unpin all (N), hidden with no pins; Undo restores them', async ({ page, vault }) => {
+  await seed(vault);
+  const canvas = await openGraph(page);
+  const button = page.getByTestId('graph-unpin-all-toolbar');
+  await expect(button).toHaveCount(0);
+  const box = (await canvas.boundingBox())!;
+  await drag(page, 'Gamma', { x: box.x + box.width * 0.15, y: box.y + box.height * 0.2 });
+  await drag(page, 'Delta', { x: box.x + box.width * 0.85, y: box.y + box.height * 0.2 });
+  await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
+
+  await expect(button).toBeVisible();
+  await expect(button).toHaveText(/\(2\)/);
+  await expect(button).toHaveAccessibleName('Unpin all (2)');
+
+  await button.click();
+  await expect(button).toHaveCount(0);
+  await expect(page.getByTestId('undo-toast')).toContainText('2 pages unpinned');
+  await openForces(page);
+  await expect(page.getByTestId('graph-pins-count')).toHaveText('No pages pinned');
+  await page.getByTestId('undo-delete').click();
+  await page.getByTestId('graph-panel-toggle').click();
+  await expect(button).toBeVisible();
+  await expect(button).toHaveText(/\(2\)/);
+});
+
+test('#94fgnj4c: at a narrow window the toolbar keeps the count and does not overflow', async ({ page, vault }) => {
+  await seed(vault);
+  await page.setViewportSize({ width: 800, height: 700 });
+  const canvas = await openGraph(page);
+  const box = (await canvas.boundingBox())!;
+  await drag(page, 'Gamma', { x: box.x + box.width * 0.2, y: box.y + box.height * 0.2 });
+  await drag(page, 'Delta', { x: box.x + box.width * 0.8, y: box.y + box.height * 0.2 });
+  await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
+  const button = page.getByTestId('graph-unpin-all-toolbar');
+  await expect(button).toBeVisible();
+  await expect(button).toHaveText(/\(2\)/);
+  // Only the pin icon and count are shown at any width (the label is in the aria-label/tooltip).
+  await expect(page.locator('.graph-unpin-label')).toHaveCount(0);
+  const within = await button.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return rect.left >= 0 && rect.right <= window.innerWidth;
+  });
+  expect(within).toBe(true);
+});
+
+
+for (const language of ['en', 'ru'] as const) {
+  for (const width of [400, 600, 901, 1000]) {
+    test(`#94fgnj4c: at ${width} px (${language}) the header and toolbar fit, with and without filter text`, async ({ page, vault }) => {
+      await page.addInitScript((lang) => window.localStorage.setItem('gumply:language', lang), language);
+      await seed(vault);
+      await page.setViewportSize({ width, height: 700 });
+      const canvas = await openGraph(page);
+      const box = (await canvas.boundingBox())!;
+      await drag(page, 'Gamma', { x: box.x + box.width * 0.2, y: box.y + box.height * 0.2 });
+      await drag(page, 'Delta', { x: box.x + box.width * 0.8, y: box.y + box.height * 0.2 });
+      await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
+      await expect(page.getByTestId('graph-unpin-all-toolbar')).toBeVisible();
+
+      const fits = () =>
+        page.evaluate(() => {
+          const header = document.querySelector<HTMLElement>('.graph-header')!;
+          const toolbar = document.querySelector<HTMLElement>('.graph-toolbar')!;
+          const outside = [...toolbar.children]
+            .map((child) => child.getBoundingClientRect().right)
+            .filter((right) => right > window.innerWidth + 1);
+          return { headerOverflow: header.scrollWidth - header.clientWidth, outside };
+        });
+      expect(await fits()).toEqual({ headerOverflow: 0, outside: [] });
+
+      await page.getByTestId('graph-filter').fill('a');
+      await expect(page.getByTestId('graph-show-rest')).toBeVisible();
+      expect(await fits()).toEqual({ headerOverflow: 0, outside: [] });
+    });
+  }
+}
