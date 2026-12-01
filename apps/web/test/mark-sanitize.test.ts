@@ -2,7 +2,7 @@ import { getSchema } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { describe, expect, it } from "vitest";
 import { Highlight } from "../src/editor/highlight.js";
-import { hasLoneSurrogate, sanitizeMarksForMarkdown, stripFlankedMarksForAstral } from "../src/editor/raw-markdown/mark-sanitize.js";
+import { hasLoneSurrogate, refuseLoneSurrogate, sanitizeMarksForMarkdown, stripFlankedMarksForAstral } from "../src/editor/raw-markdown/mark-sanitize.js";
 import { Spoiler } from "../src/editor/spoiler.js";
 
 const schema = getSchema([StarterKit, Highlight, Spoiler]);
@@ -86,6 +86,11 @@ describe("lone-surrogate safety net (#tzw8mjnd)", () => {
   it("detects half a pair only", () => {
     expect(hasLoneSurrogate("word\uD83D||\uDE00||")).toBe(true);
     expect(hasLoneSurrogate("word😀")).toBe(false);
+  });
+
+  it("refuses to write a lone surrogate, but not a whole emoji", () => {
+    expect(() => refuseLoneSurrogate("word\uD83D||\uDE00||")).toThrow();
+    expect(() => refuseLoneSurrogate("word😀")).not.toThrow();
   });
 
   it("drops flanked marks in astral blocks, then everywhere on a second pass", () => {

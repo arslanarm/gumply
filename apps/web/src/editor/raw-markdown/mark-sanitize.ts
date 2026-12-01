@@ -20,8 +20,9 @@ const NON_WORD = /[\p{P}\p{S}\p{Extended_Pictographic}]/u;
 
 /**
  * markdown-it's own whitespace set (NOT JS `\s`, which also counts U+FEFF; markdown-it treats
- * U+FEFF as word-like). Copied from markdown-it's `isWhiteSpace` so a stray BOM cannot slip a mark
- * into the trim path.
+ * U+FEFF as word-like). Copied from markdown-it's `isWhiteSpace` at the version the editor uses
+ * (tiptap-markdown's nested 14.3.3); recheck it when that dependency is bumped. The set is copied
+ * because the package's `exports` block the private `lib/common/utils` path.
  */
 const MD_WHITESPACE = new Set<number>();
 for (const [from, to] of [
@@ -127,6 +128,14 @@ function sanitizeNode(node: PMNode): PMNode {
 /** A copy of the document for serialization only, with unpairable punctuation marks dropped. */
 export function sanitizeMarksForMarkdown(doc: PMNode): PMNode {
   return sanitizeNode(doc);
+}
+
+/**
+ * Refuse to write text that still carries half a surrogate pair after the two safety passes.
+ * The caller shows the normal save-error notice; the last good file stays on disk.
+ */
+export function refuseLoneSurrogate(text: string): void {
+  if (hasLoneSurrogate(text)) throw new Error("Refusing to save a lone surrogate");
 }
 
 /** Whether serialized output has half of a surrogate pair (a destroyed astral character). */

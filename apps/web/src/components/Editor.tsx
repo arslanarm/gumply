@@ -48,7 +48,7 @@ import { clearSearchReveal, revealSearchMatch, SearchReveal, SEARCH_REVEAL_MS } 
 import { setTagOpener, TagChips } from "../editor/tag-chip.js";
 import { PlainSplitBold, PlainSplitItalic, PlainSplitStrike } from "../editor/plain-new-line.js";
 import { Highlight, InnermostCode } from "../editor/highlight.js";
-import { hasLoneSurrogate, sanitizeMarksForMarkdown, stripFlankedMarksForAstral } from "../editor/raw-markdown/mark-sanitize.js";
+import { hasLoneSurrogate, refuseLoneSurrogate, sanitizeMarksForMarkdown, stripFlankedMarksForAstral } from "../editor/raw-markdown/mark-sanitize.js";
 import { Spoiler } from "../editor/spoiler.js";
 import { ColorMarks } from "../editor/color.js";
 import { LinkShortcut } from "../editor/formatting.js";
@@ -376,6 +376,8 @@ export function Editor({
   const autosave = useMemo(() => {
     const instance = new Autosave({
       save: async (content) => {
+        // #tzw8mjnd: never write a destroyed character. The normal save-error notice is shown.
+        refuseLoneSurrogate(content);
         const force = forceRef.current;
         try {
           const renaming = waitForRenameRef.current?.(pageIdRef.current);
