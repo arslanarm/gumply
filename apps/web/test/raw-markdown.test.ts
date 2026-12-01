@@ -58,6 +58,14 @@ describe("block sources for untouched reuse (#2e82b7a7, #5m3rijrf)", () => {
     expect(lastParsedBlockSources().map(({ source }) => source)).toEqual(["first", "__bold__ second"]);
   });
 
+  it("gives a multi-line list paragraph no slice, so the soft-break indent path keeps its bytes", () => {
+    md.parse("- **a**\n  b\n", {});
+    expect(lastParsedBlockSources()).toEqual([]);
+    // A quote's own prefix is canonical, so a multi-line quoted paragraph still gets a slice.
+    md.parse("> **a**\n> b\n", {});
+    expect(lastParsedBlockSources().map(({ source }) => source)).toEqual(["**a**\nb"]);
+  });
+
   it("strips nested quote markers (>> stays two levels)", () => {
     md.parse("> > inner\n", {});
     expect(lastParsedBlockSources().map(({ source }) => source)).toEqual(["inner"]);

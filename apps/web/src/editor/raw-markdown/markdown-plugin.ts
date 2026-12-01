@@ -243,6 +243,13 @@ function nestedBlockSource(
   while (contentEnd > start && isBlank(lines[contentEnd - 1])) contentEnd -= 1;
   if (contentEnd <= start) return null;
 
+  // A multi-line paragraph inside a list item is left to the soft-break path (#iatezw4m): it keeps
+  // each continuation line's own indent, while a slice would get the serializer's `wrapBlock`
+  // indent (the page's list style). When the two differ — a tab-indented list, a mixed one —
+  // writing the slice changed bytes nobody touched (#5m3rijrf regression, soft-breaks.spec). A
+  // blockquote/callout prefix is canonical (`> `), so multi-line blocks there still get a slice.
+  if (contentEnd - start > 1 && chain.some((container) => container.type === "list_item_open")) return null;
+
   // The marker+indent width of each list item in the chain, measured on its own first line after
   // the outer containers are stripped.
   const itemPrefix: number[] = [];
