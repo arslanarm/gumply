@@ -4,7 +4,7 @@
  * back, and a gallery/carousel unwraps to its image blocks. The image lines
  * themselves are the same nodes, so their text stays as written.
  */
-import type { Node as PMNode } from "@tiptap/pm/model";
+import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
 import { NodeSelection, Selection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import type { BlockRef } from "../../lib/blocks.js";
 
@@ -13,7 +13,12 @@ export type ImageTurnKind = "gallery" | "carousel" | "images";
 function imageRun(state: EditorState, block: BlockRef): { from: number; to: number; images: PMNode[] } | null {
   const { from, to } = state.selection;
   const covered: Array<{ node: PMNode; pos: number }> = [];
-  state.doc.forEach((node, pos) => {
+  // The block's own parent, not the document: a block can sit inside a column.
+  const $block = state.doc.resolve(block.from);
+  const parent = $block.parent;
+  const start = $block.start($block.depth);
+  parent.forEach((node, offset) => {
+    const pos = start + offset;
     if (pos + node.nodeSize > from && pos < to) covered.push({ node, pos });
   });
   // A selection can cover several blocks; only a run of image blocks becomes
@@ -77,11 +82,12 @@ export function canTurnIntoImageBlock(state: EditorState, block: BlockRef, kind:
   return imageRun(state, block) !== null;
 }
 
-/** The block reference at a node-view's position (its own top-level block). */
+/** The block reference at a node-view's position (its own block, wherever it is nested). */
 export function imageBlockRef(state: EditorState, pos: number): BlockRef | null {
   const node = state.doc.nodeAt(pos);
   if (!node || (node.type.name !== "gallery" && node.type.name !== "carousel")) return null;
-  return { from: pos, to: pos + node.nodeSize, node, depth: 1 };
+  // Inside a column the block is not at depth 1.
+  return { from: pos, to: pos + node.nodeSize, node, depth: state.doc.resolve(pos).depth + 1 };
 }
 
 /** Insert an empty gallery/carousel at `at` (the slash entry), with a paragraph after it. */
@@ -90,17 +96,56 @@ export function insertEmptyImageBlock(state: EditorState, kind: "gallery" | "car
   const paragraph = state.schema.nodes.paragraph;
   if (!type || !paragraph) return null;
   const block = type.create({ label: "", source: null });
+  const after = paragraph.create();
   const $at = state.doc.resolve(Math.min(at, state.doc.content.size));
   if ($at.depth === 0) {
-    const tr = state.tr.insert(at, [block, paragraph.create()]);
+    const tr = state.tr.insert(at, [block, after]);
     tr.setSelection(NodeSelection.create(tr.doc, at));
     return tr;
   }
-  // Replace the whole top-level block that held the slash command.
-  const from = $at.before(1);
-  const parent = $at.node(1);
-  const tr = state.tr.replaceWith(from, from + parent.nodeSize, [block, paragraph.create()]);
-  tr.setSelection(NodeSelection.create(tr.doc, from));
+
+  // A block reads back as an image block only directly in the document or a
+  // column. Find the outermost ancestor that sits there (a list, a quote, a
+  // callout…); a block inserted elsewhere would read back as a plain callout.
+  let direct = $at.depth;
+  while (direct > 1) {
+    const parent = $at.node(direct - 1);
+    if (parent.type.name === "doc" || parent.type.name === "column") break;
+    direct -= 1;
+  }
+  const parent = $at.node(direct - 1);
+  if (parent.type.name !== "doc" && parent.type.name !== "column") return null;
+
+  const insertAfter = (pos: number) => {
+    const tr = state.tr.insert(pos, [block, after]);
+    tr.setSelection(NodeSelection.create(tr.doc, pos));
+    return tr;
+  };
+  if (direct !== $at.depth) {
+    // The caret is nested: place the block after the whole list/quote/callout,
+    // leaving that ancestor untouched.
+    return insertAfter($at.after(direct));
+  }
+
+  const node = $at.parent;
+  if (!node.isTextblock) return insertAfter($at.after($at.depth));
+  const offset = $at.parentOffset;
+  // Replace the textblock only when it is empty; otherwise split it at the caret
+  // and put the block between the halves, so no user text is deleted.
+  const replacement =
+    node.content.size === 0
+      ? [block, after]
+      : [
+          ...(offset > 0 ? [node.copy(node.content.cut(0, offset))] : []),
+          block,
+          ...(offset < node.content.size ? [node.copy(node.content.cut(offset))] : [after]),
+        ];
+  const index = $at.index($at.depth - 1);
+  if (!parent.canReplace(index, index + 1, Fragment.fromArray(replacement))) return insertAfter($at.after($at.depth));
+  const from = $at.before($at.depth);
+  const tr = state.tr.replaceWith(from, from + node.nodeSize, replacement);
+  const blockOffset = replacement[0] === block ? 0 : replacement[0]!.nodeSize;
+  tr.setSelection(NodeSelection.create(tr.doc, from + blockOffset));
   return tr;
 }
 

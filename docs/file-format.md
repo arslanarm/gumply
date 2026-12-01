@@ -67,7 +67,7 @@ Your notes are plain files in a folder you choose (your *vault*). You can read a
 
 A coloured link keeps its link: a Markdown link's colour goes inside its text (`[<span style="color: var(--color-red);">label</span>](Note.md)`), a wiki link's colour around it (`<span style="color: var(--color-red);">[[Page]]</span>`). Images, math and file cards don't take colour. A span that wraps other formatting (a file from another app) is kept as written.
 
-**Gallery and carousel blocks** are exactly that form: a callout whose type is `gallery` or `carousel` (lower case, no `-`/`+`), at the top level of the page, with nothing in the body but blank lines and ordinary image lines. Anything else — a paragraph, a table, a nested callout, a capitalised type — stays a normal callout, exactly as written. Other apps show the same bytes as a callout holding the images, so every image still appears; Gumply itself keeps the block's text unchanged until you edit it.
+**Gallery and carousel blocks** are exactly that form: a callout whose type is `gallery` or `carousel` (lower case, no `-`/`+`), at the top level of the page or directly inside a column, with nothing in the body but blank lines and ordinary image lines. Anything else — a paragraph, a table, a nested callout, a capitalised type — stays a normal callout, exactly as written. Other apps show the same bytes as a callout holding the images, so every image still appears; Gumply itself keeps the block's text unchanged until you edit it.
 
 ### Boards (`.canvas`)
 

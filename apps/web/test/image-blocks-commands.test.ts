@@ -1,13 +1,15 @@
 import { getSchema } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
-import { AllSelection, EditorState } from "@tiptap/pm/state";
+import { AllSelection, EditorState, TextSelection } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
 import { ImageBlock } from "../src/editor/attachments/nodes.js";
-import { turnIntoImageBlock } from "../src/editor/image-blocks/commands.js";
+import { insertEmptyImageBlock, turnIntoImageBlock } from "../src/editor/image-blocks/commands.js";
 import { Carousel, Gallery, compositionCancelRange, type CompositionRecord } from "../src/editor/image-blocks/nodes.js";
+import { Column, Columns } from "../src/editor/columns/columns.js";
+import { Callout, CalloutTitle } from "../src/editor/callout/callout.js";
 import type { BlockRef } from "../src/lib/blocks.js";
 
-const schema = getSchema([StarterKit, ImageBlock, Gallery, Carousel]);
+const schema = getSchema([StarterKit, ImageBlock, Gallery, Carousel, Column, Columns, Callout, CalloutTitle]);
 const image = (src: string) => schema.node("image", { src, obsidian: `![[${src}]]` });
 
 function block(doc: EditorState["doc"], pos = 0): BlockRef {
@@ -94,5 +96,118 @@ describe("cancelled IME composition (#eeq4p8nd)", () => {
     const record: CompositionRecord = { blockPos: 0, caretStart: 1, createdParagraph: null };
     const doc = schema.node("doc", null, [schema.node("paragraph", null, schema.text("on its own"))]);
     expect(compositionCancelRange(doc, 1, record)).toBeNull();
+  });
+});
+
+describe("image blocks inside a column (#s9mjxvfz)", () => {
+  function columnRow(secondContent: import("@tiptap/pm/model").Node[]) {
+    const left = schema.node("column", null, [schema.node("paragraph", null, schema.text("Left stays."))]);
+    const right = schema.node("column", null, secondContent);
+    const row = schema.node("columns", null, [left, right]);
+    return schema.node("doc", null, [row]);
+  }
+  const secondColumnStart = (doc: EditorState["doc"]) => 1 + doc.child(0).child(0).nodeSize;
+
+  for (const kind of ["gallery", "carousel"] as const) {
+    it(`replaces only the textblock in the second column (${kind})`, () => {
+      const doc = columnRow([schema.node("paragraph", null, schema.text("Right"))]);
+      const at = secondColumnStart(doc) + 1 + 1;
+      const state = EditorState.create({ schema, doc });
+      const tr = insertEmptyImageBlock(state, kind, at)!;
+      expect(tr.doc.childCount).toBe(1);
+      const row = tr.doc.child(0);
+      expect(row.type.name).toBe("columns");
+      expect(row.childCount).toBe(2);
+      expect(row.child(0).textContent).toBe("Left stays.");
+      expect(row.child(1).child(0).type.name).toBe(kind);
+      expect(row.child(1).child(1).type.name).toBe("paragraph");
+    });
+  }
+
+  it("Turn into wraps a run of images inside a column, leaving the row and other column", () => {
+    const one = image("a.png");
+    const two = image("b.png");
+    const doc = columnRow([one, two]);
+    const start = secondColumnStart(doc) + 1;
+    const state = EditorState.create({
+      schema,
+      doc,
+      selection: TextSelection.create(doc, start, start + one.nodeSize + two.nodeSize),
+    });
+    const tr = turnIntoImageBlock(state, { from: start, to: start + one.nodeSize, node: one, depth: 2 }, "gallery")!;
+    const row = tr.doc.child(0);
+    expect(row.type.name).toBe("columns");
+    expect(row.child(0).textContent).toBe("Left stays.");
+    expect(row.child(1).child(0).type.name).toBe("gallery");
+    expect(row.child(1).child(0).childCount).toBe(2);
+  });
+});
+
+
+describe("insertEmptyImageBlock never deletes text or a container (#s9mjxvfz)", () => {
+  const paragraphs = (doc: EditorState["doc"]) => {
+    const positions: number[] = [];
+    doc.descendants((node, pos) => {
+      if (node.type.name === "paragraph") positions.push(pos);
+    });
+    return positions;
+  };
+
+  it("splits a paragraph at the caret, keeping the text on both sides", () => {
+    const doc = schema.node("doc", null, [schema.node("paragraph", null, schema.text("Hello world"))]);
+    const state = EditorState.create({ schema, doc });
+    const at = 1 + 5;
+    const tr = insertEmptyImageBlock(state, "gallery", at)!;
+    expect(tr.doc.childCount).toBe(3);
+    expect(tr.doc.child(0).textContent).toBe("Hello");
+    expect(tr.doc.child(1).type.name).toBe("gallery");
+    expect(tr.doc.child(2).textContent).toBe(" world");
+  });
+
+  it("keeps the other items of a list byte-identical", () => {
+    const item = (text: string) => schema.node("listItem", null, [schema.node("paragraph", null, schema.text(text))]);
+    const doc = schema.node("doc", null, [schema.node("bulletList", null, [item("one"), item("two")])]);
+    const state = EditorState.create({ schema, doc });
+    const at = paragraphs(doc)[1]! + 1;
+    const tr = insertEmptyImageBlock(state, "carousel", at)!;
+    const list = tr.doc.child(0);
+    expect(list.type.name).toBe("bulletList");
+    expect(list.childCount).toBe(2);
+    expect(list.child(0).textContent).toBe("one");
+    expect(list.child(1).textContent).toBe("two");
+    // The block goes after the whole list, where it reads back as a block.
+    expect(tr.doc.child(1).type.name).toBe("carousel");
+  });
+
+  it("keeps a blockquote around the block", () => {
+    const doc = schema.node("doc", null, [
+      schema.node("blockquote", null, [schema.node("paragraph", null, schema.text("Inside"))]),
+    ]);
+    const state = EditorState.create({ schema, doc });
+    const at = paragraphs(doc)[0]! + 1 + "Inside".length;
+    const tr = insertEmptyImageBlock(state, "gallery", at)!;
+    const quote = tr.doc.child(0);
+    expect(quote.type.name).toBe("blockquote");
+    expect(quote.childCount).toBe(1);
+    expect(quote.child(0).textContent).toBe("Inside");
+    expect(tr.doc.child(1).type.name).toBe("gallery");
+  });
+
+  it("keeps a callout around the block", () => {
+    const doc = schema.node("doc", null, [
+      schema.node("callout", { type: "note" }, [
+        schema.node("calloutTitle", null, schema.text("Title")),
+        schema.node("paragraph", null, schema.text("Body")),
+      ]),
+    ]);
+    const state = EditorState.create({ schema, doc });
+    const at = paragraphs(doc)[0]! + 1 + "Body".length;
+    const tr = insertEmptyImageBlock(state, "gallery", at)!;
+    const callout = tr.doc.child(0);
+    expect(callout.type.name).toBe("callout");
+    expect(callout.childCount).toBe(2);
+    expect(callout.child(0).textContent).toBe("Title");
+    expect(callout.child(1).textContent).toBe("Body");
+    expect(tr.doc.child(1).type.name).toBe("gallery");
   });
 });

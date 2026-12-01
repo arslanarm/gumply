@@ -9,8 +9,8 @@
  *   > ![A quiet evening|400](attachments/evening.png)
  *
  * Only that exact form becomes a block: the type is lower-case, there is no
- * fold marker (`-`/`+`), it sits at the top level of the page, and every
- * non-blank body line is an image line. Anything else stays a normal callout,
+ * fold marker (`-`/`+`), it sits at the top level of the page or directly in a
+ * column, and every non-blank body line is an image line. Anything else stays a normal callout,
  * byte for byte (the near-miss rule of [[spec/columns]]); an older Gumply,
  * Obsidian and GitHub read the same bytes as a callout holding images.
  *
