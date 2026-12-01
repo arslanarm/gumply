@@ -17,7 +17,13 @@ const FLANKED_MARKS = new Set(["bold", "italic", "strike", "highlight", "spoiler
 
 /** markdown-it's punctuation class, plus symbols (which includes emoji) and pictographs. */
 const NON_WORD = /[\p{P}\p{S}\p{Extended_Pictographic}]/u;
-const WORD = /[\p{L}\p{N}]/u;
+
+/**
+ * "Word-like" as markdown-it's flanking sees it: anything that is neither whitespace nor
+ * punctuation/symbol. That includes letters, digits, combining marks (\p{M}), format characters
+ * (ZWJ) and other scripts' vowels signs, which a `\p{L}\p{N}` test would miss.
+ */
+const isWordLike = (char: string): boolean => char !== "" && !/\s/u.test(char) && !NON_WORD.test(char);
 
 /** The first/last code point of a string (surrogate pairs stay whole). */
 const codepoints = (text: string) => [...text];
@@ -63,8 +69,8 @@ function dropPlan(children: readonly PMNode[]): Map<number, Set<string>> {
       // the closer can't flank when it ends on one with a word character right after. Either
       // way markdown-it's trim would shift a delimiter (and split astral characters), so the
       // whole run drops the mark and every character stays as typed.
-      const cannotOpen = WORD.test(before) && NON_WORD.test(first);
-      const cannotClose = NON_WORD.test(last) && WORD.test(after);
+      const cannotOpen = isWordLike(before) && NON_WORD.test(first);
+      const cannotClose = NON_WORD.test(last) && isWordLike(after);
       if (!cannotOpen && !cannotClose) continue;
       for (let index = start; index < end; index += 1) drop(index, mark.type.name);
     }

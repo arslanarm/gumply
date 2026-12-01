@@ -70,6 +70,9 @@ const UNPAIRABLE: Array<[string, string, number, string, string, number?]> = [
   ['bold ending on an emoji before a word', 'say hi😀x\n', 3, 'bold', 'say hi😀x\n', 1],
   ['spoiler ending on an emoji before a word', 'say hi😀x\n', 3, 'spoiler', 'say hi😀x\n', 1],
   ['bold on an emoji before a word', 'say 😀x\n', 1, 'bold', 'say 😀x\n', 1],
+  ['spoiler after a combining mark', 'cafe\u0301😀\n', 1, 'spoiler', 'cafe\u0301😀\n'],
+  ['bold after a Devanagari vowel sign', 'नमस्ते?\n', 1, 'bold', 'नमस्ते?\n'],
+  ['bold after a zero-width joiner', 'x\u200d?\n', 1, 'bold', 'x\u200d?\n'],
 ];
 
 test.describe('a mark on Unicode punctuation, a symbol or an emoji never writes a lone delimiter', () => {

@@ -58,6 +58,12 @@ describe("unpairable marks are dropped for serialization (#tzw8mjnd)", () => {
     }
   });
 
+  it("treats combining marks, ZWJ and other non-P/S as word-like (markdown-it flanking)", () => {
+    expect(cleanedText([{ text: "cafe\u0301" }, { text: "😀", mark: "spoiler" }])).toBe("cafe\u0301😀");
+    expect(cleanedText([{ text: "नमस्ते" }, { text: "?", mark: "bold" }])).toBe("नमस्ते?");
+    expect(cleanedText([{ text: "x\u200d" }, { text: "?", mark: "bold" }])).toBe("x\u200d?");
+  });
+
   it("keeps a mark that ends before a space", () => {
     const doc = schema.node("doc", null, [paragraph(text("say "), text("hi😀", "bold"), text(" x"))]);
     const clean = sanitizeMarksForMarkdown(doc);
