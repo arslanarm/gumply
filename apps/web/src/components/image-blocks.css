@@ -1,0 +1,128 @@
+/* Image gallery and carousel blocks (format v1.5, D50, plan/image-blocks). */
+
+/* ---------- Carousel ---------- */
+
+.md-carousel {
+  margin: 0.9em 0;
+  border-radius: 10px;
+}
+
+.md-carousel:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.carousel-frame {
+  position: relative;
+}
+
+.carousel-track {
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  scroll-behavior: smooth;
+  scrollbar-width: thin;
+  border-radius: 10px;
+}
+
+/* Tiptap wraps the React node views in a content wrapper; both it and the
+   direct children are slides, one per image. */
+.carousel-track > [data-node-view-content-react] {
+  display: flex;
+  width: 100%;
+}
+
+.carousel-track > [data-node-view-content-react] > *,
+.carousel-track > .image-block {
+  flex: 0 0 100%;
+  min-width: 100%;
+  max-width: 100%;
+  margin: 0;
+  align-items: center;
+  scroll-snap-align: center;
+  scroll-snap-stop: always;
+}
+
+.carousel-track .image-block {
+  margin: 0;
+  align-items: center;
+}
+
+.carousel-track .image-block .image-frame {
+  max-width: 100%;
+}
+
+.carousel-track .image-block img {
+  max-width: 100%;
+  max-height: 60vh;
+  width: auto;
+  object-fit: contain;
+}
+
+.carousel-track .image-block .image-resize-handle {
+  display: none;
+}
+
+.carousel-arrow {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 1.3rem;
+  line-height: 1;
+  cursor: pointer;
+  transform: translateY(-50%);
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+.carousel-arrow:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.carousel-arrow:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.carousel-arrow.is-previous {
+  left: 8px;
+}
+
+.carousel-arrow.is-next {
+  right: 8px;
+}
+
+.carousel-status {
+  margin: 0.35rem 0 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .carousel-track {
+    scroll-behavior: auto;
+  }
+
+  .carousel-arrow {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .carousel-arrow {
+    border: 1px solid ButtonBorder;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+}

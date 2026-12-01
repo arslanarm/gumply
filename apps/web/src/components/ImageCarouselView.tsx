@@ -1,0 +1,184 @@
+/**
+ * Image carousel block (format v1.5, D50, plan/image-blocks): one horizontal
+ * track of the block's image children, scroll-snapped, with previous/next
+ * buttons, a position counter and ←/→/Home/End keys. The images are ordinary
+ * image blocks, so their captions edit as usual; a block image has no resize
+ * handles here (v1).
+ */
+import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
+import { NodeSelection } from "@tiptap/pm/state";
+import { useCallback, useEffect, useRef, useState, type FocusEvent } from "react";
+import { useT } from "../i18n/index.js";
+import "./image-blocks.css";
+
+function reducedMotion(): boolean {
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+}
+
+export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewProps) {
+  const t = useT();
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const [index, setIndex] = useState(0);
+  const indexRef = useRef(0);
+  indexRef.current = index;
+  // A programmatic scroll's intermediate positions must not move the counter back.
+  const programmaticUntil = useRef(0);
+  /** A press selected this block; the arrow keys belong to it until the user clicks elsewhere. */
+  const activeRef = useRef(false);
+  const count = node.childCount;
+  const label = String(node.attrs.label ?? "") || t("imageBlocks.carouselLabel");
+
+  const track = useCallback(
+    () => frameRef.current?.querySelector<HTMLElement>("[data-node-view-content]") ?? null,
+    [],
+  );
+  // The images sit inside Tiptap's React content wrapper, not directly in the track.
+  const slides = useCallback(() => {
+    const element = track();
+    if (!element) return [] as HTMLElement[];
+    const inner = element.querySelector<HTMLElement>(":scope > [data-node-view-content-react]") ?? element;
+    return [...inner.children] as HTMLElement[];
+  }, [track]);
+
+  const goTo = useCallback(
+    (next: number) => {
+      const element = track();
+      if (!element) return;
+      const clamped = Math.max(0, Math.min(count - 1, next));
+      programmaticUntil.current = Date.now() + 700;
+      const slide = slides()[clamped];
+      element.scrollTo({ left: slide?.offsetLeft ?? clamped * element.clientWidth, behavior: reducedMotion() ? "auto" : "smooth" });
+      setIndex(clamped);
+    },
+    [count, slides, track],
+  );
+
+  // The counter follows a native trackpad/touch scroll too.
+  useEffect(() => {
+    const element = track();
+    if (!element) return;
+    const onScroll = () => {
+      if (Date.now() < programmaticUntil.current) return;
+      const width = element.clientWidth || 1;
+      setIndex(Math.max(0, Math.min(count - 1, Math.round(element.scrollLeft / width))));
+    };
+    element.addEventListener("scroll", onScroll, { passive: true });
+    return () => element.removeEventListener("scroll", onScroll);
+  }, [count, track]);
+
+  useEffect(() => {
+    setIndex((current) => Math.max(0, Math.min(count - 1, current)));
+  }, [count]);
+
+  /** Put the editor's selection on the block, so its keys are ours. */
+  const selectBlock = useCallback(() => {
+    const pos = getPos();
+    if (typeof pos !== "number") return;
+    activeRef.current = true;
+    if (editor.state.selection instanceof NodeSelection && editor.state.selection.from === pos) return;
+    // Focus the editor itself: a DOM focus on the block's wrapper doesn't hold
+    // a ProseMirror selection.
+    editor.chain().focus().setNodeSelection(pos).run();
+  }, [editor, getPos]);
+
+  // Capture the press before ProseMirror's own mouse handler, which would put a
+  // text caret inside a slide. A press on the track or a slide selects the
+  // block; the caption and the buttons keep their own behaviour.
+  useEffect(() => {
+    const wrapper = frameRef.current?.closest<HTMLElement>(".md-carousel");
+    if (!wrapper) return;
+    const onMouseDown = (event: globalThis.MouseEvent) => {
+      const target = event.target as HTMLElement;
+      if (target.closest("input, textarea")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!target.closest("button, a")) selectBlock();
+    };
+    wrapper.addEventListener("mousedown", onMouseDown, true);
+    return () => wrapper.removeEventListener("mousedown", onMouseDown, true);
+  }, [selectBlock]);
+
+  // Arrow keys move the slides once the block is selected, wherever the DOM
+  // focus ended up (a click on a slide keeps the editor focused).
+  useEffect(() => {
+    const block = frameRef.current?.closest<HTMLElement>(".md-carousel");
+    if (!block) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (!activeRef.current) return;
+      const target = event.target as HTMLElement;
+      if (target.closest("input, textarea, button")) return;
+      // Moving the caret out of the block hands the arrows back to the editor.
+      const pos = getPos();
+      const { from, to } = editor.state.selection;
+      if (typeof pos !== "number" || from < pos || to > pos + node.nodeSize) {
+        activeRef.current = false;
+        return;
+      }
+      const current = indexRef.current;
+      let next: number | null = null;
+      if (event.key === "ArrowRight") next = current + 1;
+      else if (event.key === "ArrowLeft") next = current - 1;
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = count - 1;
+      if (next === null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      goTo(next);
+    };
+    const onMouseDown = (event: globalThis.MouseEvent) => {
+      if (!block.contains(event.target as globalThis.Node)) activeRef.current = false;
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("mousedown", onMouseDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("mousedown", onMouseDown, true);
+    };
+  }, [count, editor, getPos, goTo, node.nodeSize]);
+
+  return (
+    <NodeViewWrapper
+      as="div"
+      className={`md-carousel${selected ? " is-selected" : ""}`}
+      data-testid="image-carousel"
+      data-image-block="carousel"
+      role="group"
+      aria-label={label}
+      tabIndex={0}
+      onFocus={(event: FocusEvent<HTMLDivElement>) => {
+        if (!(event.target as HTMLElement).closest("input, button")) selectBlock();
+      }}
+    >
+      <div className="carousel-frame" ref={frameRef}>
+        <button
+          type="button"
+          className="carousel-arrow is-previous"
+          data-testid="carousel-previous"
+          aria-label={t("imageBlocks.previous")}
+          disabled={index <= 0}
+          contentEditable={false}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => goTo(index - 1)}
+        >
+          ‹
+        </button>
+        <NodeViewContent as="div" className="carousel-track" data-testid="carousel-track" />
+        <button
+          type="button"
+          className="carousel-arrow is-next"
+          data-testid="carousel-next"
+          aria-label={t("imageBlocks.next")}
+          disabled={index >= count - 1}
+          contentEditable={false}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => goTo(index + 1)}
+        >
+          ›
+        </button>
+      </div>
+      <p className="carousel-status" data-testid="carousel-status" aria-live="polite" contentEditable={false}>
+        {t("imageBlocks.position", { index: index + 1, count })}
+      </p>
+    </NodeViewWrapper>
+  );
+}

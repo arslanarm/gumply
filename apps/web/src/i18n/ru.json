@@ -861,6 +861,13 @@
     "widthAtSmallest": "Ширина изображения {{percent}}%: это наименьший шаг",
     "widthAtLargest": "Ширина изображения {{percent}}%: во всю ширину страницы"
   },
+  "imageBlocks": {
+    "carouselLabel": "Карусель изображений",
+    "galleryLabel": "Галерея изображений",
+    "previous": "Предыдущее изображение",
+    "next": "Следующее изображение",
+    "position": "Изображение {{index}} из {{count}}"
+  },
   "imageViewer": {
     "label": "Изображение: {{name}}",
     "close": "Закрыть изображение",

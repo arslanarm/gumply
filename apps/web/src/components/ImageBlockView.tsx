@@ -14,8 +14,19 @@ import { IMAGE_WIDTH_LIMIT_EVENT, imageColumnWidth, imageWidthPercent } from "..
  * when selected, side handles that resize it (#e9bd64bb, D46): snapped to
  * 25/50/75/100% of the column (Alt: free), written as Obsidian's `|width`.
  */
-export function ImageBlockView({ node, updateAttributes, selected }: NodeViewProps) {
+export function ImageBlockView({ node, updateAttributes, selected, getPos, editor }: NodeViewProps) {
   const t = useT();
+  // Inside a carousel/gallery block a resize handle would rewrite an image line
+  // of the callout body; v1 offers no resize there (plan/image-blocks).
+  const inImageBlock = (() => {
+    const pos = getPos?.();
+    if (typeof pos !== "number") return false;
+    try {
+      return ["gallery", "carousel"].includes(editor.state.doc.resolve(pos).parent.type.name);
+    } catch {
+      return false;
+    }
+  })();
   const src = String(node.attrs.src ?? "");
   const alt = String(node.attrs.alt ?? "");
   const width = imageWidthOf(node.attrs);
@@ -167,7 +178,7 @@ export function ImageBlockView({ node, updateAttributes, selected }: NodeViewPro
           }}
           data-testid="image-block-img"
         />
-        {selected
+        {selected && !inImageBlock
           ? (["left", "right"] as const).map((side) => (
               <span
                 key={side}

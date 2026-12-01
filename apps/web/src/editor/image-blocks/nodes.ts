@@ -9,6 +9,8 @@
  * block writes the canonical `> [!gallery]` / `> [!carousel]` form.
  */
 import { createDocument, Node, type Editor } from "@tiptap/core";
+import { ReactNodeViewRenderer } from "@tiptap/react";
+import { ImageCarouselView } from "../../components/ImageCarouselView.js";
 import type { Node as PMNode, Schema } from "@tiptap/pm/model";
 import {
   GALLERY_ATTR,
@@ -18,6 +20,7 @@ import {
   type ImageBlockKind,
 } from "./markdown.js";
 import type { CalloutSerializerState } from "../callout/markdown.js";
+
 
 /** Parsed sources, per schema (a page switch builds a new schema), as callout does. */
 const parsedSources = new WeakMap<Schema, Map<string, PMNode | null>>();
@@ -50,7 +53,7 @@ export function keptImageBlockSource(editor: Editor | undefined, node: PMNode, k
   return parsed && parsed.eq(node) ? source : null;
 }
 
-function imageBlockNode(name: ImageBlockKind) {
+function imageBlockNode(name: ImageBlockKind, view?: typeof ImageCarouselView) {
   return Node.create({
     name,
     group: "block",
@@ -84,6 +87,9 @@ function imageBlockNode(name: ImageBlockKind) {
       return ["div", { ...HTMLAttributes, [GALLERY_ATTR]: name, class: `md-${name}` }, 0];
     },
 
+    ...(view ? { addNodeView: () => ReactNodeViewRenderer(view) } : {}),
+
+
     addStorage() {
       return {
         markdown: {
@@ -97,5 +103,5 @@ function imageBlockNode(name: ImageBlockKind) {
 }
 
 export const Gallery = imageBlockNode("gallery");
-export const Carousel = imageBlockNode("carousel");
+export const Carousel = imageBlockNode("carousel", ImageCarouselView);
 export const ImageBlocks = [Gallery, Carousel];

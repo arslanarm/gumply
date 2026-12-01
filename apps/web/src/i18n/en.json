@@ -839,6 +839,13 @@
     "widthAtSmallest": "Image width {{percent}}%: the smallest step",
     "widthAtLargest": "Image width {{percent}}%: the full page width"
   },
+  "imageBlocks": {
+    "carouselLabel": "Image carousel",
+    "galleryLabel": "Image gallery",
+    "previous": "Previous image",
+    "next": "Next image",
+    "position": "Image {{index}} of {{count}}"
+  },
   "imageViewer": {
     "label": "Image: {{name}}",
     "close": "Close image",
