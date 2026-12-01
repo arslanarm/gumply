@@ -12,6 +12,7 @@ import { createDocument, Node, type Editor } from "@tiptap/core";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 import { ImageCarouselView } from "../../components/ImageCarouselView.js";
 import { imageBlockPastePlugin } from "./paste.js";
+import { withoutBlockSourceMarkers } from "../raw-markdown/block-source.js";
 import type { Node as PMNode, Schema } from "@tiptap/pm/model";
 import {
   GALLERY_ATTR,
@@ -51,7 +52,7 @@ export function keptImageBlockSource(editor: Editor | undefined, node: PMNode, k
     if (cache.size > 500) cache.clear();
     cache.set(source, parsed);
   }
-  return parsed && parsed.eq(node) ? source : null;
+  return parsed && withoutBlockSourceMarkers(parsed).eq(withoutBlockSourceMarkers(node)) ? source : null;
 }
 
 function imageBlockNode(name: ImageBlockKind, view?: typeof ImageCarouselView) {
