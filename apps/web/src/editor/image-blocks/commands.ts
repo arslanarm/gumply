@@ -4,7 +4,7 @@
  * back, and a gallery/carousel unwraps to its image blocks. The image lines
  * themselves are the same nodes, so their text stays as written.
  */
-import type { Node as PMNode } from "@tiptap/pm/model";
+import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
 import { NodeSelection, Selection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import type { BlockRef } from "../../lib/blocks.js";
 
@@ -13,7 +13,12 @@ export type ImageTurnKind = "gallery" | "carousel" | "images";
 function imageRun(state: EditorState, block: BlockRef): { from: number; to: number; images: PMNode[] } | null {
   const { from, to } = state.selection;
   const covered: Array<{ node: PMNode; pos: number }> = [];
-  state.doc.forEach((node, pos) => {
+  // The block's own parent, not the document: a block can sit inside a column.
+  const $block = state.doc.resolve(block.from);
+  const parent = $block.parent;
+  const start = $block.start($block.depth);
+  parent.forEach((node, offset) => {
+    const pos = start + offset;
     if (pos + node.nodeSize > from && pos < to) covered.push({ node, pos });
   });
   // A selection can cover several blocks; only a run of image blocks becomes
@@ -77,11 +82,12 @@ export function canTurnIntoImageBlock(state: EditorState, block: BlockRef, kind:
   return imageRun(state, block) !== null;
 }
 
-/** The block reference at a node-view's position (its own top-level block). */
+/** The block reference at a node-view's position (its own block, wherever it is nested). */
 export function imageBlockRef(state: EditorState, pos: number): BlockRef | null {
   const node = state.doc.nodeAt(pos);
   if (!node || (node.type.name !== "gallery" && node.type.name !== "carousel")) return null;
-  return { from: pos, to: pos + node.nodeSize, node, depth: 1 };
+  // Inside a column the block is not at depth 1.
+  return { from: pos, to: pos + node.nodeSize, node, depth: state.doc.resolve(pos).depth + 1 };
 }
 
 /** Insert an empty gallery/carousel at `at` (the slash entry), with a paragraph after it. */
@@ -96,12 +102,33 @@ export function insertEmptyImageBlock(state: EditorState, kind: "gallery" | "car
     tr.setSelection(NodeSelection.create(tr.doc, at));
     return tr;
   }
-  // Replace the whole top-level block that held the slash command.
-  const from = $at.before(1);
-  const parent = $at.node(1);
-  const tr = state.tr.replaceWith(from, from + parent.nodeSize, [block, paragraph.create()]);
-  tr.setSelection(NodeSelection.create(tr.doc, from));
-  return tr;
+  const nodes = [block, paragraph.create()];
+  const replacement = Fragment.fromArray(nodes);
+  // Replace only the textblock that held the slash command, wherever it is
+  // nested (a column, a callout…): never the container around it.
+  for (let depth = $at.depth; depth >= 1; depth -= 1) {
+    const node = $at.node(depth);
+    if (!node.isTextblock) continue;
+    const parent = $at.node(depth - 1);
+    const index = $at.index(depth - 1);
+    if (!parent.canReplace(index, index + 1, replacement)) continue;
+    const from = $at.before(depth);
+    const tr = state.tr.replaceWith(from, from + node.nodeSize, nodes);
+    tr.setSelection(NodeSelection.create(tr.doc, from));
+    return tr;
+  }
+  // Nowhere to put the block where the textblock was: insert it after the
+  // nearest ancestor whose parent allows it. Never replace a container.
+  for (let depth = $at.depth; depth >= 1; depth -= 1) {
+    const parent = $at.node(depth - 1);
+    const index = $at.index(depth - 1) + 1;
+    if (!parent.canReplace(index, index, replacement)) continue;
+    const atBlock = $at.after(depth);
+    const tr = state.tr.insert(atBlock, nodes);
+    tr.setSelection(NodeSelection.create(tr.doc, atBlock));
+    return tr;
+  }
+  return null;
 }
 
 /** The block with one more image at the end; the source is dropped (canonical write). */

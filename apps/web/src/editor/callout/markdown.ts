@@ -104,8 +104,19 @@ export function calloutRule(state: any): void {
   const lines: string[] = state.src.split("\n");
   const tokens: any[] = state.tokens;
   let quotes = 0;
+  // The content level of each open column, so an image block directly inside a
+  // column is read as one (format v1.5 inside columns, #s9mjxvfz).
+  const columnLevels: number[] = [];
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
+    if (token.type === "gumply_column_open") {
+      columnLevels.push(token.level + 1);
+      continue;
+    }
+    if (token.type === "gumply_column_close") {
+      columnLevels.pop();
+      continue;
+    }
     if (token.type === "blockquote_close" || token.type === "gumply_callout_close" || token.type === "gumply_image_block_close") {
       quotes -= 1;
       continue;
@@ -122,8 +133,10 @@ export function calloutRule(state: any): void {
 
     const close = closingIndex(tokens, i);
 
-    // format v1.5: an exact-form gallery/carousel callout at the top level.
-    if (outer === 0 && token.level === 0) {
+    // format v1.5: an exact-form gallery/carousel callout at the top level,
+    // or directly in a column.
+    const directColumnChild = columnLevels.length > 0 && token.level === columnLevels[columnLevels.length - 1];
+    if (outer === 0 && (token.level === 0 || directColumnChild)) {
       const kind = imageBlockKind(head.type, head.fold);
       const source = kind && token.map ? calloutSource(lines, token.map, outer) : null;
       const meta = kind && source !== null ? readImageBlock(kind, head.title, source) : null;

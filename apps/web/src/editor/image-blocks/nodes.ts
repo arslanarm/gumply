@@ -2,9 +2,9 @@
  * Editable image gallery and carousel blocks (format v1.5, D50,
  * plan/image-blocks).
  *
- * One top-level block holding image blocks only (`content: "image+"`): a text
- * paragraph inside it would re-parse as a plain callout, a silent type change
- * on reload, so the schema refuses it. An untouched block keeps the callout
+ * One block holding image blocks only (`content: "image+"`), at the top level
+ * or inside a column: a text paragraph inside it would re-parse as a plain
+ * callout, a silent type change on reload, so the schema refuses it. An untouched block keeps the callout
  * source it was read from and writes it back byte for byte (D37); an edited
  * block writes the canonical `> [!gallery]` / `> [!carousel]` form.
  */
