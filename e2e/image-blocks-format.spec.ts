@@ -57,7 +57,8 @@ test.describe('image blocks: the exact callout form only (format v1.5)', () => {
     const body = await open(page, request);
     const gallery = body.locator('[data-gumply-image-block="gallery"]');
     await expect(gallery).toBeVisible();
-    await expect(gallery.locator('img')).toHaveCount(3);
+    await expect(gallery.getByTestId('gallery-block-tile')).toHaveCount(3);
+    await expect(gallery.getByTestId('gallery-block-tile').locator('img')).toHaveCount(3);
     await expect(body.locator('.callout[data-callout="Gallery"]')).toHaveCount(1);
 
     await body.getByText('Target paragraph.', { exact: true }).click();
@@ -89,7 +90,7 @@ test.describe('image blocks: structural changes stay out (format v1.5)', () => {
     void vault;
     const body = await open(page, request);
     const gallery = body.locator('[data-gumply-image-block="gallery"]');
-    const images = gallery.locator('[data-testid="image-block"]');
+    const images = gallery.getByTestId('gallery-block-tile');
     await images.nth(1).click();
 
     await body.evaluate((element) => {
@@ -118,7 +119,7 @@ test.describe('image blocks: structural changes stay out (format v1.5)', () => {
     const gallery = body.locator('[data-gumply-image-block="gallery"]');
     // plan/image-blocks §4 defers dragging one image out of a block; the drag
     // must not split it into two callouts or lose an image.
-    await gallery.locator('[draggable="true"]').first().dragTo(body.getByText('Text after.', { exact: true }));
+    await gallery.getByTestId('gallery-block-tile').first().dragTo(body.getByText('Text after.', { exact: true }));
     await body.getByText('Text after.', { exact: true }).click();
     await page.keyboard.press('End');
     await page.keyboard.type(' X');
@@ -127,5 +128,24 @@ test.describe('image blocks: structural changes stay out (format v1.5)', () => {
     expect(text.match(/> \[!gallery/g)?.length).toBe(1);
     expect(text).toContain(GALLERY);
     expect(text).toContain('Text after. X');
+  });
+});
+
+test.describe('gallery block: the shared masonry (format v1.5)', () => {
+  test('lays the images out in 2–5 columns by width, with their captions', async ({ page, request, vault }) => {
+    void vault;
+    const body = await open(page, request);
+    const gallery = body.locator('[data-gumply-image-block="gallery"]');
+    const columns = () => gallery.locator('.gallery-block-column');
+    await expect(gallery.getByTestId('gallery-block-tile')).toHaveCount(3);
+
+    await page.setViewportSize({ width: 420, height: 900 });
+    await expect.poll(() => columns().count()).toBe(2);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect.poll(() => columns().count()).toBeGreaterThanOrEqual(3);
+
+    // Captions come from the image lines (alt, or the file name for an embed).
+    await expect(gallery.getByTestId('gallery-block-tile').nth(2)).toHaveAccessibleName('A caption');
+    await expect(gallery.getByTestId('gallery-block-tile').nth(2)).toContainText('A caption');
   });
 });

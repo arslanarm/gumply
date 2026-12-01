@@ -126,3 +126,101 @@
     color: ButtonText;
   }
 }
+
+/* ---------- Gallery block ---------- */
+
+.md-gallery {
+  margin: 0.9em 0;
+  border-radius: 10px;
+}
+
+.md-gallery:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.gallery-block-grid {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.gallery-block-column {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.gallery-block-tile {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--surface-2, var(--hover));
+  cursor: pointer;
+}
+
+.gallery-block-tile:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.gallery-block-tile img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.gallery-block-missing {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 0.5rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+.gallery-block-caption {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 1.4rem 0.6rem 0.45rem;
+  background: linear-gradient(transparent, rgb(0 0 0 / 60%));
+  color: #fff;
+  font-size: 0.78rem;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.gallery-block-tile:hover .gallery-block-caption,
+.gallery-block-tile:focus-visible .gallery-block-caption {
+  opacity: 1;
+}
+
+/* The document's images: the tiles above are their display. */
+.gallery-block-source {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gallery-block-caption {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .gallery-block-tile {
+    border: 1px solid CanvasText;
+  }
+
+  .gallery-block-caption {
+    background: Canvas;
+    color: CanvasText;
+  }
+}

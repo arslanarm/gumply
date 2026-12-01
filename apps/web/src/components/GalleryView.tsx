@@ -24,15 +24,20 @@ import {
   type GalleryRoute,
 } from "../lib/routing.js";
 import { useT } from "../i18n/index.js";
+import {
+  GALLERY_GAP,
+  GALLERY_TILE_MAX_HEIGHT,
+  GALLERY_TILE_MIN_HEIGHT,
+  galleryColumnCount,
+  masonryColumns,
+  masonryPlacement,
+} from "../lib/masonry.js";
 import { Icon } from "./Icon.js";
 import "./gallery.css";
 
 const PAGE_SIZE = 60;
 const SEARCH_DEBOUNCE_MS = 250;
 const LIVE_DEBOUNCE_MS = 300;
-const COLUMN_GAP = 12;
-const TILE_MAX_HEIGHT = 640;
-const TILE_MIN_HEIGHT = 80;
 
 export interface GalleryViewProps {
   /** Every page meta, for the folder and tag filter options. */
@@ -97,7 +102,7 @@ export function GalleryView({ pages, onOpenPage, onOpenImage }: GalleryViewProps
 
   // The wall's width drives the column count (2–5); the observer keeps it in
   // step with a resized window or a hidden/shown sidebar.
-  const columnCount = gridWidth < 480 ? 2 : gridWidth < 860 ? 3 : gridWidth < 1280 ? 4 : 5;
+  const columnCount = galleryColumnCount(gridWidth);
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -264,33 +269,21 @@ export function GalleryView({ pages, onOpenPage, onOpenImage }: GalleryViewProps
     applyRoute({ q: "", folder: "", tag: "" });
   };
 
-  // Shortest-column placement: a stable, even masonry. Putting each tile in
-  // column order with CSS columns re-balanced every column on each appended
-  // page (tiles above the viewport jumped); a prefix's placement never moves.
-  const layout = useMemo(() => {
-    const count = Math.max(1, columnCount);
-    const columns = Array.from({ length: count }, () => [] as Array<{ item: GalleryItem; index: number; height: number }>);
-    const heights = new Array<number>(count).fill(0);
-    const columnWidth = gridWidth > 0 ? Math.max(120, (gridWidth - COLUMN_GAP * (count - 1)) / count) : 220;
-    items.forEach((item, index) => {
-      const ratio = item.width && item.height && item.width > 0 ? item.height / item.width : 0.75;
-      const height = Math.min(TILE_MAX_HEIGHT, Math.max(TILE_MIN_HEIGHT, columnWidth * ratio));
-      let target = 0;
-      for (let column = 1; column < count; column += 1) {
-        if (heights[column]! < heights[target]!) target = column;
-      }
-      columns[target]!.push({ item, index, height });
-      heights[target]! += height + COLUMN_GAP;
-    });
-    return columns;
-  }, [items, columnCount, gridWidth]);
+  // Shortest-column placement (lib/masonry): a prefix's placement never moves
+  // when another page of tiles arrives.
+  const layout = useMemo(
+    () =>
+      masonryColumns(items, columnCount, {
+        width: gridWidth,
+        gap: GALLERY_GAP,
+        minHeight: GALLERY_TILE_MIN_HEIGHT,
+        maxHeight: GALLERY_TILE_MAX_HEIGHT,
+      }),
+    [items, columnCount, gridWidth],
+  );
 
   // Where each item sits, so Up/Down can move within its column.
-  const placement = useMemo(() => {
-    const map = new Map<number, { column: number; row: number }>();
-    layout.forEach((column, columnIndex) => column.forEach(({ index }, row) => map.set(index, { column: columnIndex, row })));
-    return map;
-  }, [layout]);
+  const placement = useMemo(() => masonryPlacement(layout), [layout]);
 
   // Arrow keys, Home/End and `o` move the roving focus between tiles. Left and
   // Right follow the item order; Up and Down stay in the same visual column.

@@ -11,6 +11,7 @@
 import { createDocument, Node, type Editor } from "@tiptap/core";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 import { ImageCarouselView } from "../../components/ImageCarouselView.js";
+import { ImageGalleryView } from "../../components/ImageGalleryView.js";
 import { imageBlockPastePlugin } from "./paste.js";
 import { withoutBlockSourceMarkers } from "../raw-markdown/block-source.js";
 import type { Node as PMNode, Schema } from "@tiptap/pm/model";
@@ -55,7 +56,7 @@ export function keptImageBlockSource(editor: Editor | undefined, node: PMNode, k
   return parsed && withoutBlockSourceMarkers(parsed).eq(withoutBlockSourceMarkers(node)) ? source : null;
 }
 
-function imageBlockNode(name: ImageBlockKind, view?: typeof ImageCarouselView) {
+function imageBlockNode(name: ImageBlockKind, view?: typeof ImageCarouselView | typeof ImageGalleryView) {
   return Node.create({
     name,
     group: "block",
@@ -108,6 +109,6 @@ function imageBlockNode(name: ImageBlockKind, view?: typeof ImageCarouselView) {
   });
 }
 
-export const Gallery = imageBlockNode("gallery");
+export const Gallery = imageBlockNode("gallery", ImageGalleryView);
 export const Carousel = imageBlockNode("carousel", ImageCarouselView);
 export const ImageBlocks = [Gallery, Carousel];

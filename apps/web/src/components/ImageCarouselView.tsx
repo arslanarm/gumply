@@ -9,6 +9,7 @@ import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from "@tiptap/re
 import { NodeSelection } from "@tiptap/pm/state";
 import { useCallback, useEffect, useRef, useState, type FocusEvent } from "react";
 import { useT } from "../i18n/index.js";
+import { GALLERY_ATTR } from "../editor/image-blocks/markdown.js";
 import "./image-blocks.css";
 
 function reducedMotion(): boolean {
@@ -152,6 +153,7 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
       as="div"
       className={`md-carousel${selected ? " is-selected" : ""}`}
       data-testid="image-carousel"
+      {...{ [GALLERY_ATTR]: "carousel" }}
       data-image-block="carousel"
       role="group"
       aria-label={label}
