@@ -327,6 +327,14 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
     const middle = editor.getByText('Middle line here.', { exact: true });
     const bottom = editor.getByText('Bottom line here.', { exact: true });
     const itemTwo = editor.getByText('item two', { exact: true });
+    const selectionText = () =>
+      page.evaluate(() => {
+        const selection = window.getSelection();
+        const node = selection?.anchorNode;
+        if (!node) return '';
+        const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as HTMLElement);
+        return element?.textContent ?? '';
+      });
     await expect(wall).toBeVisible();
     await expect(carousel).toBeVisible();
     await expect(second).toBeVisible();
@@ -384,6 +392,16 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
     await page.keyboard.press('Control+z');
     await saved(page);
     expect(await fs.readFile(file, 'utf8')).toBe(BODY);
+
+    // The carousel jump is fixed: ArrowUp below selects the carousel, and a second
+    // ArrowUp leaves it for the end of the paragraph above (never the page top).
+    await bottom.click();
+    await page.keyboard.press('Home');
+    await page.keyboard.press('ArrowUp');
+    await expect(carousel, 'ArrowUp from below selects the carousel').toHaveClass(/is-selected/);
+    await page.keyboard.press('ArrowUp');
+    await expect(carousel, 'the second ArrowUp leaves the carousel').not.toHaveClass(/is-selected/);
+    await expect.poll(selectionText, 'the second ArrowUp reaches the paragraph above').toContain('Middle line here.');
 
     // Shift+ArrowDown still extends a text selection; it must not turn into a block selection.
     await top.click();
