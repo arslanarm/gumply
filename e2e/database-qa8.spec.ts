@@ -175,9 +175,12 @@ test('the picker is a combobox a screen reader can follow, and Escape gives focu
   await expect(search).toHaveAttribute('aria-expanded', 'true');
   const listId = (await search.getAttribute('aria-controls'))!;
   await expect(page.locator(`[id="${listId}"]`)).toHaveAttribute('role', 'listbox');
+  // A picker opened by Enter starts on the cell's value (Stage 2), not option 0.
+  const current = (await search.getAttribute('aria-activedescendant'))!;
+  await expect(page.locator(`[id="${current}"]`)).toHaveText('Stage 2');
   await page.keyboard.press('ArrowDown');
   const active = (await search.getAttribute('aria-activedescendant'))!;
-  await expect(page.locator(`[id="${active}"]`)).toHaveText('Stage 2');
+  await expect(page.locator(`[id="${active}"]`)).toHaveText('Stage 3');
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('base-select-picker')).toHaveCount(0);
   await expect(page.getByTestId('base-grid-cell')).toBeFocused();

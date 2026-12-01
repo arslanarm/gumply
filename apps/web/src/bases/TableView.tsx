@@ -4,7 +4,7 @@
  * scroll as smoothly as 20. Note properties are edited in place and written
  * to the page's frontmatter; file properties and formulas are read-only.
  */
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { BaseColumn, BaseConfig, BaseRow, BaseValue, BaseView, BaseViewResult } from "@gumply/core";
 import { Icon } from "../components/Icon.js";
@@ -179,7 +179,7 @@ export function TableView(props: TableViewProps) {
   const offsets = widths.map((_, index) => widths.slice(0, index).reduce((a, b) => a + b, 0));
   const [active, setActive] = useState<{ rowId: string; col: number } | null>(null);
   const [typing, setTyping] = useState(false);
-  const [editRequest, setEditRequest] = useState<{ rowId: string; col: number; seed?: string; pointer?: boolean } | null>(null);
+  const [editRequest, setEditRequest] = useState<{ rowId: string; col: number; seed?: string } | null>(null);
   const selects = useContext(BaseSelects);
   const [pendingActive, setPendingActive] = useState<{ rowId: string; col: number } | null>(null);
   const sinkRef = useRef<HTMLInputElement | null>(null);
@@ -291,9 +291,9 @@ export function TableView(props: TableViewProps) {
   }, [grid, returnKey]);
   /** #12: Tab reached the rows (the first row's Name, while no cell is active): that cell becomes active. */
   const enterGrid = useCallback((rowId: string) => setActive({ rowId, col: 0 }), []);
-  const requestEdit = useCallback((rowId: string, col: number, pointer = false) => {
+  const requestEdit = useCallback((rowId: string, col: number) => {
     setActive({ rowId, col });
-    setEditRequest({ rowId, col, ...(pointer ? { pointer: true } : {}) });
+    setEditRequest({ rowId, col });
   }, []);
   /** A click makes the cell the active one (typing replaces the value; Enter or a double-click edits at the end). */
   const selectCell = useCallback((rowId: string, col: number) => setActive({ rowId, col }), []);
@@ -573,7 +573,6 @@ export function TableView(props: TableViewProps) {
                 renaming={props.renameRowId === row.id}
                 editCol={editRequest?.rowId === row.id ? editRequest.col : null}
                 editSeed={editRequest?.rowId === row.id ? editRequest.seed : undefined}
-                editPointer={editRequest?.rowId === row.id ? editRequest.pointer : undefined}
                 onOpen={openRow}
                 onEditValue={props.onEditValue}
                 onRename={props.onRename}
@@ -1043,15 +1042,15 @@ interface TableRowProps {
   editCol?: number | null;
   /** #7prbquxu phase 3: the character typed to open it (a Select picker's first search letter). */
   editSeed?: string | undefined;
-  /** The editor was opened by a pointer (a click), not by a key. */
-  editPointer?: boolean | undefined;
+  /** The editor was opened without a typed character: a Select starts on the current value. */
+  editStartsAtCurrent?: boolean | undefined;
   /** Open a row's page (`col`: the cell Back returns to, #qchedmun R4). */
   onOpen: (id: string, col?: number) => void;
   onEditValue: (row: BaseRow, column: BaseColumn, value: BaseValue) => Promise<boolean>;
   onRename: (row: BaseRow, title: string) => Promise<string | void>;
   onRenameDone?: () => void;
   /** The database grid: a double-click opens the cell's editor through the grid. */
-  onRequestEdit?: (rowId: string, col: number, pointer?: boolean) => void;
+  onRequestEdit?: (rowId: string, col: number) => void;
   /** The database grid: a single click makes the cell active (typing then replaces its value). */
   onSelectCell?: (rowId: string, col: number) => void;
   /** The database grid: Tab from a focusable cell (a checkbox) moves like the active cell's Tab. */
@@ -1085,7 +1084,7 @@ const TableRow = memo(function TableRow(props: TableRowProps) {
             onEditValue={props.onEditValue}
             editRequested={props.editCol === col}
             {...(props.editCol === col && props.editSeed ? { editSeed: props.editSeed } : {})}
-            {...(props.editCol === col && props.editPointer ? { editOpenedByPointer: true } : {})}
+            {...(props.editCol === col && !props.editSeed ? { editStartsAtCurrent: true } : {})}
             {...(props.onRequestEdit ? { onRequestEdit: props.onRequestEdit } : {})}
             {...(props.onSelectCell ? { onSelectCell: props.onSelectCell } : {})}
             {...(props.onTabFromCell ? { onTabFromCell: props.onTabFromCell } : {})}
@@ -1226,9 +1225,9 @@ function ValueCell(props: {
   /** #7prbquxu: the database grid asks this cell's editor to open (Enter, F2, a date typed). */
   editRequested?: boolean;
   editSeed?: string;
-  /** The editor was opened by a click: the Select starts on its value and ignores the click's trailing Enter. */
-  editOpenedByPointer?: boolean;
-  onRequestEdit?: (rowId: string, col: number, pointer?: boolean) => void;
+  /** The editor was opened without a typed character: the Select starts on its value. */
+  editStartsAtCurrent?: boolean;
+  onRequestEdit?: (rowId: string, col: number) => void;
   onSelectCell?: (rowId: string, col: number) => void;
   onTabFromCell?: (rowId: string, col: number, shift: boolean) => void;
   onEditDone?: (move?: GridMove) => void;
@@ -1268,7 +1267,11 @@ function ValueCell(props: {
   useEffect(() => {
     if (editing) savePending.current = null;
   }, [editing]);
-  useEffect(() => {
+  // A layout effect, not a passive one: the picker is rendered for the request in the same commit
+  // and focuses its search. `editing` must mirror the request before the browser can deliver the
+  // next key, or a quick Enter right after the reopen sees `editing` still false and `onClose`
+  // (setEditing(false)) is a no-op, leaving the picker open.
+  useLayoutEffect(() => {
     if (props.editRequested && editable) setEditing(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.editRequested]);
@@ -1353,10 +1356,15 @@ function ValueCell(props: {
           settings={select}
           value={value}
           {...(props.editSeed ? { initialQuery: props.editSeed } : {})}
-          {...(props.editOpenedByPointer ? { startAtCurrent: true } : {})}
+          {...(props.editStartsAtCurrent ? { startAtCurrent: true } : {})}
           onChange={(next) => props.onEditValue(row, column, next)}
           onAddOption={(option) => selectActions?.addOption(column.id, option) ?? Promise.resolve()}
-          onClose={() => setEditing(false)}
+          onClose={() => {
+            setEditing(false);
+            // Also tell the grid the request is done: a close must never depend on `editing`
+            // having already flipped true (the reopen race above).
+            props.onEditDone?.();
+          }}
         />
       </div>
     );
@@ -1459,7 +1467,7 @@ function ValueCell(props: {
         // cells open their picker at once, as before and as in Notion.
         const clickSelects = !select && (column.type === "text" || column.type === "number") && !!props.onSelectCell;
         if (!clickSelects && props.onRequestEdit) {
-          props.onRequestEdit(row.id, props.col, true);
+          props.onRequestEdit(row.id, props.col);
           return;
         }
         if (props.onSelectCell) {
@@ -1470,7 +1478,7 @@ function ValueCell(props: {
       }}
       onDoubleClick={() => {
         if (!editable) return;
-        if (props.onRequestEdit) props.onRequestEdit(row.id, props.col, true);
+        if (props.onRequestEdit) props.onRequestEdit(row.id, props.col);
         else setEditing(true);
       }}
       onKeyDown={(event) => {

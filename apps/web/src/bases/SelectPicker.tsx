@@ -40,7 +40,7 @@ export function SelectPicker(props: {
   value: BaseValue;
   /** The first typed character, when typing on the active cell opened the picker. */
   initialQuery?: string;
-  /** Opened by a click: start on the cell's current value, so Enter keeps it. */
+  /** Opened without a typed character (a click or a key): start on the cell's current value, so Enter keeps it. */
   startAtCurrent?: boolean;
   onChange: (next: string | string[] | null) => Promise<boolean>;
   /** Add a value to this base's options (its colour is chosen there). */
@@ -50,13 +50,17 @@ export function SelectPicker(props: {
   const t = useT();
   const multi = props.settings.kind === "multiselect";
   const current = selectedValues(props.value);
-  // A picker opened by a click starts on the cell's value, so Enter there keeps it (no extra render).
-  const initialHighlight =
-    !multi && props.startAtCurrent && (props.initialQuery ?? "").trim() === ""
-      ? Math.max(0, props.settings.options.findIndex((option) => option.value === current[0]))
-      : 0;
+  // A picker opened without a typed character (a click or a key) starts on the cell's value, so
+  // Enter there keeps it (no extra render). A Multi-select opens on its first selected value too.
+  const startsAtCurrent = props.startAtCurrent === true && (props.initialQuery ?? "").trim() === "";
+  // On the current value when there is one; an empty cell starts with no active option, so the
+  // screen reader isn't told Enter would pick an option it only closes on (pass 8).
+  const initialHighlight = startsAtCurrent ? props.settings.options.findIndex((option) => option.value === current[0]) : 0;
   const [query, setQuery] = useState(props.initialQuery ?? "");
   const [highlight, setHighlight] = useState(initialHighlight);
+  // A deliberate move (arrows) or a typed filter, after which Enter picks: a picker opened without one
+  // keeps the no-change rule until then (Enter right after opening only closes it, writing nothing).
+  const [navigated, setNavigated] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   // A combobox (the search) that controls the listbox: a screen reader hears the options and the highlighted one
   // wherever the picker sits in the page (it is in a portal).
@@ -212,18 +216,30 @@ export function SelectPicker(props: {
         onChange={(event) => {
           setQuery(event.target.value);
           setHighlight(0);
+          setNavigated(true);
         }}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === "ArrowDown") {
             event.preventDefault();
-            setHighlight((at) => Math.min(at + 1, Math.max(shown.length - 1, 0)));
+            setNavigated(true);
+            // From no active option (an empty cell), the first Down lands on option 0.
+            setHighlight((at) => (at < 0 ? Math.min(0, shown.length - 1) : Math.min(at + 1, Math.max(shown.length - 1, 0))));
           } else if (event.key === "ArrowUp") {
             event.preventDefault();
-            setHighlight((at) => Math.max(at - 1, 0));
+            setNavigated(true);
+            // From no active option, Up lands on the last.
+            setHighlight((at) => (at < 0 ? shown.length - 1 : Math.max(at - 1, 0)));
           } else if (event.key === "Enter" && !event.ctrlKey && !event.metaKey) {
             // (Ctrl/Cmd+Enter goes on to the cell: it closes the picker and opens the row, #qchedmun R5.)
             event.preventDefault();
+            // A picker opened without a typed character applies the single-Select rule to Multi too:
+            // Enter right after opening only closes it, so the key or click can't add or remove a value
+            // (#1.0 hunt finding 1). A deliberate arrow move or a typed filter opts into picking.
+            if (startsAtCurrent && !navigated && trimmed === "") {
+              props.onClose();
+              return;
+            }
             // The highlighted match first (typing "C" and Enter picks "Cook"); a new option only when nothing
             // matches. Adding next to a match is the "Add “…”" item.
             if (shown[highlight]) void pick(shown[highlight]!.value, true);
