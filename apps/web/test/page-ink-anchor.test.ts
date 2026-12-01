@@ -10,7 +10,9 @@ import {
   remapRange,
   startOfChild,
   topLevelIndex,
+  anchorLineIndex,
   type InkBlock,
+  type InkLineBox,
 } from "../src/components/page-ink-anchor.js";
 
 const blocks: InkBlock[] = [
@@ -161,5 +163,50 @@ describe("remapRange through a document change", () => {
       charY: 0,
     });
     expect(mapped).toMatchObject({ blockIndex: 0, text: "two" });
+  });
+});
+
+describe("choosing the word line a stroke marks", () => {
+  // Three paragraphs as the editor lays them out: a 1.6 line-height (25.6 px)
+  // and a ~4.8 px gap, so the line below starts before an underline 6 px under
+  // the word has ended. "lighthouse" is in the middle paragraph.
+  const lines: InkLineBox[] = [
+    { top: 0, bottom: 25.6, blockIndex: 0 },
+    { top: 30.4, bottom: 56, blockIndex: 1 },
+    { top: 60.8, bottom: 86.4, blockIndex: 2 },
+  ];
+  const underlineAt = (below: number) => ({ top: 56 + below, bottom: 56 + below });
+
+  for (const below of [0, 1, 2, 4, 6, 10]) {
+    it(`anchors an underline ${below} px below the word to that paragraph's line`, () => {
+      const index = anchorLineIndex(lines, underlineAt(below), 1);
+      expect(index).not.toBeNull();
+      expect(lines[index!]?.blockIndex).toBe(1);
+    });
+  }
+
+  it("keeps a strike or a circle whose centre is inside the line", () => {
+    expect(lines[anchorLineIndex(lines, { top: 36, bottom: 50 }, 1)!]?.blockIndex).toBe(1);
+    expect(lines[anchorLineIndex(lines, { top: 30.4, bottom: 56 }, 1)!]?.blockIndex).toBe(1);
+  });
+
+  it("does not jump to the next paragraph's line when the underline dips into its box", () => {
+    // 10 px under the word: past the next line's top (60.8), still the word above.
+    const index = anchorLineIndex(lines, underlineAt(10), 1);
+    expect(lines[index!]?.blockIndex).toBe(1);
+  });
+
+  it("prefers the block the stroke started in on a tie", () => {
+    const overlapping: InkLineBox[] = [
+      { top: 0, bottom: 40, blockIndex: 0 },
+      { top: 0, bottom: 40, blockIndex: 1 },
+    ];
+    expect(anchorLineIndex(overlapping, { top: 50, bottom: 50 }, 1)).toBe(1);
+    expect(anchorLineIndex(overlapping, { top: 50, bottom: 50 }, 0)).toBe(0);
+  });
+
+  it("returns null when no line is within the band", () => {
+    expect(anchorLineIndex(lines, { top: 200, bottom: 200 }, null)).toBeNull();
+    expect(anchorLineIndex([], { top: 0, bottom: 0 })).toBeNull();
   });
 });

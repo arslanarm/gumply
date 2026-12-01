@@ -708,3 +708,122 @@ test("a strikethrough through a middle-line word saves that word", async ({ page
   await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
   await expect.poll(async () => (await inkOf(request, "Strike ink")).ink.strokes[0]?.range?.text).toBe("thirteen");
 });
+
+/**
+ * Finding 3 (1.0 rc.1 hunt): an underline a few pixels below a word belongs to
+ * that word's line, even when its y dips into the next paragraph's line box.
+ * At 2 px and at 6 px the stroke used to get no word range, or the next
+ * paragraph's text.
+ */
+const THREE_LINES =
+  "Alpha line one stays.\n\nThe harbour has a red lighthouse near the pier.\n\nOmega line three stays.\n";
+
+for (const below of [2, 6] as const) {
+  test(`an underline ${below} px below a word anchors to that word, not the next paragraph`, async ({ page, request, vault }) => {
+    await vault.seed([{ title: `Underline ${below}`, content: THREE_LINES }]);
+    await openPage(page, `Underline ${below}`);
+    const layer = await readyLayer(page);
+    await page.getByTestId("page-ink-pen").click();
+    const wordBefore = await textRect(page, "lighthouse");
+    if (!wordBefore) throw new Error("no lighthouse");
+    // Below the word's box, as a person underlines it.
+    const y = wordBefore.y + wordBefore.height + below;
+    await page.mouse.move(wordBefore.x + 2, y);
+    await page.mouse.down();
+    for (let i = 0; i <= 16; i += 1) await page.mouse.move(wordBefore.x + 2 + (wordBefore.width - 4) * (i / 16), y);
+    await page.mouse.up();
+
+    await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+    // The saved range is the word above, not "Omega line three stays".
+    await expect.poll(async () => (await inkOf(request, `Underline ${below}`)).ink.strokes[0]?.range?.text).toBe("lighthouse");
+    const strokeBefore = await page.getByTestId("page-ink-stroke").boundingBox();
+    if (!strokeBefore) throw new Error("no stroke");
+
+    // Typing before the word moves it: the stroke follows on both axes.
+    await page.keyboard.press("Escape");
+    await wordSelection(page, "The harbour", "caret");
+    await page.keyboard.type("Today at noon, ");
+    await expect.poll(async () => (await textRect(page, "lighthouse"))?.x ?? 0).toBeGreaterThan(wordBefore.x + 10);
+    await expect.poll(async () => {
+      const stroke = await page.getByTestId("page-ink-stroke").boundingBox();
+      const word = await textRect(page, "lighthouse");
+      if (!stroke || !word) return false;
+      return Math.abs(stroke.x - strokeBefore.x - (word.x - wordBefore.x)) < 6;
+    }).toBe(true);
+  });
+}
+
+test("deleting the paragraph under a word-anchored underline doesn't re-save it over the next paragraph", async ({ page, request, vault }) => {
+  const title = "Deleted paragraph ink";
+  await vault.seed([{ title, content: THREE_LINES }]);
+  await openPage(page, title);
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  await underlineWord(page, layer, "lighthouse");
+  await expect.poll(async () => (await inkOf(request, title)).ink.strokes[0]?.range?.from).toEqual(expect.any(Number));
+  const anchor = (await inkOf(request, title)).ink.strokes[0]?.range;
+  expect(anchor?.blockText).toContain("lighthouse");
+
+  // Empty the marked paragraph, then delete it: the next paragraph moves up.
+  await page.keyboard.press("Escape");
+  await wordSelection(page, "The harbour", "caret");
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Shift+End");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  await expect(page.getByTestId("editor-content")).not.toContainText("lighthouse");
+  await expect(page.getByTestId("editor-content")).toContainText("Omega line three stays.");
+
+  // The ink file still names the old words, never the empty block or the next
+  // paragraph's text. Wait past the save debounce, so a bad re-save would land.
+  await page.waitForTimeout(800);
+  const saved = (await inkOf(request, title)).ink.strokes[0]?.range;
+  expect(saved?.blockText).toBe(anchor?.blockText);
+  expect(saved?.text).toBe("lighthouse");
+  expect(saved?.blockText).not.toContain("Omega");
+
+  // The stroke is kept (orphaned at its last position), also after a reload.
+  await page.reload();
+  await readyLayer(page);
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  const after = (await inkOf(request, title)).ink.strokes[0]?.range;
+  expect(after?.blockText).toBe(anchor?.blockText);
+  expect(after?.blockText).not.toContain("Omega");
+});
+
+/**
+ * @opus-editor's regression on 828e9c15: a block with nested elements (a list
+ * item, a quote, a callout) also returned its `<li>`/`<p>` box as a "line", so
+ * an underline under the last line saved the middle line's text instead.
+ * Line boxes now come from text nodes only.
+ */
+const WRAPPED_LINE =
+  "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen omega";
+const WRAPPED_BLOCKS = [
+  { kind: "list item", content: `- ${WRAPPED_LINE}\n` },
+  { kind: "quote", content: `> ${WRAPPED_LINE}\n` },
+  { kind: "callout", content: `> [!note] Note\n> ${WRAPPED_LINE}\n` },
+];
+
+for (const block of WRAPPED_BLOCKS) {
+  for (const below of [4, 6] as const) {
+    test(`an underline ${below} px under the last line of a ${block.kind} saves its word`, async ({ page, request, vault }) => {
+      const title = `Ink ${block.kind} ${below}`;
+      await page.setViewportSize({ width: 520, height: 720 });
+      await vault.seed([{ title, content: block.content }]);
+      await openPage(page, title);
+      const layer = await readyLayer(page);
+      await page.getByTestId("page-ink-pen").click();
+      const word = await textRect(page, "omega");
+      if (!word) throw new Error("no omega");
+      const y = word.y + word.height + below;
+      await page.mouse.move(word.x + 2, y);
+      await page.mouse.down();
+      for (let i = 0; i <= 16; i += 1) await page.mouse.move(word.x + 2 + (word.width - 4) * (i / 16), y);
+      await page.mouse.up();
+
+      await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+      await expect.poll(async () => (await inkOf(request, title)).ink.strokes[0]?.range?.text).toBe("omega");
+    });
+  }
+}
