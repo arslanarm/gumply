@@ -64,9 +64,40 @@ function hasReferenceLink(node: PMNode): boolean {
 }
 
 /**
- * Pair each top-level block with the slice its marker names. Registers nothing on any mismatch
- * (a duplicate marker, an unknown index, a kind that doesn't match): never a near-pair guess.
- * A slice no node claims is fine — that block vanished (e.g. an empty line).
+ * Whitespace is not comparable across the two sides: the HTML parse collapses runs of spaces and
+ * turns a tab into an atom with no text, so a double space or a tab would otherwise look like a
+ * different block. Removing it is safe because the marker pairs by index (never by search), and a
+ * slice is only written while the node object is untouched, so a slice can never land on a block
+ * whose content the user changed.
+ */
+function comparableText(text: string): string {
+  return text.replace(/\s+/g, "");
+}
+
+/** The structurally safe part: the marker names a slice of the same parse. */
+function markerSlice(
+  raw: unknown,
+  sources: readonly ParsedBlockSource[] | undefined,
+): { parsed: ParsedBlockSource; index: number } | null {
+  const [generationRaw, indexRaw] = String(raw).split(":");
+  const generation = Number(generationRaw);
+  const index = Number(indexRaw);
+  // The slice comes from the parse the marker was made by, not from a "latest" module slot.
+  const table = sources ?? blockSourcesForGeneration(generation);
+  const parsed = table && Number.isInteger(index) ? table[index] : undefined;
+  if (!parsed || parsed.generation !== generation || !Number.isInteger(index)) return null;
+  return { parsed, index };
+}
+
+/**
+ * Pair each marked top-level block with the slice its marker names (#hk7x32zt).
+ *
+ * **Structural doubt registers nothing** — an unknown index, a marker from another parse, or two
+ * blocks claiming one slice: the pairing itself is unsafe.
+ *
+ * **A per-block doubt only drops that block's slice** — a kind or text mismatch (a double space, a
+ * tab), a reference-form link, an empty paragraph. That block is serialised as before; every other
+ * untouched block keeps its bytes. One odd block no longer switches byte safety off for the page.
  */
 export function registerBlockSources(doc: PMNode, sources?: readonly ParsedBlockSource[]): void {
   const pairs: Array<[PMNode, string]> = [];
@@ -79,24 +110,17 @@ export function registerBlockSources(doc: PMNode, sources?: readonly ParsedBlock
     if (node.type.name === "paragraph" && node.childCount === 0) return;
     const raw = node.attrs.blockSourceId;
     if (raw === null || raw === undefined) return;
-    const [generationRaw, indexRaw] = String(raw).split(":");
-    const generation = Number(generationRaw);
-    const index = Number(indexRaw);
-    // The slice comes from the parse the marker was made by, not from a "latest" module slot.
-    const table = sources ?? blockSourcesForGeneration(generation);
-    const parsed = table && Number.isInteger(index) ? table[index] : undefined;
-    if (
-      !parsed ||
-      parsed.generation !== Number(generationRaw) ||
-      parsed.kind !== node.type.name ||
-      parsed.text !== node.textContent ||
-      hasReferenceLink(node) ||
-      seen.has(index)
-    ) {
+    const found = markerSlice(raw, sources);
+    if (!found || seen.has(found.index)) {
       valid = false;
       return;
     }
-    seen.add(index);
+    seen.add(found.index);
+    const { parsed } = found;
+    // Per-block skip: this block serialises normally; the rest of the page keeps its slices.
+    if (parsed.kind !== node.type.name) return;
+    if (comparableText(parsed.text) !== comparableText(node.textContent)) return;
+    if (hasReferenceLink(node)) return;
     pairs.push([node, parsed.source]);
   });
   if (!valid) return;

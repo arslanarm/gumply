@@ -80,24 +80,53 @@ describe("untouched blocks keep their source (#2e82b7a7)", () => {
     expect(keptBlockSource(twin)).toBeNull();
   });
 
-  it("registers nothing on an unknown or kind-mismatched marker", () => {
+  it("an unknown index is structural: nothing on the page is registered", () => {
     const first = paragraph("a", 0);
     const second = paragraph("b", 9);
     registerBlockSources(doc(first, second), [{ kind: "paragraph", source: "a", text: "a", generation: 1 }]);
     expect(keptBlockSource(first)).toBeNull();
+  });
 
+  it("a kind mismatch skips only that block; the others keep their slices (#hk7x32zt)", () => {
+    const good = paragraph("a", 0);
     const wrongKind = paragraph("b", 1);
-    registerBlockSources(doc(paragraph("a", 0), wrongKind), [
+    registerBlockSources(doc(good, wrongKind), [
       { kind: "paragraph", source: "a", text: "a", generation: 1 },
       { kind: "heading", source: "## b", text: "b", generation: 1 },
     ]);
+    expect(keptBlockSource(good)).toBe("a");
     expect(keptBlockSource(wrongKind)).toBeNull();
   });
 
-  it("registers nothing when the slice's text doesn't describe the node", () => {
-    const node = paragraph("other words", 0);
-    registerBlockSources(doc(node), [{ kind: "paragraph", source: "some words", text: "some words", generation: 1 }]);
-    expect(keptBlockSource(node)).toBeNull();
+  it("a text mismatch skips only that block; the others keep their slices (#hk7x32zt)", () => {
+    const good = paragraph("kept", 0);
+    const other = paragraph("other words", 1);
+    registerBlockSources(doc(good, other), [
+      { kind: "paragraph", source: "_kept_", text: "kept", generation: 1 },
+      { kind: "paragraph", source: "some words", text: "some words", generation: 1 },
+    ]);
+    expect(keptBlockSource(good)).toBe("_kept_");
+    expect(keptBlockSource(other)).toBeNull();
+  });
+
+  it("matches across a double space and a tab (the HTML collapse / tab atom)", () => {
+    const doubled = paragraph("Sentence one. Sentence two", 0);
+    const tabbed = paragraph("Word after a tab", 1);
+    registerBlockSources(doc(doubled, tabbed), [
+      { kind: "paragraph", source: "Sentence one.  Sentence two", text: "Sentence one.  Sentence two", generation: 1 },
+      { kind: "paragraph", source: "Word	after a tab", text: "Word\tafter a tab", generation: 1 },
+    ]);
+    expect(keptBlockSource(doubled)).toBe("Sentence one.  Sentence two");
+    expect(keptBlockSource(tabbed)).toBe("Word\tafter a tab");
+  });
+
+  it("keeps a slice whose source has trailing spaces (the editor's text drops them)", () => {
+    // `serializeNote` trims the *file's* end, but registration must not drop this block's slice.
+    const last = paragraph("Last paragraph", 0);
+    registerBlockSources(doc(last), [
+      { kind: "paragraph", source: "Last paragraph   ", text: "Last paragraph   ", generation: 1 },
+    ]);
+    expect(keptBlockSource(last)).toBe("Last paragraph   ");
   });
 
   it("pairs a block with an atom: its text is empty in the source and on the node", () => {

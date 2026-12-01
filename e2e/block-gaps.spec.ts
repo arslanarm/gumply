@@ -440,3 +440,30 @@ test('a run of two empty lines becomes three after inserting one and reloading (
   const empties = await editor.locator(':scope > p').evaluateAll((paragraphs) => paragraphs.filter((p) => (p.textContent ?? '').trim() === '').length);
   expect(empties).toBe(3);
 });
+
+// #hk7x32zt (findings 2 and 5): one block whose text doesn't survive the HTML parse (a double space,
+// a tab) must not switch byte safety off for the rest of the page, and the last paragraph's trailing
+// spaces stay. On 17d912d6 the all-or-nothing registration drops every slice and all of them rewrite.
+test.describe('one odd block does not disable byte safety (#hk7x32zt)', () => {
+  const TEXT =
+    'Some _under_ and __bold__ and *starred*.\n\n' +
+    'Sentence one.  Sentence two\n\n' +
+    'Word\tafter a tab\n\n' +
+    'Last paragraph with trailing spaces   \n';
+  // The last paragraph's trailing spaces are trimmed by `serializeNote` (the file contract: the
+  // body ends with one newline and no trailing whitespace), so they are the one exception here;
+  // keeping them is not a block-source decision. Everything before them must stay byte-exact.
+  const UNTOUCHED = '\n\nSentence one.  Sentence two\n\nWord\tafter a tab\n\nLast paragraph with trailing spaces\n';
+
+  test('a double space and a tab block only themselves; the last block keeps its trailing spaces', async ({ page, request, vault }) => {
+    void vault;
+    await open(page, request, TEXT);
+    await page.getByTestId('editor-content').locator('p').first().click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' X');
+    await saved(page);
+    const savedText = await fs.readFile(file(), 'utf8');
+    expect(savedText.endsWith(UNTOUCHED)).toBe(true);
+    expect(savedText.slice(savedText.length - UNTOUCHED.length)).toBe(UNTOUCHED);
+  });
+});
