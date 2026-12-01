@@ -276,6 +276,9 @@ for (const language of ['en', 'ru'] as const) {
       await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
       await expect(page.getByTestId('graph-unpin-all-toolbar')).toBeVisible();
 
+      const headerHeight = () =>
+        page.locator('.graph-header').evaluate((header) => header.getBoundingClientRect().height);
+      const heightBeforeFilter = await headerHeight();
       const fits = () =>
         page.evaluate(() => {
           const header = document.querySelector<HTMLElement>('.graph-header')!;
@@ -290,6 +293,9 @@ for (const language of ['en', 'ru'] as const) {
       await page.getByTestId('graph-filter').fill('a');
       await expect(page.getByTestId('graph-show-rest')).toBeVisible();
       expect(await fits()).toEqual({ headerOverflow: 0, outside: [] });
+      // Above the stacked breakpoint the filter shrinks before the toolbar wraps: no height jump
+      // (which would shrink the graph canvas by ~50 px while typing).
+      if (width >= 901) expect(await headerHeight()).toBe(heightBeforeFilter);
     });
   }
 }
