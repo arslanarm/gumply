@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 import {
   canonicalOpenTag,
   COLOR_NAMES,
+  customColorValue,
+  normalizeCustomHex,
   colorMarkdownPlugin,
   colorSerializer,
   isSafeColor,
@@ -193,6 +195,20 @@ describe("colour round trips (#h368c8ni)", () => {
       [" x", ["textColorWrap"]],
     ]);
     expect(runs('<span style="color: red">**crossing</span>**')[0]![1]).toEqual([]);
+  });
+
+  it("writes and reads a custom hex colour, and a custom background", () => {
+    expect(normalizeCustomHex("#FF5582")).toBe("#ff5582");
+    expect(normalizeCustomHex("#abc")).toBe("#aabbcc");
+    expect(normalizeCustomHex("red")).toBeNull();
+    expect(customColorValue("text", "#FF5582")).toBe("#ff5582");
+    expect(customColorValue("background", "#FF5582")).toBe("rgba(255, 85, 130, 0.2)");
+    for (const source of [
+      '<span style="color: #ff5582;">text</span>',
+      '<span style="background-color: rgba(255, 85, 130, 0.2);">text</span>',
+    ]) {
+      expect(roundTrip(source)).toBe(source);
+    }
   });
 
   it("writes a newly coloured range as one span per formatted piece", () => {

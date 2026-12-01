@@ -4875,6 +4875,18 @@ input {
   box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 
+.color-swatch-custom {
+  border: 1px dashed var(--border);
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.color-swatch-custom:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .color-swatch:focus-visible,
 .color-last:focus-visible {
   outline: 2px solid var(--accent);

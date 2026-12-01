@@ -478,3 +478,48 @@ test.describe('the Link colour setting (#dssv5666)', () => {
     expect(await linkColour(page, 'Target')).not.toBe('rgb(17, 87, 164)');
   });
 });
+
+
+test.describe('custom colours (any colour)', () => {
+  /** Set the native colour input and commit it, as the picker does on close. */
+  async function pickCustom(page: Page, testId: string, hex: string) {
+    await page.getByTestId(testId).evaluate((element, value) => {
+      const input = element as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }, hex);
+  }
+
+  test('a custom text colour: hex bytes, reload, recent row, then a preset rewrites the variable form', async ({ page, request, vault }) => {
+    await vault.seed([{ title: 'Custom colours', content: 'alpha\n\nbravo' }]);
+    await openPage(page, 'Custom colours');
+    await selectText(page, 'alpha');
+    await page.getByTestId('format-color').click();
+    await expect(page.getByTestId('selection-color-palette')).toBeVisible();
+    await pickCustom(page, 'color-custom-text', '#ff5582');
+    await expectSaved(request, 'Custom colours', '<span style="color: #ff5582;">alpha</span>\n\nbravo');
+
+    await page.reload();
+    expect(await styleOf(page, 'alpha', 'color')).toBe('rgb(255, 85, 130)');
+
+    // The recent custom colour is offered; picking the preset again writes the palette variable.
+    await selectText(page, 'alpha');
+    await page.getByTestId('format-color').click();
+    const palette = page.getByTestId('selection-color-palette');
+    await expect(palette.getByTestId('color-text-custom-ff5582')).toBeVisible();
+    await palette.getByTestId('color-text-red').click();
+    await expectSaved(request, 'Custom colours', `${RED_TEXT}alpha</span>\n\nbravo`);
+  });
+
+  test('a custom background colour writes the preset-shaped rgba', async ({ page, request, vault }) => {
+    await vault.seed([{ title: 'Custom bg', content: 'alpha\n\nbravo' }]);
+    await openPage(page, 'Custom bg');
+    await selectText(page, 'bravo');
+    await page.getByTestId('format-color').click();
+    await pickCustom(page, 'color-custom-background', '#00ff00');
+    await expectSaved(request, 'Custom bg', 'alpha\n\n<span style="background-color: rgba(0, 255, 0, 0.2);">bravo</span>');
+    await page.reload();
+    expect(await styleOf(page, 'bravo', 'backgroundColor')).toBe('rgba(0, 255, 0, 0.2)');
+  });
+});
