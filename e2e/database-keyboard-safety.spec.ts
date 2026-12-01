@@ -390,3 +390,47 @@ test('an empty Select cell opens with no active option; Up reaches the last, Dow
   await search.press('Enter');
   await expect.poll(() => read('People/Bo.md')).toContain('Red');
 });
+
+test('a picker whose Enter arrives in the same frame as its open still closes (no passive-effect race)', async ({ page, request, vault }) => {
+  void vault;
+  await writeVault(request, {
+    'People.base':
+      'gumply:\n  rows: People\nfilters:\n  and:\n    - file.folder == "People"\nproperties:\n  note.labels:\n    gumplyType: multiselect\n    gumplyOptions:\n      - value: Red\n        color: red\n      - value: Blue\n        color: blue\n  note.status:\n    gumplyType: select\n    gumplyOptions:\n      - value: Free\n        color: green\n      - value: Busy\n        color: red\nviews:\n  - type: table\n    name: Table\n    order:\n      - file.name\n      - labels\n      - status\n',
+    'People/Ann.md': '---\nlabels:\n  - Blue\nstatus: Free\n---\nAnn\n',
+    'People/Bo.md': 'Bo\n',
+  });
+  await openPeople(page, ['Ann', 'Bo']);
+  const picker = page.getByTestId('base-select-picker');
+  const beforeAnn = await read('People/Ann.md');
+  const beforeBo = await read('People/Bo.md');
+  // A click mounts the picker and focuses its search in a layout effect; the Enter is dispatched
+  // in the same task, before React's passive effects. Single and multi, with and without a value.
+  const cells = [
+    { rowId: 'People/Ann', col: 1 },
+    { rowId: 'People/Bo', col: 1 },
+    { rowId: 'People/Ann', col: 2 },
+    { rowId: 'People/Bo', col: 2 },
+  ];
+  for (let round = 0; round < 3; round += 1) {
+    for (const cell of cells) {
+      await page.evaluate(({ rowId, col }) => {
+        const target = document.querySelector<HTMLElement>(`[data-row-id="${rowId}"] [data-grid-col="${col}"]`);
+        if (!target) throw new Error(`no cell ${rowId} ${col}`);
+        // The search takes focus in a layout effect, before React's passive effects. Press Enter
+        // right there: the same-frame case that used to leave the picker open.
+        const onFocus = (event: FocusEvent) => {
+          const el = event.target as HTMLElement | null;
+          if (el?.getAttribute('data-testid') === 'base-select-search') {
+            el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+          }
+        };
+        document.addEventListener('focusin', onFocus, { once: true });
+        target.click();
+      }, cell);
+      await expect(picker).toHaveCount(0, { timeout: 2_000 });
+    }
+  }
+  await page.waitForTimeout(600);
+  expect(await read('People/Ann.md')).toBe(beforeAnn);
+  expect(await read('People/Bo.md')).toBe(beforeBo);
+});
