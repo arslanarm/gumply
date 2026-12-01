@@ -48,6 +48,7 @@ import { clearSearchReveal, revealSearchMatch, SearchReveal, SEARCH_REVEAL_MS } 
 import { setTagOpener, TagChips } from "../editor/tag-chip.js";
 import { PlainSplitBold, PlainSplitItalic, PlainSplitStrike } from "../editor/plain-new-line.js";
 import { Highlight, InnermostCode } from "../editor/highlight.js";
+import { sanitizeMarksForMarkdown } from "../editor/raw-markdown/mark-sanitize.js";
 import { Spoiler } from "../editor/spoiler.js";
 import { ColorMarks } from "../editor/color.js";
 import { LinkShortcut } from "../editor/formatting.js";
@@ -234,12 +235,19 @@ interface EmojiMenuState {
 }
 
 interface MarkdownStorage {
-  markdown?: { getMarkdown?: () => string };
+  markdown?: {
+    getMarkdown?: () => string;
+    serializer?: { serialize(doc: import("@tiptap/pm/model").Node): string };
+  };
 }
 
 function readMarkdown(editor: TipTapEditor): string {
   const storage = editor.storage as unknown as MarkdownStorage;
-  return restoreSliceEscapes(normalizeEditorMarkdown(storage.markdown?.getMarkdown?.() ?? ""));
+  const serializer = storage.markdown?.serializer;
+  const markdown = serializer
+    ? serializer.serialize(sanitizeMarksForMarkdown(editor.state.doc))
+    : storage.markdown?.getMarkdown?.() ?? "";
+  return restoreSliceEscapes(normalizeEditorMarkdown(markdown));
 }
 
 /** N10: how the in-place apply reads and parses this editor's Markdown. */
