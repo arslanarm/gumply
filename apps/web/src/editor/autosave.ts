@@ -133,6 +133,23 @@ export class Autosave {
     this.setStatus("error");
   }
 
+  /**
+   * Retry after a refused read (#97jdck6u): re-read the text first. If it is still refused, fail
+   * again and NEVER flush the older pending snapshot; a clean read replaces it with the fresh text
+   * before the write.
+   */
+  retryWith(read: () => string): Promise<void> {
+    let value: string;
+    try {
+      value = read();
+    } catch (error) {
+      this.fail(error);
+      return Promise.resolve();
+    }
+    this.schedule(value);
+    return this.flush();
+  }
+
   /** Retry after a conflict (used by "Keep mine"). */
   retry(): Promise<void> {
     if (this.status === "conflict") this.setStatus("idle");

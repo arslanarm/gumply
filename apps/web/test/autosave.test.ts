@@ -52,6 +52,34 @@ describe("Autosave after the document is deleted (#g2zntfs8)", () => {
 });
 
 describe("Autosave", () => {
+  it("retryWith re-reads: a still-refused text fails again and never writes the older snapshot", async () => {
+    const save = vi.fn(async () => undefined);
+    const errors: unknown[] = [];
+    const autosave = new Autosave({ save, delay: 600, onError: (error) => errors.push(error) });
+    autosave.schedule("older");
+    const refused = new Error("Refusing to save a lone surrogate");
+    autosave.fail(refused);
+    const again = new Error("still refused");
+    await autosave.retryWith(() => {
+      throw again;
+    });
+    expect(save).not.toHaveBeenCalled();
+    expect(autosave.state).toBe("error");
+    expect(errors).toEqual([refused, again]);
+  });
+
+  it("retryWith on a clean read writes the fresh text, not the older snapshot", async () => {
+    const save = vi.fn(async () => undefined);
+    const autosave = new Autosave({ save, delay: 600 });
+    autosave.schedule("older");
+    autosave.fail(new Error("refused"));
+    await autosave.retryWith(() => "fresh");
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith("fresh");
+    expect(autosave.state).toBe("saved");
+  });
+
+
   it("fail() shows the normal error state when the text can't be read", () => {
     const states: string[] = [];
     const errors: unknown[] = [];

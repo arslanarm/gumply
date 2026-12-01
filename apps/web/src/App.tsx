@@ -171,6 +171,8 @@ function boardAsPage(meta: PageMeta): Page {
 /** What both document views (page editor, board) offer the shell. */
 interface DocumentControls {
   flush: () => Promise<void>;
+  /** Editor only: Retry re-reads the text (a refused save must not write an older snapshot). */
+  retrySave?: () => Promise<void>;
   isDirty: () => boolean;
   keepMine: () => Promise<void>;
   /** The document was deleted: drop pending/failed saves so nothing retries it. */
@@ -2567,7 +2569,9 @@ export function App() {
     } else {
       document.querySelector<HTMLElement>('[data-testid="board"]')?.focus({ preventScroll: true });
     }
-    void documentControls()?.flush();
+    const controls = documentControls();
+    if (controls?.retrySave) void controls.retrySave();
+    else void controls?.flush();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
