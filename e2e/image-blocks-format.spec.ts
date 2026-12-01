@@ -628,6 +628,13 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
     await expect(last).toHaveClass(/is-selected/);
     await cancel();
     expect(await fs.readFile(file, 'utf8'), 'a cancelled composition does not leave a paragraph behind').toBe(BODY);
+
+    // The handler only touched the selected block: a cancel in a plain paragraph
+    // still behaves exactly as ProseMirror does.
+    await editor.getByText('Middle line here.', { exact: true }).click();
+    await page.keyboard.press('End');
+    await cancel();
+    expect(await fs.readFile(file, 'utf8'), 'a cancelled composition in a plain paragraph writes nothing').toBe(BODY);
     await client.detach();
   });
 });

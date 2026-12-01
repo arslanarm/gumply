@@ -240,19 +240,29 @@ function finishComposition(view: EditorView, data: string): void {
   if (!record) return;
   compositionRecords.delete(view);
   if (data) return;
+  const { doc } = view.state;
+  // A stale record (a missed `compositionend`) must never point at different
+  // content: the block and the textblock right after it must still be there, and
+  // the caret must be inside that textblock.
+  const block = doc.nodeAt(record.blockPos);
+  if (!block || !IMAGE_BLOCKS.has(block.type.name)) return;
+  const after = record.blockPos + block.nodeSize;
+  const textblock = doc.resolve(after).nodeAfter;
+  if (!textblock || !textblock.isTextblock) return;
+  const contentStart = after + 1;
+  const contentEnd = contentStart + textblock.content.size;
+  const head = view.state.selection.from;
+  if (head < contentStart || head > contentEnd) return;
   const tr = view.state.tr;
   if (record.createdParagraph !== null) {
-    const node = view.state.doc.nodeAt(record.createdParagraph);
-    if (node && node.type.name === "paragraph") {
-      tr.delete(record.createdParagraph, record.createdParagraph + node.nodeSize);
-    }
+    if (record.createdParagraph !== after || textblock.type.name !== "paragraph") return;
+    tr.delete(after, after + textblock.nodeSize);
   } else {
-    const head = view.state.selection.from;
-    if (head > record.caretStart) tr.delete(record.caretStart, head);
+    if (record.caretStart !== contentStart || head <= record.caretStart) return;
+    tr.delete(record.caretStart, head);
   }
-  if (!tr.docChanged) return;
-  const block = tr.doc.nodeAt(record.blockPos);
-  if (block && IMAGE_BLOCKS.has(block.type.name)) tr.setSelection(NodeSelection.create(tr.doc, record.blockPos));
+  const remaining = tr.doc.nodeAt(record.blockPos);
+  if (remaining && IMAGE_BLOCKS.has(remaining.type.name)) tr.setSelection(NodeSelection.create(tr.doc, record.blockPos));
   view.dispatch(tr.scrollIntoView());
 }
 
@@ -321,6 +331,8 @@ function imageBlockKeyboardPlugin(): Plugin {
         // after the block, then let the composition run at the new selection. A
         // cancelled composition is undone in `compositionend`.
         compositionstart(view) {
+          // A missed `compositionend` must not leave a record for a later cancel.
+          compositionRecords.delete(view);
           moveSelectionAfterSelectedBlock(view);
           return false;
         },
