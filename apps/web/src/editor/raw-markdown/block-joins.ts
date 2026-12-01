@@ -290,15 +290,15 @@ export function installBlockJoins(): void {
     if (this.closed && parent && index > 0 && node.isBlock && joinsPrevious(parent.child(index - 1), node)) {
       this.flushClose(1);
     }
-    // #2e82b7a7: an untouched top-level block is written from its exact source. The node-identity map
-    // misses an edited block, which then serializes normally (the join above still applies).
-    if (parent?.type.name === "doc") {
-      const source = keptBlockSource(node);
-      if (source !== null) {
-        this.text(protectSliceEscapes(source), false);
-        this.closeBlock(node);
-        return;
-      }
+    // #2e82b7a7/#5m3rijrf: an untouched paragraph/heading is written from its exact source, at the
+    // top level and inside quotes, lists and callouts. The enclosing wrapBlock's `state.delim` adds
+    // the container prefix on every line. The node-identity map misses an edited block, which then
+    // serializes normally (the join above still applies).
+    const source = keptBlockSource(node);
+    if (source !== null) {
+      this.text(protectSliceEscapes(source), false);
+      this.closeBlock(node);
+      return;
     }
     render.call(this, node, parent, index);
   };

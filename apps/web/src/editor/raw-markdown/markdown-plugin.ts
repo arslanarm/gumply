@@ -119,7 +119,7 @@ export function lastParsedTableSources(): Array<string | null> {
 /** Marks a rendered top-level paragraph/heading with its slice index (#2e82b7a7). */
 export const BLOCK_SOURCE_ATTR = "data-md-source-id";
 
-/** A top-level paragraph or heading whose source can be reused while its node is untouched. */
+/** A paragraph or heading whose exact source can be reused while its node is untouched. */
 export interface ParsedBlockSource {
   kind: "paragraph" | "heading";
   source: string;
@@ -137,8 +137,8 @@ const blockSourcesByGeneration = new Map<number, ParsedBlockSource[]>();
 let lastBlockGeneration = 0;
 
 /**
- * #2e82b7a7: sources of the top-level paragraphs and headings of the last parse, in document
- * order. A block without a source is re-serialized (raw blocks, edited blocks).
+ * #2e82b7a7/#5m3rijrf: sources of the paragraphs and headings of the last parse, in document
+ * order. A block without a source is re-serialized (raw blocks, edited blocks, a lazy quote line).
  */
 export function lastParsedBlockSources(): ParsedBlockSource[] {
   return lastBlockSources;
@@ -171,6 +171,119 @@ function nestedTableSource(lines: string[], [start, end]: [number, number]): str
   return block.map((line) => line.slice(Math.min(indent, line.length - line.trimStart().length))).join("\n");
 }
 
+/* #5m3rijrf: markdown-it-task-lists treats a list item as a to-do when its inline content starts
+ * with `[ ] ` / `[x] ` / `[X] ` (three characters, the trailing space included). The checkbox is
+ * then part of the item's marker line, not the paragraph text. */
+const TASK_PREFIX = /^\[[ xX]\] /;
+
+function isTaskInline(content: string): boolean {
+  return TASK_PREFIX.test(content);
+}
+
+/** The paragraph text a task's inline content stands for once the checkbox is removed. */
+function withoutTaskPrefix(text: string): string {
+  return TASK_PREFIX.test(text) ? text.slice(3) : text;
+}
+
+/** An open container that adds a prefix the serializer re-applies. */
+interface BlockContainer {
+  type: string;
+  map?: [number, number];
+  token: any;
+}
+
+function quoteMarker(line: string): RegExpExecArray | null {
+  return /^[ \t]*>[ \t]?/.exec(line);
+}
+
+function itemMarker(line: string): RegExpExecArray | null {
+  return /^([ \t]*(?:[-*+]|\d+[.)])[ \t]+)/.exec(line);
+}
+
+/**
+ * Strip one enclosing container's prefix from a line. `lineNumber` is the source line's index when
+ * the block itself is being stripped: a list item's marker (and a task's checkbox) is only on its
+ * own first line; every other line carries the content indent. During prefix-length precalculation
+ * the line is always a later line of the outer item, so it is stripped as a continuation.
+ */
+function stripContainerLine(
+  line: string,
+  container: BlockContainer,
+  itemPrefix: number,
+  lineNumber?: number,
+): string | null {
+  if (container.type === "blockquote_open" || container.type === "gumply_callout_open") {
+    const match = quoteMarker(line);
+    return match ? line.slice(match[0].length) : null;
+  }
+  if (container.type === "list_item_open" && container.map) {
+    if (lineNumber !== undefined && lineNumber === container.map[0]) {
+      return line.length >= itemPrefix ? line.slice(itemPrefix) : null;
+    }
+    // A continuation line (or an outer item's line): the content indent, needed in full.
+    if (line.length < itemPrefix || /[^ \t]/.test(line.slice(0, itemPrefix))) return null;
+    return line.slice(itemPrefix);
+  }
+  return line;
+}
+
+/**
+ * #5m3rijrf: a nested paragraph/heading's own source: the enclosing containers' prefixes are
+ * stripped here and re-applied by the serializer (wrapBlock writes `> `, the list marker and the
+ * item indent). Null when a line doesn't carry the expected prefix (a lazy continuation line) or a
+ * list marker can't be found: that block is then serialised normally, exactly as today.
+ */
+function nestedBlockSource(
+  lines: string[],
+  [start, end]: [number, number],
+  chain: BlockContainer[],
+  itemTask: Map<any, boolean>,
+): string | null {
+  let contentEnd = end;
+  while (contentEnd > start && isBlank(lines[contentEnd - 1])) contentEnd -= 1;
+  if (contentEnd <= start) return null;
+
+  // A multi-line paragraph inside a list item is left to the soft-break path (#iatezw4m): it keeps
+  // each continuation line's own indent, while a slice would get the serializer's `wrapBlock`
+  // indent (the page's list style). When the two differ — a tab-indented list, a mixed one —
+  // writing the slice changed bytes nobody touched (#5m3rijrf regression, soft-breaks.spec). A
+  // blockquote/callout prefix is canonical (`> `), so multi-line blocks there still get a slice.
+  if (contentEnd - start > 1 && chain.some((container) => container.type === "list_item_open")) return null;
+
+  // The marker+indent width of each list item in the chain, measured on its own first line after
+  // the outer containers are stripped.
+  const itemPrefix: number[] = [];
+  for (let ci = 0; ci < chain.length; ci += 1) {
+    const container = chain[ci]!;
+    if (container.type !== "list_item_open" || !container.map) continue;
+    let head = lines[container.map[0]] ?? "";
+    for (let before = 0; before < ci; before += 1) {
+      const next = stripContainerLine(head, chain[before]!, itemPrefix[before] ?? 0);
+      if (next === null) return null;
+      head = next;
+    }
+    const marker = itemMarker(head);
+    if (!marker) return null;
+    let width = marker[0].length;
+    if (itemTask.get(container.token)) {
+      const checkbox = /^\[[ xX]\] /.exec(head.slice(width));
+      if (checkbox) width += checkbox[0].length;
+    }
+    itemPrefix[ci] = width;
+  }
+
+  const result: string[] = [];
+  for (let line = start; line < contentEnd; line += 1) {
+    let current: string | null = lines[line] ?? "";
+    for (let ci = 0; ci < chain.length && current !== null; ci += 1) {
+      current = stripContainerLine(current, chain[ci]!, itemPrefix[ci] ?? 0, line);
+    }
+    if (current === null) return null;
+    result.push(current);
+  }
+  return result.join("\n");
+}
+
 function rawBlocksRule(state: any): void {
   const generation = (lastBlockGeneration += 1);
   const lines: string[] = state.src.split("\n");
@@ -179,22 +292,98 @@ function rawBlocksRule(state: any): void {
   const tableSources: Array<string | null> = [];
   const blockSources: ParsedBlockSource[] = [];
 
+  // Whether a list item's first paragraph is a to-do (markdown-it-task-lists' own criterion). The
+  // plugin runs after `inline`; read the raw inline content here so the marker line can keep its
+  // checkbox when the block's source is written back.
+  const itemTask = new Map<any, boolean>();
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i].type !== "list_item_open") continue;
+    const paragraph = tokens[i + 1];
+    const inline = tokens[i + 2];
+    const content = paragraph?.type === "paragraph_open" && inline?.type === "inline" ? String(inline.content) : "";
+    itemTask.set(tokens[i], isTaskInline(content));
+  }
+
   // Open block containers above the current token. A block directly inside
   // columns (#8uqd657j) is written unindented, like a top-level one, so its
   // paragraph rules ($$ math, %% comments, footnotes) apply there too.
-  const open: string[] = [];
-  const inColumnsOnly = () => open.length > 0 && open.every((type) => type === "gumply_columns_open" || type === "gumply_column_open");
+  const open: any[] = [];
+  const openTypes = () => open.map((token) => token.type as string);
+  const inColumnsOnly = () => open.length > 0 && openTypes().every((type) => type === "gumply_columns_open" || type === "gumply_column_open");
 
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
-    if (token.nesting === -1) open.pop();
+    if (token.nesting === -1) {
+      const opened = open.pop();
+      // A later hidden paragraph was given a real `<p>` below; its closing token follows suit.
+      if (opened?.__unhideClose) token.hidden = false;
+    }
     if (token.type === "table_open" && token.level > 0 && token.map) {
       tableSources.push(nestedTableSource(lines, token.map as [number, number]));
     }
     const topLevel = token.level === 0;
     const inColumn = !topLevel && token.type === "paragraph_open" && inColumnsOnly();
+    // #5m3rijrf: a paragraph/heading nested in a quote, callout or list item. Its own lines are
+    // dedented here; the serializer's wrapBlock re-adds the container prefixes.
+    const nestedBlock =
+      !topLevel &&
+      !inColumn &&
+      token.nesting === 1 &&
+      token.map &&
+      (token.type === "paragraph_open" || token.type === "heading_open");
+    if (nestedBlock) {
+      const hasColumn = openTypes().some((type) => type === "gumply_columns_open" || type === "gumply_column_open");
+      const chain: BlockContainer[] = open
+        .filter((container) => container.type === "blockquote_open" || container.type === "gumply_callout_open" || container.type === "list_item_open")
+        .map((container) => ({ type: container.type as string, map: container.map as [number, number] | undefined, token: container }));
+      const inline = tokens[i + 1];
+      const rawContent = inline?.type === "inline" ? String(inline.content) : "";
+      // An empty paragraph (`- `, an empty to-do) has no inline spelling to keep; empty-lines.ts
+      // owns its contextual form.
+      const emptyTask = /^\[[ xX]\]$/.test(rawContent);
+      // A tight list hides every `<p>`. Its **first** paragraph sits on the `<li>` line and is carried
+      // by the `<li>` marker. A later hidden paragraph has no carrier of its own, so it used to be
+      // paired with the first one (#5m3rijrf review must: the bold could be lost from an untouched
+      // block). Give such a paragraph a real `<p>` instead: then its own marker, its join attribute
+      // and its slice travel to the editor, and `data-tight` keeps the list tight on reload.
+      let carrierItem = token.hidden
+        ? [...open].reverse().find((container) => container.type === "list_item_open")
+        : undefined;
+      const firstHidden =
+        !!carrierItem &&
+        !!carrierItem.map &&
+        token.map[0] === carrierItem.map[0] &&
+        carrierItem.attrGet?.(BLOCK_SOURCE_ATTR) === null;
+      const hasText = !emptyTask && withoutTaskPrefix(rawContent).length > 0;
+      if (token.hidden && !firstHidden && hasText) {
+        token.hidden = false;
+        token.__unhideClose = true;
+        const list = [...open].reverse().find((container) => container.type === "bullet_list_open" || container.type === "ordered_list_open");
+        list?.attrSet("data-tight", "true");
+        carrierItem = undefined;
+      }
+      if (!hasColumn && chain.length > 0 && hasText) {
+        const source = nestedBlockSource(lines, token.map as [number, number], chain, itemTask);
+        if (source !== null) {
+          const marker = `${generation}:${blockSources.length}`;
+          // The marker on the token is read by the text rule; a tight list hides its `<p>` in the
+          // DOM, so the enclosing `<li>` carries it to the editor as well (first paragraph only).
+          token.attrSet(BLOCK_SOURCE_ATTR, marker);
+          if (carrierItem) carrierItem.attrSet(BLOCK_SOURCE_ATTR, marker);
+          blockSources.push({
+            kind: token.type === "paragraph_open" ? "paragraph" : "heading",
+            source,
+            text: "",
+            generation,
+          });
+        }
+      }
+      open.push(token);
+      out.push(token);
+      continue;
+    }
     if ((!topLevel && !inColumn) || token.nesting !== 1 || !token.map) {
-      if (token.nesting === 1) open.push(token.type);
+      if (token.nesting === 1) open.push(token);
       out.push(token);
       continue;
     }
@@ -220,7 +409,7 @@ function rawBlocksRule(state: any): void {
     }
 
     if (!kind) {
-      open.push(token.type);
+      open.push(token);
       out.push(token);
       continue;
     }
@@ -253,18 +442,27 @@ function blockSourceTextRule(state: any): void {
   const tokens: any[] = state.tokens;
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
-    if (token.level !== 0 || (token.type !== "paragraph_open" && token.type !== "heading_open")) continue;
+    if (token.type !== "paragraph_open" && token.type !== "heading_open") continue;
     const marker = String(token.attrGet?.(BLOCK_SOURCE_ATTR) ?? "");
+    if (!marker) continue;
     const [generation, id] = marker.split(":");
     const index = Number(id);
     const slice = Number.isInteger(index) ? lastBlockSources[index] : undefined;
     const inline = tokens[i + 1];
     if (!slice || slice.generation !== Number(generation) || !inline || inline.type !== "inline" || !inline.children) continue;
     let text = "";
+    let taskCheckbox = false;
     for (const child of inline.children as any[]) {
+      // markdown-it-task-lists injects the box as an html_inline token; the editor never shows it.
+      if (child.type === "html_inline" && /task-list-item-checkbox/.test(String(child.content ?? ""))) {
+        taskCheckbox = true;
+        continue;
+      }
       if (child.type === "text" || child.type === "code_inline") text += String(child.content ?? "");
     }
-    slice.text = text;
+    // A to-do's `[ ] ` may or may not be removed by markdown-it-task-lists by now; the editor never
+    // shows it, so drop it here for both orders (the plugin leaves the space after the box behind).
+    slice.text = taskCheckbox ? text.replace(/^[ \t]/, "") : withoutTaskPrefix(text);
   }
 }
 

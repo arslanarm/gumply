@@ -1,5 +1,6 @@
 /**
- * #2e82b7a7: an untouched top-level paragraph or heading is written back from its exact source.
+ * #2e82b7a7/#5m3rijrf: an untouched paragraph or heading — top-level, or nested in a quote, list
+ * item or callout — is written back from its exact source.
  *
  * D37 byte safety used to depend on every inline construct having its own source attribute (escapes,
  * links, hard breaks, …). Any construct without one — an angle autolink inside `**…**`, `__bold__`,
@@ -10,9 +11,10 @@
  * identity, as untouched table rows already are (#7witbbun): the same object ⇒ write its source;
  * an edited block is a new object ⇒ normal serialization.
  *
- * The pairing is by a marker the parser puts on each top-level paragraph/heading (`data-md-source-id`),
- * not by document order: a source block that becomes two nodes, or disappears (an empty line, an
- * embed), would otherwise shift every later slice onto its neighbour and write the wrong text.
+ * The pairing is by a marker the parser puts on each paragraph/heading (`data-md-source-id`), not by
+ * document order: a source block that becomes two nodes, or disappears (an empty line, an embed),
+ * would otherwise shift every later slice onto its neighbour and write the wrong text. A tight list
+ * item hides its `<p>`, so its marker travels on the `<li>`.
  */
 import { Extension } from "@tiptap/core";
 import { Fragment, Slice, type Node as PMNode } from "@tiptap/pm/model";
@@ -30,7 +32,7 @@ export const MarkdownBlockSource = Extension.create({
   addGlobalAttributes() {
     return [
       {
-        types: ["paragraph", "heading"],
+        types: ["paragraph", "heading", "listItem", "taskItem"],
         attributes: {
           blockSourceId: {
             default: null,
@@ -64,43 +66,124 @@ function hasReferenceLink(node: PMNode): boolean {
 }
 
 /**
- * Pair each top-level block with the slice its marker names. Registers nothing on any mismatch
- * (a duplicate marker, an unknown index, a kind that doesn't match): never a near-pair guess.
- * A slice no node claims is fine — that block vanished (e.g. an empty line).
+ * Whitespace is not comparable across the two sides: the HTML parse collapses runs of spaces and
+ * turns a tab into an atom with no text, so a double space or a tab would otherwise look like a
+ * different block. Removing it is safe because the marker pairs by index (never by search), and a
+ * slice is only written while the node object is untouched, so a slice can never land on a block
+ * whose content the user changed (#hk7x32zt).
+ */
+function comparableText(text: string): string {
+  return text.replace(/\s+/g, "");
+}
+
+/** The structurally safe part: the marker names a slice of the same parse. */
+function markerSlice(
+  raw: unknown,
+  sources: readonly ParsedBlockSource[] | undefined,
+): { parsed: ParsedBlockSource; index: number } | null {
+  const [generationRaw, indexRaw] = String(raw).split(":");
+  const generation = Number(generationRaw);
+  const index = Number(indexRaw);
+  // The slice comes from the parse the marker was made by, not from a "latest" module slot.
+  const table = sources ?? blockSourcesForGeneration(generation);
+  const parsed = table && Number.isInteger(index) ? table[index] : undefined;
+  if (!parsed || parsed.generation !== generation || !Number.isInteger(index)) return null;
+  return { parsed, index };
+}
+
+/**
+ * Pair each marked block with the slice its marker names (#2e82b7a7, #5m3rijrf, #hk7x32zt).
+ *
+ * **Structural doubt registers nothing** — an unknown index, a marker from another parse, two
+ * blocks claiming one slice, a list item whose first child isn't a paragraph, or a text mismatch
+ * that remains *after* whitespace is set aside (nothing should explain it; safety wins over hit
+ * rate). **A per-block doubt only drops that block's slice** — a kind mismatch, a reference-form
+ * link, an empty paragraph. That block serialises as before; every other untouched block keeps its
+ * bytes, so one odd block no longer switches byte safety off.
+ *
+ * A tight list item hides its `<p>` in the DOM, so its first paragraph's marker arrives on the
+ * `<li>`; that marker pairs the item's first child paragraph. A later hidden paragraph gets its
+ * own real `<p>` (see rawBlocksRule), so it is paired like any other block.
  */
 export function registerBlockSources(doc: PMNode, sources?: readonly ParsedBlockSource[]): void {
   const pairs: Array<[PMNode, string]> = [];
   const seen = new Set<number>();
   let valid = true;
-  doc.forEach((node) => {
+
+  const pair = (block: PMNode, kind: "paragraph" | "heading", raw: unknown): void => {
     if (!valid) return;
-    if (node.type.name !== "paragraph" && node.type.name !== "heading") return;
-    // An empty paragraph is written by empty-lines.ts by its context; a slice would freeze one form.
-    if (node.type.name === "paragraph" && node.childCount === 0) return;
-    const raw = node.attrs.blockSourceId;
-    if (raw === null || raw === undefined) return;
-    const [generationRaw, indexRaw] = String(raw).split(":");
-    const generation = Number(generationRaw);
-    const index = Number(indexRaw);
-    // The slice comes from the parse the marker was made by, not from a "latest" module slot.
-    const table = sources ?? blockSourcesForGeneration(generation);
-    const parsed = table && Number.isInteger(index) ? table[index] : undefined;
-    if (
-      !parsed ||
-      parsed.generation !== Number(generationRaw) ||
-      parsed.kind !== node.type.name ||
-      parsed.text !== node.textContent ||
-      hasReferenceLink(node) ||
-      seen.has(index)
-    ) {
+    const found = markerSlice(raw, sources);
+    if (!found || seen.has(found.index)) {
+      // Structural doubt: a missing/foreign marker or two blocks claiming one slice.
       valid = false;
       return;
     }
-    seen.add(index);
-    pairs.push([node, parsed.source]);
-  });
+    seen.add(found.index);
+    const { parsed } = found;
+    // A text mismatch after whitespace is set aside has no known cause: stay with the old defence
+    // in depth and register nothing for the page (rc: safety wins over hit rate).
+    if (comparableText(parsed.text) !== comparableText(block.textContent)) {
+      valid = false;
+      return;
+    }
+    // Per-block skip: this block serialises normally; the rest of the page keeps its slices.
+    if (parsed.kind !== kind) return;
+    if (hasReferenceLink(block)) return;
+    pairs.push([block, parsed.source]);
+  };
+
+  const walk = (node: PMNode): void => {
+    if (!valid) return;
+    if (node.type.name === "paragraph" || node.type.name === "heading") {
+      // An empty paragraph is written by empty-lines.ts by its context; a slice would freeze one form.
+      if (!(node.type.name === "paragraph" && node.childCount === 0)) {
+        const raw = node.attrs.blockSourceId;
+        if (raw !== null && raw !== undefined) pair(node, node.type.name, raw);
+      }
+    } else if (node.type.name === "listItem" || node.type.name === "taskItem") {
+      const raw = node.attrs.blockSourceId;
+      if (raw !== null && raw !== undefined) {
+        const first = node.firstChild;
+        // A tight item's marker belongs to the paragraph on its marker line.
+        if (!first || first.type.name !== "paragraph") {
+          valid = false;
+          return;
+        }
+        if (first.childCount > 0) pair(first, "paragraph", raw);
+      }
+    }
+    node.forEach((child) => walk(child));
+  };
+
+  walk(doc);
   if (!valid) return;
   for (const [node, source] of pairs) blockSources.set(node, source);
+}
+
+/** Types whose `blockSourceId` marker is internal bookkeeping, not content. */
+function markedType(node: PMNode): boolean {
+  return (
+    node.type.name === "paragraph" ||
+    node.type.name === "heading" ||
+    node.type.name === "listItem" ||
+    node.type.name === "taskItem"
+  );
+}
+
+/**
+ * A copy of a node tree with every `blockSourceId` cleared (#2e82b7a7, #5m3rijrf). The editor's
+ * nodes carry the marker of the parse they came from; a fresh parse of the same source has a new
+ * generation. Any "is this node unchanged?" comparison (callout source reuse, the rename merge
+ * diff) must ignore the marker, or every untouched block looks edited. Node sizes are unchanged.
+ */
+export function withoutBlockSourceMarkers(node: PMNode): PMNode {
+  if (node.isText || node.isLeaf) return node;
+  const children: PMNode[] = [];
+  node.forEach((child) => children.push(withoutBlockSourceMarkers(child)));
+  const content = node.content.size > 0 ? Fragment.fromArray(children) : node.content;
+  const attrs = markedType(node) ? { ...node.attrs, blockSourceId: null } : node.attrs;
+  if (content === node.content && attrs === node.attrs) return node;
+  return node.type.create(attrs, content, node.marks);
 }
 
 /**
@@ -143,7 +226,7 @@ export function stripBlockSourceMarkers(slice: Slice): Slice {
     // Text and leaf atoms never carry the marker; rebuilding a text node is not possible this way.
     if (node.isText || node.isLeaf) return node;
     const content = node.content.size > 0 ? stripFragment(node.content) : node.content;
-    const marked = node.type.name === "paragraph" || node.type.name === "heading";
+    const marked = markedType(node);
     const attrs = marked ? { ...node.attrs, blockSourceId: null } : node.attrs;
     if (content === node.content && attrs === node.attrs) return node;
     return node.type.create(attrs, content, node.marks);

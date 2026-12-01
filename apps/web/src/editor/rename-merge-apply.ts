@@ -20,27 +20,12 @@ import { createDocument, type Editor } from "@tiptap/core";
 import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
 import type { EditorState, Transaction } from "@tiptap/pm/state";
 import { mergeRenameLinks } from "@gumply/core";
+import { withoutBlockSourceMarkers } from "./raw-markdown/block-source.js";
 
 /** The text the editor should hold: the text written (i), or the merge applied to newer typing (ii). */
 export function renameMergeTarget(sent: string, written: string, current: string): string {
   if (sent === written) return current;
   return current === sent ? written : mergeRenameLinks(sent, written, current).content;
-}
-
-/**
- * A copy of the document without `blockSourceId` (#2e82b7a7): the editor's nodes carry the marker of
- * the parse they came from and the merged document a new generation, so `sameMarkup` would see
- * every marked block as changed. Only the diff uses this copy; node sizes (positions) are unchanged.
- */
-function withoutBlockSource(node: PMNode): PMNode {
-  if (node.isText || node.isLeaf) return node;
-  const children: PMNode[] = [];
-  node.forEach((child) => children.push(withoutBlockSource(child)));
-  const content = node.content.size > 0 ? Fragment.fromArray(children) : node.content;
-  const marked = node.type.name === "paragraph" || node.type.name === "heading";
-  const attrs = marked ? { ...node.attrs, blockSourceId: null } : node.attrs;
-  if (content === node.content && attrs === node.attrs) return node;
-  return node.type.create(attrs, content, node.marks);
 }
 
 /**
@@ -50,8 +35,8 @@ function withoutBlockSource(node: PMNode): PMNode {
  * document a new generation, while node sizes (positions) are unchanged.
  */
 export function replaceChangedRange(state: EditorState, next: PMNode): Transaction | null {
-  const before = withoutBlockSource(state.doc);
-  const after = withoutBlockSource(next);
+  const before = withoutBlockSourceMarkers(state.doc);
+  const after = withoutBlockSourceMarkers(next);
   const start = before.content.findDiffStart(after.content);
   if (start === null) return null;
   const end = before.content.findDiffEnd(after.content);

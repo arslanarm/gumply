@@ -26,14 +26,72 @@ function rawInlines(source: string): Array<[string, string]> {
   );
 }
 
-describe("top-level block sources for untouched reuse (#2e82b7a7)", () => {
-  it("collects plain top-level paragraphs and headings, not nested or raw blocks", () => {
+describe("block sources for untouched reuse (#2e82b7a7, #5m3rijrf)", () => {
+  it("collects paragraphs and headings at every depth, not raw blocks", () => {
     md.parse("**<https://x.com>**\n\n## Head\n\n> nested quote\n\n- item\n\nplain\n\n$$\nx\n$$\n", {});
     expect(lastParsedBlockSources().map(({ kind, source, text }) => ({ kind, source, text }))).toEqual([
       { kind: "paragraph", source: "**<https://x.com>**", text: "https://x.com" },
       { kind: "heading", source: "## Head", text: "Head" },
+      { kind: "paragraph", source: "nested quote", text: "nested quote" },
+      { kind: "paragraph", source: "item", text: "item" },
       { kind: "paragraph", source: "plain", text: "plain" },
     ]);
+  });
+
+  it("strips quote markers from a multi-line nested paragraph", () => {
+    md.parse("> __bold__ first\n> _second_ line\n", {});
+    expect(lastParsedBlockSources().map(({ source }) => source)).toEqual(["__bold__ first\n_second_ line"]);
+  });
+
+  it("strips the marker from a tight list item's paragraph", () => {
+    md.parse("- __bold__ a\n- _italic_ b\n", {});
+    expect(lastParsedBlockSources().map(({ source }) => source)).toEqual(["__bold__ a", "_italic_ b"]);
+  });
+
+  it("strips a to-do's checkbox, so the item marker is not written twice", () => {
+    md.parse("- [ ] __bold__ todo\n- [x] _done_\n", {});
+    expect(lastParsedBlockSources().map(({ source }) => source)).toEqual(["__bold__ todo", "_done_"]);
+  });
+
+  it("keeps both paragraphs of a loose list item", () => {
+    md.parse("- first\n\n  __bold__ second\n", {});
+    expect(lastParsedBlockSources().map(({ source }) => source)).toEqual(["first", "__bold__ second"]);
+  });
+
+  it("gives a multi-line list paragraph no slice, so the soft-break indent path keeps its bytes", () => {
+    md.parse("- **a**\n  b\n", {});
+    expect(lastParsedBlockSources()).toEqual([]);
+    // A quote's own prefix is canonical, so a multi-line quoted paragraph still gets a slice.
+    md.parse("> **a**\n> b\n", {});
+    expect(lastParsedBlockSources().map(({ source }) => source)).toEqual(["**a**\nb"]);
+  });
+
+  it("strips nested quote markers (>> stays two levels)", () => {
+    md.parse("> > inner\n", {});
+    expect(lastParsedBlockSources().map(({ source }) => source)).toEqual(["inner"]);
+  });
+
+  it("gives a lazily continued quote paragraph no slice", () => {
+    md.parse("> first\nlazy line\n", {});
+    expect(lastParsedBlockSources()).toEqual([]);
+  });
+
+  it("a tight item with two hidden paragraphs gives each its own carrier and slice", () => {
+    const source = "- **same** text\n  ```\n  x\n  ```\n  same text\n";
+    const html = md.render(source);
+    // The first paragraph (on the marker line) rides on the <li>; the later one gets a real <p>
+    // with its own marker and join, so neither can be paired with the other's slice.
+    expect(html).toMatch(/<li data-md-source-id="\d+:0"/);
+    expect(html).toMatch(/<p data-md-source-id="\d+:1" data-md-join="code&gt;p">same text<\/p>/);
+    // The list stays tight even though a <p> is present.
+    expect(html).toMatch(/<ul data-tight="true"/);
+    md.parse(source, {});
+    expect(lastParsedBlockSources().map(({ source }) => source)).toEqual(["**same** text", "same text"]);
+  });
+
+  it("keeps a setext underline with its nested heading", () => {
+    md.parse("> Head\n> ----\n", {});
+    expect(lastParsedBlockSources().map(({ kind, source }) => [kind, source])).toEqual([["heading", "Head\n----"]]);
   });
 });
 
