@@ -1828,7 +1828,25 @@
   },
   "background": {
     "button": "Фон",
-    "label": "Фон страницы"
+    "label": "Фон страницы",
+    "colors": "Цвета",
+    "gradients": "Градиенты",
+    "custom": "Свой градиент",
+    "apply": "Применить",
+    "angle": "Угол",
+    "stop": "Цвет {{number}}",
+    "addStop": "Добавить третий цвет",
+    "twoStops": "Два цвета",
+    "gradientNames": {
+      "sunrise": "Рассвет",
+      "ocean": "Океан",
+      "forest": "Лес",
+      "dusk": "Сумерки",
+      "peach": "Персик",
+      "slate": "Графит",
+      "aurora": "Сияние",
+      "meadow": "Луга"
+    }
   },
   "export": {
     "menuItem": "Экспорт в HTML…",

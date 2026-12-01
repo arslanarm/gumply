@@ -1,5 +1,6 @@
 import { flushSync } from "react-dom";
 import {
+  backgroundValue,
   convertPropertyValue,
   formatWikilink,
   pageLook,
@@ -9,6 +10,7 @@ import {
   type BoardDocument,
   type GalleryItem,
   type Page,
+  type PageBackground,
   type PageId,
   type PageMeta,
   type PropertiesPatch,
@@ -2787,6 +2789,15 @@ export function App() {
   // v0.7 F (#385sexd6): cover and background, Markdown pages only.
   const showingNote = showingPage && !isBoardId(page.id) && !isBaseId(page.id);
   const look = useMemo(() => pageLook(showingNote ? page?.properties : undefined), [showingNote, page?.properties]);
+  // #6vgk9krn: the Background picker previews without writing; undefined = no preview.
+  const [backgroundPreview, setBackgroundPreview] = useState<PageBackground | null | undefined>(undefined);
+  const shownLook = useMemo(
+    () => (backgroundPreview === undefined ? look : { ...look, background: backgroundPreview }),
+    [look, backgroundPreview],
+  );
+  useEffect(() => {
+    setBackgroundPreview(undefined);
+  }, [selectedId]);
 
   const serverError = listStatus === "error" && pages.length === 0;
   const breadcrumb = selectedId ? pageTrail(pages, selectedId) : [];
@@ -3062,7 +3073,7 @@ export function App() {
           onClick={() => setSidebarOpen(false)}
         />
 
-        <main className={`content${backgroundClass(look.background)}`} style={backgroundStyle(look)}>
+        <main className={`content${backgroundClass(shownLook.background)}`} style={backgroundStyle(shownLook)}>
           {deletedOnDisk ? (
             <div className="banner banner-error" role="alert" data-testid="deleted-on-disk-banner">
               <span>{t("page.deletedOnDisk")}</span>
@@ -3305,10 +3316,14 @@ export function App() {
                             setCoverPickerSignal((value) => value + 1);
                           }
                     }
-                    background={look.background?.kind === "color" ? look.background.name : null}
-                    onSetBackground={(color) =>
-                      void handlePropertiesChange(color ? { set: { background: color } } : { remove: ["background"] })
-                    }
+                    background={look.background}
+                    onSetBackground={(background) => {
+                      setBackgroundPreview(undefined);
+                      void handlePropertiesChange(
+                        background ? { set: { background: backgroundValue(background) } } : { remove: ["background"] },
+                      );
+                    }}
+                    onPreviewBackground={setBackgroundPreview}
                     autoFocusTitle={autoFocusTitle}
                     localGraphOpen={localGraphOpen}
                     onToggleLocalGraph={() => toggleRightPanel("graph")}

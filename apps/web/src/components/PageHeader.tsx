@@ -1,10 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { frontmatterKey, normalizeTags, PAGE_COLORS, type Page, type PageColor, type PageId } from "@gumply/core";
+import {
+  frontmatterKey,
+  normalizeTags,
+  PAGE_BACKGROUND_GRADIENTS,
+  PAGE_COLORS,
+  type Page,
+  type PageBackground,
+  type PageBackgroundGradient,
+  type PageColor,
+  type PageId,
+} from "@gumply/core";
 import { plannedTitleRename } from "../lib/rename.js";
 import { loadEmojiData } from "../lib/emoji/data.js";
 import { preloadGraph } from "../lazy-parts.js";
 import { EmojiPicker } from "./EmojiPicker.js";
 import { colorRgb } from "./PageCover.js";
+import { backgroundWash } from "../lib/page-background.js";
 import { Icon } from "./Icon.js";
 import { dateFormat, t, useT } from "../i18n/index.js";
 
@@ -47,11 +58,25 @@ export interface PageHeaderProps {
   daily?: { previous: PageId | null; next: PageId | null; onOpen: (id: PageId) => void };
   /** v0.7 F (#385sexd6): "Add cover" (pages without a cover). */
   onAddCover?: (anchor: HTMLElement) => void;
-  /** v0.7 F: the page background colour, and setting it (null = default). */
-  background?: PageColor | null;
-  onSetBackground?: (color: PageColor | null) => void;
+  /** v0.7 F / #6vgk9krn: the page background, and setting it (null = default). */
+  background?: PageBackground | null;
+  onSetBackground?: (background: PageBackground | null) => void;
+  /** #6vgk9krn: preview the draft on the page while the picker is open (undefined = clear). */
+  onPreviewBackground?: (background: PageBackground | null | undefined) => void;
   /** Shown when the page has no icon of its own (the Banners plugin's `banner_icon`), read-only. */
   fallbackIcon?: string | null;
+}
+
+/** Same background choice (used for the pressed state and preview). */
+function sameBackground(a: PageBackground | null, b: PageBackground | null): boolean {
+  if (!a || !b) return a === b;
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "color" && b.kind === "color") return a.name === b.name;
+  if (a.kind === "preset" && b.kind === "preset") return a.name === b.name;
+  if (a.kind === "custom" && b.kind === "custom") {
+    return a.angle === b.angle && a.stops.length === b.stops.length && a.stops.every((stop, index) => stop === b.stops[index]);
+  }
+  return false;
 }
 
 function formatUpdated(value: string): string {
@@ -80,6 +105,7 @@ export function PageHeader({
   onAddCover,
   background = null,
   onSetBackground,
+  onPreviewBackground,
   fallbackIcon = null,
 }: PageHeaderProps) {
   useT();
@@ -89,6 +115,7 @@ export function PageHeader({
   const [draft, setDraft] = useState(page.title);
   const [iconOpen, setIconOpen] = useState(false);
   const [backgroundOpen, setBackgroundOpen] = useState(false);
+  const [backgroundDraft, setBackgroundDraft] = useState<PageBackground | null>(background);
   const backgroundRef = useRef<HTMLDivElement | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const iconControlRef = useRef<HTMLDivElement | null>(null);
@@ -217,11 +244,15 @@ export function PageHeader({
 
   useEffect(() => {
     if (!backgroundOpen) return;
+    const cancel = () => {
+      setBackgroundOpen(false);
+      onPreviewBackground?.(undefined);
+    };
     const onPointerDown = (event: MouseEvent) => {
-      if (backgroundRef.current && !backgroundRef.current.contains(event.target as Node)) setBackgroundOpen(false);
+      if (backgroundRef.current && !backgroundRef.current.contains(event.target as Node)) cancel();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setBackgroundOpen(false);
+      if (event.key === "Escape") cancel();
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -229,12 +260,41 @@ export function PageHeader({
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [backgroundOpen]);
+  }, [backgroundOpen, onPreviewBackground]);
 
-  const chooseBackground = (color: PageColor | null) => {
-    setBackgroundOpen(false);
-    if (color !== background) onSetBackground?.(color);
+  // Live preview on the page; the file is written only by Apply.
+  useEffect(() => {
+    if (backgroundOpen) onPreviewBackground?.(backgroundDraft);
+  }, [backgroundOpen, backgroundDraft, onPreviewBackground]);
+  useEffect(() => {
+    if (!backgroundOpen) onPreviewBackground?.(undefined);
+  }, [backgroundOpen, onPreviewBackground]);
+
+  const openBackgroundPicker = () => {
+    setBackgroundDraft(background);
+    setBackgroundOpen(true);
   };
+  const applyBackground = () => {
+    onSetBackground?.(backgroundDraft);
+    setBackgroundOpen(false);
+    onPreviewBackground?.(undefined);
+  };
+  const cancelBackground = () => {
+    setBackgroundOpen(false);
+    onPreviewBackground?.(undefined);
+  };
+  const custom = backgroundDraft?.kind === "custom" ? backgroundDraft : null;
+  const customStops = custom?.stops ?? ["#eef2ff", "#fdf2f8"];
+  const customAngle = custom?.angle ?? 135;
+  const setCustom = (next: { angle?: number; stops?: string[] }) => {
+    setBackgroundDraft({ kind: "custom", angle: next.angle ?? customAngle, stops: next.stops ?? [...customStops] });
+  };
+  const dotBackground =
+    background?.kind === "color"
+      ? `rgb(${colorRgb(background.name)})`
+      : background
+        ? backgroundWash(background)
+        : undefined;
 
   const chooseIcon = (icon: string | null) => {
     setIconOpen(false);
@@ -316,38 +376,117 @@ export function PageHeader({
                 className="page-look-add"
                 data-testid="page-background-button"
                 aria-expanded={backgroundOpen}
-                aria-haspopup="menu"
-                onClick={() => setBackgroundOpen((open) => !open)}
+                aria-haspopup="dialog"
+                onClick={() => (backgroundOpen ? cancelBackground() : openBackgroundPicker())}
               >
                 <span className={`page-icon-add${background ? " is-set" : ""}`}>
-                  <span
-                    className="page-background-dot"
-                    aria-hidden="true"
-                    style={background ? { background: `rgb(${colorRgb(background)})` } : undefined}
-                  />{" "}
+                  <span className="page-background-dot" aria-hidden="true" style={dotBackground ? { background: dotBackground } : undefined} />{" "}
                   {t("background.button")}
                 </span>
               </button>
               {backgroundOpen ? (
-                <div className="page-background-menu" role="menu" aria-label={t("background.label")} data-testid="page-background-menu">
-                  {([null, ...PAGE_COLORS] as Array<PageColor | null>).map((color) => (
+                <div className="page-background-menu" role="dialog" aria-label={t("background.label")} data-testid="page-background-menu">
+                  <p className="page-background-heading">{t("background.colors")}</p>
+                  <div className="page-background-grid">
+                    {([null, ...PAGE_COLORS] as Array<PageColor | null>).map((color) => {
+                      const value: PageBackground | null = color ? { kind: "color", name: color } : null;
+                      return (
+                        <button
+                          key={color ?? "default"}
+                          type="button"
+                          aria-pressed={sameBackground(backgroundDraft, value)}
+                          className={`page-background-option${sameBackground(backgroundDraft, value) ? " is-current" : ""}`}
+                          data-testid={`page-background-${color ?? "default"}`}
+                          onClick={() => setBackgroundDraft(value)}
+                        >
+                          <span
+                            className={`page-background-swatch${color ? "" : " is-default"}`}
+                            aria-hidden="true"
+                            style={color ? { background: `rgba(${colorRgb(color)}, 0.16)` } : undefined}
+                          />
+                          {color ? t(`format.colors.${color}`) : t("format.colorDefault")}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <p className="page-background-heading">{t("background.gradients")}</p>
+                  <div className="page-background-gradients">
+                    {(PAGE_BACKGROUND_GRADIENTS as readonly PageBackgroundGradient[]).map((name) => {
+                      const value: PageBackground = { kind: "preset", name };
+                      return (
+                        <button
+                          key={name}
+                          type="button"
+                          aria-pressed={sameBackground(backgroundDraft, value)}
+                          className={`page-background-gradient${sameBackground(backgroundDraft, value) ? " is-current" : ""}`}
+                          data-testid={`page-background-gradient-${name}`}
+                          style={{ background: backgroundWash(value) }}
+                          onClick={() => setBackgroundDraft(value)}
+                        >
+                          {t(`background.gradientNames.${name}`)}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <p className="page-background-heading">{t("background.custom")}</p>
+                  <div className="page-background-custom">
+                    {customStops.map((stop, index) => (
+                      <label key={index} className="page-background-stop">
+                        <input
+                          type="color"
+                          value={stop}
+                          aria-label={t("background.stop", { number: index + 1 })}
+                          data-testid={`page-background-stop-${index + 1}`}
+                          onChange={(event) => {
+                            const stops = [...customStops];
+                            stops[index] = event.target.value;
+                            setCustom({ stops });
+                          }}
+                        />
+                        {t("background.stop", { number: index + 1 })}
+                      </label>
+                    ))}
                     <button
-                      key={color ?? "default"}
                       type="button"
-                      role="menuitemradio"
-                      aria-checked={color === background}
-                      className={`page-background-option${color === background ? " is-current" : ""}`}
-                      data-testid={`page-background-${color ?? "default"}`}
-                      onClick={() => chooseBackground(color)}
+                      className="page-background-small"
+                      data-testid="page-background-add-stop"
+                      onClick={() =>
+                        setCustom(
+                          customStops.length < 3
+                            ? { stops: [...customStops, "#dbeafe"] }
+                            : { stops: customStops.slice(0, 2) },
+                        )
+                      }
                     >
-                      <span
-                        className="page-background-swatch"
-                        aria-hidden="true"
-                        style={color ? { background: `rgba(${colorRgb(color)}, 0.16)` } : undefined}
-                      />
-                      {color ? t(`format.colors.${color}`) : t("format.colorDefault")}
+                      {customStops.length < 3 ? t("background.addStop") : t("background.twoStops")}
                     </button>
-                  ))}
+                    <label className="page-background-angle">
+                      {t("background.angle")}
+                      <input
+                        type="number"
+                        min={0}
+                        max={360}
+                        step={1}
+                        value={customAngle}
+                        data-testid="page-background-angle"
+                        onChange={(event) => {
+                          const angle = Math.min(360, Math.max(0, Math.round(Number(event.target.value) || 0)));
+                          setCustom({ angle });
+                        }}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="page-background-actions">
+                    <button type="button" className="button-secondary" data-testid="page-background-cancel" onClick={cancelBackground}>
+                      {t("common.cancel")}
+                    </button>
+                    <button type="button" className="button-primary" data-testid="page-background-apply" onClick={applyBackground}>
+                      {t("background.apply")}
+                    </button>
+                  </div>
                 </div>
               ) : null}
             </div>

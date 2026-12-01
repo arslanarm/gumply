@@ -115,6 +115,7 @@ test.describe('page cover and background (#385sexd6)', () => {
     await page.getByTestId('page-title').hover();
     await page.getByTestId('page-background-button').click();
     await page.getByTestId('page-background-green').click();
+    await page.getByTestId('page-background-apply').click();
     await expect.poll(() => read('Tinted.md')).toBe(`---\nbackground: green\n---\n\n${original}`);
     const content = page.locator('main.content');
     await expect(content).toHaveClass(/has-page-tint/);
@@ -132,6 +133,7 @@ test.describe('page cover and background (#385sexd6)', () => {
     await page.getByTestId('page-title').hover();
     await page.getByTestId('page-background-button').click();
     await page.getByTestId('page-background-default').click();
+    await page.getByTestId('page-background-apply').click();
     await expect.poll(() => read('Tinted.md')).toBe(original);
     await expect(page.locator('main.content')).not.toHaveClass(/has-page-tint/);
   });

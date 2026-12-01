@@ -1790,7 +1790,25 @@
   },
   "background": {
     "button": "Background",
-    "label": "Page background"
+    "label": "Page background",
+    "colors": "Colours",
+    "gradients": "Gradients",
+    "custom": "Custom gradient",
+    "apply": "Apply",
+    "angle": "Angle",
+    "stop": "Colour {{number}}",
+    "addStop": "Add a third colour",
+    "twoStops": "Two colours",
+    "gradientNames": {
+      "sunrise": "Sunrise",
+      "ocean": "Ocean",
+      "forest": "Forest",
+      "dusk": "Dusk",
+      "peach": "Peach",
+      "slate": "Slate",
+      "aurora": "Aurora",
+      "meadow": "Meadow"
+    }
   },
   "export": {
     "menuItem": "Export as HTML…",
