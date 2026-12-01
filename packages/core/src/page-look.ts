@@ -93,7 +93,10 @@ export function parseBackground(raw: PropertyValue | undefined): PageBackground 
   const parts = rest.split(",").map((part) => part.trim());
   if (parts.length < 3 || parts.length > 4) return null;
   if (!/^\d{1,3}$/.test(parts[0]!)) return null;
-  const angle = Math.min(360, Math.max(0, Math.round(Number(parts[0]))));
+  const angleNumber = Number(parts[0]);
+  // An out-of-range angle is an unknown value, not something to reinterpret (D37, D50).
+  if (angleNumber > 360) return null;
+  const angle = Math.round(angleNumber);
   const stops: string[] = [];
   for (const part of parts.slice(1)) {
     const stop = gradientStop(part);

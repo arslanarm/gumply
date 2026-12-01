@@ -67,11 +67,12 @@ describe("page cover and background (#385sexd6)", () => {
       stops: ["#aabbcc", "#ddeeff", "#123456"],
     });
     expect(parseBackground("gradient:-10,#112233,#445566")).toBeNull();
-    expect(parseBackground("gradient:400,#112233,#445566")).toEqual({
+    expect(parseBackground("gradient:360,#112233,#445566")).toEqual({
       kind: "custom",
       angle: 360,
       stops: ["#112233", "#445566"],
     });
+    expect(parseBackground("gradient:400,#112233,#445566")).toBeNull();
     expect(parseBackground("gradient:10,#112233")).toBeNull();
     expect(parseBackground("gradient:10,#112233,#445566,#aabbcc,#ddeeff")).toBeNull();
     for (const bad of [
