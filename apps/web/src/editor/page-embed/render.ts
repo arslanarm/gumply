@@ -153,46 +153,113 @@ function decorate(text: string): string {
     );
 }
 
-/** A colour tag around plain text, closed in the same run (#h368c8ni): `<span style="color: …">x</span>`. */
-const COLOR_RUN = /(<(span|mark|font)\b[^<>]*>)([^<>]*)<\/\2\s*>/gi;
-
 /**
- * Text with its colour tags (only a colour, the editor's own rule) as
- * coloured spans; the value is re-checked, never copied as markup. Any other
- * HTML stays text, as before (`html: false`).
+ * A colour tag the editor understands (#h368c8ni): the opening tag, a closing
+ * tag, or a piece of text between them. markdown-it has `html: false`, so a
+ * tag arrives as literal text and may share a token with the words around it
+ * — or sit in another token entirely (a span around a link or a wikilink).
  */
-function decorateWithColors(text: string): string {
-  let out = "";
-  let last = 0;
-  for (const match of text.matchAll(COLOR_RUN)) {
-    const color = parseColorTag(match[1]!);
-    if (!color) continue;
-    out += decorate(text.slice(last, match.index));
-    const style = color.kind === "text" ? `color: ${color.value}` : `background-color: ${color.value}`;
-    out += `<span class="${color.kind === "text" ? "md-color" : "md-bg-color"}" style="${escapeHtml(style)}">${decorate(match[3] ?? "")}</span>`;
-    last = match.index! + match[0].length;
-  }
-  return out + decorate(text.slice(last));
+interface ColourPiece {
+  kind: "text" | "open" | "close" | "token";
+  text?: string;
+  raw?: string;
+  color?: NonNullable<ReturnType<typeof parseColorTag>>;
+  name?: string;
+  token?: Any;
+  paired?: boolean;
 }
 
-/** `#tags` as chips, `==text==` as marks and colour tags as colours, in text only (never in code). */
+const CLOSING_COLOUR_TAG = /^<\/(span|mark|font)\s*>$/i;
+
+/** Split a text token into literal text and the colour tags in it. */
+function splitColourTags(content: string): ColourPiece[] {
+  const pieces: ColourPiece[] = [];
+  const pushText = (text: string) => {
+    if (text) pieces.push({ kind: "text", text });
+  };
+  let last = 0;
+  for (const match of content.matchAll(/<[^<>]*>/g)) {
+    pushText(content.slice(last, match.index));
+    const raw = match[0];
+    const color = parseColorTag(raw);
+    const closing = CLOSING_COLOUR_TAG.exec(raw);
+    if (color) pieces.push({ kind: "open", raw, color, name: color.tag });
+    else if (closing) pieces.push({ kind: "close", raw, name: closing[1]!.toLowerCase() });
+    else pushText(raw);
+    last = (match.index ?? 0) + raw.length;
+  }
+  pushText(content.slice(last));
+  return pieces;
+}
+
+/** The inline tokens between an open and its close don't cross a link or other markup. */
+function balancedColour(parts: ColourPiece[], from: number, to: number): boolean {
+  let depth = 0;
+  for (let index = from + 1; index < to; index += 1) {
+    const part = parts[index];
+    if (part?.kind !== "token") continue;
+    depth += part.token.nesting ?? 0;
+    if (depth < 0) return false;
+  }
+  return depth === 0;
+}
+
+/** Pair colour tags across the whole inline run, as the editor does. */
+function pairColourTags(parts: ColourPiece[]): void {
+  const stack: number[] = [];
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index]!;
+    if (part.kind === "open") {
+      stack.push(index);
+      continue;
+    }
+    if (part.kind !== "close") continue;
+    let at = stack.length - 1;
+    while (at >= 0 && parts[stack[at]!]!.name !== part.name) at -= 1;
+    if (at < 0) continue;
+    const open = stack[at]!;
+    stack.length = at;
+    if (!balancedColour(parts, open, index)) continue;
+    parts[open]!.paired = true;
+    part.paired = true;
+  }
+}
+
+/**
+ * `#tags` as chips, `==text==` as marks and colour tags as colours, in text
+ * only (never in code). A colour span may wrap a link or other markup; the
+ * value is re-checked, never copied as markup. Anything unpaired or unknown
+ * stays text, as before (`html: false`).
+ */
 function textDecorations(state: Any): void {
   for (const block of state.tokens) {
     if (block.type !== "inline" || !block.children) continue;
-    const out: Any[] = [];
+    const parts: ColourPiece[] = [];
     for (const child of block.children) {
-      if (child.type !== "text") {
-        out.push(child);
-        continue;
-      }
-      const html = decorateWithColors(child.content);
-      if (html === escapeHtml(child.content)) {
-        out.push(child);
-        continue;
-      }
+      if (child.type === "text") parts.push(...splitColourTags(String(child.content)));
+      else parts.push({ kind: "token", token: child });
+    }
+    pairColourTags(parts);
+    const out: Any[] = [];
+    const pushHtml = (content: string) => {
+      if (!content) return;
       const token = new state.Token("html_inline", "", 0);
-      token.content = html;
+      token.content = content;
       out.push(token);
+    };
+    for (const part of parts) {
+      if (part.kind === "token") {
+        out.push(part.token);
+      } else if (part.kind === "text") {
+        pushHtml(decorate(part.text!));
+      } else if (part.kind === "open" && part.paired && part.color) {
+        const style = part.color.kind === "text" ? `color: ${part.color.value}` : `background-color: ${part.color.value}`;
+        pushHtml(`<span class="${part.color.kind === "text" ? "md-color" : "md-bg-color"}" style="${escapeHtml(style)}">`);
+      } else if (part.kind === "close" && part.paired) {
+        pushHtml("</span>");
+      } else {
+        pushHtml(decorate(part.raw ?? ""));
+      }
     }
     block.children = out;
   }

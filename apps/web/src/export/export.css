@@ -635,8 +635,9 @@ html[data-theme="dark"] .callout[data-callout-style="quote"] { --callout-rgb: 15
 /* ---------- Print (G2: PDF from the desktop app, or the browser's print) ---------- */
 
 @media print {
-  /* Light only, whatever the theme chosen for the screen. */
-  html[data-theme] {
+  /* Light and "follow the system" print on white; a dark export keeps its dark tokens. */
+  html[data-theme="light"],
+  html[data-theme="system"] {
     color-scheme: light;
     --surface-page: #ffffff;
     --text: #1f1e1a;
@@ -648,10 +649,17 @@ html[data-theme="dark"] .callout[data-callout-style="quote"] { --callout-rgb: 15
 
   body.export,
   body.export.has-tint {
-    background: none;
     font-size: 11pt;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+
+  /* The page itself is the paper for light; the dark page keeps its surface. */
+  html[data-theme="light"] body.export,
+  html[data-theme="system"] body.export,
+  html[data-theme="light"] body.export.has-tint,
+  html[data-theme="system"] body.export.has-tint {
+    background: none;
   }
 
   .export-page,

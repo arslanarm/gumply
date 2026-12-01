@@ -31,6 +31,8 @@ const TRIP = [
   '',
   'We leave on **Friday** with ==tickets==, <span style="color: var(--color-red);">red text</span> and #travel.',
   '',
+  'Some text <span style="background-color: rgba(var(--color-blue-rgb), 0.2);">[A link](https://example.com)</span> and <span style="background-color: rgba(var(--color-blue-rgb), 0.2);">[[Packing]]</span>.',
+  '',
   '- [ ] Book train',
   '- [x] Pack bag',
   '',
@@ -118,6 +120,7 @@ test.describe('export a page as HTML (G1)', () => {
     const file = await exportFromMenu(page, 'dark', 'files');
     const html = await fs.readFile(file, 'utf8');
     expect(html).not.toMatch(/<script/i);
+    expect(html).not.toContain('&lt;span');
     expect(html).toContain("default-src 'none'");
 
     const { context, viewer, requests } = await openOffline(browser, file);
@@ -130,6 +133,13 @@ test.describe('export a page as HTML (G1)', () => {
       await expect(viewer.locator('.export-body > h1')).toHaveText('Itinerary');
       await expect(viewer.locator('.export-body mark')).toHaveText('tickets');
       await expect(viewer.locator('.md-color')).toHaveText('red text');
+      // A highlight span around a link or wikilink is styled text, never its source.
+      await expect(viewer.locator('.export-body')).not.toContainText('<span');
+      const highlight = viewer.locator('.export-body .md-bg-color', { hasText: 'A link' });
+      await expect(highlight).toHaveCount(1);
+      await expect(highlight.locator('a')).toHaveAttribute('href', 'https://example.com');
+      expect(await highlight.evaluate((element) => getComputedStyle(element).backgroundColor)).not.toMatch(/rgba\(0, 0, 0, 0\)/);
+      await expect(viewer.locator('.export-body .md-bg-color', { hasText: 'Packing' })).toHaveCount(1);
       await expect(viewer.locator('.tag-chip')).toHaveText('#travel');
       await expect(viewer.locator('ul[data-type="taskList"] input[type="checkbox"]')).toHaveCount(2);
       await expect(viewer.locator('li[data-checked="true"]')).toContainText('Pack bag');

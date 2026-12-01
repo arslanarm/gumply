@@ -85,7 +85,7 @@ export async function exportPageAsHtml(id: PageId, pages: readonly PageMeta[], o
  */
 export async function exportPageAsPdf(id: PageId, pages: readonly PageMeta[], print: PrintOptions): Promise<string> {
   const [page, health] = await Promise.all([api.getPage(id), api.health()]);
-  const html = await buildPageHtml(page, exportSource(pages), { theme: "light", links: "text", print });
+  const html = await buildPageHtml(page, exportSource(pages), { theme: print.theme, links: "text", print });
   const name = exportFileName(page.title).replace(/\.html$/, ".pdf");
   // The desktop app prints in main; it recognises the hand-off by this launch's token.
   if (health.desktop && health.printToken) {

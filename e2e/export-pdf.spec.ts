@@ -72,6 +72,7 @@ test('Export as PDF prints the page from a hidden frame; the print stylesheet la
   await page.keyboard.type('pdf');
   await page.getByTestId('search-export-pdf').click();
   await expect(page.getByTestId('export-dialog')).toContainText('Export as PDF');
+  await expect(page.getByTestId('export-theme-light')).toBeChecked();
   await page.getByTestId('export-size-A4').check();
   await page.getByTestId('export-margins-normal').check();
   await page.getByTestId('export-confirm').click();
@@ -100,4 +101,51 @@ test('Export as PDF prints the page from a hidden frame; the print stylesheet la
   expect((await viewer.locator('.export-body pre').boundingBox())!.width).toBeLessThanOrEqual(pageWidth);
   expect((await viewer.locator('.export-body img').boundingBox())!.width).toBeLessThanOrEqual(pageWidth);
   await viewer.close();
+});
+
+test('Export as PDF: a dark export keeps the dark page background and tokens', async ({ page, request, vault }) => {
+  void vault;
+  await writeVault(request);
+  await page.goto('/#/Report');
+  await expectPageTitle(page, 'Report');
+
+  await page.evaluate(() => {
+    (window as unknown as { __printed: string[] }).__printed = [];
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node instanceof HTMLIFrameElement && node.dataset.testid === 'print-frame') {
+            node.addEventListener('load', () => {
+              const view = node.contentWindow as (Window & { print: () => void }) | null;
+              if (view) view.print = () => (window as unknown as { __printed: string[] }).__printed.push(node.srcdoc);
+            }, { capture: true });
+          }
+        }
+      }
+    }).observe(document.body, { childList: true });
+  });
+
+  await page.keyboard.press(`${MOD}+k`);
+  await page.keyboard.type('pdf');
+  await page.getByTestId('search-export-pdf').click();
+  // Light is the default; pick Dark.
+  await expect(page.getByTestId('export-theme-light')).toBeChecked();
+  await page.getByTestId('export-theme-dark').check();
+  await page.getByTestId('export-confirm').click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __printed: string[] }).__printed.length)).toBe(1);
+  const printed = await page.evaluate(() => (window as unknown as { __printed: string[] }).__printed[0]!);
+  expect(printed).toContain('data-theme="dark"');
+
+  const viewer = await page.context().newPage();
+  await viewer.setContent(printed);
+  await viewer.emulateMedia({ media: 'print' });
+  const style = (selector: string, property: string) =>
+    viewer.locator(selector).first().evaluate((element, name) => getComputedStyle(element).getPropertyValue(name), property);
+  expect(await style('body', 'background-color')).toBe('rgb(25, 25, 25)');
+  expect(await style('body', 'color')).toBe('rgb(236, 236, 236)');
+  await viewer.close();
+
+  // The choice is remembered for the next export.
+  const saved = await page.evaluate(() => JSON.parse(window.localStorage.getItem('gumply:export-pdf') ?? '{}') as { theme?: string });
+  expect(saved.theme).toBe('dark');
 });
