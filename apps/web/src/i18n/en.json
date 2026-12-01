@@ -588,7 +588,10 @@
       "thin": "Thin",
       "medium": "Medium",
       "thick": "Thick",
-      "defaultInk": "Default ink (follows theme)"
+      "defaultInk": "Default ink (follows theme)",
+      "custom": "Custom colour…",
+      "customValue": "Custom colour {{color}}",
+      "recent": "Recent colours"
     },
     "shapes": {
       "rect": "Rectangle",

@@ -360,6 +360,19 @@
   fill: currentColor;
 }
 
+/* #yydg5ysh: a custom hex is drawn as chosen, so a very dark (or very light)
+   hex gets a halo that keeps it visible on the board. Display only; the stored
+   hex is unchanged. */
+:root[data-theme="dark"] .board-ink.is-custom-dark path,
+:root[data-theme="dark"] .board-live-ink.is-custom-dark path {
+  filter: drop-shadow(0 0 1.2px rgb(255 255 255 / 80%));
+}
+
+:root[data-theme="light"] .board-ink.is-custom-light path,
+:root[data-theme="light"] .board-live-ink.is-custom-light path {
+  filter: drop-shadow(0 0 1px rgb(0 0 0 / 55%));
+}
+
 /* Frames: a calm tinted area with its name above the top-left corner. */
 .board-frame {
   position: relative;
@@ -940,6 +953,36 @@ img.board-card-image {
 
 .board-swatch.is-active {
   box-shadow: 0 0 0 2px var(--accent);
+}
+
+/* #tefrwj7j: recent custom colours and the "+" colour picker. */
+.board-pen-menu > [role="group"]:first-child {
+  flex-wrap: wrap;
+  max-width: 196px;
+}
+
+.board-pen-recent {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 2px;
+  padding-left: 4px;
+  border-left: 1px solid var(--border);
+}
+
+.board-swatch-custom {
+  display: grid;
+  place-items: center;
+  margin-left: 2px;
+  background: var(--panel);
+  color: var(--board-ink);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.board-swatch:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .board-swatch:hover {

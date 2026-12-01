@@ -1,5 +1,5 @@
 /** A colour swatch button for the context toolbars. */
-import type { CSSProperties } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 import { PALETTE, solidColor } from "./colors.js";
 import { useT } from "../i18n/index.js";
 
@@ -24,6 +24,49 @@ export function Swatch({ value, label, active, onPick, defaultLook = "paper" }: 
       data-testid={`board-color-${value ?? "default"}`}
       onClick={() => onPick(value)}
     />
+  );
+}
+
+/**
+ * The "+" swatch: a native colour input styled like a swatch (#yydg5ysh).
+ * The input stays focusable; the label makes the whole dot open the picker.
+ *
+ * A picker drag fires `input` for every step: `onPreview` follows the colour
+ * live (so the pen previews it), but `onCommit` runs only on the native
+ * `change` (the picker closes/commits), so one drag adds one recent colour.
+ */
+export function CustomColorSwatch({ value, label, onPreview, onCommit, testId, className }: {
+  value: string | undefined;
+  label: string;
+  onPreview: (hex: string) => void;
+  onCommit: (hex: string) => void;
+  testId: string;
+  className: string;
+}) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const commitRef = useRef(onCommit);
+  commitRef.current = onCommit;
+  useEffect(() => {
+    const field = inputRef.current;
+    if (!field) return;
+    const commit = () => commitRef.current(field.value);
+    field.addEventListener("change", commit);
+    return () => field.removeEventListener("change", commit);
+  }, []);
+  const input = value && /^#[0-9a-f]{6}$/.test(value) ? value : "#000000";
+  return (
+    <label className={className} title={label}>
+      <span aria-hidden="true">+</span>
+      <input
+        ref={inputRef}
+        type="color"
+        className="visually-hidden"
+        aria-label={label}
+        value={input}
+        data-testid={testId}
+        onChange={(event) => onPreview(event.target.value)}
+      />
+    </label>
   );
 }
 

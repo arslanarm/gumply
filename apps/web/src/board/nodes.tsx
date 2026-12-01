@@ -6,7 +6,7 @@ import { gumplyNodeData, type CanvasNode, type GumplyShape, type InkPoint } from
 import { Handle, NodeResizer, Position, type NodeProps } from "@xyflow/react";
 import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { fileUrl } from "../api/client.js";
-import { colorStyle, solidColor } from "./colors.js";
+import { colorStyle, inkHexClass, solidColor } from "./colors.js";
 import { BoardLookContext, useBoardActions, useBoardRenderers, type BoardCardRenderProps } from "./context.js";
 import type { BoardFlowNode } from "./flow.js";
 import { BoardIcon } from "./icons.js";
@@ -420,7 +420,7 @@ export const InkNode = memo(function InkNode({ id, data, selected }: BoardNodePr
     <>
       <Resizer id={id} selected={data.resizable} minWidth={8} minHeight={8} />
       <svg
-        className="board-ink"
+        className={`board-ink${inkHexClass(node.color)}`}
         width="100%"
         height="100%"
         viewBox={`0 0 ${extent.width} ${extent.height}`}

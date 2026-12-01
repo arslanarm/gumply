@@ -112,6 +112,31 @@
   box-shadow: 0 0 0 2px var(--accent);
 }
 
+/* #tefrwj7j: recent custom colours and the "+" colour picker. */
+.page-ink-recent {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 2px;
+  padding-left: 4px;
+  border-left: 1px solid var(--border);
+}
+
+.page-ink-custom {
+  display: grid;
+  place-items: center;
+  margin-left: 2px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.page-ink-swatch:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .page-ink-width {
   width: 28px;
   height: 26px;
@@ -159,6 +184,21 @@
 
 .page-ink-live {
   opacity: 0.85;
+}
+
+/* #yydg5ysh: a custom hex is drawn as chosen, so a very dark (or very light)
+   hex gets a halo that keeps it visible against the page. Display only; the
+   stored hex is unchanged. */
+:root[data-theme="dark"] .page-ink-stroke.is-custom-dark,
+:root[data-theme="dark"] .page-ink-shape.is-custom-dark,
+:root[data-theme="dark"] .page-ink-live.is-custom-dark {
+  filter: drop-shadow(0 0 1.2px rgb(255 255 255 / 80%));
+}
+
+:root[data-theme="light"] .page-ink-stroke.is-custom-light,
+:root[data-theme="light"] .page-ink-shape.is-custom-light,
+:root[data-theme="light"] .page-ink-live.is-custom-light {
+  filter: drop-shadow(0 0 1px rgb(0 0 0 / 55%));
 }
 
 .page-ink-shape-menu {
