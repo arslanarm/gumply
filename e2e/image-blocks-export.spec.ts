@@ -22,6 +22,8 @@ const BODY = [
   '> [!gallery] Weekend photos',
   '> ![[a.png]]',
   '> ![A caption|300](attachments/b.png)',
+  '> ![[a.png]]',
+  '> ![A caption|300](attachments/b.png)',
   '',
   '> [!carousel] Slides',
   '> ![[a.png]]',
@@ -55,7 +57,7 @@ test('HTML export renders image blocks with every image inlined', async ({ page,
   expect(html).toContain('data-image-block-label="Weekend photos"');
   // Both images in the gallery are data URIs; the caption stays on its image.
   const gallery = html.slice(html.indexOf('class="md-gallery"'), html.indexOf('class="md-carousel"'));
-  expect(gallery.match(/src="data:image\/png;base64,/g)?.length).toBe(2);
+  expect(gallery.match(/src="data:image\/png;base64,/g)?.length).toBe(4);
   expect(gallery).toContain('alt="A caption"');
   expect(html).not.toContain('&lt;span');
 });
@@ -103,11 +105,35 @@ test('the PDF document wraps the carousel and keeps every image on the page', as
   const width = await viewer.locator('.export-body .md-carousel').evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
   expect(width.scroll).toBeLessThanOrEqual(width.client + 1);
   await expect(viewer.locator('.export-body .md-carousel img')).toHaveCount(4);
-  await expect(viewer.locator('.export-body .md-gallery img')).toHaveCount(2);
+  await expect(viewer.locator('.export-body .md-gallery img')).toHaveCount(4);
   // More than one column/row: the images do not all sit at one x.
   const xs = (selector: string) =>
     viewer.locator(selector).evaluateAll((images) => images.map((image) => Math.round(image.getBoundingClientRect().x)));
   expect(new Set(await xs('.export-body .md-gallery img')).size).toBeGreaterThanOrEqual(2);
   expect(new Set(await xs('.export-body .md-carousel img')).size).toBeGreaterThanOrEqual(2);
+
+  // The title sits above the layout, not inside it: its bottom is above every
+  // image, and the gallery's columns start at the same y.
+  for (const selector of ['.export-body .md-gallery', '.export-body .md-carousel']) {
+    const layout = viewer.locator(selector);
+    const titleBottom = await layout.evaluate((element) => {
+      const previous = element.previousElementSibling;
+      return previous instanceof HTMLElement && previous.classList.contains("md-image-block-title")
+        ? previous.getBoundingClientRect().bottom
+        : null;
+    });
+    if (titleBottom === null) continue;
+    const imageTops = await layout.locator('img').evaluateAll((images) => images.map((image) => image.getBoundingClientRect().top));
+    expect(titleBottom).toBeLessThanOrEqual(Math.min(...imageTops));
+  }
+  const columnTops = await viewer.locator('.export-body .md-gallery img').evaluateAll((images) => {
+    const first = new Map<number, number>();
+    for (const image of images) {
+      const rect = image.getBoundingClientRect();
+      if (!first.has(Math.round(rect.x))) first.set(Math.round(rect.x), Math.round(rect.y));
+    }
+    return [...first.values()];
+  });
+  expect(new Set(columnTops).size).toBe(1);
   await viewer.close();
 });

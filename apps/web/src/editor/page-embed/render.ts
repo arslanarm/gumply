@@ -68,8 +68,10 @@ function calloutRule(md: Any) {
       // One paragraph per image line: consecutive `> ` image lines are one
       // Markdown paragraph, which would defeat the gallery/carousel layout.
       const images = body.filter((bodyLine) => bodyLine.trim()).join("\n\n");
+      // The title is outside the layout container: as a child it would become a
+      // flex item (carousel) or live in the first column only (gallery).
       const heading = title ? `<div class="md-image-block-title">${md.renderInline(title)}</div>\n` : "";
-      token.content = `<div class="md-${imageBlock}"${label}>\n${heading}${md.render(images)}</div>\n`;
+      token.content = `${heading}<div class="md-${imageBlock}"${label}>\n${md.render(images)}</div>\n`;
       state.line = line;
       return true;
     }
