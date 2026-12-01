@@ -1,0 +1,119 @@
+/* #tefrwj7j: the in-app image viewer. Colours come from the theme so it reads
+   in light and dark; forced colours keep the controls as system buttons. */
+.image-viewer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  background: rgb(0 0 0 / 82%);
+}
+
+.image-viewer {
+  display: flex;
+  flex-direction: column;
+  width: min(96vw, 1600px);
+  height: min(92vh, 1200px);
+  overflow: hidden;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 24px 80px rgb(0 0 0 / 45%);
+}
+
+.image-viewer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-topbar);
+}
+
+.image-viewer-toolbar-gap {
+  flex: 1;
+}
+
+.image-viewer-position {
+  margin-left: 0.35rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.image-viewer-fit {
+  padding: 0.25rem 0.6rem;
+  font-size: 0.8rem;
+}
+
+.image-viewer-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 0.75rem;
+  background: rgb(17 17 17);
+}
+
+.image-viewer-stage.can-pan {
+  cursor: grab;
+  touch-action: none;
+}
+
+.image-viewer-stage.can-pan:active {
+  cursor: grabbing;
+}
+
+.image-viewer-image {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+  transform-origin: center center;
+}
+
+.image-viewer-caption {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-top: 1px solid var(--border);
+  background: var(--surface-topbar);
+}
+
+.image-viewer-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.85rem;
+}
+
+.image-viewer-actions {
+  display: flex;
+  gap: 0.4rem;
+}
+
+@media (forced-colors: active) {
+  .image-viewer {
+    border-color: CanvasText;
+  }
+
+  .image-viewer-stage {
+    background: Canvas;
+  }
+
+  .image-viewer-toolbar,
+  .image-viewer-caption {
+    background: Canvas;
+    border-color: CanvasText;
+  }
+}

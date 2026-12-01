@@ -177,6 +177,8 @@ export interface EditorProps {
   onConflictBackup?: (path: string | null, merged?: { links: number; titles: string[] }) => void;
   onReady?: (controls: EditorControls) => void;
   onOpenLink: (link: { targetTitle: string; heading: string }) => void;
+  /** #tefrwj7j: open an image block or image link in the in-app viewer. */
+  onOpenImage?: (src: string) => void;
   onCreateLink: (title: string) => void;
   headingToReveal?: string | null;
   onHeadingResult?: (found: boolean) => void;
@@ -279,6 +281,7 @@ export function Editor({
   onConflictBackup,
   onReady,
   onOpenLink,
+  onOpenImage,
   onCreateLink,
   headingToReveal,
   onHeadingResult,
@@ -458,6 +461,7 @@ export function Editor({
       attachments,
       ...(page.fileLinks ? { fileLinks: page.fileLinks } : {}),
       openLink: onOpenLink,
+      ...(onOpenImage ? { openImage: onOpenImage } : {}),
       createLink: onCreateLink,
       reportError: (message) => onAttachmentErrorRef.current?.(message),
       addAttachment: (attachment) => {
@@ -468,7 +472,7 @@ export function Editor({
         loadLinkableFiles(page.id, true);
       },
     });
-  }, [page.id, page.fileLinks, pages, attachments, onOpenLink, onCreateLink]);
+  }, [page.id, page.fileLinks, pages, attachments, onOpenLink, onOpenImage, onCreateLink]);
 
   // #4usgpjh8: the vault's files for the `![[` menu, with links from this page.
   useEffect(() => loadLinkableFiles(page.id), [page.id]);

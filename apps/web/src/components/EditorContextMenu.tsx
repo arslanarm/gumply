@@ -308,7 +308,7 @@ export function EditorContextMenu({ editor, onNotice }: EditorContextMenuProps) 
   } else if (context.kind === "image") {
     const canCopyImage = typeof window !== "undefined" && "ClipboardItem" in window && typeof navigator.clipboard?.write === "function";
     sections.push([
-      { id: "open-image", label: t("editorMenu.openImage"), icon: "externalLink", run: () => { done(); window.open(context.url, "_blank", "noopener,noreferrer"); } },
+      { id: "open-image", label: t("editorMenu.openImage"), icon: "externalLink", run: () => { done(); const openImage = getWikiLinkEnvironment().openImage; if (openImage) openImage(context.url); else window.open(context.url, "_blank", "noopener,noreferrer"); } },
       ...(canCopyImage
         ? [{
             id: "copy-image",

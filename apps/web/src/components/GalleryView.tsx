@@ -39,8 +39,8 @@ export interface GalleryViewProps {
   pages: readonly PageMeta[];
   /** Open the page at the image (`?image=`), so the editor can scroll to it. */
   onOpenPage: (id: PageId, image: string) => void;
-  /** Open the image itself (a new tab, or the desktop viewer). */
-  onOpenImage: (path: string) => void;
+  /** Open the image in the viewer; `order` is the current filtered tile order. */
+  onOpenImage: (path: string, order: readonly GalleryItem[]) => void;
 }
 
 const hasFilters = (route: GalleryRoute): boolean => Boolean(route.q || route.folder || route.tag);
@@ -313,7 +313,7 @@ export function GalleryView({ pages, onOpenPage, onOpenImage }: GalleryViewProps
     else if (event.key === "End") next = last;
     else if (event.key === "o" || event.key === "O") {
       event.preventDefault();
-      onOpenImage(items[index]!.path);
+      onOpenImage(items[index]!.path, items);
       return;
     }
     if (next !== null && next !== index) {
@@ -373,7 +373,7 @@ export function GalleryView({ pages, onOpenPage, onOpenImage }: GalleryViewProps
           className="gallery-tile-action"
           tabIndex={-1}
           data-testid="gallery-open-image"
-          onClick={() => onOpenImage(item.path)}
+          onClick={() => onOpenImage(item.path, items)}
           title={t("gallery.openImage")}
           aria-label={t("gallery.openImage")}
         >

@@ -1,0 +1,78 @@
+/**
+ * #tefrwj7j: the in-app image viewer's data. One overlay shows a list of
+ * images; the Gallery hands it the currently filtered tile order, a page its
+ * image blocks in document order. These helpers keep that order pure and
+ * tested apart from the DOM.
+ */
+import type { GalleryItem, PageId } from "@gumply/core";
+
+/** One image the viewer can show. `path`/`page` come from the Gallery. */
+export interface ViewerImage {
+  /** The URL to load (the API file URL for vault files, or an external URL). */
+  src: string;
+  /** The caption: the file name. */
+  name: string;
+  /** The vault path, when the image is a vault file (the Gallery's order). */
+  path?: string;
+  /** The page the image came from (only the Gallery knows one). */
+  page?: { id: PageId; title: string };
+}
+
+const IMAGE_EXTENSION = /\.(?:avif|bmp|gif|jpe?g|png|svg|webp)$/i;
+
+/** Whether a vault path (or URL) names an image the viewer can show. */
+export function isImagePath(path: string): boolean {
+  const clean = path.split(/[?#]/)[0] ?? path;
+  return IMAGE_EXTENSION.test(clean);
+}
+
+/** The file name a URL or path ends with, decoded when possible. */
+export function fileNameFromSrc(src: string): string {
+  const clean = src.split(/[?#]/)[0] ?? src;
+  const name = clean.slice(clean.lastIndexOf("/") + 1);
+  if (!name) return clean;
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+}
+
+/**
+ * The index `delta` steps away, wrapping around both ends. With one image it
+ * stays put; with none it is 0.
+ */
+export function stepImageIndex(current: number, delta: number, count: number): number {
+  if (count <= 0) return 0;
+  const at = Math.min(Math.max(current, 0), count - 1);
+  return ((at + delta) % count + count) % count;
+}
+
+/** The Gallery's filtered tile order, as viewer images. */
+export function galleryViewerImages(
+  items: readonly GalleryItem[],
+  toUrl: (path: string) => string,
+): ViewerImage[] {
+  return items.map((item) => ({
+    src: toUrl(item.path),
+    name: fileNameFromSrc(item.path),
+    path: item.path,
+    ...(item.pages[0] ? { page: { id: item.pages[0].id, title: item.pages[0].title } } : {}),
+  }));
+}
+
+/**
+ * The page editor's image blocks, in document order. An embedded page's own
+ * images belong to that page, not this one, so they are left out.
+ */
+export function pageViewerImages(root: ParentNode | null | undefined): ViewerImage[] {
+  if (!root) return [];
+  const images: ViewerImage[] = [];
+  for (const img of root.querySelectorAll<HTMLImageElement>('[data-testid="image-block-img"]')) {
+    if (img.closest('[data-testid="page-embed"]')) continue;
+    const src = img.getAttribute("src");
+    if (!src) continue;
+    images.push({ src, name: fileNameFromSrc(src) });
+  }
+  return images;
+}

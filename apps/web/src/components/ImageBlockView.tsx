@@ -159,6 +159,12 @@ export function ImageBlockView({ node, updateAttributes, selected }: NodeViewPro
           referrerPolicy="no-referrer"
           draggable={false}
           onError={() => setFailed(true)}
+          onDoubleClick={(event) => {
+            if (!url || !env.openImage) return;
+            event.preventDefault();
+            event.stopPropagation();
+            env.openImage(url);
+          }}
           data-testid="image-block-img"
         />
         {selected

@@ -34,6 +34,8 @@ export interface GraphViewProps {
   /** Page to highlight when arriving from a page view. */
   highlightId: PageId | null;
   onOpenPage: (id: PageId) => void;
+  /** #tefrwj7j: open a vault file; images go to the viewer, other files to the system app. */
+  onOpenFile?: (path: string) => void;
   /** Create the page for a ghost node, then open it. */
   onCreatePage: (title: string) => Promise<void>;
   /** Create a page from the empty state. */
@@ -58,7 +60,7 @@ function errorMessage(error: unknown): string {
 }
 
 /** Global graph view at `#graph` (spec/ux §9, D16). */
-export function GraphView({ highlightId, onOpenPage, onCreatePage, onNewPage, tagSlots }: GraphViewProps) {
+export function GraphView({ highlightId, onOpenPage, onOpenFile, onCreatePage, onNewPage, tagSlots }: GraphViewProps) {
   const t = useT();
   const [data, setData] = useState<GraphData | null>(null);
   const [status, setStatus] = useState<Status>("loading");
@@ -246,7 +248,9 @@ export function GraphView({ highlightId, onOpenPage, onCreatePage, onNewPage, ta
       return;
     }
     if (isAttachmentNodeId(id)) {
-      window.open(fileUrl(attachmentPath(id)), "_blank", "noopener");
+      const path = attachmentPath(id);
+      if (onOpenFile) onOpenFile(path);
+      else window.open(fileUrl(path), "_blank", "noopener");
       return;
     }
     onOpenPage(id);

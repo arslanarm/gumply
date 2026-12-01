@@ -831,6 +831,19 @@
     "widthAtSmallest": "Image width {{percent}}%: the smallest step",
     "widthAtLargest": "Image width {{percent}}%: the full page width"
   },
+  "imageViewer": {
+    "label": "Image: {{name}}",
+    "close": "Close image",
+    "previous": "Previous image",
+    "next": "Next image",
+    "position": "{{current}} of {{total}}",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out",
+    "fit": "Fit",
+    "zoom": "Zoom {{percent}}%",
+    "openSystem": "Open in system app",
+    "goToPage": "Go to page"
+  },
   "table": {
     "insertRowAbove": "Insert row above",
     "insertRowBelow": "Insert row below",

@@ -13,6 +13,7 @@ import Link from "@tiptap/extension-link";
 import type { Mark, Node as PMNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { fileUrl } from "../api/client.js";
+import { isImagePath } from "../lib/image-viewer.js";
 import { getWikiLinkEnvironment, type WikiLinkEnvironment } from "./wikilink/link-store.js";
 import { defaultMarkdownSerializer } from "prosemirror-markdown";
 import { AUTOLINK_ATTR, LINK_SOURCE_ATTR } from "./raw-markdown/markdown-plugin.js";
@@ -113,8 +114,14 @@ const vaultLinkClicks = new Plugin({
       const target = vaultLinkTarget(anchor.getAttribute("href") ?? "", env);
       if (!target) return false;
       event.preventDefault();
-      if ("page" in target) env.openLink({ targetTitle: target.page, heading: target.heading });
-      else window.open(fileUrl(target.file), "_blank", "noopener,noreferrer");
+      if ("page" in target) {
+        env.openLink({ targetTitle: target.page, heading: target.heading });
+      } else {
+        const url = fileUrl(target.file);
+        // #tefrwj7j: images open in the viewer; other files keep going to the system app.
+        if (isImagePath(target.file) && env.openImage) env.openImage(url);
+        else window.open(url, "_blank", "noopener,noreferrer");
+      }
       return true;
     },
   },

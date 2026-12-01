@@ -21,6 +21,8 @@ import { t, useT } from "../i18n/index.js";
 export interface LocalGraphPanelProps {
   pageId: PageId;
   onOpenPage: (id: PageId) => void;
+  /** #tefrwj7j: open a vault file; images go to the viewer, other files to the system app. */
+  onOpenFile?: (path: string) => void;
   onCreatePage: (title: string) => Promise<void>;
   onClose: () => void;
   /** A tab of the right-hand column (v0.8 D1): the column has the title and the close button. */
@@ -48,7 +50,7 @@ function errorMessage(error: unknown): string {
 }
 
 /** Collapsible right-hand graph for the current page (spec/ux §9). */
-export function LocalGraphPanel({ pageId, onOpenPage, onCreatePage, onClose, embedded = false, tagSlots }: LocalGraphPanelProps) {
+export function LocalGraphPanel({ pageId, onOpenPage, onOpenFile, onCreatePage, onClose, embedded = false, tagSlots }: LocalGraphPanelProps) {
   const t = useT();
   const [depth, setDepth] = useState<Depth>(readDepth);
   const [listMode, setListMode, listModeReady] = useGraphListMode("local");
@@ -122,7 +124,9 @@ export function LocalGraphPanel({ pageId, onOpenPage, onCreatePage, onClose, emb
   const openNode = (id: PageId) => {
     if (isTagNodeId(id)) return;
     if (isAttachmentNodeId(id)) {
-      window.open(fileUrl(attachmentPath(id)), "_blank", "noopener");
+      const path = attachmentPath(id);
+      if (onOpenFile) onOpenFile(path);
+      else window.open(fileUrl(path), "_blank", "noopener");
       return;
     }
     onOpenPage(id);

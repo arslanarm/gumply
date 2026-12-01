@@ -7,6 +7,7 @@ import {
   withRowsShown,
   type Backlink,
   type BoardDocument,
+  type GalleryItem,
   type Page,
   type PageId,
   type PageMeta,
@@ -21,6 +22,8 @@ import { api, ApiRequestError, consumeNewVaultPage, fileUrl, isVaultSyncing, onL
 import { BoardView, type BoardViewControls } from "./board/BoardView.js";
 import { BacklinksPanel } from "./components/BacklinksPanel.js";
 import { ConfirmDialog } from "./components/ConfirmDialog.js";
+import { ImageViewer } from "./components/ImageViewer.js";
+import { fileNameFromSrc, galleryViewerImages, isImagePath, pageViewerImages, type ViewerImage } from "./lib/image-viewer.js";
 import { DeleteDialog } from "./components/DeleteDialog.js";
 import { PropertiesBlock } from "./components/PropertiesBlock.js";
 import { backgroundStyle, PageCover } from "./components/PageCover.js";
@@ -324,6 +327,8 @@ export function App() {
   });
   const [graphOpen, setGraphOpen] = useState(() => isGraphHash(window.location.hash));
   const [galleryOpen, setGalleryOpen] = useState(() => isGalleryHash(window.location.hash));
+  // #tefrwj7j: the in-app image viewer; `images` is the list `←`/`→` step through.
+  const [imageViewer, setImageViewer] = useState<{ images: ViewerImage[]; index: number } | null>(null);
   const [imageTarget, setImageTarget] = useState<string | null>(() => imageFromHash(window.location.hash));
   // #ppag3ugh: the trash list (`#trash`) or a trashed page (`#trash/<id>`).
   const [trashRoute, setTrashRoute] = useState<TrashRoute | null>(() => trashRouteFromHash(window.location.hash));
@@ -2562,18 +2567,59 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** A board card's target: a page or board opens here, other files in a tab. */
+  /** #tefrwj7j: show `images` in the one in-app viewer, at `index`. */
+  const openImageViewer = useCallback((images: ViewerImage[], index: number) => {
+    if (images.length === 0) return;
+    setImageViewer({ images, index: Math.min(Math.max(index, 0), images.length - 1) });
+  }, []);
+
+  /**
+   * Open an image from the open page: the page's own image blocks in document
+   * order, or the one image when it is a plain link (no block).
+   */
+  const openPageImage = useCallback(
+    (src: string) => {
+      if (!src) return;
+      const root = document.querySelector<HTMLElement>('[data-testid="editor-content"]');
+      const images = pageViewerImages(root);
+      const index = images.findIndex((image) => image.src === src);
+      if (index === -1) openImageViewer([{ src, name: fileNameFromSrc(src) }], 0);
+      else openImageViewer(images, index);
+    },
+    [openImageViewer],
+  );
+
+  /** The Gallery's viewer: its current filtered tile order. */
+  const openGalleryImage = useCallback(
+    (path: string, order: readonly GalleryItem[]) => {
+      const images = galleryViewerImages(order, fileUrl);
+      openImageViewer(images, Math.max(0, images.findIndex((image) => image.path === path)));
+    },
+    [openImageViewer],
+  );
+
+  const goToImageViewerPage = useCallback(
+    (image: ViewerImage) => {
+      setImageViewer(null);
+      if (image.page) openFromGallery(image.page.id, image.path ?? "");
+    },
+    [openFromGallery],
+  );
+
+  /** A board card's target: a page or board opens here, images in the viewer, other files in a tab. */
   const openVaultPath = useCallback(
     (path: string) => {
       const id = idFromVaultPath(path);
       if (id === null) {
-        window.open(fileUrl(path), "_blank", "noopener,noreferrer");
+        const url = fileUrl(path);
+        if (isImagePath(path)) openImageViewer([{ src: url, name: fileNameFromSrc(path) }], 0);
+        else window.open(url, "_blank", "noopener,noreferrer");
         return;
       }
       if (pages.some((item) => item.id === id)) handleOpen(id);
       else setToast({ message: t("page.noLongerExists"), icon: "info" });
     },
-    [pages, handleOpen],
+    [pages, handleOpen, openImageViewer],
   );
 
   const handleBoardSaved = useCallback(
@@ -3080,12 +3126,13 @@ export function App() {
               />
             </div>
           ) : galleryOpen ? (
-            <GalleryView pages={pages} onOpenPage={openFromGallery} onOpenImage={openVaultPath} />
+            <GalleryView pages={pages} onOpenPage={openFromGallery} onOpenImage={openGalleryImage} />
           ) : graphOpen ? (
             <GraphView
               tagSlots={tagSlots}
               highlightId={lastPageId}
               onOpenPage={handleOpen}
+              onOpenFile={openVaultPath}
               onCreatePage={handleGraphCreatePage}
               onNewPage={() => void handleCreate(null)}
             />
@@ -3160,6 +3207,7 @@ export function App() {
                         readOnly
                         onSaveState={noopSaveState}
                         onOpenLink={handleOpenLink}
+                        onOpenImage={openPageImage}
                         onCreateLink={noopCreateLink}
                       />
                     ) : null}
@@ -3296,6 +3344,7 @@ export function App() {
                     onConflictBackup={handleConflictBackup}
                     onReady={handleEditorReady}
                     onOpenLink={handleOpenLink}
+                    onOpenImage={openPageImage}
                     onCreateLink={createLinkedPage}
                     headingToReveal={
                       pendingHeading && pendingHeading.pageId === page.id
@@ -3374,6 +3423,7 @@ export function App() {
                 embedded
                 pageId={page.id}
                 onOpenPage={handleOpen}
+                onOpenFile={openVaultPath}
                 onCreatePage={handleGraphCreatePage}
                 onClose={() => setRightPanel(null)}
               />
@@ -3604,6 +3654,16 @@ export function App() {
       {updatesOpen && updates ? <UpdatesDialog state={updates} onChange={setUpdates} onClose={() => setUpdatesOpen(false)} /> : null}
 
       {shortcutsOpen ? <ShortcutsDialog onClose={() => setShortcutsOpen(false)} /> : null}
+
+      {imageViewer ? (
+        <ImageViewer
+          images={imageViewer.images}
+          index={imageViewer.index}
+          onIndexChange={(index) => setImageViewer((current) => (current ? { ...current, index } : current))}
+          onClose={() => setImageViewer(null)}
+          onGoToPage={goToImageViewerPage}
+        />
+      ) : null}
     </div>
   );
 }
