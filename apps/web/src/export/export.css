@@ -768,3 +768,10 @@ html[data-theme="dark"] .callout[data-callout-style="quote"] { --callout-rgb: 15
     display: none;
   }
 }
+
+/* format v1.5: a spoiler is shown revealed in an exported/printed page (no script). */
+.md-spoiler,
+.md-spoiler-open {
+  text-decoration: underline dotted var(--muted);
+  text-underline-offset: 2px;
+}

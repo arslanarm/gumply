@@ -172,6 +172,21 @@ export const SLASH_ITEMS: SlashItem[] = [
       editor.chain().focus().deleteRange(range).setCallout({ type: "note" }).run(),
   },
   {
+    key: "spoiler",
+    get title() {
+      return t("slash.spoiler.title");
+    },
+    get hint() {
+      return t("slash.spoiler.hint");
+    },
+    get keywords() {
+      return withLocalKeywords(["spoiler", "hide", "reveal", "secret", "fold"], t("slash.spoiler.keywords"));
+    },
+    // A closed callout ("[!spoiler]-"); the caret goes into the body.
+    run: (editor, range) =>
+      editor.chain().focus().deleteRange(range).setCallout({ type: "spoiler", fold: "-", textInto: "body" }).run(),
+  },
+  {
     key: "toggle",
     get title() {
       return t("slash.toggle.title");

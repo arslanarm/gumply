@@ -158,4 +158,12 @@ describe("page previews show columns (spec/columns)", () => {
     );
     expect(renderEmbeddedMarkdown("::: note\ntext\n:::")).toBe("<p>::: note\ntext\n:::</p>\n");
   });
+
+  it("shows a spoiler revealed (format v1.5, no script)", () => {
+    const inline = renderEmbeddedMarkdown("a ||hidden|| b");
+    expect(inline).toContain('<span class="md-spoiler md-spoiler-open">hidden</span>');
+    const block = renderEmbeddedMarkdown("> [!spoiler]- Ending\n> the secret words");
+    expect(block).not.toContain("is-closed");
+    expect(block).toContain("the secret words");
+  });
 });

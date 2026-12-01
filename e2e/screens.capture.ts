@@ -45,6 +45,17 @@ const PAGES = [
     ].join('\n'),
   },
   {
+    title: 'Spoilers',
+    content: [
+      '# Spoilers',
+      '',
+      'An inline ||hidden phrase|| stays in the file; click it to reveal.',
+      '',
+      '> [!spoiler]- Ending',
+      '> The butler did it.',
+    ].join('\n'),
+  },
+  {
     title: 'Meeting notes',
     content: [
       '# Meeting notes',
@@ -116,6 +127,17 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(page.getByTestId('local-graph-canvas')).toBeVisible();
     await page.waitForTimeout(500);
     await shot(page, `${theme}-04-local-graph.png`);
+  });
+
+  test(`spoilers — ${theme}`, async ({ page, vault }) => {
+    test.setTimeout(45_000);
+    await seed(vault);
+    await open(page, theme);
+    await page.getByTestId('page-item-Spoilers').click();
+    await expect(page.getByTestId('page-title')).toHaveText('Spoilers');
+    const spoiler = page.getByTestId('editor-content').locator('.md-spoiler').first();
+    await spoiler.click();
+    await shot(page, `${theme}-07-spoilers.png`);
   });
 
   test(`empty states and 404 — ${theme}`, async ({ page, vault }) => {

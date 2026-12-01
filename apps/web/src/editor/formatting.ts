@@ -8,7 +8,7 @@ import type { IconName } from "../components/Icon.js";
 import { t } from "../i18n/index.js";
 import { currentModifierLabel, withModifier } from "../lib/shortcuts.js";
 
-export type MarkName = "bold" | "italic" | "strike" | "code" | "highlight";
+export type MarkName = "bold" | "italic" | "strike" | "code" | "highlight" | "spoiler";
 
 export interface MarkAction {
   mark: MarkName;
@@ -28,6 +28,7 @@ export function markActions(): MarkAction[] {
     { mark: "strike", label: t("format.strike"), removeLabel: t("format.removeStrike"), icon: "strike", keys: `${mod}+Shift+S` },
     { mark: "code", label: t("format.code"), removeLabel: t("format.removeCode"), icon: "code", keys: withModifier(mod, "E") },
     { mark: "highlight", label: t("format.highlight"), removeLabel: t("format.removeHighlight"), icon: "highlight", keys: `${mod}+Shift+H` },
+    { mark: "spoiler", label: t("format.spoiler"), removeLabel: t("format.removeSpoiler"), icon: "spoiler", keys: `${mod}+Alt+S` },
   ];
 }
 

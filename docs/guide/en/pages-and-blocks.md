@@ -51,6 +51,10 @@ Select text to see the formatting toolbar: bold, italic, strikethrough, code, a 
 
 Colours work on links too, and a coloured link still opens its page. **In Obsidian**, a coloured link works in reading view, but its live preview shows it as plain coloured text that doesn't open. The yellow highlight is the exception: Obsidian keeps a highlighted link working everywhere.
 
+### Spoilers
+
+Select text and press `Ctrl/Cmd+Alt+S` (or choose the eye-off **Spoiler** button in the toolbar) to hide it; a line starting with `/spoiler` makes a closed block spoiler. Click a hidden spoiler to reveal it, and the words show while your cursor is inside it. **A spoiler is a cosmetic hide, not encryption:** the words stay in the plain `.md` file, so search, other apps, and HTML/PDF export and print show them.
+
 ### Callouts and toggles
 
 A **callout** is a coloured box with a title, for a note, a tip or a warning. A **toggle** is a block whose contents fold away. In the file they're Obsidian callouts (`> [!note]`), so they show the same in Obsidian. Whether a toggle starts open or closed is set in its block actions; opening one while you read never changes the file.

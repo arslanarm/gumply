@@ -22,6 +22,7 @@ import { imageAltMarkdownPlugin } from "../raw-markdown/markdown-plugin.js";
 import { parsePageEmbed } from "./markdown-plugin.js";
 import { mathMarkdownPlugin } from "../../lib/math-markdown.js";
 import { diagramMarkdownPlugin } from "../../lib/diagram-markdown.js";
+import { spoilerMarkdownPlugin } from "../spoiler.js";
 
 // markdown-it's types are an optional peer dependency (see the editor plugins).
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -54,12 +55,14 @@ function calloutRule(md: Any) {
     const title = (match[3] ?? "").trim();
     const token = state.push("html_block", "", 0);
     token.map = [startLine, line];
+    // A spoiler is a cosmetic hide: a preview shows it revealed, like export and print.
+    const reveal = type === "spoiler";
     token.content = [
-      `<div class="callout${fold ? " is-foldable" : ""}${fold === "-" ? " is-closed" : ""}" data-callout="${escapeHtml(type)}" data-callout-style="${calloutStyle(type)}" data-fold="${fold}">`,
+      `<div class="callout${fold && !reveal ? " is-foldable" : ""}${fold === "-" && !reveal ? " is-closed" : ""}" data-callout="${escapeHtml(type)}" data-callout-style="${calloutStyle(type)}" data-fold="${fold}">`,
       `<span class="callout-icon" data-callout-icon="${escapeHtml(type)}" aria-hidden="true"></span>`,
       `<div class="callout-content"><div class="callout-title">${title ? md.renderInline(title) : escapeHtml(defaultCalloutTitle(type))}</div>`,
       `<div class="callout-body">${md.render(body.join("\n"))}</div></div>`,
-      fold ? `<button type="button" class="callout-fold" data-callout-fold aria-expanded="${fold === "-" ? "false" : "true"}"></button>` : "",
+      fold && !reveal ? `<button type="button" class="callout-fold" data-callout-fold aria-expanded="${fold === "-" ? "false" : "true"}"></button>` : "",
       "</div>\n",
     ].join("");
     state.line = line;
@@ -299,6 +302,14 @@ export function stripBlockIds(markdown: string): string {
 function createRenderer(): Any {
   const md = new MarkdownIt({ html: false, linkify: true, breaks: false });
   wikilinkMarkdownPlugin(md as Any);
+  // format v1.5: a preview and the HTML export show a spoiler revealed (no script to reveal it).
+  spoilerMarkdownPlugin(md as Any);
+  const markOpen = (tokens: Any[], index: number, options: Any) =>
+    tokens[index]?.meta === "spoiler" ? '<span class="md-spoiler md-spoiler-open">' : null;
+  md.renderer.rules.mark_open = (tokens: Any[], index: number, options: Any, _env: Any, self: Any) =>
+    markOpen(tokens, index, options) ?? self.renderToken(tokens, index, options);
+  md.renderer.rules.mark_close = (tokens: Any[], index: number, options: Any, _env: Any, self: Any) =>
+    tokens[index]?.meta === "spoiler" ? "</span>" : self.renderToken(tokens, index, options);
   // #3zpgenmw: `\|`, `\_`, `&amp;` stay in an image's alt, as in the editor.
   imageAltMarkdownPlugin(md as Any);
   md.block.ruler.before("blockquote", "callout", calloutRule(md), { alt: ["paragraph", "reference", "blockquote", "list"] });

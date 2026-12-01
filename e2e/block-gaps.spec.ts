@@ -409,6 +409,8 @@ const INLINE_FORMS: Record<string, string> = {
   'escaped characters': 'Escapes \\* \\_ \\` \\[ \\] stay.\n\nTarget paragraph.\n',
   'escaped literal brackets': 'Not a link: \\[\\[Page\\]\\] stays.\n\nTarget paragraph.\n',
   'an angle autolink and bold in one line': 'a **<https://x.com>** and _b_ here\n\nTarget paragraph.\n',
+  // format v1.5: a spoiler mark is inline, so block-source slices still apply to the paragraph.
+  'inline spoiler': '||hidden **bold**|| stays\n\nTarget paragraph.\n',
 };
 
 test.describe('untouched inline spelling is kept (#2e82b7a7)', () => {
