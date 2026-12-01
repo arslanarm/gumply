@@ -4422,6 +4422,14 @@ input {
   background: transparent;
 }
 
+/* A preview/export renders the spoiler already open (md-spoiler-open); it must not be masked. */
+.ProseMirror .md-spoiler.md-spoiler-open {
+  color: inherit;
+  background: transparent;
+  text-decoration: underline dotted var(--muted);
+  text-underline-offset: 2px;
+}
+
 /* Forced colours can't rely on a colour mask: show the words with a visible marker instead. */
 @media (forced-colors: active) {
   .ProseMirror .md-spoiler {

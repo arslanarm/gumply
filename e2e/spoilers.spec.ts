@@ -72,3 +72,48 @@ test.describe('inline spoilers through the editor', () => {
     await expect(spoiler.locator('.is-revealed')).toHaveCount(1);
   });
 });
+
+test.describe('other spoiler forms', () => {
+  test('a spoiler in a table cell: escaped bytes survive an edit elsewhere', async ({ page, request, vault }) => {
+    void vault;
+    const text = 'Intro line.\n\n| A |\n|---|\n| \\|\\|the secret\\|\\| |\n\nTarget paragraph.\n';
+    await open(page, request, text);
+    await expect(page.getByTestId('editor-content').locator('.md-spoiler')).toHaveText('the secret');
+    await page.getByTestId('editor-content').getByText('Target paragraph.', { exact: true }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' X');
+    await saved(page);
+    expect(await fs.readFile(file(), 'utf8')).toBe(text.replace('Target paragraph.', 'Target paragraph. X'));
+  });
+
+  test('/spoiler inserts a closed block spoiler; the fold reveals it and writes nothing', async ({ page, request, vault }) => {
+    void vault;
+    await open(page, request, 'Intro line.\n');
+    const body = page.getByTestId('editor-content');
+    await body.getByText('Intro line.', { exact: true }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('/spoiler');
+    await expect(page.getByTestId('slash-menu-item-spoiler')).toBeVisible();
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('the secret');
+    await saved(page);
+    const written = await fs.readFile(file(), 'utf8');
+    expect(written).toBe('Intro line.\n\n> [!spoiler]-\n> the secret\n');
+
+    await page.reload();
+    const callout = page.getByTestId('editor-content').getByTestId('callout');
+    await expect(callout).toHaveClass(/is-closed/);
+    await callout.getByTestId('callout-fold').click();
+    await expect(callout).not.toHaveClass(/is-closed/);
+    // Fold state is view state: the file is unchanged.
+    expect(await fs.readFile(file(), 'utf8')).toBe(written);
+  });
+
+  test('search finds words inside an inline and a closed block spoiler', async ({ page, request, vault }) => {
+    void vault;
+    await open(page, request, 'Inline ||thesecretword|| here.\n\n> [!spoiler]- Ending\n> theblocksecret\n');
+    await expect.poll(async () => (await api.search(request, 'thesecretword')).length, { timeout: 10_000 }).toBeGreaterThan(0);
+    await expect.poll(async () => (await api.search(request, 'theblocksecret')).length, { timeout: 10_000 }).toBeGreaterThan(0);
+  });
+});

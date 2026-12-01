@@ -165,8 +165,12 @@ function postProcess(state: any): void {
   }
 }
 
-/** markdown-it: `||text||` → `<span class="md-spoiler">text</span>`. */
+const INSTALLED = Symbol.for("gumply.spoiler");
+
+/** markdown-it: `||text||` → `<span class="md-spoiler">text</span>`. Idempotent: setup runs per parse. */
 export function spoilerMarkdownPlugin(md: any): void {
+  if (md[INSTALLED]) return;
+  md[INSTALLED] = true;
   reservePipes(md);
   md.inline.ruler.before("link", "spoiler", tokenize);
   md.inline.ruler2.before("emphasis", "spoiler", postProcess);

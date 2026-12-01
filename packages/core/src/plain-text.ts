@@ -47,6 +47,8 @@ function marks(text: string): string {
       // Footnote references.
       .replace(/\[\^[^\]]+\]/g, "")
       .replace(/`+([^`]*?)`+/g, "$1")
+      // Inline spoiler delimiters (v1.5): search reads the hidden words.
+      .replace(/\|\|([^|\n]*?)\|\|/g, "$1")
       .replace(/(\*\*|__|~~|==)(?=\S)([^]*?\S)\1/g, "$2")
       .replace(/(^|[^\w*])\*(?=\S)([^*]*?\S)\*(?!\w)/g, "$1$2")
       .replace(/(^|[^\w])_(?=\S)([^_]*?\S)_(?!\w)/g, "$1$2")
@@ -67,7 +69,8 @@ export function plainText(markdown: string): string {
       fence = fenceMatch[1]!;
       continue;
     }
-    let line = hideEscapes(raw);
+    // A table cell writes the spoiler pipes escaped; for search it is the same spoiler.
+    let line = hideEscapes(raw.replace(/\\\|\\\|/g, "||"));
     // Table separator rows (`|---|:-:|`) carry no text.
     if (/^\s*\|?[\s:|-]*-[\s:|-]*$/.test(line) && line.includes("|")) continue;
     line = line

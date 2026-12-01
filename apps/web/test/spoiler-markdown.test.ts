@@ -108,17 +108,23 @@ describe("the pipe-aware text rule keeps every other terminator (markdown-it dri
       })),
     );
   };
-  it("parses every ASCII punctuation character the same as stock markdown-it", () => {
-    const plain = new EditorMarkdownIt({ html: false });
-    const withSpoiler = new EditorMarkdownIt({ html: false });
-    spoilerMarkdownPlugin(withSpoiler);
-    for (let code = 0x21; code <= 0x7e; code += 1) {
-      const char = String.fromCharCode(code);
-      if (!/[!-\/:-@[-`{-~]/.test(char)) continue;
-      const source = `a${char}b`;
-      // A lone `|` is not a spoiler delimiter and must tokenise exactly as before; a `||` run is
-      // the one intentional difference (covered by the tests above).
-      expect(tokens(withSpoiler, source), char).toBe(tokens(plain, source));
+  it("parses every ASCII punctuation character the same on the editor and root instances", () => {
+    const instances: Array<[string, any]> = [
+      ["editor 14.3.3", EditorMarkdownIt],
+      ["root 15.x (preview/export)", MarkdownIt],
+    ];
+    for (const [name, Ctor] of instances) {
+      const plain = new Ctor({ html: false });
+      const withSpoiler = new Ctor({ html: false });
+      spoilerMarkdownPlugin(withSpoiler);
+      for (let code = 0x21; code <= 0x7e; code += 1) {
+        const char = String.fromCharCode(code);
+        if (!/[!-\/:-@[-`{-~]/.test(char)) continue;
+        const source = `a${char}b`;
+        // A lone `|` is not a spoiler delimiter and must tokenise exactly as before; a `||` run is
+        // the one intentional difference (covered by the tests above).
+        expect(tokens(withSpoiler, source), `${name} ${char}`).toBe(tokens(plain, source));
+      }
     }
   });
 });

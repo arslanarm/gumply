@@ -2,6 +2,15 @@ import { describe, expect, it } from "vitest";
 import { linkSnippet, markdownLinks, plainText } from "../src/plain-text";
 
 describe("plainText (#6zifz7da)", () => {
+  it("reads the words inside an inline spoiler, bare and table-escaped (v1.5)", () => {
+    expect(plainText("Before ||the secret|| after")).toBe("Before the secret after");
+    expect(plainText("| a |\n|---|\n| \\|\\|the secret\\|\\| |")).toBe("a the secret");
+  });
+
+  it("keeps a closed block spoiler's words, since it is only a cosmetic hide (v1.5)", () => {
+    expect(plainText("> [!spoiler]- Ending\n> the secret words")).toBe("Ending the secret words");
+  });
+
   it("drops inline formatting so phrases read as on screen", () => {
     expect(plainText("Plain **bold** text, *em*, _under_, ~~gone~~, ==hi==, `code`.")).toBe(
       "Plain bold text, em, under, gone, hi, code.",
