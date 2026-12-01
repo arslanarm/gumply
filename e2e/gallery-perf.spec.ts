@@ -89,11 +89,16 @@ test.describe('gallery performance (#6iqdzmnp)', () => {
     await expect.poll(() => page.getByTestId('gallery-tile').count()).toBeGreaterThan(60);
     const after = new Map((await tileOffsets()).map((tile) => [tile.path, tile]));
     expect(before).toHaveLength(60);
+    // Fractional positions: getBoundingClientRect and scrollTop are sub-pixel, and Blink lays out in
+    // 1/64 px LayoutUnits, so re-measuring after a scroll can differ by a little over 1 px (seen:
+    // 1.078125 = 1 + 5/64). A real masonry reflow moves a tile by at least its 80 px minimum height,
+    // so 1.5 px separates rounding from a jump.
+    const POSITION_TOLERANCE = 1.5;
     for (const tile of before) {
       const moved = after.get(tile.path);
       expect(moved, `tile ${tile.path} is still there`).toBeTruthy();
-      expect(Math.abs(moved!.left - tile.left), `${tile.path} left`).toBeLessThan(1);
-      expect(Math.abs(moved!.top - tile.top), `${tile.path} top`).toBeLessThan(1);
+      expect(Math.abs(moved!.left - tile.left), `${tile.path} left`).toBeLessThanOrEqual(POSITION_TOLERANCE);
+      expect(Math.abs(moved!.top - tile.top), `${tile.path} top`).toBeLessThanOrEqual(POSITION_TOLERANCE);
     }
     await page.evaluate(() => {
       const view = document.querySelector<HTMLElement>('[data-testid="gallery-view"]');
