@@ -41,6 +41,12 @@ test('a gallery typed in a column stays in that column, across a reload', async 
 
   await expect(second.locator('[data-gumply-image-block="gallery"]')).toBeVisible();
   await expect(page.getByTestId('column').first()).toContainText('Left stays.');
+
+  // Edit inside the same column after the insert: the new paragraph below the gallery.
+  const box = await second.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.click(box!.x + 20, box!.y + box!.height - 8);
+  await page.keyboard.type('After.');
   await saved(page);
 
   const text = await fs.readFile(path.join(E2E_VAULT, 'Cols.md'), 'utf8');
@@ -48,6 +54,8 @@ test('a gallery typed in a column stays in that column, across a reload', async 
   expect(text).toContain('::: {.column}');
   expect(text).toContain('> [!gallery]');
   expect(text.indexOf('> [!gallery]')).toBeGreaterThan(text.indexOf('Right stays.'));
+  expect(text).toContain('After.');
+  expect(text.indexOf('After.')).toBeGreaterThan(text.indexOf('> [!gallery]'));
   expect(text).toContain('Left stays.');
 
   await page.reload();
@@ -56,4 +64,5 @@ test('a gallery typed in a column stays in that column, across a reload', async 
   await expect(page.getByTestId('column')).toHaveCount(2);
   await expect(page.getByTestId('column').first()).toContainText('Left stays.');
   await expect(page.getByTestId('column').nth(1).locator('[data-gumply-image-block="gallery"]')).toBeVisible();
+  await expect(page.getByTestId('column').nth(1)).toContainText('After.');
 });

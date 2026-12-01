@@ -6,9 +6,10 @@ import { ImageBlock } from "../src/editor/attachments/nodes.js";
 import { insertEmptyImageBlock, turnIntoImageBlock } from "../src/editor/image-blocks/commands.js";
 import { Carousel, Gallery } from "../src/editor/image-blocks/nodes.js";
 import { Column, Columns } from "../src/editor/columns/columns.js";
+import { Callout, CalloutTitle } from "../src/editor/callout/callout.js";
 import type { BlockRef } from "../src/lib/blocks.js";
 
-const schema = getSchema([StarterKit, ImageBlock, Gallery, Carousel, Column, Columns]);
+const schema = getSchema([StarterKit, ImageBlock, Gallery, Carousel, Column, Columns, Callout, CalloutTitle]);
 const image = (src: string) => schema.node("image", { src, obsidian: `![[${src}]]` });
 
 function block(doc: EditorState["doc"], pos = 0): BlockRef {
@@ -97,5 +98,70 @@ describe("image blocks inside a column (#s9mjxvfz)", () => {
     expect(row.child(0).textContent).toBe("Left stays.");
     expect(row.child(1).child(0).type.name).toBe("gallery");
     expect(row.child(1).child(0).childCount).toBe(2);
+  });
+});
+
+
+describe("insertEmptyImageBlock never deletes text or a container (#s9mjxvfz)", () => {
+  const paragraphs = (doc: EditorState["doc"]) => {
+    const positions: number[] = [];
+    doc.descendants((node, pos) => {
+      if (node.type.name === "paragraph") positions.push(pos);
+    });
+    return positions;
+  };
+
+  it("splits a paragraph at the caret, keeping the text on both sides", () => {
+    const doc = schema.node("doc", null, [schema.node("paragraph", null, schema.text("Hello world"))]);
+    const state = EditorState.create({ schema, doc });
+    const at = 1 + 5;
+    const tr = insertEmptyImageBlock(state, "gallery", at)!;
+    expect(tr.doc.childCount).toBe(3);
+    expect(tr.doc.child(0).textContent).toBe("Hello");
+    expect(tr.doc.child(1).type.name).toBe("gallery");
+    expect(tr.doc.child(2).textContent).toBe(" world");
+  });
+
+  it("keeps the other items of a list byte-identical", () => {
+    const item = (text: string) => schema.node("listItem", null, [schema.node("paragraph", null, schema.text(text))]);
+    const doc = schema.node("doc", null, [schema.node("bulletList", null, [item("one"), item("two")])]);
+    const state = EditorState.create({ schema, doc });
+    const at = paragraphs(doc)[1]! + 1;
+    const tr = insertEmptyImageBlock(state, "carousel", at)!;
+    const list = tr.doc.child(0);
+    expect(list.type.name).toBe("bulletList");
+    expect(list.child(0).textContent).toBe("one");
+    expect(list.child(1).textContent).toContain("two");
+    expect(list.child(1).child(1).type.name).toBe("carousel");
+  });
+
+  it("keeps a blockquote around the block", () => {
+    const doc = schema.node("doc", null, [
+      schema.node("blockquote", null, [schema.node("paragraph", null, schema.text("Inside"))]),
+    ]);
+    const state = EditorState.create({ schema, doc });
+    const at = paragraphs(doc)[0]! + 1 + "Inside".length;
+    const tr = insertEmptyImageBlock(state, "gallery", at)!;
+    const quote = tr.doc.child(0);
+    expect(quote.type.name).toBe("blockquote");
+    expect(quote.child(0).textContent).toBe("Inside");
+    expect(quote.child(1).type.name).toBe("gallery");
+  });
+
+  it("keeps a callout around the block", () => {
+    const doc = schema.node("doc", null, [
+      schema.node("callout", { type: "note" }, [
+        schema.node("calloutTitle", null, schema.text("Title")),
+        schema.node("paragraph", null, schema.text("Body")),
+      ]),
+    ]);
+    const state = EditorState.create({ schema, doc });
+    const at = paragraphs(doc)[0]! + 1 + "Body".length;
+    const tr = insertEmptyImageBlock(state, "gallery", at)!;
+    const callout = tr.doc.child(0);
+    expect(callout.type.name).toBe("callout");
+    expect(callout.child(0).textContent).toBe("Title");
+    expect(callout.child(1).textContent).toBe("Body");
+    expect(callout.child(2).type.name).toBe("gallery");
   });
 });

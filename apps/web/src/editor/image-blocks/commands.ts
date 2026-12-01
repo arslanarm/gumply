@@ -96,39 +96,51 @@ export function insertEmptyImageBlock(state: EditorState, kind: "gallery" | "car
   const paragraph = state.schema.nodes.paragraph;
   if (!type || !paragraph) return null;
   const block = type.create({ label: "", source: null });
+  const after = paragraph.create();
   const $at = state.doc.resolve(Math.min(at, state.doc.content.size));
   if ($at.depth === 0) {
-    const tr = state.tr.insert(at, [block, paragraph.create()]);
+    const tr = state.tr.insert(at, [block, after]);
     tr.setSelection(NodeSelection.create(tr.doc, at));
     return tr;
   }
-  const nodes = [block, paragraph.create()];
-  const replacement = Fragment.fromArray(nodes);
-  // Replace only the textblock that held the slash command, wherever it is
-  // nested (a column, a callout…): never the container around it.
-  for (let depth = $at.depth; depth >= 1; depth -= 1) {
-    const node = $at.node(depth);
-    if (!node.isTextblock) continue;
-    const parent = $at.node(depth - 1);
-    const index = $at.index(depth - 1);
-    if (!parent.canReplace(index, index + 1, replacement)) continue;
-    const from = $at.before(depth);
-    const tr = state.tr.replaceWith(from, from + node.nodeSize, nodes);
-    tr.setSelection(NodeSelection.create(tr.doc, from));
-    return tr;
-  }
-  // Nowhere to put the block where the textblock was: insert it after the
-  // nearest ancestor whose parent allows it. Never replace a container.
-  for (let depth = $at.depth; depth >= 1; depth -= 1) {
-    const parent = $at.node(depth - 1);
-    const index = $at.index(depth - 1) + 1;
-    if (!parent.canReplace(index, index, replacement)) continue;
-    const atBlock = $at.after(depth);
-    const tr = state.tr.insert(atBlock, nodes);
-    tr.setSelection(NodeSelection.create(tr.doc, atBlock));
-    return tr;
-  }
-  return null;
+
+  const fallback = (): Transaction | null => {
+    // Insert the block after the textblock, or after the nearest ancestor whose
+    // parent allows it. A container is never replaced.
+    const nodes = [block, after];
+    for (let depth = $at.depth; depth >= 1; depth -= 1) {
+      const parent = $at.node(depth - 1);
+      const index = $at.index(depth - 1) + 1;
+      if (!parent.canReplace(index, index, Fragment.fromArray(nodes))) continue;
+      const pos = $at.after(depth);
+      const tr = state.tr.insert(pos, nodes);
+      tr.setSelection(NodeSelection.create(tr.doc, pos));
+      return tr;
+    }
+    return null;
+  };
+
+  const node = $at.parent;
+  if (!node.isTextblock) return fallback();
+  const offset = $at.parentOffset;
+  // Replace the textblock only when it is empty; otherwise split it at the caret
+  // and put the block between the halves, so no user text is deleted.
+  const replacement =
+    node.content.size === 0
+      ? [block, after]
+      : [
+          ...(offset > 0 ? [node.copy(node.content.cut(0, offset))] : []),
+          block,
+          ...(offset < node.content.size ? [node.copy(node.content.cut(offset))] : [after]),
+        ];
+  const container = $at.node($at.depth - 1);
+  const index = $at.index($at.depth - 1);
+  if (!container.canReplace(index, index + 1, Fragment.fromArray(replacement))) return fallback();
+  const from = $at.before($at.depth);
+  const tr = state.tr.replaceWith(from, from + node.nodeSize, replacement);
+  const blockOffset = replacement[0] === block ? 0 : replacement[0]!.nodeSize;
+  tr.setSelection(NodeSelection.create(tr.doc, from + blockOffset));
+  return tr;
 }
 
 /** The block with one more image at the end; the source is dropped (canonical write). */
