@@ -97,11 +97,42 @@ test("a very dark custom hex stays visible in dark theme", async ({ page, vault 
   });
   await drawOnLayer(page, layer);
   const stroke = page.getByTestId("page-ink-stroke");
-  await expect(stroke).toHaveClass(/ink-dark-hex/);
+  await expect(stroke).toHaveClass(/is-custom-dark/);
   // The stored hex is unchanged; the halo is display only.
   await expect(stroke).toHaveAttribute("data-color", "#000000");
   const filter = await stroke.evaluate((element) => getComputedStyle(element).filter);
   expect(filter).not.toBe("none");
+});
+
+test("only an extreme light hex gets the halo in light theme", async ({ page, vault }) => {
+  await vault.seed([{ title: "Light ink", content: "A light mark.\n" }]);
+  await page.goto(`/#/${enc("Light ink")}`);
+  await expect(page.getByTestId("editor-content")).toBeVisible();
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = "light";
+  });
+
+  // A mid-tone custom colour is drawn exactly as chosen, like a preset.
+  await setColor(page.getByTestId("page-ink-custom"), "#12ab34");
+  await drawOnLayer(page, layer);
+  const mid = page.getByTestId("page-ink-stroke").first();
+  await expect(mid).toHaveClass("page-ink-stroke");
+  await expect(mid).not.toHaveClass(/is-custom/);
+  expect(await mid.evaluate((element) => getComputedStyle(element).filter)).toBe("none");
+
+  // A near-white custom colour needs the dark halo to stay visible.
+  await setColor(page.getByTestId("page-ink-custom"), "#fafafa");
+  const box = await layer.boundingBox();
+  if (!box) throw new Error("no ink layer");
+  await page.mouse.move(box.x + 40, box.y + 140);
+  await page.mouse.down();
+  for (let i = 0; i <= 20; i += 1) await page.mouse.move(box.x + 40 + i * 8, box.y + 140 + Math.sin(i / 3) * 20);
+  await page.mouse.up();
+  const light = page.getByTestId("page-ink-stroke").nth(1);
+  await expect(light).toHaveClass(/is-custom-light/);
+  expect(await light.evaluate((element) => getComputedStyle(element).filter)).not.toBe("none");
 });
 
 const lab = (reset: boolean) => `/board-lab.html?id=pen-custom-colour${reset ? "&reset=1" : ""}&theme=light`;

@@ -189,15 +189,15 @@
 /* #yydg5ysh: a custom hex is drawn as chosen, so a very dark (or very light)
    hex gets a halo that keeps it visible against the page. Display only; the
    stored hex is unchanged. */
-:root[data-theme="dark"] .page-ink-stroke.ink-dark-hex,
-:root[data-theme="dark"] .page-ink-shape.ink-dark-hex,
-:root[data-theme="dark"] .page-ink-live.ink-dark-hex {
+:root[data-theme="dark"] .page-ink-stroke.is-custom-dark,
+:root[data-theme="dark"] .page-ink-shape.is-custom-dark,
+:root[data-theme="dark"] .page-ink-live.is-custom-dark {
   filter: drop-shadow(0 0 1.2px rgb(255 255 255 / 80%));
 }
 
-:root[data-theme="light"] .page-ink-stroke.ink-light-hex,
-:root[data-theme="light"] .page-ink-shape.ink-light-hex,
-:root[data-theme="light"] .page-ink-live.ink-light-hex {
+:root[data-theme="light"] .page-ink-stroke.is-custom-light,
+:root[data-theme="light"] .page-ink-shape.is-custom-light,
+:root[data-theme="light"] .page-ink-live.is-custom-light {
   filter: drop-shadow(0 0 1px rgb(0 0 0 / 55%));
 }
 
