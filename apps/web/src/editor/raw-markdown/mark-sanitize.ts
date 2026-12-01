@@ -46,17 +46,27 @@ function dropPlan(children: readonly PMNode[]): Map<number, Set<string>> {
         if (!previous.isText || !previous.marks.some((other) => other.eq(mark))) break;
         start -= 1;
       }
-      const previous = start > 0 ? children[start - 1] : null;
-      const before = previous?.isText ? codepoints(previous.text!).at(-1) ?? "" : "";
-      if (!WORD.test(before)) continue;
-      const first = codepoints(children[start]!.text ?? "")[0] ?? "";
-      if (!NON_WORD.test(first)) continue;
-      // The whole run this mark covers loses the mark; the characters stay as typed.
-      for (let end = start; end < children.length; end += 1) {
+      let end = start;
+      while (end < children.length) {
         const current = children[end]!;
         if (!current.isText || !current.marks.some((other) => other.eq(mark))) break;
-        drop(end, mark.type.name);
+        end += 1;
       }
+      // `end` is exclusive; the last marked child is end-1.
+      const previous = start > 0 ? children[start - 1] : null;
+      const before = previous?.isText ? codepoints(previous.text!).at(-1) ?? "" : "";
+      const next = end < children.length ? children[end] : null;
+      const after = next?.isText ? codepoints(next.text!)[0] ?? "" : "";
+      const first = codepoints(children[start]!.text ?? "")[0] ?? "";
+      const last = codepoints(children[end - 1]!.text ?? "").at(-1) ?? "";
+      // The opener can't flank when it starts right after a word with punctuation/symbol;
+      // the closer can't flank when it ends on one with a word character right after. Either
+      // way markdown-it's trim would shift a delimiter (and split astral characters), so the
+      // whole run drops the mark and every character stays as typed.
+      const cannotOpen = WORD.test(before) && NON_WORD.test(first);
+      const cannotClose = NON_WORD.test(last) && WORD.test(after);
+      if (!cannotOpen && !cannotClose) continue;
+      for (let index = start; index < end; index += 1) drop(index, mark.type.name);
     }
   }
   return drops;

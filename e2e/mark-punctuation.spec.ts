@@ -60,23 +60,27 @@ test.describe('a mark on punctuation alone never writes a lone delimiter', () =>
   }
 });
 
-const UNPAIRABLE: Array<[string, string, number, string, string]> = [
+const UNPAIRABLE: Array<[string, string, number, string, string, number?]> = [
   ['ellipsis with a spoiler', 'word…\n', 1, 'spoiler', 'word…\n'],
   ['em dash with bold', 'word—\n', 1, 'bold', 'word—\n'],
   ['Russian closing quote with a spoiler', '«цитата»\n', 1, 'spoiler', '«цитата»\n'],
   ['euro sign with italic', 'price5€\n', 1, 'italic', 'price5€\n'],
   ['emoji with a spoiler (surrogate pair stays whole)', 'word😀\n', 1, 'spoiler', 'word😀\n'],
   ['a run of punctuation with a spoiler', 'word?!\n', 2, 'spoiler', 'word?!\n'],
+  ['bold ending on an emoji before a word', 'say hi😀x\n', 3, 'bold', 'say hi😀x\n', 1],
+  ['spoiler ending on an emoji before a word', 'say hi😀x\n', 3, 'spoiler', 'say hi😀x\n', 1],
+  ['bold on an emoji before a word', 'say 😀x\n', 1, 'bold', 'say 😀x\n', 1],
 ];
 
 test.describe('a mark on Unicode punctuation, a symbol or an emoji never writes a lone delimiter', () => {
-  for (const [name, source, presses, mark, expected] of UNPAIRABLE) {
+  for (const [name, source, presses, mark, expected, leftBefore = 0] of UNPAIRABLE) {
     test(name, async ({ page, request, vault }) => {
       void vault;
       await open(page, request, source);
       const body = page.getByTestId('editor-content');
       await body.locator('p').first().click();
       await page.keyboard.press('End');
+      for (let i = 0; i < leftBefore; i += 1) await page.keyboard.press('ArrowLeft');
       for (let i = 0; i < presses; i += 1) await page.keyboard.press('Shift+ArrowLeft');
       const button = page.getByTestId(`format-${mark}`);
       await expect(button).toBeVisible();

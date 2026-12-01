@@ -49,6 +49,21 @@ describe("unpairable marks are dropped for serialization (#tzw8mjnd)", () => {
     expect(cleanedText([{ text: "word" }, { text: "?", mark: "code" }])).toBe("word?");
   });
 
+  it("drops a run that ends on a symbol before a word (the closer cannot flank)", () => {
+    for (const pair of [["hi😀", "bold"], ["😀", "bold"], ["hi😀", "spoiler"]] as const) {
+      const doc = schema.node("doc", null, [paragraph(text("say "), text(pair[0], pair[1]), text("x"))]);
+      const clean = sanitizeMarksForMarkdown(doc);
+      expect(clean.firstChild!.textContent).toBe(`say ${pair[0]}x`);
+      clean.firstChild!.forEach((child) => expect(child.marks, pair.join(" ")).toHaveLength(0));
+    }
+  });
+
+  it("keeps a mark that ends before a space", () => {
+    const doc = schema.node("doc", null, [paragraph(text("say "), text("hi😀", "bold"), text(" x"))]);
+    const clean = sanitizeMarksForMarkdown(doc);
+    expect(clean.firstChild!.child(1).marks).toHaveLength(1);
+  });
+
   it("reuses untouched nodes, so block-source slices still apply", () => {
     const affected = paragraph(text("word"), text("?", "bold"));
     const untouched = paragraph(text("plain"));
