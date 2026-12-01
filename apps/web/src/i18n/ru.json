@@ -808,7 +808,10 @@
       "callout": "Выноска",
       "toggle": "Раскрывающийся блок",
       "code": "Код",
-      "columns": "Колонки"
+      "columns": "Колонки",
+      "gallery": "Галерея",
+      "carousel": "Карусель",
+      "images": "Изображения"
     },
     "turnIntoHeading": "Превратить в",
     "turnIntoLabel": "Превратить в: {{block}}",

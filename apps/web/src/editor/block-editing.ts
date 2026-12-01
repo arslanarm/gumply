@@ -15,6 +15,7 @@ import {
 } from "../lib/blocks.js";
 import { t } from "../i18n/index.js";
 import { turnIntoColumns } from "./columns/commands.js";
+import { turnIntoImageBlock, type ImageTurnKind } from "./image-blocks/commands.js";
 
 export type TurnIntoKind =
   | "text"
@@ -28,11 +29,12 @@ export type TurnIntoKind =
   | "callout"
   | "toggle"
   | "code"
-  | "columns";
+  | "columns"
+  | ImageTurnKind;
 
 /** "Turn into" choices, in menu order (block menu, selection toolbar, context menu). */
 export const TURN_INTO: ReadonlyArray<{ readonly kind: TurnIntoKind; readonly label: string }> = (
-  ["text", "h1", "h2", "h3", "bullet", "ordered", "todo", "quote", "callout", "toggle", "code", "columns"] as const
+  ["text", "h1", "h2", "h3", "bullet", "ordered", "todo", "quote", "callout", "toggle", "code", "columns", "gallery", "carousel", "images"] as const
 ).map((kind) => ({
   kind,
   // A getter: the label follows the interface language (#7h5utv23).
@@ -87,6 +89,15 @@ export function turnInto(editor: Editor, block: BlockRef, kind: TurnIntoKind): b
     editor.view.focus();
     return true;
   }
+  // format v1.5: image blocks ↔ gallery/carousel (plan/image-blocks).
+  if (kind === "gallery" || kind === "carousel" || kind === "images") {
+    const tr = turnIntoImageBlock(editor.state, block, kind);
+    if (!tr) return false;
+    editor.view.dispatch(tr);
+    editor.view.focus();
+    return true;
+  }
+
   if (!focusBlock(editor, block)) return false;
 
   const chain = editor.chain().focus().clearNodes();

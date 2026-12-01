@@ -786,7 +786,10 @@
       "callout": "Callout",
       "toggle": "Toggle",
       "code": "Code",
-      "columns": "Columns"
+      "columns": "Columns",
+      "gallery": "Gallery",
+      "carousel": "Carousel",
+      "images": "Images"
     },
     "turnIntoHeading": "Turn into",
     "turnIntoLabel": "Turn into: {{block}}",
