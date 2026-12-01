@@ -484,9 +484,15 @@
 }
 
 @media (max-width: 1100px) {
-  /* A compact gap keeps every graph toolbar control inside the window at 1000 px (ru). */
+  /* A compact gap and filter keep every graph toolbar control inside the window at 1000 px (ru,
+   * including the "show matches" button once filter text is typed). */
   .graph-toolbar {
     gap: 0.3rem;
+  }
+
+  .graph-filter {
+    min-width: 0;
+    width: 90px;
   }
 
   .layout-with-panel,
