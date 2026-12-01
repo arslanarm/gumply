@@ -2,6 +2,19 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.0.0-rc.4: image galleries and carousels (2026-12-01)
+
+The fourth release candidate for Gumply 1.0. With it, every feature planned for 1.0 is in; from here on, only fixes until 1.0.0.
+
+**New**
+- **Gallery and carousel blocks.** `/gallery` puts several images into a grid of two to five columns; `/carousel` puts them in a row you scroll sideways, with arrows, a counter and `←`/`→`. Add images with the block's own button (several at once), remove one, or move it earlier or later. **Turn into** changes a run of images into a gallery or carousel, a gallery into a carousel and back, or a block back into separate images. Clicking an image opens it in the image viewer. The block's title shows above it, and HTML and PDF export print galleries as columns and carousels as wrapped rows.
+- In the file, a block is an ordinary callout around image lines, `> [!gallery] Title` or `> [!carousel] Title`, so Obsidian and GitHub still show every image. Anything else stays a normal callout, written back exactly as it was.
+
+**Changed:** an empty `> [!gallery]` or `> [!carousel]` callout now opens as an empty block, so text can't be typed inside it in Gumply.
+
+**Quality**
+- Typecheck clean; 2,947 unit tests, 32 desktop tests (12 skipped) and 1,198 of 1,198 end-to-end tests pass.
+
 ## 1.0.0-rc.3: spoilers and page backgrounds (2026-12-01)
 
 The third release candidate for Gumply 1.0. It adds two things testers asked for and a few fixes.
