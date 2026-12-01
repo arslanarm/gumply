@@ -1406,6 +1406,8 @@
     "textColor": "Цвет текста",
     "background": "Фон",
     "colorDefault": "По умолчанию",
+    "customColor": "Свой цвет…",
+    "recentCustomColors": "Недавние цвета",
     "lastUsed": "Недавний",
     "textColorNamed": "{{name}}: текст",
     "backgroundNamed": "{{name}}: фон",

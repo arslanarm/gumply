@@ -48,6 +48,27 @@ export function paletteName(kind: ColorKind, value: string | null | undefined): 
   return COLOR_NAMES.find((name) => squash(paletteValue(kind, name)) === wanted) ?? null;
 }
 
+const CUSTOM_HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+/** A custom colour as lowercase `#rrggbb` (a `#rgb` shorthand is expanded), or null. */
+export function normalizeCustomHex(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!CUSTOM_HEX.test(trimmed)) return null;
+  const digits = trimmed.slice(1);
+  const full = digits.length === 3 ? [...digits].map((digit) => digit + digit).join("") : digits;
+  return `#${full}`.toLowerCase();
+}
+
+/** The CSS value Gumply writes for a custom colour (fixed; it never follows the theme). */
+export function customColorValue(kind: ColorKind, hex: string): string | null {
+  const normalized = normalizeCustomHex(hex);
+  if (!normalized) return null;
+  if (kind === "text") return normalized;
+  const channels = [1, 3, 5].map((at) => Number.parseInt(normalized.slice(at, at + 2), 16));
+  return `rgba(${channels[0]}, ${channels[1]}, ${channels[2]}, 0.2)`;
+}
+
 /**
  * A CSS colour that is safe to put in a style attribute: hex, a colour word,
  * rgb()/hsl() with plain numbers, `var(--x)`, or `rgba(var(--x), a)`. No
@@ -312,12 +333,8 @@ export function currentColor(editor: Editor, kind: ColorKind): string | null {
   return null;
 }
 
-/**
- * Colour the selection (null = Default: remove the colour). The yellow
- * background is Obsidian's own highlight, `==text==` (#h368c8ni), so it is
- * the highlight mark; Default background removes that too.
- */
-export function applyColor(editor: Editor, kind: ColorKind, name: ColorName | null): void {
+/** Remove the colour marks on the selection and add `value` when it isn't null. */
+export function applyColorValue(editor: Editor, kind: ColorKind, value: string | null): void {
   const { state } = editor;
   const { from, to } = state.selection;
   if (from === to) return;
@@ -327,9 +344,7 @@ export function applyColor(editor: Editor, kind: ColorKind, name: ColorName | nu
     const type = state.schema.marks[markName];
     if (type) tr = tr.removeMark(from, to, type);
   }
-  if (kind === "background" && name === "yellow" && state.schema.marks.highlight) {
-    tr = tr.addMark(from, to, state.schema.marks.highlight.create());
-  } else if (name) {
+  if (value) {
     const type = state.schema.marks[kind === "text" ? COLOR_MARKS.text : COLOR_MARKS.background];
     if (type) {
       // #zvwk8irb (@plony): links take every colour. A Markdown link's colour is written inside its
@@ -337,7 +352,7 @@ export function applyColor(editor: Editor, kind: ColorKind, name: ColorName | nu
       // (`<span>[[Target]]</span>`; `[[A|<span>…</span>]]` would show raw HTML in Obsidian). Both
       // keep the link in Obsidian's reading view; its live preview shows them as plain text (known
       // limit). Other atoms (images, math, file cards) stay uncoloured.
-      const mark = type.create({ color: paletteValue(kind, name) });
+      const mark = type.create({ color: value });
       state.doc.nodesBetween(from, to, (node, pos) => {
         if (!node.isInline) return true;
         if (node.isText || node.type.name === "wikiLink") {
@@ -349,6 +364,29 @@ export function applyColor(editor: Editor, kind: ColorKind, name: ColorName | nu
   }
   editor.view.dispatch(tr.scrollIntoView());
   editor.commands.focus();
+}
+
+/**
+ * Colour the selection with a palette colour (null = Default: remove the colour). The yellow
+ * background is Obsidian's own highlight, `==text==` (#h368c8ni), so it is the highlight mark;
+ * Default background removes that too. A custom colour goes through {@link applyColorValue}.
+ */
+export function applyColor(editor: Editor, kind: ColorKind, name: ColorName | null): void {
+  const { state } = editor;
+  const { from, to } = state.selection;
+  if (from === to) return;
+  if (kind === "background" && name === "yellow" && state.schema.marks.highlight) {
+    let tr = state.tr;
+    for (const markName of [...markNamesFor(kind), "highlight"]) {
+      const type = state.schema.marks[markName];
+      if (type) tr = tr.removeMark(from, to, type);
+    }
+    tr = tr.addMark(from, to, state.schema.marks.highlight.create());
+    editor.view.dispatch(tr.scrollIntoView());
+    editor.commands.focus();
+    return;
+  }
+  applyColorValue(editor, kind, name ? paletteValue(kind, name) : null);
 }
 
 export function isColorMark(name: string): boolean {

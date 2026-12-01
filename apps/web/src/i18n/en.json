@@ -1382,6 +1382,8 @@
     "textColor": "Text colour",
     "background": "Background",
     "colorDefault": "Default",
+    "customColor": "Custom colour…",
+    "recentCustomColors": "Recent colours",
     "lastUsed": "Last used",
     "textColorNamed": "{{name}} text",
     "backgroundNamed": "{{name}} background",

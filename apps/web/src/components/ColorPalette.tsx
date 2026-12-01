@@ -8,24 +8,69 @@
  * around it.
  */
 import type { Editor } from "@tiptap/core";
-import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { t } from "../i18n/index.js";
-import { applyColor, COLOR_NAMES, currentColor, paletteName, type ColorKind, type ColorName } from "../editor/color.js";
+import {
+  applyColor,
+  applyColorValue,
+  COLOR_NAMES,
+  currentColor,
+  customColorValue,
+  normalizeCustomHex,
+  paletteName,
+  type ColorKind,
+  type ColorName,
+} from "../editor/color.js";
+import { CustomColorSwatch } from "../board/Swatch.js";
 
 export interface ColorChoice {
   kind: ColorKind;
-  /** null: Default (no colour). */
+  /** null: Default (no colour), or a custom colour when `custom` is set. */
   name: ColorName | null;
+  /** A custom colour as `#rrggbb`; fixed, never theme-adapted. */
+  custom?: string | null;
 }
 
 const LAST_USED_KEY = "gumply.lastColor";
+const RECENT_KEY = "gumply.recentTextColors";
+const MAX_RECENT = 6;
+
+/** The short "recent custom colours" list, newest first (same shape as the pen's). */
+export function recentCustomColors(): string[] {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(RECENT_KEY) ?? "[]") as unknown;
+    if (!Array.isArray(raw)) return [];
+    const colors: string[] = [];
+    for (const item of raw) {
+      const hex = normalizeCustomHex(item);
+      if (hex && !colors.includes(hex)) colors.push(hex);
+      if (colors.length === MAX_RECENT) break;
+    }
+    return colors;
+  } catch {
+    return [];
+  }
+}
+
+function rememberRecentCustom(hex: string): string[] {
+  const colors = [hex, ...recentCustomColors().filter((item) => item !== hex)].slice(0, MAX_RECENT);
+  try {
+    window.localStorage.setItem(RECENT_KEY, JSON.stringify(colors));
+  } catch {
+    // Storage full or blocked: the list just doesn't grow.
+  }
+  return colors;
+}
 
 export function lastUsedColor(): ColorChoice | null {
   try {
     const value = JSON.parse(window.localStorage.getItem(LAST_USED_KEY) ?? "null") as ColorChoice | null;
-    if (value && (value.kind === "text" || value.kind === "background") && (COLOR_NAMES as readonly string[]).includes(String(value.name))) {
-      return value;
+    if (!value || (value.kind !== "text" && value.kind !== "background")) return null;
+    if ((COLOR_NAMES as readonly string[]).includes(String(value.name))) {
+      return { kind: value.kind, name: value.name as ColorName };
     }
+    const custom = normalizeCustomHex(value.custom);
+    if (custom) return { kind: value.kind, name: null, custom };
   } catch {
     // Unreadable: no last colour.
   }
@@ -33,9 +78,10 @@ export function lastUsedColor(): ColorChoice | null {
 }
 
 function rememberColor(choice: ColorChoice): void {
-  if (!choice.name) return;
+  const custom = normalizeCustomHex(choice.custom);
+  if (!choice.name && !custom) return;
   try {
-    window.localStorage.setItem(LAST_USED_KEY, JSON.stringify(choice));
+    window.localStorage.setItem(LAST_USED_KEY, JSON.stringify({ kind: choice.kind, name: choice.name, custom }));
   } catch {
     // Storage full or blocked: nothing to remember.
   }
@@ -43,22 +89,32 @@ function rememberColor(choice: ColorChoice): void {
 
 /** "Red text", "Default background"… */
 export function colorLabel(choice: ColorChoice): string {
-  const name = choice.name ? t(`format.colors.${choice.name}`) : t("format.colorDefault");
+  const custom = normalizeCustomHex(choice.custom);
+  const name = custom ?? (choice.name ? t(`format.colors.${choice.name}`) : t("format.colorDefault"));
   return t(choice.kind === "text" ? "format.textColorNamed" : "format.backgroundNamed", { name });
 }
 
-/** Colour the selection and remember the choice. */
+/** Colour the selection and remember the choice (palette or custom). */
 export function pickColor(editor: Editor, choice: ColorChoice): void {
-  applyColor(editor, choice.kind, choice.name);
-  rememberColor(choice);
+  const custom = normalizeCustomHex(choice.custom);
+  if (custom) applyColorValue(editor, choice.kind, customColorValue(choice.kind, custom));
+  else applyColor(editor, choice.kind, choice.name);
+  rememberColor({ ...choice, custom });
 }
 
 /** The small "A" sample of a choice, styled by the palette CSS. */
 export function ColorSample({ choice }: { choice: ColorChoice }) {
+  const custom = normalizeCustomHex(choice.custom);
+  const style = custom
+    ? choice.kind === "text"
+      ? { color: custom }
+      : { background: customColorValue("background", custom) ?? undefined }
+    : undefined;
   return (
     <span
       className={`color-sample is-${choice.kind}`}
-      data-palette={choice.name ?? "default"}
+      data-palette={custom ? "custom" : choice.name ?? "default"}
+      style={style}
       aria-hidden="true"
     >
       A
@@ -78,10 +134,15 @@ export interface ColorPaletteProps {
 export function ColorPalette({ editor, onPick, autoFocus, testId = "color-palette" }: ColorPaletteProps) {
   const ref = useRef<HTMLDivElement | null>(null);
   const last = lastUsedColor();
-  const current: Record<ColorKind, ColorName | null> = {
-    text: paletteName("text", currentColor(editor, "text")),
-    background: paletteName("background", currentColor(editor, "background")),
+  const currentValue: Record<ColorKind, string | null> = {
+    text: currentColor(editor, "text"),
+    background: currentColor(editor, "background"),
   };
+  const current: Record<ColorKind, ColorName | null> = {
+    text: paletteName("text", currentValue.text),
+    background: paletteName("background", currentValue.background),
+  };
+  const [recent, setRecent] = useState<string[]>(() => recentCustomColors());
 
   useEffect(() => {
     if (autoFocus) ref.current?.querySelector<HTMLButtonElement>("button")?.focus();
@@ -116,17 +177,20 @@ export function ColorPalette({ editor, onPick, autoFocus, testId = "color-palett
   };
 
   const swatch = (choice: ColorChoice, extraClass = "") => {
-    const selected = current[choice.kind] === choice.name;
+    const custom = normalizeCustomHex(choice.custom);
+    const selected = custom
+      ? currentValue[choice.kind] === customColorValue(choice.kind, custom)
+      : current[choice.kind] === choice.name;
     const label = colorLabel(choice);
     return (
       <button
-        key={`${choice.kind}-${choice.name ?? "default"}`}
+        key={`${choice.kind}-${custom ?? choice.name ?? "default"}`}
         type="button"
         className={`color-swatch${selected ? " is-selected" : ""}${extraClass}`}
         aria-label={label}
         aria-pressed={selected}
         data-tooltip={label}
-        data-testid={`color-${choice.kind}-${choice.name ?? "default"}`}
+        data-testid={`color-${choice.kind}-${custom ? `custom-${custom.slice(1)}` : choice.name ?? "default"}`}
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => pick(choice)}
       >
@@ -141,6 +205,27 @@ export function ColorPalette({ editor, onPick, autoFocus, testId = "color-palett
       <div className="color-palette-row">
         {[null, ...COLOR_NAMES].map((name) => swatch({ kind, name }))}
       </div>
+      {recent.length > 0 ? (
+        <>
+          <div className="color-palette-title">{t("format.recentCustomColors")}</div>
+          <div className="color-palette-row">
+            {recent.map((hex) => swatch({ kind, name: null, custom: hex }))}
+          </div>
+        </>
+      ) : null}
+      <CustomColorSwatch
+        value={recent[0]}
+        label={t("format.customColor")}
+        onPreview={() => undefined}
+        onCommit={(hex) => {
+          const custom = normalizeCustomHex(hex);
+          if (!custom) return;
+          setRecent(rememberRecentCustom(custom));
+          pick({ kind, name: null, custom });
+        }}
+        testId={`color-custom-${kind}`}
+        className="color-swatch color-swatch-custom"
+      />
     </div>
   );
 
