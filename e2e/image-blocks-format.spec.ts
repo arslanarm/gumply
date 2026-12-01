@@ -215,4 +215,147 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
       expect(await fs.readFile(file, 'utf8'), `${key} writes nothing`).toBe(BODY);
     }
   });
+
+  test('mid-line vertical arrows next to a gallery never lose an image when the user types', async ({ page, request, vault }) => {
+    void vault;
+    const file = path.join(E2E_VAULT, 'Keys3.md');
+    const BODY = [
+      '# Keys 3',
+      '',
+      'Top line here.',
+      '',
+      '> [!gallery] Wall',
+      '> ![[green.png]]',
+      '> ![[red.png]]',
+      '> ![[blue.png]]',
+      '',
+      'Middle line here.',
+      '',
+      '> [!gallery] Second',
+      '> ![[gold.png]]',
+      '',
+      'Bottom line here.',
+      '',
+    ].join('\n');
+    await fs.writeFile(file, BODY);
+    for (const name of ['green.png', 'red.png', 'blue.png', 'gold.png']) await fs.writeFile(path.join(E2E_VAULT, name), PNG);
+    await expect.poll(async () => (await api.listPages(request)).map((meta) => meta.id)).toContain('Keys3');
+    await page.goto('/#/Keys3');
+    const editor = page.getByTestId('editor-content');
+    const galleries = editor.locator('[data-gumply-image-block="gallery"]');
+    const top = editor.getByText('Top line here.', { exact: true });
+    const bottom = editor.getByText('Bottom line here.', { exact: true });
+    await expect(galleries).toHaveCount(2);
+
+    // Vertical motion from the middle of a line would land on a hidden gallery image;
+    // typing there must never remove or split the block.
+    await top.click();
+    await page.keyboard.press('Home');
+    for (let i = 0; i < 4; i += 1) await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowDown');
+    expect(await fs.readFile(file, 'utf8'), 'ArrowDown mid-line writes nothing').toBe(BODY);
+    await page.keyboard.type('x');
+    await saved(page);
+    let text = await fs.readFile(file, 'utf8');
+    expect(text).toContain('> [!gallery] Wall');
+    for (const name of ['green.png', 'red.png', 'blue.png']) expect(text, `${name} survives typing`).toContain(`![[${name}]]`);
+    expect(text.match(/> \[!gallery/g)?.length).toBe(2);
+
+    await bottom.click();
+    await page.keyboard.press('Home');
+    for (let i = 0; i < 4; i += 1) await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowUp');
+    await saved(page);
+    text = await fs.readFile(file, 'utf8');
+    expect(text).toContain('> [!gallery] Second');
+    expect(text, 'gold.png survives typing').toContain('![[gold.png]]');
+    expect(text.match(/> \[!gallery/g)?.length).toBe(2);
+  });
+
+  test('a list edge and the carousel never lift an image out, and Delete on a selected block keeps it', async ({ page, request, vault }) => {
+    void vault;
+    const file = path.join(E2E_VAULT, 'Keys2.md');
+    const BODY = [
+      '# Keys 2',
+      '',
+      'Top line here.',
+      '',
+      '> [!gallery] Wall',
+      '> ![[green.png]]',
+      '> ![[red.png]]',
+      '> ![[blue.png]]',
+      '',
+      'Middle line here.',
+      '',
+      '> [!carousel] Strip',
+      '> ![[gold.png]]',
+      '> ![[red.png]]',
+      '',
+      'Bottom line here.',
+      '',
+      '- item one',
+      '- item two',
+      '',
+      '> [!gallery] Second',
+      '> ![[gold.png]]',
+      '',
+      'Para A.',
+      '',
+      'Para B.',
+      '',
+    ].join('\n');
+    await fs.writeFile(file, BODY);
+    for (const name of ['green.png', 'red.png', 'blue.png', 'gold.png']) await fs.writeFile(path.join(E2E_VAULT, name), PNG);
+    await expect.poll(async () => (await api.listPages(request)).map((meta) => meta.id)).toContain('Keys2');
+    await page.goto('/#/Keys2');
+    const editor = page.getByTestId('editor-content');
+    const galleries = editor.locator('[data-gumply-image-block="gallery"]');
+    const wall = galleries.nth(0);
+    const second = galleries.nth(1);
+    const carousel = editor.locator('[data-gumply-image-block="carousel"]');
+    const top = editor.getByText('Top line here.', { exact: true });
+    const middle = editor.getByText('Middle line here.', { exact: true });
+    const bottom = editor.getByText('Bottom line here.', { exact: true });
+    const itemTwo = editor.getByText('item two', { exact: true });
+    await expect(wall).toBeVisible();
+    await expect(carousel).toBeVisible();
+    await expect(second).toBeVisible();
+
+    // Delete at the end of the list above the second gallery, and at the carousel's
+    // edges, selects the block instead of lifting an image out.
+    const edgeCases: Array<[typeof top, string, string, typeof wall]> = [
+      [itemTwo, 'End', 'Delete', second],
+      [middle, 'End', 'Delete', carousel],
+      [bottom, 'Home', 'Backspace', carousel],
+    ];
+    for (const [line, edge, key, block] of edgeCases) {
+      await line.click();
+      await page.keyboard.press(edge);
+      await page.keyboard.press(key);
+      await expect(block, `${key} at this edge selects the block`).toHaveClass(/is-selected/);
+      expect(await fs.readFile(file, 'utf8'), `${key} at this edge writes nothing`).toBe(BODY);
+    }
+
+    // "Arrow onto it, then Delete": the block is selected, and Delete must not
+    // remove it or take an image out.
+    const selectedThenDelete: Array<[typeof top, string, string, typeof wall]> = [
+      [top, 'End', 'ArrowRight', wall],
+      [middle, 'End', 'ArrowDown', carousel],
+      [bottom, 'Home', 'ArrowUp', carousel],
+    ];
+    for (const [line, edge, arrow, block] of selectedThenDelete) {
+      await line.click();
+      await page.keyboard.press(edge);
+      await page.keyboard.press(arrow);
+      await expect(block, `${arrow} selects the block`).toHaveClass(/is-selected/);
+      await page.keyboard.press('Delete');
+      expect(await fs.readFile(file, 'utf8'), `Delete on the selected block writes nothing`).toBe(BODY);
+    }
+
+    // Shift+ArrowDown still extends a text selection; it must not turn into a block selection.
+    await top.click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Shift+ArrowDown');
+    await expect(wall, 'Shift+ArrowDown leaves the text selection').not.toHaveClass(/is-selected/);
+  });
 });

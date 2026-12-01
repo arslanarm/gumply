@@ -10,13 +10,13 @@
  */
 import { createDocument, Node, type Editor } from "@tiptap/core";
 import { ReactNodeViewRenderer } from "@tiptap/react";
-import { NodeSelection, Plugin, PluginKey, type EditorState } from "@tiptap/pm/state";
+import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
+import type { Node as PMNode, ResolvedPos, Schema } from "@tiptap/pm/model";
 import { ImageCarouselView } from "../../components/ImageCarouselView.js";
 import { ImageGalleryView } from "../../components/ImageGalleryView.js";
 import { imageBlockPastePlugin } from "./paste.js";
 import { withoutBlockSourceMarkers } from "../raw-markdown/block-source.js";
-import type { Node as PMNode, Schema } from "@tiptap/pm/model";
 import {
   GALLERY_ATTR,
   GALLERY_LABEL_ATTR,
@@ -59,52 +59,143 @@ export function keptImageBlockSource(editor: Editor | undefined, node: PMNode, k
 }
 
 /**
- * The gallery's images live in a hidden content source (the tiles are the
- * display). ProseMirror's default keys can still reach that source: an arrow
- * from the paragraph above selects an invisible image, and Delete then removes
- * or lifts it out. This plugin keeps the caret out of a gallery: arrows from
- * an edge select the whole block, and Delete/Backspace at an edge never edits
- * an image.
+ * Gallery and carousel images sit in the block's content, and ProseMirror's
+ * default keys can reach an image (or, in a gallery, the hidden source behind
+ * the tiles) invisibly: an arrow from a neighbouring line rests a NodeSelection
+ * on it, and the next Delete, Backspace or character then removes or replaces
+ * an image. Two guards keep every key path safe:
+ *
+ * - an `appendTransaction` moves any selection that lands inside an image
+ *   block to the nearest text, so a hidden image can never stay selected;
+ * - `handleKeyDown` catches an image block next to a paragraph or list: at the
+ *   edge the arrow selects the block, and Delete/Backspace select it instead
+ *   of editing it; from mid-line a vertical arrow skips the block. Delete and
+ *   Backspace on an already selected block also do nothing (the gutter menu
+ *   removes it).
  */
-function galleryAtCaret(state: EditorState): { after: number | null; before: number | null; inside: number | null } {
+const IMAGE_BLOCKS = new Set(["gallery", "carousel"]);
+
+function atEndOfTopBlock($pos: ResolvedPos): boolean {
+  if (!$pos.parent.isTextblock || $pos.parentOffset !== $pos.parent.content.size) return false;
+  for (let depth = $pos.depth - 1; depth >= 1; depth -= 1) {
+    if ($pos.index(depth) !== $pos.node(depth).childCount - 1) return false;
+  }
+  return true;
+}
+
+function atStartOfTopBlock($pos: ResolvedPos): boolean {
+  if (!$pos.parent.isTextblock || $pos.parentOffset !== 0) return false;
+  for (let depth = $pos.depth - 1; depth >= 1; depth -= 1) {
+    if ($pos.index(depth) !== 0) return false;
+  }
+  return true;
+}
+
+/** The image block immediately after (1) or before (-1) the caret's top-level block. */
+function adjacentImageBlock(state: EditorState, direction: 1 | -1): number | null {
+  const $from = state.selection.$from;
+  if (!state.selection.empty || $from.depth < 1) return null;
+  if (direction > 0) {
+    const after = $from.after(1);
+    const node = state.doc.nodeAt(after);
+    return node && IMAGE_BLOCKS.has(node.type.name) ? after : null;
+  }
+  const before = $from.before(1);
+  const nodeBefore = state.doc.resolve(before).nodeBefore;
+  return nodeBefore && IMAGE_BLOCKS.has(nodeBefore.type.name) ? before - nodeBefore.nodeSize : null;
+}
+
+function imageBlockAtCaret(state: EditorState): { after: number | null; before: number | null; inside: number | null } {
   const selection = state.selection;
-  if (selection instanceof NodeSelection && selection.node.type.name === "image") {
-    const $pos = state.doc.resolve(selection.from);
-    if ($pos.parent.type.name === "gallery") {
-      return { after: null, before: null, inside: $pos.before($pos.depth) };
+  const $from = selection.$from;
+  for (let depth = $from.depth; depth >= 0; depth -= 1) {
+    if (!IMAGE_BLOCKS.has($from.node(depth).type.name)) continue;
+    // The whole block is a valid selection; the selected-block branch handles keys.
+    if (selection instanceof NodeSelection && selection.node === $from.node(depth)) {
+      return { after: null, before: null, inside: null };
     }
+    return { after: null, before: null, inside: $from.before(depth) };
   }
   const result = { after: null as number | null, before: null as number | null, inside: null as number | null };
   if (!selection.empty) return result;
-  const $from = selection.$from;
-  if (!$from.parent.isTextblock) return result;
-  if ($from.parentOffset === $from.parent.content.size) {
-    const after = $from.after($from.depth);
+  if (atEndOfTopBlock($from)) {
+    const after = $from.after(1);
     const node = state.doc.nodeAt(after);
-    if (node?.type.name === "gallery") result.after = after;
+    if (node && IMAGE_BLOCKS.has(node.type.name)) result.after = after;
   }
-  if ($from.parentOffset === 0) {
-    const before = $from.before($from.depth);
+  if (atStartOfTopBlock($from)) {
+    const before = $from.before(1);
     const nodeBefore = state.doc.resolve(before).nodeBefore;
-    if (nodeBefore?.type.name === "gallery") result.before = before - nodeBefore.nodeSize;
+    if (nodeBefore && IMAGE_BLOCKS.has(nodeBefore.type.name)) result.before = before - nodeBefore.nodeSize;
   }
   return result;
 }
 
-function galleryKeyboardPlugin(): Plugin {
+/** Keep a selection from ever resting on an image inside a block (or its hidden source). */
+function guardImageBlockSelection(state: EditorState): Transaction | null {
+  const selection = state.selection;
+  const $from = selection.$from;
+  for (let depth = $from.depth; depth >= 0; depth -= 1) {
+    const node = $from.node(depth);
+    if (!IMAGE_BLOCKS.has(node.type.name)) continue;
+    // The whole block is a valid selection: the block is visibly selected.
+    if (selection instanceof NodeSelection && selection.node === node) return null;
+    // An arrow's vertical motion can land on an image (hidden in a gallery): move
+    // to the nearest text instead, so typing and Delete never touch an image.
+    const near = TextSelection.near(state.doc.resolve($from.before(depth)), 1);
+    if (near instanceof TextSelection) return state.tr.setSelection(near);
+    return state.tr.setSelection(NodeSelection.create(state.doc, $from.before(depth)));
+  }
+  return null;
+}
+
+function imageBlockKeyboardPlugin(): Plugin {
   const select = (view: EditorView, pos: number) => {
     view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, pos)));
     return true;
   };
   return new Plugin({
-    key: new PluginKey("gumplyGalleryKeyboard"),
+    key: new PluginKey("gumplyImageBlockKeyboard"),
+    appendTransaction(_transactions, _oldState, newState) {
+      return guardImageBlockSelection(newState);
+    },
     props: {
       handleKeyDown(view, event) {
         const { key } = event;
         if (!["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp", "Delete", "Backspace"].includes(key)) return false;
-        const edges = galleryAtCaret(view.state);
+        // Shift+arrows extend a text selection; never swallow that.
+        if (event.shiftKey && key.startsWith("Arrow")) return false;
+        const selection = view.state.selection;
+        // A selected block is only removed from the gutter menu: Delete/Backspace
+        // must never take an image out of it.
+        if (selection instanceof NodeSelection && IMAGE_BLOCKS.has(selection.node.type.name)) {
+          if (key === "Delete" || key === "Backspace") return true;
+          return false;
+        }
+        // Vertical motion next to an image block: at the edge it selects the block;
+        // from mid-line it skips the block into the nearest text, so typing there
+        // can never replace or split it.
+        if (key === "ArrowDown" || key === "ArrowUp") {
+          const direction = key === "ArrowDown" ? 1 : -1;
+          const adjacent = adjacentImageBlock(view.state, direction);
+          if (adjacent !== null) {
+            const $from = view.state.selection.$from;
+            if (direction > 0 ? atEndOfTopBlock($from) : atStartOfTopBlock($from)) return select(view, adjacent);
+            const block = view.state.doc.nodeAt(adjacent);
+            if (block) {
+              const beyond = direction > 0 ? adjacent + block.nodeSize : adjacent;
+              const near = TextSelection.near(view.state.doc.resolve(beyond), direction);
+              if (near instanceof TextSelection) {
+                view.dispatch(view.state.tr.setSelection(near));
+                return true;
+              }
+            }
+            return select(view, adjacent);
+          }
+        }
+        const edges = imageBlockAtCaret(view.state);
         if (edges.inside !== null) {
-          if (key === "Delete" || key === "Backspace") return select(view, edges.inside);
+          if (key === "Delete" || key === "Backspace" || key.startsWith("Arrow")) return select(view, edges.inside);
           return false;
         }
         if ((key === "ArrowRight" || key === "ArrowDown") && edges.after !== null) return select(view, edges.after);
@@ -155,7 +246,8 @@ function imageBlockNode(name: ImageBlockKind, view?: typeof ImageCarouselView | 
     ...(view ? { addNodeView: () => ReactNodeViewRenderer(view) } : {}),
 
     addProseMirrorPlugins() {
-      return [imageBlockPastePlugin(name), ...(name === "gallery" ? [galleryKeyboardPlugin()] : [])];
+      // One plugin guards both block types; both extensions are always loaded together.
+      return [imageBlockPastePlugin(name), ...(name === "gallery" ? [imageBlockKeyboardPlugin()] : [])];
     },
 
 

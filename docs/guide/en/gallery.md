@@ -11,7 +11,7 @@ The Gallery shows every image from your pages as one wall, like a Pinterest boar
 
 ## Image viewer
 
-**Open image** (or a double-click on an image in a page — a block image or a small inline one — or **Open image** in its right-click menu) opens the viewer over the app instead of handing the file to your system image app. In a page, a single click selects a gallery tile's or carousel slide's whole block, a double-click on that image opens the viewer at it, and the block is also selected by its ⋮⋮ handle or from the keyboard.
+**Open image** (or a double-click on an image in a page — a block image or a small inline one — or **Open image** in its right-click menu) opens the viewer over the app instead of handing the file to your system image app. In a page, a single click on a gallery tile or a carousel slide selects that whole block, a double-click on the image opens the viewer at it, and the arrow keys from the text next to the block select the block too.
 
 - The image fits the window. Zoom with the mouse wheel, `+` and `-`; `0` fits it again, and you can drag to pan while zoomed.
 - `←` and `→` move between images: the Gallery's current filtered order, or the open page's images in document order.
