@@ -541,6 +541,11 @@ html[data-theme="dark"] .callout[data-callout-style="quote"] { --callout-rgb: 15
 
 /* Image blocks (format v1.5): the preview's .md-gallery / .md-carousel, every
    image visible, stacked or wrapped — never a horizontal scroller on paper. */
+.export-body .md-image-block-title {
+  margin: 0 0 0.4em;
+  font-weight: 600;
+}
+
 .export-body .md-gallery {
   columns: 3 160px;
   column-gap: 12px;

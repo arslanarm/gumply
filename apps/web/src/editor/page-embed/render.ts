@@ -65,8 +65,11 @@ function calloutRule(md: Any) {
     const reveal = type === "spoiler";
     if (imageBlock) {
       const label = title ? ` data-image-block-label="${escapeHtml(title)}"` : "";
-      token.content = `<div class="md-${imageBlock}"${label}>
-${md.render(body.join("\n"))}</div>\n`;
+      // One paragraph per image line: consecutive `> ` image lines are one
+      // Markdown paragraph, which would defeat the gallery/carousel layout.
+      const images = body.filter((bodyLine) => bodyLine.trim()).join("\n\n");
+      const heading = title ? `<div class="md-image-block-title">${md.renderInline(title)}</div>\n` : "";
+      token.content = `<div class="md-${imageBlock}"${label}>\n${heading}${md.render(images)}</div>\n`;
       state.line = line;
       return true;
     }

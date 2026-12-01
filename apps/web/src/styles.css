@@ -1589,6 +1589,11 @@ input {
   margin: 0.75em 0;
 }
 
+.gumply-editor .md-image-block-title {
+  margin: 0 0 0.4em;
+  font-weight: 600;
+}
+
 .gumply-editor .md-gallery {
   columns: 3 180px;
   column-gap: 12px;

@@ -269,6 +269,10 @@ describe("HTML export (G1)", () => {
     expect(html).toContain('<div class="md-gallery" data-image-block-label="Weekend">');
     expect(html).toMatch(/<div class="md-gallery"[^>]*>[\s\S]*src="data:image\/png;base64,AAAA"/);
     expect(html).toMatch(/<div class="md-gallery"[^>]*>[\s\S]*src="data:image\/png;base64,BBBB"/);
+    const galleryHtml = html.slice(html.indexOf('class="md-gallery"'), html.indexOf('class="md-carousel"'));
+    // One paragraph per image line, so the gallery grid can place each tile.
+    expect(galleryHtml.match(/<p>/g)?.length).toBe(2);
+    expect(galleryHtml).toContain('<div class="md-image-block-title">Weekend</div>');
     // A capitalised type and a body paragraph stay ordinary callouts.
     expect(html).toContain('data-callout="Gallery"');
     expect(html).toContain('data-callout="gallery"');

@@ -25,6 +25,9 @@ const BODY = [
   '',
   '> [!carousel] Slides',
   '> ![[a.png]]',
+  '> ![Meadow](attachments/b.png)',
+  '> ![[a.png]]',
+  '> ![Meadow](attachments/b.png)',
   '',
 ].join('\n');
 
@@ -99,7 +102,12 @@ test('the PDF document wraps the carousel and keeps every image on the page', as
   expect(wrap).toBe('wrap');
   const width = await viewer.locator('.export-body .md-carousel').evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
   expect(width.scroll).toBeLessThanOrEqual(width.client + 1);
-  await expect(viewer.locator('.export-body .md-carousel img')).toHaveCount(1);
+  await expect(viewer.locator('.export-body .md-carousel img')).toHaveCount(4);
   await expect(viewer.locator('.export-body .md-gallery img')).toHaveCount(2);
+  // More than one column/row: the images do not all sit at one x.
+  const xs = (selector: string) =>
+    viewer.locator(selector).evaluateAll((images) => images.map((image) => Math.round(image.getBoundingClientRect().x)));
+  expect(new Set(await xs('.export-body .md-gallery img')).size).toBeGreaterThanOrEqual(2);
+  expect(new Set(await xs('.export-body .md-carousel img')).size).toBeGreaterThanOrEqual(2);
   await viewer.close();
 });
