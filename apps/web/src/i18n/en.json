@@ -69,6 +69,7 @@
     "pinsReset_few": "Layout reset: {{count}} pages unpinned",
     "pinsReset_many": "Layout reset: {{count}} pages unpinned",
     "pinsReset_other": "Layout reset: {{count}} pages unpinned",
+    "unpinAllCount": "Unpin all ({{count}})",
     "nodeMenu": {
       "label": "Actions for {{title}}",
       "open": "Open",

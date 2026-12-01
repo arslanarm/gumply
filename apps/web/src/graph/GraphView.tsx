@@ -337,6 +337,20 @@ export function GraphView({ highlightId, onOpenPage, onOpenFile, onCreatePage, o
                   </button>
                 ) : null}
               </div>
+              {pinnedCount > 0 ? (
+                <button
+                  type="button"
+                  className="button-secondary graph-unpin-all-toolbar"
+                  data-testid="graph-unpin-all-toolbar"
+                  aria-label={t("graph.unpinAllCount", { count: pinnedCount })}
+                  data-tooltip={t("graph.unpinAllCount", { count: pinnedCount })}
+                  onClick={() => dropPins(false)}
+                >
+                  <Icon name="pin" size={14} />
+                  <span className="graph-unpin-label">{t("graph.panel.unpinAll")}</span>
+                  <span> ({pinnedCount})</span>
+                </button>
+              ) : null}
               {query.trim() && !listMode ? (
                 // #yy347xgi (4): show the search in context: matches bright, the rest dimmed, not hidden.
                 <button

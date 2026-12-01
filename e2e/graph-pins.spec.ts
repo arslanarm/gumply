@@ -216,3 +216,50 @@ test('#g2zntfs8 review: a pinned ghost (a page not created yet) survives a reloa
   await openForces(page);
   await expect(page.getByTestId('graph-pins-count')).toHaveText(/^1 page pinned/);
 });
+
+test('#94fgnj4c: the graph toolbar has one-click Unpin all (N), hidden with no pins; Undo restores them', async ({ page, vault }) => {
+  await seed(vault);
+  const canvas = await openGraph(page);
+  const button = page.getByTestId('graph-unpin-all-toolbar');
+  await expect(button).toHaveCount(0);
+  const box = (await canvas.boundingBox())!;
+  await drag(page, 'Gamma', { x: box.x + box.width * 0.15, y: box.y + box.height * 0.2 });
+  await drag(page, 'Delta', { x: box.x + box.width * 0.85, y: box.y + box.height * 0.2 });
+  await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
+
+  await expect(button).toBeVisible();
+  await expect(button).toHaveText(/Unpin all \(2\)/);
+  await expect(button).toHaveAccessibleName('Unpin all (2)');
+
+  await button.click();
+  await expect(button).toHaveCount(0);
+  await expect(page.getByTestId('undo-toast')).toContainText('2 pages unpinned');
+  await openForces(page);
+  await expect(page.getByTestId('graph-pins-count')).toHaveText('No pages pinned');
+  await page.getByTestId('undo-delete').click();
+  await page.getByTestId('graph-panel-toggle').click();
+  await expect(button).toBeVisible();
+  await expect(button).toHaveText(/Unpin all \(2\)/);
+});
+
+test('#94fgnj4c: at a narrow window the toolbar keeps the count and does not overflow', async ({ page, vault }) => {
+  await seed(vault);
+  await page.setViewportSize({ width: 800, height: 700 });
+  const canvas = await openGraph(page);
+  const box = (await canvas.boundingBox())!;
+  await drag(page, 'Gamma', { x: box.x + box.width * 0.2, y: box.y + box.height * 0.2 });
+  await drag(page, 'Delta', { x: box.x + box.width * 0.8, y: box.y + box.height * 0.2 });
+  await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
+  const button = page.getByTestId('graph-unpin-all-toolbar');
+  await expect(button).toBeVisible();
+  await expect(button).toHaveText(/\(2\)/);
+  // The long label is hidden at this width; the toolbar itself stays inside the header.
+  await expect(page.locator('.graph-unpin-label')).toBeHidden();
+  const fits = await page.locator('.graph-header').evaluate((header) => header.scrollWidth <= header.clientWidth + 1);
+  expect(fits).toBe(true);
+  const within = await button.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return rect.left >= 0 && rect.right <= window.innerWidth;
+  });
+  expect(within).toBe(true);
+});

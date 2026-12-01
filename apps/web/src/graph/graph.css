@@ -35,6 +35,20 @@
   gap: 0.5rem;
 }
 
+.graph-unpin-all-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+/* Narrow graphs keep the count and the pin icon; the long label would crowd the toolbar. */
+@media (max-width: 900px) {
+  .graph-unpin-label {
+    display: none;
+  }
+}
+
 .graph-filter-wrap {
   position: relative;
   display: flex;
