@@ -4,6 +4,7 @@ import {
   fileNameFromSrc,
   galleryViewerImages,
   isImagePath,
+  sameImageSrc,
   stepImageIndex,
 } from "../src/lib/image-viewer";
 
@@ -63,5 +64,11 @@ describe("image viewer paths", () => {
     expect(fileNameFromSrc("/api/files/att/my%20photo.png")).toBe("my photo.png");
     expect(fileNameFromSrc("https://example.test/a/b.png?w=2")).toBe("b.png");
     expect(fileNameFromSrc("plain.png")).toBe("plain.png");
+  });
+
+  it("matches a written src with the absolute src a context menu reports", () => {
+    expect(sameImageSrc("/api/files/att/a.png", "http://localhost/api/files/att/a.png")).toBe(true);
+    expect(sameImageSrc("https://example.test/a.png", "https://example.test/a.png")).toBe(true);
+    expect(sameImageSrc("/api/files/att/a.png", "http://localhost/api/files/att/b.png")).toBe(false);
   });
 });

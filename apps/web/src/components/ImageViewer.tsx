@@ -82,6 +82,8 @@ export function ImageViewer({ images, index, onIndexChange, onClose, onGoToPage 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
+      // Ctrl/Cmd+`+`/`-`/`0` and Ctrl/Cmd+arrows belong to the browser and the app (page zoom).
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onClose();
@@ -232,6 +234,7 @@ export function ImageViewer({ images, index, onIndexChange, onClose, onGoToPage 
             className="image-viewer-image"
             data-testid="image-viewer-img"
             draggable={false}
+            referrerPolicy="no-referrer"
             style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
           />
         </div>

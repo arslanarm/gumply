@@ -26,6 +26,20 @@ export function isImagePath(path: string): boolean {
   return IMAGE_EXTENSION.test(clean);
 }
 
+/**
+ * Whether two image sources name the same file. A context menu hands back the
+ * absolute `img.src`, while the page's images are their written `src`
+ * attributes (`/api/files/…`), so both sides are resolved first.
+ */
+export function sameImageSrc(a: string, b: string): boolean {
+  const base = typeof window !== "undefined" ? window.location.href : "http://localhost/";
+  try {
+    return new URL(a, base).href === new URL(b, base).href;
+  } catch {
+    return a === b;
+  }
+}
+
 /** The file name a URL or path ends with, decoded when possible. */
 export function fileNameFromSrc(src: string): string {
   const clean = src.split(/[?#]/)[0] ?? src;
@@ -62,13 +76,16 @@ export function galleryViewerImages(
 }
 
 /**
- * The page editor's image blocks, in document order. An embedded page's own
- * images belong to that page, not this one, so they are left out.
+ * The page editor's images, in document order: block images and inline images
+ * (`word ![icon](x.png) word`). An embedded page's own images belong to that
+ * page, not this one, so they are left out.
  */
 export function pageViewerImages(root: ParentNode | null | undefined): ViewerImage[] {
   if (!root) return [];
   const images: ViewerImage[] = [];
-  for (const img of root.querySelectorAll<HTMLImageElement>('[data-testid="image-block-img"]')) {
+  for (const img of root.querySelectorAll<HTMLImageElement>(
+    '[data-testid="image-block-img"], [data-testid="inline-image"]',
+  )) {
     if (img.closest('[data-testid="page-embed"]')) continue;
     const src = img.getAttribute("src");
     if (!src) continue;

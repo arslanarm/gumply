@@ -105,6 +105,15 @@ export const InlineImage = Node.create({
       dom.dataset.testid = "inline-image";
       dom.draggable = false;
       dom.referrerPolicy = "no-referrer";
+      // #tefrwj7j: double-click opens the in-app viewer, like a block image.
+      const openViewer = (event: MouseEvent) => {
+        const src = dom.getAttribute("src");
+        if (!src) return;
+        event.preventDefault();
+        event.stopPropagation();
+        getWikiLinkEnvironment().openImage?.(src);
+      };
+      dom.addEventListener("dblclick", openViewer);
       const render = () => {
         dom.src =
           urlForLink(String(current.attrs.src), getWikiLinkEnvironment(), "image", current.attrs.obsidian as string | null) ?? "";
@@ -121,6 +130,7 @@ export const InlineImage = Node.create({
       // A link typed after load resolves a moment later (#8k4ssrkb).
       const unsubscribeLinks = subscribeFileLinks(render);
       const unsubscribe = () => {
+        dom.removeEventListener("dblclick", openViewer);
         unsubscribeEnv();
         unsubscribeLinks();
       };

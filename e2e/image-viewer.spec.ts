@@ -52,11 +52,17 @@ test.describe('in-app image viewer (#tefrwj7j)', () => {
 
     // Zoom in, then fit again with 0.
     const image = page.getByTestId('image-viewer-img');
+    // Remote images load without a referrer, like every other image in the app.
+    await expect(image).toHaveAttribute('referrerpolicy', 'no-referrer');
     await image.hover();
     await page.mouse.wheel(0, -120);
     await expect(image).not.toHaveAttribute('style', /scale\(1\)/);
     await page.keyboard.press('0');
     await expect(image).toHaveAttribute('style', /scale\(1\)/);
+
+    // A modified key belongs to the browser/app (page zoom, word movement), not the viewer.
+    await page.keyboard.press('Control+ArrowRight');
+    await expect(page.getByTestId('image-viewer-name')).toHaveText(nameOf(harbour));
 
     // Arrow to the next image in the same order.
     await page.keyboard.press('ArrowRight');
@@ -99,5 +105,28 @@ test.describe('in-app image viewer (#tefrwj7j)', () => {
     await expect(viewer).toBeHidden();
     // Focus is not left on <body>.
     expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe('BODY');
+  });
+
+  test('opens from the context menu with the page order intact', async ({ page, vault, request }) => {
+    const harbour = await upload(request, 'context-one.svg', '#2563eb');
+    const meadow = await upload(request, 'context-two.svg', '#16a34a');
+    const sunset = await upload(request, 'context-three.svg', '#dc2626');
+    await vault.seed([
+      { title: 'Three photos', content: `![[${harbour}]]\n\n![[${meadow}]]\n\n![[${sunset}]]\n` },
+    ]);
+
+    await page.goto(`/#/${encodeURIComponent('Three photos')}`);
+    await expectPageTitle(page, 'Three photos');
+    await page.getByTestId('image-block-img').nth(1).click({ button: 'right' });
+    await expect(page.getByTestId('editor-context-menu')).toBeVisible();
+    await page.getByTestId('context-open-image').click();
+
+    const viewer = page.getByTestId('image-viewer');
+    await expect(viewer).toBeVisible();
+    await expect(page.getByTestId('image-viewer-name')).toHaveText(nameOf(meadow));
+    // The context menu reports an absolute src; it still matches the page's order.
+    await expect(page.getByTestId('image-viewer-position')).toHaveText('2 of 3');
+    await page.keyboard.press('Escape');
+    await expect(viewer).toBeHidden();
   });
 });

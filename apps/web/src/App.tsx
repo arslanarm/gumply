@@ -23,7 +23,7 @@ import { BoardView, type BoardViewControls } from "./board/BoardView.js";
 import { BacklinksPanel } from "./components/BacklinksPanel.js";
 import { ConfirmDialog } from "./components/ConfirmDialog.js";
 import { ImageViewer } from "./components/ImageViewer.js";
-import { fileNameFromSrc, galleryViewerImages, isImagePath, pageViewerImages, type ViewerImage } from "./lib/image-viewer.js";
+import { fileNameFromSrc, galleryViewerImages, isImagePath, pageViewerImages, sameImageSrc, type ViewerImage } from "./lib/image-viewer.js";
 import { DeleteDialog } from "./components/DeleteDialog.js";
 import { PropertiesBlock } from "./components/PropertiesBlock.js";
 import { backgroundStyle, PageCover } from "./components/PageCover.js";
@@ -2582,7 +2582,7 @@ export function App() {
       if (!src) return;
       const root = document.querySelector<HTMLElement>('[data-testid="editor-content"]');
       const images = pageViewerImages(root);
-      const index = images.findIndex((image) => image.src === src);
+      const index = images.findIndex((image) => sameImageSrc(image.src, src));
       if (index === -1) openImageViewer([{ src, name: fileNameFromSrc(src) }], 0);
       else openImageViewer(images, index);
     },
