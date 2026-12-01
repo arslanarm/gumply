@@ -498,4 +498,86 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
     await page.keyboard.press('ArrowUp');
     await expect(wall, 'ArrowUp on the first line selects the gallery').toHaveClass(/is-selected/);
   });
+
+  test('IME composition on a selected gallery lands after the block', async ({ page, request, vault }) => {
+    void vault;
+    const file = path.join(E2E_VAULT, 'Ime1.md');
+    const BODY = ['# Ime 1', '', 'Top line here.', '', '> [!gallery] Wall', '> ![[green.png]]', '', 'Middle line here.', ''].join('\n');
+    await fs.writeFile(file, BODY);
+    await fs.writeFile(path.join(E2E_VAULT, 'green.png'), PNG);
+    await expect.poll(async () => (await api.listPages(request)).map((meta) => meta.id)).toContain('Ime1');
+    await page.goto('/#/Ime1');
+    const editor = page.getByTestId('editor-content');
+    const gallery = editor.locator('[data-gumply-image-block="gallery"]');
+    await editor.getByText('Top line here.', { exact: true }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowRight');
+    await expect(gallery).toHaveClass(/is-selected/);
+
+    const client = await page.context().newCDPSession(page);
+    await client.send('Input.imeSetComposition', { text: '日本', selectionStart: 2, selectionEnd: 2 });
+    await client.send('Input.insertText', { text: '日本' });
+    await client.detach();
+    await saved(page);
+
+    const text = await fs.readFile(file, 'utf8');
+    expect(text).toContain('> [!gallery] Wall');
+    expect(text).toContain('![[green.png]]');
+    expect(text, 'the composed text lands after the block').toContain('日本Middle line here.');
+  });
+
+  test('IME composition on a selected carousel lands after the block', async ({ page, request, vault }) => {
+    void vault;
+    const file = path.join(E2E_VAULT, 'Ime2.md');
+    const BODY = ['# Ime 2', '', 'Middle line here.', '', '> [!carousel] Strip', '> ![[gold.png]]', '', 'Bottom line here.', ''].join('\n');
+    await fs.writeFile(file, BODY);
+    await fs.writeFile(path.join(E2E_VAULT, 'gold.png'), PNG);
+    await expect.poll(async () => (await api.listPages(request)).map((meta) => meta.id)).toContain('Ime2');
+    await page.goto('/#/Ime2');
+    const editor = page.getByTestId('editor-content');
+    const carousel = editor.locator('[data-gumply-image-block="carousel"]');
+    await editor.getByText('Bottom line here.', { exact: true }).click();
+    await page.keyboard.press('Home');
+    await page.keyboard.press('ArrowUp');
+    await expect(carousel).toHaveClass(/is-selected/);
+
+    const client = await page.context().newCDPSession(page);
+    await client.send('Input.imeSetComposition', { text: 'かな', selectionStart: 2, selectionEnd: 2 });
+    await client.send('Input.insertText', { text: 'かな' });
+    await client.detach();
+    await saved(page);
+
+    const text = await fs.readFile(file, 'utf8');
+    expect(text).toContain('> [!carousel] Strip');
+    expect(text).toContain('![[gold.png]]');
+    expect(text, 'the composed text lands after the block').toContain('かなBottom line here.');
+  });
+
+  test('IME composition on a selected block last on the page creates a paragraph after it', async ({ page, request, vault }) => {
+    void vault;
+    const file = path.join(E2E_VAULT, 'Ime3.md');
+    const BODY = ['# Ime 3', '', 'Top line here.', '', '> [!gallery] Last', '> ![[blue.png]]', ''].join('\n');
+    await fs.writeFile(file, BODY);
+    await fs.writeFile(path.join(E2E_VAULT, 'blue.png'), PNG);
+    await expect.poll(async () => (await api.listPages(request)).map((meta) => meta.id)).toContain('Ime3');
+    await page.goto('/#/Ime3');
+    const editor = page.getByTestId('editor-content');
+    const gallery = editor.locator('[data-gumply-image-block="gallery"]');
+    await editor.getByText('Top line here.', { exact: true }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowRight');
+    await expect(gallery).toHaveClass(/is-selected/);
+
+    const client = await page.context().newCDPSession(page);
+    await client.send('Input.imeSetComposition', { text: '末尾', selectionStart: 2, selectionEnd: 2 });
+    await client.send('Input.insertText', { text: '末尾' });
+    await client.detach();
+    await saved(page);
+
+    const text = await fs.readFile(file, 'utf8');
+    expect(text).toContain('> [!gallery] Last');
+    expect(text).toContain('![[blue.png]]');
+    expect(text.indexOf('末尾'), 'a paragraph is created after the block').toBeGreaterThan(text.indexOf('![[blue.png]]'));
+    expect(text.trimEnd().endsWith('末尾')).toBe(true);
+  });
 });

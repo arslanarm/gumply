@@ -193,6 +193,30 @@ function insertTextAfterSelectedBlock(view: EditorView, text: string): boolean {
   return true;
 }
 
+/**
+ * IME composition starts at the DOM selection before `compositionstart` can
+ * stop it. Move the caret into the textblock after the block first (creating an
+ * empty paragraph if needed), then let the composition run there.
+ */
+function moveSelectionAfterSelectedBlock(view: EditorView): boolean {
+  const selection = view.state.selection;
+  if (!isSelectedImageBlock(selection)) return false;
+  const { schema } = view.state;
+  const after = selection.from + selection.node.nodeSize;
+  const nodeAfter = view.state.doc.resolve(after).nodeAfter;
+  const tr = view.state.tr;
+  if (nodeAfter?.isTextblock) {
+    tr.setSelection(TextSelection.create(tr.doc, after + 1));
+  } else {
+    const paragraph = schema.nodes.paragraph;
+    if (!paragraph) return false;
+    tr.insert(after, paragraph.create());
+    tr.setSelection(TextSelection.create(tr.doc, after + 1));
+  }
+  view.dispatch(tr.scrollIntoView());
+  return true;
+}
+
 function imageBlockKeyboardPlugin(): Plugin {
   const select = (view: EditorView, pos: number) => {
     view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, pos)));
@@ -254,10 +278,11 @@ function imageBlockKeyboardPlugin(): Plugin {
         return true;
       },
       handleDOMEvents: {
-        // IME/composition on a selected block must not replace it; the text can be
-        // typed after selecting text or a block instead.
+        // IME composition on a selected block must not replace it: move the caret
+        // after the block, then let the composition run at the new selection.
         compositionstart(view) {
-          return isSelectedImageBlock(view.state.selection);
+          moveSelectionAfterSelectedBlock(view);
+          return false;
         },
       },
     },
