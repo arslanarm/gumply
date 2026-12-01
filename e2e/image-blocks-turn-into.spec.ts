@@ -10,7 +10,7 @@ const PNG = Buffer.from(
   'base64',
 );
 
-const BODY = ['# Trip', '', '![[a.png]]', '', '![[b.png]]', '', '![[c.png]]', '', 'After.', ''].join('\n');
+const BODY = ['# Trip', '', '![Shot one](a.png)', '', '![[b.png]]', '', '![[c.png]]', '', 'After.', ''].join('\n');
 const file = () => path.join(E2E_VAULT, 'Trip.md');
 
 async function open(page: Page, request: Parameters<typeof api.listPages>[0]) {
@@ -44,22 +44,25 @@ test('Turn into: image blocks → gallery → carousel → images, keeping the i
   await expect(body.getByTestId('image-block')).toHaveCount(2);
   await saved(page);
   let text = await fs.readFile(file(), 'utf8');
-  expect(text).toContain('> [!gallery]\n> ![[a.png]]');
+  expect(text).toContain('> [!gallery]\n> ![Shot one](a.png)');
 
   await turnInto(page, gallery, 'carousel');
   const carousel = body.getByTestId('image-carousel');
   await expect(carousel).toBeVisible();
   await expect(carousel.locator('[data-testid="image-block"]')).toHaveCount(1);
+  // The slide renders the image node view again: its caption is visible.
+  await expect(carousel.getByTestId('image-caption')).toBeVisible();
+  await expect(carousel.getByTestId('image-caption')).toHaveValue('Shot one');
   await saved(page);
   text = await fs.readFile(file(), 'utf8');
-  expect(text).toContain('> [!carousel]\n> ![[a.png]]');
+  expect(text).toContain('> [!carousel]\n> ![Shot one](a.png)');
 
   await turnInto(page, carousel, 'images');
   await expect(body.getByTestId('image-block')).toHaveCount(3);
   await saved(page);
   text = await fs.readFile(file(), 'utf8');
   expect(text).not.toContain('> [!carousel]');
-  expect(text).toMatch(/!\[\[a\.png\]\]/);
+  expect(text).toContain('![Shot one](a.png)');
 
   await page.reload();
   await expect(body.getByTestId('image-block')).toHaveCount(3);
