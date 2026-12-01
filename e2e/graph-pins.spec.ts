@@ -264,28 +264,32 @@ test('#94fgnj4c: at a narrow window the toolbar keeps the count and does not ove
 
 
 for (const language of ['en', 'ru'] as const) {
-  test(`#94fgnj4c: at 1000 px (${language}) every toolbar control stays inside the window`, async ({ page, vault }) => {
-    await page.addInitScript((lang) => window.localStorage.setItem('gumply:language', lang), language);
-    await seed(vault);
-    await page.setViewportSize({ width: 1000, height: 700 });
-    const canvas = await openGraph(page);
-    const box = (await canvas.boundingBox())!;
-    await drag(page, 'Gamma', { x: box.x + box.width * 0.2, y: box.y + box.height * 0.2 });
-    await drag(page, 'Delta', { x: box.x + box.width * 0.8, y: box.y + box.height * 0.2 });
-    await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
-    await expect(page.getByTestId('graph-unpin-all-toolbar')).toBeVisible();
-    const rightEdges = () =>
-      page.locator('.graph-toolbar').evaluate((toolbar) => {
-        const width = window.innerWidth;
-        return [...toolbar.children]
-          .map((child) => child.getBoundingClientRect().right)
-          .filter((right) => right > width + 1);
-      });
-    expect(await rightEdges()).toEqual([]);
+  for (const width of [400, 600, 901, 1000]) {
+    test(`#94fgnj4c: at ${width} px (${language}) the header and toolbar fit, with and without filter text`, async ({ page, vault }) => {
+      await page.addInitScript((lang) => window.localStorage.setItem('gumply:language', lang), language);
+      await seed(vault);
+      await page.setViewportSize({ width, height: 700 });
+      const canvas = await openGraph(page);
+      const box = (await canvas.boundingBox())!;
+      await drag(page, 'Gamma', { x: box.x + box.width * 0.2, y: box.y + box.height * 0.2 });
+      await drag(page, 'Delta', { x: box.x + box.width * 0.8, y: box.y + box.height * 0.2 });
+      await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
+      await expect(page.getByTestId('graph-unpin-all-toolbar')).toBeVisible();
 
-    // With filter text typed the "show matches" button is visible too; still no overflow.
-    await page.getByTestId('graph-filter').fill('a');
-    await expect(page.getByTestId('graph-show-rest')).toBeVisible();
-    expect(await rightEdges()).toEqual([]);
-  });
+      const fits = () =>
+        page.evaluate(() => {
+          const header = document.querySelector<HTMLElement>('.graph-header')!;
+          const toolbar = document.querySelector<HTMLElement>('.graph-toolbar')!;
+          const outside = [...toolbar.children]
+            .map((child) => child.getBoundingClientRect().right)
+            .filter((right) => right > window.innerWidth + 1);
+          return { headerOverflow: header.scrollWidth - header.clientWidth, outside };
+        });
+      expect(await fits()).toEqual({ headerOverflow: 0, outside: [] });
+
+      await page.getByTestId('graph-filter').fill('a');
+      await expect(page.getByTestId('graph-show-rest')).toBeVisible();
+      expect(await fits()).toEqual({ headerOverflow: 0, outside: [] });
+    });
+  }
 }
