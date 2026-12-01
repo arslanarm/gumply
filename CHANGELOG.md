@@ -2,6 +2,31 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.0.0-rc.1: draw on your notes, a gallery of your images, and the road to 1.0 (2026-12-01)
+
+The first release candidate for Gumply 1.0. It includes everything from 0.10.0. Please try it on your own notes and report anything that looks wrong; 1.0.0 follows once a week passes with no serious problems.
+
+**New**
+- **Draw on any note.** The pen and eraser at the bottom of a page (`P`, `E`, `Esc` to type again) draw over the text in the pen colours and three widths. Underlines and circles stay on their words when the text wraps, moves or is edited; other drawings stay with their paragraph. Ink has its own undo while the pen is on. Drawings are kept beside the note in the vault's `.gumply` folder, so the Markdown is untouched. Export and print leave drawings out in this version.
+- **Shapes on notes:** rectangle, ellipse, diamond, triangle, star, line and arrow, in any pen colour, with an optional light **Fill**. Drag to draw; `Shift` keeps boxes square and snaps lines and arrows to 45°.
+- **Whiteboards:** the pen gets colours and three widths, remembered between sessions; new shapes: triangle, star, hexagon and arrow, with their labels inside them.
+- **Gallery:** **Gallery** in the sidebar (or `Ctrl/Cmd+K`) shows every image from your pages and page covers as a scrolling wall. Hover to see the page, click to open it at the image (a folded callout opens for it), or open the image itself. Search, folder, tag and sort filters; it follows your edits live and stays smooth with thousands of images. Nothing is written into your vault.
+- **Link colour** in Settings: one colour for all links, from the palette, adjusted so every choice stays readable in light and dark themes. Until you pick one, links look as before.
+
+**Improved**
+- **Tables like a spreadsheet:** clicking a text or number cell selects it and typing replaces its value (Enter or a double-click edits it); clicking a Select, Multi-select or date cell opens its picker, and an Enter right after never changes the value.
+- **Paste from Google Docs** brings headings in at the right level, keeps body text as paragraphs, and stays fast for long documents.
+- **A new Calendar view** uses the database's own date property, or each page's creation date when it has none; **Delete view** can be undone without losing later changes to the view; `Esc` in a code block shows where the cursor went, and typing goes back into the code.
+- **Untouched text keeps its exact spelling.** Editing one paragraph no longer rewrites how other paragraphs and headings are written (`__bold__` stays `__bold__`).
+- A coloured link to a heading colours the heading part too, and a coloured address written in angle brackets keeps working.
+
+**Fixed**
+- **A page with unsaved changes is never deleted.** If its last save failed, deleting it is refused until it saves, so the Trash never holds older text than you wrote.
+- Graph pins for pages that no longer exist are dropped, and the page count shows only live pages.
+
+**Quality**
+- Typecheck clean; 2,861 unit tests, 32 desktop tests (12 skipped) and 1,130 of 1,130 end-to-end tests pass.
+
 ## 0.10.0: databases of your own, and a graph you can shape (2026-11-30)
 
 A feature release. It includes every fix from 0.9.1–0.9.8.
