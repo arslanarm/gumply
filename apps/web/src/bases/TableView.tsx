@@ -179,7 +179,7 @@ export function TableView(props: TableViewProps) {
   const offsets = widths.map((_, index) => widths.slice(0, index).reduce((a, b) => a + b, 0));
   const [active, setActive] = useState<{ rowId: string; col: number } | null>(null);
   const [typing, setTyping] = useState(false);
-  const [editRequest, setEditRequest] = useState<{ rowId: string; col: number; seed?: string; pointer?: boolean } | null>(null);
+  const [editRequest, setEditRequest] = useState<{ rowId: string; col: number; seed?: string } | null>(null);
   const selects = useContext(BaseSelects);
   const [pendingActive, setPendingActive] = useState<{ rowId: string; col: number } | null>(null);
   const sinkRef = useRef<HTMLInputElement | null>(null);
@@ -291,9 +291,9 @@ export function TableView(props: TableViewProps) {
   }, [grid, returnKey]);
   /** #12: Tab reached the rows (the first row's Name, while no cell is active): that cell becomes active. */
   const enterGrid = useCallback((rowId: string) => setActive({ rowId, col: 0 }), []);
-  const requestEdit = useCallback((rowId: string, col: number, pointer = false) => {
+  const requestEdit = useCallback((rowId: string, col: number) => {
     setActive({ rowId, col });
-    setEditRequest({ rowId, col, ...(pointer ? { pointer: true } : {}) });
+    setEditRequest({ rowId, col });
   }, []);
   /** A click makes the cell the active one (typing replaces the value; Enter or a double-click edits at the end). */
   const selectCell = useCallback((rowId: string, col: number) => setActive({ rowId, col }), []);
@@ -1050,7 +1050,7 @@ interface TableRowProps {
   onRename: (row: BaseRow, title: string) => Promise<string | void>;
   onRenameDone?: () => void;
   /** The database grid: a double-click opens the cell's editor through the grid. */
-  onRequestEdit?: (rowId: string, col: number, pointer?: boolean) => void;
+  onRequestEdit?: (rowId: string, col: number) => void;
   /** The database grid: a single click makes the cell active (typing then replaces its value). */
   onSelectCell?: (rowId: string, col: number) => void;
   /** The database grid: Tab from a focusable cell (a checkbox) moves like the active cell's Tab. */
@@ -1227,7 +1227,7 @@ function ValueCell(props: {
   editSeed?: string;
   /** The editor was opened without a typed character: the Select starts on its value. */
   editStartsAtCurrent?: boolean;
-  onRequestEdit?: (rowId: string, col: number, pointer?: boolean) => void;
+  onRequestEdit?: (rowId: string, col: number) => void;
   onSelectCell?: (rowId: string, col: number) => void;
   onTabFromCell?: (rowId: string, col: number, shift: boolean) => void;
   onEditDone?: (move?: GridMove) => void;
@@ -1458,7 +1458,7 @@ function ValueCell(props: {
         // cells open their picker at once, as before and as in Notion.
         const clickSelects = !select && (column.type === "text" || column.type === "number") && !!props.onSelectCell;
         if (!clickSelects && props.onRequestEdit) {
-          props.onRequestEdit(row.id, props.col, true);
+          props.onRequestEdit(row.id, props.col);
           return;
         }
         if (props.onSelectCell) {
@@ -1469,7 +1469,7 @@ function ValueCell(props: {
       }}
       onDoubleClick={() => {
         if (!editable) return;
-        if (props.onRequestEdit) props.onRequestEdit(row.id, props.col, true);
+        if (props.onRequestEdit) props.onRequestEdit(row.id, props.col);
         else setEditing(true);
       }}
       onKeyDown={(event) => {

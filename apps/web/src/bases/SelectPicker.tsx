@@ -53,13 +53,13 @@ export function SelectPicker(props: {
   // A picker opened without a typed character (a click or a key) starts on the cell's value, so
   // Enter there keeps it (no extra render). A Multi-select opens on its first selected value too.
   const startsAtCurrent = props.startAtCurrent === true && (props.initialQuery ?? "").trim() === "";
-  const initialHighlight = startsAtCurrent
-    ? Math.max(0, props.settings.options.findIndex((option) => option.value === current[0]))
-    : 0;
+  // On the current value when there is one; an empty cell starts with no active option, so the
+  // screen reader isn't told Enter would pick an option it only closes on (pass 8).
+  const initialHighlight = startsAtCurrent ? props.settings.options.findIndex((option) => option.value === current[0]) : 0;
   const [query, setQuery] = useState(props.initialQuery ?? "");
   const [highlight, setHighlight] = useState(initialHighlight);
-  // A deliberate move (arrows) or a typed filter, after which Enter picks: a Multi-select opened by a click
-  // keeps the single-Select rule until then (an Enter right after the click only closes it, writing nothing).
+  // A deliberate move (arrows) or a typed filter, after which Enter picks: a picker opened without one
+  // keeps the no-change rule until then (Enter right after opening only closes it, writing nothing).
   const [navigated, setNavigated] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   // A combobox (the search) that controls the listbox: a screen reader hears the options and the highlighted one
@@ -223,11 +223,13 @@ export function SelectPicker(props: {
           if (event.key === "ArrowDown") {
             event.preventDefault();
             setNavigated(true);
-            setHighlight((at) => Math.min(at + 1, Math.max(shown.length - 1, 0)));
+            // From no active option (an empty cell), the first Down lands on option 0.
+            setHighlight((at) => (at < 0 ? Math.min(0, shown.length - 1) : Math.min(at + 1, Math.max(shown.length - 1, 0))));
           } else if (event.key === "ArrowUp") {
             event.preventDefault();
             setNavigated(true);
-            setHighlight((at) => Math.max(at - 1, 0));
+            // From no active option, Up lands on the last.
+            setHighlight((at) => (at < 0 ? shown.length - 1 : Math.max(at - 1, 0)));
           } else if (event.key === "Enter" && !event.ctrlKey && !event.metaKey) {
             // (Ctrl/Cmd+Enter goes on to the cell: it closes the picker and opens the row, #qchedmun R5.)
             event.preventDefault();

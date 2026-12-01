@@ -273,10 +273,9 @@ test('a Multi-select opened by a click writes nothing on Enter; an arrow move or
   await settled();
   expect(await read('People/Ann.md')).toBe(MULTI['People/Ann.md']);
 
-  // The row without a value: the same, open on the first option.
+  // The row without a value: the same, with no active option (nothing for Enter to pick).
   await open('People/Bo');
-  const first = (await search.getAttribute('aria-activedescendant'))!;
-  await expect(page.locator(`[id="${first}"]`)).toHaveText('Red');
+  expect(await search.getAttribute('aria-activedescendant')).toBeNull();
   await search.press('Enter');
   await expect(picker).toHaveCount(0);
   await settled();
@@ -293,19 +292,21 @@ test('a Multi-select opened by a click writes nothing on Enter; an arrow move or
   await settled();
   expect(await read('People/Bo.md')).toBe(MULTI['People/Bo.md']);
 
-  // A deliberate arrow move, then Enter, still toggles: Bo gains Blue.
+  // A deliberate arrow move (from no active option, ↓ lands on Red), then Enter toggles it in.
   await open('People/Bo');
   await search.press('ArrowDown');
+  const chosen = (await search.getAttribute('aria-activedescendant'))!;
+  await expect(page.locator(`[id="${chosen}"]`)).toHaveText('Red');
   await search.press('Enter');
-  await expect.poll(() => read('People/Bo.md')).toContain('Blue');
+  await expect.poll(() => read('People/Bo.md')).toContain('Red');
   await search.press('Escape');
   await expect(picker).toHaveCount(0);
 
-  // A typed filter, then Enter, still toggles: Bo gains Red.
+  // A typed filter, then Enter, still toggles: Bo gains Blue.
   await open('People/Bo');
-  await search.pressSequentially('Re');
+  await search.pressSequentially('Bl');
   await search.press('Enter');
-  await expect.poll(() => read('People/Bo.md')).toContain('Red');
+  await expect.poll(() => read('People/Bo.md')).toContain('Blue');
   await search.press('Escape');
 });
 
@@ -349,4 +350,43 @@ test('a single Select reopened from the keyboard writes nothing on Enter, like t
   await expect(picker).toHaveCount(0);
   await page.waitForTimeout(600);
   expect(await read('People/Ann.md')).toBe(mark);
+});
+
+test('an empty Select cell opens with no active option; Up reaches the last, Down the first (pass 8 a11y)', async ({ page, request, vault }) => {
+  void vault;
+  await writeVault(request, MULTI);
+  await openPeople(page, ['Ann', 'Bo']);
+  const picker = page.getByTestId('base-select-picker');
+  const search = page.getByTestId('base-select-search');
+  const open = async () => {
+    await page.getByTestId('base-row-People/Bo').locator('[data-grid-col]').nth(1).click();
+    await expect(picker).toBeVisible();
+    await expect(search).toBeFocused();
+  };
+
+  // Nothing is active: a screen reader isn't told Enter would pick an option it only closes on.
+  await open();
+  expect(await search.getAttribute('aria-activedescendant')).toBeNull();
+  await search.press('Enter');
+  await expect(picker).toHaveCount(0);
+  await page.waitForTimeout(600);
+  expect(await read('People/Bo.md')).toBe(MULTI['People/Bo.md']);
+
+  // Up from no active option lands on the last one, and Enter right after it picks nothing (Escape here).
+  await open();
+  await search.press('ArrowUp');
+  const last = (await search.getAttribute('aria-activedescendant'))!;
+  await expect(page.locator(`[id="${last}"]`)).toHaveText('Blue');
+  await search.press('Escape');
+  await expect(picker).toHaveCount(0);
+  await page.waitForTimeout(600);
+  expect(await read('People/Bo.md')).toBe(MULTI['People/Bo.md']);
+
+  // Down lands on option 0, and a further Enter picks it.
+  await open();
+  await search.press('ArrowDown');
+  const first = (await search.getAttribute('aria-activedescendant'))!;
+  await expect(page.locator(`[id="${first}"]`)).toHaveText('Red');
+  await search.press('Enter');
+  await expect.poll(() => read('People/Bo.md')).toContain('Red');
 });
