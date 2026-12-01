@@ -69,7 +69,13 @@ export interface RenameMergeIo {
  */
 export function applyMergedRenameLinks(editor: Editor, sent: string, written: string, io: RenameMergeIo): boolean {
   if (editor.isDestroyed) return false;
-  const current = io.read(editor);
+  let current: string;
+  try {
+    current = io.read(editor);
+  } catch {
+    // The text was refused (e.g. a lone surrogate): cannot merge in place, let the caller reload.
+    return false;
+  }
   const target = renameMergeTarget(sent, written, current);
   if (target === current) return false;
   const next = createDocument(io.parse(editor, target), editor.schema, editor.options.parseOptions);

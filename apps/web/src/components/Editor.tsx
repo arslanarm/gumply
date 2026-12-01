@@ -1027,7 +1027,13 @@ export function Editor({
     },
     onUpdate: ({ editor: instance }) => {
       if (readOnly) return;
-      autosave.schedule(readMarkdown(instance));
+      try {
+        autosave.schedule(readMarkdown(instance));
+      } catch (error) {
+        // #tzw8mjnd: an unreadable/unwritable text (lone surrogate) must show the normal save
+        // error, not throw into ProseMirror's dispatch and leave "Saved" while edits are unsaved.
+        autosave.fail(error);
+      }
     },
   });
 
@@ -1211,7 +1217,13 @@ export function Editor({
           if (!ended || editor.isDestroyed || sendingRef.current > 0 || !(now === held || now === updated)) return false;
         }
         const sent = autosave.baseline();
-        const current = renameMergeIo.read(editor);
+        let current: string;
+        try {
+          current = renameMergeIo.read(editor);
+        } catch {
+          // A refused text cannot be merged in place: the caller reloads instead.
+          return false;
+        }
         // Typed since the last save: the rename's line changes must carry over whole, else reload.
         if (current !== sent && !mergesWhole(sent, written, current)) return false;
         autosave.rebase(written);
