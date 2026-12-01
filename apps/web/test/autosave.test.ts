@@ -52,6 +52,32 @@ describe("Autosave after the document is deleted (#g2zntfs8)", () => {
 });
 
 describe("Autosave", () => {
+  it("a refused read blocks plain flush() and flushOnExit() from writing the older snapshot", async () => {
+    const save = vi.fn(async () => undefined);
+    const exitSave = vi.fn(async () => undefined);
+    const autosave = new Autosave({ save, exitSave, delay: 600 });
+    autosave.schedule("older");
+    autosave.fail(new Error("refused"));
+    await autosave.flush();
+    expect(save).not.toHaveBeenCalled();
+    expect(autosave.state).toBe("error");
+    expect(autosave.flushOnExit()).toBe(false);
+    expect(exitSave).not.toHaveBeenCalled();
+    expect(autosave.state).toBe("error");
+  });
+
+  it("a fresh schedule after a refused read writes it and clears the error", async () => {
+    const save = vi.fn(async () => undefined);
+    const autosave = new Autosave({ save, delay: 600 });
+    autosave.schedule("older");
+    autosave.fail(new Error("refused"));
+    autosave.schedule("fresh");
+    await autosave.flush();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith("fresh");
+    expect(autosave.state).toBe("saved");
+  });
+
   it("retryWith re-reads: a still-refused text fails again and never writes the older snapshot", async () => {
     const save = vi.fn(async () => undefined);
     const errors: unknown[] = [];
