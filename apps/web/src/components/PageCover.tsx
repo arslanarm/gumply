@@ -22,6 +22,7 @@ import {
 } from "@gumply/core";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { api, fileUrl } from "../api/client.js";
+import { backgroundWash } from "../lib/page-background.js";
 import { obsidianFileUrl, useFileLinkVersion } from "../lib/file-links.js";
 import { t, useT } from "../i18n/index.js";
 import { errorMessage } from "../lib/errors.js";
@@ -29,9 +30,13 @@ import { errorMessage } from "../lib/errors.js";
 /** `rgb` triplet variable of a palette colour (gray follows the theme's ink). */
 export const colorRgb = (name: PageColor) => (name === "gray" ? "var(--mono-rgb-100)" : `var(--color-${name}-rgb)`);
 
-/** Inline style for the page canvas tint, or nothing. */
+/** Inline style for the page canvas tint/wash, or nothing. */
 export function backgroundStyle(look: PageLook): CSSProperties | undefined {
-  return look.background ? ({ "--page-tint-rgb": colorRgb(look.background) } as CSSProperties) : undefined;
+  const background = look.background;
+  if (!background) return undefined;
+  if (background.kind === "color") return { "--page-tint-rgb": colorRgb(background.name) } as CSSProperties;
+  const wash = backgroundWash(background);
+  return wash ? ({ "--page-wash": wash } as CSSProperties) : undefined;
 }
 
 /** A colour cover's fill; gray is the theme's ink, so it is kept light. */

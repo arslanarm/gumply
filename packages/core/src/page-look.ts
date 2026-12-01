@@ -30,6 +30,19 @@ export type PageColor = (typeof PAGE_COLORS)[number];
 export const PAGE_GRADIENTS = ["sunrise", "ocean", "forest", "dusk", "peach", "slate"] as const;
 export type PageGradient = (typeof PAGE_GRADIENTS)[number];
 
+/** The page-background gradient presets (#6vgk9krn): the six cover names plus two more. */
+export const PAGE_BACKGROUND_GRADIENTS = ["sunrise", "ocean", "forest", "dusk", "peach", "slate", "aurora", "meadow"] as const;
+export type PageBackgroundGradient = (typeof PAGE_BACKGROUND_GRADIENTS)[number];
+
+/**
+ * A page background (#6vgk9krn): a palette colour, a preset gradient wash, or
+ * a custom 2–3 stop gradient. `stops` are lowercase `#rrggbb`.
+ */
+export type PageBackground =
+  | { kind: "color"; name: PageColor }
+  | { kind: "preset"; name: PageBackgroundGradient }
+  | { kind: "custom"; angle: number; stops: string[] };
+
 export type PageCover =
   | { kind: "image"; /** The link target as written (a vault path or a bare name). */ link: string }
   | { kind: "url"; url: string }
@@ -40,7 +53,7 @@ export interface PageLook {
   cover: PageCover | null;
   /** 0–100. */
   position: number;
-  background: PageColor | null;
+  background: PageBackground | null;
   /** Where the cover came from: Gumply's key, or the Banners plugin's. */
   coverSource: "cover" | "banner" | null;
   /** The Banners plugin's `banner_icon` (first character), shown read-only when the page has no icon. */
@@ -49,6 +62,53 @@ export interface PageLook {
 
 const isColor = (value: string): value is PageColor => (PAGE_COLORS as readonly string[]).includes(value);
 const isGradient = (value: string): value is PageGradient => (PAGE_GRADIENTS as readonly string[]).includes(value);
+const isBackgroundGradient = (value: string): value is PageBackgroundGradient =>
+  (PAGE_BACKGROUND_GRADIENTS as readonly string[]).includes(value);
+
+const STOP = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+/** A gradient stop as lowercase `#rrggbb` (`#abc` expands), or null. */
+function gradientStop(value: string): string | null {
+  if (!STOP.test(value)) return null;
+  const digits = value.slice(1).toLowerCase();
+  const full = digits.length === 3 ? [...digits].map((digit) => digit + digit).join("") : digits;
+  return `#${full}`;
+}
+
+/**
+ * Parse `background:`. Accepted: a palette name, `gradient:<preset>`, or
+ * `gradient:<angle>,#rrggbb,#rrggbb[,#rrggbb]`. Anything else is ignored, so
+ * an unknown value is never reinterpreted or rewritten.
+ */
+export function parseBackground(raw: PropertyValue | undefined): PageBackground | null {
+  if (typeof raw !== "string") return null;
+  const value = raw.trim();
+  if (!value) return null;
+  const lower = value.toLowerCase();
+  if (isColor(lower)) return { kind: "color", name: lower };
+  if (!lower.startsWith("gradient:")) return null;
+  const rest = value.slice("gradient:".length).trim();
+  const preset = rest.toLowerCase();
+  if (isBackgroundGradient(preset)) return { kind: "preset", name: preset };
+  const parts = rest.split(",").map((part) => part.trim());
+  if (parts.length < 3 || parts.length > 4) return null;
+  if (!/^\d{1,3}$/.test(parts[0]!)) return null;
+  const angle = Math.min(360, Math.max(0, Math.round(Number(parts[0]))));
+  const stops: string[] = [];
+  for (const part of parts.slice(1)) {
+    const stop = gradientStop(part);
+    if (!stop) return null;
+    stops.push(stop);
+  }
+  return { kind: "custom", angle, stops };
+}
+
+/** The `background:` value Gumply writes for a background. */
+export function backgroundValue(background: PageBackground): string {
+  if (background.kind === "color") return background.name;
+  if (background.kind === "preset") return `gradient:${background.name}`;
+  return `gradient:${background.angle},${background.stops.join(",")}`;
+}
 
 /** `[[target|alias]]` → `target`; a plain vault path stays as is. */
 function linkTarget(value: string): string | null {
@@ -110,12 +170,11 @@ export function pageLook(properties: readonly Pick<Property, "key" | "value">[] 
     }
   }
 
-  const background = value("background");
-  const name = typeof background === "string" ? background.trim().toLowerCase() : "";
+  const background = parseBackground(value("background"));
   const icon = value("banner_icon");
   // An emoji, or the first character (as the plugin shows it).
   const bannerIcon = typeof icon === "string" && icon.trim() ? (Array.from(new Intl.Segmenter().segment(icon.trim()))[0]?.segment ?? null) : null;
-  return { cover, position, background: isColor(name) ? name : null, coverSource, bannerIcon };
+  return { cover, position, background, coverSource, bannerIcon };
 }
 
 /** The `cover:` value Gumply writes. Images always carry their full vault path. */

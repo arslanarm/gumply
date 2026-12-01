@@ -593,6 +593,32 @@ input {
     var(--surface-page);
 }
 
+/* #6vgk9krn: gradient page backgrounds are a soft wash at PAGE_WASH_ALPHA, so
+   the page surface stays the base and every text/callout/code surface keeps
+   its contrast. The link colour is mixed toward --text on a washed page. */
+.content.has-page-wash {
+  background: var(--page-wash), var(--surface-page);
+  --link-color: color-mix(in srgb, var(--link-color-raw) 70%, var(--text));
+}
+
+:root[data-link-color] .content.has-page-wash {
+  --web-link-color: var(--link-color);
+}
+
+@media (forced-colors: active) {
+  .content.has-page-tint,
+  .content.has-page-wash {
+    background: Canvas;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .content.has-page-tint,
+  .content.has-page-wash {
+    background: var(--surface-page);
+  }
+}
+
 .editor-pane.has-cover {
   padding-top: 0;
 }
@@ -4447,7 +4473,8 @@ input {
    `--panel`, and per-run text colours keep `--color-*`. The `--link-*` values are also the Settings
    swatch letters, so a preview is exactly the colour it applies. */
 :root {
-  --link-color: var(--accent);
+  --link-color-raw: var(--accent);
+  --link-color: var(--link-color-raw);
   /* Should 2: web/Markdown links keep the text colour until the user picks a Link colour. */
   --web-link-color: inherit;
 }
@@ -4457,39 +4484,39 @@ input {
 }
 
 :root[data-link-color="gray"] {
-  --link-color: var(--link-gray);
+  --link-color-raw: var(--link-gray);
 }
 
 :root[data-link-color="red"] {
-  --link-color: var(--link-red);
+  --link-color-raw: var(--link-red);
 }
 
 :root[data-link-color="orange"] {
-  --link-color: var(--link-orange);
+  --link-color-raw: var(--link-orange);
 }
 
 :root[data-link-color="yellow"] {
-  --link-color: var(--link-yellow);
+  --link-color-raw: var(--link-yellow);
 }
 
 :root[data-link-color="green"] {
-  --link-color: var(--link-green);
+  --link-color-raw: var(--link-green);
 }
 
 :root[data-link-color="cyan"] {
-  --link-color: var(--link-cyan);
+  --link-color-raw: var(--link-cyan);
 }
 
 :root[data-link-color="blue"] {
-  --link-color: var(--link-blue);
+  --link-color-raw: var(--link-blue);
 }
 
 :root[data-link-color="purple"] {
-  --link-color: var(--link-purple);
+  --link-color-raw: var(--link-purple);
 }
 
 :root[data-link-color="pink"] {
-  --link-color: var(--link-pink);
+  --link-color-raw: var(--link-pink);
 }
 
 .settings-colors {

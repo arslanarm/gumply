@@ -27,6 +27,7 @@ import { fileNameFromSrc, galleryViewerImages, isImagePath, pageViewerImages, sa
 import { DeleteDialog } from "./components/DeleteDialog.js";
 import { PropertiesBlock } from "./components/PropertiesBlock.js";
 import { backgroundStyle, PageCover } from "./components/PageCover.js";
+import { backgroundClass } from "./lib/page-background.js";
 import { FolderView } from "./components/FolderView.js";
 import { TemplatePicker } from "./components/TemplatePicker.js";
 import type { PageTemplateRequest } from "./editor/page-template.js";
@@ -3061,7 +3062,7 @@ export function App() {
           onClick={() => setSidebarOpen(false)}
         />
 
-        <main className={`content${look.background ? " has-page-tint" : ""}`} style={backgroundStyle(look)}>
+        <main className={`content${backgroundClass(look.background)}`} style={backgroundStyle(look)}>
           {deletedOnDisk ? (
             <div className="banner banner-error" role="alert" data-testid="deleted-on-disk-banner">
               <span>{t("page.deletedOnDisk")}</span>
@@ -3304,7 +3305,7 @@ export function App() {
                             setCoverPickerSignal((value) => value + 1);
                           }
                     }
-                    background={look.background}
+                    background={look.background?.kind === "color" ? look.background.name : null}
                     onSetBackground={(color) =>
                       void handlePropertiesChange(color ? { set: { background: color } } : { remove: ["background"] })
                     }

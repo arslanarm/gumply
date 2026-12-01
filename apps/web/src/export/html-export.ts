@@ -392,7 +392,8 @@ export async function buildPageHtml(page: Page, source: ExportSource, requested:
   const context: Context = { source, options, files: new Map() };
   const look = pageLook(page.properties);
   const [cover, body] = await Promise.all([coverHtml(context, page), renderBody(context, page.content, page.id, page.fileLinks, 1, [page.id])]);
-  const tintRgb = look.background ? (look.background === "gray" ? "var(--mono-rgb-100)" : `var(--color-${look.background}-rgb)`) : null;
+  const background = look.background;
+  const tintRgb = background?.kind === "color" ? (background.name === "gray" ? "var(--mono-rgb-100)" : `var(--color-${background.name}-rgb)`) : null;
   const bodyAttrs = tintRgb ? ` class="export has-tint" style="--page-tint-rgb: ${tintRgb}"` : ' class="export"';
   const icon = page.icon ? `<span class="export-icon">${escapeHtml(page.icon)}</span>` : "";
   return [

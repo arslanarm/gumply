@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { coverValue, pageLook, parseCover, type Property } from "../src/index";
+import { backgroundValue, coverValue, pageLook, parseBackground, parseCover, type Property } from "../src/index";
 
 const props = (values: Record<string, Property["value"]>): Property[] =>
   Object.entries(values).map(([key, value]) => ({ key, value, type: "text", editable: true }));
@@ -23,7 +23,7 @@ describe("page cover and background (#385sexd6)", () => {
     expect(pageLook(props({ cover: "color:red", "cover-position": 120, background: "green" }))).toEqual({
       cover: { kind: "color", name: "red" },
       position: 100,
-      background: "green",
+      background: { kind: "color", name: "green" },
       coverSource: "cover",
       bannerIcon: null,
     });
@@ -48,5 +48,52 @@ describe("page cover and background (#385sexd6)", () => {
   it("writes images with their full vault path", () => {
     expect(coverValue({ kind: "image", link: "attachments/x.png" })).toBe("[[attachments/x.png]]");
     expect(coverValue({ kind: "gradient", name: "dusk" })).toBe("gradient:dusk");
+  });
+
+  it("parses page backgrounds: palette, preset and custom 2-3 stop gradients", () => {
+    expect(parseBackground("green")).toEqual({ kind: "color", name: "green" });
+    expect(parseBackground("Blue")).toEqual({ kind: "color", name: "blue" });
+    expect(parseBackground("gradient:ocean")).toEqual({ kind: "preset", name: "ocean" });
+    expect(parseBackground("gradient:Ocean")).toEqual({ kind: "preset", name: "ocean" });
+    expect(parseBackground("gradient:aurora")).toEqual({ kind: "preset", name: "aurora" });
+    expect(parseBackground("gradient:135,#112233,#445566")).toEqual({
+      kind: "custom",
+      angle: 135,
+      stops: ["#112233", "#445566"],
+    });
+    expect(parseBackground("gradient:0,#abc,#DEF,#123456")).toEqual({
+      kind: "custom",
+      angle: 0,
+      stops: ["#aabbcc", "#ddeeff", "#123456"],
+    });
+    expect(parseBackground("gradient:-10,#112233,#445566")).toBeNull();
+    expect(parseBackground("gradient:400,#112233,#445566")).toEqual({
+      kind: "custom",
+      angle: 360,
+      stops: ["#112233", "#445566"],
+    });
+    expect(parseBackground("gradient:10,#112233")).toBeNull();
+    expect(parseBackground("gradient:10,#112233,#445566,#aabbcc,#ddeeff")).toBeNull();
+    for (const bad of [
+      "teal",
+      "gradient:unknown",
+      "gradient:10,url(x),#445566",
+      "gradient:10,var(--x),#445566",
+      "gradient:10,#112233,#445566;background:red",
+      "linear-gradient(90deg,#112233,#445566)",
+      "gradient:10,#112233,#44556",
+      "",
+      42,
+    ]) {
+      expect(parseBackground(bad as never)).toBeNull();
+    }
+  });
+
+  it("writes a background in its normalised form", () => {
+    expect(backgroundValue({ kind: "color", name: "pink" })).toBe("pink");
+    expect(backgroundValue({ kind: "preset", name: "meadow" })).toBe("gradient:meadow");
+    expect(backgroundValue({ kind: "custom", angle: 270, stops: ["#112233", "#aabbcc"] })).toBe(
+      "gradient:270,#112233,#aabbcc",
+    );
   });
 });
