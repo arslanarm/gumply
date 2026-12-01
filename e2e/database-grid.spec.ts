@@ -718,9 +718,12 @@ test('Cmd/Ctrl+Z undoes table operations and Shift redoes them; an undo over a r
   await page.getByTestId('base-delete-column').click();
   await page.getByTestId('base-delete-column-dialog-confirm').click();
   await expect.poll(() => read('People/Ann.md')).not.toContain('age');
+  // The file write lands before the client records the undo step; the column leaving the table is the
+  // signal that the operation (and its step) is done.
+  await expect(page.getByTestId('base-th-note.age')).toHaveCount(0);
   await undo();
   await expect.poll(() => read('People/Ann.md')).toBe(before.ann);
-  expect(await read('People/Bo.md')).toBe(before.bo);
+  await expect.poll(() => read('People/Bo.md')).toBe(before.bo);
   await expect.poll(() => read('People.base')).toBe(before.base);
 
   // Redo, then another app edits Ann: the undo refuses as a whole and names her.

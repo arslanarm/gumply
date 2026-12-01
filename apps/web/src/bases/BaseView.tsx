@@ -720,18 +720,59 @@ export function BaseView(props: BaseViewProps) {
       },
     };
   };
-  const undoOrRedo = async (redo: boolean) => {
-    const from = redo ? redoStack : undoStack;
-    const to = redo ? undoStack : redoStack;
-    const step = from.current.pop();
-    if (!step) return;
+  /**
+   * How long an undo waits for a cell's write before it says the cell is still saving: a stalled request
+   * must not hold every later undo behind it.
+   */
+  const UNDO_ROW_WRITE_WAIT_MS = 15_000;
+  /** True when the row writes settled in time; false when one is still on its way. */
+  const settleRowWrites = async (): Promise<boolean> => {
+    const writes = [...rowWrites.current.values()];
+    if (writes.length === 0) return true;
+    let timer: number | undefined;
     try {
-      const inverse = await applyStep(step);
-      if (inverse) to.current.push(inverse);
-    } catch (error) {
-      props.onError?.(errorText(error));
+      return await Promise.race([
+        Promise.all(writes).then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = window.setTimeout(() => resolve(false), UNDO_ROW_WRITE_WAIT_MS);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) window.clearTimeout(timer);
     }
-    await load();
+  };
+  /**
+   * Undo and redo run one after another, in the order the keys came: a redo pressed while an undo is still
+   * writing must not pop an empty stack and be lost. The step is taken when its turn comes, and a cell's
+   * write still on its way is awaited first, so the edit it records is on the stack by then (trial flake,
+   * #f8gj5sdf).
+   */
+  const undoQueue = useRef<Promise<void>>(Promise.resolve());
+  const undoOrRedo = (redo: boolean): void => {
+    undoQueue.current = undoQueue.current
+      .then(async () => {
+        if (!(await settleRowWrites())) {
+          props.onError?.(t("bases.undoStillSaving"));
+          return;
+        }
+        await saverRef.current?.flush();
+        const from = redo ? redoStack : undoStack;
+        const to = redo ? undoStack : redoStack;
+        const step = from.current.pop();
+        if (!step) return;
+        try {
+          const inverse = await applyStep(step);
+          if (inverse) to.current.push(inverse);
+        } catch (error) {
+          props.onError?.(errorText(error));
+        }
+        await load();
+      })
+      // A flush/load failure of one link is reported, not silently dropped; the chain carries on so the
+      // next undo still runs.
+      .catch((error: unknown) => {
+        props.onError?.(errorText(error));
+      });
   };
   /** Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z in the table; a text field being edited keeps its own undo. */
   const onUndoKey = (event: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "key" | "code" | "target" | "preventDefault">) => {

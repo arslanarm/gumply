@@ -1511,6 +1511,7 @@
     "renameStuck": "These rows couldn't be put back and now have “{{name}}”: {{titles}}.",
     "undoRefused": "Can't undo: these rows changed since: {{titles}}.",
     "undoChanged": "Can't undo: this changed since.",
+    "undoStillSaving": "Can't undo yet: a cell is still saving.",
     "undoRenameTaken": "“{{title}}” is taken now, so the rename wasn't undone.",
     "gridOpenHint": "{{mod}}+Enter opens the page.",
     "deleteWithRows_one": "Also move its {{count}} row to the Trash (it comes back with the database).",
