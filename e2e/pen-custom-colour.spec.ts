@@ -20,6 +20,21 @@ async function setColor(input: ReturnType<Page["getByTestId"]>, hex: string) {
   }, hex);
 }
 
+/** A picker drag: many `input` steps, then one committed `change`. */
+async function slideColor(input: ReturnType<Page["getByTestId"]>, previews: string[], commit: string) {
+  await input.evaluate((element, { steps, final }) => {
+    const field = element as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    for (const value of steps) {
+      setter?.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    setter?.call(field, final);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  }, { steps: previews, final: commit });
+}
+
 async function readyLayer(page: Page) {
   const layer = page.getByTestId("page-ink-layer");
   await layer.waitFor({ state: "visible" });
@@ -43,10 +58,13 @@ test("a page pen keeps a custom colour and its recent swatch after a reload", as
   const layer = await readyLayer(page);
 
   await page.getByTestId("page-ink-pen").click();
-  await setColor(page.getByTestId("page-ink-custom"), "#12AB34");
+  // A picker drag fires many `input`s; only the final commit may add a recent colour.
+  await slideColor(page.getByTestId("page-ink-custom"), ["#111111", "#222222", "#333333"], "#12AB34");
   const recent = page.getByTestId("page-ink-color-#12ab34");
   await expect(recent).toBeVisible();
   await expect(recent).toHaveAttribute("aria-pressed", "true");
+  await expect(recent).toHaveAccessibleName("Custom colour #12ab34");
+  await expect(page.locator('[data-testid^="page-ink-color-#"]')).toHaveCount(1);
 
   await drawOnLayer(page, layer);
   await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
@@ -65,6 +83,25 @@ test("a page pen keeps a custom colour and its recent swatch after a reload", as
   await expect(page.getByTestId("page-ink-color-#12ab34")).toBeVisible();
   await expect(page.getByTestId("page-ink-color-#12ab34")).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByTestId("page-ink-stroke")).toHaveAttribute("data-color", "#12ab34");
+});
+
+test("a very dark custom hex stays visible in dark theme", async ({ page, vault }) => {
+  await vault.seed([{ title: "Dark ink", content: "A dark mark.\n" }]);
+  await page.goto(`/#/${enc("Dark ink")}`);
+  await expect(page.getByTestId("editor-content")).toBeVisible();
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  await setColor(page.getByTestId("page-ink-custom"), "#000000");
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = "dark";
+  });
+  await drawOnLayer(page, layer);
+  const stroke = page.getByTestId("page-ink-stroke");
+  await expect(stroke).toHaveClass(/is-custom/);
+  // The stored hex is unchanged; the halo is display only.
+  await expect(stroke).toHaveAttribute("data-color", "#000000");
+  const filter = await stroke.evaluate((element) => getComputedStyle(element).filter);
+  expect(filter).not.toBe("none");
 });
 
 const lab = (reset: boolean) => `/board-lab.html?id=pen-custom-colour${reset ? "&reset=1" : ""}&theme=light`;

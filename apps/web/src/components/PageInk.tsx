@@ -23,8 +23,9 @@ import {
 } from "@gumply/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../api/client.js";
-import { PALETTE } from "../board/colors.js";
+import { isHexColor, PALETTE } from "../board/colors.js";
 import { BoardIcon } from "../board/icons.js";
+import { CustomColorSwatch } from "../board/Swatch.js";
 import { addRecentPenColor, loadPenPref, normalizePenHex, PEN_WIDTHS, PEN_WIDTH_KEYS, savePenPref, type PenPref } from "../board/pen.js";
 import { t, useT, type MessageKey } from "../i18n/index.js";
 import { registerSaver } from "../lib/pending-saves.js";
@@ -151,7 +152,13 @@ export function PageInk({ pageId, editor, readOnly = false }: {
   const pickRecentColor = useCallback((color: string) => {
     setPen((current) => ({ ...current, color, recent: addRecentPenColor(current.recent, color) }));
   }, []);
-  const pickCustomColor = useCallback((value: string) => {
+  // A picker drag previews every step; only the committed `change` adds a recent colour.
+  const previewCustomColor = useCallback((value: string) => {
+    const color = normalizePenHex(value);
+    if (!color) return;
+    setPen((current) => ({ ...current, color }));
+  }, []);
+  const commitCustomColor = useCallback((value: string) => {
     const color = normalizePenHex(value);
     if (!color) return;
     setPen((current) => ({ ...current, color, recent: addRecentPenColor(current.recent, color) }));
@@ -916,8 +923,8 @@ export function PageInk({ pageId, editor, readOnly = false }: {
                           type="button"
                           className={`page-ink-swatch${pen.color === hex ? " is-active" : ""}`}
                           style={{ background: inkColor(hex) }}
-                          aria-label={hex}
-                          data-tooltip={hex}
+                          aria-label={t("board.pen.customValue", { color: hex })}
+                          data-tooltip={t("board.pen.customValue", { color: hex })}
                           aria-pressed={pen.color === hex}
                           data-testid={`page-ink-color-${hex}`}
                           onClick={() => pickRecentColor(hex)}
@@ -925,17 +932,14 @@ export function PageInk({ pageId, editor, readOnly = false }: {
                       ))}
                     </div>
                   ) : null}
-                  <label className="page-ink-swatch page-ink-custom" title={t("board.pen.custom")}>
-                    <span aria-hidden="true">+</span>
-                    <input
-                      type="color"
-                      className="visually-hidden"
-                      aria-label={t("board.pen.custom")}
-                      value={pen.color && /^#[0-9a-f]{6}$/.test(pen.color) ? pen.color : "#000000"}
-                      data-testid="page-ink-custom"
-                      onChange={(event) => pickCustomColor(event.target.value)}
-                    />
-                  </label>
+                  <CustomColorSwatch
+                    value={pen.color}
+                    label={t("board.pen.custom")}
+                    onPreview={previewCustomColor}
+                    onCommit={commitCustomColor}
+                    testId="page-ink-custom"
+                    className="page-ink-swatch page-ink-custom"
+                  />
                 </div>
                 <div className="page-ink-widths" role="group" aria-label={t("board.pen.width")}>
                   {PEN_WIDTHS.map((width) => (
@@ -982,6 +986,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
                 strokeLinejoin: "round" as const,
                 "data-testid": "page-ink-shape",
                 "data-shape": stroke.shape,
+                className: isHexColor(stroke.color) ? "page-ink-shape is-custom" : "page-ink-shape",
                 "data-color": stroke.color ?? "default",
               };
               return (
@@ -1004,6 +1009,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
                 <path
                   d={paths.get(stroke.id) ?? ""}
                   fill={inkColor(stroke.color)}
+                  className={isHexColor(stroke.color) ? "page-ink-stroke is-custom" : "page-ink-stroke"}
                   data-testid="page-ink-stroke"
                   data-color={stroke.color ?? "default"}
                 />
@@ -1018,14 +1024,19 @@ export function PageInk({ pageId, editor, readOnly = false }: {
                 : shapePoints(pageInkShapeOutline(shapeKind, shapeBounds(shapeDraft)));
             const color = inkColor(pen.color);
             const common = { stroke: color, strokeWidth: pen.width, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
+            const liveClass = isHexColor(pen.color) ? "page-ink-live is-custom" : "page-ink-live";
             return shapeKind === "line" ? (
-              <polyline points={points} fill="none" className="page-ink-live" {...common} />
+              <polyline points={points} fill="none" className={liveClass} {...common} />
             ) : (
-              <polygon points={points} fill={fill ? color : "none"} fillOpacity={fill ? 0.22 : undefined} className="page-ink-live" {...common} />
+              <polygon points={points} fill={fill ? color : "none"} fillOpacity={fill ? 0.22 : undefined} className={liveClass} {...common} />
             );
           })() : null}
           {live && live.length > 1 && inkPathFn ? (
-            <path d={inkPathFn(live, pen.width, false)} fill={inkColor(pen.color)} className="page-ink-live" />
+            <path
+              d={inkPathFn(live, pen.width, false)}
+              fill={inkColor(pen.color)}
+              className={isHexColor(pen.color) ? "page-ink-live is-custom" : "page-ink-live"}
+            />
           ) : null}
         </svg>
       </div>

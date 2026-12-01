@@ -186,6 +186,21 @@
   opacity: 0.85;
 }
 
+/* #yydg5ysh: a custom hex is drawn as chosen, so a very dark (or very light)
+   hex gets a halo that keeps it visible against the page. Display only; the
+   stored hex is unchanged. */
+:root[data-theme="dark"] .page-ink-stroke.is-custom,
+:root[data-theme="dark"] .page-ink-shape.is-custom,
+:root[data-theme="dark"] .page-ink-live.is-custom {
+  filter: drop-shadow(0 0 1.2px rgb(255 255 255 / 80%));
+}
+
+:root[data-theme="light"] .page-ink-stroke.is-custom,
+:root[data-theme="light"] .page-ink-shape.is-custom,
+:root[data-theme="light"] .page-ink-live.is-custom {
+  filter: drop-shadow(0 0 1px rgb(0 0 0 / 55%));
+}
+
 .page-ink-shape-menu {
   position: absolute;
   right: 0;

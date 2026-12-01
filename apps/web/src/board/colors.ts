@@ -26,6 +26,11 @@ export const PALETTE: readonly PaletteEntry[] = [
 
 const HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 
+/** Whether a colour is a custom hex (as opposed to a preset or the default ink). */
+export function isHexColor(color: unknown): color is string {
+  return typeof color === "string" && HEX.test(color);
+}
+
 /** The solid colour (lines, borders, ink) for a node/edge colour. */
 export function solidColor(color: unknown): string | undefined {
   if (isPresetColor(color)) return `var(--board-c${color})`;

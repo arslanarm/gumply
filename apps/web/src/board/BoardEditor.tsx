@@ -110,7 +110,7 @@ import {
 } from "./model.js";
 import { NODE_TYPES } from "./nodes.js";
 import { addRecentPenColor, loadPenPref, normalizePenHex, PEN_WIDTHS, PEN_WIDTH_KEYS, savePenPref, type PenPref } from "./pen.js";
-import { solidColor } from "./colors.js";
+import { isHexColor, solidColor } from "./colors.js";
 import { CustomColorSwatch, Palette, Swatch } from "./Swatch.js";
 import { t, useT } from "../i18n/index.js";
 import { describeNode, nextInOrder, readingOrder } from "./a11y.js";
@@ -325,13 +325,14 @@ function ToolButton({ active, icon, label, keys, onClick, disabled, testId, chil
 }
 
 /** The Pen tool's colour and width picker, shown next to its tool button. */
-function PenMenu({ color, width, recent, onColor, onRecent, onCustom, onWidth }: {
+function PenMenu({ color, width, recent, onColor, onRecent, onCustomPreview, onCustomCommit, onWidth }: {
   color: string | undefined;
   width: PenPref["width"];
   recent: readonly string[];
   onColor: (color: string | undefined) => void;
   onRecent: (color: string) => void;
-  onCustom: (color: string) => void;
+  onCustomPreview: (color: string) => void;
+  onCustomCommit: (color: string) => void;
   onWidth: (width: PenPref["width"]) => void;
 }) {
   useT();
@@ -345,14 +346,21 @@ function PenMenu({ color, width, recent, onColor, onRecent, onCustom, onWidth }:
               <Swatch
                 key={hex}
                 value={hex}
-                label={hex}
+                label={t("board.pen.customValue", { color: hex })}
                 active={color === hex}
                 onPick={() => onRecent(hex)}
               />
             ))}
           </div>
         ) : null}
-        <CustomColorSwatch value={color} label={t("board.pen.custom")} onPick={onCustom} testId="board-pen-custom" />
+        <CustomColorSwatch
+          value={color}
+          label={t("board.pen.custom")}
+          onPreview={onCustomPreview}
+          onCommit={onCustomCommit}
+          testId="board-pen-custom"
+          className="board-swatch board-swatch-custom"
+        />
       </div>
       <div className="board-pen-widths" role="group" aria-label={t("board.pen.width")}>
         {PEN_WIDTHS.map((option) => (
@@ -612,7 +620,13 @@ function BoardCanvas(props: BoardEditorProps) {
   const pickRecentPenColor = useCallback((color: string) => {
     setPen((current) => ({ ...current, color, recent: addRecentPenColor(current.recent, color) }));
   }, []);
-  const pickCustomPenColor = useCallback((value: string) => {
+  // A picker drag previews every step; only the committed `change` adds a recent colour.
+  const previewCustomPenColor = useCallback((value: string) => {
+    const color = normalizePenHex(value);
+    if (!color) return;
+    setPen((current) => ({ ...current, color }));
+  }, []);
+  const commitCustomPenColor = useCallback((value: string) => {
     const color = normalizePenHex(value);
     if (!color) return;
     setPen((current) => ({ ...current, color, recent: addRecentPenColor(current.recent, color) }));
@@ -2125,7 +2139,8 @@ function BoardCanvas(props: BoardEditorProps) {
                         recent={pen.recent}
                         onColor={pickPenColor}
                         onRecent={pickRecentPenColor}
-                        onCustom={pickCustomPenColor}
+                        onCustomPreview={previewCustomPenColor}
+                        onCustomCommit={commitCustomPenColor}
                         onWidth={pickPenWidth}
                       />
                     ) : null}
@@ -2400,7 +2415,7 @@ function BoardCanvas(props: BoardEditorProps) {
                 />
               ) : null}
               {stroke ? (
-                <svg className="board-live-ink" width="100%" height="100%" style={{ color: solidColor(pen.color) }}>
+                <svg className={`board-live-ink${isHexColor(pen.color) ? " is-custom" : ""}`} width="100%" height="100%" style={{ color: solidColor(pen.color) }}>
                   <path d={inkPath(stroke.client, pen.width * flow.getZoom(), false)} />
                 </svg>
               ) : null}
