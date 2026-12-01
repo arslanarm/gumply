@@ -233,18 +233,20 @@ function spoilerRevealPlugin(): Plugin<RevealState> {
         const value = revealKey.getState(state);
         if (!value) return null;
         const { from: start, to: end } = state.selection;
-        const decorations = value.ranges.map(([from, to]) => {
+        const decorations = value.ranges.flatMap(([from, to]) => {
           const revealed =
             (end > from && start < to) || value.revealed.some(([a, b]) => from < b && to > a);
-          // The decoration wraps the text inside the mark's span, so the state goes there:
-          // hidden gets a button role and a label instead of the words; revealed drops both so
-          // the words are the accessible text, and the class styles the inner span.
-          if (revealed) return Decoration.inline(from, to, { class: "is-revealed" });
-          return Decoration.inline(from, to, {
-            role: "button",
-            "aria-expanded": "false",
-            "aria-label": t("format.spoilerHidden"),
-          });
+          // The decoration wraps the text inside the mark's span. Revealed: words are read normally.
+          if (revealed) return [Decoration.inline(from, to, { class: "is-revealed" })];
+          // Hidden: the words are not exposed, and ONE visually hidden label before the spoiler
+          // announces it; there is no focusable/button role (the reveal is by click or caret).
+          const label = document.createElement("span");
+          label.className = "md-spoiler-label";
+          label.textContent = t("format.spoilerHiddenShort");
+          return [
+            Decoration.widget(from, () => label, { side: -1, key: `spoiler-label-${from}` }),
+            Decoration.inline(from, to, { "aria-hidden": "true" }),
+          ];
         });
         return DecorationSet.create(state.doc, decorations);
       },

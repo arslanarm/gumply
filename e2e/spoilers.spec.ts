@@ -54,6 +54,47 @@ test.describe('inline spoilers through the editor', () => {
     await expect(revealed).toHaveText('the secret');
   });
 
+  test('a hidden spoiler masks wikilinks, colours, highlights and tags, and is announced once', async ({ page, request, vault }) => {
+    void vault;
+    const rich =
+      'A ||plain [[Intro]] <span style="color: var(--color-red);">red</span> ==hi== #tag end|| tail.\n';
+    await open(page, request, rich);
+    const editor = page.getByTestId('editor-content');
+    const spoiler = editor.locator('.md-spoiler').first();
+    await expect(spoiler).toHaveCount(1);
+
+    // Every painting descendant is cleared: colour, backgrounds and decorations.
+    const painted = await spoiler.evaluate((element) =>
+      [element, ...element.querySelectorAll('*')]
+        .filter((node) => (node.textContent ?? '').trim().length > 0)
+        .map((node) => ({
+          root: node === element,
+          color: getComputedStyle(node).color,
+          background: getComputedStyle(node).backgroundColor,
+        })),
+    );
+    expect(painted.length).toBeGreaterThan(1);
+    for (const style of painted) {
+      expect(style.color).toMatch(/rgba\(.+,\s*0\)|transparent/);
+      // The root mark keeps its own mask wash; every descendant must not paint its own.
+      if (!style.root) expect(style.background).toMatch(/rgba\(.+,\s*0\)|transparent/);
+    }
+
+    // One announcement, and the hidden words are not in the accessible text.
+    await expect(editor.locator('.md-spoiler-label')).toHaveText('Spoiler, hidden');
+    await expect.poll(async () => spoiler.locator('[aria-hidden="true"]').count()).toBeGreaterThan(0);
+    const hiddenSnapshot = await editor.ariaSnapshot();
+    expect(hiddenSnapshot).toContain('Spoiler, hidden');
+    expect(hiddenSnapshot).not.toContain('red');
+
+    // Revealed: no label, and the inner colours are their own again.
+    await spoiler.click();
+    await expect(editor.locator('.md-spoiler-label')).toHaveCount(0);
+    const red = spoiler.locator('.md-text-color').first();
+    await expect(red).toHaveCount(1);
+    expect(await red.evaluate((element) => getComputedStyle(element).color)).toMatch(/rgb\(233,\s*49,\s*71\)/);
+  });
+
   test('Mod+Alt+S wraps a selection, reloads as a spoiler and reveals', async ({ page, request, vault }) => {
     void vault;
     await open(page, request, 'Intro line.\n\nHello world.\n');

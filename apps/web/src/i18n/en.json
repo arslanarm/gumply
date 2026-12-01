@@ -1337,6 +1337,7 @@
     "spoiler": "Spoiler",
     "removeSpoiler": "Remove spoiler",
     "spoilerHidden": "Spoiler, hidden. Activate to reveal.",
+    "spoilerHiddenShort": "Spoiler, hidden",
     "spoilerRevealed": "Spoiler, revealed.",
     "removeBold": "Remove bold",
     "removeItalic": "Remove italic",

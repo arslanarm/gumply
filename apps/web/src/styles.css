@@ -4410,16 +4410,48 @@ input {
   color: transparent;
 }
 
-/* The reveal decoration wraps the text inside the mark's span, so the state is styled there. */
+/* While hidden, nothing inside may paint over the mask: wikilinks, colour spans, highlights,
+ * tags and code each set their own colour/background, so every descendant is cleared. */
+.ProseMirror .md-spoiler:not(:has(.is-revealed)) * {
+  color: transparent !important;
+  background-color: transparent !important;
+  background-image: none !important;
+  border-color: transparent !important;
+  text-decoration-color: transparent !important;
+  text-shadow: none !important;
+}
+
+/* Images and embeds inside a hidden spoiler must not show through either. */
+.ProseMirror .md-spoiler:not(:has(.is-revealed)) img,
+.ProseMirror .md-spoiler:not(:has(.is-revealed)) video,
+.ProseMirror .md-spoiler:not(:has(.is-revealed)) canvas {
+  visibility: hidden;
+}
+
+/* The reveal decoration wraps the text inside the mark's span. Clearing the transparency (rather
+ * than forcing a colour) keeps any colour the inner text had. */
+.ProseMirror .md-spoiler:has(.is-revealed) {
+  color: inherit;
+  background: transparent;
+}
+
 .ProseMirror .md-spoiler .is-revealed {
-  color: var(--text);
   background: transparent;
   text-decoration: underline dotted var(--muted);
   text-underline-offset: 2px;
 }
 
-.ProseMirror .md-spoiler:has(.is-revealed) {
-  background: transparent;
+/* One announcement per spoiler: a visually hidden label, the words are aria-hidden while hidden. */
+.ProseMirror .md-spoiler-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 /* A preview/export renders the spoiler already open (md-spoiler-open); it must not be masked. */
