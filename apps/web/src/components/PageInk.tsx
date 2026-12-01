@@ -30,6 +30,7 @@ import { t, useT, type MessageKey } from "../i18n/index.js";
 import { registerSaver } from "../lib/pending-saves.js";
 import {
   anchorDelta,
+  anchorLineIndex,
   matchBlock,
   matchBlockIndex,
   plainOffsetOf,
@@ -38,6 +39,7 @@ import {
   startOfChild,
   topLevelIndex,
   type InkBlock,
+  type InkLineBox,
 } from "./page-ink-anchor.js";
 import { shapeHit, shapePoints } from "./page-ink-shape.js";
 import { isTypingTarget, layoutKey } from "../lib/shortcuts.js";
@@ -341,6 +343,17 @@ export function PageInk({ pageId, editor, readOnly = false }: {
         if (!range || range.from === undefined || range.to === undefined) continue;
         const mapped = remapRange(transaction.before, transaction.doc, transaction.mapping, range);
         if (!mapped) continue;
+        // Deleting a whole paragraph first empties it: don't re-anchor the stroke
+        // to that empty block, nor to the unrelated block a later merge lands it
+        // on. Keep its last good anchor (the stroke stays where it was, clearly
+        // orphaned); undoing the delete restores the block and realigns it.
+        if (range.blockText !== undefined && range.blockText !== "" && (mapped.blockText ?? "") === "") continue;
+        if (mapped.blockIndex !== range.blockIndex) {
+          // A different block is fine when the stroke's words moved with it (a
+          // split, a join, text inserted above); not when they were deleted.
+          const sameWords = range.text !== undefined ? mapped.text === range.text : mapped.blockText === range.blockText;
+          if (!sameWords) continue;
+        }
         const next = { ...range, ...mapped };
         if (mapped.from === undefined) {
           delete next.from;
@@ -582,9 +595,10 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     if (!current || !layer) return undefined;
     const doc = current.state.doc;
     const layerRect = layer.getBoundingClientRect();
-    // Underlines sit below the line box: probe a little above when the exact
-    // point falls in the gap between blocks.
-    for (const dy of [0, -8, -16, -24, 8, 16]) {
+    // Underlines sit below the line box: probe a little above first, so a point
+    // in the gap under a line (or dipping into the next line's box) still finds
+    // the block above it, not the one after it.
+    for (const dy of [-4, -8, -12, -16, -20, 0, 8, 16]) {
       const at = current.view.posAtCoords({ left: clientX, top: clientY + dy });
       if (!at) continue;
       // The top-level block, not a list item: measureBlocks measures top-level children.
@@ -602,6 +616,127 @@ export function PageInk({ pageId, editor, readOnly = false }: {
       };
     }
     return undefined;
+  };
+
+  /** Every top-level block's text line boxes, in the ink layer's coordinates. */
+  const lineBoxesFor = (layerRect: DOMRect): InkLineBox[] => {
+    const current = editor;
+    if (!current) return [];
+    const doc = current.state.doc;
+    const out: InkLineBox[] = [];
+    for (let index = 0; index < doc.childCount; index += 1) {
+      const start = startOfChild(doc, index);
+      let dom: Node | null = null;
+      try {
+        dom = current.view.nodeDOM(start);
+      } catch {
+        dom = null;
+      }
+      if (!(dom instanceof HTMLElement)) continue;
+      const range = document.createRange();
+      range.selectNodeContents(dom);
+      for (const rect of Array.from(range.getClientRects())) {
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        out.push({ top: rect.top - layerRect.top, bottom: rect.bottom - layerRect.top, blockIndex: index });
+      }
+    }
+    return out;
+  };
+
+  /** A block's anchor from its current box, the fields `rangeAtPoint` records. */
+  const blockAnchorOf = (index: number, layerRect: DOMRect): PageInkRange | undefined => {
+    const current = editor;
+    if (!current) return undefined;
+    const doc = current.state.doc;
+    const start = startOfChild(doc, index);
+    let dom: Node | null = null;
+    try {
+      dom = current.view.nodeDOM(start);
+    } catch {
+      dom = null;
+    }
+    if (!(dom instanceof HTMLElement)) return undefined;
+    const rect = dom.getBoundingClientRect();
+    return {
+      blockIndex: index,
+      blockText: (doc.child(index).textContent ?? "").slice(0, 200),
+      anchorX: round(rect.left - layerRect.left),
+      anchorY: round(rect.top - layerRect.top),
+    };
+  };
+
+  /**
+   * The character range a stroke covers on the line it was chosen to mark: the
+   * points are read inside that line box, so an underline below the glyphs
+   * still lands on the word above (never the line its exact y dips into).
+   */
+  const wordRangeOnLine = (points: readonly PageInkPoint[], layerRect: DOMRect, line: InkLineBox): Partial<PageInkRange> | null => {
+    const current = editor;
+    if (!current) return null;
+    const doc = current.state.doc;
+    const blockIndex = line.blockIndex;
+    const start = startOfChild(doc, blockIndex);
+    const node = doc.child(blockIndex);
+    const text = node.textContent ?? "";
+    let dom: Node | null = null;
+    try {
+      dom = current.view.nodeDOM(start);
+    } catch {
+      dom = null;
+    }
+    if (!(dom instanceof HTMLElement)) return null;
+    const blockRect = dom.getBoundingClientRect();
+    // Read at the line's middle: inside the glyphs, wherever the stroke was drawn.
+    const lineY = Math.max(blockRect.top + 1, Math.min(layerRect.top + (line.top + line.bottom) / 2, blockRect.bottom - 1));
+    let minX = 0;
+    let maxX = 0;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let index = 0; index < points.length; index += 1) {
+      const [x, y] = points[index] ?? [0, 0];
+      if (x < (points[minX]?.[0] ?? 0)) minX = index;
+      if (x > (points[maxX]?.[0] ?? 0)) maxX = index;
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+    }
+    // Sample long strokes, keep the ends and x extremes, and ignore the top and
+    // bottom of a circle: only the band through its middle marks the word.
+    const centerY = (minY + maxY) / 2;
+    const band = Math.max(4, (maxY - minY) / 4);
+    const step = Math.max(1, Math.floor(points.length / 24));
+    const sampled: PageInkPoint[] = [];
+    for (let index = 0; index < points.length; index += 1) {
+      const point = points[index];
+      if (!point) continue;
+      const extreme = index === 0 || index === points.length - 1 || index === minX || index === maxX;
+      if (!extreme && Math.abs(point[1] - centerY) > band) continue;
+      if (extreme || index % step === 0) sampled.push(point);
+    }
+    let from = Infinity;
+    let to = -Infinity;
+    for (const point of sampled) {
+      const x = Math.max(blockRect.left + 1, Math.min(layerRect.left + point[0], blockRect.right - 1));
+      const at = current.view.posAtCoords({ left: x, top: lineY });
+      if (!at || topLevelIndex(doc, at.pos) !== blockIndex) continue;
+      const offset = plainOffsetOf(doc, start, at.pos);
+      from = Math.min(from, offset);
+      to = Math.max(to, offset);
+    }
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return null;
+    if (from >= text.length) return null;
+    to = Math.min(to, text.length);
+    try {
+      const coords = current.view.coordsAtPos(pmPosForOffset(doc, start, from));
+      return {
+        from,
+        to,
+        text: text.slice(from, to),
+        charX: round(coords.left - layerRect.left),
+        charY: round(coords.top - layerRect.top),
+      };
+    } catch {
+      return null;
+    }
   };
 
   /** The character range a finished stroke covers, when it stays inside one block. */
@@ -770,10 +905,13 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     const points = liveRef.current;
     if (!points) return;
     // Anchor at the stroke's centre, not the pointer-up point (which may be in
-    // the gap below the block).
+    // the gap below the block). Choose the marked word line first: an underline
+    // under a word belongs to that word's line even when its y dips into the
+    // line box after it (finding 3).
     const layer = layerRef.current;
+    const current = editor;
     let range: PageInkRange | undefined;
-    if (layer) {
+    if (layer && current) {
       let minX = Infinity;
       let minY = Infinity;
       let maxX = -Infinity;
@@ -785,10 +923,24 @@ export function PageInk({ pageId, editor, readOnly = false }: {
         maxY = Math.max(maxY, y);
       }
       const layerRect = layer.getBoundingClientRect();
-      range = rangeAtPoint(layerRect.left + (minX + maxX) / 2, layerRect.top + (minY + maxY) / 2);
-      if (range && range.blockIndex !== undefined) {
-        const textRange = textRangeFor(points, layerRect, range.blockIndex);
-        if (textRange) Object.assign(range, textRange);
+      const doc = current.state.doc;
+      // The block the stroke started in, as a tie-break for the line choice.
+      const first = points[0];
+      const startAt = first ? current.view.posAtCoords({ left: layerRect.left + first[0], top: layerRect.top + first[1] }) : null;
+      const preferred = startAt ? topLevelIndex(doc, startAt.pos) : null;
+      const lines = lineBoxesFor(layerRect);
+      const lineIndex = anchorLineIndex(lines, { top: minY, bottom: maxY }, preferred);
+      const line = lineIndex === null ? undefined : lines[lineIndex];
+      if (line) {
+        range = blockAnchorOf(line.blockIndex, layerRect);
+        const textRange = wordRangeOnLine(points, layerRect, line);
+        if (range && textRange) Object.assign(range, textRange);
+      } else {
+        range = rangeAtPoint(layerRect.left + (minX + maxX) / 2, layerRect.top + (minY + maxY) / 2);
+        if (range && range.blockIndex !== undefined) {
+          const textRange = textRangeFor(points, layerRect, range.blockIndex);
+          if (textRange) Object.assign(range, textRange);
+        }
       }
     }
     event.currentTarget.releasePointerCapture?.(event.pointerId);

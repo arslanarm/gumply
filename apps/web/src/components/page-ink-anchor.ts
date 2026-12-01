@@ -134,3 +134,53 @@ export function remapRange(
     ...(to > from ? { from, to, text: text.slice(from, to) } : {}),
   };
 }
+
+/** A text line's box in the ink layer's coordinates, and the top-level block it belongs to. */
+export interface InkLineBox {
+  top: number;
+  bottom: number;
+  blockIndex: number;
+}
+
+/**
+ * The text line an ink stroke marks. Underlines sit below the glyphs, so the
+ * line **nearest above** the stroke's centre owns it, never the line its centre
+ * dips into after it: a 6 px gap under a word can be inside the next line box,
+ * but that is still an underline of the word above. A strike or a circle has no
+ * line above within the band, so it falls back to the line that contains its
+ * centre. Ties prefer `preferredBlock` (the block the stroke started in).
+ */
+export function anchorLineIndex(
+  lines: readonly InkLineBox[],
+  stroke: { top: number; bottom: number },
+  preferredBlock: number | null = null,
+  band = 12,
+): number | null {
+  const centre = (stroke.top + stroke.bottom) / 2;
+  let above: number | null = null;
+  let aboveDistance = Infinity;
+  let abovePreferred = false;
+  let holding: number | null = null;
+  let holdingPreferred = false;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (!line) continue;
+    const preferred = preferredBlock !== null && line.blockIndex === preferredBlock;
+    // A line at or above the centre: the underline of that line.
+    if (line.bottom <= centre + 1) {
+      const distance = centre - line.bottom;
+      if (distance <= band && (distance < aboveDistance || (distance === aboveDistance && preferred && !abovePreferred))) {
+        above = index;
+        aboveDistance = distance;
+        abovePreferred = preferred;
+      }
+      continue;
+    }
+    // A line that contains the centre: a strike-through or a circle on it.
+    if (line.top - 1 <= centre && (holding === null || (preferred && !holdingPreferred))) {
+      holding = index;
+      holdingPreferred = preferred;
+    }
+  }
+  return above ?? holding;
+}
