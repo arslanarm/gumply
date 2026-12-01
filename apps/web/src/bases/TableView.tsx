@@ -573,7 +573,6 @@ export function TableView(props: TableViewProps) {
                 renaming={props.renameRowId === row.id}
                 editCol={editRequest?.rowId === row.id ? editRequest.col : null}
                 editSeed={editRequest?.rowId === row.id ? editRequest.seed : undefined}
-                editPointer={editRequest?.rowId === row.id ? editRequest.pointer : undefined}
                 onOpen={openRow}
                 onEditValue={props.onEditValue}
                 onRename={props.onRename}
@@ -1043,8 +1042,8 @@ interface TableRowProps {
   editCol?: number | null;
   /** #7prbquxu phase 3: the character typed to open it (a Select picker's first search letter). */
   editSeed?: string | undefined;
-  /** The editor was opened by a pointer (a click), not by a key. */
-  editPointer?: boolean | undefined;
+  /** The editor was opened without a typed character: a Select starts on the current value. */
+  editStartsAtCurrent?: boolean | undefined;
   /** Open a row's page (`col`: the cell Back returns to, #qchedmun R4). */
   onOpen: (id: string, col?: number) => void;
   onEditValue: (row: BaseRow, column: BaseColumn, value: BaseValue) => Promise<boolean>;
@@ -1085,7 +1084,7 @@ const TableRow = memo(function TableRow(props: TableRowProps) {
             onEditValue={props.onEditValue}
             editRequested={props.editCol === col}
             {...(props.editCol === col && props.editSeed ? { editSeed: props.editSeed } : {})}
-            {...(props.editCol === col && props.editPointer ? { editOpenedByPointer: true } : {})}
+            {...(props.editCol === col && !props.editSeed ? { editStartsAtCurrent: true } : {})}
             {...(props.onRequestEdit ? { onRequestEdit: props.onRequestEdit } : {})}
             {...(props.onSelectCell ? { onSelectCell: props.onSelectCell } : {})}
             {...(props.onTabFromCell ? { onTabFromCell: props.onTabFromCell } : {})}
@@ -1226,8 +1225,8 @@ function ValueCell(props: {
   /** #7prbquxu: the database grid asks this cell's editor to open (Enter, F2, a date typed). */
   editRequested?: boolean;
   editSeed?: string;
-  /** The editor was opened by a click: the Select starts on its value and ignores the click's trailing Enter. */
-  editOpenedByPointer?: boolean;
+  /** The editor was opened without a typed character: the Select starts on its value. */
+  editStartsAtCurrent?: boolean;
   onRequestEdit?: (rowId: string, col: number, pointer?: boolean) => void;
   onSelectCell?: (rowId: string, col: number) => void;
   onTabFromCell?: (rowId: string, col: number, shift: boolean) => void;
@@ -1353,7 +1352,7 @@ function ValueCell(props: {
           settings={select}
           value={value}
           {...(props.editSeed ? { initialQuery: props.editSeed } : {})}
-          {...(props.editOpenedByPointer ? { startAtCurrent: true } : {})}
+          {...(props.editStartsAtCurrent ? { startAtCurrent: true } : {})}
           onChange={(next) => props.onEditValue(row, column, next)}
           onAddOption={(option) => selectActions?.addOption(column.id, option) ?? Promise.resolve()}
           onClose={() => setEditing(false)}

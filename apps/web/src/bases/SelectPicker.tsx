@@ -40,7 +40,7 @@ export function SelectPicker(props: {
   value: BaseValue;
   /** The first typed character, when typing on the active cell opened the picker. */
   initialQuery?: string;
-  /** Opened by a click: start on the cell's current value, so Enter keeps it. */
+  /** Opened without a typed character (a click or a key): start on the cell's current value, so Enter keeps it. */
   startAtCurrent?: boolean;
   onChange: (next: string | string[] | null) => Promise<boolean>;
   /** Add a value to this base's options (its colour is chosen there). */
@@ -50,8 +50,8 @@ export function SelectPicker(props: {
   const t = useT();
   const multi = props.settings.kind === "multiselect";
   const current = selectedValues(props.value);
-  // A picker opened by a click starts on the cell's value, so Enter there keeps it (no extra render).
-  // A Multi-select opens on its first selected value too; Enter there only closes it (see `navigated`).
+  // A picker opened without a typed character (a click or a key) starts on the cell's value, so
+  // Enter there keeps it (no extra render). A Multi-select opens on its first selected value too.
   const startsAtCurrent = props.startAtCurrent === true && (props.initialQuery ?? "").trim() === "";
   const initialHighlight = startsAtCurrent
     ? Math.max(0, props.settings.options.findIndex((option) => option.value === current[0]))
@@ -231,10 +231,10 @@ export function SelectPicker(props: {
           } else if (event.key === "Enter" && !event.ctrlKey && !event.metaKey) {
             // (Ctrl/Cmd+Enter goes on to the cell: it closes the picker and opens the row, #qchedmun R5.)
             event.preventDefault();
-            // A Multi-select opened by a click applies the single-Select rule: Enter right after opening
-            // only closes it, so the click can't add or remove a value (#1.0 hunt finding 1). A deliberate
-            // arrow move or a typed filter opts into picking.
-            if (multi && startsAtCurrent && !navigated && trimmed === "") {
+            // A picker opened without a typed character applies the single-Select rule to Multi too:
+            // Enter right after opening only closes it, so the key or click can't add or remove a value
+            // (#1.0 hunt finding 1). A deliberate arrow move or a typed filter opts into picking.
+            if (startsAtCurrent && !navigated && trimmed === "") {
               props.onClose();
               return;
             }

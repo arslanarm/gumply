@@ -261,14 +261,14 @@ test('a Multi-select opened by a click writes nothing on Enter; an arrow move or
   await settled();
   expect(await read('People/Ann.md')).toBe(MULTI['People/Ann.md']);
 
-  // Click, Enter, Enter: the first closes, the second reopens the editor; still no write.
+  // Click, Enter, Enter, Enter: close, reopen from the keyboard, close again; still no write.
   await open('People/Ann');
   await search.press('Enter');
   await expect(picker).toHaveCount(0);
   await page.keyboard.press('Enter');
   await expect(picker).toBeVisible();
   await expect(search).toBeFocused();
-  await search.press('Escape');
+  await search.press('Enter');
   await expect(picker).toHaveCount(0);
   await settled();
   expect(await read('People/Ann.md')).toBe(MULTI['People/Ann.md']);
@@ -288,7 +288,7 @@ test('a Multi-select opened by a click writes nothing on Enter; an arrow move or
   await page.keyboard.press('Enter');
   await expect(picker).toBeVisible();
   await expect(search).toBeFocused();
-  await search.press('Escape');
+  await search.press('Enter');
   await expect(picker).toHaveCount(0);
   await settled();
   expect(await read('People/Bo.md')).toBe(MULTI['People/Bo.md']);
@@ -307,4 +307,46 @@ test('a Multi-select opened by a click writes nothing on Enter; an arrow move or
   await search.press('Enter');
   await expect.poll(() => read('People/Bo.md')).toContain('Red');
   await search.press('Escape');
+});
+
+test('a single Select reopened from the keyboard writes nothing on Enter, like the click that opened it (finding 1)', async ({ page, request, vault }) => {
+  void vault;
+  await writeVault(request, {
+    'People.base':
+      'gumply:\n  rows: People\nfilters:\n  and:\n    - file.folder == "People"\nproperties:\n  note.status:\n    gumplyType: select\n    gumplyOptions:\n      - value: Busy\n        color: red\n      - value: Free\n        color: green\nviews:\n  - type: table\n    name: Table\n    order:\n      - file.name\n      - status\n',
+    'People/Ann.md': '---\nstatus: Free\n---\nAnn\n',
+  });
+  await openPeople(page, ['Ann']);
+  const picker = page.getByTestId('base-select-picker');
+  const search = page.getByTestId('base-select-search');
+  const mark = '---\nstatus: Free\n---\nAnn\n';
+  const open = async () => {
+    await page.getByTestId('base-row-People/Ann').locator('[data-grid-col]').nth(1).click();
+    await expect(picker).toBeVisible();
+    await expect(search).toBeFocused();
+    // It starts on the cell's value, never option 0.
+    const active = (await search.getAttribute('aria-activedescendant'))!;
+    await expect(page.locator(`[id="${active}"]`)).toHaveText('Free');
+  };
+
+  // Click, Enter: only closes.
+  await open();
+  await search.press('Enter');
+  await expect(picker).toHaveCount(0);
+  await page.waitForTimeout(600);
+  expect(await read('People/Ann.md')).toBe(mark);
+
+  // Click, Enter, Enter, Enter: close, reopen from the keyboard, close; still no write.
+  await open();
+  await search.press('Enter');
+  await expect(picker).toHaveCount(0);
+  await page.keyboard.press('Enter');
+  await expect(picker).toBeVisible();
+  await expect(search).toBeFocused();
+  const active = (await search.getAttribute('aria-activedescendant'))!;
+  await expect(page.locator(`[id="${active}"]`)).toHaveText('Free');
+  await search.press('Enter');
+  await expect(picker).toHaveCount(0);
+  await page.waitForTimeout(600);
+  expect(await read('People/Ann.md')).toBe(mark);
 });
