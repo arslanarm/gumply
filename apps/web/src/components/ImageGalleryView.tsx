@@ -22,6 +22,8 @@ import {
 import { useT } from "../i18n/index.js";
 import { imageBlockRef, moveImageInBlock, removeImageFromBlock } from "../editor/image-blocks/commands.js";
 import { requestImageBlockUpload } from "../editor/image-blocks/upload.js";
+import { handleImageBlockDrop, hasFileDrop, hasImageDrop } from "../editor/image-blocks/drop.js";
+import { ImageBlockPicker } from "./ImageBlockPicker.js";
 import { GALLERY_ATTR } from "../editor/image-blocks/markdown.js";
 import "./image-blocks.css";
 
@@ -43,6 +45,8 @@ export function ImageGalleryView({ node, selected, editor, getPos }: NodeViewPro
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [gridWidth, setGridWidth] = useState(0);
   const [natural, setNatural] = useState<Record<number, { width: number; height: number }>>({});
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [dropTarget, setDropTarget] = useState(false);
   const label = String(node.attrs.label ?? "") || t("imageBlocks.galleryLabel");
 
   // The wall's width drives the column count (2–5), exactly as the Gallery view.
@@ -56,6 +60,41 @@ export function ImageGalleryView({ node, selected, editor, getPos }: NodeViewPro
     observer.observe(frame);
     return () => observer.disconnect();
   }, []);
+
+  // Drop an OS image or a vault image dragged from Gumply onto the block.
+  useEffect(() => {
+    const wrapper = frameRef.current?.closest<HTMLElement>(".image-block-gallery");
+    if (!wrapper) return;
+    const onDragOver = (event: DragEvent) => {
+      if (!hasImageDrop(event.dataTransfer)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+      setDropTarget(true);
+    };
+    const onDragLeave = (event: DragEvent) => {
+      if (event.target === wrapper) setDropTarget(false);
+    };
+    const onDrop = (event: DragEvent) => {
+      setDropTarget(false);
+      const data = event.dataTransfer;
+      const pos = getPos();
+      if (!data || typeof pos !== "number") return;
+      const handled = handleImageBlockDrop(editor, pos, data);
+      if (handled || hasFileDrop(data)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    wrapper.addEventListener("dragover", onDragOver, true);
+    wrapper.addEventListener("dragleave", onDragLeave, true);
+    wrapper.addEventListener("drop", onDrop, true);
+    return () => {
+      wrapper.removeEventListener("dragover", onDragOver, true);
+      wrapper.removeEventListener("dragleave", onDragLeave, true);
+      wrapper.removeEventListener("drop", onDrop, true);
+    };
+  }, [editor, getPos]);
 
   const images = useMemo(() => {
     const list: BlockImage[] = [];
@@ -131,7 +170,7 @@ export function ImageGalleryView({ node, selected, editor, getPos }: NodeViewPro
   return (
     <NodeViewWrapper
       as="div"
-      className={`image-block-gallery${selected ? " is-selected" : ""}`}
+      className={`image-block-gallery${selected ? " is-selected" : ""}${dropTarget ? " is-drop-target" : ""}`}
       data-testid="image-gallery"
       {...{ [GALLERY_ATTR]: "gallery" }}
       data-image-block="gallery"
@@ -140,10 +179,31 @@ export function ImageGalleryView({ node, selected, editor, getPos }: NodeViewPro
       tabIndex={0}
     >
       <div className="gallery-block-toolbar" contentEditable={false}>
-        <button type="button" className="gallery-block-add" data-testid="gallery-add" onMouseDown={(event) => event.preventDefault()} onClick={pick}>
+        <button
+          type="button"
+          className="gallery-block-add"
+          data-testid="gallery-add"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => setPickerOpen(true)}
+        >
           {t("imageBlocks.add")}
         </button>
       </div>
+      {pickerOpen && typeof getPos() === "number" ? (
+        <ImageBlockPicker
+          editor={editor}
+          blockPos={getPos() as number}
+          onUpload={() => {
+            setPickerOpen(false);
+            pick();
+          }}
+          onClose={() => {
+            setPickerOpen(false);
+            selectBlock();
+          }}
+          onError={(message) => env.reportError?.(message)}
+        />
+      ) : null}
       <input
         ref={fileRef}
         className="visually-hidden"
@@ -158,7 +218,7 @@ export function ImageGalleryView({ node, selected, editor, getPos }: NodeViewPro
         }}
       />
       {images.length === 0 ? (
-        <button type="button" className="gallery-block-empty" onMouseDown={(event) => event.preventDefault()} onClick={pick}>
+        <button type="button" className="gallery-block-empty" onMouseDown={(event) => event.preventDefault()} onClick={() => setPickerOpen(true)}>
           {t("imageBlocks.add")}
         </button>
       ) : null}

@@ -26,6 +26,7 @@ import { backgroundWash } from "../lib/page-background.js";
 import { obsidianFileUrl, useFileLinkVersion } from "../lib/file-links.js";
 import { t, useT } from "../i18n/index.js";
 import { errorMessage } from "../lib/errors.js";
+import { VaultImageList } from "./VaultImageList.js";
 
 /** `rgb` triplet variable of a palette colour (gray follows the theme's ink). */
 export const colorRgb = (name: PageColor) => (name === "gray" ? "var(--mono-rgb-100)" : `var(--color-${name}-rgb)`);
@@ -41,9 +42,6 @@ export function backgroundStyle(look: PageLook): CSSProperties | undefined {
 
 /** A colour cover's fill; gray is the theme's ink, so it is kept light. */
 const coverFill = (name: PageColor) => `rgba(${colorRgb(name)}, ${name === "gray" ? 0.22 : 0.55})`;
-
-/** Above this many images the Vault images tab gets a search box. */
-const SEARCH_FROM = 30;
 
 function coverStyle(cover: Cover, position: number): CSSProperties {
   if (cover.kind === "color") return { background: coverFill(cover.name) };
@@ -257,12 +255,6 @@ export function PageCover({ look, pageId, fileLinks, pickerSignal, pickerAnchor 
 
 type Tab = "gallery" | "upload" | "vault" | "link";
 
-/** The images matching the search (name or folder), in the server's order. */
-const shown = (images: VaultImage[], query: string) => {
-  const needle = query.trim().toLowerCase();
-  return needle ? images.filter((item) => item.path.toLowerCase().includes(needle)) : images;
-};
-
 interface CoverPickerProps {
   /** The picker opens under this control, kept inside the content area. */
   anchor: HTMLElement | null;
@@ -434,42 +426,13 @@ function CoverPicker({ anchor, container, current, onPick, onClose, onError }: C
           <p className="cover-picker-note">{t("cover.uploadHint")}</p>
         </div>
       ) : tab === "vault" ? (
-        <div className="cover-picker-body">
-          {images !== null && images.length > SEARCH_FROM ? (
-            <input
-              className="cover-picker-input cover-vault-search"
-              data-testid="cover-vault-search"
-              type="search"
-              value={query}
-              placeholder={t("cover.searchImages")}
-              aria-label={t("cover.searchImages")}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          ) : null}
-          {images === null ? null : images.length === 0 ? (
-            <p className="cover-picker-note">{t("cover.noImages")}</p>
-          ) : shown(images, query).length === 0 ? (
-            <p className="cover-picker-note" data-testid="cover-vault-no-match">
-              {t("cover.noMatch", { query: query.trim() })}
-            </p>
-          ) : (
-            <div className="cover-vault-grid">
-              {shown(images, query).map((item) => (
-                <button
-                  key={item.path}
-                  type="button"
-                  className="cover-vault-item"
-                  data-testid={`cover-vault-${item.path}`}
-                  aria-label={item.path}
-                  data-tooltip={item.path}
-                  onClick={() => onPick({ kind: "image", link: item.path })}
-                >
-                  <img src={fileUrl(item.path)} alt="" loading="lazy" />
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        <VaultImageList
+          images={images}
+          query={query}
+          onQuery={setQuery}
+          prefix="cover-vault"
+          onChoose={(item) => onPick({ kind: "image", link: item.path })}
+        />
       ) : (
         <form
           className="cover-picker-body"

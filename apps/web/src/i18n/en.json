@@ -863,7 +863,9 @@
     "remove": "Remove image",
     "moveEarlier": "Move earlier",
     "moveLater": "Move later",
-    "empty": "No images yet"
+    "empty": "No images yet",
+    "addSelected": "Add selected",
+    "uploadFromComputer": "Upload from computer…"
   },
   "imageViewer": {
     "label": "Image: {{name}}",

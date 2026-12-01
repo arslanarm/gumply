@@ -6,7 +6,10 @@
  */
 import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
 import { NodeSelection, Selection, type EditorState, type Transaction } from "@tiptap/pm/state";
+import type { VaultImage } from "@gumply/core";
 import type { BlockRef } from "../../lib/blocks.js";
+import { hrefForAttachment } from "../../lib/attachment-links.js";
+import { fileNameWithoutExtension } from "../../lib/files.js";
 
 export type ImageTurnKind = "gallery" | "carousel" | "images";
 
@@ -151,11 +154,31 @@ export function insertEmptyImageBlock(state: EditorState, kind: "gallery" | "car
 
 /** The block with one more image at the end; the source is dropped (canonical write). */
 export function addImageToBlock(state: EditorState, block: BlockRef, image: PMNode): Transaction | null {
+  return appendImagesToBlock(state, block, [image]);
+}
+
+/** The block with `images` appended in one transaction (one undo step). */
+export function appendImagesToBlock(state: EditorState, block: BlockRef, images: PMNode[]): Transaction | null {
+  if (images.length === 0) return null;
   const children: PMNode[] = [];
   block.node.forEach((child) => children.push(child));
-  children.push(image);
+  children.push(...images);
   const tr = state.tr.replaceWith(block.from, block.to, block.node.type.create({ ...block.node.attrs, source: null }, children));
+  tr.setSelection(NodeSelection.create(tr.doc, block.from));
   return tr;
+}
+
+/** The image node for a vault file, by reference (no copy and no upload). */
+export function imageNodeForVaultImage(state: EditorState, image: VaultImage): PMNode | null {
+  const type = state.schema.nodes.image;
+  if (!type) return null;
+  return type.create({ src: hrefForAttachment(image.path), alt: fileNameWithoutExtension(image.name) });
+}
+
+/** Append vault images by reference in one transaction (one undo step). */
+export function appendVaultImagesToBlock(state: EditorState, block: BlockRef, images: readonly VaultImage[]): Transaction | null {
+  const nodes = images.map((image) => imageNodeForVaultImage(state, image)).filter((node): node is PMNode => node !== null);
+  return appendImagesToBlock(state, block, nodes);
 }
 
 /** Remove the image at `index`; the last image leaves the block empty, keeping its label. */

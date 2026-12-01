@@ -12,6 +12,9 @@ import { useT } from "../i18n/index.js";
 import { GALLERY_ATTR } from "../editor/image-blocks/markdown.js";
 import { imageBlockRef, moveImageInBlock, removeImageFromBlock } from "../editor/image-blocks/commands.js";
 import { requestImageBlockUpload } from "../editor/image-blocks/upload.js";
+import { handleImageBlockDrop, hasFileDrop, hasImageDrop } from "../editor/image-blocks/drop.js";
+import { useWikiLinkEnvironment } from "../editor/wikilink/link-store.js";
+import { ImageBlockPicker } from "./ImageBlockPicker.js";
 import "./image-blocks.css";
 
 function reducedMotion(): boolean {
@@ -20,9 +23,12 @@ function reducedMotion(): boolean {
 
 export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewProps) {
   const t = useT();
+  const env = useWikiLinkEnvironment();
   const frameRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [index, setIndex] = useState(0);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [dropTarget, setDropTarget] = useState(false);
   const indexRef = useRef(0);
   indexRef.current = index;
   // A programmatic scroll's intermediate positions must not move the counter back.
@@ -31,6 +37,41 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
   const activeRef = useRef(false);
   const count = node.childCount;
   const label = String(node.attrs.label ?? "") || t("imageBlocks.carouselLabel");
+
+  // Drop an OS image or a vault image dragged from Gumply onto the carousel.
+  useEffect(() => {
+    const wrapper = frameRef.current?.closest<HTMLElement>(".image-block-carousel");
+    if (!wrapper) return;
+    const onDragOver = (event: DragEvent) => {
+      if (!hasImageDrop(event.dataTransfer)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+      setDropTarget(true);
+    };
+    const onDragLeave = (event: DragEvent) => {
+      if (event.target === wrapper) setDropTarget(false);
+    };
+    const onDrop = (event: DragEvent) => {
+      setDropTarget(false);
+      const data = event.dataTransfer;
+      const pos = getPos();
+      if (!data || typeof pos !== "number") return;
+      const handled = handleImageBlockDrop(editor, pos, data);
+      if (handled || hasFileDrop(data)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    wrapper.addEventListener("dragover", onDragOver, true);
+    wrapper.addEventListener("dragleave", onDragLeave, true);
+    wrapper.addEventListener("drop", onDrop, true);
+    return () => {
+      wrapper.removeEventListener("dragover", onDragOver, true);
+      wrapper.removeEventListener("dragleave", onDragLeave, true);
+      wrapper.removeEventListener("drop", onDrop, true);
+    };
+  }, [editor, getPos]);
 
   const track = useCallback(
     () => frameRef.current?.querySelector<HTMLElement>("[data-node-view-content]") ?? null,
@@ -180,7 +221,7 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
   return (
     <NodeViewWrapper
       as="div"
-      className={`image-block-carousel${selected ? " is-selected" : ""}`}
+      className={`image-block-carousel${selected ? " is-selected" : ""}${dropTarget ? " is-drop-target" : ""}`}
       data-testid="image-carousel"
       {...{ [GALLERY_ATTR]: "carousel" }}
       data-image-block="carousel"
@@ -192,9 +233,30 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
       }}
     >
       <div className="carousel-toolbar" contentEditable={false}>
-        <button type="button" className="carousel-add" data-testid="carousel-add" onMouseDown={(event) => event.preventDefault()} onClick={pick}>
+        <button
+          type="button"
+          className="carousel-add"
+          data-testid="carousel-add"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => setPickerOpen(true)}
+        >
           {t("imageBlocks.add")}
         </button>
+        {pickerOpen && typeof getPos() === "number" ? (
+          <ImageBlockPicker
+            editor={editor}
+            blockPos={getPos() as number}
+            onUpload={() => {
+              setPickerOpen(false);
+              pick();
+            }}
+            onClose={() => {
+              setPickerOpen(false);
+              selectBlock();
+            }}
+            onError={(message) => env.reportError?.(message)}
+          />
+        ) : null}
         <input
           ref={fileRef}
           className="visually-hidden"
