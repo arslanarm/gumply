@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { inkHexTone } from "../src/board/colors.js";
 import {
   addRecentPenColor,
   DEFAULT_PEN_WIDTH,
@@ -103,5 +104,14 @@ describe("recent custom pen colours", () => {
     expect(recentPenColors(["#ABC", "#aabbcc", "nope", "#000", null])).toEqual(["#aabbcc", "#000000"]);
     expect(recentPenColors("#abc")).toEqual([]);
     expect(recentPenColors(Array.from({ length: 10 }, (_, index) => `#00000${index}`))).toHaveLength(6);
+  });
+
+  it("only extreme hexes ask for a contrasting display halo", () => {
+    expect(inkHexTone("#000000")).toBe("dark");
+    expect(inkHexTone("#1a1a1a")).toBe("dark");
+    expect(inkHexTone("#ffffff")).toBe("light");
+    expect(inkHexTone("#fafafa")).toBe("light");
+    expect(inkHexTone("#12ab34")).toBeNull();
+    expect(inkHexTone("1")).toBeNull();
   });
 });

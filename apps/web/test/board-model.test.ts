@@ -113,6 +113,23 @@ describe("factories", () => {
     expect(ink.gumply).toMatchObject({ kind: "ink", width: 8 });
   });
 
+  it("round-trips a custom hex ink colour in the canvas file", () => {
+    const b = addNodes([
+      createInk(
+        [
+          [0, 0, 0.5],
+          [10, 10, 0.5],
+        ],
+        4,
+        "#12ab34",
+      ) as CanvasNode,
+    ]);
+    const text = serializeCanvas(b);
+    expect(text).toContain('"color":"#12ab34"');
+    expect(parseCanvas(text).nodes[0]?.color).toBe("#12ab34");
+    expect(serializeCanvas(parseCanvas(text))).toBe(text);
+  });
+
   it("round-trips new nodes through the canvas format", () => {
     const b = addNodes([createSticky({ x: 0, y: 0, width: 200, height: 200 }, "1", "Hi [[Alice]]")]);
     expect(parseCanvas(serializeCanvas(b))).toEqual(b);

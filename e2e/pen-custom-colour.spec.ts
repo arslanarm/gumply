@@ -97,7 +97,7 @@ test("a very dark custom hex stays visible in dark theme", async ({ page, vault 
   });
   await drawOnLayer(page, layer);
   const stroke = page.getByTestId("page-ink-stroke");
-  await expect(stroke).toHaveClass(/is-custom/);
+  await expect(stroke).toHaveClass(/ink-dark-hex/);
   // The stored hex is unchanged; the halo is display only.
   await expect(stroke).toHaveAttribute("data-color", "#000000");
   const filter = await stroke.evaluate((element) => getComputedStyle(element).filter);

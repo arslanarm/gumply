@@ -110,7 +110,7 @@ import {
 } from "./model.js";
 import { NODE_TYPES } from "./nodes.js";
 import { addRecentPenColor, loadPenPref, normalizePenHex, PEN_WIDTHS, PEN_WIDTH_KEYS, savePenPref, type PenPref } from "./pen.js";
-import { isHexColor, solidColor } from "./colors.js";
+import { inkHexClass, solidColor } from "./colors.js";
 import { CustomColorSwatch, Palette, Swatch } from "./Swatch.js";
 import { t, useT } from "../i18n/index.js";
 import { describeNode, nextInOrder, readingOrder } from "./a11y.js";
@@ -2415,7 +2415,7 @@ function BoardCanvas(props: BoardEditorProps) {
                 />
               ) : null}
               {stroke ? (
-                <svg className={`board-live-ink${isHexColor(pen.color) ? " is-custom" : ""}`} width="100%" height="100%" style={{ color: solidColor(pen.color) }}>
+                <svg className={`board-live-ink${inkHexClass(pen.color)}`} width="100%" height="100%" style={{ color: solidColor(pen.color) }}>
                   <path d={inkPath(stroke.client, pen.width * flow.getZoom(), false)} />
                 </svg>
               ) : null}

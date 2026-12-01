@@ -23,7 +23,7 @@ import {
 } from "@gumply/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../api/client.js";
-import { isHexColor, PALETTE } from "../board/colors.js";
+import { inkHexClass, PALETTE } from "../board/colors.js";
 import { BoardIcon } from "../board/icons.js";
 import { CustomColorSwatch } from "../board/Swatch.js";
 import { addRecentPenColor, loadPenPref, normalizePenHex, PEN_WIDTHS, PEN_WIDTH_KEYS, savePenPref, type PenPref } from "../board/pen.js";
@@ -986,7 +986,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
                 strokeLinejoin: "round" as const,
                 "data-testid": "page-ink-shape",
                 "data-shape": stroke.shape,
-                className: isHexColor(stroke.color) ? "page-ink-shape is-custom" : "page-ink-shape",
+                className: `page-ink-shape${inkHexClass(stroke.color)}`,
                 "data-color": stroke.color ?? "default",
               };
               return (
@@ -1009,7 +1009,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
                 <path
                   d={paths.get(stroke.id) ?? ""}
                   fill={inkColor(stroke.color)}
-                  className={isHexColor(stroke.color) ? "page-ink-stroke is-custom" : "page-ink-stroke"}
+                  className={`page-ink-stroke${inkHexClass(stroke.color)}`}
                   data-testid="page-ink-stroke"
                   data-color={stroke.color ?? "default"}
                 />
@@ -1024,7 +1024,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
                 : shapePoints(pageInkShapeOutline(shapeKind, shapeBounds(shapeDraft)));
             const color = inkColor(pen.color);
             const common = { stroke: color, strokeWidth: pen.width, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
-            const liveClass = isHexColor(pen.color) ? "page-ink-live is-custom" : "page-ink-live";
+            const liveClass = `page-ink-live${inkHexClass(pen.color)}`;
             return shapeKind === "line" ? (
               <polyline points={points} fill="none" className={liveClass} {...common} />
             ) : (
@@ -1035,7 +1035,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
             <path
               d={inkPathFn(live, pen.width, false)}
               fill={inkColor(pen.color)}
-              className={isHexColor(pen.color) ? "page-ink-live is-custom" : "page-ink-live"}
+              className={`page-ink-live${inkHexClass(pen.color)}`}
             />
           ) : null}
         </svg>

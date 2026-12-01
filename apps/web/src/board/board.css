@@ -363,13 +363,13 @@
 /* #yydg5ysh: a custom hex is drawn as chosen, so a very dark (or very light)
    hex gets a halo that keeps it visible on the board. Display only; the stored
    hex is unchanged. */
-:root[data-theme="dark"] .board-ink.is-custom path,
-:root[data-theme="dark"] .board-live-ink.is-custom path {
+:root[data-theme="dark"] .board-ink.ink-dark-hex path,
+:root[data-theme="dark"] .board-live-ink.ink-dark-hex path {
   filter: drop-shadow(0 0 1.2px rgb(255 255 255 / 80%));
 }
 
-:root[data-theme="light"] .board-ink.is-custom path,
-:root[data-theme="light"] .board-live-ink.is-custom path {
+:root[data-theme="light"] .board-ink.ink-light-hex path,
+:root[data-theme="light"] .board-live-ink.ink-light-hex path {
   filter: drop-shadow(0 0 1px rgb(0 0 0 / 55%));
 }
 
