@@ -52,8 +52,8 @@ Your notes are plain files in a folder you choose (your *vault*). You can read a
 | Image, file | `![pic](attachments/pic.png)`, `[report.pdf](attachments/report.pdf)`, relative to the page's own folder (`../attachments/pic.png` one level down); spaces written as `%20`. Obsidian's `![[pic.png]]` is read and kept |
 | Callout | `> [!tip] Title` and `> text` lines |
 | Toggle | `> [!note]- Title` (starts closed) or `> [!note]+ Title` (starts open) |
-| Text colour | `<span style="color: var(--color-red);">text</span>` |
-| Background colour | `<span style="background-color: rgba(var(--color-red-rgb), 0.2);">text</span>` |
+| Text colour | `<span style="color: var(--color-red);">text</span>`; a custom colour is `<span style="color: #rrggbb;">text</span>` (lowercase), and stays the same in light and dark themes |
+| Background colour | `<span style="background-color: rgba(var(--color-red-rgb), 0.2);">text</span>`; a custom colour is `<span style="background-color: rgba(r, g, b, 0.2);">text</span>` |
 | Highlight | `==text==` |
 | Spoiler | `\|\|hidden text\|\|` (an inline pair of pipes around the words; a literal pair in plain text stays text; inside a table cell Gumply writes the pipes escaped) |
 | Columns | `:::: {.columns}`, then each column as `::: {.column}` … `:::`, then `::::` |

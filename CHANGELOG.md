@@ -2,6 +2,22 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.0.0-rc.6: any text colour, safer galleries, Unpin all (2026-12-01)
+
+The sixth release candidate for Gumply 1.0.
+
+**New**
+- **Any colour for text and backgrounds.** The colour menu keeps the preset colours and adds **Custom colour…** with a short row of recent colours, like the pen. A custom colour is written as plain HTML that Obsidian also shows (`<span style="color: #rrggbb;">`), and stays the same in light and dark themes.
+- **Unpin all on the graph.** When pages are pinned, the graph's toolbar shows an **Unpin all (N)** button; Undo brings the pins back. The graph toolbar now fits every window width from 400 px up, in English and Russian.
+
+**Fixed**
+- **Adding a gallery or carousel never deletes anything.** Typing `/gallery` or `/carousel` inside columns replaced the whole column row, and after text, in a list or in a quote it removed that text or block. Now the block goes into the column, splits a line at the cursor, or goes right after the list, quote or callout, and it is still a gallery after a reload. A gallery written directly inside a column is now read as a gallery.
+- **Typing in Japanese, Chinese or Korean on a selected gallery or carousel** lands after the block, and a cancelled composition leaves nothing behind.
+- **Retry after a refused save** never writes an older copy of the page and shows "Saved"; the error stays until the newest text can be saved.
+
+**Quality**
+- Typecheck clean; 2,980 unit tests, 32 desktop tests (12 skipped) and all 1,244 end-to-end tests pass.
+
 ## 1.0.0-rc.5: safer formatting and safer image blocks (2026-12-01)
 
 The fifth release candidate for Gumply 1.0. It fixes what the careful test of rc.4 found.
