@@ -138,22 +138,27 @@ export function refuseLoneSurrogate(text: string): void {
   if (hasLoneSurrogate(text)) throw new Error("Refusing to save a lone surrogate");
 }
 
-/** Whether serialized output has half of a surrogate pair (a destroyed astral character). */
+/**
+ * Whether serialized output has half of a surrogate pair (a destroyed astral character). This and
+ * `stripFlankedMarksForAstral` are the only astral checks; both compare code points, never UTF-16
+ * units, so a pair is recognised and a lone half is caught.
+ */
 export function hasLoneSurrogate(text: string): boolean {
   return /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text);
 }
 
 /**
- * Last-resort safety net: drop every flanked mark in blocks holding an astral character (or in
- * the whole doc when `all`), so no delimiter trim can split a surrogate pair. Used only when the
- * serialized output already contains a lone surrogate.
+ * Safety net: drop every flanked mark in blocks holding an astral character, so no delimiter trim
+ * can split a surrogate pair. Used only when the serialized output already contains a lone
+ * surrogate; if it still does after this pass, the save is refused (never strip the whole page).
  */
-export function stripFlankedMarksForAstral(doc: PMNode, all = false): PMNode {
+export function stripFlankedMarksForAstral(doc: PMNode): PMNode {
   const run = (node: PMNode): { node: PMNode; changed: boolean } => {
     if (node.isText) return { node, changed: false };
     const children: PMNode[] = [];
     let changed = false;
-    const astral = all || [...(node.textContent ?? "")].some((char) => char.codePointAt(0)! > 0xffff);
+    // Astral checks live here and in hasLoneSurrogate; every comparison is by code point.
+    const astral = [...(node.textContent ?? "")].some((char) => char.codePointAt(0)! > 0xffff);
     node.forEach((child) => {
       if (child.isText) {
         if (!astral || !child.marks.some((mark) => FLANKED_MARKS.has(mark.type.name))) {

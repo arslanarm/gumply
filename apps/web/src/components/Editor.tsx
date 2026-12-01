@@ -247,10 +247,10 @@ function readMarkdown(editor: TipTapEditor): string {
   let markdown = serializer
     ? serializer.serialize(sanitizeMarksForMarkdown(editor.state.doc))
     : storage.markdown?.getMarkdown?.() ?? "";
-  // #tzw8mjnd safety net: no flanking gap may ever leave half a surrogate pair (a destroyed emoji).
+  // #tzw8mjnd safety net: no flanking gap may ever leave half a surrogate pair. One per-paragraph
+  // pass, composed with the mark drops; if that does not fix it, the save callback refuses to write.
   if (serializer && hasLoneSurrogate(markdown)) {
-    markdown = serializer.serialize(stripFlankedMarksForAstral(editor.state.doc));
-    if (hasLoneSurrogate(markdown)) markdown = serializer.serialize(stripFlankedMarksForAstral(editor.state.doc, true));
+    markdown = serializer.serialize(stripFlankedMarksForAstral(sanitizeMarksForMarkdown(editor.state.doc)));
   }
   return restoreSliceEscapes(normalizeEditorMarkdown(markdown));
 }
