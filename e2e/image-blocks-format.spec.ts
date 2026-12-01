@@ -112,18 +112,20 @@ test.describe('image blocks: structural changes stay out (format v1.5)', () => {
     expect(text).toContain(GALLERY);
   });
 
-  test('dragging an image out of the block keeps one gallery and moves the image out', async ({ page, request, vault }) => {
+  test('dragging a single image out cannot split the block (v1 leaves it in)', async ({ page, request, vault }) => {
     void vault;
     const body = await open(page, request);
     const gallery = body.locator('[data-gumply-image-block="gallery"]');
-    await gallery.locator('[data-testid="image-block"]').first().dragTo(body.getByText('Text after.', { exact: true }));
+    // plan/image-blocks §4 defers dragging one image out of a block; the drag
+    // must not split it into two callouts or lose an image.
+    await gallery.locator('[draggable="true"]').first().dragTo(body.getByText('Text after.', { exact: true }));
+    await body.getByText('Text after.', { exact: true }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' X');
     await saved(page);
     const text = await fs.readFile(file(), 'utf8');
     expect(text.match(/> \[!gallery/g)?.length).toBe(1);
-    expect(text).not.toMatch(/ZZZ/);
-    expect(text).toContain('Text after.');
-    // The gallery now holds the two remaining images; the dragged one is outside.
-    expect(text).toMatch(/> \[!gallery[^\n]*\n(?:> .*\n)*> !\[\[b\.png/);
-    expect(text).toMatch(/\n!\[\[a\.png\]\]\n/);
+    expect(text).toContain(GALLERY);
+    expect(text).toContain('Text after. X');
   });
 });
