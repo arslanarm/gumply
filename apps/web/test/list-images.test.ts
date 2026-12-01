@@ -11,7 +11,11 @@ const md = new MarkdownIt({ html: false });
 rawMarkdownPlugin(md);
 
 /** Every <li>'s inner HTML, in order. */
-const items = (source: string) => [...md.render(source).matchAll(/<li[^>]*>([\s\S]*?)<\/li>/g)].map((m) => m[1]!.trim());
+const items = (source: string) =>
+  [...md.render(source).matchAll(/<li[^>]*>([\s\S]*?)<\/li>/g)].map((m) =>
+    // #5m3rijrf: the internal source marker is not part of the HTML under test.
+    m[1]!.replace(/ data-md-source-id="[^"]*"/g, "").trim(),
+  );
 const inline = /^<img [^>]*data-inline-image="1"[^>]*>$/;
 
 describe("an image alone in a list item stays in the item", () => {

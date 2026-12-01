@@ -29,6 +29,7 @@ import {
   type CalloutFold,
 } from "./types.js";
 import { t } from "../../i18n/index.js";
+import { withoutBlockSourceMarkers } from "../raw-markdown/block-source.js";
 
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
@@ -292,7 +293,9 @@ function keptSource(editor: Editor | undefined, node: PMNode): string | null {
     if (cache.size > 500) cache.clear();
     cache.set(source, parsed);
   }
-  return parsed && parsed.eq(node) ? source : null;
+  // The editor's blocks carry the parse's source markers; a fresh parse of the stored source has
+  // new ones (#5m3rijrf). The marker is bookkeeping, not content, so compare without it.
+  return parsed && withoutBlockSourceMarkers(parsed).eq(withoutBlockSourceMarkers(node)) ? source : null;
 }
 
 // ---------- node view ----------

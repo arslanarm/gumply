@@ -17,6 +17,9 @@ import { rawMarkdownPlugin } from "../src/editor/raw-markdown/markdown-plugin.js
 const md = new MarkdownIt({ html: false });
 rawMarkdownPlugin(md);
 
+/** Rendered HTML without the internal #5m3rijrf block source marker. */
+const render = (markdown: string) => md.render(markdown).replace(/ data-md-source-id="[^"]*"/g, "");
+
 const decode = (value: string) =>
   value.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
@@ -44,7 +47,7 @@ describe("callout Markdown → editor HTML (D29)", () => {
   });
 
   it("splits the title line from a body in the same paragraph", () => {
-    const html = md.render("> [!tip] Use **this**\n> Body *text*");
+    const html = render("> [!tip] Use **this**\n> Body *text*");
     expect(html).toMatch(/<div data-callout-title="">Use <strong>this<\/strong><\/div>/);
     expect(html).toMatch(/<p>Body <em>text<\/em><\/p>/);
   });
@@ -72,7 +75,7 @@ describe("callout Markdown → editor HTML (D29)", () => {
 
   it("parses code blocks, lists and quotes in the body", () => {
     const source = "> [!example] Code\n> ```js\n> const a = 1;\n> ```\n> - one\n> - two";
-    const html = md.render(source);
+    const html = render(source);
     expect(html).toContain('<code class="language-js">const a = 1;');
     expect(html).toContain("<li>one</li>");
     expect(callouts(source)[0]?.source).toBe(source);

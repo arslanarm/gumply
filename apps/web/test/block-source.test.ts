@@ -1,6 +1,6 @@
 import { Fragment, Schema, Slice } from "@tiptap/pm/model";
 import { describe, expect, it } from "vitest";
-import { keptBlockSource, protectSliceEscapes, registerBlockSources, restoreSliceEscapes, stripBlockSourceMarkers } from "../src/editor/raw-markdown/block-source.js";
+import { keptBlockSource, protectSliceEscapes, registerBlockSources, restoreSliceEscapes, stripBlockSourceMarkers, withoutBlockSourceMarkers } from "../src/editor/raw-markdown/block-source.js";
 import { normalizeEditorMarkdown } from "../src/lib/markdown.js";
 
 const schema = new Schema({
@@ -17,6 +17,18 @@ const schema = new Schema({
       content: "inline*",
       attrs: { level: { default: 1 }, blockSourceId: { default: null } },
       toDOM: () => ["h1", 0],
+    },
+    blockquote: { group: "block", content: "block+", toDOM: () => ["blockquote", 0] },
+    bulletList: { group: "block", content: "(listItem | taskItem)+", toDOM: () => ["ul", 0] },
+    listItem: {
+      content: "block+",
+      attrs: { blockSourceId: { default: null } },
+      toDOM: () => ["li", 0],
+    },
+    taskItem: {
+      content: "block+",
+      attrs: { blockSourceId: { default: null } },
+      toDOM: () => ["li", 0],
     },
     text: { group: "inline" },
     wikiLink: { inline: true, group: "inline", atom: true, attrs: { target: { default: "" } }, toDOM: () => ["wiki-link"] },
@@ -171,5 +183,79 @@ describe("untouched blocks keep their source (#2e82b7a7)", () => {
     const reference = schema.node("paragraph", { blockSourceId: "1:0" }, [schema.text("x", [link])]);
     registerBlockSources(schema.node("doc", null, [reference]), [{ kind: "paragraph", source: "[x][r1]", text: "x", generation: 1 }]);
     expect(keptBlockSource(reference)).toBeNull();
+  });
+});
+
+describe("nested blocks keep their source (#5m3rijrf)", () => {
+  const quote = (...nodes: ReturnType<typeof paragraph>[]) => schema.node("blockquote", null, nodes);
+  const listItem = (child: ReturnType<typeof paragraph>, id: string | null = null, task = false) =>
+    schema.node(task ? "taskItem" : "listItem", { blockSourceId: id }, [child]);
+  const list = (...items: ReturnType<typeof listItem>[]) => schema.node("bulletList", null, items);
+
+  it("registers a paragraph inside a blockquote by its own marker", () => {
+    const inner = paragraph("__bold__", 1);
+    const before = paragraph("before", 0);
+    registerBlockSources(doc(before, quote(inner)), [
+      { kind: "paragraph", source: "before", text: "before", generation: 1 },
+      { kind: "paragraph", source: "__bold__", text: "__bold__", generation: 1 },
+    ]);
+    expect(keptBlockSource(inner)).toBe("__bold__");
+    expect(keptBlockSource(before)).toBe("before");
+  });
+
+  it("pairs a tight item's <li> marker with its first child paragraph", () => {
+    const item = listItem(paragraph("_x_", null), "1:1");
+    registerBlockSources(doc(paragraph("a", 0), list(item)), [
+      { kind: "paragraph", source: "a", text: "a", generation: 1 },
+      { kind: "paragraph", source: "_x_", text: "_x_", generation: 1 },
+    ]);
+    expect(keptBlockSource(item.firstChild!)).toBe("_x_");
+  });
+
+  it("pairs a to-do item's marker (its text has no checkbox)", () => {
+    const item = listItem(paragraph("todo", null), "1:0", true);
+    registerBlockSources(doc(list(item)), [{ kind: "paragraph", source: "todo", text: "todo", generation: 1 }]);
+    expect(keptBlockSource(item.firstChild!)).toBe("todo");
+  });
+
+  it("registers nothing when an <li> marker's first child is not a paragraph", () => {
+    const item = schema.node("listItem", { blockSourceId: "1:0" }, [heading("h", null)]);
+    const other = paragraph("a", 1);
+    registerBlockSources(doc(other, list(item as never)), [
+      { kind: "paragraph", source: "a", text: "a", generation: 1 },
+      { kind: "paragraph", source: "h", text: "h", generation: 1 },
+    ]);
+    expect(keptBlockSource(other)).toBeNull();
+  });
+
+  it("registers nothing when a top-level and a nested block claim one slice", () => {
+    const outer = paragraph("a", 0);
+    const inner = paragraph("a", 0);
+    registerBlockSources(doc(outer, quote(inner)), [{ kind: "paragraph", source: "a", text: "a", generation: 1 }]);
+    expect(keptBlockSource(outer)).toBeNull();
+    expect(keptBlockSource(inner)).toBeNull();
+  });
+
+  it("skips an empty first paragraph but keeps the other pairs", () => {
+    const empty = schema.node("paragraph", { blockSourceId: null }, []);
+    const item = listItem(empty as ReturnType<typeof paragraph>, "1:0");
+    const sibling = paragraph("kept", 1);
+    registerBlockSources(doc(list(item), sibling), [
+      { kind: "paragraph", source: "", text: "", generation: 1 },
+      { kind: "paragraph", source: "kept", text: "kept", generation: 1 },
+    ]);
+    expect(keptBlockSource(sibling)).toBe("kept");
+  });
+});
+
+describe("the source marker is bookkeeping, not content (#5m3rijrf)", () => {
+  it("clears it at every depth, so a fresh parse equals the editor's nodes", () => {
+    const inner = paragraph("a", 0);
+    const item = schema.node("listItem", { blockSourceId: "1:0" }, [inner]);
+    const list = schema.node("bulletList", null, [item]);
+    const withMarkers = schema.node("doc", null, [list]);
+    const first = withoutBlockSourceMarkers(withMarkers);
+    const second = withoutBlockSourceMarkers(schema.node("doc", null, [schema.node("bulletList", null, [schema.node("listItem", { blockSourceId: "2:0" }, [paragraph("a", null)])])]));
+    expect(first.eq(second)).toBe(true);
   });
 });

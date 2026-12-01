@@ -441,6 +441,63 @@ test('a run of two empty lines becomes three after inserting one and reloading (
   expect(empties).toBe(3);
 });
 
+// #5m3rijrf: a block nested in a quote, list item or callout keeps its own bytes when a *different*
+// block is edited. These are the non-canonical inline forms the top-level fix already covers; on
+// main 17d912d6 nested blocks are still re-serialised on every save.
+const NESTED: Record<string, string> = {
+  'angle autolink in a quote': '> **<https://x.com>**\n\nTarget paragraph.\n',
+  'underscore emphasis in a quote': '> __bold__ and _italic_ and *starred*\n\nTarget paragraph.\n',
+  'escapes in a quote': '> a\\,b and \\$5 and snake_case\n\nTarget paragraph.\n',
+  'tight bullet item': '- __bold__ item\n- _italic_ item\n\nTarget paragraph.\n',
+  'task item': '- [ ] __bold__ todo\n- [x] _done_\n\nTarget paragraph.\n',
+  'ordered item': '1. __bold__ one\n2. _italic_ two\n\nTarget paragraph.\n',
+  'loose item with two paragraphs': '- first\n\n  __bold__ second\n\nTarget paragraph.\n',
+  'two paragraphs in a quote': '> first paragraph\n>\n> __bold__ second\n\nTarget paragraph.\n',
+  'nested quote written >>': '> outer\n>> __bold__ inner\n\nTarget paragraph.\n',
+  'angle autolink in a callout': '> [!note] Note\n> __bold__ body\n\nTarget paragraph.\n',
+  'mixed nested note': '> __bold__ quote\n\n- _italic_ item\n- [ ] **<https://x.com>** todo\n\n> [!tip] Tip\n> a\\,b body\n\nTarget paragraph.\n',
+  'tight item with a fence and two hidden paragraphs': '- **same** text\n  ```\n  x\n  ```\n  same text\n\nTarget paragraph.\n',
+  'realistic nested note': '> __bold__ quote\n> second quote line\n>\n> **<https://x.com>** last\n\n- _italic_ one\n- normal two\n- [ ] __bold__ todo\n- [x] _done_ todo\n\n1. first ordered\n2. __bold__ second\n\n- loose first\n\n  __bold__ loose second\n\n> [!note] Note\n> __bold__ body\n>\n> a\\,b sibling\n\n## Heading\n\nTarget paragraph.\n',
+};
+
+test.describe('nested blocks keep their own bytes (#5m3rijrf)', () => {
+  for (const [name, text] of Object.entries(NESTED)) {
+    test(name, async ({ page, request, vault }) => {
+      void vault;
+      await open(page, request, text);
+      await editTarget(page);
+      expect(await fs.readFile(file(), 'utf8')).toBe(text.replace('Target paragraph.', 'Target paragraph. X'));
+    });
+  }
+
+  test('editing one paragraph in a quote leaves its sibling byte-identical', async ({ page, request, vault }) => {
+    void vault;
+    const text = '> __bold__ untouched\n>\n> Target paragraph.\n';
+    await open(page, request, text);
+    await editTarget(page);
+    expect(await fs.readFile(file(), 'utf8')).toBe(text.replace('Target paragraph.', 'Target paragraph. X'));
+  });
+
+  test('editing one callout body paragraph leaves its sibling byte-identical', async ({ page, request, vault }) => {
+    void vault;
+    const text = '> [!note] Note\n> __bold__ untouched\n>\n> Target paragraph.\n';
+    await open(page, request, text);
+    await editTarget(page);
+    expect(await fs.readFile(file(), 'utf8')).toBe(text.replace('Target paragraph.', 'Target paragraph. X'));
+  });
+
+  test('editing one list item leaves the other items byte-identical', async ({ page, request, vault }) => {
+    void vault;
+    const text = '- __bold__ first\n- _italic_ second\n\nTarget paragraph.\n';
+    await open(page, request, text);
+    await page.getByTestId('editor-content').getByText('italic second', { exact: true }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' X');
+    await saved(page);
+    expect(await fs.readFile(file(), 'utf8')).toBe(text.replace('_italic_ second', '*italic* second X'));
+  });
+});
+
 // #hk7x32zt (findings 2 and 5): one block whose text doesn't survive the HTML parse (a double space,
 // a tab) must not switch byte safety off for the rest of the page, and the last paragraph's trailing
 // spaces stay. On 17d912d6 the all-or-nothing registration drops every slice and all of them rewrite.
