@@ -106,14 +106,9 @@ export function addImageToBlock(state: EditorState, block: BlockRef, image: PMNo
   return tr;
 }
 
-/** Remove the image at `index`; the last image dissolves the block to a paragraph. */
+/** Remove the image at `index`; the last image leaves the block empty, keeping its label. */
 export function removeImageFromBlock(state: EditorState, block: BlockRef, index: number): Transaction | null {
   if (index < 0 || index >= block.node.childCount) return null;
-  const paragraph = state.schema.nodes.paragraph;
-  if (!paragraph) return null;
-  if (block.node.childCount === 1) {
-    return state.tr.replaceWith(block.from, block.to, paragraph.create());
-  }
   const children: PMNode[] = [];
   block.node.forEach((child, _offset, childIndex) => {
     if (childIndex !== index) children.push(child);

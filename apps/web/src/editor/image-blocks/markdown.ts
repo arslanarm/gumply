@@ -133,8 +133,12 @@ export function serializeImageBlock(
     state.write(imageBlockMarker(kind, label));
     if (node.childCount === 0) return;
     state.ensureNewLine();
+    // The image serializer closes each image block. Clearing `closed` between
+    // them keeps consecutive images on their own `> ` lines instead of the
+    // block separator's blank `>` line.
     node.forEach((child, _offset, index) => {
       state.render(child, node, index);
+      (state as unknown as { closed: unknown }).closed = null;
       if (index < node.childCount - 1) state.ensureNewLine();
     });
   });

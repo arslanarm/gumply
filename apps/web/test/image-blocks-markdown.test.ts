@@ -112,7 +112,9 @@ describe("image blocks: Markdown (format v1.5, D50)", () => {
         ...d,
         image: ((state: never, node: PMNode) => {
           const target = node.attrs.obsidian ?? `![${node.attrs.alt ?? ""}](${node.attrs.src ?? ""})`;
-          (state as unknown as { write: (text: string) => void }).write(String(target));
+          const targetState = state as unknown as { write: (text: string) => void; closeBlock: (node: PMNode) => void };
+          targetState.write(String(target));
+          targetState.closeBlock(node);
         }) as never,
         gallery: ((state: never, node: PMNode) => serializeImageBlock(state, node, kept)) as never,
         carousel: ((state: never, node: PMNode) => serializeImageBlock(state, node, kept)) as never,

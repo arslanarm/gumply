@@ -57,15 +57,32 @@ test('the slash entry, Add images, reorder and remove', async ({ page, vault }) 
   text = await fs.readFile(file(), 'utf8');
   expect(images(text)).toEqual(['> ![second](attachments/second.png)', '> ![first](attachments/first.png)']);
 
-  // Removing the last image dissolves the block to a paragraph.
+  // Removing the last image leaves the block empty; it is not dissolved.
   for (const tile of [gallery.getByTestId('gallery-block-tile').first(), gallery.getByTestId('gallery-block-tile').first()]) {
     await tile.hover();
     await tile.getByTestId('gallery-remove').click();
   }
-  await expect(gallery).toHaveCount(0);
+  await expect(gallery.getByTestId('gallery-block-tile')).toHaveCount(0);
   await saved(page);
   text = await fs.readFile(file(), 'utf8');
-  expect(text).not.toContain('> [!gallery]');
+  expect(text).toContain('> [!gallery]');
+  expect(text.split('\n').filter((line) => line.startsWith('> !'))).toEqual([]);
+});
+
+test('removing every image keeps the block and its label', async ({ page, vault }) => {
+  await fs.writeFile(path.join(E2E_VAULT, 'a.png'), PNG);
+  await vault.seed([{ title: 'Labelled', content: '> [!gallery] Keep me\n> ![[a.png]]' }]);
+  await page.goto('/#/Labelled');
+  const body = page.getByTestId('editor-content');
+  const gallery = body.locator('[data-gumply-image-block="gallery"]');
+  await expect(gallery).toBeVisible();
+  await expect(gallery.getByTestId('gallery-block-tile')).toHaveCount(1);
+  const tile = gallery.getByTestId('gallery-block-tile').first();
+  await tile.hover();
+  await tile.getByTestId('gallery-remove').click();
+  await expect(gallery.getByTestId('gallery-block-tile')).toHaveCount(0);
+  await saved(page);
+  expect(await fs.readFile(file('Labelled'), 'utf8')).toContain('> [!gallery] Keep me');
 });
 
 test('the /carousel entry adds and removes slides in its block', async ({ page, vault }) => {
@@ -90,8 +107,9 @@ test('the /carousel entry adds and removes slides in its block', async ({ page, 
   expect(text).toContain('> [!carousel]\n> ![slide](attachments/slide.png)');
 
   await carousel.getByTestId('carousel-remove').click();
-  await expect(carousel).toHaveCount(0);
+  await expect(carousel.locator('[data-testid="image-block"]')).toHaveCount(0);
   await saved(page);
   text = await fs.readFile(file('Carousel edit'), 'utf8');
-  expect(text).not.toContain('> [!carousel]');
+  expect(text).toContain('> [!carousel]');
+  expect(text.split('\n').filter((line) => line.startsWith('> !'))).toEqual([]);
 });
