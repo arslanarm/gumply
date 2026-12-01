@@ -18,15 +18,16 @@ export function ImageBlockView({ node, updateAttributes, selected, getPos, edito
   const t = useT();
   // Inside a carousel/gallery block a resize handle would rewrite an image line
   // of the callout body; v1 offers no resize there (plan/image-blocks).
-  const inImageBlock = (() => {
+  const parentName = (() => {
     const pos = getPos?.();
-    if (typeof pos !== "number") return false;
+    if (typeof pos !== "number") return "";
     try {
-      return ["gallery", "carousel"].includes(editor.state.doc.resolve(pos).parent.type.name);
+      return editor.state.doc.resolve(pos).parent.type.name;
     } catch {
-      return false;
+      return "";
     }
   })();
+  const inImageBlock = parentName === "gallery" || parentName === "carousel";
   const src = String(node.attrs.src ?? "");
   const alt = String(node.attrs.alt ?? "");
   const width = imageWidthOf(node.attrs);
@@ -134,6 +135,10 @@ export function ImageBlockView({ node, updateAttributes, selected, getPos, edito
       </NodeViewWrapper>
     );
   }
+
+  // The gallery block draws each image as a tile; its hidden content track
+  // must not mount a second copy of the image and caption.
+  if (parentName === "gallery") return null;
 
   return (
     <NodeViewWrapper
