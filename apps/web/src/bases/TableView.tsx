@@ -4,7 +4,7 @@
  * scroll as smoothly as 20. Note properties are edited in place and written
  * to the page's frontmatter; file properties and formulas are read-only.
  */
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { BaseColumn, BaseConfig, BaseRow, BaseValue, BaseView, BaseViewResult } from "@gumply/core";
 import { Icon } from "../components/Icon.js";
@@ -1267,7 +1267,11 @@ function ValueCell(props: {
   useEffect(() => {
     if (editing) savePending.current = null;
   }, [editing]);
-  useEffect(() => {
+  // A layout effect, not a passive one: the picker is rendered for the request in the same commit
+  // and focuses its search. `editing` must mirror the request before the browser can deliver the
+  // next key, or a quick Enter right after the reopen sees `editing` still false and `onClose`
+  // (setEditing(false)) is a no-op, leaving the picker open.
+  useLayoutEffect(() => {
     if (props.editRequested && editable) setEditing(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.editRequested]);
@@ -1355,7 +1359,12 @@ function ValueCell(props: {
           {...(props.editStartsAtCurrent ? { startAtCurrent: true } : {})}
           onChange={(next) => props.onEditValue(row, column, next)}
           onAddOption={(option) => selectActions?.addOption(column.id, option) ?? Promise.resolve()}
-          onClose={() => setEditing(false)}
+          onClose={() => {
+            setEditing(false);
+            // Also tell the grid the request is done: a close must never depend on `editing`
+            // having already flipped true (the reopen race above).
+            props.onEditDone?.();
+          }}
         />
       </div>
     );
