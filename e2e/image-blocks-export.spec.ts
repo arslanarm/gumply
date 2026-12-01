@@ -106,6 +106,15 @@ test('the PDF document wraps the carousel and keeps every image on the page', as
   expect(width.scroll).toBeLessThanOrEqual(width.client + 1);
   await expect(viewer.locator('.export-body .md-carousel img')).toHaveCount(4);
   await expect(viewer.locator('.export-body .md-gallery img')).toHaveCount(4);
+  // #dymugmuk (P3): the lone last slide keeps its slide width, and a small image is not upscaled.
+  const lastSlide = viewer.locator('.export-body .md-carousel > p').last();
+  expect(await lastSlide.evaluate((element) => getComputedStyle(element).flexGrow)).toBe('0');
+  const last = await lastSlide.locator('img').evaluate((image) => ({
+    width: image.getBoundingClientRect().width,
+    natural: image.naturalWidth,
+  }));
+  expect(last.natural).toBeGreaterThan(0);
+  expect(last.width).toBeLessThanOrEqual(last.natural + 1);
   // More than one column/row: the images do not all sit at one x.
   const xs = (selector: string) =>
     viewer.locator(selector).evaluateAll((images) => images.map((image) => Math.round(image.getBoundingClientRect().x)));

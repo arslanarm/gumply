@@ -171,11 +171,20 @@ export function ImageGalleryView({ node, selected, editor, getPos }: NodeViewPro
                   key={item.index}
                   className="gallery-block-tile"
                   data-testid="gallery-block-tile"
+                  data-image-index={item.index}
                   style={{ height: `${Math.round(height)}px` }}
                   role="group"
                   aria-label={item.caption || item.name}
                 >
-                  <button type="button" className="gallery-block-open" aria-label={item.caption || item.name} onClick={selectBlock}>
+                  <button
+                    type="button"
+                    className="gallery-block-open"
+                    aria-label={item.caption || item.name}
+                    onClick={() => {
+                      if (url && env.openImage) env.openImage(url);
+                      else selectBlock();
+                    }}
+                  >
                     {url ? (
                       <img src={url} alt={item.caption} loading="lazy" draggable={false} onLoad={(event) => rememberSize(item.index, event.currentTarget)} />
                     ) : (

@@ -83,13 +83,31 @@ export function galleryViewerImages(
 export function pageViewerImages(root: ParentNode | null | undefined): ViewerImage[] {
   if (!root) return [];
   const images: ViewerImage[] = [];
+  const galleries = new Set<Element>();
+  const push = (img: HTMLImageElement) => {
+    const src = img.getAttribute("src");
+    if (src) images.push({ src, name: fileNameFromSrc(src) });
+  };
   for (const img of root.querySelectorAll<HTMLImageElement>(
-    '[data-testid="image-block-img"], [data-testid="inline-image"]',
+    '[data-testid="image-block-img"], [data-testid="inline-image"], [data-testid="gallery-block-tile"] img',
   )) {
     if (img.closest('[data-testid="page-embed"]')) continue;
-    const src = img.getAttribute("src");
-    if (!src) continue;
-    images.push({ src, name: fileNameFromSrc(src) });
+    const gallery = img.closest('[data-testid="image-gallery"]');
+    if (!gallery) {
+      push(img);
+      continue;
+    }
+    // A gallery's tiles are laid out column by column; its viewer order is the block's own
+    // document order (`data-image-index`), inserted where the gallery sits.
+    if (galleries.has(gallery)) continue;
+    galleries.add(gallery);
+    const tiles = [...gallery.querySelectorAll<HTMLElement>('[data-testid="gallery-block-tile"]')].sort(
+      (a, b) => Number(a.dataset.imageIndex) - Number(b.dataset.imageIndex),
+    );
+    for (const tile of tiles) {
+      const tileImage = tile.querySelector("img");
+      if (tileImage) push(tileImage);
+    }
   }
   return images;
 }

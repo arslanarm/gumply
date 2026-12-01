@@ -12,6 +12,7 @@ import {
   type BlockRef,
 } from "../lib/blocks.js";
 import { insertBlockBelow, TURN_INTO, turnInto } from "../editor/block-editing.js";
+import { canTurnIntoImageBlock } from "../editor/image-blocks/commands.js";
 import { setCalloutFold } from "../editor/callout/callout.js";
 import { dropBeside } from "../editor/columns/commands.js";
 import { t, useT } from "../i18n/index.js";
@@ -630,18 +631,24 @@ export function BlockGutter({ editor }: BlockGutterProps) {
             <>
           <div className="block-menu-separator" />
           <p className="block-menu-heading">{t("blocks.turnIntoHeading")}</p>
-          {TURN_INTO.map((item) => (
-            <button
-              key={item.kind}
-              type="button"
-              role="menuitem"
-              className="block-menu-item"
-              data-testid={`block-turn-into-${item.kind}`}
-              onClick={() => run((block) => turnInto(editor, block, item.kind))}
-            >
-              {item.label}
-            </button>
-          ))}
+          {TURN_INTO.map((item) => {
+            // Image-block targets need an image (or an existing gallery/carousel) to act on.
+            const imageTarget = item.kind === "gallery" || item.kind === "carousel" || item.kind === "images";
+            const disabled = imageTarget && menu.block ? !canTurnIntoImageBlock(editor.state, menu.block, item.kind) : false;
+            return (
+              <button
+                key={item.kind}
+                type="button"
+                role="menuitem"
+                className="block-menu-item"
+                data-testid={`block-turn-into-${item.kind}`}
+                disabled={disabled}
+                onClick={() => run((block) => turnInto(editor, block, item.kind))}
+              >
+                {item.label}
+              </button>
+            );
+          })}
             </>
           )}
         </div>

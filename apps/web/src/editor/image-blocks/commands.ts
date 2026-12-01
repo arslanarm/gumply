@@ -70,6 +70,13 @@ export function turnIntoImageBlock(state: EditorState, input: BlockRef, kind: Im
   return tr;
 }
 
+/** Whether Turn into → gallery/carousel/images can act on this block (it holds at least one image). */
+export function canTurnIntoImageBlock(state: EditorState, block: BlockRef, kind: ImageTurnKind): boolean {
+  if (block.node.type.name === "gallery" || block.node.type.name === "carousel") return true;
+  if (kind === "images" && block.node.type.name === "image") return true;
+  return imageRun(state, block) !== null;
+}
+
 /** The block reference at a node-view's position (its own top-level block). */
 export function imageBlockRef(state: EditorState, pos: number): BlockRef | null {
   const node = state.doc.nodeAt(pos);

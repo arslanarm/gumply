@@ -74,7 +74,8 @@ test.describe('image blocks: the exact callout form only (format v1.5)', () => {
   test('typed text never becomes a line inside the block', async ({ page, request, vault }) => {
     void vault;
     const body = await open(page, request);
-    await body.locator('[data-gumply-image-block="gallery"]').click();
+    // A gallery tile now opens the viewer, so put the caret in the text after the block instead.
+    await body.getByText('Text after.', { exact: true }).click();
     await page.keyboard.press('Control+End');
     await page.keyboard.type(' ZZZ');
     await saved(page);
