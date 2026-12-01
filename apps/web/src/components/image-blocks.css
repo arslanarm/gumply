@@ -102,6 +102,64 @@
   right: 8px;
 }
 
+.carousel-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 0.4rem;
+}
+
+.carousel-add {
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.carousel-add:hover {
+  background: var(--hover);
+}
+
+.carousel-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+}
+
+.carousel-controls {
+  display: flex;
+  gap: 2px;
+}
+
+.carousel-controls button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.carousel-controls button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.carousel-controls button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .carousel-status {
   margin: 0.35rem 0 0;
   color: var(--muted);
@@ -153,21 +211,59 @@
   min-width: 0;
 }
 
+.gallery-block-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 0.4rem;
+}
+
+.gallery-block-add,
+.gallery-block-empty {
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.gallery-block-add:hover,
+.gallery-block-empty:hover {
+  background: var(--hover);
+}
+
+.gallery-block-empty {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: 7rem;
+  color: var(--muted);
+}
+
 .gallery-block-tile {
   position: relative;
   display: block;
   width: 100%;
-  padding: 0;
-  border: 0;
   border-radius: 10px;
   overflow: hidden;
   background: var(--surface-2, var(--hover));
+}
+
+.gallery-block-open {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
   cursor: pointer;
 }
 
-.gallery-block-tile:focus-visible {
+.gallery-block-open:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
 .gallery-block-tile img {
@@ -175,6 +271,46 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+.gallery-block-controls {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.gallery-block-tile:hover .gallery-block-controls,
+.gallery-block-tile:focus-within .gallery-block-controls {
+  opacity: 1;
+}
+
+.gallery-block-controls button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.gallery-block-controls button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.gallery-block-controls button:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .gallery-block-missing {
@@ -209,7 +345,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .gallery-block-caption {
+  .gallery-block-caption,
+  .gallery-block-controls {
     transition: none;
   }
 }

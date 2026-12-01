@@ -548,6 +548,16 @@
       "title": "Diagram",
       "hint": "A Mermaid flowchart, sequence or other diagram",
       "keywords": ""
+    },
+    "gallery": {
+      "title": "Gallery of images",
+      "hint": "A masonry wall of images",
+      "keywords": "gallery images photos wall masonry"
+    },
+    "carousel": {
+      "title": "Image carousel",
+      "hint": "A horizontal strip of images",
+      "keywords": "carousel slides slideshow images"
     }
   },
   "keys": {
@@ -847,7 +857,12 @@
     "galleryLabel": "Image gallery",
     "previous": "Previous image",
     "next": "Next image",
-    "position": "Image {{index}} of {{count}}"
+    "position": "Image {{index}} of {{count}}",
+    "add": "Add images",
+    "remove": "Remove image",
+    "moveEarlier": "Move earlier",
+    "moveLater": "Move later",
+    "empty": "No images yet"
   },
   "imageViewer": {
     "label": "Image: {{name}}",

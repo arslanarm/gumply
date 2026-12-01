@@ -19,6 +19,8 @@ import {
   masonryColumns,
 } from "../lib/masonry.js";
 import { useT } from "../i18n/index.js";
+import { imageBlockRef, moveImageInBlock, removeImageFromBlock } from "../editor/image-blocks/commands.js";
+import { requestImageBlockUpload } from "../editor/image-blocks/upload.js";
 import { GALLERY_ATTR } from "../editor/image-blocks/markdown.js";
 import "./image-blocks.css";
 
@@ -37,6 +39,7 @@ export function ImageGalleryView({ node, selected, editor, getPos }: NodeViewPro
   const env = useWikiLinkEnvironment();
   useFileLinkVersion();
   const frameRef = useRef<HTMLDivElement | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
   const [gridWidth, setGridWidth] = useState(0);
   const [natural, setNatural] = useState<Record<number, { width: number; height: number }>>({});
   const label = String(node.attrs.label ?? "") || t("imageBlocks.galleryLabel");
@@ -83,6 +86,32 @@ export function ImageGalleryView({ node, selected, editor, getPos }: NodeViewPro
     [gridWidth, images],
   );
 
+  const remove = (index: number) => {
+    const pos = getPos();
+    if (typeof pos !== "number") return;
+    const ref = imageBlockRef(editor.state, pos);
+    if (!ref) return;
+    const tr = removeImageFromBlock(editor.state, ref, index);
+    if (tr) {
+      editor.view.dispatch(tr);
+      editor.view.focus();
+    }
+  };
+
+  const move = (index: number, to: number) => {
+    const pos = getPos();
+    if (typeof pos !== "number") return;
+    const ref = imageBlockRef(editor.state, pos);
+    if (!ref) return;
+    const tr = moveImageInBlock(editor.state, ref, index, to);
+    if (tr) {
+      editor.view.dispatch(tr);
+      editor.view.focus();
+    }
+  };
+
+  const pick = () => fileRef.current?.click();
+
   const selectBlock = useCallback(() => {
     const pos = getPos();
     if (typeof pos !== "number") return;
@@ -109,32 +138,67 @@ export function ImageGalleryView({ node, selected, editor, getPos }: NodeViewPro
       aria-label={label}
       tabIndex={0}
     >
+      <div className="gallery-block-toolbar" contentEditable={false}>
+        <button type="button" className="gallery-block-add" data-testid="gallery-add" onMouseDown={(event) => event.preventDefault()} onClick={pick}>
+          {t("imageBlocks.add")}
+        </button>
+      </div>
+      <input
+        ref={fileRef}
+        className="visually-hidden"
+        type="file"
+        accept="image/*"
+        multiple
+        data-testid="gallery-add-input"
+        onChange={(event) => {
+          const pos = getPos();
+          if (typeof pos === "number" && event.target.files) requestImageBlockUpload(pos, [...event.target.files]);
+          event.target.value = "";
+        }}
+      />
+      {images.length === 0 ? (
+        <button type="button" className="gallery-block-empty" onMouseDown={(event) => event.preventDefault()} onClick={pick}>
+          {t("imageBlocks.add")}
+        </button>
+      ) : null}
       <div className="gallery-block-grid" ref={frameRef}>
         {columns.map((column, columnIndex) => (
           <div className="gallery-block-column" key={columnIndex}>
             {column.map(({ item, height }) => {
               const url = urlForLink(item.src, env, "image", item.obsidian);
               return (
-                <button
-                  type="button"
+                <div
                   key={item.index}
                   className="gallery-block-tile"
                   data-testid="gallery-block-tile"
                   style={{ height: `${Math.round(height)}px` }}
+                  role="group"
                   aria-label={item.caption || item.name}
-                  onClick={selectBlock}
                 >
-                  {url ? (
-                    <img src={url} alt={item.caption} loading="lazy" draggable={false} onLoad={(event) => rememberSize(item.index, event.currentTarget)} />
-                  ) : (
-                    <span className="gallery-block-missing">{t("image.unavailable", { name: item.caption || item.name })}</span>
-                  )}
+                  <button type="button" className="gallery-block-open" aria-label={item.caption || item.name} onClick={selectBlock}>
+                    {url ? (
+                      <img src={url} alt={item.caption} loading="lazy" draggable={false} onLoad={(event) => rememberSize(item.index, event.currentTarget)} />
+                    ) : (
+                      <span className="gallery-block-missing">{t("image.unavailable", { name: item.caption || item.name })}</span>
+                    )}
+                  </button>
                   {item.caption ? (
                     <span className="gallery-block-caption" aria-hidden="true">
                       {item.caption}
                     </span>
                   ) : null}
-                </button>
+                  <span className="gallery-block-controls" contentEditable={false}>
+                    <button type="button" data-testid="gallery-move-earlier" aria-label={t("imageBlocks.moveEarlier")} disabled={item.index === 0} onClick={() => move(images.indexOf(item), images.indexOf(item) - 1)}>
+                      ‹
+                    </button>
+                    <button type="button" data-testid="gallery-move-later" aria-label={t("imageBlocks.moveLater")} disabled={images.indexOf(item) === images.length - 1} onClick={() => move(images.indexOf(item), images.indexOf(item) + 1)}>
+                      ›
+                    </button>
+                    <button type="button" data-testid="gallery-remove" aria-label={t("imageBlocks.remove")} onClick={() => remove(images.indexOf(item))}>
+                      ×
+                    </button>
+                  </span>
+                </div>
               );
             })}
           </div>

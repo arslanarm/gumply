@@ -96,7 +96,7 @@ export function readImageBlock(kind: ImageBlockKind, label: string, source: stri
     if (!isImageLine(line)) return null;
     images.push(line.trim());
   }
-  return images.length > 0 ? { kind, label, source, images } : null;
+  return { kind, label, source, images };
 }
 
 /** Install the block renderer (the parser side lives in the callout rule). */

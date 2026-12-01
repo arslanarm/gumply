@@ -180,6 +180,23 @@ export function insertUploadPlaceholder(
   return { id, image };
 }
 
+/** Insert an uploading image at the end of a gallery/carousel block; returns the upload id. */
+export function insertImagePlaceholderInBlock(editor: Editor, file: File, blockPos: number): string | null {
+  const block = editor.state.doc.nodeAt(blockPos);
+  const imageType = editor.state.schema.nodes.image;
+  if (!block || !imageType || (block.type.name !== "gallery" && block.type.name !== "carousel")) return null;
+  const id = randomId();
+  const image = imageType.create({
+    src: "",
+    alt: fileNameWithoutExtension(file.name),
+    uploading: true,
+    uploadId: id,
+  });
+  const at = blockPos + 1 + block.content.size;
+  editor.view.dispatch(editor.state.tr.insert(at, image));
+  return id;
+}
+
 /** Swap a placeholder for the uploaded attachment. */
 export function finishUpload(editor: Editor, uploadId: string, attachment: Attachment): void {
   const found = findUploadNode(editor.state.doc, uploadId);

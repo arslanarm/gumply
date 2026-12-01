@@ -69,3 +69,65 @@ export function turnIntoImageBlock(state: EditorState, input: BlockRef, kind: Im
   tr.setSelection(NodeSelection.create(tr.doc, run.from));
   return tr;
 }
+
+/** The block reference at a node-view's position (its own top-level block). */
+export function imageBlockRef(state: EditorState, pos: number): BlockRef | null {
+  const node = state.doc.nodeAt(pos);
+  if (!node || (node.type.name !== "gallery" && node.type.name !== "carousel")) return null;
+  return { from: pos, to: pos + node.nodeSize, node, depth: 1 };
+}
+
+/** Insert an empty gallery/carousel at `at` (the slash entry), with a paragraph after it. */
+export function insertEmptyImageBlock(state: EditorState, kind: "gallery" | "carousel", at: number): Transaction | null {
+  const type = state.schema.nodes[kind];
+  const paragraph = state.schema.nodes.paragraph;
+  if (!type || !paragraph) return null;
+  const block = type.create({ label: "", source: null });
+  const $at = state.doc.resolve(Math.min(at, state.doc.content.size));
+  if ($at.depth === 0) {
+    const tr = state.tr.insert(at, [block, paragraph.create()]);
+    tr.setSelection(NodeSelection.create(tr.doc, at));
+    return tr;
+  }
+  // Replace the whole top-level block that held the slash command.
+  const from = $at.before(1);
+  const parent = $at.node(1);
+  const tr = state.tr.replaceWith(from, from + parent.nodeSize, [block, paragraph.create()]);
+  tr.setSelection(NodeSelection.create(tr.doc, from));
+  return tr;
+}
+
+/** The block with one more image at the end; the source is dropped (canonical write). */
+export function addImageToBlock(state: EditorState, block: BlockRef, image: PMNode): Transaction | null {
+  const children: PMNode[] = [];
+  block.node.forEach((child) => children.push(child));
+  children.push(image);
+  const tr = state.tr.replaceWith(block.from, block.to, block.node.type.create({ ...block.node.attrs, source: null }, children));
+  return tr;
+}
+
+/** Remove the image at `index`; the last image dissolves the block to a paragraph. */
+export function removeImageFromBlock(state: EditorState, block: BlockRef, index: number): Transaction | null {
+  if (index < 0 || index >= block.node.childCount) return null;
+  const paragraph = state.schema.nodes.paragraph;
+  if (!paragraph) return null;
+  if (block.node.childCount === 1) {
+    return state.tr.replaceWith(block.from, block.to, paragraph.create());
+  }
+  const children: PMNode[] = [];
+  block.node.forEach((child, _offset, childIndex) => {
+    if (childIndex !== index) children.push(child);
+  });
+  return state.tr.replaceWith(block.from, block.to, block.node.type.create({ ...block.node.attrs, source: null }, children));
+}
+
+/** Move the image at `from` to `to`; only the block's own line order changes. */
+export function moveImageInBlock(state: EditorState, block: BlockRef, from: number, to: number): Transaction | null {
+  if (from === to || from < 0 || to < 0 || from >= block.node.childCount || to >= block.node.childCount) return null;
+  const children: PMNode[] = [];
+  block.node.forEach((child) => children.push(child));
+  const [moved] = children.splice(from, 1);
+  if (!moved) return null;
+  children.splice(to, 0, moved);
+  return state.tr.replaceWith(block.from, block.to, block.node.type.create({ ...block.node.attrs, source: null }, children));
+}

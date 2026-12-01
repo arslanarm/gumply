@@ -55,6 +55,10 @@ describe("image blocks: the exact callout form only (format v1.5, D50)", () => {
     expect(blocks(CAROUSEL)).toEqual([{ kind: "carousel", label: null, source: CAROUSEL, images: 2 }]);
   });
 
+  it("an empty gallery re-reads as an empty block (the slash insert)", () => {
+    expect(blocks("> [!gallery]")).toEqual([{ kind: "gallery", label: null, source: "> [!gallery]", images: 0 }]);
+  });
+
   it("allows blank quote lines between images; they don't become slides", () => {
     const source = "> [!gallery]\n> ![[a.png]]\n>\n> ![[b.png]]";
     expect(blocks(source)).toEqual([{ kind: "gallery", label: null, source, images: 2 }]);
@@ -71,7 +75,6 @@ describe("image blocks: the exact callout form only (format v1.5, D50)", () => {
       "> [!gallery]\n> ![[a.png]]\n> text after an image",
       "> [!gallery]\n> ![[Page]]",
       "> [!gallery]\n> ![[a.pdf]]",
-      "> [!gallery]",
       "> [!gallery]\n> ![[a.png]]\n> > [!note] nested",
     ]) {
       expect(blocks(source)).toEqual([]);
@@ -161,6 +164,7 @@ describe("image blocks: Markdown (format v1.5, D50)", () => {
   it("holds image blocks only: a paragraph or text is not valid content", () => {
     const gallery = schema.nodes.gallery!;
     const paragraph = schema.nodes.paragraph!.create();
+    expect(gallery.validContent(Fragment.from([]))).toBe(true);
     expect(gallery.validContent(Fragment.from([image("![[a.png]]")]))).toBe(true);
     expect(gallery.validContent(Fragment.from([image("![[a.png]]"), image("![[b.png]]")]))).toBe(true);
     expect(gallery.validContent(Fragment.from([paragraph]))).toBe(false);

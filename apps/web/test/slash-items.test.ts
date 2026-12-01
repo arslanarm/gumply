@@ -30,6 +30,8 @@ describe("filterSlashItems", () => {
       "table",
       "emoji",
       "image",
+      "gallery",
+      "carousel",
       "file",
       "whiteboard",
       "board-template",
@@ -69,7 +71,7 @@ describe("filterSlashItems", () => {
     expect(keys(filterSlashItems(SLASH_ITEMS, "task"))).toEqual(["todo"]);
     expect(keys(filterSlashItems(SLASH_ITEMS, "checkbox"))).toEqual(["todo"]);
     expect(keys(filterSlashItems(SLASH_ITEMS, "hr"))).toEqual(["divider"]);
-    expect(keys(filterSlashItems(SLASH_ITEMS, "photo"))).toEqual(["image"]);
+    expect(keys(filterSlashItems(SLASH_ITEMS, "photo"))).toEqual(["image", "gallery"]);
     expect(keys(filterSlashItems(SLASH_ITEMS, "attachment"))).toEqual(["image", "file"]);
   });
 

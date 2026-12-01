@@ -61,7 +61,8 @@ function imageBlockNode(name: ImageBlockKind, view?: typeof ImageCarouselView | 
     name,
     group: "block",
     // Image blocks only: a paragraph here would read back as a normal callout.
-    content: "image+",
+    // `*`: a slash-inserted empty block offers Add images; it re-reads as a block.
+    content: "image*",
     defining: true,
 
     addAttributes() {

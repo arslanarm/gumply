@@ -11,6 +11,7 @@ import { t } from "../i18n/index.js";
 import { requestEmbedPicker, requestPagePreviewPicker } from "./wikilink/suggestion-extension.js";
 import { requestPageTemplate } from "./page-template.js";
 import { insertColumns } from "./columns/commands.js";
+import { insertEmptyImageBlock } from "./image-blocks/commands.js";
 
 /** F2: what /mermaid starts with: small, and shows how arrows and labels work. */
 const MERMAID_STARTER = "flowchart LR\n  A[Idea] --> B{Worth it?}\n  B -- yes --> C[Do it]\n  B -- no --> D[Park it]";
@@ -381,6 +382,46 @@ export const SLASH_ITEMS: SlashItem[] = [
     run: (editor, range) => {
       editor.chain().focus().deleteRange(range).run();
       requestAttachmentPicker("image");
+    },
+  },
+  {
+    key: "gallery",
+    get title() {
+      return t("slash.gallery.title");
+    },
+    get hint() {
+      return t("slash.gallery.hint");
+    },
+    get keywords() {
+      return withLocalKeywords(["gallery", "images", "photos", "wall", "masonry", "галерея"], t("slash.gallery.keywords"));
+    },
+    run: (editor, range) => {
+      editor.chain().focus().deleteRange(range).run();
+      const tr = insertEmptyImageBlock(editor.state, "gallery", range.from);
+      if (tr) {
+        editor.view.dispatch(tr);
+        editor.view.focus();
+      }
+    },
+  },
+  {
+    key: "carousel",
+    get title() {
+      return t("slash.carousel.title");
+    },
+    get hint() {
+      return t("slash.carousel.hint");
+    },
+    get keywords() {
+      return withLocalKeywords(["carousel", "slides", "slideshow", "images", "карусель"], t("slash.carousel.keywords"));
+    },
+    run: (editor, range) => {
+      editor.chain().focus().deleteRange(range).run();
+      const tr = insertEmptyImageBlock(editor.state, "carousel", range.from);
+      if (tr) {
+        editor.view.dispatch(tr);
+        editor.view.focus();
+      }
     },
   },
   {

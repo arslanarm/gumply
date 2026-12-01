@@ -21,9 +21,11 @@ import { newWriterId, registerSaver } from "../lib/pending-saves.js";
 import {
   findUploadNode,
   finishUpload,
+  insertImagePlaceholderInBlock,
   insertUploadPlaceholder,
   removeUpload,
 } from "../editor/attachments/insert.js";
+import { setImageBlockUploader } from "../editor/image-blocks/upload.js";
 import { ImageBlock, FileAttachment } from "../editor/attachments/nodes.js";
 import { InlineImage } from "../editor/attachments/inline-image.js";
 import { setAttachmentPicker } from "../editor/attachments/store.js";
@@ -543,6 +545,35 @@ export function Editor({
   useEffect(() => {
     uploadRef.current = (files, pos) => void uploadFiles(files, pos);
   }, [uploadFiles]);
+
+  // The gallery/carousel views add picked images inside their own block.
+  const uploadIntoImageBlock = useCallback(
+    async (files: File[], blockPos: number) => {
+      const editor = editorRef.current;
+      if (!editor) return;
+      for (const file of files.slice(0, 12)) {
+        if (file.size > 25 * 1024 * 1024) {
+          onAttachmentErrorRef.current?.("File is too large (max 25 MB)");
+          continue;
+        }
+        const id = insertImagePlaceholderInBlock(editor, file, blockPos);
+        if (!id) continue;
+        try {
+          const attachment = await api.uploadAttachment(file);
+          finishUpload(editor, id, attachment);
+          await refreshAttachments();
+        } catch (error) {
+          removeUpload(editor, id);
+          onAttachmentErrorRef.current?.(errorMessage(error));
+        }
+      }
+    },
+    [refreshAttachments],
+  );
+
+  useEffect(() => {
+    setImageBlockUploader((blockPos, files) => void uploadIntoImageBlock(files, blockPos));
+  }, [uploadIntoImageBlock]);
 
   // ---------- `/` menu ----------
 

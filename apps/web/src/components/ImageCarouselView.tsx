@@ -10,6 +10,8 @@ import { NodeSelection } from "@tiptap/pm/state";
 import { useCallback, useEffect, useRef, useState, type FocusEvent } from "react";
 import { useT } from "../i18n/index.js";
 import { GALLERY_ATTR } from "../editor/image-blocks/markdown.js";
+import { imageBlockRef, moveImageInBlock, removeImageFromBlock } from "../editor/image-blocks/commands.js";
+import { requestImageBlockUpload } from "../editor/image-blocks/upload.js";
 import "./image-blocks.css";
 
 function reducedMotion(): boolean {
@@ -19,6 +21,7 @@ function reducedMotion(): boolean {
 export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewProps) {
   const t = useT();
   const frameRef = useRef<HTMLDivElement | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
   const [index, setIndex] = useState(0);
   const indexRef = useRef(0);
   indexRef.current = index;
@@ -82,6 +85,32 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
   }, [count]);
 
   /** Put the editor's selection on the block, so its keys are ours. */
+  const remove = (at: number) => {
+    const pos = getPos();
+    if (typeof pos !== "number") return;
+    const ref = imageBlockRef(editor.state, pos);
+    if (!ref) return;
+    const tr = removeImageFromBlock(editor.state, ref, at);
+    if (tr) {
+      editor.view.dispatch(tr);
+      editor.view.focus();
+    }
+  };
+
+  const move = (from: number, to: number) => {
+    const pos = getPos();
+    if (typeof pos !== "number") return;
+    const ref = imageBlockRef(editor.state, pos);
+    if (!ref) return;
+    const tr = moveImageInBlock(editor.state, ref, from, to);
+    if (tr) {
+      editor.view.dispatch(tr);
+      editor.view.focus();
+    }
+  };
+
+  const pick = () => fileRef.current?.click();
+
   const selectBlock = useCallback(() => {
     const pos = getPos();
     if (typeof pos !== "number") return;
@@ -162,6 +191,24 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
         if (!(event.target as HTMLElement).closest("input, button")) selectBlock();
       }}
     >
+      <div className="carousel-toolbar" contentEditable={false}>
+        <button type="button" className="carousel-add" data-testid="carousel-add" onMouseDown={(event) => event.preventDefault()} onClick={pick}>
+          {t("imageBlocks.add")}
+        </button>
+        <input
+          ref={fileRef}
+          className="visually-hidden"
+          type="file"
+          accept="image/*"
+          multiple
+          data-testid="carousel-add-input"
+          onChange={(event) => {
+            const pos = getPos();
+            if (typeof pos === "number" && event.target.files) requestImageBlockUpload(pos, [...event.target.files]);
+            event.target.value = "";
+          }}
+        />
+      </div>
       <div className="carousel-frame" ref={frameRef}>
         <button
           type="button"
@@ -189,9 +236,22 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
           ›
         </button>
       </div>
-      <p className="carousel-status" data-testid="carousel-status" aria-live="polite" contentEditable={false}>
-        {t("imageBlocks.position", { index: index + 1, count })}
-      </p>
+      <div className="carousel-footer" contentEditable={false}>
+        <span className="carousel-controls">
+          <button type="button" data-testid="carousel-move-earlier" aria-label={t("imageBlocks.moveEarlier")} disabled={index <= 0} onMouseDown={(event) => event.preventDefault()} onClick={() => move(index, index - 1)}>
+            ‹
+          </button>
+          <button type="button" data-testid="carousel-move-later" aria-label={t("imageBlocks.moveLater")} disabled={index >= count - 1} onMouseDown={(event) => event.preventDefault()} onClick={() => move(index, index + 1)}>
+            ›
+          </button>
+          <button type="button" data-testid="carousel-remove" aria-label={t("imageBlocks.remove")} disabled={count === 0} onMouseDown={(event) => event.preventDefault()} onClick={() => remove(index)}>
+            ×
+          </button>
+        </span>
+        <p className="carousel-status" data-testid="carousel-status" aria-live="polite">
+          {t("imageBlocks.position", { index: count === 0 ? 0 : index + 1, count })}
+        </p>
+      </div>
     </NodeViewWrapper>
   );
 }
