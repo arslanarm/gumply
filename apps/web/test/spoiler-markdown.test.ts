@@ -91,6 +91,32 @@ describe("||spoiler|| in Markdown (format v1.5)", () => {
   });
 });
 
+describe("the pipe-aware text rule keeps every other terminator (markdown-it drift guard)", () => {
+  const tokens = (instance: any, source: string) => {
+    const inline = instance.parseInline(source, {})[0]!;
+    return JSON.stringify(
+      (inline.children ?? []).map((child: { type: string; content: string; markup: string }) => ({
+        type: child.type,
+        content: child.content,
+        markup: child.markup,
+      })),
+    );
+  };
+  it("parses every ASCII punctuation character the same as stock markdown-it", () => {
+    const plain = new MarkdownIt({ html: false });
+    const withSpoiler = new MarkdownIt({ html: false });
+    spoilerMarkdownPlugin(withSpoiler);
+    for (let code = 0x21; code <= 0x7e; code += 1) {
+      const char = String.fromCharCode(code);
+      if (!/[!-\/:-@[-`{-~]/.test(char)) continue;
+      const source = `a${char}b`;
+      // A lone `|` is not a spoiler delimiter and must tokenise exactly as before; a `||` run is
+      // the one intentional difference (covered by the tests above).
+      expect(tokens(withSpoiler, source), char).toBe(tokens(plain, source));
+    }
+  });
+});
+
 describe("a literal ||x|| in plain text stays literal", () => {
   it("escapes the opening pipe so a save cannot turn it into a spoiler", () => {
     expect(escapeMarkdownText("show ||x|| as typed", false)).toBe("show \\||x|| as typed");

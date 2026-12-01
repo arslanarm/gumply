@@ -14,6 +14,10 @@
  * would wrap another spoiler stays literal text.
  */
 import { Mark, mergeAttributes } from "@tiptap/core";
+import { Plugin, PluginKey } from "@tiptap/pm/state";
+import type { Node as PMNode } from "@tiptap/pm/model";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import { t } from "../i18n/index.js";
 
 /* markdown-it is untyped here (see the wikilink plugin). */
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -165,6 +169,91 @@ export function spoilerMarkdownPlugin(md: any): void {
   md.inline.ruler2.before("emphasis", "spoiler", postProcess);
 }
 
+/* The reveal state: the spoiler ranges in the doc, and the ones the user opened this session. */
+interface RevealState {
+  ranges: Array<[number, number]>;
+  revealed: Array<[number, number]>;
+}
+
+const revealKey = new PluginKey<RevealState>("spoilerReveal");
+
+/** Every inline range carrying the spoiler mark. */
+function spoilerRanges(doc: PMNode): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  doc.descendants((node, pos) => {
+    if (!node.marks.some((mark) => mark.type.name === "spoiler")) return;
+    ranges.push([pos, pos + node.nodeSize]);
+  });
+  return ranges;
+}
+
+function spoilerRangeAt(state: { doc: PMNode }, pos: number): [number, number] | null {
+  const mark = state.doc.resolve(pos).marks().find((candidate) => candidate.type.name === "spoiler");
+  if (!mark) return null;
+  const ranges = spoilerRanges(state.doc);
+  return ranges.find(([from, to]) => from <= pos && pos <= to) ?? null;
+}
+
+/**
+ * Reveal a spoiler by clicking it, or while the caret is inside it. The state is per session and
+ * never written to the file; the DOM gets `is-revealed` + `aria-expanded` so CSS and screen
+ * readers agree. Reload or reopening the page hides it again.
+ */
+function spoilerRevealPlugin(): Plugin<RevealState> {
+  return new Plugin<RevealState>({
+    key: revealKey,
+    state: {
+      init: (_config, state) => ({ ranges: spoilerRanges(state.doc), revealed: [] }),
+      apply: (tr, value, _old, next) => {
+        const ranges = tr.docChanged ? spoilerRanges(next.doc) : value.ranges;
+        const revealed = value.revealed
+          .map(([from, to]) => [tr.mapping.map(from, 1), tr.mapping.map(to, -1)] as [number, number])
+          .filter(([from, to]) => to > from);
+        const toggle = tr.getMeta(revealKey) as [number, number] | undefined;
+        if (!toggle) return { ranges, revealed: revealed.filter(([from, to]) => ranges.some(([a, b]) => a < to && b > from)) };
+        const [from, to] = toggle;
+        const at = revealed.findIndex(([a, b]) => a < to && b > from);
+        if (at >= 0) revealed.splice(at, 1);
+        else revealed.push([from, to]);
+        return { ranges, revealed };
+      },
+    },
+    props: {
+      decorations(state) {
+        const value = revealKey.getState(state);
+        if (!value) return null;
+        const { from: start, to: end } = state.selection;
+        const decorations = value.ranges.map(([from, to]) => {
+          const revealed =
+            (end > from && start < to) || value.revealed.some(([a, b]) => from < b && to > a);
+          return Decoration.inline(from, to, {
+            class: revealed ? "is-revealed" : undefined,
+            "aria-expanded": revealed ? "true" : "false",
+            "aria-label": revealed ? t("format.spoilerRevealed") : undefined,
+          });
+        });
+        return DecorationSet.create(state.doc, decorations);
+      },
+      handleClick(view, pos) {
+        const range = spoilerRangeAt(view.state, pos);
+        if (!range) return false;
+        view.dispatch(view.state.tr.setMeta(revealKey, range));
+        return true;
+      },
+      handleKeyDown(view, event) {
+        if (event.key !== "Enter" && event.key !== " ") return false;
+        const target = event.target as HTMLElement | null;
+        if (!target?.classList.contains("md-spoiler")) return false;
+        const range = spoilerRangeAt(view.state, view.posAtDOM(target, 0));
+        if (!range) return false;
+        view.dispatch(view.state.tr.setMeta(revealKey, range));
+        event.preventDefault();
+        return true;
+      },
+    },
+  });
+}
+
 export const Spoiler = Mark.create({
   name: "spoiler",
   // Enter (and Shift+Enter) starts the new line plain, as with highlight.
@@ -175,7 +264,27 @@ export const Spoiler = Mark.create({
   },
 
   renderHTML({ HTMLAttributes }) {
-    return ["span", mergeAttributes(HTMLAttributes, { class: "md-spoiler" }), 0];
+    return [
+      "span",
+      mergeAttributes(HTMLAttributes, {
+        class: "md-spoiler",
+        role: "button",
+        tabindex: "0",
+        "aria-expanded": "false",
+        "aria-label": t("format.spoilerHidden"),
+      }),
+      0,
+    ];
+  },
+
+  addProseMirrorPlugins() {
+    return [spoilerRevealPlugin()];
+  },
+
+  addKeyboardShortcuts() {
+    return {
+      "Mod-Alt-s": () => this.editor.commands.toggleMark(this.name),
+    };
   },
 
   addStorage() {

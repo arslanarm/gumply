@@ -4396,6 +4396,41 @@ input {
   background: color-mix(in srgb, #d8b600 38%, transparent);
 }
 
+/* `||spoiler||` (format v1.5): a cosmetic hide, revealed by click or by the caret being inside. */
+.ProseMirror .md-spoiler {
+  cursor: pointer;
+  border-radius: 3px;
+  color: transparent;
+  background: color-mix(in srgb, var(--muted) 24%, transparent);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.ProseMirror .md-spoiler::selection {
+  color: transparent;
+}
+
+.ProseMirror .md-spoiler.is-revealed,
+.ProseMirror .md-spoiler:focus-visible {
+  color: inherit;
+  background: transparent;
+  text-decoration: underline dotted var(--muted);
+  text-underline-offset: 2px;
+}
+
+/* Forced colours can't rely on a colour mask: show the words with a visible marker instead. */
+@media (forced-colors: active) {
+  .ProseMirror .md-spoiler {
+    color: CanvasText;
+    background: Canvas;
+    text-decoration: underline dashed;
+  }
+
+  .ProseMirror .md-spoiler.is-revealed {
+    text-decoration: none;
+  }
+}
+
 /*
  * Text and background colour (#h368c8ni). Files use Obsidian's palette
  * variables (`var(--color-red)`, `rgba(var(--color-red-rgb), 0.2)`), with

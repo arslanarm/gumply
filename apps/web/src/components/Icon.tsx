@@ -53,6 +53,7 @@ export type IconName =
   | "italic"
   | "strike"
   | "highlight"
+  | "spoiler"
   | "palette"
   | "copy"
   | "scissors"
@@ -124,6 +125,14 @@ const ICONS: Record<IconName, ReactNode> = {
     <>
       <path d="m9 11-6 6v3h9l3-3" />
       <path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
+    </>
+  ),
+  spoiler: (
+    <>
+      <path d="m2 2 20 20" />
+      <path d="M6.7 6.7C4 8.3 2 12 2 12s3.5 7 10 7c1.9 0 3.5-.6 4.9-1.5" />
+      <path d="M9.9 4.24A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.2 3.2" />
+      <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
     </>
   ),
   palette: (
