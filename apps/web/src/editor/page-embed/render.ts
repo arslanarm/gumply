@@ -16,6 +16,7 @@ import { hasAttachmentExtension, isBoardTarget, WIKILINK_INNER, WIKILINK_PART, W
 import MarkdownIt from "markdown-it";
 import { calloutStyle, defaultCalloutTitle } from "../callout/types.js";
 import { parseColorTag } from "../color.js";
+import { isImageLine } from "../image-blocks/markdown.js";
 import { columnsMarkdownPlugin } from "../columns/markdown.js";
 import { wikilinkMarkdownPlugin } from "../wikilink/markdown-plugin.js";
 import { imageAltMarkdownPlugin } from "../raw-markdown/markdown-plugin.js";
@@ -53,10 +54,22 @@ function calloutRule(md: Any) {
     const type = match[1] ?? "note";
     const fold = match[2] ?? "";
     const title = (match[3] ?? "").trim();
+    // format v1.5: an exact-form gallery/carousel callout at the top level.
+    const imageBlock =
+      fold === "" && (type === "gallery" || type === "carousel") && state.parentType === "root" && body.every((bodyLine) => !bodyLine.trim() || isImageLine(bodyLine))
+        ? type
+        : null;
     const token = state.push("html_block", "", 0);
     token.map = [startLine, line];
     // A spoiler is a cosmetic hide: a preview shows it revealed, like export and print.
     const reveal = type === "spoiler";
+    if (imageBlock) {
+      const label = title ? ` data-image-block-label="${escapeHtml(title)}"` : "";
+      token.content = `<div class="md-${imageBlock}"${label}>
+${md.render(body.join("\n"))}</div>\n`;
+      state.line = line;
+      return true;
+    }
     token.content = [
       `<div class="callout${fold && !reveal ? " is-foldable" : ""}${fold === "-" && !reveal ? " is-closed" : ""}" data-callout="${escapeHtml(type)}" data-callout-style="${calloutStyle(type)}" data-fold="${fold}">`,
       `<span class="callout-icon" data-callout-icon="${escapeHtml(type)}" aria-hidden="true"></span>`,

@@ -245,6 +245,35 @@ describe("HTML export (G1)", () => {
     expect(html).not.toContain("now==");
   });
 
+  it("image blocks (v1.5): exact gallery/carousel export as .md-gallery/.md-carousel; near misses stay callouts", async () => {
+    const root = page(
+      "P",
+      [
+        "> [!gallery] Weekend",
+        "> ![[a.png]]",
+        "> ![A caption|300](attachments/b.png)",
+        "",
+        "> [!carousel] Trip",
+        "> ![[a.png]]",
+        "",
+        "> [!Gallery]",
+        "> ![[a.png]]",
+        "",
+        "> [!gallery]",
+        "> a paragraph",
+      ].join("\n"),
+    );
+    const html = await buildPageHtml(root, source({ "att/a.png": "AAAA", "att/b.png": "BBBB" }, [root]).value, options);
+    expect(html.match(/class="md-gallery"/g)?.length).toBe(1);
+    expect(html.match(/class="md-carousel"/g)?.length).toBe(1);
+    expect(html).toContain('<div class="md-gallery" data-image-block-label="Weekend">');
+    expect(html).toMatch(/<div class="md-gallery"[^>]*>[\s\S]*src="data:image\/png;base64,AAAA"/);
+    expect(html).toMatch(/<div class="md-gallery"[^>]*>[\s\S]*src="data:image\/png;base64,BBBB"/);
+    // A capitalised type and a body paragraph stay ordinary callouts.
+    expect(html).toContain('data-callout="Gallery"');
+    expect(html).toContain('data-callout="gallery"');
+  });
+
   it("G2 print: the chosen theme is kept; a dark export keeps the dark theme", async () => {
     const other = page("Other", "x");
     const root = page("Plan", "See [[Other]]");

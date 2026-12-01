@@ -1,0 +1,58 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { api, expect, test } from './fixtures';
+import { E2E_VAULT } from './support/env';
+import { expectPageTitle } from './support/ui';
+
+/**
+ * Format v1.5 (D50, plan/image-blocks): HTML export renders the gallery and
+ * carousel as .md-gallery / .md-carousel with every image (inlined), never as
+ * a callout with its raw marker text.
+ */
+
+/** A real 40×30 PNG. */
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAACgAAAAeCAIAAADRv8uKAAAAN0lEQVR4nGPQmts/IIhh1OLRoB5NXKPZabQAGS0yRyuJ0WpxtAUy2uYabWWOtqtHexJag7bvBAC2mEN7vU6FZQAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+const BODY = [
+  '# Trip',
+  '',
+  '> [!gallery] Weekend photos',
+  '> ![[a.png]]',
+  '> ![A caption|300](attachments/b.png)',
+  '',
+  '> [!carousel] Slides',
+  '> ![[a.png]]',
+  '',
+].join('\n');
+
+test('HTML export renders image blocks with every image inlined', async ({ page, request, vault }) => {
+  void vault;
+  await fs.writeFile(path.join(E2E_VAULT, 'Trip.md'), BODY);
+  await fs.writeFile(path.join(E2E_VAULT, 'a.png'), PNG);
+  await fs.mkdir(path.join(E2E_VAULT, 'attachments'), { recursive: true });
+  await fs.writeFile(path.join(E2E_VAULT, 'attachments/b.png'), PNG);
+  await expect.poll(async () => (await api.listPages(request)).map((meta) => meta.id)).toContain('Trip');
+  await page.goto('/#/Trip');
+  await expectPageTitle(page, 'Trip');
+
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k');
+  await page.keyboard.type('export');
+  await page.getByTestId('search-export-html').click();
+  await expect(page.getByTestId('export-dialog')).toBeVisible();
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('export-confirm').click()]);
+  const file = test.info().outputPath('Trip.html');
+  await download.saveAs(file);
+  const html = await fs.readFile(file, 'utf8');
+
+  expect(html.match(/class="md-gallery"/g)?.length).toBe(1);
+  expect(html.match(/class="md-carousel"/g)?.length).toBe(1);
+  expect(html).toContain('data-image-block-label="Weekend photos"');
+  // Both images in the gallery are data URIs; the caption stays on its image.
+  const gallery = html.slice(html.indexOf('class="md-gallery"'), html.indexOf('class="md-carousel"'));
+  expect(gallery.match(/src="data:image\/png;base64,/g)?.length).toBe(2);
+  expect(gallery).toContain('alt="A caption"');
+  expect(html).not.toContain('&lt;span');
+});

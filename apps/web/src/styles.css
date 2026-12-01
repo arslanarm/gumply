@@ -1583,6 +1583,42 @@ input {
   margin-bottom: 0;
 }
 
+/* format v1.5: gallery/carousel in page previews and embeds (plan/image-blocks). */
+.gumply-editor .md-gallery,
+.gumply-editor .md-carousel {
+  margin: 0.75em 0;
+}
+
+.gumply-editor .md-gallery {
+  columns: 3 180px;
+  column-gap: 12px;
+}
+
+.gumply-editor .md-gallery > p {
+  margin: 0 0 12px;
+  break-inside: avoid;
+}
+
+.gumply-editor .md-carousel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.gumply-editor .md-carousel > p {
+  flex: 1 1 30%;
+  min-width: 160px;
+  margin: 0;
+}
+
+.gumply-editor .md-gallery img,
+.gumply-editor .md-carousel img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
+
 @media (max-width: 900px) {
   /*
    * Stacked rows keep clear of each other and of the text around them. A

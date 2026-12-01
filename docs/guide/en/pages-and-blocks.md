@@ -65,6 +65,14 @@ A **callout** is a coloured box with a title, for a note, a tip or a warning. A 
 - **Images and files:** drag them onto the page, paste them, or use `/image` and `/file`. Gumply saves them in the vault's `attachments` folder and links them from the page.
 - **Image size:** click an image, then drag the handle on either side. It snaps to a quarter, half, three quarters or the full width of the page (hold `Alt` for any width). With the image selected, `Shift+←` and `Shift+→` do the same from the keyboard. The width is saved the way Obsidian writes it (`![[pic.png|300]]`), so the image is the same size there. Move an image like any block, with `⋮⋮`, or drag the image itself.
 
+### Image galleries and carousels
+
+Use `/gallery` for a wall of images or `/carousel` for a horizontal strip. Each is one block: add images with **Add images** (or paste or drag them), reorder with the ‹ › buttons on a tile or slide, and remove with ×. Removing the last image leaves an empty block with its title, ready for more.
+
+A gallery becomes a carousel and back through the block menu (point at a block, `⋮⋮` → **Turn into**); a run of selected image blocks can also become one block, and either block can be turned back into ordinary image blocks. The image lines themselves are kept as written.
+
+In the file, a block is an exact-form callout: `> [!gallery] Title` (or `> [!carousel]`) followed by one ordinary image line per image. Other apps show it as a callout holding the images, and Gumply keeps those bytes until you edit the block. A `[!gallery]` with anything else in its body (a paragraph, a table, a fold marker) stays a normal callout.
+
 ### Paste from Word or Google Docs
 
 Paste text copied from Word or Google Docs and its lists stay lists, nested ones too. A title line at the top becomes a heading. For example, a copied "Trip plan" with a bulleted packing list and a numbered list of steps arrives as a heading, a bulleted list and a numbered list, ready to edit.

@@ -539,6 +539,53 @@ html[data-theme="dark"] .callout[data-callout-style="quote"] { --callout-rgb: 15
   }
 }
 
+/* Image blocks (format v1.5): the preview's .md-gallery / .md-carousel, every
+   image visible, stacked or wrapped — never a horizontal scroller on paper. */
+.export-body .md-gallery {
+  columns: 3 160px;
+  column-gap: 12px;
+  margin: 0.6em 0;
+}
+
+.export-body .md-gallery > p {
+  margin: 0 0 12px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.export-body .md-carousel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0.6em 0;
+}
+
+.export-body .md-carousel > p {
+  flex: 1 1 30%;
+  min-width: 140px;
+  margin: 0;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.export-body .md-gallery img,
+.export-body .md-carousel img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
+
+@media (max-width: 700px) {
+  .export-body .md-gallery {
+    columns: 2 120px;
+  }
+
+  .export-body .md-carousel > p {
+    flex-basis: 45%;
+  }
+}
+
 /* F1/F2: math (MathML) and diagrams (inline SVG). */
 .export-body .math-block {
   margin: 0.6em 0;
