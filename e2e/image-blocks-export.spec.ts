@@ -56,3 +56,50 @@ test('HTML export renders image blocks with every image inlined', async ({ page,
   expect(gallery).toContain('alt="A caption"');
   expect(html).not.toContain('&lt;span');
 });
+
+test('the PDF document wraps the carousel and keeps every image on the page', async ({ page, request, vault }) => {
+  void vault;
+  await fs.writeFile(path.join(E2E_VAULT, 'Trip.md'), BODY);
+  await fs.writeFile(path.join(E2E_VAULT, 'a.png'), PNG);
+  await fs.mkdir(path.join(E2E_VAULT, 'attachments'), { recursive: true });
+  await fs.writeFile(path.join(E2E_VAULT, 'attachments/b.png'), PNG);
+  await expect.poll(async () => (await api.listPages(request)).map((meta) => meta.id)).toContain('Trip');
+  await page.goto('/#/Trip');
+  await expectPageTitle(page, 'Trip');
+
+  await page.evaluate(() => {
+    (window as unknown as { __printed: string[] }).__printed = [];
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node instanceof HTMLIFrameElement && node.dataset.testid === 'print-frame') {
+            node.addEventListener('load', () => {
+              const view = node.contentWindow as (Window & { print: () => void }) | null;
+              if (view) view.print = () => (window as unknown as { __printed: string[] }).__printed.push(node.srcdoc);
+            }, { capture: true });
+          }
+        }
+      }
+    }).observe(document.body, { childList: true });
+  });
+
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k');
+  await page.keyboard.type('pdf');
+  await page.getByTestId('search-export-pdf').click();
+  await page.getByTestId('export-confirm').click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __printed: string[] }).__printed.length)).toBe(1);
+  const printed = await page.evaluate(() => (window as unknown as { __printed: string[] }).__printed[0]!);
+  expect(printed).toContain('class="md-gallery"');
+  expect(printed).toContain('class="md-carousel"');
+
+  const viewer = await page.context().newPage();
+  await viewer.setContent(printed);
+  await viewer.emulateMedia({ media: 'print' });
+  const wrap = await viewer.locator('.export-body .md-carousel').evaluate((element) => getComputedStyle(element).flexWrap);
+  expect(wrap).toBe('wrap');
+  const width = await viewer.locator('.export-body .md-carousel').evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
+  expect(width.scroll).toBeLessThanOrEqual(width.client + 1);
+  await expect(viewer.locator('.export-body .md-carousel img')).toHaveCount(1);
+  await expect(viewer.locator('.export-body .md-gallery img')).toHaveCount(2);
+  await viewer.close();
+});
