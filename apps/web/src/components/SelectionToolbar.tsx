@@ -268,6 +268,9 @@ export function SelectionToolbar({ editor }: SelectionToolbarProps) {
           </button>
           <span className="selection-toolbar-divider" aria-hidden="true" />
           {markActions()
+            // The Spoiler button stays after Colour so existing keyboard paths keep their positions
+            // (text-color.spec walks Turn into → Bold…Highlight → Colour with a fixed arrow count).
+            .filter((action) => action.mark !== "spoiler")
             // #gcba75f4: on wiki links alone, no code (it would turn the link into literal text).
             .filter((action) => canFormat(editor) || action.mark !== "code")
             .map((action) => {
@@ -304,6 +307,24 @@ export function SelectionToolbar({ editor }: SelectionToolbarProps) {
             <ColorSample choice={{ kind: "text", name: paletteName("text", currentColor(editor, "text")) }} />
             <Icon name="chevronDown" size={11} />
           </button>
+          {(() => {
+            const action = markActions().find((item) => item.mark === "spoiler");
+            if (!action) return null;
+            const active = editor.isActive(action.mark);
+            return (
+              <button
+                type="button"
+                className={`selection-toolbar-button${active ? " is-active" : ""}`}
+                aria-label={action.label}
+                aria-pressed={active}
+                data-tooltip={`${action.label} · ${action.keys}`}
+                data-testid="format-spoiler"
+                onClick={() => toggleMark(editor, action.mark)}
+              >
+                <Icon name={action.icon} size={16} />
+              </button>
+            );
+          })()}
           {canFormat(editor) ? (
             <button
               type="button"
