@@ -48,7 +48,7 @@ import { clearSearchReveal, revealSearchMatch, SearchReveal, SEARCH_REVEAL_MS } 
 import { setTagOpener, TagChips } from "../editor/tag-chip.js";
 import { PlainSplitBold, PlainSplitItalic, PlainSplitStrike } from "../editor/plain-new-line.js";
 import { Highlight, InnermostCode } from "../editor/highlight.js";
-import { hasLoneSurrogate, refuseLoneSurrogate, sanitizeMarksForMarkdown, stripFlankedMarksForAstral } from "../editor/raw-markdown/mark-sanitize.js";
+import { refuseLoneSurrogate, serializeMarkdownRefusingLoneSurrogate } from "../editor/raw-markdown/mark-sanitize.js";
 import { Spoiler } from "../editor/spoiler.js";
 import { ColorMarks } from "../editor/color.js";
 import { LinkShortcut } from "../editor/formatting.js";
@@ -244,14 +244,11 @@ interface MarkdownStorage {
 function readMarkdown(editor: TipTapEditor): string {
   const storage = editor.storage as unknown as MarkdownStorage;
   const serializer = storage.markdown?.serializer;
-  let markdown = serializer
-    ? serializer.serialize(sanitizeMarksForMarkdown(editor.state.doc))
+  // #tzw8mjnd: serialize with the mark fix, then refuse (throw) if a lone surrogate remains, so
+  // autosave, Keep mine and restore-deleted all fail instead of writing a destroyed character.
+  const markdown = serializer
+    ? serializeMarkdownRefusingLoneSurrogate(editor.state.doc, (doc) => serializer.serialize(doc))
     : storage.markdown?.getMarkdown?.() ?? "";
-  // #tzw8mjnd safety net: no flanking gap may ever leave half a surrogate pair. One per-paragraph
-  // pass, composed with the mark drops; if that does not fix it, the save callback refuses to write.
-  if (serializer && hasLoneSurrogate(markdown)) {
-    markdown = serializer.serialize(stripFlankedMarksForAstral(sanitizeMarksForMarkdown(editor.state.doc)));
-  }
   return restoreSliceEscapes(normalizeEditorMarkdown(markdown));
 }
 

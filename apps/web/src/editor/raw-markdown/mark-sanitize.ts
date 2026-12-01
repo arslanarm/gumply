@@ -131,6 +131,23 @@ export function sanitizeMarksForMarkdown(doc: PMNode): PMNode {
 }
 
 /**
+ * Serialize with the mark fix and the lone-surrogate safety net, then **refuse** if a half pair
+ * remains: sanitize → serialize → (if needed) per-paragraph astral pass → refuse. Every caller of
+ * readMarkdown is covered by the throw, not just autosave.
+ */
+export function serializeMarkdownRefusingLoneSurrogate(
+  doc: PMNode,
+  serialize: (doc: PMNode) => string,
+): string {
+  let markdown = serialize(sanitizeMarksForMarkdown(doc));
+  if (hasLoneSurrogate(markdown)) {
+    markdown = serialize(stripFlankedMarksForAstral(sanitizeMarksForMarkdown(doc)));
+  }
+  refuseLoneSurrogate(markdown);
+  return markdown;
+}
+
+/**
  * Refuse to write text that still carries half a surrogate pair after the two safety passes.
  * The caller shows the normal save-error notice; the last good file stays on disk.
  */

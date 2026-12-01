@@ -2,7 +2,7 @@ import { getSchema } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { describe, expect, it } from "vitest";
 import { Highlight } from "../src/editor/highlight.js";
-import { hasLoneSurrogate, refuseLoneSurrogate, sanitizeMarksForMarkdown, stripFlankedMarksForAstral } from "../src/editor/raw-markdown/mark-sanitize.js";
+import { hasLoneSurrogate, refuseLoneSurrogate, sanitizeMarksForMarkdown, serializeMarkdownRefusingLoneSurrogate, stripFlankedMarksForAstral } from "../src/editor/raw-markdown/mark-sanitize.js";
 import { Spoiler } from "../src/editor/spoiler.js";
 
 const schema = getSchema([StarterKit, Highlight, Spoiler]);
@@ -91,6 +91,15 @@ describe("lone-surrogate safety net (#tzw8mjnd)", () => {
   it("refuses to write a lone surrogate, but not a whole emoji", () => {
     expect(() => refuseLoneSurrogate("word\uD83D||\uDE00||")).toThrow();
     expect(() => refuseLoneSurrogate("word😀")).not.toThrow();
+  });
+
+  it("readMarkdown's serializer refuses with an injected serializer that still emits a lone surrogate", () => {
+    const doc = schema.node("doc", null, [paragraph(text("word😀"))]);
+    expect(() => serializeMarkdownRefusingLoneSurrogate(doc, () => "word\uD83D||\uDE00||")).toThrow();
+    // A serializer that is clean on the second (astral) pass is accepted.
+    let call = 0;
+    const repaired = serializeMarkdownRefusingLoneSurrogate(doc, () => (call++ === 0 ? "word\uD83D" : "word😀"));
+    expect(repaired).toBe("word😀");
   });
 
   it("drops flanked marks only in astral blocks, never across the whole page", () => {
