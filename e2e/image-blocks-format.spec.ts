@@ -678,4 +678,6 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
     await page.waitForTimeout(1200);
     expect(await fs.readFile(file, 'utf8'), 'the stale record deletes nothing').toBe(BODY);
   });
+
+
 });

@@ -197,12 +197,41 @@ function insertTextAfterSelectedBlock(view: EditorView, text: string): boolean {
  * What `compositionstart` changed, so a cancelled composition can be undone
  * (the browser keeps the in-progress text in the document after a cancel).
  */
-interface CompositionRecord {
+export interface CompositionRecord {
   blockPos: number;
   caretStart: number;
   createdParagraph: number | null;
 }
 const compositionRecords = new WeakMap<EditorView, CompositionRecord>();
+
+/**
+ * The range a cancelled composition should delete, or null when the document
+ * must be left alone. A stale record (a missed `compositionend`) must never
+ * point at different content: the block and the textblock right after it must
+ * still be there, the caret must be inside that textblock, and a paragraph we
+ * created may hold only composition text.
+ */
+export function compositionCancelRange(
+  doc: PMNode,
+  head: number,
+  record: CompositionRecord,
+): { from: number; to: number; blockPos: number } | null {
+  const block = doc.nodeAt(record.blockPos);
+  if (!block || !IMAGE_BLOCKS.has(block.type.name)) return null;
+  const after = record.blockPos + block.nodeSize;
+  const textblock = doc.resolve(after).nodeAfter;
+  if (!textblock || !textblock.isTextblock) return null;
+  const contentStart = after + 1;
+  const contentEnd = contentStart + textblock.content.size;
+  if (head < contentStart || head > contentEnd) return null;
+  if (record.createdParagraph !== null) {
+    if (record.createdParagraph !== after || textblock.type.name !== "paragraph") return null;
+    if (textblock.textContent.length !== head - contentStart) return null;
+    return { from: after, to: after + textblock.nodeSize, blockPos: record.blockPos };
+  }
+  if (record.caretStart !== contentStart || head <= record.caretStart) return null;
+  return { from: record.caretStart, to: head, blockPos: record.blockPos };
+}
 
 /**
  * IME composition starts at the DOM selection before `compositionstart` can
@@ -240,29 +269,11 @@ function finishComposition(view: EditorView, data: string): void {
   if (!record) return;
   compositionRecords.delete(view);
   if (data) return;
-  const { doc } = view.state;
-  // A stale record (a missed `compositionend`) must never point at different
-  // content: the block and the textblock right after it must still be there, and
-  // the caret must be inside that textblock.
-  const block = doc.nodeAt(record.blockPos);
-  if (!block || !IMAGE_BLOCKS.has(block.type.name)) return;
-  const after = record.blockPos + block.nodeSize;
-  const textblock = doc.resolve(after).nodeAfter;
-  if (!textblock || !textblock.isTextblock) return;
-  const contentStart = after + 1;
-  const contentEnd = contentStart + textblock.content.size;
-  const head = view.state.selection.from;
-  if (head < contentStart || head > contentEnd) return;
-  const tr = view.state.tr;
-  if (record.createdParagraph !== null) {
-    if (record.createdParagraph !== after || textblock.type.name !== "paragraph") return;
-    tr.delete(after, after + textblock.nodeSize);
-  } else {
-    if (record.caretStart !== contentStart || head <= record.caretStart) return;
-    tr.delete(record.caretStart, head);
-  }
-  const remaining = tr.doc.nodeAt(record.blockPos);
-  if (remaining && IMAGE_BLOCKS.has(remaining.type.name)) tr.setSelection(NodeSelection.create(tr.doc, record.blockPos));
+  const range = compositionCancelRange(view.state.doc, view.state.selection.from, record);
+  if (!range) return;
+  const tr = view.state.tr.delete(range.from, range.to);
+  const remaining = tr.doc.nodeAt(range.blockPos);
+  if (remaining && IMAGE_BLOCKS.has(remaining.type.name)) tr.setSelection(NodeSelection.create(tr.doc, range.blockPos));
   view.dispatch(tr.scrollIntoView());
 }
 
