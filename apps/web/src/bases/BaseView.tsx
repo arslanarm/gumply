@@ -720,18 +720,31 @@ export function BaseView(props: BaseViewProps) {
       },
     };
   };
-  const undoOrRedo = async (redo: boolean) => {
-    const from = redo ? redoStack : undoStack;
-    const to = redo ? undoStack : redoStack;
-    const step = from.current.pop();
-    if (!step) return;
-    try {
-      const inverse = await applyStep(step);
-      if (inverse) to.current.push(inverse);
-    } catch (error) {
-      props.onError?.(errorText(error));
-    }
-    await load();
+  /**
+   * Undo and redo run one after another, in the order the keys came: a redo pressed while an undo is still
+   * writing must not pop an empty stack and be lost. The step is taken when its turn comes, and a cell's
+   * write still on its way is awaited first, so the edit it records is on the stack by then (trial flake,
+   * #f8gj5sdf).
+   */
+  const undoQueue = useRef<Promise<void>>(Promise.resolve());
+  const undoOrRedo = (redo: boolean): void => {
+    undoQueue.current = undoQueue.current
+      .then(async () => {
+        await Promise.all([...rowWrites.current.values()]);
+        await saverRef.current?.flush();
+        const from = redo ? redoStack : undoStack;
+        const to = redo ? undoStack : redoStack;
+        const step = from.current.pop();
+        if (!step) return;
+        try {
+          const inverse = await applyStep(step);
+          if (inverse) to.current.push(inverse);
+        } catch (error) {
+          props.onError?.(errorText(error));
+        }
+        await load();
+      })
+      .catch(() => undefined);
   };
   /** Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z in the table; a text field being edited keeps its own undo. */
   const onUndoKey = (event: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "key" | "code" | "target" | "preventDefault">) => {
