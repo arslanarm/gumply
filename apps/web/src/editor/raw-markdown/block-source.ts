@@ -95,10 +95,11 @@ function markerSlice(
  * Pair each marked block with the slice its marker names (#2e82b7a7, #5m3rijrf, #hk7x32zt).
  *
  * **Structural doubt registers nothing** — an unknown index, a marker from another parse, two
- * blocks claiming one slice, or a list item whose first child isn't a paragraph: the pairing is
- * unsafe. **A per-block doubt only drops that block's slice** — a kind or text mismatch (a double
- * space, a tab), a reference-form link, an empty paragraph. That block serialises as before; every
- * other untouched block keeps its bytes, so one odd block no longer switches byte safety off.
+ * blocks claiming one slice, a list item whose first child isn't a paragraph, or a text mismatch
+ * that remains *after* whitespace is set aside (nothing should explain it; safety wins over hit
+ * rate). **A per-block doubt only drops that block's slice** — a kind mismatch, a reference-form
+ * link, an empty paragraph. That block serialises as before; every other untouched block keeps its
+ * bytes, so one odd block no longer switches byte safety off.
  *
  * A tight list item hides its `<p>` in the DOM, so its first paragraph's marker arrives on the
  * `<li>`; that marker pairs the item's first child paragraph. A later hidden paragraph gets its
@@ -119,9 +120,14 @@ export function registerBlockSources(doc: PMNode, sources?: readonly ParsedBlock
     }
     seen.add(found.index);
     const { parsed } = found;
+    // A text mismatch after whitespace is set aside has no known cause: stay with the old defence
+    // in depth and register nothing for the page (rc: safety wins over hit rate).
+    if (comparableText(parsed.text) !== comparableText(block.textContent)) {
+      valid = false;
+      return;
+    }
     // Per-block skip: this block serialises normally; the rest of the page keeps its slices.
     if (parsed.kind !== kind) return;
-    if (comparableText(parsed.text) !== comparableText(block.textContent)) return;
     if (hasReferenceLink(block)) return;
     pairs.push([block, parsed.source]);
   };

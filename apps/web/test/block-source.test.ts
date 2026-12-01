@@ -110,14 +110,15 @@ describe("untouched blocks keep their source (#2e82b7a7)", () => {
     expect(keptBlockSource(wrongKind)).toBeNull();
   });
 
-  it("a text mismatch skips only that block; the others keep their slices (#hk7x32zt)", () => {
+  it("a text mismatch left after whitespace is set aside is structural: nothing registers (#hk7x32zt)", () => {
     const good = paragraph("kept", 0);
     const other = paragraph("other words", 1);
     registerBlockSources(doc(good, other), [
       { kind: "paragraph", source: "_kept_", text: "kept", generation: 1 },
       { kind: "paragraph", source: "some words", text: "some words", generation: 1 },
     ]);
-    expect(keptBlockSource(good)).toBe("_kept_");
+    // Safety wins over hit rate: an unexplained mismatch means no slice is trusted for the page.
+    expect(keptBlockSource(good)).toBeNull();
     expect(keptBlockSource(other)).toBeNull();
   });
 
