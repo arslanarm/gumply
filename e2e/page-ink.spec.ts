@@ -790,3 +790,40 @@ test("deleting the paragraph under a word-anchored underline doesn't re-save it 
   expect(after?.blockText).toBe(anchor?.blockText);
   expect(after?.blockText).not.toContain("Omega");
 });
+
+/**
+ * @opus-editor's regression on 828e9c15: a block with nested elements (a list
+ * item, a quote, a callout) also returned its `<li>`/`<p>` box as a "line", so
+ * an underline under the last line saved the middle line's text instead.
+ * Line boxes now come from text nodes only.
+ */
+const WRAPPED_LINE =
+  "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen omega";
+const WRAPPED_BLOCKS = [
+  { kind: "list item", content: `- ${WRAPPED_LINE}\n` },
+  { kind: "quote", content: `> ${WRAPPED_LINE}\n` },
+  { kind: "callout", content: `> [!note] Note\n> ${WRAPPED_LINE}\n` },
+];
+
+for (const block of WRAPPED_BLOCKS) {
+  for (const below of [4, 6] as const) {
+    test(`an underline ${below} px under the last line of a ${block.kind} saves its word`, async ({ page, request, vault }) => {
+      const title = `Ink ${block.kind} ${below}`;
+      await page.setViewportSize({ width: 520, height: 720 });
+      await vault.seed([{ title, content: block.content }]);
+      await openPage(page, title);
+      const layer = await readyLayer(page);
+      await page.getByTestId("page-ink-pen").click();
+      const word = await textRect(page, "omega");
+      if (!word) throw new Error("no omega");
+      const y = word.y + word.height + below;
+      await page.mouse.move(word.x + 2, y);
+      await page.mouse.down();
+      for (let i = 0; i <= 16; i += 1) await page.mouse.move(word.x + 2 + (word.width - 4) * (i / 16), y);
+      await page.mouse.up();
+
+      await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+      await expect.poll(async () => (await inkOf(request, title)).ink.strokes[0]?.range?.text).toBe("omega");
+    });
+  }
+}

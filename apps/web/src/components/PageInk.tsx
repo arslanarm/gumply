@@ -618,12 +618,19 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     return undefined;
   };
 
-  /** Every top-level block's text line boxes, in the ink layer's coordinates. */
+  /**
+   * Every top-level block's **text line** boxes, in the ink layer's coordinates.
+   * Read the block's text nodes, not a range over the block element: for a list,
+   * a quote or a callout the element also returns its `<li>`/`<p>` boxes, whose
+   * middle is another line and would win over the last line's word.
+   */
   const lineBoxesFor = (layerRect: DOMRect): InkLineBox[] => {
     const current = editor;
     if (!current) return [];
     const doc = current.state.doc;
     const out: InkLineBox[] = [];
+    // One box per line: the inline pieces of a line (marks, links) share it.
+    const seen = new Map<string, InkLineBox>();
     for (let index = 0; index < doc.childCount; index += 1) {
       const start = startOfChild(doc, index);
       let dom: Node | null = null;
@@ -633,13 +640,24 @@ export function PageInk({ pageId, editor, readOnly = false }: {
         dom = null;
       }
       if (!(dom instanceof HTMLElement)) continue;
-      const range = document.createRange();
-      range.selectNodeContents(dom);
-      for (const rect of Array.from(range.getClientRects())) {
-        if (rect.width <= 0 || rect.height <= 0) continue;
-        out.push({ top: rect.top - layerRect.top, bottom: rect.bottom - layerRect.top, blockIndex: index });
+      const walker = document.createTreeWalker(dom, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!node.nodeValue?.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const rect of Array.from(range.getClientRects())) {
+          if (rect.width <= 0 || rect.height <= 0) continue;
+          const top = rect.top - layerRect.top;
+          const bottom = rect.bottom - layerRect.top;
+          const key = `${index}:${Math.round(top)}:${Math.round(bottom)}`;
+          if (seen.has(key)) continue;
+          const line = { top, bottom, blockIndex: index };
+          seen.set(key, line);
+          out.push(line);
+        }
       }
     }
+    out.sort((a, b) => a.top - b.top);
     return out;
   };
 
