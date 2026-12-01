@@ -580,4 +580,54 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
     expect(text.indexOf('末尾'), 'a paragraph is created after the block').toBeGreaterThan(text.indexOf('![[blue.png]]'));
     expect(text.trimEnd().endsWith('末尾')).toBe(true);
   });
+
+  test('a cancelled IME composition leaves the page unchanged', async ({ page, request, vault }) => {
+    void vault;
+    const file = path.join(E2E_VAULT, 'Ime4.md');
+    const BODY = [
+      '# Ime 4',
+      '',
+      'Top line here.',
+      '',
+      '> [!gallery] Wall',
+      '> ![[green.png]]',
+      '',
+      'Middle line here.',
+      '',
+      '> [!gallery] Last',
+      '> ![[blue.png]]',
+      '',
+    ].join('\n');
+    await fs.writeFile(file, BODY);
+    for (const name of ['green.png', 'blue.png']) await fs.writeFile(path.join(E2E_VAULT, name), PNG);
+    await expect.poll(async () => (await api.listPages(request)).map((meta) => meta.id)).toContain('Ime4');
+    await page.goto('/#/Ime4');
+    const editor = page.getByTestId('editor-content');
+    const galleries = editor.locator('[data-gumply-image-block="gallery"]');
+    const wall = galleries.nth(0);
+    const last = galleries.nth(1);
+    const client = await page.context().newCDPSession(page);
+    const cancel = async () => {
+      await client.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 });
+      await client.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+      await client.send('Input.insertText', { text: '' });
+    };
+
+    // The block has a textblock after it.
+    await editor.getByText('Top line here.', { exact: true }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowRight');
+    await expect(wall).toHaveClass(/is-selected/);
+    await cancel();
+    expect(await fs.readFile(file, 'utf8'), 'a cancelled composition in the next paragraph writes nothing').toBe(BODY);
+
+    // The block is last on the page: the paragraph created for the composition goes too.
+    await editor.getByText('Middle line here.', { exact: true }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowDown');
+    await expect(last).toHaveClass(/is-selected/);
+    await cancel();
+    expect(await fs.readFile(file, 'utf8'), 'a cancelled composition does not leave a paragraph behind').toBe(BODY);
+    await client.detach();
+  });
 });

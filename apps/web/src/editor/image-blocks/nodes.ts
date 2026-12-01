@@ -194,6 +194,17 @@ function insertTextAfterSelectedBlock(view: EditorView, text: string): boolean {
 }
 
 /**
+ * What `compositionstart` changed, so a cancelled composition can be undone
+ * (the browser keeps the in-progress text in the document after a cancel).
+ */
+interface CompositionRecord {
+  blockPos: number;
+  caretStart: number;
+  createdParagraph: number | null;
+}
+const compositionRecords = new WeakMap<EditorView, CompositionRecord>();
+
+/**
  * IME composition starts at the DOM selection before `compositionstart` can
  * stop it. Move the caret into the textblock after the block first (creating an
  * empty paragraph if needed), then let the composition run there.
@@ -205,16 +216,44 @@ function moveSelectionAfterSelectedBlock(view: EditorView): boolean {
   const after = selection.from + selection.node.nodeSize;
   const nodeAfter = view.state.doc.resolve(after).nodeAfter;
   const tr = view.state.tr;
+  let caretStart: number;
+  let createdParagraph: number | null = null;
   if (nodeAfter?.isTextblock) {
-    tr.setSelection(TextSelection.create(tr.doc, after + 1));
+    caretStart = after + 1;
+    tr.setSelection(TextSelection.create(tr.doc, caretStart));
   } else {
     const paragraph = schema.nodes.paragraph;
     if (!paragraph) return false;
     tr.insert(after, paragraph.create());
-    tr.setSelection(TextSelection.create(tr.doc, after + 1));
+    createdParagraph = after;
+    caretStart = after + 1;
+    tr.setSelection(TextSelection.create(tr.doc, caretStart));
   }
+  compositionRecords.set(view, { blockPos: selection.from, caretStart, createdParagraph });
   view.dispatch(tr.scrollIntoView());
   return true;
+}
+
+/** A cancelled composition must not leave its partial text (or a new paragraph) behind. */
+function finishComposition(view: EditorView, data: string): void {
+  const record = compositionRecords.get(view);
+  if (!record) return;
+  compositionRecords.delete(view);
+  if (data) return;
+  const tr = view.state.tr;
+  if (record.createdParagraph !== null) {
+    const node = view.state.doc.nodeAt(record.createdParagraph);
+    if (node && node.type.name === "paragraph") {
+      tr.delete(record.createdParagraph, record.createdParagraph + node.nodeSize);
+    }
+  } else {
+    const head = view.state.selection.from;
+    if (head > record.caretStart) tr.delete(record.caretStart, head);
+  }
+  if (!tr.docChanged) return;
+  const block = tr.doc.nodeAt(record.blockPos);
+  if (block && IMAGE_BLOCKS.has(block.type.name)) tr.setSelection(NodeSelection.create(tr.doc, record.blockPos));
+  view.dispatch(tr.scrollIntoView());
 }
 
 function imageBlockKeyboardPlugin(): Plugin {
@@ -279,9 +318,14 @@ function imageBlockKeyboardPlugin(): Plugin {
       },
       handleDOMEvents: {
         // IME composition on a selected block must not replace it: move the caret
-        // after the block, then let the composition run at the new selection.
+        // after the block, then let the composition run at the new selection. A
+        // cancelled composition is undone in `compositionend`.
         compositionstart(view) {
           moveSelectionAfterSelectedBlock(view);
+          return false;
+        },
+        compositionend(view, event) {
+          finishComposition(view, event.data);
           return false;
         },
       },
