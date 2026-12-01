@@ -13,7 +13,7 @@ import {
 import { plannedTitleRename } from "../lib/rename.js";
 import { loadEmojiData } from "../lib/emoji/data.js";
 import { preloadGraph } from "../lazy-parts.js";
-import { useModal } from "../lib/modal.js";
+import { cycleTarget, tabbables, useModal } from "../lib/modal.js";
 import { EmojiPicker } from "./EmojiPicker.js";
 import { colorRgb } from "./PageCover.js";
 import { backgroundWash } from "../lib/page-background.js";
@@ -69,7 +69,7 @@ export interface PageHeaderProps {
 }
 
 /** Same background choice (used for the pressed state and preview). */
-function sameBackground(a: PageBackground | null, b: PageBackground | null): boolean {
+function sameBackground(a: PageBackground | null | undefined, b: PageBackground | null | undefined): boolean {
   if (!a || !b) return a === b;
   if (a.kind !== b.kind) return false;
   if (a.kind === "color" && b.kind === "color") return a.name === b.name;
@@ -116,11 +116,35 @@ export function PageHeader({
   const [draft, setDraft] = useState(page.title);
   const [iconOpen, setIconOpen] = useState(false);
   const [backgroundOpen, setBackgroundOpen] = useState(false);
-  const [backgroundDraft, setBackgroundDraft] = useState<PageBackground | null>(background);
+  const [backgroundDraft, setBackgroundDraft] = useState<PageBackground | null | undefined>(background);
   const backgroundRef = useRef<HTMLDivElement | null>(null);
   const backgroundMenuRef = useRef<HTMLDivElement | null>(null);
+  /** A raw `background:` that Gumply doesn't understand: no option is pressed. */
+  const backgroundProperty = page.properties?.find((property) => property.key === "background");
+  const unknownBackground =
+    background === null &&
+    backgroundProperty !== undefined &&
+    backgroundProperty.value !== null &&
+    backgroundProperty.value !== undefined &&
+    String(backgroundProperty.value).trim() !== "";
   // Focus moves into the picker and returns to the Background button on close.
   useModal(backgroundMenuRef, { active: backgroundOpen, modal: false });
+  const applyRef = useRef<() => void>(() => {});
+
+  // Keyboard: open on the pressed option (or the first), Tab cycles inside.
+  useEffect(() => {
+    if (!backgroundOpen) return;
+    const menu = backgroundMenuRef.current;
+    if (!menu) return;
+    const target = menu.querySelector<HTMLElement>('[aria-pressed="true"]') ?? menu.querySelector<HTMLElement>("button");
+    target?.focus();
+  }, [backgroundOpen]);
+
+  // A page switch must never apply (or preview) the previous page's draft.
+  useEffect(() => {
+    setBackgroundOpen(false);
+    onPreviewBackground?.(undefined);
+  }, [page.id, onPreviewBackground]);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const iconControlRef = useRef<HTMLDivElement | null>(null);
   const iconButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -248,15 +272,15 @@ export function PageHeader({
 
   useEffect(() => {
     if (!backgroundOpen) return;
-    const cancel = () => {
-      setBackgroundOpen(false);
-      onPreviewBackground?.(undefined);
-    };
     const onPointerDown = (event: MouseEvent) => {
-      if (backgroundRef.current && !backgroundRef.current.contains(event.target as Node)) cancel();
+      // An outside click applies the draft (and writes only if it changed).
+      if (backgroundRef.current && !backgroundRef.current.contains(event.target as Node)) applyRef.current();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") cancel();
+      if (event.key === "Escape") {
+        setBackgroundOpen(false);
+        onPreviewBackground?.(undefined);
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -275,14 +299,17 @@ export function PageHeader({
   }, [backgroundOpen, onPreviewBackground]);
 
   const openBackgroundPicker = () => {
-    setBackgroundDraft(background);
+    setBackgroundDraft(unknownBackground ? undefined : background);
     setBackgroundOpen(true);
   };
   const applyBackground = () => {
-    onSetBackground?.(backgroundDraft);
+    const unchanged =
+      backgroundDraft === undefined || (unknownBackground ? false : sameBackground(backgroundDraft, background));
+    if (!unchanged) onSetBackground?.(backgroundDraft ?? null);
     setBackgroundOpen(false);
     onPreviewBackground?.(undefined);
   };
+  applyRef.current = applyBackground;
   const cancelBackground = () => {
     setBackgroundOpen(false);
     onPreviewBackground?.(undefined);
@@ -395,6 +422,17 @@ export function PageHeader({
                   aria-label={t("background.label")}
                   data-testid="page-background-menu"
                   ref={backgroundMenuRef}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Tab") return;
+                    const menu = backgroundMenuRef.current;
+                    if (!menu) return;
+                    const items = tabbables(menu);
+                    const active = document.activeElement instanceof HTMLElement ? items.indexOf(document.activeElement) : -1;
+                    const next = cycleTarget(items.length, active, event.shiftKey);
+                    if (next === -1) return;
+                    event.preventDefault();
+                    items[next]!.focus();
+                  }}
                 >
                   <p className="page-background-heading">{t("background.colors")}</p>
                   <div className="page-background-grid">

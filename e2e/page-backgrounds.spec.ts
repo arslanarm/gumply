@@ -135,6 +135,54 @@ test('Export includes the gradient wash by default and can leave it out', async 
   expect(without).not.toContain('style="--page-wash:');
 });
 
+test('an unknown or non-canonical background is left alone on Apply', async ({ page, request }) => {
+  const unknown = '---\nbackground: "#ff0000"\n---\n\n' + body;
+  await write('Unknown bg.md', unknown);
+  await open(page, request, 'Unknown bg');
+  await openPicker(page);
+  // Nothing is pressed: the raw value is not a choice Gumply understands.
+  await expect(page.getByTestId('page-background-default')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('[data-testid^="page-background-"][aria-pressed="true"]')).toHaveCount(0);
+  await page.getByTestId('page-background-apply').click();
+  await expect.poll(() => read('Unknown bg.md')).toBe(unknown);
+
+  const loose = '---\nbackground: Blue\n---\n\n' + body;
+  await write('Loose bg.md', loose);
+  await open(page, request, 'Loose bg');
+  await openPicker(page);
+  await expect(page.getByTestId('page-background-blue')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('page-background-apply').click();
+  // Equal after parsing, so the non-canonical spelling is kept (D37).
+  await expect.poll(() => read('Loose bg.md')).toBe(loose);
+});
+
+test('an outside click applies the draft; Escape and Cancel do not', async ({ page, request }) => {
+  await write('Outside page.md', body);
+  await open(page, request, 'Outside page');
+  await openPicker(page);
+  await page.getByTestId('page-background-gradient-forest').click();
+  await page.getByTestId('editor-content').click();
+  await expect(page.getByTestId('page-background-menu')).toHaveCount(0);
+  await expect.poll(() => read('Outside page.md')).toBe('---\nbackground: gradient:forest\n---\n\n' + body);
+});
+
+test('a picker draft never follows a page switch', async ({ page, request }) => {
+  await write('Alpha page.md', body);
+  await write('Beta page.md', body);
+  await open(page, request, 'Alpha page');
+  await openPicker(page);
+  await page.getByTestId('page-background-gradient-ocean').click();
+  await expect(page.locator('main.content')).toHaveClass(/has-page-wash/);
+
+  await page.keyboard.press('Control+k');
+  await page.getByTestId('quick-switcher-input').fill('Beta');
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('page-background-menu')).toHaveCount(0);
+  await expect(page.locator('main.content')).not.toHaveClass(/has-page-wash/);
+  expect(await read('Beta page.md')).toBe(body);
+  expect(await read('Alpha page.md')).toBe(body);
+});
+
 test('the picker is keyboard-complete and forced colours drop the wash', async ({ page, request }) => {
   await write('Keyboard page.md', body);
   await open(page, request, 'Keyboard page');
@@ -144,7 +192,10 @@ test('the picker is keyboard-complete and forced colours drop the wash', async (
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('page-background-menu')).toBeVisible();
   await expect(page.getByTestId('page-background-default')).toBeFocused();
-  await page.keyboard.press('Escape');
+  await page.keyboard.press('Tab');
+  await expect(page.getByTestId('page-background-gray')).toBeFocused();
+  await page.getByTestId('page-background-apply').focus();
+  await page.keyboard.press('Enter');
   await expect(page.getByTestId('page-background-menu')).toHaveCount(0);
   await expect(opener).toBeFocused();
 
