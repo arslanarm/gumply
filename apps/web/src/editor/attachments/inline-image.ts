@@ -111,7 +111,7 @@ export const InlineImage = Node.create({
         if (!src) return;
         event.preventDefault();
         event.stopPropagation();
-        getWikiLinkEnvironment().openImage?.(src);
+        getWikiLinkEnvironment().openImage?.(src, dom);
       };
       dom.addEventListener("dblclick", openViewer);
       const render = () => {

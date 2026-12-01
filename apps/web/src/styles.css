@@ -1611,7 +1611,8 @@ input {
 }
 
 .gumply-editor .md-carousel > p {
-  flex: 1 1 30%;
+  /* No grow: a lone last slide keeps its slide width instead of filling the row. */
+  flex: 0 1 30%;
   min-width: 160px;
   margin: 0;
 }
@@ -1619,7 +1620,9 @@ input {
 .gumply-editor .md-gallery img,
 .gumply-editor .md-carousel img {
   display: block;
-  width: 100%;
+  /* Small images keep their natural width; large ones fit the column. */
+  width: auto;
+  max-width: 100%;
   height: auto;
   border-radius: 8px;
 }

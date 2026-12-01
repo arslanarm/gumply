@@ -1,9 +1,10 @@
 /**
  * Image gallery block (format v1.5, D50, plan/image-blocks): the callout's
  * images laid out with the Gallery view's masonry (`lib/masonry`), 2–5 columns
- * by width. Tiles are display-only: the images are ordinary image blocks in
- * the document (in the hidden content), and adding, removing, reordering and
- * the image viewer come from the block's own actions in later steps.
+ * by width. A single click on a tile selects the block (as a carousel slide
+ * does), a double-click opens the in-app viewer at that image, and the
+ * right-click menu's Open image does the same. Adding, removing and reordering
+ * come from the block's own actions.
  */
 import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -180,9 +181,15 @@ export function ImageGalleryView({ node, selected, editor, getPos }: NodeViewPro
                     type="button"
                     className="gallery-block-open"
                     aria-label={item.caption || item.name}
-                    onClick={() => {
-                      if (url && env.openImage) env.openImage(url);
-                      else selectBlock();
+                    onClick={selectBlock}
+                    onDoubleClick={(event) => {
+                      if (!url || !env.openImage) {
+                        selectBlock();
+                        return;
+                      }
+                      event.preventDefault();
+                      event.stopPropagation();
+                      env.openImage(url, event.currentTarget.querySelector("img"));
                     }}
                   >
                     {url ? (

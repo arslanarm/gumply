@@ -76,29 +76,25 @@ export function galleryViewerImages(
 }
 
 /**
- * The page editor's images, in document order: block images and inline images
- * (`word ![icon](x.png) word`). An embedded page's own images belong to that
- * page, not this one, so they are left out.
+ * The page editor's image elements, in document order: block images and inline
+ * images (`word ![icon](x.png) word`). An embedded page's own images belong to
+ * that page, not this one, so they are left out. A gallery's tiles are laid out
+ * column by column; its order is the block's own document order
+ * (`data-image-index`), inserted where the gallery sits.
  */
-export function pageViewerImages(root: ParentNode | null | undefined): ViewerImage[] {
+function pageImageElements(root: ParentNode | null | undefined): HTMLImageElement[] {
   if (!root) return [];
-  const images: ViewerImage[] = [];
+  const elements: HTMLImageElement[] = [];
   const galleries = new Set<Element>();
-  const push = (img: HTMLImageElement) => {
-    const src = img.getAttribute("src");
-    if (src) images.push({ src, name: fileNameFromSrc(src) });
-  };
   for (const img of root.querySelectorAll<HTMLImageElement>(
     '[data-testid="image-block-img"], [data-testid="inline-image"], [data-testid="gallery-block-tile"] img',
   )) {
     if (img.closest('[data-testid="page-embed"]')) continue;
     const gallery = img.closest('[data-testid="image-gallery"]');
     if (!gallery) {
-      push(img);
+      elements.push(img);
       continue;
     }
-    // A gallery's tiles are laid out column by column; its viewer order is the block's own
-    // document order (`data-image-index`), inserted where the gallery sits.
     if (galleries.has(gallery)) continue;
     galleries.add(gallery);
     const tiles = [...gallery.querySelectorAll<HTMLElement>('[data-testid="gallery-block-tile"]')].sort(
@@ -106,8 +102,31 @@ export function pageViewerImages(root: ParentNode | null | undefined): ViewerIma
     );
     for (const tile of tiles) {
       const tileImage = tile.querySelector("img");
-      if (tileImage) push(tileImage);
+      if (tileImage) elements.push(tileImage);
     }
   }
+  return elements;
+}
+
+/** The page editor's images, in document order (see `pageImageElements`). */
+export function pageViewerImages(root: ParentNode | null | undefined): ViewerImage[] {
+  const images: ViewerImage[] = [];
+  for (const img of pageImageElements(root)) {
+    const src = img.getAttribute("src");
+    if (src) images.push({ src, name: fileNameFromSrc(src) });
+  }
   return images;
+}
+
+/**
+ * The page order index of a clicked image element, or -1 when it is not one of
+ * the page's images. Picking the index by element (not by `src`) makes a
+ * duplicate image open at the element the user actually clicked.
+ */
+export function pageViewerImageIndex(
+  root: ParentNode | null | undefined,
+  element: Element | null | undefined,
+): number {
+  if (!root || !element) return -1;
+  return pageImageElements(root).indexOf(element as HTMLImageElement);
 }

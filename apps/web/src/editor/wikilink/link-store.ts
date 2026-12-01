@@ -16,8 +16,11 @@ export interface WikiLinkEnvironment {
   /** `from`: the page the link is written in, when it isn't the open page (a preview's own links, #35e42m7v). */
   openLink: (link: { targetTitle: string; heading: string; from?: string }) => void;
   createLink: (title: string) => void;
-  /** #tefrwj7j: open an image large in the in-app viewer (its src URL). */
-  openImage?: (src: string) => void;
+  /**
+   * #tefrwj7j: open an image large in the in-app viewer (its src URL). The
+   * clicked element, when known, picks the position among duplicate images.
+   */
+  openImage?: (src: string, element?: Element | null) => void;
   /** Show an error in the page's action banner (e.g. "Save to vault" failed). */
   reportError?: (message: string) => void;
   /** A new file landed in attachments/ (keeps link resolution current). */

@@ -3,8 +3,10 @@ import { API_URL } from './support/env';
 import { expectPageTitle } from './support/ui';
 
 /**
- * #dymugmuk (P2): a gallery block's tiles open the in-app viewer at that image, and the block's
- * images are part of the page's ←/→ sequence in the block's own order (not the masonry order).
+ * #dymugmuk (P2): a gallery tile double-click opens the in-app viewer at that
+ * image, and the block's images are part of the page's ←/→ sequence in page
+ * order (the block's own order, not the masonry order). A single click selects
+ * the block, as a carousel slide does.
  */
 
 const svg = (label: string, fill: string): Buffer =>
@@ -29,17 +31,23 @@ test('a gallery tile opens the viewer at its image and the block joins the page 
   await expectPageTitle(page, 'Wall');
 
   const tiles = page.getByTestId('gallery-block-tile');
+  const gallery = page.getByTestId('image-gallery');
   await expect(tiles).toHaveCount(3);
   const viewer = page.getByTestId('image-viewer');
   await expect(viewer).toBeHidden();
 
-  // Click the second tile: the viewer opens on that image, with the block's order and count.
+  // A single click selects the block (as a carousel slide does); it does not open the viewer.
   await tiles.nth(1).getByRole('button', { name: nameOf(two) }).click();
+  await expect(gallery).toHaveClass(/is-selected/);
+  await expect(viewer).toBeHidden();
+
+  // A double-click opens the viewer on that image, with the block's order and count.
+  await tiles.nth(1).getByRole('button', { name: nameOf(two) }).dblclick();
   await expect(viewer).toBeVisible();
   await expect(page.getByTestId('image-viewer-position')).toHaveText('2 of 3');
   await expect(page.getByTestId('image-viewer-name')).toHaveText(nameOf(two));
 
-  // ←/→ stay inside the block.
+  // ←/→ follow page order.
   await page.keyboard.press('ArrowRight');
   await expect(page.getByTestId('image-viewer-name')).toHaveText(nameOf(three));
   await page.keyboard.press('ArrowLeft');
@@ -53,4 +61,37 @@ test('a gallery tile opens the viewer at its image and the block joins the page 
   await expect(viewer).toBeVisible();
   await expect(page.getByTestId('image-viewer-position')).toHaveText('3 of 3');
   await expect(page.getByTestId('image-viewer-name')).toHaveText(nameOf(three));
+});
+
+test('a duplicate image opens at the clicked tile, not the first image with that source', async ({ page, vault, request }) => {
+  const red = await upload(request, 'red.svg', '#dc2626');
+  const green = await upload(request, 'green.svg', '#16a34a');
+  const blue = await upload(request, 'blue.svg', '#2563eb');
+  const gold = await upload(request, 'gold.svg', '#ca8a04');
+  const content = [
+    'Top.',
+    `![[${red}]]`,
+    '',
+    '> [!gallery] Wall',
+    `> ![[${green}]]`,
+    `> ![[${red}]]`,
+    `> ![[${blue}]]`,
+    '',
+    '> [!carousel] Strip',
+    `> ![[${gold}]]`,
+    `> ![[${red}]]`,
+    '',
+  ].join('\n');
+  await vault.seed([{ title: 'Dupes', content }]);
+  await page.goto('/#/Dupes');
+  await expectPageTitle(page, 'Dupes');
+
+  const tiles = page.getByTestId('gallery-block-tile');
+  await expect(tiles).toHaveCount(3);
+  // Page order: standalone red, then green, red, blue, then gold, red.
+  await tiles.nth(1).getByRole('button', { name: nameOf(red) }).dblclick();
+  const viewer = page.getByTestId('image-viewer');
+  await expect(viewer).toBeVisible();
+  await expect(page.getByTestId('image-viewer-position')).toHaveText('3 of 6');
+  await expect(page.getByTestId('image-viewer-name')).toHaveText(nameOf(red));
 });

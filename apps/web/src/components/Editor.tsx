@@ -182,7 +182,7 @@ export interface EditorProps {
   onReady?: (controls: EditorControls) => void;
   onOpenLink: (link: { targetTitle: string; heading: string }) => void;
   /** #tefrwj7j: open an image block or image link in the in-app viewer. */
-  onOpenImage?: (src: string) => void;
+  onOpenImage?: (src: string, element?: Element | null) => void;
   onCreateLink: (title: string) => void;
   headingToReveal?: string | null;
   onHeadingResult?: (found: boolean) => void;

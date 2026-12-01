@@ -179,7 +179,7 @@ export function ImageBlockView({ node, updateAttributes, selected, getPos, edito
             if (!url || !env.openImage) return;
             event.preventDefault();
             event.stopPropagation();
-            env.openImage(url);
+            env.openImage(url, event.currentTarget);
           }}
           data-testid="image-block-img"
         />

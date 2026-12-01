@@ -40,7 +40,7 @@ type Context =
   | { kind: "table" }
   | { kind: "link"; href: string }
   | { kind: "wiki"; targetTitle: string; alias: string; heading: string }
-  | { kind: "image"; pos: number; url: string };
+  | { kind: "image"; pos: number; url: string; element: HTMLImageElement };
 
 interface MenuState {
   x: number;
@@ -108,7 +108,7 @@ export function EditorContextMenu({ editor, onNotice }: EditorContextMenuProps) 
       if (image && dom.contains(image)) {
         const at = view.posAtDOM(image, 0);
         const imagePos = [at, at - 1].find((candidate) => state.doc.nodeAt(candidate)?.type.name === "image") ?? at;
-        return { context: { kind: "image", pos: imagePos, url: (image as HTMLImageElement).currentSrc || (image as HTMLImageElement).src }, heading: null };
+        return { context: { kind: "image", pos: imagePos, url: (image as HTMLImageElement).currentSrc || (image as HTMLImageElement).src, element: image as HTMLImageElement }, heading: null };
       }
       const $pos = state.doc.resolve(Math.max(0, Math.min(pos, state.doc.content.size)));
       let inTable = false;
@@ -308,7 +308,7 @@ export function EditorContextMenu({ editor, onNotice }: EditorContextMenuProps) 
   } else if (context.kind === "image") {
     const canCopyImage = typeof window !== "undefined" && "ClipboardItem" in window && typeof navigator.clipboard?.write === "function";
     sections.push([
-      { id: "open-image", label: t("editorMenu.openImage"), icon: "externalLink", run: () => { done(); const openImage = getWikiLinkEnvironment().openImage; if (openImage) openImage(context.url); else window.open(context.url, "_blank", "noopener,noreferrer"); } },
+      { id: "open-image", label: t("editorMenu.openImage"), icon: "externalLink", run: () => { done(); const openImage = getWikiLinkEnvironment().openImage; if (openImage) openImage(context.url, context.element); else window.open(context.url, "_blank", "noopener,noreferrer"); } },
       ...(canCopyImage
         ? [{
             id: "copy-image",

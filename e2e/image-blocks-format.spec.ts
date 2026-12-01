@@ -74,7 +74,7 @@ test.describe('image blocks: the exact callout form only (format v1.5)', () => {
   test('typed text never becomes a line inside the block', async ({ page, request, vault }) => {
     void vault;
     const body = await open(page, request);
-    // A gallery tile now opens the viewer, so put the caret in the text after the block instead.
+    // A gallery tile selects the block on a single click; put the caret in the text after it.
     await body.getByText('Text after.', { exact: true }).click();
     await page.keyboard.press('Control+End');
     await page.keyboard.type(' ZZZ');
@@ -175,5 +175,44 @@ test.describe('gallery block: the shared masonry (format v1.5)', () => {
     // Captions come from the image lines (alt, or the file name for an embed).
     await expect(gallery.getByTestId('gallery-block-tile').nth(2)).toHaveAccessibleName('A caption');
     await expect(gallery.getByTestId('gallery-block-tile').nth(2)).toContainText('A caption');
+  });
+});
+
+test.describe('gallery block: A3 keyboard never edits the hidden source', () => {
+  const BODY = ['# Keys', '', 'Above.', '', '> [!gallery] Wall', '> ![[a.png]]', '> ![[b.png]]', '', 'Below.', ''].join('\n');
+
+  test('arrows and Delete/Backspace at the edges select the block and keep the file bytes', async ({ page, request, vault }) => {
+    void vault;
+    const file = path.join(E2E_VAULT, 'Keys.md');
+    await fs.writeFile(file, BODY);
+    await fs.mkdir(path.join(E2E_VAULT, 'attachments'), { recursive: true });
+    for (const name of ['a.png', 'b.png']) await fs.writeFile(path.join(E2E_VAULT, name), PNG);
+    await expect.poll(async () => (await api.listPages(request)).map((meta) => meta.id)).toContain('Keys');
+    await page.goto('/#/Keys');
+    const editor = page.getByTestId('editor-content');
+    const gallery = editor.locator('[data-gumply-image-block="gallery"]');
+    await expect(gallery).toBeVisible();
+    const above = editor.getByText('Above.', { exact: true });
+    const below = editor.getByText('Below.', { exact: true });
+
+    // From the paragraph above: ArrowRight and ArrowDown select the whole block.
+    // Delete at that edge selects it too, instead of lifting an image out.
+    // From the paragraph below: Backspace, ArrowLeft and ArrowUp select it,
+    // instead of entering the hidden source and removing an image.
+    const cases: Array<[typeof above, string, string]> = [
+      [above, 'End', 'ArrowRight'],
+      [above, 'End', 'ArrowDown'],
+      [above, 'End', 'Delete'],
+      [below, 'Home', 'Backspace'],
+      [below, 'Home', 'ArrowLeft'],
+      [below, 'Home', 'ArrowUp'],
+    ];
+    for (const [paragraph, edge, key] of cases) {
+      await paragraph.click();
+      await page.keyboard.press(edge);
+      await page.keyboard.press(key);
+      await expect(gallery, `${key} from the paragraph selects the block`).toHaveClass(/is-selected/);
+      expect(await fs.readFile(file, 'utf8'), `${key} writes nothing`).toBe(BODY);
+    }
   });
 });
