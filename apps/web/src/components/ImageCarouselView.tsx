@@ -59,12 +59,22 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
     if (!element) return;
     const onScroll = () => {
       if (Date.now() < programmaticUntil.current) return;
-      const width = element.clientWidth || 1;
-      setIndex(Math.max(0, Math.min(count - 1, Math.round(element.scrollLeft / width))));
+      // The slide nearest the scroll position, so a narrower slide can't drift it.
+      const all = slides();
+      let nearest = 0;
+      let distance = Number.POSITIVE_INFINITY;
+      all.forEach((slide, position) => {
+        const gap = Math.abs(slide.offsetLeft - element.scrollLeft);
+        if (gap < distance) {
+          distance = gap;
+          nearest = position;
+        }
+      });
+      setIndex(Math.max(0, Math.min(count - 1, nearest)));
     };
     element.addEventListener("scroll", onScroll, { passive: true });
     return () => element.removeEventListener("scroll", onScroll);
-  }, [count, track]);
+  }, [count, slides, track]);
 
   useEffect(() => {
     setIndex((current) => Math.max(0, Math.min(count - 1, current)));
@@ -116,10 +126,11 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
       }
       const current = indexRef.current;
       let next: number | null = null;
-      if (event.key === "ArrowRight") next = current + 1;
-      else if (event.key === "ArrowLeft") next = current - 1;
-      else if (event.key === "Home") next = 0;
-      else if (event.key === "End") next = count - 1;
+      if (event.key === "ArrowRight" && current < count - 1) next = current + 1;
+      else if (event.key === "ArrowLeft" && current > 0) next = current - 1;
+      else if (event.key === "Home" && current > 0) next = 0;
+      else if (event.key === "End" && current < count - 1) next = count - 1;
+      // At an edge the key is not ours: ProseMirror moves the selection out.
       if (next === null) return;
       event.preventDefault();
       event.stopPropagation();
