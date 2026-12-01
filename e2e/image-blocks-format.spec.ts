@@ -637,4 +637,45 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
     expect(await fs.readFile(file, 'utf8'), 'a cancelled composition in a plain paragraph writes nothing').toBe(BODY);
     await client.detach();
   });
+
+  test('a stale composition record never deletes later text', async ({ page, request, vault }) => {
+    void vault;
+    const file = path.join(E2E_VAULT, 'Ime5.md');
+    const BODY = [
+      '# Ime 5',
+      '',
+      '> [!gallery] Wall',
+      '> ![[green.png]]',
+      '',
+      'Middle line here.',
+      '',
+      'Bottom line here.',
+      '',
+    ].join('\n');
+    await fs.writeFile(file, BODY);
+    await fs.writeFile(path.join(E2E_VAULT, 'green.png'), PNG);
+    await expect.poll(async () => (await api.listPages(request)).map((meta) => meta.id)).toContain('Ime5');
+    await page.goto('/#/Ime5');
+    const editor = page.getByTestId('editor-content');
+    const gallery = editor.locator('[data-gumply-image-block="gallery"]');
+    await editor.getByTestId('gallery-block-tile').click();
+    await expect(gallery).toHaveClass(/is-selected/);
+
+    // A composition starts on the selected block and its `compositionend` is never
+    // delivered (focus loss mid-composition); the record would be stale.
+    await page.evaluate(() => {
+      document.querySelector('[data-testid="editor-content"]')?.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    });
+    // The user moves to another paragraph and a later composition is cancelled there.
+    await editor.getByText('Bottom line here.', { exact: true }).click();
+    await page.keyboard.press('End');
+    await page.evaluate(() => {
+      const content = document.querySelector('[data-testid="editor-content"]');
+      content?.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      content?.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '' }));
+    });
+    // Give the autosave a chance to write; a stale record must not have changed anything.
+    await page.waitForTimeout(1200);
+    expect(await fs.readFile(file, 'utf8'), 'the stale record deletes nothing').toBe(BODY);
+  });
 });
