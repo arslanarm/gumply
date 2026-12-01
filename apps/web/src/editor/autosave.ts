@@ -63,6 +63,11 @@ export class Autosave {
   /** The value an exit (keepalive) write is sending right now. */
   private exiting: string | null = null;
   private chain: Promise<void> = Promise.resolve();
+  /**
+   * A read was refused (a lone surrogate): the newest text is not on disk. No older snapshot may
+   * be written, and the error/notice must stay until a fresh read succeeds (#97jdck6u).
+   */
+  private refused = false;
   /** The document is gone (deleted): nothing more is sent or reported for it. */
   private retired = false;
 
@@ -89,6 +94,7 @@ export class Autosave {
     this.inFlight = null;
     this.exiting = null;
     this.retired = false;
+    this.refused = false;
     this.lastSaved = value;
     this.setStatus("idle");
   }
@@ -96,8 +102,11 @@ export class Autosave {
   /** Queue `value`; writes happen after `delay` of quiet. */
   schedule(value: string): void {
     if (this.retired) return;
+    // Every caller passes a value from a successful readMarkdown: the text is no longer refused.
+    this.refused = false;
     if (value === this.lastSaved && this.pending === null) {
       this.clearTimer();
+      if (this.status === "error") this.setStatus("idle");
       return;
     }
 
@@ -127,14 +136,33 @@ export class Autosave {
    */
   fail(error: unknown): void {
     if (this.retired) return;
+    this.refused = true;
     this.clearTimer();
     this.clearIndicatorTimer();
     this.onError?.(error);
     this.setStatus("error");
   }
 
+  /**
+   * Retry after a refused read (#97jdck6u): re-read the text first. If it is still refused, fail
+   * again and NEVER flush the older pending snapshot; a clean read replaces it with the fresh text
+   * before the write.
+   */
+  retryWith(read: () => string): Promise<void> {
+    let value: string;
+    try {
+      value = read();
+    } catch (error) {
+      this.fail(error);
+      return Promise.resolve();
+    }
+    this.schedule(value);
+    return this.flush();
+  }
+
   /** Retry after a conflict (used by "Keep mine"). */
   retry(): Promise<void> {
+    if (this.refused) return Promise.resolve();
     if (this.status === "conflict") this.setStatus("idle");
     return this.flush();
   }
@@ -147,6 +175,7 @@ export class Autosave {
    */
   retire(): void {
     this.retired = true;
+    this.refused = false;
     this.clearTimer();
     this.clearIndicatorTimer();
     this.pending = null;
@@ -185,6 +214,8 @@ export class Autosave {
   flushOnExit(): boolean {
     this.clearTimer();
     if (this.status === "conflict") return false;
+    // A refused text cannot be sent, and an older snapshot must not be sent in its place.
+    if (this.refused) return false;
     // A normal write still in flight may be cancelled by the unload: resend it.
     const value = this.pending ?? (this.writing ? this.inFlight : null);
     if (value === null) return true;
@@ -221,9 +252,11 @@ export class Autosave {
   }
 
   private async drain(): Promise<void> {
+    // The refused text is still the user's newest: never replace it with an older pending snapshot.
+    if (this.refused) return;
     let wrote = false;
 
-    while (this.pending !== null) {
+    while (this.pending !== null && !this.refused) {
       const value = this.pending;
       this.pending = null;
 
@@ -257,7 +290,9 @@ export class Autosave {
       this.clearIndicatorTimer();
     }
 
-    if (wrote && !this.retired && !this.isDirty()) this.setStatus("saved");
+    // A refusal that arrives while a write is in flight must not end "saved": the newest text
+    // was never read and is not on disk.
+    if (wrote && !this.retired && !this.refused && !this.isDirty()) this.setStatus("saved");
   }
 
   private startIndicatorTimer(): void {

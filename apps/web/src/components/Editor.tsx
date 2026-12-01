@@ -111,6 +111,8 @@ export interface EditorControls {
   /** Id of the page this editor shows (controls outlive a page switch). */
   pageId: string;
   flush: () => Promise<void>;
+  /** Retry a failed save by re-reading the text first (a refused text fails again, no old write). */
+  retrySave: () => Promise<void>;
   /** The page was deleted: drop pending/failed saves so nothing retries it. */
   retire: () => void;
   focusBody: () => void;
@@ -1162,6 +1164,7 @@ export function Editor({
         return block ? turnIntoBlock(editor, block, kind) : false;
       },
       flush: () => autosave.flush(),
+      retrySave: () => autosave.retryWith(() => readMarkdown(editor)),
       retire: () => autosave.retire(),
       pageId: page.id,
       // Synchronous on purpose: TipTap's focus() command waits a frame, and

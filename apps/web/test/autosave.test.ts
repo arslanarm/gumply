@@ -52,6 +52,86 @@ describe("Autosave after the document is deleted (#g2zntfs8)", () => {
 });
 
 describe("Autosave", () => {
+  it("a refused read blocks plain flush() and flushOnExit() from writing the older snapshot", async () => {
+    const save = vi.fn(async () => undefined);
+    const exitSave = vi.fn(async () => undefined);
+    const autosave = new Autosave({ save, exitSave, delay: 600 });
+    autosave.schedule("older");
+    autosave.fail(new Error("refused"));
+    await autosave.flush();
+    expect(save).not.toHaveBeenCalled();
+    expect(autosave.state).toBe("error");
+    expect(autosave.flushOnExit()).toBe(false);
+    expect(exitSave).not.toHaveBeenCalled();
+    expect(autosave.state).toBe("error");
+  });
+
+  it("a refusal during an in-flight write stops the older pending snapshot and keeps the error", async () => {
+    let release: (() => void) | null = null;
+    const save = vi.fn(
+      (value: string) =>
+        new Promise<void>((resolve) => {
+          expect(value).toBe("v1");
+          release = resolve;
+        }),
+    );
+    const autosave = new Autosave({ save: save as never, delay: 600 });
+    autosave.reset("base");
+    autosave.schedule("v1");
+    const flushing = autosave.flush();
+    await vi.waitFor(() => expect(save).toHaveBeenCalledWith("v1"));
+    // The user types on, then that newer read is refused while v1 is still being written.
+    autosave.schedule("v2");
+    autosave.fail(new Error("refused"));
+    release!();
+    await flushing;
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith("v1");
+    expect(autosave.state).toBe("error");
+    expect(autosave.hasFailed()).toBe(true);
+    expect(autosave.isDirty()).toBe(true);
+  });
+
+  it("a fresh schedule after a refused read writes it and clears the error", async () => {
+    const save = vi.fn(async () => undefined);
+    const autosave = new Autosave({ save, delay: 600 });
+    autosave.schedule("older");
+    autosave.fail(new Error("refused"));
+    autosave.schedule("fresh");
+    await autosave.flush();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith("fresh");
+    expect(autosave.state).toBe("saved");
+  });
+
+  it("retryWith re-reads: a still-refused text fails again and never writes the older snapshot", async () => {
+    const save = vi.fn(async () => undefined);
+    const errors: unknown[] = [];
+    const autosave = new Autosave({ save, delay: 600, onError: (error) => errors.push(error) });
+    autosave.schedule("older");
+    const refused = new Error("Refusing to save a lone surrogate");
+    autosave.fail(refused);
+    const again = new Error("still refused");
+    await autosave.retryWith(() => {
+      throw again;
+    });
+    expect(save).not.toHaveBeenCalled();
+    expect(autosave.state).toBe("error");
+    expect(errors).toEqual([refused, again]);
+  });
+
+  it("retryWith on a clean read writes the fresh text, not the older snapshot", async () => {
+    const save = vi.fn(async () => undefined);
+    const autosave = new Autosave({ save, delay: 600 });
+    autosave.schedule("older");
+    autosave.fail(new Error("refused"));
+    await autosave.retryWith(() => "fresh");
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith("fresh");
+    expect(autosave.state).toBe("saved");
+  });
+
+
   it("fail() shows the normal error state when the text can't be read", () => {
     const states: string[] = [];
     const errors: unknown[] = [];
@@ -66,6 +146,15 @@ describe("Autosave", () => {
     expect(autosave.state).toBe("error");
     expect(errors).toEqual([error]);
     expect(states).toContain("error");
+  });
+
+  it("retire clears a refused read and returns to idle", () => {
+    const autosave = new Autosave({ save: async () => undefined, delay: 600 });
+    autosave.schedule("older");
+    autosave.fail(new Error("refused"));
+    autosave.retire();
+    expect(autosave.state).toBe("idle");
+    expect(autosave.hasFailed()).toBe(false);
   });
 
 
