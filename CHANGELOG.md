@@ -2,6 +2,25 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.0.0-rc.3: spoilers and page backgrounds (2026-12-01)
+
+The third release candidate for Gumply 1.0. It adds two things testers asked for and a few fixes.
+
+**New**
+- **Spoilers.** Hide words inside a sentence with `||hidden words||`: select text and press `Mod+Alt+S`, or use the **Spoiler** button in the formatting toolbar. A spoiler stays hidden until you click it or move the cursor into it, and hides again when you reload. For whole paragraphs, `/spoiler` inserts a closed `> [!spoiler]-` callout. A spoiler is a cosmetic hide, not encryption: the words stay in the plain file, search finds them, and export and print show them. Screen readers announce "Spoiler, hidden" until it's revealed.
+- **Page backgrounds.** The page's **Background** button now offers eight soft gradients (Sunrise, Ocean, Forest, Dusk, Peach, Slate, Aurora, Meadow) and a custom gradient of two or three colours at any angle, next to the palette colours. Your choice previews live; Apply saves it. Backgrounds are a light wash, so text, links and drawings stay readable in light and dark themes. Export has an **Include the page background** option (on for HTML, off for PDF).
+
+**Improved**
+- **Undo in databases** waits for a cell that is still saving, and runs undo and redo strictly in order, so a quick Undo then Redo is never lost. If a cell takes too long to save, Gumply says so instead of waiting forever.
+- **Select and Multi-select pickers** always close when asked, even when Enter is pressed the instant they open.
+
+**Format:** spoilers and gradient backgrounds are additions to Gumply's file format (v1.5). Older Gumply versions, Obsidian and GitHub show `||text||` as text, a spoiler callout as a callout, and ignore the gradient value, and they keep every byte.
+
+**Changed:** with *reduce transparency* or *more contrast* turned on in your system, page tints and backgrounds are not drawn.
+
+**Quality**
+- Typecheck clean; 2,927 unit tests, 32 desktop tests (12 skipped) and 1,186 of 1,186 end-to-end tests pass.
+
 ## 1.0.0-rc.2: fixes from the first test week, an image viewer and your own pen colours (2026-12-01)
 
 The second release candidate for Gumply 1.0. It fixes everything serious found in rc.1 and adds a few things testers asked for.
