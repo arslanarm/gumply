@@ -118,14 +118,14 @@ describe("HTML export (G1)", () => {
           return { svg: `<svg data-theme="${theme}"></svg>` };
         },
       }).value,
-      { theme: "system", links: "files", print: { pageSize: "Letter", margins: "narrow" } },
+      { theme: "light", links: "files", print: { pageSize: "Letter", margins: "narrow", theme: "light" } },
     );
     expect(html).toContain('data-theme="light"');
     expect(html).toContain("@page { size: Letter; margin: 10mm; }");
     expect(html).toContain('<span class="wiki-link">Other</span>');
     expect(html).not.toContain("Other.html");
     expect(themes).toEqual(["light"]);
-    expect(pageRule({ pageSize: "A4", margins: "normal" })).toBe("@page { size: A4; margin: 18mm; }");
+    expect(pageRule({ pageSize: "A4", margins: "normal", theme: "light" })).toBe("@page { size: A4; margin: 18mm; }");
   });
 
   it("links: plain text by default, or relative links to sibling .html files", async () => {
@@ -187,6 +187,76 @@ describe("HTML export (G1)", () => {
     expect(html).toContain('<span class="md-bg-color" style="background-color: rgba(var(--color-blue-rgb), 0.2)">blue</span>');
     expect(html).toContain("&lt;span style=&quot;color: url(x)&quot;&gt;bad");
     expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
+  });
+
+  it("colour spans around a link, a wikilink or markup become styled text, never source", async () => {
+    const other = page("Other", "x");
+    const background = 'style="background-color: rgba(var(--color-blue-rgb), 0.2);"';
+    const text = 'style="color: var(--color-red);"';
+    const root = page(
+      "P",
+      [
+        `Some text <span ${background}>[A link](https://example.com)</span>`,
+        "",
+        `<span ${background}>[[Other]]</span>`,
+        "",
+        `<span ${text}>[pink link](https://example.com)</span>`,
+        "",
+        `[<span ${text}>coloured label</span>](https://example.com)`,
+        "",
+        `<span ${text}>**bold in colour**</span>`,
+      ].join("\n"),
+    );
+    const html = await buildPageHtml(root, source({}, [root, other]).value, options);
+    // The exact span source never survives as escaped text.
+    expect(html).not.toContain("&lt;span");
+    expect(html).not.toContain("--color-blue-rgb), 0.2);&quot;&gt;");
+    // A highlight around a Markdown link wraps the anchor.
+    expect(html).toMatch(/<span class="md-bg-color" style="background-color: rgba\(var\(--color-blue-rgb\), 0.2\)"><a href="https:\/\/example\.com"[^>]*>A link<\/a><\/span>/);
+    // A highlight around a wikilink wraps the page link.
+    expect(html).toMatch(/<span class="md-bg-color"[^>]*><span class="wiki-link">Other<\/span><\/span>/);
+    // Text colour on a link's label, and around bold markup.
+    expect(html).toContain('<span class="md-color" style="color: var(--color-red)"><a href="https://example.com"');
+    expect(html).toContain('<span class="md-color" style="color: var(--color-red)">coloured label</span>');
+    expect(html).toContain('<span class="md-color" style="color: var(--color-red)"><strong>bold in colour</strong></span>');
+  });
+
+  it("a colour span that is never closed stays plain text (never raw markup)", async () => {
+    const root = page("P", '<span style="background-color: rgba(var(--color-blue-rgb), 0.2);">open only');
+    const html = await buildPageHtml(root, source({}, [root]).value, options);
+    expect(html).toContain("&lt;span");
+    expect(html).not.toContain('<span class="md-bg-color"');
+  });
+
+  it("==marks== and #tags stay whole across a literal <…> in the text, even inside a colour span", async () => {
+    const root = page(
+      "P",
+      [
+        "==A <-> B== and ==press <Enter> now==",
+        "",
+        '<span style="background-color: rgba(var(--color-blue-rgb), 0.2);">==press <Enter> now==</span>',
+      ].join("\n"),
+    );
+    const html = await buildPageHtml(root, source({}, [root]).value, options);
+    expect(html).toContain("<mark>A &lt;-&gt; B</mark>");
+    expect(html).toContain("<mark>press &lt;Enter&gt; now</mark>");
+    expect(html).toMatch(/<span class="md-bg-color"[^>]*><mark>press &lt;Enter&gt; now<\/mark><\/span>/);
+    expect(html).not.toContain("==A");
+    expect(html).not.toContain("now==");
+  });
+
+  it("G2 print: the chosen theme is kept; a dark export keeps the dark theme", async () => {
+    const other = page("Other", "x");
+    const root = page("Plan", "See [[Other]]");
+    const dark = await buildPageHtml(root, source({}, [root, other]).value, { theme: "dark", links: "text", print: { pageSize: "A4", margins: "normal", theme: "dark" } });
+    expect(dark).toContain('<html lang="en" data-theme="dark">');
+    expect(dark).toContain("@page { size: A4; margin: 18mm; }");
+    // Printing still writes links as text.
+    expect(dark).toContain('<span class="wiki-link">Other</span>');
+    expect(dark).not.toContain("Other.html");
+    const light = await buildPageHtml(root, source({}, [root, other]).value, { theme: "light", links: "files", print: { pageSize: "A4", margins: "normal", theme: "light" } });
+    expect(light).toContain('data-theme="light"');
+    expect(light).toContain('<span class="wiki-link">Other</span>');
   });
 
   it("columns (#d93qerr7): a 30/70 row exports as side-by-side columns with their shares", async () => {

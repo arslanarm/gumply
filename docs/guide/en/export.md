@@ -15,8 +15,9 @@ Open the page's **⋯** menu in the sidebar, or search (`Ctrl/Cmd+K`) for "expor
 
 ## PDF
 
-**Export as PDF…** lays the page out for paper, in the light theme, with its cover, title, images, math and diagrams.
+**Export as PDF…** lays the page out for paper, with its cover, title, images, math and diagrams.
 
+- **Theme:** light (the default, print-safe) or dark.
 - **Paper:** A4 or Letter.
 - **Margins:** normal or narrow.
 

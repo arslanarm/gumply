@@ -41,18 +41,21 @@ export interface ExportOptions {
   theme: ExportTheme;
   links: ExportLinks;
   /**
-   * G2: a document for printing to PDF. Always light, links as text (a PDF
-   * has no sibling files), and an `@page` rule for the paper.
+   * G2: a document for printing to PDF. Links as text (a PDF has no sibling
+   * files), the chosen light/dark theme, and an `@page` rule for the paper.
    */
   print?: PrintOptions;
 }
 
 export type PageSize = "A4" | "Letter";
 export type PrintMargins = "normal" | "narrow";
+export type PrintTheme = "light" | "dark";
 
 export interface PrintOptions {
   pageSize: PageSize;
   margins: PrintMargins;
+  /** Light is the default (print-safe); dark paints the dark tokens and page. */
+  theme: PrintTheme;
 }
 
 const MARGINS: Record<PrintMargins, string> = { normal: "18mm", narrow: "10mm" };
@@ -62,9 +65,9 @@ export function pageRule(print: PrintOptions): string {
   return `@page { size: ${print.pageSize}; margin: ${MARGINS[print.margins]}; }`;
 }
 
-/** The options as the builder applies them: printing forces light and text links. */
+/** The options as the builder applies them: printing keeps its own theme and writes links as text. */
 function effectiveOptions(options: ExportOptions): ExportOptions {
-  return options.print ? { ...options, theme: "light", links: "text" } : options;
+  return options.print ? { ...options, links: "text" } : options;
 }
 
 /** A vault file's bytes, for a `data:` URI. */

@@ -1821,7 +1821,7 @@
       "menuItem": "Export as PDF…",
       "command": "Export page as PDF",
       "dialogTitle": "Export as PDF",
-      "dialogHint": "The page on paper: the cover, title, images, math and diagrams, always in the light theme.",
+      "dialogHint": "The page on paper: the cover, title, images, math and diagrams. Light by default; Dark keeps the dark theme.",
       "size": "Paper size",
       "sizeA4": "A4",
       "sizeLetter": "Letter",

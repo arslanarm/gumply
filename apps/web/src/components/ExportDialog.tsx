@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { ExportLinks, ExportOptions, ExportTheme, PageSize, PrintMargins, PrintOptions } from "../export/html-export.js";
+import type { ExportLinks, ExportOptions, ExportTheme, PageSize, PrintMargins, PrintOptions, PrintTheme } from "../export/html-export.js";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { useModal } from "../lib/modal.js";
 
@@ -31,9 +31,11 @@ function savedPrint(): PrintOptions {
     return {
       pageSize: saved.pageSize === "A4" || saved.pageSize === "Letter" ? saved.pageSize : defaultPageSize(navigator.languages ?? [navigator.language]),
       margins: saved.margins === "narrow" ? "narrow" : "normal",
+      // Light first: print-safe, and the safe default when nothing was saved.
+      theme: saved.theme === "dark" ? "dark" : "light",
     };
   } catch {
-    return { pageSize: "A4", margins: "normal" };
+    return { pageSize: "A4", margins: "normal", theme: "light" };
   }
 }
 
@@ -63,6 +65,10 @@ const THEMES: Array<[ExportTheme, MessageKey]> = [
 const LINKS: Array<[ExportLinks, MessageKey]> = [
   ["text", "export.linksText"],
   ["files", "export.linksFiles"],
+];
+const PRINT_THEMES: Array<[PrintTheme, MessageKey]> = [
+  ["light", "export.themeLight"],
+  ["dark", "export.themeDark"],
 ];
 
 /** G1: Export as HTML: theme and link style, then Export. Escape or a click outside cancels. */
@@ -102,7 +108,7 @@ export function ExportDialog({ title, format = "html", onExport, onClose }: Expo
       // Storage disabled: this session only.
     }
     setBusy(true);
-    void onExport(pdf ? { theme: "light", links: "text", print } : options).finally(() => setBusy(false));
+    void onExport(pdf ? { theme: print.theme, links: "text", print } : options).finally(() => setBusy(false));
   };
 
   const group = <V extends string>(legend: MessageKey, name: string, choices: Array<[V, MessageKey]>, value: V, set: (value: V) => void) => (
@@ -138,6 +144,7 @@ export function ExportDialog({ title, format = "html", onExport, onClose }: Expo
         </p>
         {pdf ? (
           <>
+            {group("export.theme", "theme", PRINT_THEMES, print.theme, (theme) => setPrint((current) => ({ ...current, theme })))}
             {group("export.pdf.size", "size", SIZES, print.pageSize, (pageSize) => setPrint((current) => ({ ...current, pageSize })))}
             {group("export.pdf.margins", "margins", MARGINS, print.margins, (margins) => setPrint((current) => ({ ...current, margins })))}
           </>
