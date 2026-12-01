@@ -942,6 +942,36 @@ img.board-card-image {
   box-shadow: 0 0 0 2px var(--accent);
 }
 
+/* #tefrwj7j: recent custom colours and the "+" colour picker. */
+.board-pen-menu > [role="group"]:first-child {
+  flex-wrap: wrap;
+  max-width: 196px;
+}
+
+.board-pen-recent {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 2px;
+  padding-left: 4px;
+  border-left: 1px solid var(--border);
+}
+
+.board-swatch-custom {
+  display: grid;
+  place-items: center;
+  margin-left: 2px;
+  background: var(--panel);
+  color: var(--board-ink);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.board-swatch:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .board-swatch:hover {
   transform: scale(1.1);
 }

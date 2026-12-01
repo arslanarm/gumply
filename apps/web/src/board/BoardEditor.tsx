@@ -109,9 +109,9 @@ import {
   type Rect,
 } from "./model.js";
 import { NODE_TYPES } from "./nodes.js";
-import { loadPenPref, PEN_WIDTHS, PEN_WIDTH_KEYS, savePenPref, type PenPref } from "./pen.js";
+import { addRecentPenColor, loadPenPref, normalizePenHex, PEN_WIDTHS, PEN_WIDTH_KEYS, savePenPref, type PenPref } from "./pen.js";
 import { solidColor } from "./colors.js";
-import { Palette } from "./Swatch.js";
+import { CustomColorSwatch, Palette, Swatch } from "./Swatch.js";
 import { t, useT } from "../i18n/index.js";
 import { describeNode, nextInOrder, readingOrder } from "./a11y.js";
 import { clipboardPlainText } from "./clipboard-text.js";
@@ -325,10 +325,13 @@ function ToolButton({ active, icon, label, keys, onClick, disabled, testId, chil
 }
 
 /** The Pen tool's colour and width picker, shown next to its tool button. */
-function PenMenu({ color, width, onColor, onWidth }: {
+function PenMenu({ color, width, recent, onColor, onRecent, onCustom, onWidth }: {
   color: string | undefined;
   width: PenPref["width"];
+  recent: readonly string[];
   onColor: (color: string | undefined) => void;
+  onRecent: (color: string) => void;
+  onCustom: (color: string) => void;
   onWidth: (width: PenPref["width"]) => void;
 }) {
   useT();
@@ -336,6 +339,20 @@ function PenMenu({ color, width, onColor, onWidth }: {
     <div className="board-popover board-pen-menu" data-testid="board-pen-menu" role="group" aria-label={t("board.pen.title")}>
       <div role="group" aria-label={t("board.pen.color")}>
         <Palette current={color} onPick={onColor} defaultLook="ink" defaultLabel={t("board.pen.defaultInk")} />
+        {recent.length > 0 ? (
+          <div className="board-pen-recent" role="group" aria-label={t("board.pen.recent")}>
+            {recent.map((hex) => (
+              <Swatch
+                key={hex}
+                value={hex}
+                label={hex}
+                active={color === hex}
+                onPick={() => onRecent(hex)}
+              />
+            ))}
+          </div>
+        ) : null}
+        <CustomColorSwatch value={color} label={t("board.pen.custom")} onPick={onCustom} testId="board-pen-custom" />
       </div>
       <div className="board-pen-widths" role="group" aria-label={t("board.pen.width")}>
         {PEN_WIDTHS.map((option) => (
@@ -591,6 +608,14 @@ function BoardCanvas(props: BoardEditorProps) {
   }, [pen]);
   const pickPenColor = useCallback((color: string | undefined) => {
     setPen((current) => ({ ...current, color }));
+  }, []);
+  const pickRecentPenColor = useCallback((color: string) => {
+    setPen((current) => ({ ...current, color, recent: addRecentPenColor(current.recent, color) }));
+  }, []);
+  const pickCustomPenColor = useCallback((value: string) => {
+    const color = normalizePenHex(value);
+    if (!color) return;
+    setPen((current) => ({ ...current, color, recent: addRecentPenColor(current.recent, color) }));
   }, []);
   const pickPenWidth = useCallback((width: PenPref["width"]) => {
     setPen((current) => ({ ...current, width }));
@@ -2093,7 +2118,17 @@ function BoardCanvas(props: BoardEditorProps) {
                 return (
                   <div key={spec.tool} className="board-tool-anchor">
                     {button}
-                    {tool === "pen" ? <PenMenu color={pen.color} width={pen.width} onColor={pickPenColor} onWidth={pickPenWidth} /> : null}
+                    {tool === "pen" ? (
+                      <PenMenu
+                        color={pen.color}
+                        width={pen.width}
+                        recent={pen.recent}
+                        onColor={pickPenColor}
+                        onRecent={pickRecentPenColor}
+                        onCustom={pickCustomPenColor}
+                        onWidth={pickPenWidth}
+                      />
+                    ) : null}
                   </div>
                 );
               })}

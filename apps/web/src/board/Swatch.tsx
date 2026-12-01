@@ -27,6 +27,32 @@ export function Swatch({ value, label, active, onPick, defaultLook = "paper" }: 
   );
 }
 
+/**
+ * The "+" swatch: a native colour input styled like a swatch (#tefrwj7j).
+ * The input stays focusable; the label makes the whole dot open the picker.
+ */
+export function CustomColorSwatch({ value, label, onPick, testId }: {
+  value: string | undefined;
+  label: string;
+  onPick: (hex: string) => void;
+  testId: string;
+}) {
+  const input = value && /^#[0-9a-f]{6}$/.test(value) ? value : "#000000";
+  return (
+    <label className="board-swatch board-swatch-custom" title={label}>
+      <span aria-hidden="true">+</span>
+      <input
+        type="color"
+        className="visually-hidden"
+        aria-label={label}
+        value={input}
+        data-testid={testId}
+        onChange={(event) => onPick(event.target.value)}
+      />
+    </label>
+  );
+}
+
 /** Default plus the six presets. */
 export function Palette({ current, onPick, defaultLook = "paper", defaultLabel }: {
   current: string | null | undefined;

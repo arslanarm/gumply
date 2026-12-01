@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  addRecentPenColor,
   DEFAULT_PEN_WIDTH,
   loadPenPref,
+  MAX_RECENT_PEN_COLORS,
+  normalizePenHex,
   parsePenPref,
   PEN_KEY,
+  recentPenColors,
   savePenPref,
   serializePenPref,
 } from "../src/board/pen.js";
@@ -17,28 +21,41 @@ function memoryStorage(initial: Record<string, string> = {}) {
 }
 
 describe("board pen preferences", () => {
-  it("defaults to the default width and no colour", () => {
-    expect(parsePenPref(null)).toEqual({ width: DEFAULT_PEN_WIDTH });
-    expect(parsePenPref("not json")).toEqual({ width: DEFAULT_PEN_WIDTH });
+  it("defaults to the default width, no colour and no recents", () => {
+    expect(parsePenPref(null)).toEqual({ width: DEFAULT_PEN_WIDTH, recent: [] });
+    expect(parsePenPref("not json")).toEqual({ width: DEFAULT_PEN_WIDTH, recent: [] });
     // Valid JSON that is not an object: null throws when read, [] has neither key.
-    expect(parsePenPref("null")).toEqual({ width: DEFAULT_PEN_WIDTH });
-    expect(parsePenPref("[]")).toEqual({ width: DEFAULT_PEN_WIDTH });
+    expect(parsePenPref("null")).toEqual({ width: DEFAULT_PEN_WIDTH, recent: [] });
+    expect(parsePenPref("[]")).toEqual({ width: DEFAULT_PEN_WIDTH, recent: [] });
   });
 
   it("keeps a preset colour and an offered width", () => {
-    expect(parsePenPref(JSON.stringify({ color: "1", width: 8 }))).toEqual({ color: "1", width: 8 });
+    expect(parsePenPref(JSON.stringify({ color: "1", width: 8 }))).toEqual({ color: "1", width: 8, recent: [] });
   });
 
-  it("ignores a colour that is not a preset and a width the picker doesn't offer", () => {
-    expect(parsePenPref(JSON.stringify({ color: "#ff0000", width: 99 }))).toEqual({ width: DEFAULT_PEN_WIDTH });
-    expect(parsePenPref(JSON.stringify({ color: "7", width: "8" }))).toEqual({ width: DEFAULT_PEN_WIDTH });
+  it("keeps a custom hex colour as lowercase #rrggbb", () => {
+    expect(parsePenPref(JSON.stringify({ color: "#FF0000", width: 8 }))).toEqual({
+      color: "#ff0000",
+      width: 8,
+      recent: [],
+    });
+    expect(parsePenPref(JSON.stringify({ color: "#abc", width: 2 }))).toEqual({
+      color: "#aabbcc",
+      width: 2,
+      recent: [],
+    });
+    expect(parsePenPref(JSON.stringify({ color: "7", width: "8" }))).toEqual({
+      width: DEFAULT_PEN_WIDTH,
+      recent: [],
+    });
   });
 
-  it("round-trips through storage", () => {
+  it("round-trips through storage, recent colours included", () => {
     const storage = memoryStorage();
-    savePenPref(storage, { color: "4", width: 2 });
-    expect(storage.getItem(PEN_KEY)).toBe(serializePenPref({ color: "4", width: 2 }));
-    expect(loadPenPref(storage)).toEqual({ color: "4", width: 2 });
+    const pref = { color: "#12ab34", width: 2 as const, recent: ["#12ab34", "#000000"] };
+    savePenPref(storage, pref);
+    expect(storage.getItem(PEN_KEY)).toBe(serializePenPref(pref));
+    expect(loadPenPref(storage)).toEqual(pref);
   });
 
   it("falls back when storage is unavailable", () => {
@@ -50,7 +67,41 @@ describe("board pen preferences", () => {
         throw new Error("blocked");
       },
     };
-    expect(loadPenPref(broken)).toEqual({ width: DEFAULT_PEN_WIDTH });
-    expect(() => savePenPref(broken, { width: 2 })).not.toThrow();
+    expect(loadPenPref(broken)).toEqual({ width: DEFAULT_PEN_WIDTH, recent: [] });
+    expect(() => savePenPref(broken, { width: 2, recent: [] })).not.toThrow();
+  });
+});
+
+describe("recent custom pen colours", () => {
+  it("normalizes #rgb to lowercase #rrggbb and rejects anything else", () => {
+    expect(normalizePenHex("#ABC")).toBe("#aabbcc");
+    expect(normalizePenHex(" #A1B2C3 ")).toBe("#a1b2c3");
+    expect(normalizePenHex("#abcd")).toBeNull();
+    expect(normalizePenHex("red")).toBeNull();
+    expect(normalizePenHex("1")).toBeNull();
+  });
+
+  it("puts the newest first, dedupes and caps the list at six", () => {
+    let recent: string[] = [];
+    for (const color of ["#111111", "#222222", "#333333", "#444444", "#555555", "#666666", "#777777"]) {
+      recent = addRecentPenColor(recent, color);
+    }
+    expect(recent).toEqual(["#777777", "#666666", "#555555", "#444444", "#333333", "#222222"]);
+    expect(recent).toHaveLength(MAX_RECENT_PEN_COLORS);
+    // Re-picking an existing colour moves it to the front instead of duplicating it.
+    expect(addRecentPenColor(recent, "#444444")).toEqual([
+      "#444444",
+      "#777777",
+      "#666666",
+      "#555555",
+      "#333333",
+      "#222222",
+    ]);
+  });
+
+  it("reads a stored list tolerantly: dedupe, lowercase, cap", () => {
+    expect(recentPenColors(["#ABC", "#aabbcc", "nope", "#000", null])).toEqual(["#aabbcc", "#000000"]);
+    expect(recentPenColors("#abc")).toEqual([]);
+    expect(recentPenColors(Array.from({ length: 10 }, (_, index) => `#00000${index}`))).toHaveLength(6);
   });
 });
