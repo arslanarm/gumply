@@ -96,6 +96,10 @@ describe("image blocks: the exact callout form only (format v1.5, D50)", () => {
     expect(isImageLine("![A quiet evening|400](attachments/evening.png)")).toBe(true);
     expect(isImageLine("![x](<a b.png>)")).toBe(true);
     expect(isImageLine('![x](att/a.png "title")')).toBe(true);
+    // Escaped brackets in the alt are valid CommonMark; the destination may hold them too.
+    expect(isImageLine("![a \\[x\\]](attachments/a&b%20[x].png)")).toBe(true);
+    expect(isImageLine("![a \\\\ b](attachments/x.png)")).toBe(true);
+    expect(isImageLine("![my photo (1)](attachments/my%20photo%20%281%29.png)")).toBe(true);
     expect(isImageLine("![[Page]]")).toBe(false);
     expect(isImageLine("![[a.pdf]]")).toBe(false);
     expect(isImageLine("plain text")).toBe(false);

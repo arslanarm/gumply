@@ -34,7 +34,7 @@ export type ImageBlockKind = "gallery" | "carousel";
 /** The image extensions an Obsidian embed must use to count as an image line. */
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "svg", "ico"]);
 
-const MARKDOWN_IMAGE = /^!\[[^\]]*\]\((?:<[^<>]*>|[^()\s]+)(?:\s+"[^"]*")?\)$/;
+const MARKDOWN_IMAGE = /^!\[(?:\\[\s\S]|[^\\\]])*\]\((?:<[^<>]*>|[^()\s]+)(?:\s+"[^"]*")?\)$/;
 
 /** The target of an Obsidian image embed line, or null (the shared wikilink syntax). */
 function obsidianImageTarget(line: string): string | null {

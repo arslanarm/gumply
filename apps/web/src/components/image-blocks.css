@@ -361,3 +361,43 @@
     color: CanvasText;
   }
 }
+
+/* ---------- Add chooser and drop target (#earjyuex) ---------- */
+
+.image-block-gallery,
+.image-block-carousel {
+  position: relative;
+}
+
+/* The shared cover-picker classes give the body/grid/search; only the anchor
+   and width differ inside a block. */
+.image-block-picker.cover-picker {
+  position: absolute;
+  top: 2.1rem;
+  right: 0;
+  left: auto;
+  z-index: 60;
+  width: min(420px, calc(100% - 1rem));
+}
+
+.image-block-picker .cover-picker-body {
+  max-height: 300px;
+}
+
+.image-block-picker-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0 0.75rem 0.75rem;
+}
+
+.image-block-picker .cover-vault-item.is-selected {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.image-block-gallery.is-drop-target,
+.image-block-carousel.is-drop-target {
+  outline: 2px dashed var(--accent);
+  outline-offset: 4px;
+  border-radius: 10px;
+}

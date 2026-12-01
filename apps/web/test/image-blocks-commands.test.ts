@@ -3,7 +3,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { AllSelection, EditorState, TextSelection } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
 import { ImageBlock } from "../src/editor/attachments/nodes.js";
-import { insertEmptyImageBlock, turnIntoImageBlock } from "../src/editor/image-blocks/commands.js";
+import { appendVaultImagesToBlock, insertEmptyImageBlock, turnIntoImageBlock } from "../src/editor/image-blocks/commands.js";
 import { Carousel, Gallery, compositionCancelRange, type CompositionRecord } from "../src/editor/image-blocks/nodes.js";
 import { Column, Columns } from "../src/editor/columns/columns.js";
 import { Callout, CalloutTitle } from "../src/editor/callout/callout.js";
@@ -209,5 +209,26 @@ describe("insertEmptyImageBlock never deletes text or a container (#s9mjxvfz)", 
     expect(callout.child(0).textContent).toBe("Title");
     expect(callout.child(1).textContent).toBe("Body");
     expect(tr.doc.child(1).type.name).toBe("gallery");
+  });
+});
+
+describe("append vault images by reference (#earjyuex)", () => {
+  it("adds the picked images in one transaction, without copying or uploading", () => {
+    const gallery = schema.node("gallery", null, [image("a.png")]);
+    const doc = schema.node("doc", null, [gallery]);
+    const state = EditorState.create({ schema, doc });
+    const tr = appendVaultImagesToBlock(state, block(state.doc), [
+      { path: "attachments/one.png", name: "one.png", modified: "2026-12-01T00:00:00Z" },
+      { path: "attachments/two.png", name: "two.png", modified: "2026-12-01T00:00:00Z" },
+    ])!;
+    const after = tr.doc.firstChild!;
+    expect(after.type.name).toBe("gallery");
+    expect(after.childCount).toBe(3);
+    expect(after.child(1).attrs.src).toBe("attachments/one.png");
+    expect(after.child(1).attrs.alt).toBe("one");
+    expect(after.child(2).attrs.src).toBe("attachments/two.png");
+    expect(after.child(2).attrs.alt).toBe("two");
+    // The untouched original line keeps its bytes; the added ones are Markdown links.
+    expect(after.child(0).attrs.obsidian).toBe(image("a.png").attrs.obsidian);
   });
 });
