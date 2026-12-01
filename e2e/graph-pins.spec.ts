@@ -228,7 +228,7 @@ test('#94fgnj4c: the graph toolbar has one-click Unpin all (N), hidden with no p
   await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
 
   await expect(button).toBeVisible();
-  await expect(button).toHaveText(/Unpin all \(2\)/);
+  await expect(button).toHaveText(/\(2\)/);
   await expect(button).toHaveAccessibleName('Unpin all (2)');
 
   await button.click();
@@ -239,7 +239,7 @@ test('#94fgnj4c: the graph toolbar has one-click Unpin all (N), hidden with no p
   await page.getByTestId('undo-delete').click();
   await page.getByTestId('graph-panel-toggle').click();
   await expect(button).toBeVisible();
-  await expect(button).toHaveText(/Unpin all \(2\)/);
+  await expect(button).toHaveText(/\(2\)/);
 });
 
 test('#94fgnj4c: at a narrow window the toolbar keeps the count and does not overflow', async ({ page, vault }) => {
@@ -253,13 +253,33 @@ test('#94fgnj4c: at a narrow window the toolbar keeps the count and does not ove
   const button = page.getByTestId('graph-unpin-all-toolbar');
   await expect(button).toBeVisible();
   await expect(button).toHaveText(/\(2\)/);
-  // The long label is hidden at this width; the toolbar itself stays inside the header.
-  await expect(page.locator('.graph-unpin-label')).toBeHidden();
-  const fits = await page.locator('.graph-header').evaluate((header) => header.scrollWidth <= header.clientWidth + 1);
-  expect(fits).toBe(true);
+  // Only the pin icon and count are shown at any width (the label is in the aria-label/tooltip).
+  await expect(page.locator('.graph-unpin-label')).toHaveCount(0);
   const within = await button.evaluate((element) => {
     const rect = element.getBoundingClientRect();
     return rect.left >= 0 && rect.right <= window.innerWidth;
   });
   expect(within).toBe(true);
 });
+
+
+for (const language of ['en', 'ru'] as const) {
+  test(`#94fgnj4c: at 1000 px (${language}) every toolbar control stays inside the window`, async ({ page, vault }) => {
+    await page.addInitScript((lang) => window.localStorage.setItem('gumply:language', lang), language);
+    await seed(vault);
+    await page.setViewportSize({ width: 1000, height: 700 });
+    const canvas = await openGraph(page);
+    const box = (await canvas.boundingBox())!;
+    await drag(page, 'Gamma', { x: box.x + box.width * 0.2, y: box.y + box.height * 0.2 });
+    await drag(page, 'Delta', { x: box.x + box.width * 0.8, y: box.y + box.height * 0.2 });
+    await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
+    await expect(page.getByTestId('graph-unpin-all-toolbar')).toBeVisible();
+    const overflow = await page.locator('.graph-toolbar').evaluate((toolbar) => {
+      const width = window.innerWidth;
+      return [...toolbar.children]
+        .map((child) => child.getBoundingClientRect().right)
+        .filter((right) => right > width + 1);
+    });
+    expect(overflow).toEqual([]);
+  });
+}

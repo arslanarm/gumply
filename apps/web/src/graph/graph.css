@@ -38,16 +38,11 @@
 .graph-unpin-all-toolbar {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
+  padding-inline: 0.4rem;
   white-space: nowrap;
 }
 
-/* Narrow graphs keep the count and the pin icon; the long label would crowd the toolbar. */
-@media (max-width: 900px) {
-  .graph-unpin-label {
-    display: none;
-  }
-}
 
 .graph-filter-wrap {
   position: relative;
@@ -489,6 +484,11 @@
 }
 
 @media (max-width: 1100px) {
+  /* A compact gap keeps every graph toolbar control inside the window at 1000 px (ru). */
+  .graph-toolbar {
+    gap: 0.3rem;
+  }
+
   .layout-with-panel,
   .app.sidebar-collapsed .layout.layout-with-panel {
     grid-template-columns: var(--sidebar-width) 1fr 280px;

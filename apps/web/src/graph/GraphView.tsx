@@ -346,9 +346,9 @@ export function GraphView({ highlightId, onOpenPage, onOpenFile, onCreatePage, o
                   data-tooltip={t("graph.unpinAllCount", { count: pinnedCount })}
                   onClick={() => dropPins(false)}
                 >
+                  {/* The label lives in aria-label/tooltip: the toolbar must not overflow at 900–1130 px. */}
                   <Icon name="pin" size={14} />
-                  <span className="graph-unpin-label">{t("graph.panel.unpinAll")}</span>
-                  <span> ({pinnedCount})</span>
+                  <span>({pinnedCount})</span>
                 </button>
               ) : null}
               {query.trim() && !listMode ? (
