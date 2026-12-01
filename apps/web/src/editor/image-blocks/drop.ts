@@ -10,12 +10,14 @@ import { isImagePath } from "../../lib/image-viewer.js";
 import { appendVaultImagesToBlock, imageBlockRef } from "./commands.js";
 import { requestImageBlockUpload } from "./upload.js";
 
-/** Whether the drag carries something this block can take (a file or a vault image path). */
+/**
+ * Whether the drag carries something this block can take (a file or a vault
+ * image path). During dragover the data store is protected, so only the type
+ * list may be read; the path is read on drop.
+ */
 export function hasImageDrop(data: DataTransfer | null | undefined): boolean {
   if (!data) return false;
-  if (data.types.includes("Files")) return true;
-  const path = data.getData(BOARD_DRAG_MIME);
-  return Boolean(path && isImagePath(path));
+  return data.types.includes("Files") || data.types.includes(BOARD_DRAG_MIME);
 }
 
 /** Whether the drag carries OS files at all (so a non-image file can be ignored quietly). */

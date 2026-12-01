@@ -96,3 +96,29 @@ test('the carousel Add chooser appends a vault image by reference', async ({ pag
   await saved(page);
   expect(await fs.readFile(path.join(E2E_VAULT, 'Carousel add.md'), 'utf8')).toContain('![car](attachments/car.png)');
 });
+
+test('a vault image whose name has brackets still reads back as a gallery', async ({ page, request, vault }) => {
+  void vault;
+  await fs.mkdir(path.join(E2E_VAULT, 'attachments'), { recursive: true });
+  await fs.writeFile(path.join(E2E_VAULT, 'attachments/a [x].png'), PNG);
+  await fs.writeFile(path.join(E2E_VAULT, 'Bracket.md'), '> [!gallery] Bracket\n');
+  const images = async () =>
+    ((await (await request.get(`${API_URL}/api/files/images`)).json()) as Array<{ path: string }>).map((image) => image.path);
+  await expect.poll(images).toContain('attachments/a [x].png');
+  await expect.poll(async () => (await api.listPages(request)).map((meta) => meta.id)).toContain('Bracket');
+  await page.goto('/#/Bracket');
+  await expectPageTitle(page, 'Bracket');
+  const gallery = page.getByTestId('image-gallery');
+  await gallery.getByTestId('gallery-add').click();
+  const picker = page.getByTestId('image-block-picker');
+  await picker.getByTestId('image-block-vault-attachments/a [x].png').click();
+  await picker.getByTestId('image-block-add-selected').click();
+  await expect(gallery.getByTestId('gallery-block-tile')).toHaveCount(1);
+  await saved(page);
+  expect(await fs.readFile(path.join(E2E_VAULT, 'Bracket.md'), 'utf8')).toContain('\\[x\\]');
+
+  await page.reload();
+  await expectPageTitle(page, 'Bracket');
+  await expect(page.locator('[data-gumply-image-block="gallery"]')).toHaveCount(1);
+  await expect(page.getByTestId('gallery-block-tile')).toHaveCount(1);
+});
