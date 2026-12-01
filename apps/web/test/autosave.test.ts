@@ -122,6 +122,15 @@ describe("Autosave", () => {
     expect(states).toContain("error");
   });
 
+  it("retire clears a refused read and returns to idle", () => {
+    const autosave = new Autosave({ save: async () => undefined, delay: 600 });
+    autosave.schedule("older");
+    autosave.fail(new Error("refused"));
+    autosave.retire();
+    expect(autosave.state).toBe("idle");
+    expect(autosave.hasFailed()).toBe(false);
+  });
+
 
   it("#z9hufufn: rebase moves the baseline only; a held write returning the server's text leaves the merged edit to save next", async () => {
     vi.useFakeTimers();

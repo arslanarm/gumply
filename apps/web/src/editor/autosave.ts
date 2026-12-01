@@ -175,6 +175,7 @@ export class Autosave {
    */
   retire(): void {
     this.retired = true;
+    this.refused = false;
     this.clearTimer();
     this.clearIndicatorTimer();
     this.pending = null;
