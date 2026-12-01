@@ -1249,12 +1249,17 @@ function ValueCell(props: {
   const savePending = useRef<Promise<boolean> | null>(null);
   /** #5q4vaacm: where Tab or Shift+Tab asked the grid to go once this editor has closed. */
   const moveAfter = useRef<GridMove | undefined>(undefined);
+  /** The picker's close already told the grid; the [editing] effect must not tell it again. */
+  const closedByPicker = useRef(false);
   useEffect(() => {
     if (wasEditing.current && !editing) {
       // The database grid takes the focus back to its active cell itself (or moves on, after a Tab).
       const move = moveAfter.current;
       moveAfter.current = undefined;
-      if (props.onEditDone) props.onEditDone(move);
+      if (closedByPicker.current) {
+        // closeEditor already cleared the grid's request; nothing more to tell it.
+        closedByPicker.current = false;
+      } else if (props.onEditDone) props.onEditDone(move);
       else {
         const active = document.activeElement;
         if (!active || active === document.body) cellRef.current?.focus();
@@ -1263,6 +1268,18 @@ function ValueCell(props: {
     wasEditing.current = editing;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editing]);
+  /**
+   * Close the picker: hide the editor **and** clear the grid's request in one step, so a close
+   * right after the open can't be lost when `editing` hasn't flipped true yet. `onEditDone` runs
+   * once; the [editing] effect skips its own call afterwards.
+   */
+  const closeEditor = (): void => {
+    setEditing(false);
+    if (props.onEditDone && !closedByPicker.current) {
+      closedByPicker.current = true;
+      props.onEditDone();
+    }
+  };
   // A fresh edit has no save of its own yet (#qchedmun R5).
   useEffect(() => {
     if (editing) savePending.current = null;
@@ -1272,7 +1289,10 @@ function ValueCell(props: {
   // next key, or a quick Enter right after the reopen sees `editing` still false and `onClose`
   // (setEditing(false)) is a no-op, leaving the picker open.
   useLayoutEffect(() => {
-    if (props.editRequested && editable) setEditing(true);
+    if (props.editRequested && editable) {
+      closedByPicker.current = false;
+      setEditing(true);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.editRequested]);
 
@@ -1359,12 +1379,7 @@ function ValueCell(props: {
           {...(props.editStartsAtCurrent ? { startAtCurrent: true } : {})}
           onChange={(next) => props.onEditValue(row, column, next)}
           onAddOption={(option) => selectActions?.addOption(column.id, option) ?? Promise.resolve()}
-          onClose={() => {
-            setEditing(false);
-            // Also tell the grid the request is done: a close must never depend on `editing`
-            // having already flipped true (the reopen race above).
-            props.onEditDone?.();
-          }}
+          onClose={closeEditor}
         />
       </div>
     );
