@@ -1,6 +1,7 @@
 import { getSchema } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { Schema, type Node as PMNode } from "@tiptap/pm/model";
+import { createRequire } from "node:module";
 import MarkdownIt from "markdown-it";
 import { MarkdownParser, MarkdownSerializer, defaultMarkdownSerializer } from "prosemirror-markdown";
 import { describe, expect, it } from "vitest";
@@ -92,6 +93,11 @@ describe("||spoiler|| in Markdown (format v1.5)", () => {
 });
 
 describe("the pipe-aware text rule keeps every other terminator (markdown-it drift guard)", () => {
+  // The editor parses with tiptap-markdown's nested markdown-it (14.3.3), not the root one (15.x);
+  // the guard must hold on the instance spoiler.ts actually patches.
+  const require = createRequire(import.meta.url);
+  const editorMarkdownItPath = `${process.cwd()}/node_modules/tiptap-markdown/node_modules/markdown-it`;
+  const EditorMarkdownIt = require(editorMarkdownItPath) as new (options?: Record<string, unknown>) => any;
   const tokens = (instance: any, source: string) => {
     const inline = instance.parseInline(source, {})[0]!;
     return JSON.stringify(
@@ -103,8 +109,8 @@ describe("the pipe-aware text rule keeps every other terminator (markdown-it dri
     );
   };
   it("parses every ASCII punctuation character the same as stock markdown-it", () => {
-    const plain = new MarkdownIt({ html: false });
-    const withSpoiler = new MarkdownIt({ html: false });
+    const plain = new EditorMarkdownIt({ html: false });
+    const withSpoiler = new EditorMarkdownIt({ html: false });
     spoilerMarkdownPlugin(withSpoiler);
     for (let code = 0x21; code <= 0x7e; code += 1) {
       const char = String.fromCharCode(code);

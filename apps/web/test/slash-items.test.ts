@@ -15,6 +15,7 @@ describe("filterSlashItems", () => {
       "todo",
       "quote",
       "callout",
+      "spoiler",
       "toggle",
       "columns-2",
       "columns-3",

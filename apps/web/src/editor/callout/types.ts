@@ -78,6 +78,7 @@ export function calloutStyle(type: string): CalloutStyle {
  */
 export function defaultCalloutTitle(type: string): string {
   const key = (type || "note").toLowerCase();
+  if (key === "spoiler") return t("callout.types.spoiler");
   if ((CALLOUT_TYPES as readonly string[]).includes(key)) return t(`callout.types.${key as (typeof CALLOUT_TYPES)[number]}`);
   return type.charAt(0).toUpperCase() + type.slice(1).toLowerCase();
 }

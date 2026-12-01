@@ -58,6 +58,11 @@ describe("callout Markdown → editor HTML (D29)", () => {
     expect(html).not.toContain("<p>");
   });
 
+  it("reads a block spoiler as a closed callout (format v1.5)", () => {
+    const source = "> [!spoiler]- Spoiler\n> hidden";
+    expect(callouts(source)).toEqual([{ type: "spoiler", fold: "-", source }]);
+  });
+
   it("keeps custom types by name", () => {
     expect(callouts("> [!my-type] Custom")).toEqual([{ type: "my-type", fold: "", source: "> [!my-type] Custom" }]);
     expect(calloutStyle("my-type")).toBe("note"); // Obsidian's fallback

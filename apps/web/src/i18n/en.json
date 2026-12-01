@@ -437,6 +437,11 @@
       "hint": "Hide content inside",
       "keywords": ""
     },
+    "spoiler": {
+      "title": "Spoiler",
+      "hint": "Hide content until revealed",
+      "keywords": ""
+    },
     "columns2": {
       "title": "2 columns"
     },
@@ -934,7 +939,8 @@
       "danger": "Danger",
       "bug": "Bug",
       "example": "Example",
-      "quote": "Quote"
+      "quote": "Quote",
+      "spoiler": "Spoiler"
     },
     "changeType": "Change callout type",
     "typeLabel": "Callout type: {{type}}",
