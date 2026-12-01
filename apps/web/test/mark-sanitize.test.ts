@@ -2,7 +2,7 @@ import { getSchema } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { describe, expect, it } from "vitest";
 import { Highlight } from "../src/editor/highlight.js";
-import { sanitizeMarksForMarkdown } from "../src/editor/raw-markdown/mark-sanitize.js";
+import { hasLoneSurrogate, sanitizeMarksForMarkdown, stripFlankedMarksForAstral } from "../src/editor/raw-markdown/mark-sanitize.js";
 import { Spoiler } from "../src/editor/spoiler.js";
 
 const schema = getSchema([StarterKit, Highlight, Spoiler]);
@@ -70,10 +70,33 @@ describe("unpairable marks are dropped for serialization (#tzw8mjnd)", () => {
     expect(clean.firstChild!.child(1).marks).toHaveLength(1);
   });
 
+  it("treats U+FEFF as word-like (markdown-it's whitespace set, not JS \\s)", () => {
+    expect(cleanedText([{ text: "a\uFEFF" }, { text: "😀", mark: "bold" }])).toBe("a\uFEFF😀");
+  });
+
   it("reuses untouched nodes, so block-source slices still apply", () => {
     const affected = paragraph(text("word"), text("?", "bold"));
     const untouched = paragraph(text("plain"));
     const clean = sanitizeMarksForMarkdown(schema.node("doc", null, [affected, untouched]));
     expect(clean.child(1)).toBe(untouched);
+  });
+});
+
+describe("lone-surrogate safety net (#tzw8mjnd)", () => {
+  it("detects half a pair only", () => {
+    expect(hasLoneSurrogate("word\uD83D||\uDE00||")).toBe(true);
+    expect(hasLoneSurrogate("word😀")).toBe(false);
+  });
+
+  it("drops flanked marks in astral blocks, then everywhere on a second pass", () => {
+    const astral = paragraph(text("hi😀", "bold"));
+    const plain = paragraph(text("word?", "bold"));
+    const doc = schema.node("doc", null, [astral, plain]);
+    const once = stripFlankedMarksForAstral(doc);
+    expect(once.child(0).child(0).marks).toHaveLength(0);
+    expect(once.child(1).child(0).marks).toHaveLength(1);
+    const all = stripFlankedMarksForAstral(doc, true);
+    expect(all.child(0).child(0).marks).toHaveLength(0);
+    expect(all.child(1).child(0).marks).toHaveLength(0);
   });
 });

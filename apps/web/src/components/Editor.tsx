@@ -48,7 +48,7 @@ import { clearSearchReveal, revealSearchMatch, SearchReveal, SEARCH_REVEAL_MS } 
 import { setTagOpener, TagChips } from "../editor/tag-chip.js";
 import { PlainSplitBold, PlainSplitItalic, PlainSplitStrike } from "../editor/plain-new-line.js";
 import { Highlight, InnermostCode } from "../editor/highlight.js";
-import { sanitizeMarksForMarkdown } from "../editor/raw-markdown/mark-sanitize.js";
+import { hasLoneSurrogate, sanitizeMarksForMarkdown, stripFlankedMarksForAstral } from "../editor/raw-markdown/mark-sanitize.js";
 import { Spoiler } from "../editor/spoiler.js";
 import { ColorMarks } from "../editor/color.js";
 import { LinkShortcut } from "../editor/formatting.js";
@@ -244,9 +244,14 @@ interface MarkdownStorage {
 function readMarkdown(editor: TipTapEditor): string {
   const storage = editor.storage as unknown as MarkdownStorage;
   const serializer = storage.markdown?.serializer;
-  const markdown = serializer
+  let markdown = serializer
     ? serializer.serialize(sanitizeMarksForMarkdown(editor.state.doc))
     : storage.markdown?.getMarkdown?.() ?? "";
+  // #tzw8mjnd safety net: no flanking gap may ever leave half a surrogate pair (a destroyed emoji).
+  if (serializer && hasLoneSurrogate(markdown)) {
+    markdown = serializer.serialize(stripFlankedMarksForAstral(editor.state.doc));
+    if (hasLoneSurrogate(markdown)) markdown = serializer.serialize(stripFlankedMarksForAstral(editor.state.doc, true));
+  }
   return restoreSliceEscapes(normalizeEditorMarkdown(markdown));
 }
 

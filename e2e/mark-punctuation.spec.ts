@@ -73,6 +73,7 @@ const UNPAIRABLE: Array<[string, string, number, string, string, number?]> = [
   ['spoiler after a combining mark', 'cafe\u0301😀\n', 1, 'spoiler', 'cafe\u0301😀\n'],
   ['bold after a Devanagari vowel sign', 'नमस्ते?\n', 1, 'bold', 'नमस्ते?\n'],
   ['bold after a zero-width joiner', 'x\u200d?\n', 1, 'bold', 'x\u200d?\n'],
+  ['bold after a zero-width no-break space', 'a\uFEFF😀\n', 1, 'bold', 'a\uFEFF😀\n'],
 ];
 
 test.describe('a mark on Unicode punctuation, a symbol or an emoji never writes a lone delimiter', () => {

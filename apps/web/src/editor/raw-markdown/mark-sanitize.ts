@@ -19,11 +19,34 @@ const FLANKED_MARKS = new Set(["bold", "italic", "strike", "highlight", "spoiler
 const NON_WORD = /[\p{P}\p{S}\p{Extended_Pictographic}]/u;
 
 /**
- * "Word-like" as markdown-it's flanking sees it: anything that is neither whitespace nor
- * punctuation/symbol. That includes letters, digits, combining marks (\p{M}), format characters
- * (ZWJ) and other scripts' vowels signs, which a `\p{L}\p{N}` test would miss.
+ * markdown-it's own whitespace set (NOT JS `\s`, which also counts U+FEFF; markdown-it treats
+ * U+FEFF as word-like). Copied from markdown-it's `isWhiteSpace` so a stray BOM cannot slip a mark
+ * into the trim path.
  */
-const isWordLike = (char: string): boolean => char !== "" && !/\s/u.test(char) && !NON_WORD.test(char);
+const MD_WHITESPACE = new Set<number>();
+for (const [from, to] of [
+  [0x09, 0x0d],
+  [0x20, 0x20],
+  [0xa0, 0xa0],
+  [0x1680, 0x1680],
+  [0x2000, 0x200a],
+  [0x202f, 0x202f],
+  [0x205f, 0x205f],
+  [0x3000, 0x3000],
+] as const) {
+  for (let code = from; code <= to; code += 1) MD_WHITESPACE.add(code);
+}
+
+/**
+ * "Word-like" as markdown-it's flanking sees it: anything that is neither its whitespace nor
+ * punctuation/symbol. That includes letters, digits, combining marks (\p{M}), format characters
+ * (ZWJ, U+FEFF) and other scripts' vowels signs, which a `\p{L}\p{N}` or `\s` test would miss.
+ */
+const isWordLike = (char: string): boolean => {
+  if (char === "") return false;
+  const code = char.codePointAt(0)!;
+  return !MD_WHITESPACE.has(code) && !NON_WORD.test(char);
+};
 
 /** The first/last code point of a string (surrogate pairs stay whole). */
 const codepoints = (text: string) => [...text];
@@ -104,4 +127,39 @@ function sanitizeNode(node: PMNode): PMNode {
 /** A copy of the document for serialization only, with unpairable punctuation marks dropped. */
 export function sanitizeMarksForMarkdown(doc: PMNode): PMNode {
   return sanitizeNode(doc);
+}
+
+/** Whether serialized output has half of a surrogate pair (a destroyed astral character). */
+export function hasLoneSurrogate(text: string): boolean {
+  return /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text);
+}
+
+/**
+ * Last-resort safety net: drop every flanked mark in blocks holding an astral character (or in
+ * the whole doc when `all`), so no delimiter trim can split a surrogate pair. Used only when the
+ * serialized output already contains a lone surrogate.
+ */
+export function stripFlankedMarksForAstral(doc: PMNode, all = false): PMNode {
+  const run = (node: PMNode): { node: PMNode; changed: boolean } => {
+    if (node.isText) return { node, changed: false };
+    const children: PMNode[] = [];
+    let changed = false;
+    const astral = all || [...(node.textContent ?? "")].some((char) => char.codePointAt(0)! > 0xffff);
+    node.forEach((child) => {
+      if (child.isText) {
+        if (!astral || !child.marks.some((mark) => FLANKED_MARKS.has(mark.type.name))) {
+          children.push(child);
+          return;
+        }
+        changed = true;
+        children.push(node.type.schema.text(child.text ?? "", child.marks.filter((mark) => !FLANKED_MARKS.has(mark.type.name))));
+        return;
+      }
+      const next = run(child);
+      if (next.changed) changed = true;
+      children.push(next.node);
+    });
+    return { node: changed ? node.copy(Fragment.fromArray(children)) : node, changed };
+  };
+  return run(doc).node;
 }
