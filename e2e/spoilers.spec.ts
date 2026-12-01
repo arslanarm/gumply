@@ -95,6 +95,21 @@ test.describe('inline spoilers through the editor', () => {
     expect(await red.evaluate((element) => getComputedStyle(element).color)).toMatch(/rgb\(233,\s*49,\s*71\)/);
   });
 
+  test('forced colours shows the words inside a hidden spoiler', async ({ page, request, vault }) => {
+    void vault;
+    await open(page, request, 'A ||the secret|| end.\n');
+    await page.emulateMedia({ forcedColors: 'active' });
+    const spoiler = page.getByTestId('editor-content').locator('.md-spoiler').first();
+    const colors = await spoiler.evaluate((element) => {
+      const nodes = [element, ...element.querySelectorAll('*')].filter((node) => (node.textContent ?? '').trim().length > 0);
+      return nodes.map((node) => getComputedStyle(node).color);
+    });
+    for (const color of colors) expect(color).not.toMatch(/rgba\(.+,\s*0\)|transparent/);
+    const snapshot = await page.getByTestId('editor-content').ariaSnapshot();
+    expect(snapshot).toContain('Spoiler, hidden');
+    await page.emulateMedia({ forcedColors: 'none' });
+  });
+
   test('Mod+Alt+S wraps a selection, reloads as a spoiler and reveals', async ({ page, request, vault }) => {
     void vault;
     await open(page, request, 'Intro line.\n\nHello world.\n');

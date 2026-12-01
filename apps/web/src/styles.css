@@ -4462,11 +4462,26 @@ input {
   text-underline-offset: 2px;
 }
 
-/* Forced colours can't rely on a colour mask: show the words with a visible marker instead. */
+/* Forced colours can't rely on a colour mask: show the words with a visible marker instead.
+ * This also has to win over the hidden descendant mask, so the spoiler isn't invisible there. */
 @media (forced-colors: active) {
   .ProseMirror .md-spoiler {
     color: CanvasText;
     background: Canvas;
+    text-decoration: underline dashed;
+  }
+
+  .ProseMirror .md-spoiler:not(:has(.is-revealed)) * {
+    color: CanvasText !important;
+    background-color: Canvas !important;
+    background-image: none !important;
+    border-color: CanvasText !important;
+    text-decoration-color: CanvasText !important;
+    text-shadow: none !important;
+  }
+
+  .ProseMirror .md-spoiler .is-revealed,
+  .ProseMirror .md-spoiler:not(:has(.is-revealed)) * {
     text-decoration: underline dashed;
   }
 
