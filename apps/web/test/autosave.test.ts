@@ -66,6 +66,32 @@ describe("Autosave", () => {
     expect(autosave.state).toBe("error");
   });
 
+  it("a refusal during an in-flight write stops the older pending snapshot and keeps the error", async () => {
+    let release: (() => void) | null = null;
+    const save = vi.fn(
+      (value: string) =>
+        new Promise<void>((resolve) => {
+          expect(value).toBe("v1");
+          release = resolve;
+        }),
+    );
+    const autosave = new Autosave({ save: save as never, delay: 600 });
+    autosave.reset("base");
+    autosave.schedule("v1");
+    const flushing = autosave.flush();
+    await vi.waitFor(() => expect(save).toHaveBeenCalledWith("v1"));
+    // The user types on, then that newer read is refused while v1 is still being written.
+    autosave.schedule("v2");
+    autosave.fail(new Error("refused"));
+    release!();
+    await flushing;
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith("v1");
+    expect(autosave.state).toBe("error");
+    expect(autosave.hasFailed()).toBe(true);
+    expect(autosave.isDirty()).toBe(true);
+  });
+
   it("a fresh schedule after a refused read writes it and clears the error", async () => {
     const save = vi.fn(async () => undefined);
     const autosave = new Autosave({ save, delay: 600 });

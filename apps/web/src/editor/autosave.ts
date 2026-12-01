@@ -256,7 +256,7 @@ export class Autosave {
     if (this.refused) return;
     let wrote = false;
 
-    while (this.pending !== null) {
+    while (this.pending !== null && !this.refused) {
       const value = this.pending;
       this.pending = null;
 
@@ -290,7 +290,9 @@ export class Autosave {
       this.clearIndicatorTimer();
     }
 
-    if (wrote && !this.retired && !this.isDirty()) this.setStatus("saved");
+    // A refusal that arrives while a write is in flight must not end "saved": the newest text
+    // was never read and is not on disk.
+    if (wrote && !this.retired && !this.refused && !this.isDirty()) this.setStatus("saved");
   }
 
   private startIndicatorTimer(): void {
