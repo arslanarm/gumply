@@ -2,6 +2,24 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.0.0-rc.2: fixes from the first test week, an image viewer and your own pen colours (2026-12-01)
+
+The second release candidate for Gumply 1.0. It fixes everything serious found in rc.1 and adds a few things testers asked for.
+
+**New**
+- **Open images inside Gumply.** "Open image" in the Gallery or a page's menu, a double-click on an image, an image link or an image in the graph now opens a large viewer in the app. Zoom with the wheel, `+`, `-` and `0`; drag to pan; `←`/`→` step through the page's or the Gallery's images; `Esc` closes. **Open in system app** and **Go to page** are one click away.
+- **Your own pen colours.** A **+** after the colour swatches (on pages and on whiteboards) opens a colour picker. Your last six custom colours stay as extra swatches. Very dark or very light picks get a faint halo where they would otherwise vanish against the theme.
+- **Light or dark PDF.** The export dialog has a **Light / Dark** choice (Light by default, remembered).
+
+**Fixed**
+- **Multi-select cells:** a click and then Enter, or any Enter right after a picker opens, no longer adds or removes a value. A picker opened on an empty cell starts with nothing chosen, and it always closes when asked.
+- **Untouched text keeps its exact spelling in more places:** one double space or tab no longer switches this off for the whole page, and untouched paragraphs inside quotes, lists and callouts now keep their bytes too. Multi-line paragraphs inside list items keep their own indents, as before.
+- **Drawings:** an underline drawn a few pixels below a word stays with that word, including on the last line of a list item, quote or callout; deleting a paragraph no longer re-saves its underline over the next one.
+- **PDF and HTML export:** a highlight or colour around a link or wiki link is shown as colour, not as raw `<span …>` code; `==highlights==` containing angle brackets stay highlighted.
+
+**Quality**
+- Typecheck clean; 2,905 unit tests, 32 desktop tests (12 skipped) and 1,166 of 1,167 end-to-end tests pass. The one failure is a known timing-sensitive undo test that passed 10 of 10 times on its own and in three repeats of its file.
+
 ## 1.0.0-rc.1: draw on your notes, a gallery of your images, and the road to 1.0 (2026-12-01)
 
 The first release candidate for Gumply 1.0. It includes everything from 0.10.0. Please try it on your own notes and report anything that looks wrong; 1.0.0 follows once a week passes with no serious problems.
