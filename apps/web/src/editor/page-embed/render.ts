@@ -247,20 +247,30 @@ function textDecorations(state: Any): void {
       token.content = content;
       out.push(token);
     };
+    // Plain text and tags that aren't paired colour spans stay one run, so
+    // `==` and `#` decorations still work across a literal `<…>`.
+    let run = "";
+    const flush = () => {
+      if (!run) return;
+      pushHtml(decorate(run));
+      run = "";
+    };
     for (const part of parts) {
       if (part.kind === "token") {
+        flush();
         out.push(part.token);
-      } else if (part.kind === "text") {
-        pushHtml(decorate(part.text!));
       } else if (part.kind === "open" && part.paired && part.color) {
+        flush();
         const style = part.color.kind === "text" ? `color: ${part.color.value}` : `background-color: ${part.color.value}`;
         pushHtml(`<span class="${part.color.kind === "text" ? "md-color" : "md-bg-color"}" style="${escapeHtml(style)}">`);
       } else if (part.kind === "close" && part.paired) {
+        flush();
         pushHtml("</span>");
       } else {
-        pushHtml(decorate(part.raw ?? ""));
+        run += part.kind === "text" ? part.text! : (part.raw ?? "");
       }
     }
+    flush();
     block.children = out;
   }
 }

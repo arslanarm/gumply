@@ -654,6 +654,11 @@ html[data-theme="dark"] .callout[data-callout-style="quote"] { --callout-rgb: 15
     print-color-adjust: exact;
   }
 
+  /* Also paint the page's margin box, so a dark page has no white frame. */
+  html {
+    background: var(--surface-page);
+  }
+
   /* The page itself is the paper for light; the dark page keeps its surface. */
   html[data-theme="light"] body.export,
   html[data-theme="system"] body.export,

@@ -228,6 +228,23 @@ describe("HTML export (G1)", () => {
     expect(html).not.toContain('<span class="md-bg-color"');
   });
 
+  it("==marks== and #tags stay whole across a literal <…> in the text, even inside a colour span", async () => {
+    const root = page(
+      "P",
+      [
+        "==A <-> B== and ==press <Enter> now==",
+        "",
+        '<span style="background-color: rgba(var(--color-blue-rgb), 0.2);">==press <Enter> now==</span>',
+      ].join("\n"),
+    );
+    const html = await buildPageHtml(root, source({}, [root]).value, options);
+    expect(html).toContain("<mark>A &lt;-&gt; B</mark>");
+    expect(html).toContain("<mark>press &lt;Enter&gt; now</mark>");
+    expect(html).toMatch(/<span class="md-bg-color"[^>]*><mark>press &lt;Enter&gt; now<\/mark><\/span>/);
+    expect(html).not.toContain("==A");
+    expect(html).not.toContain("now==");
+  });
+
   it("G2 print: the chosen theme is kept; a dark export keeps the dark theme", async () => {
     const other = page("Other", "x");
     const root = page("Plan", "See [[Other]]");
