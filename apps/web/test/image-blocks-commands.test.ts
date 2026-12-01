@@ -130,9 +130,11 @@ describe("insertEmptyImageBlock never deletes text or a container (#s9mjxvfz)", 
     const tr = insertEmptyImageBlock(state, "carousel", at)!;
     const list = tr.doc.child(0);
     expect(list.type.name).toBe("bulletList");
+    expect(list.childCount).toBe(2);
     expect(list.child(0).textContent).toBe("one");
-    expect(list.child(1).textContent).toContain("two");
-    expect(list.child(1).child(1).type.name).toBe("carousel");
+    expect(list.child(1).textContent).toBe("two");
+    // The block goes after the whole list, where it reads back as a block.
+    expect(tr.doc.child(1).type.name).toBe("carousel");
   });
 
   it("keeps a blockquote around the block", () => {
@@ -144,8 +146,9 @@ describe("insertEmptyImageBlock never deletes text or a container (#s9mjxvfz)", 
     const tr = insertEmptyImageBlock(state, "gallery", at)!;
     const quote = tr.doc.child(0);
     expect(quote.type.name).toBe("blockquote");
+    expect(quote.childCount).toBe(1);
     expect(quote.child(0).textContent).toBe("Inside");
-    expect(quote.child(1).type.name).toBe("gallery");
+    expect(tr.doc.child(1).type.name).toBe("gallery");
   });
 
   it("keeps a callout around the block", () => {
@@ -160,8 +163,9 @@ describe("insertEmptyImageBlock never deletes text or a container (#s9mjxvfz)", 
     const tr = insertEmptyImageBlock(state, "gallery", at)!;
     const callout = tr.doc.child(0);
     expect(callout.type.name).toBe("callout");
+    expect(callout.childCount).toBe(2);
     expect(callout.child(0).textContent).toBe("Title");
     expect(callout.child(1).textContent).toBe("Body");
-    expect(callout.child(2).type.name).toBe("gallery");
+    expect(tr.doc.child(1).type.name).toBe("gallery");
   });
 });

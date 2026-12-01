@@ -66,3 +66,30 @@ test('a gallery typed in a column stays in that column, across a reload', async 
   await expect(page.getByTestId('column').nth(1).locator('[data-gumply-image-block="gallery"]')).toBeVisible();
   await expect(page.getByTestId('column').nth(1)).toContainText('After.');
 });
+
+test('a gallery typed in a list goes after the list and reads back as a gallery', async ({ page, vault }) => {
+  await vault.seed([{ title: 'Listy', content: '- one\n- two\n\nTail.' }]);
+  await page.goto('/#/Listy');
+  await expectPageTitle(page, 'Listy');
+  await page.getByText('two', { exact: true }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('/gallery');
+  await expect(page.getByTestId('slash-menu')).toBeVisible();
+  await page.getByTestId('slash-menu-item-gallery').click();
+  await expect(page.locator('[data-gumply-image-block="gallery"]')).toHaveCount(1);
+  await saved(page);
+
+  const text = await fs.readFile(path.join(E2E_VAULT, 'Listy.md'), 'utf8');
+  expect(text).toContain('- one');
+  expect(text).toContain('- two');
+  expect(text.indexOf('> [!gallery]')).toBeGreaterThan(text.indexOf('- two'));
+
+  await page.reload();
+  await expectPageTitle(page, 'Listy');
+  // It must still be a gallery (not a plain callout nested in the list).
+  await expect(page.locator('[data-gumply-image-block="gallery"]')).toHaveCount(1);
+  await expect(page.getByText('one', { exact: true })).toBeVisible();
+  await expect(page.getByText('two', { exact: true })).toBeVisible();
+  await expect(page.getByText('Tail.', { exact: true })).toBeVisible();
+});

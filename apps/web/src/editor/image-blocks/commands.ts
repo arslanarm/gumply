@@ -104,24 +104,31 @@ export function insertEmptyImageBlock(state: EditorState, kind: "gallery" | "car
     return tr;
   }
 
-  const fallback = (): Transaction | null => {
-    // Insert the block after the textblock, or after the nearest ancestor whose
-    // parent allows it. A container is never replaced.
-    const nodes = [block, after];
-    for (let depth = $at.depth; depth >= 1; depth -= 1) {
-      const parent = $at.node(depth - 1);
-      const index = $at.index(depth - 1) + 1;
-      if (!parent.canReplace(index, index, Fragment.fromArray(nodes))) continue;
-      const pos = $at.after(depth);
-      const tr = state.tr.insert(pos, nodes);
-      tr.setSelection(NodeSelection.create(tr.doc, pos));
-      return tr;
-    }
-    return null;
+  // A block reads back as an image block only directly in the document or a
+  // column. Find the outermost ancestor that sits there (a list, a quote, a
+  // callout…); a block inserted elsewhere would read back as a plain callout.
+  let direct = $at.depth;
+  while (direct > 1) {
+    const parent = $at.node(direct - 1);
+    if (parent.type.name === "doc" || parent.type.name === "column") break;
+    direct -= 1;
+  }
+  const parent = $at.node(direct - 1);
+  if (parent.type.name !== "doc" && parent.type.name !== "column") return null;
+
+  const insertAfter = (pos: number) => {
+    const tr = state.tr.insert(pos, [block, after]);
+    tr.setSelection(NodeSelection.create(tr.doc, pos));
+    return tr;
   };
+  if (direct !== $at.depth) {
+    // The caret is nested: place the block after the whole list/quote/callout,
+    // leaving that ancestor untouched.
+    return insertAfter($at.after(direct));
+  }
 
   const node = $at.parent;
-  if (!node.isTextblock) return fallback();
+  if (!node.isTextblock) return insertAfter($at.after($at.depth));
   const offset = $at.parentOffset;
   // Replace the textblock only when it is empty; otherwise split it at the caret
   // and put the block between the halves, so no user text is deleted.
@@ -133,9 +140,8 @@ export function insertEmptyImageBlock(state: EditorState, kind: "gallery" | "car
           block,
           ...(offset < node.content.size ? [node.copy(node.content.cut(offset))] : [after]),
         ];
-  const container = $at.node($at.depth - 1);
   const index = $at.index($at.depth - 1);
-  if (!container.canReplace(index, index + 1, Fragment.fromArray(replacement))) return fallback();
+  if (!parent.canReplace(index, index + 1, Fragment.fromArray(replacement))) return insertAfter($at.after($at.depth));
   const from = $at.before($at.depth);
   const tr = state.tr.replaceWith(from, from + node.nodeSize, replacement);
   const blockOffset = replacement[0] === block ? 0 : replacement[0]!.nodeSize;
