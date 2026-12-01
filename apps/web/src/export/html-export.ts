@@ -31,6 +31,7 @@ import {
   type Property,
 } from "@gumply/core";
 import { calloutIconMarkup } from "../editor/callout/types.js";
+import { splitAltWidth } from "../editor/attachments/image-width.js";
 import { escapeHtml, renderEmbeddedMarkdown } from "../editor/page-embed/render.js";
 import { obsidianLinkOf } from "../lib/file-links.js";
 import { backgroundWash } from "../lib/page-background.js";
@@ -209,12 +210,14 @@ async function inlineImages(context: Context, html: string, fromId: string, file
     } else {
       vaultPath = resolveAttachmentHref(fromId, src) ?? null;
     }
-    const name = (unescapeHtml(alt) || src.split("/").pop() || src).trim();
+    // A size (`Caption|300`, D46) is not part of the caption.
+    const altText = splitAltWidth(unescapeHtml(alt)).text;
+    const name = (altText || src.split("/").pop() || src).trim();
     if (!vaultPath) return missingImage(context, name);
     const uri = await dataUri(context, vaultPath);
     if (!uri) return missingImage(context, name);
     const width = /\|(\d{2,4})(?:x\d{2,4})?\]\]$/.exec(obsidian ? unescapeHtml(obsidian) : "")?.[1];
-    return `<img src="${escapeHtml(uri)}" alt="${alt}"${width ? ` width="${width}"` : ""}>`;
+    return `<img src="${escapeHtml(uri)}" alt="${escapeHtml(altText)}"${width ? ` width="${width}"` : ""}>`;
   });
 }
 

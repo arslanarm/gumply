@@ -263,7 +263,7 @@ describe("HTML export (G1)", () => {
         "> a paragraph",
       ].join("\n"),
     );
-    const html = await buildPageHtml(root, source({ "att/a.png": "AAAA", "att/b.png": "BBBB" }, [root]).value, options);
+    const html = await buildPageHtml(root, source({ "att/a.png": "AAAA", "attachments/b.png": "BBBB" }, [root]).value, options);
     expect(html.match(/class="md-gallery"/g)?.length).toBe(1);
     expect(html.match(/class="md-carousel"/g)?.length).toBe(1);
     expect(html).toContain('<div class="md-gallery" data-image-block-label="Weekend">');

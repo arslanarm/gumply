@@ -2,12 +2,12 @@
 
 /* ---------- Carousel ---------- */
 
-.md-carousel {
+.image-block-carousel {
   margin: 0.9em 0;
   border-radius: 10px;
 }
 
-.md-carousel:focus-visible {
+.image-block-carousel:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -187,12 +187,12 @@
 
 /* ---------- Gallery block ---------- */
 
-.md-gallery {
+.image-block-gallery {
   margin: 0.9em 0;
   border-radius: 10px;
 }
 
-.md-gallery:focus-visible {
+.image-block-gallery:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }

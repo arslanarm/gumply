@@ -130,7 +130,7 @@ export function ImageGalleryView({ node, selected, editor, getPos }: NodeViewPro
   return (
     <NodeViewWrapper
       as="div"
-      className={`md-gallery${selected ? " is-selected" : ""}`}
+      className={`image-block-gallery${selected ? " is-selected" : ""}`}
       data-testid="image-gallery"
       {...{ [GALLERY_ATTR]: "gallery" }}
       data-image-block="gallery"

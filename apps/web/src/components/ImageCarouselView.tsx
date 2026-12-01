@@ -125,7 +125,7 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
   // text caret inside a slide. A press on the track or a slide selects the
   // block; the caption and the buttons keep their own behaviour.
   useEffect(() => {
-    const wrapper = frameRef.current?.closest<HTMLElement>(".md-carousel");
+    const wrapper = frameRef.current?.closest<HTMLElement>(".image-block-carousel");
     if (!wrapper) return;
     const onMouseDown = (event: globalThis.MouseEvent) => {
       const target = event.target as HTMLElement;
@@ -141,7 +141,7 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
   // Arrow keys move the slides once the block is selected, wherever the DOM
   // focus ended up (a click on a slide keeps the editor focused).
   useEffect(() => {
-    const block = frameRef.current?.closest<HTMLElement>(".md-carousel");
+    const block = frameRef.current?.closest<HTMLElement>(".image-block-carousel");
     if (!block) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (!activeRef.current) return;
@@ -180,7 +180,7 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
   return (
     <NodeViewWrapper
       as="div"
-      className={`md-carousel${selected ? " is-selected" : ""}`}
+      className={`image-block-carousel${selected ? " is-selected" : ""}`}
       data-testid="image-carousel"
       {...{ [GALLERY_ATTR]: "carousel" }}
       data-image-block="carousel"
