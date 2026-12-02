@@ -1,5 +1,5 @@
 /** A colour swatch button for the context toolbars. */
-import { useCallback, useEffect, useRef, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { PALETTE, solidColor } from "./colors.js";
 import { useT } from "../i18n/index.js";
 
@@ -55,6 +55,11 @@ export function CustomColorSwatch({ value, label, onPreview, onCommit, testId, c
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   const picking = useRef(false);
+  const normalized = value && /^#[0-9a-f]{6}$/.test(value) ? value : "#000000";
+  const [current, setCurrent] = useState(normalized);
+  useEffect(() => {
+    setCurrent(normalized);
+  }, [normalized]);
   const markOpen = useCallback(() => {
     if (picking.current) return;
     picking.current = true;
@@ -73,6 +78,14 @@ export function CustomColorSwatch({ value, label, onPreview, onCommit, testId, c
       commitRef.current(field.value);
       markClosed();
     };
+    // The picker closed without a commit (Escape, click elsewhere, a cancel):
+    // the input blurs when the page itself keeps focus (an in-page picker); a
+    // separate OS window also takes the window focus away, so wait for that.
+    const onBlur = () => {
+      if (!document.hasFocus()) return;
+      clearTimeout(timer);
+      timer = setTimeout(markClosed, 0);
+    };
     // An OS picker is a separate window: when the window gets focus back the
     // dialog is gone, whether the user committed or cancelled. Let a queued
     // `change` (the commit) run first.
@@ -81,14 +94,18 @@ export function CustomColorSwatch({ value, label, onPreview, onCommit, testId, c
       timer = setTimeout(markClosed, 0);
     };
     field.addEventListener("change", commit);
+    field.addEventListener("blur", onBlur);
     window.addEventListener("focus", onWindowFocus);
     return () => {
       clearTimeout(timer);
       field.removeEventListener("change", commit);
+      field.removeEventListener("blur", onBlur);
       window.removeEventListener("focus", onWindowFocus);
+      // The host unmounting (Escape closes the palette) loses `picking` with
+      // the element; tell the host now so it never stays pinned open.
+      markClosed();
     };
   }, [markClosed]);
-  const input = value && /^#[0-9a-f]{6}$/.test(value) ? value : "#000000";
   return (
     <label className={className} title={label} onClick={markOpen}>
       <span aria-hidden="true">+</span>
@@ -97,9 +114,12 @@ export function CustomColorSwatch({ value, label, onPreview, onCommit, testId, c
         type="color"
         className="visually-hidden"
         aria-label={label}
-        value={input}
+        value={current}
         data-testid={testId}
-        onChange={(event) => onPreview(event.target.value)}
+        onChange={(event) => {
+          setCurrent(event.target.value);
+          onPreview(event.target.value);
+        }}
       />
     </label>
   );

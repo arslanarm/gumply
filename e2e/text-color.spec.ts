@@ -513,45 +513,36 @@ test.describe('custom colours (any colour)', () => {
   });
 
   /**
-   * #qkgru6x8: the native colour picker is a separate window. Opening it takes
-   * focus off the editor; when the user confirms, `change` arrives on the input
-   * after the blur. This mirrors that: open the picker from its swatch, lose
-   * the editor and window focus, then dispatch the `change` the dialog sends.
+   * #qkgru6x8: the native picker fires `input` for every step of a drag (a
+   * trusted event, so React restores a controlled input's value right after
+   * it) and one `change` when the popup closes. `fill` is the trusted input +
+   * change the picker sends; a controlled colour input snapped back to its
+   * previous value between them, so the closing `change` carried the old
+   * colour. (The old custom-colour tests dispatched both events in one go,
+   * which hid the restore.)
    */
-  async function pickCustomAfterFocusLoss(page: Page, testId: string, hex: string) {
+  async function pickCustomFromNativePicker(page: Page, testId: string, hex: string) {
     const input = page.getByTestId(testId);
-    const handle = await input.elementHandle();
     await input.locator('xpath=..').click();
-    await page.evaluate(() => {
-      document.querySelector<HTMLElement>('.ProseMirror')!.blur();
-      window.dispatchEvent(new Event('blur'));
-      document.querySelector<HTMLElement>('.topbar button')?.focus();
-    });
-    await page.waitForTimeout(300);
-    await handle!.evaluate((element, value) => {
-      const field = element as HTMLInputElement;
-      field.value = value;
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-      field.dispatchEvent(new Event('change', { bubbles: true }));
-    }, hex);
+    await input.fill(hex);
   }
 
-  test('toolbar: a custom colour still lands after the native picker takes focus (#qkgru6x8)', async ({ page, request, vault }) => {
-    await vault.seed([{ title: 'Picker focus', content: 'alpha\n\nbravo' }]);
-    await openPage(page, 'Picker focus');
+  test('toolbar: a custom colour picked in the native picker lands (#qkgru6x8)', async ({ page, request, vault }) => {
+    await vault.seed([{ title: 'Picker', content: 'alpha\n\nbravo' }]);
+    await openPage(page, 'Picker');
     await selectText(page, 'alpha');
     await page.getByTestId('format-color').click();
     await expect(page.getByTestId('selection-color-palette')).toBeVisible();
-    await pickCustomAfterFocusLoss(page, 'color-custom-text', '#ff5582');
-    await expectSaved(request, 'Picker focus', '<span style="color: #ff5582;">alpha</span>\n\nbravo');
+    await pickCustomFromNativePicker(page, 'color-custom-text', '#ff5582');
+    await expectSaved(request, 'Picker', '<span style="color: #ff5582;">alpha</span>\n\nbravo');
 
     await selectText(page, 'bravo');
     await page.getByTestId('format-color').click();
     await expect(page.getByTestId('selection-color-palette')).toBeVisible();
-    await pickCustomAfterFocusLoss(page, 'color-custom-background', '#00ff00');
+    await pickCustomFromNativePicker(page, 'color-custom-background', '#00ff00');
     await expectSaved(
       request,
-      'Picker focus',
+      'Picker',
       '<span style="color: #ff5582;">alpha</span>\n\n<span style="background-color: rgba(0, 255, 0, 0.2);">bravo</span>',
     );
 
@@ -563,32 +554,34 @@ test.describe('custom colours (any colour)', () => {
     await expect(palette.getByTestId('color-background-custom-00ff00')).toBeVisible();
   });
 
-  test('right-click menu: a custom colour survives the native picker taking focus (#qkgru6x8)', async ({ page, request, vault }) => {
+  test('right-click menu: a custom colour picked in the native picker lands (#qkgru6x8)', async ({ page, request, vault }) => {
     await vault.seed([{ title: 'Picker menu', content: 'first line\n\nsecond line' }]);
     await openPage(page, 'Picker menu');
     await selectText(page, 'second');
     await page.getByTestId('editor-content').getByText('second line').click({ button: 'right', position: { x: 5, y: 5 } });
     await page.getByTestId('context-color').click();
     await expect(page.getByTestId('context-color-palette')).toBeVisible();
-    await pickCustomAfterFocusLoss(page, 'color-custom-text', '#00ff00');
+    await pickCustomFromNativePicker(page, 'color-custom-text', '#00ff00');
     await expectSaved(request, 'Picker menu', 'first line\n\n<span style="color: #00ff00;">second</span> line');
   });
 
-  test('cancelling the native picker changes nothing (#qkgru6x8)', async ({ page, request, vault }) => {
+  test('cancelling the picker writes nothing and the toolbar still hides afterwards (#qkgru6x8)', async ({ page, request, vault }) => {
     await vault.seed([{ title: 'Picker cancel', content: 'alpha\n\nbravo' }]);
     await openPage(page, 'Picker cancel');
     await selectText(page, 'alpha');
     await page.getByTestId('format-color').click();
     await expect(page.getByTestId('selection-color-palette')).toBeVisible();
     await page.getByTestId('color-custom-text').locator('xpath=..').click();
-    await page.evaluate(() => {
-      document.querySelector<HTMLElement>('.ProseMirror')!.blur();
-      window.dispatchEvent(new Event('blur'));
-      window.dispatchEvent(new Event('focus'));
-    });
+    // Escape closes the picker/palette without a `change`: nothing is applied.
+    await page.keyboard.press('Escape');
     await expect(page.getByTestId('selection-color-palette')).toHaveCount(0);
-    await page.waitForTimeout(500);
     expect((await api.getPage(request, 'Picker cancel')).content).toBe('alpha\n\nbravo');
+
+    // The bar must not stay pinned: selecting again and leaving the text hides it.
+    await selectText(page, 'bravo');
+    await expect(page.getByTestId('selection-toolbar')).toBeVisible();
+    await page.evaluate(() => document.querySelector<HTMLElement>('.topbar button')?.focus());
+    await expect(page.getByTestId('selection-toolbar')).toHaveCount(0);
   });
 
   test('a custom background colour writes the preset-shaped rgba', async ({ page, request, vault }) => {
