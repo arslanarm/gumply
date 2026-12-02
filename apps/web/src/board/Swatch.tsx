@@ -1,5 +1,5 @@
 /** A colour swatch button for the context toolbars. */
-import { useEffect, useRef, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { PALETTE, solidColor } from "./colors.js";
 import { useT } from "../i18n/index.js";
 
@@ -46,6 +46,11 @@ export function CustomColorSwatch({ value, label, onPreview, onCommit, testId, c
   const inputRef = useRef<HTMLInputElement | null>(null);
   const commitRef = useRef(onCommit);
   commitRef.current = onCommit;
+  const normalized = value && /^#[0-9a-f]{6}$/.test(value) ? value : "#000000";
+  const [current, setCurrent] = useState(normalized);
+  useEffect(() => {
+    setCurrent(normalized);
+  }, [normalized]);
   useEffect(() => {
     const field = inputRef.current;
     if (!field) return;
@@ -53,7 +58,6 @@ export function CustomColorSwatch({ value, label, onPreview, onCommit, testId, c
     field.addEventListener("change", commit);
     return () => field.removeEventListener("change", commit);
   }, []);
-  const input = value && /^#[0-9a-f]{6}$/.test(value) ? value : "#000000";
   return (
     <label className={className} title={label}>
       <span aria-hidden="true">+</span>
@@ -62,9 +66,12 @@ export function CustomColorSwatch({ value, label, onPreview, onCommit, testId, c
         type="color"
         className="visually-hidden"
         aria-label={label}
-        value={input}
+        value={current}
         data-testid={testId}
-        onChange={(event) => onPreview(event.target.value)}
+        onChange={(event) => {
+          setCurrent(event.target.value);
+          onPreview(event.target.value);
+        }}
       />
     </label>
   );
