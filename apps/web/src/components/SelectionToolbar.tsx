@@ -58,14 +58,12 @@ export function SelectionToolbar({ editor }: SelectionToolbarProps) {
   const [, setVersion] = useState(0);
   const pointerDown = useRef(false);
   const dismissed = useRef<string | null>(null);
-  /** A native colour picker is open: its OS window takes focus, so keep the bar. */
-  const pickerOpen = useRef(false);
 
   const selectionKey = () => `${editor.state.selection.from}:${editor.state.selection.to}`;
 
   const recheck = useRef(0);
   const measure = useCallback((): void => {
-    const focused = pickerOpen.current || editor.view.hasFocus() || (ref.current?.contains(document.activeElement) ?? false);
+    const focused = editor.view.hasFocus() || (ref.current?.contains(document.activeElement) ?? false);
     // Focus moving from the text into the toolbar (Alt+F10, the link field)
     // passes through <body> for a moment: decide once it has landed.
     if (!focused && recheck.current === 0) {
@@ -112,7 +110,6 @@ export function SelectionToolbar({ editor }: SelectionToolbarProps) {
       if (event.button !== 0) return;
       pointerDown.current = true;
       dismissed.current = null;
-      pickerOpen.current = false;
       setPlace(null);
     };
     const onPointerUp = () => {
@@ -122,7 +119,6 @@ export function SelectionToolbar({ editor }: SelectionToolbarProps) {
       requestAnimationFrame(() => measure());
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      pickerOpen.current = false;
       // Escape in the text dismisses the bar for this selection (it comes
       // back when the selection changes); other keys clear that.
       if (event.key === "Escape") {
@@ -133,11 +129,7 @@ export function SelectionToolbar({ editor }: SelectionToolbarProps) {
       }
       if (event.key !== "Shift" && event.key !== "Alt") dismissed.current = null;
     };
-    const onSelection = () => {
-      pickerOpen.current = false;
-    };
     dom.addEventListener("pointerdown", onPointerDown);
-    editor.on("selectionUpdate", onSelection);
     window.addEventListener("pointerup", onPointerUp);
     dom.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("resize", update);
@@ -148,7 +140,6 @@ export function SelectionToolbar({ editor }: SelectionToolbarProps) {
       editor.off("focus", update);
       editor.off("blur", onBlur);
       dom.removeEventListener("pointerdown", onPointerDown);
-      editor.off("selectionUpdate", onSelection);
       window.removeEventListener("pointerup", onPointerUp);
       dom.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("resize", update);
@@ -197,7 +188,6 @@ export function SelectionToolbar({ editor }: SelectionToolbarProps) {
   });
 
   const close = () => {
-    pickerOpen.current = false;
     dismissed.current = selectionKey();
     setMode("buttons");
     setPlace(null);
@@ -375,13 +365,6 @@ export function SelectionToolbar({ editor }: SelectionToolbarProps) {
             editor={editor}
             autoFocus={paletteFocus}
             testId="selection-color-palette"
-            onPickerOpen={() => {
-              pickerOpen.current = true;
-            }}
-            onPickerClose={() => {
-              pickerOpen.current = false;
-              measure();
-            }}
             onPick={() => {
               setMode("buttons");
               if (paletteFocus) editor.commands.focus();

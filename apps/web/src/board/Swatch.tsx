@@ -1,5 +1,5 @@
 /** A colour swatch button for the context toolbars. */
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { PALETTE, solidColor } from "./colors.js";
 import { useT } from "../i18n/index.js";
 
@@ -35,79 +35,31 @@ export function Swatch({ value, label, active, onPick, defaultLook = "paper" }: 
  * live (so the pen previews it), but `onCommit` runs only on the native
  * `change` (the picker closes/commits), so one drag adds one recent colour.
  */
-export function CustomColorSwatch({ value, label, onPreview, onCommit, testId, className, onOpen, onClose }: {
+export function CustomColorSwatch({ value, label, onPreview, onCommit, testId, className }: {
   value: string | undefined;
   label: string;
   onPreview: (hex: string) => void;
   onCommit: (hex: string) => void;
   testId: string;
   className: string;
-  /** The native picker is opening (the host should stay mounted while it is up). */
-  onOpen?: () => void;
-  /** It closed: committed, or cancelled (the window got focus back). */
-  onClose?: () => void;
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const commitRef = useRef(onCommit);
   commitRef.current = onCommit;
-  const openRef = useRef(onOpen);
-  openRef.current = onOpen;
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
-  const picking = useRef(false);
   const normalized = value && /^#[0-9a-f]{6}$/.test(value) ? value : "#000000";
   const [current, setCurrent] = useState(normalized);
   useEffect(() => {
     setCurrent(normalized);
   }, [normalized]);
-  const markOpen = useCallback(() => {
-    if (picking.current) return;
-    picking.current = true;
-    openRef.current?.();
-  }, []);
-  const markClosed = useCallback(() => {
-    if (!picking.current) return;
-    picking.current = false;
-    closeRef.current?.();
-  }, []);
   useEffect(() => {
     const field = inputRef.current;
     if (!field) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const commit = () => {
-      commitRef.current(field.value);
-      markClosed();
-    };
-    // The picker closed without a commit (Escape, click elsewhere, a cancel):
-    // the input blurs when the page itself keeps focus (an in-page picker); a
-    // separate OS window also takes the window focus away, so wait for that.
-    const onBlur = () => {
-      if (!document.hasFocus()) return;
-      clearTimeout(timer);
-      timer = setTimeout(markClosed, 0);
-    };
-    // An OS picker is a separate window: when the window gets focus back the
-    // dialog is gone, whether the user committed or cancelled. Let a queued
-    // `change` (the commit) run first.
-    const onWindowFocus = () => {
-      clearTimeout(timer);
-      timer = setTimeout(markClosed, 0);
-    };
+    const commit = () => commitRef.current(field.value);
     field.addEventListener("change", commit);
-    field.addEventListener("blur", onBlur);
-    window.addEventListener("focus", onWindowFocus);
-    return () => {
-      clearTimeout(timer);
-      field.removeEventListener("change", commit);
-      field.removeEventListener("blur", onBlur);
-      window.removeEventListener("focus", onWindowFocus);
-      // The host unmounting (Escape closes the palette) loses `picking` with
-      // the element; tell the host now so it never stays pinned open.
-      markClosed();
-    };
-  }, [markClosed]);
+    return () => field.removeEventListener("change", commit);
+  }, []);
   return (
-    <label className={className} title={label} onClick={markOpen}>
+    <label className={className} title={label}>
       <span aria-hidden="true">+</span>
       <input
         ref={inputRef}

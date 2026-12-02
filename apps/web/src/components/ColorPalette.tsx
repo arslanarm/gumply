@@ -129,13 +129,9 @@ export interface ColorPaletteProps {
   /** Focus the first swatch on open (keyboard use). */
   autoFocus?: boolean;
   testId?: string;
-  /** A native custom-colour picker is opening: keep the host mounted. */
-  onPickerOpen?: () => void;
-  /** It closed (committed or cancelled). */
-  onPickerClose?: () => void;
 }
 
-export function ColorPalette({ editor, onPick, autoFocus, testId = "color-palette", onPickerOpen, onPickerClose }: ColorPaletteProps) {
+export function ColorPalette({ editor, onPick, autoFocus, testId = "color-palette" }: ColorPaletteProps) {
   const ref = useRef<HTMLDivElement | null>(null);
   const last = lastUsedColor();
   const currentValue: Record<ColorKind, string | null> = {
@@ -229,8 +225,6 @@ export function ColorPalette({ editor, onPick, autoFocus, testId = "color-palett
         }}
         testId={`color-custom-${kind}`}
         className="color-swatch color-swatch-custom"
-        onOpen={onPickerOpen}
-        onClose={onPickerClose}
       />
     </div>
   );
