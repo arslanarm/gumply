@@ -98,6 +98,19 @@ test.describe('image carousel block (format v1.5)', () => {
     expect(background).toBe('rgba(0, 0, 0, 0)');
     // Captions still sit under each image.
     await expect(slot.getByTestId('image-caption')).toHaveValue('Shot 1');
+
+    // Selecting the block outlines only the current image, tightly, not the
+    // empty slot nor every child image a NodeSelection marks selected.
+    await slot.getByTestId('image-block-img').click();
+    await expect(carousel.locator('[data-carousel-current="true"]')).toHaveCount(1);
+    const currentOutline = await carousel
+      .locator('[data-carousel-current="true"] img')
+      .evaluate((element) => getComputedStyle(element).outlineStyle);
+    expect(currentOutline).toBe('solid');
+    const outlined = await carousel
+      .locator('[data-testid="image-block"] img')
+      .evaluateAll((images) => images.filter((image) => getComputedStyle(image).outlineStyle !== 'none').length);
+    expect(outlined).toBe(1);
   });
 
   test('seven images at 1000 px show three, move by one, and keep their bytes', async ({ page, request, vault }) => {

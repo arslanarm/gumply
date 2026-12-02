@@ -90,8 +90,20 @@
   text-align: center;
 }
 
-/* The footer's target: the slide the user last pressed, shown while selected. */
+/* The footer's target: the slide the user last pressed, shown while selected.
+   With no grey tile behind it, the outline frames the image itself, not the
+   empty slot around a letterboxed picture. */
 .image-block-carousel.is-selected .carousel-track [data-carousel-current="true"] {
+  outline: none;
+}
+
+/* A NodeSelection marks every child image selected; that outline is for the
+   standalone image block, not a carousel slide. */
+.carousel-track .image-block.is-selected img {
+  outline: none;
+}
+
+.image-block-carousel.is-selected .carousel-track [data-carousel-current="true"] img {
   border-radius: 8px;
   outline: 2px solid var(--accent);
   outline-offset: -2px;
