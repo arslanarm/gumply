@@ -97,11 +97,12 @@ test('the /carousel entry adds and removes slides in its block', async ({ page, 
 
   const carousel = body.getByTestId('image-carousel');
   await expect(carousel).toBeVisible();
-  await expect(carousel.getByTestId('carousel-status')).toHaveText('Image 0 of 0');
+  // An empty (or full) carousel has no counter.
+  await expect(carousel.getByTestId('carousel-status')).toHaveCount(0);
 
   await carousel.getByTestId('carousel-add-input').setInputFiles({ name: 'slide.png', mimeType: 'image/png', buffer: PNG });
   await expect(carousel.locator('[data-testid="image-block"]')).toHaveCount(1, { timeout: 15_000 });
-  await expect(carousel.getByTestId('carousel-status')).toHaveText('Image 1 of 1');
+  await expect(carousel.getByTestId('carousel-status')).toHaveCount(0);
   await saved(page);
   let text = await fs.readFile(file('Carousel edit'), 'utf8');
   expect(text).toContain('> [!carousel]\n> ![slide](attachments/slide.png)');

@@ -858,7 +858,7 @@
     "galleryLabel": "Image gallery",
     "previous": "Previous image",
     "next": "Next image",
-    "position": "Image {{index}} of {{count}}",
+    "range": "{{start}}–{{end}} / {{total}}",
     "add": "Add images",
     "remove": "Remove image",
     "moveEarlier": "Move earlier",

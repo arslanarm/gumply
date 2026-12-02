@@ -67,7 +67,9 @@ test('dropping an image file onto a carousel uploads and appends it', async ({ p
   }, PNG.toString('base64'));
 
   await expect(carousel.locator('[data-testid="image-block"]')).toHaveCount(1, { timeout: 15_000 });
-  await expect(carousel.getByTestId('carousel-status')).toHaveText('Image 1 of 1');
+  // A single image fits: no counter and no navigation buttons.
+  await expect(carousel.getByTestId('carousel-status')).toHaveCount(0);
+  await expect(carousel.getByTestId('carousel-next')).toHaveCount(0);
   await saved(page);
   const text = await fs.readFile(path.join(E2E_VAULT, 'Drop ops.md'), 'utf8');
   expect(text).toContain('> ![drop](attachments/drop.png)');
@@ -92,7 +94,9 @@ test('the carousel Add chooser appends a vault image by reference', async ({ pag
   await picker.getByTestId('image-block-vault-attachments/car.png').click();
   await picker.getByTestId('image-block-add-selected').click();
   await expect(carousel.locator('[data-testid="image-block"]')).toHaveCount(1);
-  await expect(carousel.getByTestId('carousel-status')).toHaveText('Image 1 of 1');
+  // A single image fits: no counter and no navigation buttons.
+  await expect(carousel.getByTestId('carousel-status')).toHaveCount(0);
+  await expect(carousel.getByTestId('carousel-next')).toHaveCount(0);
   await saved(page);
   expect(await fs.readFile(path.join(E2E_VAULT, 'Carousel add.md'), 'utf8')).toContain('![car](attachments/car.png)');
 });

@@ -1,13 +1,15 @@
 /**
  * Image carousel block (format v1.5, D50, plan/image-blocks): one horizontal
  * track of the block's image children, scroll-snapped, with previous/next
- * buttons, a position counter and ←/→/Home/End keys. The images are ordinary
- * image blocks, so their captions edit as usual; a block image has no resize
- * handles here (v1).
+ * buttons, a position counter and ←/→/Home/End keys. Several images show at
+ * once depending on the block's own width (3 / 2 / 1, measured with a
+ * ResizeObserver so columns work too); navigation moves by one image. The
+ * images are ordinary image blocks, so their captions edit as usual; a block
+ * image has no resize handles here (v1).
  */
 import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { NodeSelection } from "@tiptap/pm/state";
-import { useCallback, useEffect, useRef, useState, type FocusEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type FocusEvent } from "react";
 import { useT } from "../i18n/index.js";
 import { GALLERY_ATTR } from "../editor/image-blocks/markdown.js";
 import { imageBlockRef, moveImageInBlock, removeImageFromBlock } from "../editor/image-blocks/commands.js";
@@ -27,6 +29,7 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
   const frameRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [index, setIndex] = useState(0);
+  const [visible, setVisible] = useState(1);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [dropTarget, setDropTarget] = useState(false);
   const indexRef = useRef(0);
@@ -36,7 +39,31 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
   /** A press selected this block; the arrow keys belong to it until the user clicks elsewhere. */
   const activeRef = useRef(false);
   const count = node.childCount;
+  // Never more images visible than the block holds; at least one slot.
+  const shown = Math.max(1, Math.min(count || 1, visible));
+  const maxIndex = Math.max(0, count - shown);
+  // Every image fits: navigation and the counter have nothing to say.
+  const fitsAll = count <= shown;
   const label = String(node.attrs.label ?? "") || t("imageBlocks.carouselLabel");
+
+  // The visible count follows the block's own width, not the window, so a
+  // carousel inside a column uses the column's width.
+  useEffect(() => {
+    const element = frameRef.current;
+    if (!element) return;
+    const update = (width: number) => {
+      const next = width >= 720 ? 3 : width >= 440 ? 2 : 1;
+      setVisible((current) => (current === next ? current : next));
+    };
+    update(element.getBoundingClientRect().width);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? element.getBoundingClientRect().width;
+      update(width);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   // Drop an OS image or a vault image dragged from Gumply onto the carousel.
   useEffect(() => {
@@ -89,13 +116,13 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
     (next: number) => {
       const element = track();
       if (!element) return;
-      const clamped = Math.max(0, Math.min(count - 1, next));
+      const clamped = Math.max(0, Math.min(maxIndex, next));
       programmaticUntil.current = Date.now() + 700;
       const slide = slides()[clamped];
       element.scrollTo({ left: slide?.offsetLeft ?? clamped * element.clientWidth, behavior: reducedMotion() ? "auto" : "smooth" });
       setIndex(clamped);
     },
-    [count, slides, track],
+    [maxIndex, slides, track],
   );
 
   // The counter follows a native trackpad/touch scroll too.
@@ -115,15 +142,17 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
           nearest = position;
         }
       });
-      setIndex(Math.max(0, Math.min(count - 1, nearest)));
+      setIndex(Math.max(0, Math.min(maxIndex, nearest)));
     };
     element.addEventListener("scroll", onScroll, { passive: true });
     return () => element.removeEventListener("scroll", onScroll);
-  }, [count, slides, track]);
+  }, [maxIndex, slides, track]);
 
+  // A resize or an added/removed image can leave the first visible slide past
+  // the last reachable position: pull the track back to a real position.
   useEffect(() => {
-    setIndex((current) => Math.max(0, Math.min(count - 1, current)));
-  }, [count]);
+    setIndex((current) => Math.max(0, Math.min(maxIndex, current)));
+  }, [maxIndex]);
 
   /** Put the editor's selection on the block, so its keys are ours. */
   const remove = (at: number) => {
@@ -197,10 +226,10 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
       }
       const current = indexRef.current;
       let next: number | null = null;
-      if (event.key === "ArrowRight" && current < count - 1) next = current + 1;
+      if (event.key === "ArrowRight" && current < maxIndex) next = current + 1;
       else if (event.key === "ArrowLeft" && current > 0) next = current - 1;
       else if (event.key === "Home" && current > 0) next = 0;
-      else if (event.key === "End" && current < count - 1) next = count - 1;
+      else if (event.key === "End" && current < maxIndex) next = maxIndex;
       // At an edge the key is not ours: ProseMirror moves the selection out.
       if (next === null) return;
       event.preventDefault();
@@ -216,12 +245,13 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
       document.removeEventListener("keydown", onKeyDown, true);
       document.removeEventListener("mousedown", onMouseDown, true);
     };
-  }, [count, editor, getPos, goTo, node.nodeSize]);
+  }, [editor, getPos, goTo, maxIndex, node.nodeSize]);
 
   return (
     <NodeViewWrapper
       as="div"
       className={`image-block-carousel${selected ? " is-selected" : ""}${dropTarget ? " is-drop-target" : ""}`}
+      style={{ "--carousel-visible": shown } as CSSProperties}
       data-testid="image-carousel"
       {...{ [GALLERY_ATTR]: "carousel" }}
       data-image-block="carousel"
@@ -272,31 +302,35 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
         />
       </div>
       <div className="carousel-frame" ref={frameRef}>
-        <button
-          type="button"
-          className="carousel-arrow is-previous"
-          data-testid="carousel-previous"
-          aria-label={t("imageBlocks.previous")}
-          disabled={index <= 0}
-          contentEditable={false}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => goTo(index - 1)}
-        >
-          ‹
-        </button>
+        {fitsAll ? null : (
+          <button
+            type="button"
+            className="carousel-arrow is-previous"
+            data-testid="carousel-previous"
+            aria-label={t("imageBlocks.previous")}
+            disabled={index <= 0}
+            contentEditable={false}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => goTo(index - 1)}
+          >
+            ‹
+          </button>
+        )}
         <NodeViewContent as="div" className="carousel-track" data-testid="carousel-track" />
-        <button
-          type="button"
-          className="carousel-arrow is-next"
-          data-testid="carousel-next"
-          aria-label={t("imageBlocks.next")}
-          disabled={index >= count - 1}
-          contentEditable={false}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => goTo(index + 1)}
-        >
-          ›
-        </button>
+        {fitsAll ? null : (
+          <button
+            type="button"
+            className="carousel-arrow is-next"
+            data-testid="carousel-next"
+            aria-label={t("imageBlocks.next")}
+            disabled={index >= maxIndex}
+            contentEditable={false}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => goTo(index + 1)}
+          >
+            ›
+          </button>
+        )}
       </div>
       <div className="carousel-footer" contentEditable={false}>
         <span className="carousel-controls">
@@ -310,9 +344,11 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
             ×
           </button>
         </span>
-        <p className="carousel-status" data-testid="carousel-status" aria-live="polite">
-          {t("imageBlocks.position", { index: count === 0 ? 0 : index + 1, count })}
-        </p>
+        {fitsAll ? null : (
+          <p className="carousel-status" data-testid="carousel-status" aria-live="polite">
+            {t("imageBlocks.range", { start: index + 1, end: index + shown, total: count })}
+          </p>
+        )}
       </div>
     </NodeViewWrapper>
   );

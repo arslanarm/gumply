@@ -18,6 +18,7 @@
 
 .carousel-track {
   display: flex;
+  gap: 8px;
   overflow-x: auto;
   overflow-y: hidden;
   scroll-snap-type: x mandatory;
@@ -27,37 +28,63 @@
 }
 
 /* Tiptap wraps the React node views in a content wrapper; both it and the
-   direct children are slides, one per image. */
+   direct children are slides, one per image. A slide takes an equal share of
+   the block's width, and `--carousel-visible` (set from the measured width)
+   says how many share the row. */
 .carousel-track > [data-node-view-content-react] {
   display: flex;
+  gap: 8px;
   width: 100%;
 }
 
 .carousel-track > [data-node-view-content-react] > *,
 .carousel-track > .image-block {
-  flex: 0 0 100%;
-  min-width: 100%;
-  max-width: 100%;
+  flex: 0 0 calc((100% - (var(--carousel-visible, 1) - 1) * 8px) / var(--carousel-visible, 1));
+  min-width: 0;
+  max-width: none;
   margin: 0;
   align-items: center;
-  scroll-snap-align: center;
+  scroll-snap-align: start;
   scroll-snap-stop: always;
 }
 
 .carousel-track .image-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  height: min(240px, 60vh);
   margin: 0;
   align-items: center;
+  background: var(--surface-2, var(--hover));
+  border-radius: 8px;
+  overflow: hidden;
 }
 
 .carousel-track .image-block .image-frame {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  width: 100%;
   max-width: 100%;
 }
 
 .carousel-track .image-block img {
   max-width: 100%;
-  max-height: 60vh;
+  max-height: 100%;
   width: auto;
+  height: auto;
   object-fit: contain;
+  margin: auto;
+}
+
+.carousel-track .image-block .image-caption {
+  flex: 0 0 auto;
+  width: 100%;
+  margin: 0;
+  padding: 0 0.4rem 0.15rem;
+  text-align: center;
 }
 
 .carousel-track .image-block .image-resize-handle {
