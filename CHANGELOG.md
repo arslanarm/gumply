@@ -2,6 +2,20 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.0.0-rc.8: custom colours fixed, carousels show several images (2026-12-02)
+
+The eighth release candidate for Gumply 1.0.
+
+**Fixed**
+- **Custom text and background colours work.** Choosing a colour in **Custom colour…** did nothing: the colour box snapped back to its old value, so the picker handed back the previous colour. The chosen colour is now applied from both the toolbar and the right-click menu, and joins Recent colours.
+
+**New**
+- **Carousels show several images at once:** three in a wide carousel, two in a narrower one (for example inside columns), one when space is tight. The arrows and ←/→ move by one image, and the counter shows the range, e.g. `1–3 / 7`. When every image fits, there are no arrows.
+- **Click an image in a carousel** to choose which one Move earlier, Move later and Remove act on; it gets an outline while the carousel is selected.
+
+**Quality**
+- Typecheck clean; 2,981 unit tests, 32 desktop tests (12 skipped) and all 1,262 end-to-end tests pass.
+
 ## 1.0.0-rc.7: gallery images from your vault, drag and drop (2026-12-02)
 
 The seventh release candidate for Gumply 1.0.
