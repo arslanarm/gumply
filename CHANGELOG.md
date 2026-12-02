@@ -2,6 +2,19 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.0.0-rc.9: cleaner carousels (2026-12-02)
+
+The ninth release candidate for Gumply 1.0.
+
+**Changed**
+- **Carousel images no longer sit on grey tiles:** each image is its own tile, and three fit at the usual editor width (two in narrower places such as columns, one when space is tight). Images keep their shape and are never cropped.
+- **No scrollbar under a carousel:** the arrows, ←/→, swiping and the trackpad still scroll it.
+- **The selected carousel outlines only the current image,** tight around the picture, instead of boxing every slot.
+
+**Quality**
+- A new end-to-end test picks a custom colour the way a real click does, so the rc.6/rc.7 colour bug can't come back unnoticed.
+- Typecheck clean; 2,981 unit tests, 32 desktop tests (12 skipped) and all 1,263 end-to-end tests pass.
+
 ## 1.0.0-rc.8: custom colours fixed, carousels show several images (2026-12-02)
 
 The eighth release candidate for Gumply 1.0.
