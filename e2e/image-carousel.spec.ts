@@ -81,6 +81,25 @@ async function savedFile(): Promise<string> {
 }
 
 test.describe('image carousel block (format v1.5)', () => {
+  test('at the default editor width three images show with no grey slot frame', async ({ page, request, vault }) => {
+    void vault;
+    await open(page, request, body(7), 7);
+
+    const carousel = page.getByTestId('image-carousel');
+    await expect(carousel).toBeVisible();
+    // The default editor column is ~660 px wide: three images share the row.
+    await expect.poll(() => visibleSlides(carousel)).toBe(3);
+    await expect(carousel.getByTestId('carousel-status')).toHaveText('1–3 / 7');
+
+    // The image itself is the tile: the slot behind it paints nothing.
+    const slot = carousel.getByTestId('image-block').first();
+    await expect(slot).toBeVisible();
+    const background = await slot.evaluate((element) => getComputedStyle(element).backgroundColor);
+    expect(background).toBe('rgba(0, 0, 0, 0)');
+    // Captions still sit under each image.
+    await expect(slot.getByTestId('image-caption')).toHaveValue('Shot 1');
+  });
+
   test('seven images at 1000 px show three, move by one, and keep their bytes', async ({ page, request, vault }) => {
     void vault;
     await open(page, request, body(7), 7);

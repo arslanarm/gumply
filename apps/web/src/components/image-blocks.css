@@ -22,8 +22,13 @@
   overflow-y: hidden;
   scroll-snap-type: x mandatory;
   scroll-behavior: smooth;
-  scrollbar-width: thin;
   border-radius: 10px;
+  /* The scrollbar would sit under the images; scrolling still works without it. */
+  scrollbar-width: none;
+}
+
+.carousel-track::-webkit-scrollbar {
+  display: none;
 }
 
 /* Tiptap wraps the React node views in a content wrapper; both it and the
@@ -51,10 +56,9 @@
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
-  height: min(240px, 60vh);
+  height: min(200px, 55vh);
   margin: 0;
   align-items: center;
-  background: var(--surface-2, var(--hover));
   border-radius: 8px;
   overflow: hidden;
 }

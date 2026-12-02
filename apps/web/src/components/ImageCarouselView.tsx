@@ -58,7 +58,9 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
     const element = frameRef.current;
     if (!element) return;
     const update = (width: number) => {
-      const next = width >= 720 ? 3 : width >= 440 ? 2 : 1;
+      // The default editor column is ~660 px wide, so 3 fit there; narrow
+      // columns and mobile fall back to 2 and 1.
+      const next = width >= 600 ? 3 : width >= 440 ? 2 : 1;
       setVisible((current) => (current === next ? current : next));
     };
     update(element.getBoundingClientRect().width);
