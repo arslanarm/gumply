@@ -866,6 +866,9 @@
     "remove": "Remove image",
     "moveEarlier": "Move earlier",
     "moveLater": "Move later",
+    "removeNumbered": "Remove image {{index}}",
+    "moveEarlierNumbered": "Move image {{index}} earlier",
+    "moveLaterNumbered": "Move image {{index}} later",
     "empty": "No images yet",
     "addSelected": "Add selected",
     "uploadFromComputer": "Upload from computer…"

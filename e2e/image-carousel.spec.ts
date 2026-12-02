@@ -164,6 +164,7 @@ test.describe('image carousel block (format v1.5)', () => {
     const current = carousel.locator('[data-carousel-current="true"]');
     await expect(current).toHaveCount(1);
     await expect(current.getByTestId('image-caption')).toHaveValue('Shot 3');
+    await expect(carousel.getByTestId('carousel-remove')).toHaveAttribute('aria-label', 'Remove image 3');
     await carousel.getByTestId('carousel-remove').click();
     await expect(carousel.locator('[data-testid="image-block"]')).toHaveCount(6);
     await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 10_000 });
@@ -199,6 +200,28 @@ test.describe('image carousel block (format v1.5)', () => {
     const saved = await savedFile();
     expect(saved).not.toContain('attachments/p2.png');
     expect(saved).toContain('attachments/p1.png');
+  });
+
+  test('Move later puts image 3 at position 4 and the current follows it', async ({ page, request, vault }) => {
+    void vault;
+    await open(page, request, body(7), 7);
+    await setWidth(page, '.image-block-carousel', 1000);
+
+    const carousel = page.getByTestId('image-carousel');
+    await carousel.getByTestId('image-block-img').nth(2).click();
+    const current = carousel.locator('[data-carousel-current="true"]');
+    await expect(current.getByTestId('image-caption')).toHaveValue('Shot 3');
+    await expect(carousel.getByTestId('carousel-move-later')).toHaveAttribute('aria-label', 'Move image 3 later');
+
+    await carousel.getByTestId('carousel-move-later').click();
+    // The current image follows the moved one and stays in view.
+    await expect(current.getByTestId('image-caption')).toHaveValue('Shot 3');
+    await expect(carousel.getByTestId('carousel-status')).toHaveText('2–4 / 7');
+    await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 10_000 });
+
+    const saved = await savedFile();
+    expect(saved.indexOf('attachments/p4.png')).toBeLessThan(saved.indexOf('attachments/p3.png'));
+    expect(saved).toContain('> ![Shot 4](attachments/p4.png)\n> ![Shot 3](attachments/p3.png)');
   });
 
   test('inside a column the column width decides: two show', async ({ page, request, vault }) => {
@@ -293,5 +316,6 @@ test.describe('image carousel block (format v1.5)', () => {
     await expect(carousel.getByTestId('carousel-status')).toHaveText('1–3 из 7');
     await expect(carousel.getByTestId('carousel-previous')).toHaveAttribute('aria-label', 'Предыдущее изображение');
     await expect(carousel.getByTestId('carousel-next')).toHaveAttribute('aria-label', 'Следующее изображение');
+    await expect(carousel.getByTestId('carousel-remove')).toHaveAttribute('aria-label', 'Удалить изображение 1');
   });
 });

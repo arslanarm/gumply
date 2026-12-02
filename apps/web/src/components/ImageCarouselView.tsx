@@ -216,6 +216,14 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
     }
   };
 
+  /** Shift the window just enough to show `target`, so a moved current stays on screen. */
+  const reveal = (target: number) => {
+    const first = indexRef.current;
+    const next = target < first ? target : target > first + shown - 1 ? target - shown + 1 : first;
+    const clamped = Math.max(0, Math.min(maxIndex, next));
+    if (clamped !== first) goTo(clamped);
+  };
+
   const pick = () => fileRef.current?.click();
 
   const selectBlock = useCallback(() => {
@@ -379,13 +387,14 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
           <button
             type="button"
             data-testid="carousel-move-earlier"
-            aria-label={t("imageBlocks.moveEarlier")}
+            aria-label={t("imageBlocks.moveEarlierNumbered", { index: current + 1 })}
             disabled={count === 0 || current <= 0}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
               const target = current - 1;
               move(current, target);
               setCurrent(target);
+              reveal(target);
             }}
           >
             ‹
@@ -393,13 +402,14 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
           <button
             type="button"
             data-testid="carousel-move-later"
-            aria-label={t("imageBlocks.moveLater")}
+            aria-label={t("imageBlocks.moveLaterNumbered", { index: current + 1 })}
             disabled={count === 0 || current >= count - 1}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
               const target = current + 1;
               move(current, target);
               setCurrent(target);
+              reveal(target);
             }}
           >
             ›
@@ -407,7 +417,7 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
           <button
             type="button"
             data-testid="carousel-remove"
-            aria-label={t("imageBlocks.remove")}
+            aria-label={t("imageBlocks.removeNumbered", { index: current + 1 })}
             disabled={count === 0}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => remove(current)}

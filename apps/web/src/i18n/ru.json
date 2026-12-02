@@ -888,6 +888,9 @@
     "remove": "Удалить изображение",
     "moveEarlier": "Переместить раньше",
     "moveLater": "Переместить позже",
+    "removeNumbered": "Удалить изображение {{index}}",
+    "moveEarlierNumbered": "Переместить изображение {{index}} раньше",
+    "moveLaterNumbered": "Переместить изображение {{index}} позже",
     "empty": "Пока нет изображений",
     "addSelected": "Добавить выбранные",
     "uploadFromComputer": "Загрузить с компьютера…"
