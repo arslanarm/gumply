@@ -1,5 +1,5 @@
 /** A colour swatch button for the context toolbars. */
-import { useEffect, useRef, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, type CSSProperties } from "react";
 import { PALETTE, solidColor } from "./colors.js";
 import { useT } from "../i18n/index.js";
 
@@ -35,27 +35,62 @@ export function Swatch({ value, label, active, onPick, defaultLook = "paper" }: 
  * live (so the pen previews it), but `onCommit` runs only on the native
  * `change` (the picker closes/commits), so one drag adds one recent colour.
  */
-export function CustomColorSwatch({ value, label, onPreview, onCommit, testId, className }: {
+export function CustomColorSwatch({ value, label, onPreview, onCommit, testId, className, onOpen, onClose }: {
   value: string | undefined;
   label: string;
   onPreview: (hex: string) => void;
   onCommit: (hex: string) => void;
   testId: string;
   className: string;
+  /** The native picker is opening (the host should stay mounted while it is up). */
+  onOpen?: () => void;
+  /** It closed: committed, or cancelled (the window got focus back). */
+  onClose?: () => void;
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const commitRef = useRef(onCommit);
   commitRef.current = onCommit;
+  const openRef = useRef(onOpen);
+  openRef.current = onOpen;
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const picking = useRef(false);
+  const markOpen = useCallback(() => {
+    if (picking.current) return;
+    picking.current = true;
+    openRef.current?.();
+  }, []);
+  const markClosed = useCallback(() => {
+    if (!picking.current) return;
+    picking.current = false;
+    closeRef.current?.();
+  }, []);
   useEffect(() => {
     const field = inputRef.current;
     if (!field) return;
-    const commit = () => commitRef.current(field.value);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const commit = () => {
+      commitRef.current(field.value);
+      markClosed();
+    };
+    // An OS picker is a separate window: when the window gets focus back the
+    // dialog is gone, whether the user committed or cancelled. Let a queued
+    // `change` (the commit) run first.
+    const onWindowFocus = () => {
+      clearTimeout(timer);
+      timer = setTimeout(markClosed, 0);
+    };
     field.addEventListener("change", commit);
-    return () => field.removeEventListener("change", commit);
-  }, []);
+    window.addEventListener("focus", onWindowFocus);
+    return () => {
+      clearTimeout(timer);
+      field.removeEventListener("change", commit);
+      window.removeEventListener("focus", onWindowFocus);
+    };
+  }, [markClosed]);
   const input = value && /^#[0-9a-f]{6}$/.test(value) ? value : "#000000";
   return (
-    <label className={className} title={label}>
+    <label className={className} title={label} onClick={markOpen}>
       <span aria-hidden="true">+</span>
       <input
         ref={inputRef}

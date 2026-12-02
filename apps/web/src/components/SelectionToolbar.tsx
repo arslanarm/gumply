@@ -58,12 +58,14 @@ export function SelectionToolbar({ editor }: SelectionToolbarProps) {
   const [, setVersion] = useState(0);
   const pointerDown = useRef(false);
   const dismissed = useRef<string | null>(null);
+  /** A native colour picker is open: its OS window takes focus, so keep the bar. */
+  const pickerOpen = useRef(false);
 
   const selectionKey = () => `${editor.state.selection.from}:${editor.state.selection.to}`;
 
   const recheck = useRef(0);
   const measure = useCallback((): void => {
-    const focused = editor.view.hasFocus() || (ref.current?.contains(document.activeElement) ?? false);
+    const focused = pickerOpen.current || editor.view.hasFocus() || (ref.current?.contains(document.activeElement) ?? false);
     // Focus moving from the text into the toolbar (Alt+F10, the link field)
     // passes through <body> for a moment: decide once it has landed.
     if (!focused && recheck.current === 0) {
@@ -365,6 +367,13 @@ export function SelectionToolbar({ editor }: SelectionToolbarProps) {
             editor={editor}
             autoFocus={paletteFocus}
             testId="selection-color-palette"
+            onPickerOpen={() => {
+              pickerOpen.current = true;
+            }}
+            onPickerClose={() => {
+              pickerOpen.current = false;
+              measure();
+            }}
             onPick={() => {
               setMode("buttons");
               if (paletteFocus) editor.commands.focus();
