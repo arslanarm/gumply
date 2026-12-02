@@ -2,6 +2,21 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.0.0-rc.7: gallery images from your vault, drag and drop (2026-12-02)
+
+The seventh release candidate for Gumply 1.0.
+
+**New**
+- **Add gallery and carousel images from your vault.** The add button now opens a list of the vault's images; pick one or several and choose **Add selected**. **Upload from computer…** is still there for new files.
+- **Drag and drop into galleries and carousels.** Drop image files from your computer onto a gallery or carousel to upload and add them. Drag an image that's already on the page into a gallery or carousel to move it there; it goes to the end, and one Undo puts it back.
+
+**Fixed**
+- **Images whose names contain brackets** (for example `photo [1].png`) stay inside their gallery or carousel after a reload, instead of turning it into a plain callout.
+- **The graph toolbar** no longer jumps when you start typing a filter: on wide windows the filter box shrinks before the toolbar wraps.
+
+**Quality**
+- Typecheck clean; 2,981 unit tests, 32 desktop tests (12 skipped) and all 1,249 end-to-end tests pass.
+
 ## 1.0.0-rc.6: any text colour, safer galleries, Unpin all (2026-12-01)
 
 The sixth release candidate for Gumply 1.0.
