@@ -584,6 +584,19 @@ test.describe('custom colours (any colour)', () => {
     await expect(page.getByTestId('selection-toolbar')).toHaveCount(0);
   });
 
+  test('clicking the topbar cancels the open custom picker and hides the toolbar (#qkgru6x8)', async ({ page, request, vault }) => {
+    await vault.seed([{ title: 'Picker click away', content: 'alpha\n\nbravo' }]);
+    await openPage(page, 'Picker click away');
+    await selectText(page, 'alpha');
+    await page.getByTestId('format-color').click();
+    await expect(page.getByTestId('selection-color-palette')).toBeVisible();
+    await page.getByTestId('color-custom-text').locator('xpath=..').click();
+    // A real click outside the editor (the old pin used to leave the bar stuck here).
+    await page.locator('.topbar').click({ position: { x: 5, y: 5 } });
+    await expect(page.getByTestId('selection-toolbar')).toHaveCount(0);
+    expect((await api.getPage(request, 'Picker click away')).content).toBe('alpha\n\nbravo');
+  });
+
   test('a custom background colour writes the preset-shaped rgba', async ({ page, request, vault }) => {
     await vault.seed([{ title: 'Custom bg', content: 'alpha\n\nbravo' }]);
     await openPage(page, 'Custom bg');
