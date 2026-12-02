@@ -9,7 +9,8 @@ import { expectPageTitle } from './support/ui';
  * Format v1.5 (D50, plan/image-blocks): the carousel block. A horizontal track
  * of the callout's image lines that shows 3, 2 or 1 image at once depending on
  * the block's own width, moving by one image with arrows and ←/→/Home/End.
- * The images stay ordinary image blocks, so their captions edit as usual.
+ * The images stay ordinary image blocks, so their captions edit as usual, and
+ * the footer's Move/Remove act on the slide the user last pressed.
  */
 
 /** A real 40×30 PNG. */
@@ -18,9 +19,29 @@ const PNG = Buffer.from(
   'base64',
 );
 
+function images(count: number): string[] {
+  return Array.from({ length: count }, (_, index) => `> ![Shot ${index + 1}](attachments/p${index + 1}.png)`);
+}
+
 function body(count: number): string {
-  const images = Array.from({ length: count }, (_, index) => `> ![Shot ${index + 1}](attachments/p${index + 1}.png)`);
-  return ['# Notes', '', '> [!carousel] Weekend photos', ...images, '', 'Text after.', ''].join('\n');
+  return ['# Notes', '', '> [!carousel] Weekend photos', ...images(count), '', 'Text after.', ''].join('\n');
+}
+
+function columnBody(count: number): string {
+  return [
+    '# Notes',
+    '',
+    ':::: {.columns}',
+    '::: {.column}',
+    'Left stays.',
+    ':::',
+    '::: {.column}',
+    '> [!carousel] Weekend photos',
+    ...images(count),
+    ':::',
+    '::::',
+    '',
+  ].join('\n');
 }
 
 async function seedImages(count: number): Promise<void> {
@@ -28,17 +49,17 @@ async function seedImages(count: number): Promise<void> {
   for (let index = 1; index <= count; index += 1) await fs.writeFile(path.join(E2E_VAULT, `attachments/p${index}.png`), PNG);
 }
 
-async function open(page: Page, request: APIRequestContext, count: number): Promise<void> {
-  await fs.writeFile(path.join(E2E_VAULT, 'Notes.md'), body(count));
+async function open(page: Page, request: APIRequestContext, content: string, count: number): Promise<void> {
+  await fs.writeFile(path.join(E2E_VAULT, 'Notes.md'), content);
   await seedImages(count);
   await expect.poll(async () => (await api.listPages(request)).map((meta) => meta.id)).toContain('Notes');
   await page.goto('/#/Notes');
   await expectPageTitle(page, 'Notes');
 }
 
-/** Give the block its own width, so the ResizeObserver has a fixed number to read. */
-async function setWidth(page: Page, width: number): Promise<void> {
-  await page.addStyleTag({ content: `.image-block-carousel { width: ${width}px !important; }` });
+/** Give the block (or another element) its own width for a fixed measurement. */
+async function setWidth(page: Page, selector: string, width: number): Promise<void> {
+  await page.addStyleTag({ content: `${selector} { width: ${width}px !important; }` });
 }
 
 /** How many slides currently intersect the track's viewport. */
@@ -55,11 +76,15 @@ function visibleSlides(carousel: Locator): Promise<number> {
   });
 }
 
+async function savedFile(): Promise<string> {
+  return fs.readFile(path.join(E2E_VAULT, 'Notes.md'), 'utf8');
+}
+
 test.describe('image carousel block (format v1.5)', () => {
   test('seven images at 1000 px show three, move by one, and keep their bytes', async ({ page, request, vault }) => {
     void vault;
-    await open(page, request, 7);
-    await setWidth(page, 1000);
+    await open(page, request, body(7), 7);
+    await setWidth(page, '.image-block-carousel', 1000);
 
     const carousel = page.getByTestId('image-carousel');
     await expect(carousel).toBeVisible();
@@ -76,11 +101,13 @@ test.describe('image carousel block (format v1.5)', () => {
     await expect(status).toHaveText('2–4 / 7');
 
     await status.click();
-    await page.keyboard.press('ArrowLeft');
-    await expect(status).toHaveText('1–3 / 7');
     await page.keyboard.press('Home');
     await expect(status).toHaveText('1–3 / 7');
     await page.keyboard.press('End');
+    await expect(status).toHaveText('5–7 / 7');
+    await page.keyboard.press('ArrowLeft');
+    await expect(status).toHaveText('4–6 / 7');
+    await page.keyboard.press('ArrowRight');
     await expect(status).toHaveText('5–7 / 7');
     await expect(carousel.getByTestId('carousel-next')).toBeDisabled();
 
@@ -90,29 +117,29 @@ test.describe('image carousel block (format v1.5)', () => {
     await page.keyboard.press('End');
     await page.keyboard.type(' X');
     await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 10_000 });
-    const saved = await fs.readFile(path.join(E2E_VAULT, 'Notes.md'), 'utf8');
+    const saved = await savedFile();
     for (let index = 1; index <= 7; index += 1) expect(saved).toContain(`> ![Shot ${index}](attachments/p${index}.png)`);
   });
 
-  test('at 400 px one image shows and moves by one', async ({ page, request, vault }) => {
+  test('at 400 px one image shows, in the single form', async ({ page, request, vault }) => {
     void vault;
-    await open(page, request, 7);
-    await setWidth(page, 400);
+    await open(page, request, body(7), 7);
+    await setWidth(page, '.image-block-carousel', 400);
 
     const carousel = page.getByTestId('image-carousel');
     await expect(carousel).toBeVisible();
     await expect.poll(() => visibleSlides(carousel)).toBe(1);
     const status = carousel.getByTestId('carousel-status');
-    await expect(status).toHaveText('1–1 / 7');
+    await expect(status).toHaveText('1 / 7');
 
     await carousel.getByTestId('carousel-next').click();
-    await expect(status).toHaveText('2–2 / 7');
+    await expect(status).toHaveText('2 / 7');
   });
 
   test('two images at 1000 px both show, with no buttons or counter', async ({ page, request, vault }) => {
     void vault;
-    await open(page, request, 2);
-    await setWidth(page, 1000);
+    await open(page, request, body(2), 2);
+    await setWidth(page, '.image-block-carousel', 1000);
 
     const carousel = page.getByTestId('image-carousel');
     await expect(carousel).toBeVisible();
@@ -123,11 +150,143 @@ test.describe('image carousel block (format v1.5)', () => {
     await expect(carousel.getByTestId('carousel-status')).toHaveCount(0);
   });
 
+  test('the footer Remove targets the pressed slide', async ({ page, request, vault }) => {
+    void vault;
+    await open(page, request, body(7), 7);
+    await setWidth(page, '.image-block-carousel', 1000);
+
+    const carousel = page.getByTestId('image-carousel');
+    await expect.poll(() => visibleSlides(carousel)).toBe(3);
+    const imagesEls = carousel.getByTestId('image-block-img');
+
+    // The third visible slide becomes current (outlined) and is removed.
+    await imagesEls.nth(2).click();
+    const current = carousel.locator('[data-carousel-current="true"]');
+    await expect(current).toHaveCount(1);
+    await expect(current.getByTestId('image-caption')).toHaveValue('Shot 3');
+    await carousel.getByTestId('carousel-remove').click();
+    await expect(carousel.locator('[data-testid="image-block"]')).toHaveCount(6);
+    await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 10_000 });
+    let saved = await savedFile();
+    expect(saved).not.toContain('attachments/p3.png');
+    expect(saved).toContain('attachments/p2.png');
+    expect(saved).toContain('attachments/p4.png');
+
+    // Then the second visible slide.
+    await imagesEls.nth(1).click();
+    await expect(current.getByTestId('image-caption')).toHaveValue('Shot 2');
+    await carousel.getByTestId('carousel-remove').click();
+    await expect(carousel.locator('[data-testid="image-block"]')).toHaveCount(5);
+    await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 10_000 });
+    saved = await savedFile();
+    expect(saved).not.toContain('attachments/p2.png');
+    expect(saved).not.toContain('attachments/p3.png');
+    expect(saved).toContain('attachments/p1.png');
+    expect(saved).toContain('attachments/p4.png');
+  });
+
+  test('with two images, Remove can target the second one', async ({ page, request, vault }) => {
+    void vault;
+    await open(page, request, body(2), 2);
+    await setWidth(page, '.image-block-carousel', 1000);
+
+    const carousel = page.getByTestId('image-carousel');
+    await carousel.getByTestId('image-block-img').nth(1).click();
+    await expect(carousel.locator('[data-carousel-current="true"]').getByTestId('image-caption')).toHaveValue('Shot 2');
+    await carousel.getByTestId('carousel-remove').click();
+    await expect(carousel.locator('[data-testid="image-block"]')).toHaveCount(1);
+    await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 10_000 });
+    const saved = await savedFile();
+    expect(saved).not.toContain('attachments/p2.png');
+    expect(saved).toContain('attachments/p1.png');
+  });
+
+  test('inside a column the column width decides: two show', async ({ page, request, vault }) => {
+    void vault;
+    await open(page, request, columnBody(7), 7);
+    await setWidth(page, '[data-testid="columns"]', 1000);
+
+    const carousel = page.getByTestId('image-carousel');
+    await expect(carousel).toBeVisible();
+    await expect.poll(() => visibleSlides(carousel)).toBe(2);
+    await expect(carousel.getByTestId('carousel-status')).toHaveText('1–2 / 7');
+  });
+
+  test('resizing from three to one re-syncs the counter and the track', async ({ page, request, vault }) => {
+    void vault;
+    await open(page, request, body(7), 7);
+    await setWidth(page, '.image-block-carousel', 1000);
+
+    const carousel = page.getByTestId('image-carousel');
+    const status = carousel.getByTestId('carousel-status');
+    await carousel.getByTestId('carousel-next').click();
+    await carousel.getByTestId('carousel-next').click();
+    await carousel.getByTestId('carousel-next').click();
+    await carousel.getByTestId('carousel-next').click();
+    await expect(status).toHaveText('5–7 / 7');
+    await expect(carousel.getByTestId('carousel-next')).toBeDisabled();
+
+    await setWidth(page, '.image-block-carousel', 400);
+    await expect.poll(() => visibleSlides(carousel)).toBe(1);
+    await expect(status).toHaveText('5 / 7');
+    await expect(carousel.getByTestId('carousel-next')).toBeEnabled();
+
+    await carousel.getByTestId('carousel-next').click();
+    await expect(status).toHaveText('6 / 7');
+    await carousel.getByTestId('carousel-next').click();
+    await expect(status).toHaveText('7 / 7');
+    await expect(carousel.getByTestId('carousel-next')).toBeDisabled();
+  });
+
+  test('removing at the end leaves the window consistent and Next disabled', async ({ page, request, vault }) => {
+    void vault;
+    await open(page, request, body(7), 7);
+    await setWidth(page, '.image-block-carousel', 1000);
+
+    const carousel = page.getByTestId('image-carousel');
+    const status = carousel.getByTestId('carousel-status');
+    await carousel.getByTestId('carousel-status').click();
+    await page.keyboard.press('End');
+    await expect(status).toHaveText('5–7 / 7');
+
+    // The default current image is the first visible one (Shot 5).
+    await expect(carousel.locator('[data-carousel-current="true"]').getByTestId('image-caption')).toHaveValue('Shot 5');
+    await carousel.getByTestId('carousel-remove').click();
+    await expect(status).toHaveText('4–6 / 6');
+    await expect(carousel.getByTestId('carousel-next')).toBeDisabled();
+    await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 10_000 });
+    expect(await savedFile()).not.toContain('attachments/p5.png');
+  });
+
+  test('dropping an eighth image at the end updates the counter and enables Next', async ({ page, request, vault }) => {
+    void vault;
+    await open(page, request, body(7), 7);
+    await setWidth(page, '.image-block-carousel', 1000);
+
+    const carousel = page.getByTestId('image-carousel');
+    const status = carousel.getByTestId('carousel-status');
+    await status.click();
+    await page.keyboard.press('End');
+    await expect(status).toHaveText('5–7 / 7');
+
+    await carousel.evaluate((element, base64) => {
+      const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+      const data = new DataTransfer();
+      data.items.add(new File([bytes], 'p8.png', { type: 'image/png' }));
+      element.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: data }));
+      element.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
+    }, PNG.toString('base64'));
+
+    await expect(carousel.locator('[data-testid="image-block"]')).toHaveCount(8, { timeout: 15_000 });
+    await expect(status).toHaveText('5–7 / 8');
+    await expect(carousel.getByTestId('carousel-next')).toBeEnabled();
+  });
+
   test('the counter is translated (ru)', async ({ page, request, vault }) => {
     void vault;
     await page.addInitScript(() => window.localStorage.setItem('gumply:language', 'ru'));
-    await open(page, request, 7);
-    await setWidth(page, 1000);
+    await open(page, request, body(7), 7);
+    await setWidth(page, '.image-block-carousel', 1000);
 
     const carousel = page.getByTestId('image-carousel');
     await expect(carousel).toBeVisible();

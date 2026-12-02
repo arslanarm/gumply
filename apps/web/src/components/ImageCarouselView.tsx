@@ -29,6 +29,8 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
   const frameRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [index, setIndex] = useState(0);
+  // The footer's target: the slide the user last pressed, kept on screen.
+  const [current, setCurrent] = useState(0);
   const [visible, setVisible] = useState(1);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [dropTarget, setDropTarget] = useState(false);
@@ -45,6 +47,10 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
   // Every image fits: navigation and the counter have nothing to say.
   const fitsAll = count <= shown;
   const label = String(node.attrs.label ?? "") || t("imageBlocks.carouselLabel");
+  // The visible counter, and a spoken form that does not read the dash as "to".
+  const status = shown === 1
+    ? { text: t("imageBlocks.single", { index: index + 1, total: count }), aria: t("imageBlocks.singleAria", { index: index + 1, total: count }) }
+    : { text: t("imageBlocks.range", { start: index + 1, end: index + shown, total: count }), aria: t("imageBlocks.rangeAria", { start: index + 1, end: index + shown, total: count }) };
 
   // The visible count follows the block's own width, not the window, so a
   // carousel inside a column uses the column's width.
@@ -151,8 +157,39 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
   // A resize or an added/removed image can leave the first visible slide past
   // the last reachable position: pull the track back to a real position.
   useEffect(() => {
-    setIndex((current) => Math.max(0, Math.min(maxIndex, current)));
+    setIndex((value) => Math.max(0, Math.min(maxIndex, value)));
   }, [maxIndex]);
+
+  // Then move the track itself: after a 3→1 resize the old scroll offset no
+  // longer means the same slide, so the counter and the track would disagree.
+  useEffect(() => {
+    const element = track();
+    if (!element) return;
+    const target = Math.max(0, Math.min(maxIndex, indexRef.current));
+    const slide = slides()[target];
+    if (!slide) return;
+    programmaticUntil.current = Date.now() + 700;
+    element.scrollTo({ left: slide.offsetLeft, behavior: "auto" });
+  }, [count, maxIndex, slides, track]);
+
+  // The current image stays on screen: navigation (or a resize) pulls it into
+  // the visible window, and adding/removing an image keeps it in range.
+  useEffect(() => {
+    setCurrent((value) => {
+      const last = Math.max(0, count - 1);
+      const first = Math.min(index, last);
+      return Math.max(first, Math.min(last, Math.min(first + shown - 1, value)));
+    });
+  }, [count, index, shown]);
+
+  // Mark the footer's target in the DOM; the slides are Tiptap's children.
+  useEffect(() => {
+    const all = slides();
+    all.forEach((slide, at) => {
+      if (at === current) slide.dataset.carouselCurrent = "true";
+      else delete slide.dataset.carouselCurrent;
+    });
+  });
 
   /** Put the editor's selection on the block, so its keys are ours. */
   const remove = (at: number) => {
@@ -202,11 +239,16 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
       if (target.closest("input, textarea")) return;
       event.preventDefault();
       event.stopPropagation();
-      if (!target.closest("button, a")) selectBlock();
+      if (target.closest("button, a")) return;
+      const image = target.closest<HTMLElement>("[data-testid='image-block']");
+      const all = slides();
+      const at = image ? all.findIndex((slide) => slide === image || slide.contains(image)) : -1;
+      if (at >= 0) setCurrent(at);
+      selectBlock();
     };
     wrapper.addEventListener("mousedown", onMouseDown, true);
     return () => wrapper.removeEventListener("mousedown", onMouseDown, true);
-  }, [selectBlock]);
+  }, [selectBlock, slides]);
 
   // Arrow keys move the slides once the block is selected, wherever the DOM
   // focus ended up (a click on a slide keeps the editor focused).
@@ -334,20 +376,50 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
       </div>
       <div className="carousel-footer" contentEditable={false}>
         <span className="carousel-controls">
-          <button type="button" data-testid="carousel-move-earlier" aria-label={t("imageBlocks.moveEarlier")} disabled={index <= 0} onMouseDown={(event) => event.preventDefault()} onClick={() => move(index, index - 1)}>
+          <button
+            type="button"
+            data-testid="carousel-move-earlier"
+            aria-label={t("imageBlocks.moveEarlier")}
+            disabled={count === 0 || current <= 0}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              const target = current - 1;
+              move(current, target);
+              setCurrent(target);
+            }}
+          >
             ‹
           </button>
-          <button type="button" data-testid="carousel-move-later" aria-label={t("imageBlocks.moveLater")} disabled={index >= count - 1} onMouseDown={(event) => event.preventDefault()} onClick={() => move(index, index + 1)}>
+          <button
+            type="button"
+            data-testid="carousel-move-later"
+            aria-label={t("imageBlocks.moveLater")}
+            disabled={count === 0 || current >= count - 1}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              const target = current + 1;
+              move(current, target);
+              setCurrent(target);
+            }}
+          >
             ›
           </button>
-          <button type="button" data-testid="carousel-remove" aria-label={t("imageBlocks.remove")} disabled={count === 0} onMouseDown={(event) => event.preventDefault()} onClick={() => remove(index)}>
+          <button
+            type="button"
+            data-testid="carousel-remove"
+            aria-label={t("imageBlocks.remove")}
+            disabled={count === 0}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => remove(current)}
+          >
             ×
           </button>
         </span>
         {fitsAll ? null : (
-          <p className="carousel-status" data-testid="carousel-status" aria-live="polite">
-            {t("imageBlocks.range", { start: index + 1, end: index + shown, total: count })}
-          </p>
+          <>
+            <p className="carousel-status" data-testid="carousel-status">{status.text}</p>
+            <span className="visually-hidden" aria-live="polite">{status.aria}</span>
+          </>
         )}
       </div>
     </NodeViewWrapper>
