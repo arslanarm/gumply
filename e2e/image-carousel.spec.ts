@@ -214,8 +214,11 @@ test.describe('image carousel block (format v1.5)', () => {
     await expect(carousel.getByTestId('carousel-move-later')).toHaveAttribute('aria-label', 'Move image 3 later');
 
     await carousel.getByTestId('carousel-move-later').click();
-    // The current image follows the moved one and stays in view.
+    // The current image follows the moved one and stays in view: it is now
+    // image 4 and carries the current marker.
+    await expect(current).toHaveCount(1);
     await expect(current.getByTestId('image-caption')).toHaveValue('Shot 3');
+    await expect(carousel.getByTestId('image-block').nth(3)).toHaveAttribute('data-carousel-current', 'true');
     await expect(carousel.getByTestId('carousel-status')).toHaveText('2–4 / 7');
     await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 10_000 });
 
@@ -317,5 +320,6 @@ test.describe('image carousel block (format v1.5)', () => {
     await expect(carousel.getByTestId('carousel-previous')).toHaveAttribute('aria-label', 'Предыдущее изображение');
     await expect(carousel.getByTestId('carousel-next')).toHaveAttribute('aria-label', 'Следующее изображение');
     await expect(carousel.getByTestId('carousel-remove')).toHaveAttribute('aria-label', 'Удалить изображение 1');
+    await expect(carousel.getByTestId('carousel-move-later')).toHaveAttribute('aria-label', 'Переместить изображение 1 позже');
   });
 });

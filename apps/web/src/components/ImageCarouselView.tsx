@@ -182,12 +182,14 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
     });
   }, [count, index, shown]);
 
-  // Mark the footer's target in the DOM; the slides are Tiptap's children.
+  // Mark the footer's target in the DOM; Tiptap's slide wrappers hold the image.
   useEffect(() => {
     const all = slides();
     all.forEach((slide, at) => {
-      if (at === current) slide.dataset.carouselCurrent = "true";
-      else delete slide.dataset.carouselCurrent;
+      const image = slide.querySelector<HTMLElement>("[data-testid='image-block']") ?? slide;
+      if (at === current) image.dataset.carouselCurrent = "true";
+      else delete image.dataset.carouselCurrent;
+      if (image !== slide) delete slide.dataset.carouselCurrent;
     });
   });
 
