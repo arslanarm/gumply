@@ -4,6 +4,7 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 import { deletePage, listPages, listTrash, restoreTrash } from './support/api';
 import { API_URL, E2E_VAULT } from './support/env';
+import { deletePageFromHeader } from './support/ui';
 
 /**
  * #zggrmydn / #zsk48sie: a sync tool (Syncthing, Yandex Disk, OneDrive) acting
@@ -65,7 +66,7 @@ test('the open page deleted in the app, then re-created by the tool: nothing sta
   await openAndType(page, field!.id, 'Saved field text.', ' Typed before delete.');
   await expect.poll(() => read('Field notes.md')).toContain('Typed before delete.');
   const before = (await read('Field notes.md'))!;
-  await page.getByTestId('delete-page-button-page').click();
+  await deletePageFromHeader(page);
   await page.getByTestId('delete-confirm').click({ timeout: 2000 }).catch(() => undefined);
   await waitForIds(request, (ids) => !ids.includes('Field notes'));
   await writeFile(file('Field notes.md'), before.replace('Saved field text.', 'Other device text.'), 'utf8');

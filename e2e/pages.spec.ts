@@ -1,6 +1,6 @@
 import { test, expect } from './fixtures';
 import { API_URL } from './support/env';
-import { expectPageTitle } from './support/ui';
+import { deletePageFromHeader, expectPageTitle } from './support/ui';
 
 /**
  * Flow A (pages / sidebar) — see wiki `spec/e2e-tests`.
@@ -260,7 +260,7 @@ test.describe('pages and sidebar', () => {
     await page.goto('/');
     await expectPageTitle(page, 'Only page');
 
-    await page.getByTestId('delete-page-button-page').click();
+    await deletePageFromHeader(page);
 
     // Nothing else to focus: the New page button (never <body>).
     await expect(page.getByTestId('new-page-button')).toBeFocused();
@@ -293,7 +293,7 @@ test.describe('pages and sidebar', () => {
     await page.goto('/');
     await expectPageTitle(page, 'Parent');
 
-    await page.getByTestId('delete-page-button-page').click();
+    await deletePageFromHeader(page);
     const dialog = page.getByRole('dialog', { name: 'Delete “Parent”?' });
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText('Its 1 sub-page will be deleted too.');
@@ -305,13 +305,13 @@ test.describe('pages and sidebar', () => {
     await expect(page.getByTestId(`page-item-${parent.id}`)).toBeVisible();
     await expect(page.getByTestId(`page-item-${child.id}`)).toBeVisible();
 
-    await page.getByTestId('delete-page-button-page').click();
+    await deletePageFromHeader(page);
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await expect(page.getByTestId(`page-item-${parent.id}`)).toBeVisible();
 
     // Delete removes the whole subtree; Undo restores it.
-    await page.getByTestId('delete-page-button-page').click();
+    await deletePageFromHeader(page);
     await page.getByTestId('delete-confirm').click();
     await expect(dialog).toHaveCount(0);
     await expect(page.getByTestId(`page-item-${parent.id}`)).toHaveCount(0);
@@ -335,7 +335,7 @@ test.describe('pages and sidebar', () => {
 
     await page.goto('/');
     await expectPageTitle(page, 'Parent');
-    await page.getByTestId('delete-page-button-page').click();
+    await deletePageFromHeader(page);
 
     const dialog = page.getByRole('dialog', { name: 'Delete “Parent”?' });
     await expect(dialog).toBeVisible();

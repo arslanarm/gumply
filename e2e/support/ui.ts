@@ -16,3 +16,12 @@ export async function expectPageTitle(page: Page, title: string): Promise<void> 
     await expect(heading).toHaveText(title);
   }
 }
+
+/**
+ * Delete the open page from the header: its Delete moved into the "…" menu
+ * (#zm263czx), so open that first. The Trash + Undo flow is unchanged.
+ */
+export async function deletePageFromHeader(page: Page): Promise<void> {
+  await page.getByTestId('page-more-button').click();
+  await page.getByTestId('delete-page-button-page').click();
+}
