@@ -1,4 +1,4 @@
-import { mkdir, readFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { DeleteSource } from "@gumply/core";
 import { writeAtomic } from "./temp-files.js";
@@ -11,6 +11,8 @@ import { writeAtomic } from "./temp-files.js";
 export const DELETE_LOG_FILE = ".gumply/delete-log.jsonl";
 export const DELETE_LOG_MAX_LINES = 1000;
 export const DELETE_LOG_MAX_BYTES = 256 * 1024;
+/** Trim only once the file is about twice the cap, so the normal path is one append. */
+export const DELETE_LOG_TRIM_AT_BYTES = 2 * DELETE_LOG_MAX_BYTES;
 
 export interface DeleteLogEntry {
   time: string;
@@ -51,25 +53,38 @@ function capped(lines: readonly string[]): string[] {
   return kept.slice(start);
 }
 
-/** Append one line to `<vault>/.gumply/delete-log.jsonl`, trimming the oldest. Never throws. */
+/**
+ * Append one line to `<vault>/.gumply/delete-log.jsonl`, trimming the oldest only once the file
+ * passes `DELETE_LOG_TRIM_AT_BYTES`. The normal path is a single `appendFile` (O_APPEND): small
+ * appends are effectively atomic, so the app and a separate MCP process can delete at the same
+ * moment without losing each other's line. Never throws.
+ *
+ * A trim reads, caps and atomically replaces the file; if another delete appends between that read
+ * and the rename, its line can be lost. That is acceptable for a diagnostic log (the next line is
+ * always recorded), and far simpler than a lock file in a vault that may be synced.
+ */
 export async function appendDeleteLog(
   root: string,
   entry: Omit<DeleteLogEntry, "time"> & { time?: string },
 ): Promise<void> {
+  const file = join(root, DELETE_LOG_FILE);
+  // Exactly these fields, written explicitly: no note text can slip into the log.
+  const line = JSON.stringify({
+    time: entry.time ?? new Date().toISOString(),
+    id: entry.id,
+    file: entry.file,
+    trashId: entry.trashId,
+    source: deleteSource(entry.source),
+  });
   try {
-    const file = join(root, DELETE_LOG_FILE);
     await mkdir(dirname(file), { recursive: true });
-    const line = JSON.stringify({
-      time: entry.time ?? new Date().toISOString(),
-      id: entry.id,
-      file: entry.file,
-      trashId: entry.trashId,
-      source: deleteSource(entry.source),
-    });
-    const existing = await readFile(file, "utf8").catch(() => "");
+    await appendFile(file, `${line}\n`);
+    const info = await stat(file).catch(() => null);
+    if (!info || info.size <= DELETE_LOG_TRIM_AT_BYTES) return;
+    const existing = await readFile(file, "utf8");
     const lines = existing.split("\n").filter((value) => value.trim().length > 0);
-    lines.push(line);
-    await writeAtomic(file, `${capped(lines).join("\n")}\n`);
+    const kept = capped(lines);
+    await writeAtomic(file, kept.length > 0 ? `${kept.join("\n")}\n` : "");
   } catch (error) {
     console.warn(
       `[gumply] delete log write failed:`,
