@@ -2,6 +2,20 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.0.0-rc.11: drawings get History, a weightless graph (2026-12-04)
+
+The eleventh release candidate for Gumply 1.0.
+
+**New**
+- **Pen drawings have History.** When drawings on a page are erased or reduced, the earlier drawings are kept as a version, with the stroke count shown. **History → Drawings → Restore drawings** brings them back (and keeps the current drawings first, so it can be undone). Drawing versions follow the page through rename, move, Trash and restore, and a deleted page with only drawings is listed under Trash → Earlier versions of deleted pages.
+- **Weightless graph.** A new **Weightless** switch in the graph panel's Forces: no pull to the centre, and the clusters float slowly across the view. Off by default; pinned dots stay put; it pauses when the graph is off screen and doesn't drift with reduced motion.
+
+**Format**
+- v1.6 (additive): drawing versions in `.gumply/history/<page>/ink/`, and the delete log `.gumply/delete-log.jsonl` (rc.10). Older Gumply versions ignore both.
+
+**Quality**
+- Typecheck clean; 3,014 unit tests, 32 desktop tests (12 skipped) and all 1,271 end-to-end tests pass.
+
 ## 1.0.0-rc.10: safer deletes, renames and restores (2026-12-04)
 
 The tenth release candidate for Gumply 1.0.
