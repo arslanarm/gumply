@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test, expect, api } from './fixtures';
 import { E2E_VAULT } from './support/env';
-import { expectPageTitle } from './support/ui';
+import { deletePageFromHeader, expectPageTitle } from './support/ui';
 
 /**
  * v0.6 C (#ppag3ugh): the Trash view. Delete → Trash → Restore, a read-only
@@ -20,7 +20,7 @@ test.describe('trash', () => {
     await expect(page.getByTestId('sidebar-trash')).toBeVisible();
     await expect(page.getByTestId('sidebar-trash-count')).toHaveCount(0);
 
-    await page.getByTestId('delete-page-button-page').click();
+    await deletePageFromHeader(page);
     await page.getByTestId('delete-confirm').click();
     await expect(page.getByTestId(`page-item-${plan.id}`)).toHaveCount(0);
     await expect(page.getByTestId('sidebar-trash-count')).toHaveText('2');
@@ -228,7 +228,7 @@ test('a toast that replaces another gets its own 8 s (restore right after a dele
   const [seeded] = await vault.seed([{ title: 'Quick' }, { title: 'Other' }]);
   await page.goto(`/#/${seeded.id}`);
   await expectPageTitle(page, 'Quick');
-  await page.getByTestId('delete-page-button-page').click();
+  await deletePageFromHeader(page);
   await expect(page.getByTestId('undo-toast')).toContainText('Page deleted');
   await page.getByTestId('sidebar-trash').click();
   const entry = page.getByTestId('trash-item-Quick');
@@ -300,7 +300,7 @@ test('#g2zntfs8 review: a failed save blocks the delete instead of trashing olde
 
   // Once saving works, delete goes through and the Trash copy holds every word.
   fail = false;
-  await page.getByTestId('delete-page-button-page').click();
+  await deletePageFromHeader(page);
   await expect(page.getByTestId('undo-toast')).toContainText('Page deleted');
   await page.getByTestId('sidebar-trash').click();
   const entry = page.getByTestId('trash-item-E1Blocked');
@@ -341,4 +341,58 @@ test('#2cj8pk4g: a sidebar delete is recorded in .gumply/delete-log.jsonl', asyn
   expect(line?.source).toBe('sidebar');
   expect(line?.file).toBe(`${note.id}.md`);
   expect(line?.trashId).toBeTruthy();
+});
+
+test('#zm263czx: the header keeps Delete in its "…" menu, not beside Rename; Delete there still trashes and Undo restores', async ({ page, vault }) => {
+  const [note] = await vault.seed([{ title: 'MenuDelete', content: 'Body.\n' }]);
+  await page.goto(`/#/${note.id}`);
+  await expectPageTitle(page, 'MenuDelete');
+
+  // No one-click Delete next to the rename pencil any more.
+  await expect(page.getByTestId('rename-page-button')).toBeVisible();
+  await expect(page.getByTestId('page-more-button')).toBeVisible();
+  await expect(page.getByTestId('delete-page-button-page')).toBeHidden();
+
+  // The "…" menu labels it and still trashes the page, with the Undo toast.
+  await page.getByTestId('page-more-button').click();
+  const menu = page.getByTestId('page-more-menu');
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Delete page' })).toBeVisible();
+  await page.getByTestId('delete-page-button-page').click();
+  await expect(page.getByTestId('undo-toast')).toContainText('Page deleted');
+  await expect(page.getByTestId(`page-item-${note.id}`)).toHaveCount(0);
+
+  await page.getByTestId('undo-toast').getByRole('button', { name: 'Undo' }).click();
+  await expectPageTitle(page, 'MenuDelete');
+  await expect(page.getByTestId(`page-item-${note.id}`)).toBeVisible();
+});
+
+test('#zm263czx: the header "…" menu puts focus on Delete and closes on Tab or scrolling', async ({ page, vault }) => {
+  const body = Array.from({ length: 80 }, (_, index) => `Line ${index + 1}.`).join('\n\n');
+  const [note] = await vault.seed([{ title: 'MenuKeys', content: `${body}\n` }]);
+  await page.goto(`/#/${note.id}`);
+  await expectPageTitle(page, 'MenuKeys');
+  const more = page.getByTestId('page-more-button');
+  const menu = page.getByTestId('page-more-menu');
+  const remove = page.getByTestId('delete-page-button-page');
+
+  // Enter on "…" opens it with focus on Delete, once the menu is placed.
+  await more.focus();
+  await page.keyboard.press('Enter');
+  await expect(menu).toBeVisible();
+  await expect(remove).toBeFocused();
+
+  // Tab closes it instead of leaving a fixed menu behind.
+  await page.keyboard.press('Tab');
+  await expect(menu).toBeHidden();
+
+  // A fixed menu must not float over the text when the page scrolls.
+  await more.focus();
+  await page.keyboard.press('Enter');
+  await expect(remove).toBeFocused();
+  await page.evaluate(() => {
+    document.querySelector<HTMLElement>('main.content')!.scrollTop = 400;
+  });
+  await expect(menu).toBeHidden();
+  await expectPageTitle(page, 'MenuKeys');
 });

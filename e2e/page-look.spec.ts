@@ -223,7 +223,7 @@ test.describe('page cover and background (#385sexd6)', () => {
       expect(box.x).toBeLessThanOrEqual(anchor.x + 1);
       expect(box.x + box.width).toBeLessThanOrEqual(width);
       // Never over the title row's buttons.
-      for (const id of ['local-graph-toggle', 'rename-page-button', 'delete-page-button-page']) {
+      for (const id of ['local-graph-toggle', 'rename-page-button', 'page-more-button']) {
         const button = (await page.getByTestId(id).boundingBox())!;
         const overlaps =
           box.x < button.x + button.width && button.x < box.x + box.width && box.y < button.y + button.height && button.y < box.y + box.height;

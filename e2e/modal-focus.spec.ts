@@ -1,7 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 import { API_URL } from './support/env';
-import { expectPageTitle } from './support/ui';
+import { deletePageFromHeader, expectPageTitle } from './support/ui';
 
 /**
  * #vefk9dwg (a11y audit `ux/a11y-audit-v0-9` P2 1–3): every modal dialog
@@ -253,7 +253,7 @@ test('a toast showing when a modal opens, and a status raised while it is open, 
   const [, other] = await vault.seed([{ title: 'Note', content: 'Some text here.' }, { title: 'Old draft', content: 'Draft text.' }]);
   await page.goto(`/#/${encodeURIComponent(other!.id)}`);
   await expectPageTitle(page, 'Old draft');
-  await page.getByTestId('delete-page-button-page').click();
+  await deletePageFromHeader(page);
   if (await page.getByTestId('delete-confirm').isVisible().catch(() => false)) await page.getByTestId('delete-confirm').click();
   await expect(page.getByTestId('undo-toast')).toContainText('Page deleted');
 

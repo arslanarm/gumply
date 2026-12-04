@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   frontmatterKey,
   normalizeTags,
@@ -14,6 +15,7 @@ import { plannedTitleRename } from "../lib/rename.js";
 import { loadEmojiData } from "../lib/emoji/data.js";
 import { preloadGraph } from "../lazy-parts.js";
 import { cycleTarget, tabbables, useModal } from "../lib/modal.js";
+import { placeMenu, type MenuPlacement } from "../lib/menu-placement.js";
 import { EmojiPicker } from "./EmojiPicker.js";
 import { colorRgb } from "./PageCover.js";
 import { backgroundWash } from "../lib/page-background.js";
@@ -119,6 +121,13 @@ export function PageHeader({
   const [backgroundDraft, setBackgroundDraft] = useState<PageBackground | null | undefined>(background);
   const backgroundRef = useRef<HTMLDivElement | null>(null);
   const backgroundMenuRef = useRef<HTMLDivElement | null>(null);
+  // #zm263czx: Delete lives in the header's "…" menu, away from Rename, so a
+  // misclick can't trash the page in one click. Rendered always (hidden when
+  // closed) so the menu keeps its place measured by placeMenu.
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [morePlacement, setMorePlacement] = useState<MenuPlacement | null>(null);
+  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
+  const moreListRef = useRef<HTMLDivElement | null>(null);
   /** A raw `background:` that Gumply doesn't understand: no option is pressed. */
   const backgroundProperty = page.properties?.find((property) => property.key === "background");
   const unknownBackground =
@@ -145,6 +154,90 @@ export function PageHeader({
     setBackgroundOpen(false);
     onPreviewBackground?.(undefined);
   }, [page.id, onPreviewBackground]);
+
+  // #zm263czx: a page switch closes the "…" menu too.
+  useEffect(() => {
+    setMoreOpen(false);
+  }, [page.id]);
+
+  // Measure the open "…" menu and place it under its button (flipped up near
+  // the bottom), the same way the sidebar's row menus go (#sjts42ue).
+  useLayoutEffect(() => {
+    if (!moreOpen) {
+      setMorePlacement(null);
+      return;
+    }
+    const list = moreListRef.current;
+    const button = moreButtonRef.current;
+    if (!list || !button) return;
+    list.style.maxHeight = "";
+    const size = { width: list.offsetWidth, height: list.scrollHeight };
+    setMorePlacement(placeMenu({ button: button.getBoundingClientRect() }, size, { width: window.innerWidth, height: window.innerHeight }));
+  }, [moreOpen]);
+
+  // Close on outside click, Escape (back to the "…" button), Tab or focus
+  // leaving the menu, scrolling and resizing; arrows/Home/End move inside.
+  useEffect(() => {
+    if (!moreOpen) return;
+    const inside = (target: EventTarget | null) =>
+      target instanceof Node && (moreListRef.current?.contains(target) || moreButtonRef.current?.contains(target));
+    const onPointerDown = (event: MouseEvent) => {
+      if (!inside(event.target)) setMoreOpen(false);
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      if (!inside(event.target)) setMoreOpen(false);
+    };
+    const onScroll = (event: Event) => {
+      // Scrolling inside a tall menu is fine; the page moving under it isn't.
+      if (event.target instanceof Node && moreListRef.current?.contains(event.target)) return;
+      setMoreOpen(false);
+    };
+    const onResize = () => setMoreOpen(false);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMoreOpen(false);
+        moreButtonRef.current?.focus();
+        return;
+      }
+      if (event.key === "Tab") {
+        // Let Tab move on; just don't leave the fixed menu behind.
+        setMoreOpen(false);
+        return;
+      }
+      const list = moreListRef.current;
+      const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
+      if (!list || !keys.includes(event.key)) return;
+      const items = [...list.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+      if (items.length === 0) return;
+      event.preventDefault();
+      if (event.key === "Home" || event.key === "End") {
+        items[event.key === "Home" ? 0 : items.length - 1]?.focus();
+        return;
+      }
+      const index = items.indexOf(document.activeElement as HTMLButtonElement);
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      items[(index + step + items.length) % items.length]?.focus();
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onResize);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [moreOpen]);
+
+  // Focus the first item once the list is placed: while it's still
+  // visibility:hidden, .focus() is a no-op (#zm263czx review).
+  useEffect(() => {
+    if (!moreOpen || !morePlacement) return;
+    moreListRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+  }, [moreOpen, morePlacement]);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const iconControlRef = useRef<HTMLDivElement | null>(null);
   const iconButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -647,16 +740,50 @@ export function PageHeader({
           </button>
           <button
             type="button"
-            className="icon-button icon-button-danger"
-            data-testid="delete-page-button-page"
-            data-tooltip={t("sidebar.deletePage")}
-            aria-label={t("sidebar.deletePage")}
-            onClick={onDelete}
+            className="icon-button"
+            ref={moreButtonRef}
+            data-testid="page-more-button"
+            data-tooltip={t("page.moreActions")}
+            aria-label={t("page.moreActions")}
+            aria-haspopup="menu"
+            aria-expanded={moreOpen}
+            onClick={() => setMoreOpen((open) => !open)}
           >
-            <Icon name="trash" size={16} />
+            <Icon name="more" size={16} />
           </button>
         </div>
       </div>
+      {createPortal(
+        <div
+          ref={moreListRef}
+          className={`page-menu-list${morePlacement?.above ? " is-above" : ""}`}
+          role="menu"
+          aria-label={t("sidebar.actionsFor", { title: page.title })}
+          aria-hidden={moreOpen ? undefined : true}
+          data-testid="page-more-menu"
+          style={
+            moreOpen
+              ? morePlacement
+                ? { left: morePlacement.left, top: morePlacement.top, maxHeight: morePlacement.maxHeight }
+                : { left: 0, top: 0, visibility: "hidden" }
+              : { display: "none" }
+          }
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-danger"
+            data-testid="delete-page-button-page"
+            onClick={() => {
+              setMoreOpen(false);
+              onDelete();
+            }}
+          >
+            {t("page.deletePage")}
+          </button>
+        </div>,
+        document.body,
+      )}
 
       <div className="page-meta">
         {daily ? (

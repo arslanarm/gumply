@@ -244,6 +244,8 @@
     "iconLabel": "Page icon",
     "localGraph": "Local graph",
     "rename": "Rename page",
+    "moreActions": "More actions",
+    "deletePage": "Delete page",
     "updated": "Updated {{time}}",
     "contentLabel": "Page content",
     "waitingForServer": "This page opens as soon as Gumply's local server is back.",

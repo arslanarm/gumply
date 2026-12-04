@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
 import { DEMO_API_URL, DEMO_WEB_URL, DemoApp } from './support/demo-app';
 import { waitForBootOnNavigation } from './support/nav';
-import { expectPageTitle } from './support/ui';
+import { deletePageFromHeader, expectPageTitle } from './support/ui';
 
 /**
  * Flow F (polish) — demo vault first run, see wiki `spec/e2e-tests`.
@@ -122,12 +122,12 @@ test('a fresh vault is seeded once, opens Welcome and never duplicates or re-see
   // Delete every page through the UI, like a user emptying the demo, then
   // restart the API on the same vault. The marker must keep it empty: the old
   // client-side seeding re-created the demo for a user who had emptied it.
-  await page.getByTestId('delete-page-button-page').click();
+  await deletePageFromHeader(page);
   await expect(page.getByTestId('page-item-Welcome')).toHaveCount(0);
   // Deleting the open page opens the next one (the demo folder).
   await expectPageTitle(page, 'Gumply demo');
 
-  await page.getByTestId('delete-page-button-page').click();
+  await deletePageFromHeader(page);
   const dialog = page.getByRole('dialog', { name: 'Delete “Gumply demo”?' });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('Its 3 sub-pages will be deleted too.');
