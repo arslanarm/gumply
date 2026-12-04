@@ -1196,6 +1196,16 @@ async function sameFile(a: string, b: string): Promise<boolean> {
 }
 
 /**
+ * Whether taking a page's folder from `oldDir` to `newDir` would land on a **different** folder that already exists.
+ * A rename of a dir onto an empty dir succeeds silently on Linux, so this must be checked before moving. When the two
+ * paths name one directory (a case-only `Plan` → `plan` rename on a case-insensitive file system, `sameFile`), it is
+ * the same folder, not a clash.
+ */
+export async function folderTargetTaken(oldDir: string, newDir: string): Promise<boolean> {
+  return (await pathExists(newDir)) && !(await sameFile(oldDir, newDir));
+}
+
+/**
  * `from` and `to` are one file (`sameFile`). Either the file system folds the two names into one entry (a case-only
  * or NFC/NFD-only rename on APFS or NTFS): then it's a rename of that entry. Or they're two directory entries,
  * hard links to one file (a crash between `link` and `unlink` leaves that): then `rename` would do nothing, so the
@@ -6134,7 +6144,7 @@ export class VaultStore {
     const newDir = join(this.root, newId);
     const takeFolder = await this.hasFolderOnDisk(id);
     // A rename of a dir onto an empty dir succeeds silently on Linux: refuse first, nothing moved.
-    if (takeFolder && (await pathExists(newDir))) throw nameTaken(titleFromId(newId));
+    if (takeFolder && (await folderTargetTaken(oldDir, newDir))) throw nameTaken(titleFromId(newId));
 
     const newFile = this.movedFilePath(record, newId);
     await mkdir(dirname(newFile), { recursive: true });
@@ -6966,7 +6976,7 @@ export class VaultStore {
     const newDir = join(this.root, newId);
     const takeFolder = await this.hasFolderOnDisk(id);
     // A rename of a dir onto an empty dir succeeds silently on Linux: refuse first, nothing moved.
-    if (takeFolder && (await pathExists(newDir))) throw nameTaken(record.title);
+    if (takeFolder && (await folderTargetTaken(oldDir, newDir))) throw nameTaken(record.title);
 
     await mkdir(dirname(newFile), { recursive: true });
     this.markOwnWrite(record.filePath, newFile, ...(takeFolder ? [oldDir, newDir] : []));

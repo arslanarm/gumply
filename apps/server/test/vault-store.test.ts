@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { VaultStore } from "../src/vault-store";
+import { folderTargetTaken, VaultStore } from "../src/vault-store";
 import { drainStores, RM_VAULT, trackStore } from "./helpers";
 
 const dirs: string[] = [];
@@ -615,6 +615,39 @@ describe("#q3wp8gb2: a page's folder follows a rename/move with no indexed sub-p
       }
     });
   }
+
+  it("a case-only rename still takes the folder along", async () => {
+    const { dir, store } = await seedVault("file");
+    const renamed = await store.update("Plan", { title: "plan" });
+    expect(renamed.id).toBe("plan");
+    expect(store.list().map((meta) => meta.id)).not.toContain("Plan");
+    // Not `readdir("Plan")` failing: on a case-insensitive file system the old path is the new directory.
+    await expect(readFile(join(dir, "plan", "a.png"), "utf8")).resolves.toBe("png-bytes");
+  });
+
+  it("folderTargetTaken: a folded name (symlink standing in for APFS/NTFS) is the same folder, not a clash", async () => {
+    const dir = await tempVault(async (root) => {
+      await mkdir(join(root, "Plan"), { recursive: true });
+      // `stat` follows the symlink, so it reports Plan/'s inode, as APFS does for `plan` on `Plan`.
+      await symlink(join(root, "Plan"), join(root, "plan"), "dir");
+    });
+    await expect(folderTargetTaken(join(dir, "Plan"), join(dir, "plan"))).resolves.toBe(false);
+  });
+
+  it("folderTargetTaken: a different existing folder is a clash", async () => {
+    const dir = await tempVault(async (root) => {
+      await mkdir(join(root, "Plan"), { recursive: true });
+      await mkdir(join(root, "Plan 2"), { recursive: true });
+    });
+    await expect(folderTargetTaken(join(dir, "Plan"), join(dir, "Plan 2"))).resolves.toBe(true);
+  });
+
+  it("folderTargetTaken: a missing target folder is free", async () => {
+    const dir = await tempVault(async (root) => {
+      await mkdir(join(root, "Plan"), { recursive: true });
+    });
+    await expect(folderTargetTaken(join(dir, "Plan"), join(dir, "Plan B"))).resolves.toBe(false);
+  });
 
   it("refuses a rename when the target folder exists on disk, moving nothing", async () => {
     const { dir, store } = await seedVault("file");
