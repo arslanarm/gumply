@@ -2142,7 +2142,11 @@
     "ink": {
       "title": "Рисунки",
       "restore": "Восстановить рисунки",
-      "restored": "Рисунки восстановлены из версии, сохранённой {{time}}."
+      "restored": "Рисунки восстановлены из версии, сохранённой {{time}}.",
+      "strokes_one": "{{count}} штрих",
+      "strokes_few": "{{count}} штриха",
+      "strokes_many": "{{count}} штрихов",
+      "strokes_other": "{{count}} штриха"
     },
     "orphans": "Ранние версии удалённых страниц",
     "orphanMeta_one": "{{count}} версия, последняя {{time}}",

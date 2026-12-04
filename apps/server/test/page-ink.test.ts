@@ -1,7 +1,7 @@
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PageInkDocument } from "@gumply/core";
-import type { HistoryList } from "../src/vault-store";
+import type { HistoryList, HistoryOrphan } from "../src/vault-store";
 import { afterEach, describe, expect, it } from "vitest";
 import { inkFile } from "../src/ink";
 import { inkHistoryDir, readHistory } from "../src/history";
@@ -156,6 +156,10 @@ describe("ink follows its page", () => {
 
 describe("#fw5rrgsd: a page's drawings get History", () => {
   const empty: PageInkDocument = { version: 1, strokes: [] };
+  const withStrokes = (ids: readonly string[]): PageInkDocument => ({
+    version: 1,
+    strokes: ids.map((id, index) => ({ id, width: 4, points: [[index, index], [index + 1, index + 1]] })),
+  });
 
   async function inkVersionFiles(dir: string, id: string) {
     return (await readHistory(inkHistoryDir(dir, id))).entries;
@@ -182,6 +186,7 @@ describe("#fw5rrgsd: a page's drawings get History", () => {
 
     const list = await getJson<HistoryList>(app, `/api/history/${enc("Plan")}`);
     expect(list.ink).toHaveLength(1);
+    expect(list.ink[0]!.strokes).toBe(1);
     const response = await jsonRequest(app, "POST", `/api/history/${enc("Plan")}/${enc(list.ink[0]!.file)}/restore-ink`, {});
     expect(response.status).toBe(200);
     expect((await getInk(app, "Plan")).strokes).toHaveLength(1);
@@ -222,5 +227,43 @@ describe("#fw5rrgsd: a page's drawings get History", () => {
     expect(list.ink).toHaveLength(1);
     expect((await jsonRequest(app, "POST", `/api/history/${enc("Plan")}/${enc(list.ink[0]!.file)}/restore-ink`, {})).status).toBe(200);
     expect(await getInk(app, "Plan")).toEqual(ink);
+  });
+
+  it("coalescing never drops strokes drawn since the last ink version", async () => {
+    const { app, dir } = await createTestServer();
+    await createPage(app, { title: "Plan" });
+    const first = Array.from({ length: 10 }, (_, i) => `s${i}`);
+    const added = Array.from({ length: 30 }, (_, i) => `t${i}`);
+    await putInk(app, "Plan", withStrokes(first));
+    await putInk(app, "Plan", withStrokes(first.slice(0, 9))); // erase one: one version with 10 strokes
+    await putInk(app, "Plan", withStrokes([...first.slice(0, 9), ...added])); // draw 30 more
+    await putInk(app, "Plan", empty); // erase all, still under 5 minutes
+
+    const saved: Array<Set<string>> = [];
+    for (const entry of await inkVersionFiles(dir, "Plan")) {
+      const doc = JSON.parse(await readFile(join(inkHistoryDir(dir, "Plan"), entry.file), "utf8")) as PageInkDocument;
+      saved.push(new Set(doc.strokes.map((stroke) => stroke.id)));
+    }
+    expect(saved.some((ids) => added.every((id) => ids.has(id)))).toBe(true);
+  });
+
+  it("a new page at a path where an outside delete left ink keeps it as an ink-only orphan", async () => {
+    const { app, dir, store } = await createTestServer();
+    await createPage(app, { title: "Gone", content: "Body.\n" });
+    await putInk(app, "Gone");
+    await rm(join(dir, "Gone.md"));
+    await store.rescan();
+
+    await createPage(app, { title: "Gone" });
+    expect((await getInk(app, "Gone")).strokes).toEqual([]);
+
+    const orphans = await getJson<HistoryOrphan[]>(app, "/api/history-orphans");
+    const orphan = orphans.find((item) => item.title === "Gone");
+    expect(orphan).toBeDefined();
+    const response = await jsonRequest(app, "POST", `/api/history-orphans/${enc(orphan!.key)}/restore`, {});
+    expect(response.status).toBe(201);
+    const restored = (await response.json()) as { id: string };
+    expect(restored.id).toBe("Gone 2");
+    expect(await getInk(app, "Gone 2")).toEqual(ink);
   });
 });

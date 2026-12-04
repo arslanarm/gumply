@@ -59,7 +59,9 @@ export async function writeInk(root: string, id: string, ink: unknown): Promise<
       previous = null;
     }
     if (previous && doc.strokes.length < previous.strokes.length) {
-      await saveInkVersion(root, id, before).catch((error) => console.warn(`[gumply] ink history for ${id} not saved:`, error));
+      await saveInkVersion(root, id, before, { strokes: previous.strokes.map((stroke) => stroke.id) }).catch((error) =>
+        console.warn(`[gumply] ink history for ${id} not saved:`, error),
+      );
     }
   }
   await mkdir(dirname(file), { recursive: true });
@@ -102,12 +104,26 @@ async function moveIfExists(from: string, to: string): Promise<void> {
 /** The page was renamed or moved: its ink goes with it. */
 export async function moveInk(root: string, from: string, to: string): Promise<void> {
   if (from === to) return;
-  await moveIfExists(inkFile(root, from), inkFile(root, to));
+  const target = inkFile(root, to);
+  // #fw5rrgsd: stale ink at the target (an outside delete) is kept as a version before it is replaced.
+  const stale = await readFile(target).catch(() => null);
+  if (stale) await saveInkVersion(root, to, stale, { force: true }).catch(() => undefined);
+  await moveIfExists(inkFile(root, from), target);
 }
 
 /** Delete and Empty trash: the entry folder takes its ink with it. */
 export async function dropInk(root: string, id: string): Promise<void> {
-  await rm(inkFile(root, id), { force: true });
+  const file = inkFile(root, id);
+  // #fw5rrgsd: the sidecar is about to be deleted (an outside delete's stale ink): keep it as a
+  // version first. `freshHistory` calls this before `setAsideHistory`, so the version travels into
+  // the old page's set-aside history instead of the new page's.
+  const current = await readFile(file).catch(() => null);
+  if (current) {
+    await saveInkVersion(root, id, current, { force: true, reason: "trash" }).catch((error) =>
+      console.warn(`[gumply] ink history for ${id} not saved before drop:`, error),
+    );
+  }
+  await rm(file, { force: true });
 }
 
 /** A page went to the Trash: keep its ink inside that entry, so Restore brings it back. */
@@ -117,5 +133,8 @@ export async function trashInk(root: string, trashDir: string, id: string): Prom
 
 /** A page came back from the Trash (possibly at a new id): its ink comes back too. */
 export async function restoreInk(trashDir: string, root: string, from: string, to: string): Promise<void> {
-  await moveIfExists(trashInkFile(trashDir, from), inkFile(root, to));
+  const target = inkFile(root, to);
+  const stale = await readFile(target).catch(() => null);
+  if (stale) await saveInkVersion(root, to, stale, { force: true }).catch(() => undefined);
+  await moveIfExists(trashInkFile(trashDir, from), target);
 }

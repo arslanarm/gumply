@@ -2081,7 +2081,9 @@
     "ink": {
       "title": "Drawings",
       "restore": "Restore drawings",
-      "restored": "Drawings restored from the version saved {{time}}."
+      "restored": "Drawings restored from the version saved {{time}}.",
+      "strokes_one": "{{count}} stroke",
+      "strokes_other": "{{count}} strokes"
     },
     "orphans": "Earlier versions of deleted pages",
     "orphanMeta_one": "{{count}} version, the last {{time}}",

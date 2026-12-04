@@ -152,6 +152,7 @@ import {
   HISTORY_COALESCE_MS,
   HISTORY_DIR,
   historyDir,
+  INK_HISTORY_SUBDIR,
   inkHistoryDir,
   isInkVersion,
   historyKeys,
@@ -212,6 +213,8 @@ export interface HistoryItem {
   title?: string;
   /** Its folder then ("" for the top level), when it differs from now. */
   folder?: string;
+  /** #fw5rrgsd: on an ink version, how many strokes it holds. */
+  strokes?: number;
 }
 
 export interface HistoryList {
@@ -7949,6 +7952,9 @@ export class VaultStore {
       const { entries, moves } = await readHistory(historyDir(this.root, record.id));
       // #fw5rrgsd: a page's drawings have their own versions beside its own, under `<key>/ink/`.
       const inkEntries = record.kind === "page" ? (await readHistory(inkHistoryDir(this.root, record.id))).entries : [];
+      const inkItems = await Promise.all(
+        [...inkEntries].reverse().map(async (entry) => ({ ...this.historyItem(entry, record), strokes: await this.inkStrokeCount(record.id, entry) })),
+      );
       const current = await readFile(record.filePath).catch(() => null);
       const newestFirst = [...entries].reverse();
       const start = options.cursor ? newestFirst.findIndex((entry) => entry.file === options.cursor) + 1 : 0;
@@ -7958,7 +7964,7 @@ export class VaultStore {
       const more = last !== undefined && newestFirst.indexOf(last) < newestFirst.length - 1;
       return {
         items: page.map((entry) => this.historyItem(entry, record)),
-        ink: [...inkEntries].reverse().map((entry) => this.historyItem(entry, record)),
+        ink: inkItems,
         ...(more && last ? { nextCursor: last.file } : {}),
         current: { version: record.updated, sha256: current ? sha256(current) : null },
         moves,
@@ -8128,10 +8134,18 @@ export class VaultStore {
       if (!orphan) throw notFound("No such history");
       const dir = join(this.root, HISTORY_DIR, key);
       const { entries } = await readHistory(dir);
-      const entry = entries.find((item) => item.file === (file ?? orphan.newest));
-      if (!entry) throw notFound("No such version");
-      const bytes = await readFile(join(dir, entry.file));
-      const kind: PageKind = entry.file.endsWith(".canvas") ? "whiteboard" : entry.file.endsWith(".base") ? "base" : "page";
+      const inkDir = join(dir, INK_HISTORY_SUBDIR);
+      const { entries: inkEntries } = await readHistory(inkDir);
+      const requested = file ?? orphan.newest;
+      // #fw5rrgsd: `file` may be an ink version; otherwise the newest one comes along with the page.
+      const pageEntry = requested !== undefined && !isInkVersion(requested) ? entries.find((item) => item.file === requested) : entries[entries.length - 1];
+      // A named page version that no longer exists is an error, not a reason to bring back the newest.
+      if (requested !== undefined && !isInkVersion(requested) && !pageEntry) throw notFound("No such version");
+      const inkEntry = requested !== undefined && isInkVersion(requested) ? inkEntries.find((item) => item.file === requested) : inkEntries[inkEntries.length - 1];
+      if (!pageEntry && !inkEntry) throw notFound("No such version");
+      const bytes = pageEntry ? await readFile(join(dir, pageEntry.file)) : Buffer.from("", "utf8");
+      const inkBytes = inkEntry ? await readFile(join(inkDir, inkEntry.file)) : null;
+      const kind: PageKind = pageEntry?.file.endsWith(".canvas") ? "whiteboard" : pageEntry?.file.endsWith(".base") ? "base" : "page";
       const parent = parentOf(orphan.lastId);
       const folder = parent !== null && (await this.folderExists(parent)) ? parent : null;
       const name = orphan.lastId.split("/").pop() ?? orphan.lastId;
@@ -8144,7 +8158,10 @@ export class VaultStore {
       await moveHistoryDir(this.root, dir, orphan.lastId, newId, parentOf(newId) === parent ? "rename" : "move");
       await this.rebuild();
       const record = this.require(newId);
-      await saveVersion(this.root, { id: newId, ext: historyExt(kind), bytes, version: record.updated, source: "app", restoredFrom: entry.file });
+      if (pageEntry) await saveVersion(this.root, { id: newId, ext: historyExt(kind), bytes, version: record.updated, source: "app", restoredFrom: pageEntry.file });
+      if (inkBytes && kind === "page") {
+        await restoreInkBytes(this.root, newId, inkBytes).catch((error) => console.warn(`[gumply] drawings of ${key} didn't come back:`, error));
+      }
       if (kind === "base") return this.getBase(newId);
       return kind === "whiteboard" ? this.getBoard(newId) : this.get(newId);
     });
@@ -8387,12 +8404,17 @@ export class VaultStore {
     const out: HistoryOrphan[] = [];
     for (const key of await historyKeys(this.root)) {
       if (live.has(key) || trashed.has(key)) continue;
-      const { entries } = await readHistory(join(this.root, HISTORY_DIR, key));
-      const newest = entries[entries.length - 1];
-      if (!newest) continue;
+      const dir = join(this.root, HISTORY_DIR, key);
+      const { entries } = await readHistory(dir);
+      // #fw5rrgsd: a key may hold only ink versions (an outside delete's drawings kept by dropInk).
+      const inkEntries = (await readHistory(join(dir, INK_HISTORY_SUBDIR))).entries;
+      const newestPage = entries[entries.length - 1];
+      const newestInk = inkEntries[inkEntries.length - 1];
+      if (!newestPage && !newestInk) continue;
+      const newest = newestPage && (!newestInk || newestPage.at >= newestInk.at) ? newestPage : newestInk!;
       // The directory's name is the page's last id (renames move it), even when no version was saved since.
       const lastId = keyToId(key);
-      out.push({ key, lastId, title: titleFromId(lastId).replace(/\.canvas$/i, ""), lastAt: newest.at, versions: entries.length, newest: newest.file });
+      out.push({ key, lastId, title: titleFromId(lastId).replace(/\.canvas$/i, ""), lastAt: newest.at, versions: entries.length + inkEntries.length, newest: newest.file });
     }
     return out.sort((a, b) => (a.lastAt < b.lastAt ? 1 : -1));
   }
@@ -8418,6 +8440,16 @@ export class VaultStore {
       return await readFile(join(historyDir(this.root, record.id), entry.file));
     } catch {
       throw notFound("No such version");
+    }
+  }
+
+  /** #fw5rrgsd: how many strokes an ink version holds (undefined when unreadable). */
+  private async inkStrokeCount(id: PageId, entry: HistoryEntry): Promise<number | undefined> {
+    try {
+      const parsed = JSON.parse(await readFile(join(inkHistoryDir(this.root, id), entry.file), "utf8")) as { strokes?: unknown };
+      return Array.isArray(parsed.strokes) ? parsed.strokes.length : undefined;
+    } catch {
+      return undefined;
     }
   }
 

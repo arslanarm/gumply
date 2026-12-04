@@ -255,6 +255,18 @@ export async function saveVersion(root: string, input: SaveVersion, dir = histor
   return entry;
 }
 
+/** True when `strokes` are all already in the version at `entry` (or when the caller named none). */
+async function inkCovers(dir: string, entry: HistoryEntry, strokes: readonly string[] | undefined): Promise<boolean> {
+  if (!strokes) return true;
+  try {
+    const parsed = JSON.parse(await readFile(join(dir, entry.file), "utf8")) as { strokes?: Array<{ id?: unknown }> };
+    const ids = new Set((parsed.strokes ?? []).map((stroke) => String(stroke?.id)));
+    return strokes.every((id) => ids.has(id));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Keep a page's ink sidecar as a version (the bytes are the sidecar exactly,
  * `.ink`). Same key, coalescing and retention as the page's history; the ink
@@ -265,14 +277,16 @@ export async function saveInkVersion(
   root: string,
   id: string,
   bytes: Buffer,
-  options: { force?: boolean; reason?: HistoryReason; now?: Date } = {},
+  options: { force?: boolean; reason?: HistoryReason; now?: Date; strokes?: readonly string[] } = {},
 ): Promise<HistoryEntry | null> {
   const now = options.now ?? new Date();
   const dir = inkHistoryDir(root, id);
   const { entries } = await readHistory(dir);
   const newest = entries[entries.length - 1];
   if (newest && newest.sha256 === sha256(bytes) && options.reason === undefined) return null;
-  if (!options.force && newest && now.getTime() - Date.parse(newest.at) < HISTORY_COALESCE_MS) return null;
+  // Coalesce only when the recent version already holds every stroke being replaced: otherwise
+  // strokes drawn after it would exist in no version at all (a reduce has no later save to carry them).
+  if (!options.force && newest && now.getTime() - Date.parse(newest.at) < HISTORY_COALESCE_MS && (await inkCovers(dir, newest, options.strokes))) return null;
   return saveVersion(
     root,
     { id, ext: "ink", bytes, version: "", source: "app", ...(options.reason ? { reason: options.reason } : {}), now },

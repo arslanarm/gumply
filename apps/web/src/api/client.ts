@@ -881,6 +881,8 @@ export interface HistoryItem {
   title?: string;
   /** The folder then ("" = top level), when it differs. */
   folder?: string;
+  /** #fw5rrgsd: on an ink version, how many strokes it holds. */
+  strokes?: number;
 }
 
 export interface HistoryList {

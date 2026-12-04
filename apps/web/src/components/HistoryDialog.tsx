@@ -552,7 +552,10 @@ export function HistoryDialog({ target, pages, onClose, onRestored, reconnectKey
                     <ul className="history-ink-list">
                       {inkItems.map((entry) => (
                         <li key={entry.file} data-testid="history-ink-item">
-                          <span className="history-row-time">{versionTime(entry.at)}</span>
+                          <span className="history-row-time">
+                            {versionTime(entry.at)}
+                            {entry.strokes !== undefined ? ` · ${t("history.ink.strokes", { count: entry.strokes })}` : null}
+                          </span>
                           <button type="button" className="button-secondary" data-testid="history-ink-restore" disabled={busy} onClick={() => void restoreDrawings(entry)}>
                             {t("history.ink.restore")}
                           </button>
