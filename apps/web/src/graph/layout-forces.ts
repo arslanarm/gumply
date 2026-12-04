@@ -186,17 +186,24 @@ const isHeld = (node: SimNode): boolean => node.fx !== null && node.fx !== undef
  * off forever. Deliberately not scaled by alpha, so it still holds once the
  * layout's alpha has decayed and the dots are only drifting.
  */
-export function boundaryForce(radius: number | (() => number), strength: number): NodeForce {
+export function boundaryForce(
+  radius: number | (() => number),
+  strength: number,
+  center: () => { x: number; y: number } = () => ({ x: 0, y: 0 }),
+): NodeForce {
   return customForce((nodes) => {
     const limit = typeof radius === "function" ? radius() : radius;
     if (!(limit > 0)) return;
+    const middle = center();
     for (const node of nodes) {
       if (isHeld(node) || node.x === undefined || node.y === undefined) continue;
-      const distance = Math.hypot(node.x, node.y);
+      const dx = node.x - middle.x;
+      const dy = node.y - middle.y;
+      const distance = Math.hypot(dx, dy);
       if (distance <= limit) continue;
       const pull = ((distance - limit) / distance) * strength;
-      node.vx = (node.vx ?? 0) - node.x * pull;
-      node.vy = (node.vy ?? 0) - node.y * pull;
+      node.vx = (node.vx ?? 0) - dx * pull;
+      node.vy = (node.vy ?? 0) - dy * pull;
     }
   });
 }

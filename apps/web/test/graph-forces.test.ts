@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_GRAPH_FORCES, type GraphForces } from "@gumply/core";
-import { createLayout, forcesToken, forceStrengths, layoutInputFor } from "../src/graph/layout-forces";
+import { boundaryForce, createLayout, forcesToken, forceStrengths, layoutInputFor } from "../src/graph/layout-forces";
 
 /**
  * #nadk3urm: the graph panel's Forces (multipliers on Gumply's own forces, 1 =
@@ -106,6 +106,21 @@ describe("graph Forces (#nadk3urm)", () => {
     const reduced = forceStrengths(40, { local: false, width: 1200, height: 800, weightless: true, reducedMotion: true });
     expect(reduced.boundaryRadius).toBeGreaterThan(0);
     expect(reduced.driftStrength).toBe(0);
+  });
+
+  it("#5gui4ery: the boundary is fixed around the fitted view centre, not the origin", () => {
+    const node = { index: 0, x: 250, y: 0, vx: 0, vy: 0 };
+    const force = boundaryForce(100, 1, () => ({ x: 200, y: 0 }));
+    force.initialize([node]);
+    force(1);
+    // 50 units from the centre: inside the radius, so no pull at all.
+    expect(node.vx).toBe(0);
+    const outside = { index: 0, x: 350, y: 0, vx: 0, vy: 0 };
+    const pulling = boundaryForce(100, 1, () => ({ x: 200, y: 0 }));
+    pulling.initialize([outside]);
+    pulling(1);
+    // 150 from the centre: pulled back towards x=200, never towards the origin.
+    expect(outside.vx).toBeCloseTo(-50, 8);
   });
 
   it("the layout cache keeps its key at the defaults (kept layouts stay valid), and a changed force gets its own", () => {

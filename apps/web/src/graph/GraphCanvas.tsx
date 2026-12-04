@@ -549,6 +549,9 @@ export function GraphCanvas({
   const alphaCapRef = useRef(Number.POSITIVE_INFINITY);
   /** #5gui4ery: false while the canvas is off screen; the Weightless drift pauses then. */
   const onScreenRef = useRef(true);
+  /** The fitted view Weightless's boundary holds the clusters inside (graph units). */
+  const boundaryCenterRef = useRef({ x: 0, y: 0 });
+  const boundaryRadiusRef = useRef(0);
 
   /** Identity of the drawn data set; fit again when it (not just render) changes. */
   const dataKey = useMemo(
@@ -811,6 +814,13 @@ export function GraphCanvas({
       const target = fitTarget(only);
       if (!graph || !target) return;
       moveCamera(target, duration);
+      // #5gui4ery: remember the fitted view in graph units: Weightless holds its
+      // boundary there (a margin inside the canvas), fixed until the next Fit.
+      const { width, height } = sizeRef.current;
+      if (width > 0 && height > 0) {
+        boundaryCenterRef.current = { x: target.centerX, y: target.centerY };
+        boundaryRadiusRef.current = (0.8 * Math.min(width, height)) / 2 / Math.max(0.06, target.zoom);
+      }
       // The camera is "auto" again until the user moves it.
       userViewRef.current = false;
       setFitGeneration((generation) => generation + 1);
@@ -995,8 +1005,9 @@ export function GraphCanvas({
       "boundary",
       strengths.boundaryRadius > 0
         ? (boundaryForce(
-            () => Math.min(sizeRef.current.width, sizeRef.current.height) / 2 / Math.max(0.06, graph.zoom?.() ?? 1),
+            () => boundaryRadiusRef.current,
             strengths.boundaryStrength,
+            () => boundaryCenterRef.current,
           ) as never)
         : null,
     );
