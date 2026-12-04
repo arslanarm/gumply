@@ -49,6 +49,11 @@ export interface GraphSettings {
   groups: GraphGroup[];
   filters: GraphFilters;
   forces: GraphForces;
+  /**
+   * #5gui4ery: "Weightless": no pull to the centre, a weak soft boundary and a
+   * gentle drift, so the dots float. Off by default.
+   */
+  weightless: boolean;
 }
 
 export type GraphSettingsSource = "gumply" | "obsidian" | "default";
@@ -86,7 +91,14 @@ export function isDefaultGraphForces(forces: GraphForces): boolean {
   return GRAPH_FORCE_KEYS.every((key) => forces[key] === DEFAULT_GRAPH_FORCES[key]);
 }
 
-export const DEFAULT_GRAPH_SETTINGS: GraphSettings = { groups: [], filters: DEFAULT_GRAPH_FILTERS, forces: DEFAULT_GRAPH_FORCES };
+export const DEFAULT_GRAPH_WEIGHTLESS = false;
+
+export const DEFAULT_GRAPH_SETTINGS: GraphSettings = {
+  groups: [],
+  filters: DEFAULT_GRAPH_FILTERS,
+  forces: DEFAULT_GRAPH_FORCES,
+  weightless: DEFAULT_GRAPH_WEIGHTLESS,
+};
 
 const HEX = /^#[0-9a-f]{6}$/i;
 
@@ -119,6 +131,7 @@ export function normalizeGraphSettings(raw: unknown): GraphSettings {
       showOrphans: flag("showOrphans"),
     },
     forces: normalizeGraphForces(data.forces),
+    weightless: data.weightless === true,
   };
 }
 
@@ -158,6 +171,11 @@ export function mergeGraphSettings(onDisk: unknown, next: GraphSettings): Record
   // whose forces were never touched keeps its file as it was.
   if (isObject(disk.forces) || !isDefaultGraphForces(next.forces)) {
     merged.forces = { ...(isObject(disk.forces) ? disk.forces : {}), ...next.forces };
+  }
+  // #5gui4ery: like the forces, written once it's on (or already in the file),
+  // so a vault that never turned Weightless on keeps its file as it was.
+  if (typeof disk.weightless === "boolean" || next.weightless !== DEFAULT_GRAPH_WEIGHTLESS) {
+    merged.weightless = next.weightless;
   }
   return merged;
 }

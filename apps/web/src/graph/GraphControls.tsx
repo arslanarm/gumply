@@ -276,6 +276,16 @@ export function GraphControls({ settings, onChange, onClose, listMode = false, u
         </button>
         {forcesOpen ? (
           <div className="graph-panel-body">
+            <label className="graph-panel-toggle">
+              <span>{t("graph.panel.weightless")}</span>
+              <input
+                type="checkbox"
+                role="switch"
+                data-testid="graph-weightless"
+                checked={settings.weightless}
+                onChange={(event) => onChange({ ...settings, weightless: event.target.checked })}
+              />
+            </label>
             {FORCES.map((force) => (
               <ForceSlider key={force.key} name={force.key} label={force.label} value={settings.forces[force.key]} onCommit={(value) => setForce(force.key, value)} />
             ))}

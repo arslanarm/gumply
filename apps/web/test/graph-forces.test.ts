@@ -64,6 +64,9 @@ describe("graph Forces (#nadk3urm)", () => {
           centerStrengthY: before(count).center,
           linkStrength: 0.45,
           linkDistance: 52,
+          boundaryRadius: 0,
+          boundaryStrength: 0,
+          driftStrength: 0,
         });
       }
     }
@@ -81,6 +84,26 @@ describe("graph Forces (#nadk3urm)", () => {
     const { nodes, links } = twoGroups();
     const input = layoutInputFor(nodes, links, { centerId: null, width: 800, height: 600, reducedMotion: false, forces: { ...DEFAULT_GRAPH_FORCES, linkDistance: 2 } });
     expect(input.linkDistance).toBe(104);
+  });
+
+  it("#5gui4ery: Weightless has no centre force, a soft boundary and a gentle drift for small graphs", () => {
+    const { nodes, links } = twoGroups();
+    const weightless = forceStrengths(40, { local: false, width: 1200, height: 800, forces: DEFAULT_GRAPH_FORCES, weightless: true });
+    expect(weightless.centerStrengthX).toBe(0);
+    expect(weightless.centerStrengthY).toBe(0);
+    expect(weightless.boundaryRadius).toBeGreaterThan(0);
+    expect(weightless.boundaryStrength).toBeGreaterThan(0);
+    expect(weightless.driftStrength).toBeGreaterThan(0);
+    // The worker gets the same setup through layoutInputFor.
+    const input = layoutInputFor(nodes, links, { centerId: null, width: 1200, height: 800, reducedMotion: false, forces: DEFAULT_GRAPH_FORCES, weightless: true });
+    expect(input.centerStrengthX).toBe(0);
+    expect(input.centerStrengthY).toBe(0);
+    expect(input.boundaryRadius).toBeGreaterThan(0);
+    expect(input.driftStrength).toBeGreaterThan(0);
+    // Reduced motion keeps the boundary but never the drift.
+    const reduced = forceStrengths(40, { local: false, width: 1200, height: 800, weightless: true, reducedMotion: true });
+    expect(reduced.boundaryRadius).toBeGreaterThan(0);
+    expect(reduced.driftStrength).toBe(0);
   });
 
   it("the layout cache keeps its key at the defaults (kept layouts stay valid), and a changed force gets its own", () => {

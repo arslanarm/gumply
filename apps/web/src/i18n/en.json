@@ -112,6 +112,7 @@
       "removeGroup": "Remove group",
       "groupsHint": "The first matching group colours a page. Queries: tag:#work, path:Folder, file:name, words, -word to exclude, OR, ( ) to group.",
       "forces": "Forces",
+      "weightless": "Weightless (no pull to the centre)",
       "forceCenter": "Center force",
       "forceRepel": "Repel force",
       "forceLinkStrength": "Link force",

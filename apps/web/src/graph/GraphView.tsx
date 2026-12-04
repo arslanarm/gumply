@@ -493,6 +493,7 @@ export function GraphView({ highlightId, onOpenPage, onOpenFile, onCreatePage, o
               onOpenPage={openNode}
               colorOf={colorOf}
               forces={settings?.forces}
+              weightless={settings?.weightless ?? false}
               spotlight={spotlight}
               fitRequest={fitRequest}
               onLeave={() => filterRef.current?.focus()}
