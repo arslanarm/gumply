@@ -172,6 +172,17 @@ export interface RestoreResult {
   renamed: boolean;
 }
 
+/** Who asked for a page delete (the `source` in `.gumply/delete-log.jsonl`). Anything else is logged as `api`. */
+export type DeleteSource =
+  | "sidebar"
+  | "header/menu"
+  | "palette"
+  | "keyboard"
+  | "mcp"
+  | "conflict-copy"
+  | "database"
+  | "api";
+
 /** Response of `DELETE /api/pages/:id` (D11: files move to `.trash/`). */
 export interface DeletePageResult {
   trashId: string;

@@ -20,6 +20,7 @@ export type {
   BoardDocument,
   BoardUpdateResult,
   DeletePageResult,
+  DeleteSource,
   Embed,
   EmbedKind,
   GraphData,

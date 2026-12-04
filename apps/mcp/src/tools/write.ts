@@ -339,7 +339,7 @@ export function registerWriteTools(server: McpServer, ctx: WriteContext, startup
       // a same-size edit with its file time put back is a change too).
       let result;
       try {
-        result = await vault.store.remove(meta.id, { expectedUpdated, writer });
+        result = await vault.store.remove(meta.id, { expectedUpdated, writer, source: "mcp" });
       } catch (error) {
         return conflictFrom(error, meta.id);
       }

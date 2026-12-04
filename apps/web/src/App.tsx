@@ -17,6 +17,7 @@ import {
   type PropertyType,
   type TrashItem,
   type DailyNoteSettings,
+  type DeleteSource,
 } from "@gumply/core";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiRequestError, consumeNewVaultPage, fileUrl, isVaultSyncing, onLinksNotRewritten, renamedTargetFor, takeUnreachableSeen, type BaseDocument } from "./api/client.js";
@@ -132,6 +133,8 @@ interface PendingDelete {
   rows?: number;
   /** …and other files (images, PDFs…) in that folder (note b: they never go to the Trash without asking). */
   otherFiles?: number;
+  /** #2cj8pk4g: who asked, for the vault's local delete log. */
+  source?: DeleteSource;
 }
 
 interface ToastState {
@@ -2206,7 +2209,7 @@ export function App() {
   }, [applySavedPage]);
 
   const performDelete = useCallback(
-    async (id: PageId, withRows = false) => {
+    async (id: PageId, withRows = false, source: DeleteSource = "api") => {
       setActionError(null);
 
       const wasBoard = isBoardId(id);
@@ -2231,7 +2234,7 @@ export function App() {
         }
       }
       try {
-        const result = await api.deletePage(id, withRows ? { withRows: true } : {});
+        const result = await api.deletePage(id, { ...(withRows ? { withRows: true } : {}), source });
         // Only this editor: if the user opened another page while it flushed,
         // that page's pending save must not be retired. (Words typed during the
         // DELETE request are lost by the retired 404 save; the page is going.)
@@ -2339,7 +2342,7 @@ export function App() {
   }, [trashConfirm, trashRoute, navigateTrash, loadTrash]);
 
   const requestDelete = useCallback(
-    (id: PageId) => {
+    (id: PageId, source: DeleteSource = "api") => {
       const target = pages.find((item) => item.id === id);
       if (!target) return;
       // D33: a folder asks first when it holds anything (pages, boards or
@@ -2347,14 +2350,14 @@ export function App() {
       // #7prbquxu phase 4: a database with its own rows asks whether they go too (an empty one takes its folder along).
       if (target.kind === "base" && target.rowsFolder) {
         const ask = databaseDeleteAsk(pages, target);
-        if (ask === null) void performDelete(id, true);
-        else setPendingDelete({ page: target, subPages: 0, rows: ask.rows, otherFiles: ask.otherFiles });
+        if (ask === null) void performDelete(id, true, source);
+        else setPendingDelete({ page: target, subPages: 0, rows: ask.rows, otherFiles: ask.otherFiles, source });
         return;
       }
       if (target.kind === "folder") {
         const contents = folderContents(pages, id);
         if (contents.pages + contents.boards + contents.otherFiles > 0) {
-          setPendingDelete({ page: target, subPages: 0, body: folderDeleteBody(contents) });
+          setPendingDelete({ page: target, subPages: 0, body: folderDeleteBody(contents), source });
           return;
         }
       } else {
@@ -2362,11 +2365,11 @@ export function App() {
         // subtree, so count every descendant, not only the direct children.
         const subPages = deleteSubPageCount(pages, id, target.childCount);
         if (subPages > 0) {
-          setPendingDelete({ page: target, subPages });
+          setPendingDelete({ page: target, subPages, source });
           return;
         }
       }
-      void performDelete(id);
+      void performDelete(id, false, source);
     },
     [pages, performDelete],
   );
@@ -2382,7 +2385,7 @@ export function App() {
       const pending = pendingDelete;
       if (!pending) return;
       setPendingDelete(null);
-      void performDelete(pending.page.id, pending.rows !== undefined && withRows);
+      void performDelete(pending.page.id, pending.rows !== undefined && withRows, pending.source ?? "api");
     },
     [pendingDelete, performDelete],
   );
@@ -2877,7 +2880,7 @@ export function App() {
       if (openHistoryMeta) setHistoryTarget(openHistoryMeta);
     },
     "page.delete": () => {
-      if (commandPage) requestDelete(commandPage.id);
+      if (commandPage) requestDelete(commandPage.id, "palette");
     },
     "new.page": () => void handleCreate(null),
     "new.board": () => setGalleryParent({ parentId: null }),
@@ -3055,7 +3058,7 @@ export function App() {
           onOpen={handleOpen}
           onCreate={(parentId) => void handleCreate(parentId)}
           onRename={handleRename}
-          onDelete={requestDelete}
+          onDelete={(id, source) => requestDelete(id, source ?? "sidebar")}
           onMove={(id, parentId) => void handleMove(id, parentId)}
           onStartMove={startMove}
           onDuplicate={(id) => void handleDuplicate(id)}
@@ -3248,7 +3251,7 @@ export function App() {
                     page={page}
                     autoFocusTitle={autoFocusTitle}
                     onRename={(title) => handleRename(page.id, title).then(() => undefined)}
-                    onDelete={() => requestDelete(page.id)}
+                    onDelete={() => requestDelete(page.id, "header/menu")}
                     onStartBody={() => document.querySelector<HTMLElement>('[data-testid="base-view"] button')?.focus()}
                     editTitleOnOpen={editTitleId === page.id}
                     focusTitleSignal={titleFocusSignal}
@@ -3281,7 +3284,7 @@ export function App() {
                     onToggleOutline={() => toggleRightPanel("outline")}
                     onRename={(title) => handleRename(page.id, title).then(() => undefined)}
                     onSetIcon={handleSetIcon}
-                    onDelete={() => requestDelete(page.id)}
+                    onDelete={() => requestDelete(page.id, "header/menu")}
                     onStartBody={() => document.querySelector<HTMLElement>('[data-testid="board"]')?.focus()}
                     editTitleOnOpen={editTitleId === page.id}
                     focusTitleSignal={titleFocusSignal}
@@ -3340,7 +3343,7 @@ export function App() {
                     onToggleOutline={() => toggleRightPanel("outline")}
                     onRename={(title) => handleRename(page.id, title).then(() => undefined)}
                     onSetIcon={handleSetIcon}
-                    onDelete={() => requestDelete(page.id)}
+                    onDelete={() => requestDelete(page.id, "header/menu")}
                     onStartBody={handleStartBody}
                     // A duplicate opens with its title selected (#ux5cukze).
                     editTitleOnOpen={editTitleId === page.id ? true : undefined}

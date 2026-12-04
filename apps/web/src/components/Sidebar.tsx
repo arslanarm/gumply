@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import type { PageId, PageMeta } from "@gumply/core";
+import type { DeleteSource, PageId, PageMeta } from "@gumply/core";
 import { preloadGallery, preloadGraph } from "../lazy-parts.js";
 import { buildPageTree, canMovePage, pageTrail, shareTree, sidebarSelection, type PageTreeNode } from "../lib/tree.js";
 import { createRowStateStore } from "./sidebar-row-state.js";
@@ -33,7 +33,7 @@ export interface SidebarProps {
   onCreateDatabase?: (parentId: PageId | null) => void;
   /** Resolves the renamed page's id (it follows the title, D20), or null if refused. */
   onRename: (id: PageId, title: string) => Promise<PageId | null>;
-  onDelete: (id: PageId) => void;
+  onDelete: (id: PageId, source?: DeleteSource) => void;
   onMove: (id: PageId, parentId: PageId | null) => void;
   onStartMove: (id: PageId) => void;
   /** ⋯ → Duplicate and Copy link (#ux5cukze). */
@@ -405,7 +405,7 @@ export function Sidebar(props: SidebarProps) {
         latest.current.onCreateBase?.(id);
       },
       onToggleRows: (id: PageId, shown: boolean) => latest.current.onToggleRows?.(id, shown),
-      onDelete: (id: PageId) => latest.current.onDelete(id),
+      onDelete: (id: PageId, source?: DeleteSource) => latest.current.onDelete(id, source),
       onToggle: (id: PageId) => latest.current.toggle(id),
       onStartMove: (id: PageId) => latest.current.onStartMove(id),
       onDuplicate: (id: PageId) => latest.current.onDuplicate(id),

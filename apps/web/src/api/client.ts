@@ -42,6 +42,7 @@ import type {
   ConflictResolveInput,
   ConflictResolveResult,
   ConflictsList,
+  DeleteSource,
   GalleryResponse,
 } from "@gumply/core";
 import { expandGraphLinks, type IndexedGraphData } from "@gumply/core";
@@ -562,10 +563,15 @@ export const api = {
     ),
 
   /** `withRows` (#7prbquxu phase 4): a database takes its own rows folder to the Trash with it, as one item. */
-  deletePage: (id: PageId, options: { withRows?: boolean } = {}): Promise<DeletePageResult> =>
+  deletePage: (id: PageId, options: { withRows?: boolean; source?: DeleteSource } = {}): Promise<DeletePageResult> =>
     mutate(async () => {
+      const query = new URLSearchParams();
+      if (options.withRows) query.set("withRows", "1");
+      // #2cj8pk4g: who asked (sidebar, header/menu, palette…), recorded in the vault's local delete log.
+      if (options.source) query.set("source", options.source);
+      const search = query.toString();
       const result = await request<{ trashId?: string; deleted?: PageId[] } | undefined>(
-        `${pagePath(id)}${options.withRows ? "?withRows=1" : ""}`,
+        `${pagePath(id)}${search ? `?${search}` : ""}`,
         { method: "DELETE" },
       );
       if (!result) return { trashId: null, deleted: [id] };

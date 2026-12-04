@@ -307,3 +307,38 @@ test('#g2zntfs8 review: a failed save blocks the delete instead of trashing olde
   await entry.getByRole('button', { name: /E1Blocked/ }).first().click();
   await expect(page.getByTestId('trashed-page').locator('.ProseMirror')).toContainText('Unsaved-kept.');
 });
+
+// #2cj8pk4g: a "my note vanished" report can be answered from the vault's local delete log.
+test('#2cj8pk4g: a sidebar delete is recorded in .gumply/delete-log.jsonl', async ({ page, vault }) => {
+  const [note] = await vault.seed([{ title: 'Sidebar delete log' }]);
+  await page.goto(`/#/${note.id}`);
+  const row = page.getByTestId(`page-item-${note.id}`);
+  await row.hover();
+  await page.getByTestId(`page-menu-button-${note.id}`).click();
+  await page.getByTestId(`delete-page-${note.id}`).click();
+  await expect(row).toHaveCount(0);
+
+  const log = path.join(E2E_VAULT, '.gumply', 'delete-log.jsonl');
+  await expect
+    .poll(
+      () => {
+        try {
+          return readFileSync(log, 'utf8');
+        } catch {
+          return '';
+        }
+      },
+      { timeout: 10_000 },
+    )
+    .toContain(`"id":"${note.id}"`);
+
+  const line = readFileSync(log, 'utf8')
+    .trim()
+    .split('\n')
+    .map((value) => JSON.parse(value) as { id: string; file: string; trashId: string; source: string })
+    .filter((entry) => entry.id === note.id)
+    .at(-1);
+  expect(line?.source).toBe('sidebar');
+  expect(line?.file).toBe(`${note.id}.md`);
+  expect(line?.trashId).toBeTruthy();
+});

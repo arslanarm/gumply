@@ -1,6 +1,6 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { PageId, PageMeta } from "@gumply/core";
+import type { DeleteSource, PageId, PageMeta } from "@gumply/core";
 import { BOARD_DRAG_MIME } from "../board/constants.js";
 import { isBoard, vaultPathOf } from "../lib/boards.js";
 import { isBase } from "../lib/bases.js";
@@ -33,7 +33,7 @@ export interface PageItemProps {
   onToggleRows?: (baseId: PageId, shown: boolean) => void;
   /** "Add database view inside" (D34). */
   onCreateBaseChild?: (id: PageId) => void;
-  onDelete: (id: PageId) => void;
+  onDelete: (id: PageId, source?: DeleteSource) => void;
   onToggle: (id: PageId) => void;
   onStartMove: (id: PageId) => void;
   onDuplicate: (id: PageId) => void;
@@ -234,7 +234,7 @@ function PageItemRow(props: PageItemProps) {
       "page.export-board": props.onExportBoard ? () => props.onExportBoard?.(page.id) : undefined,
       "page.history": props.onShowHistory ? () => props.onShowHistory?.(page.id) : undefined,
       "page.show-rows": props.onToggleRows ? () => props.onToggleRows?.(page.id, !page.showRows) : undefined,
-      "page.delete": () => props.onDelete(page.id),
+      "page.delete": () => props.onDelete(page.id, menu?.focus ? "keyboard" : "sidebar"),
     };
 
     // Notion-style groups, separated by a line (#sjts42ue): edit, add inside,

@@ -246,6 +246,7 @@ const HISTORY_SESSION_MS = 10 * 60_000;
 import { PropertyTypesStore, readRawProperties, rewritePropertyLinks, typedProperties, type RawProperty } from "./properties.js";
 import { readDailySettings, readTemplateSettings } from "./note-settings.js";
 import { sweepTempFiles, tempPathBeside, writeAtomic } from "./temp-files.js";
+import { appendDeleteLog, deleteSource } from "./delete-log.js";
 import { RenameJournal, RESUME_ANY_AFTER_MS, type PendingRename } from "./rename-journal.js";
 import { fixedInstanceId, type InstanceId } from "./instance-id.js";
 import {
@@ -3136,7 +3137,7 @@ export class VaultStore {
   }
 
   /** `withRows` (#7prbquxu phase 4): a database that owns its rows folder takes it to the Trash too, as one item. */
-  async remove(id: PageId, options: { withRows?: boolean; expectedUpdated?: string; writer?: string } = {}): Promise<DeletePageResult> {
+  async remove(id: PageId, options: { withRows?: boolean; expectedUpdated?: string; writer?: string; source?: string } = {}): Promise<DeletePageResult> {
     await this.renameSettled(this.resolveId(id));
     return this.enqueue(async () => {
       const resolved = this.resolveId(id);
@@ -3149,8 +3150,18 @@ export class VaultStore {
           throw conflict("This page changed on disk.");
         }
       }
-      return options.withRows ? this.removeWithRowsNow(resolved) : this.removeNow(resolved);
+      const before = this.pages.get(resolved);
+      const file = before ? relative(this.root, before.filePath).split(sep).join("/") : resolved;
+      const result = options.withRows ? await this.removeWithRowsNow(resolved) : await this.removeNow(resolved);
+      await this.logDelete(resolved, file, result.trashId, options.source);
+      return result;
     });
+  }
+
+  /** #2cj8pk4g: one best-effort line per Trash action in `.gumply/delete-log.jsonl`; never fails the delete. */
+  private async logDelete(id: PageId, file: string, trashId: string, source?: string): Promise<void> {
+    if (!trashId) return;
+    await appendDeleteLog(this.root, { id, file, trashId, source: deleteSource(source) });
   }
 
   /**
@@ -3340,6 +3351,7 @@ export class VaultStore {
       this.pages.delete(record.id);
       this.forgetSessionBytes(record.id);
     }
+    await this.logDelete(folder, folder, trashId, "database");
     return trashId;
   }
 
@@ -4605,7 +4617,8 @@ export class VaultStore {
           continue;
         }
         this.markOwnWrite(record.filePath);
-        await this.removeNow(row.id);
+        const removed = await this.removeNow(row.id);
+        await this.logDelete(row.id, relative(this.root, record.filePath).split(sep).join("/"), removed.trashId, "database");
         inTrash += 1;
       } catch (error) {
         if (!(error instanceof VaultError)) console.warn(`[gumply] database paste: removing the new row ${row.id} failed:`, error);
@@ -8226,6 +8239,7 @@ export class VaultStore {
           await saveVersion(this.root, { id: original.id, ext: extOf(original), bytes: await readFile(copy.filePath), version: copy.updated, source: "external", reason: "conflict", client });
         }
         const removed = await this.removeNow(copy.id);
+        await this.logDelete(copy.id, relative(this.root, copy.filePath).split(sep).join("/"), removed.trashId, "conflict-copy");
         return { keep, ...(original ? { page: this.metaFor(original.id) } : {}), trashId: removed.trashId };
       }
 
@@ -8246,6 +8260,7 @@ export class VaultStore {
           }
         }
         const removed = await this.removeNow(copy.id);
+        await this.logDelete(copy.id, relative(this.root, copy.filePath).split(sep).join("/"), removed.trashId, "conflict-copy");
         this.reindexAll();
         return { keep, page: this.metaFor(original.id), trashId: removed.trashId, ...(beforeVersion ? { beforeVersion } : {}) };
       }

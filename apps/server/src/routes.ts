@@ -266,7 +266,11 @@ export function createApiRoutes(store: VaultStore): Hono {
 
   api.delete("/pages/:id", async (c) => {
     // #7prbquxu phase 4: ?withRows=1 takes a database's own rows folder to the Trash with it, as one item.
-    const result = await store.remove(c.req.param("id"), { withRows: c.req.query("withRows") === "1" });
+    // #2cj8pk4g: ?source= names who asked (sidebar, palette, mcp…), logged in `.gumply/delete-log.jsonl`.
+    const result = await store.remove(c.req.param("id"), {
+      withRows: c.req.query("withRows") === "1",
+      source: c.req.query("source"),
+    });
     return c.json<DeletePageResult>(result);
   });
 
