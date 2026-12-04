@@ -133,6 +133,7 @@ describe("graph settings", () => {
       groups: [{ query: "tag:#a", color: "#aabbcc" }],
       filters: { search: "x", showTags: false, showAttachments: false, hideUnresolved: false, showOrphans: false },
       forces: { center: 1, repel: 1, linkStrength: 1, linkDistance: 1 },
+      weightless: false,
     });
     const many = normalizeGraphSettings({ groups: Array.from({ length: 80 }, () => ({ query: "q".repeat(900), color: "#000000" })) });
     expect(many.groups).toHaveLength(50);
@@ -170,6 +171,7 @@ describe("graph settings", () => {
       ],
       filters: { search: "path:Projects", showTags: true, showAttachments: false, hideUnresolved: true, showOrphans: false },
       forces: { center: 1, repel: 1, linkStrength: 1, linkDistance: 1 },
+      weightless: false,
     });
   });
 
@@ -191,8 +193,17 @@ describe("graph settings", () => {
     }
   });
 
+  it("#5gui4ery: Weightless is saved once it's on (or already in the file), and normalises to off", () => {
+    expect(normalizeGraphSettings({ weightless: "yes" }).weightless).toBe(false);
+    expect(normalizeGraphSettings({ weightless: true }).weightless).toBe(true);
+    const base = { groups: [], filters: DEFAULT_GRAPH_SETTINGS.filters, forces: DEFAULT_GRAPH_FORCES };
+    expect(mergeGraphSettings({ zoom: 1 }, { ...base, weightless: false })).not.toHaveProperty("weightless");
+    expect(mergeGraphSettings({}, { ...base, weightless: true }).weightless).toBe(true);
+    expect(mergeGraphSettings({ weightless: false }, { ...base, weightless: false }).weightless).toBe(false);
+  });
+
   it("#nadk3urm: a save writes `forces` only once they're changed or already in the file, keeping unknown keys", () => {
-    const base = { groups: [], filters: DEFAULT_GRAPH_SETTINGS.filters };
+    const base = { groups: [], filters: DEFAULT_GRAPH_SETTINGS.filters, weightless: false };
     expect(mergeGraphSettings({ zoom: 1 }, { ...base, forces: DEFAULT_GRAPH_FORCES })).not.toHaveProperty("forces");
     expect(mergeGraphSettings({}, { ...base, forces: { ...DEFAULT_GRAPH_FORCES, center: 0 } }).forces).toEqual({ ...DEFAULT_GRAPH_FORCES, center: 0 });
     expect(mergeGraphSettings({ forces: { center: 0, gravity: 2 } }, { ...base, forces: DEFAULT_GRAPH_FORCES }).forces).toEqual({ ...DEFAULT_GRAPH_FORCES, gravity: 2 });

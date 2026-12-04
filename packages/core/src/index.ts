@@ -282,6 +282,7 @@ export {
   mergeGraphSettings,
   obsidianColor,
   DEFAULT_GRAPH_FORCES,
+  DEFAULT_GRAPH_WEIGHTLESS,
   GRAPH_FORCE_KEYS,
   GRAPH_FORCE_RANGES,
   isDefaultGraphForces,

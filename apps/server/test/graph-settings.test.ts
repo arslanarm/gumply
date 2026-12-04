@@ -44,8 +44,21 @@ describe("GET/PUT /api/graph/settings", () => {
       groups: [],
       filters: { search: "", showTags: false, showAttachments: false, hideUnresolved: false, showOrphans: true },
       forces: { center: 1, repel: 1, linkStrength: 1, linkDistance: 1 },
+      weightless: false,
       source: "default",
     });
+  });
+
+  it("#5gui4ery: Weightless is saved with the settings and kept after a reload", async () => {
+    const { app, dir } = await vault({ ".gumply/graph.json": JSON.stringify({ groups: [], filters: {} }) });
+    const put = await jsonRequest(app, "PUT", "/api/graph/settings", { groups: [], filters: {}, weightless: true });
+    expect(put.status).toBe(200);
+    expect(await put.json()).toMatchObject({ weightless: true });
+    expect((JSON.parse(await readFile(join(dir, ".gumply", "graph.json"), "utf8")) as Record<string, unknown>).weightless).toBe(true);
+    expect((await getJson<GraphSettingsResponse>(app, "/api/graph/settings")).weightless).toBe(true);
+    // A non-boolean is off, like any other bad value.
+    const off = await jsonRequest(app, "PUT", "/api/graph/settings", { groups: [], filters: {}, weightless: "yes" });
+    expect(await off.json()).toMatchObject({ weightless: false });
   });
 
   it("#nadk3urm: forces are saved once changed, clamped, kept with unknown keys; untouched forces add nothing to the file", async () => {

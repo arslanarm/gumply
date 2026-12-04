@@ -15,6 +15,13 @@ import { forceLink, forceManyBody, forceSimulation, forceX, forceY } from "d3-fo
 export const LAYOUT_WORKER_THRESHOLD = 1500;
 
 /**
+ * #5gui4ery: above this many nodes Weightless keeps the soft boundary but not
+ * the continuous drift: ticking thousands of nodes every frame would cost more
+ * CPU than the float is worth.
+ */
+export const DRIFT_MAX_NODES = 600;
+
+/**
  * Up to this many nodes the worker streams positions as it goes. Above it
  * (@lead, #g95wkd9y), every repaint costs ~2 s on a slow laptop, so the graph
  * is drawn once, when it has settled: the page stays responsive meanwhile,
@@ -66,11 +73,17 @@ export interface LayoutInput {
    */
   fixed?: Uint8Array;
   chargeStrength: number;
+  /** The charge's reach (#5gui4ery: shorter while Weightless, so clusters stop pushing once apart). */
+  chargeDistanceMax: number;
   centerStrengthX: number;
   centerStrengthY: number;
   /** A link's spring and resting length (#nadk3urm: with the Forces applied). */
   linkStrength: number;
   linkDistance: number;
+  /** #5gui4ery: Weightless's soft boundary (0 = none) and gentle drift (0 = none). */
+  boundaryRadius: number;
+  boundaryStrength: number;
+  driftStrength: number;
   reducedMotion: boolean;
   /** Post positions as the layout runs (else only progress, then the settled layout). */
   stream: boolean;
@@ -88,10 +101,16 @@ export function forcesToken(forces: GraphForces | undefined): string {
 
 export interface ForceStrengths {
   chargeStrength: number;
+  /** The charge's reach (#5gui4ery: shorter while Weightless, so clusters stop pushing once apart). */
+  chargeDistanceMax: number;
   centerStrengthX: number;
   centerStrengthY: number;
   linkStrength: number;
   linkDistance: number;
+  /** #5gui4ery: Weightless's soft boundary (0 = none), and its gentle drift (0 = none). */
+  boundaryRadius: number;
+  boundaryStrength: number;
+  driftStrength: number;
 }
 
 /**
@@ -102,24 +121,43 @@ export interface ForceStrengths {
  */
 export function forceStrengths(
   count: number,
-  options: { local: boolean; width: number; height: number; forces?: GraphForces },
+  options: {
+    local: boolean;
+    width: number;
+    height: number;
+    forces?: GraphForces;
+    weightless?: boolean;
+    reducedMotion?: boolean;
+    /** #5gui4ery: the visible area in graph units, so the boundary keeps the picture in view (else size-based). */
+    boundaryRadius?: number;
+  },
 ): ForceStrengths {
   const forces = options.forces ?? DEFAULT_GRAPH_FORCES;
   const chargeStrength = (-60 - Math.min(180, count * 0.6)) * forces.repel;
   // Small vaults need a firmer centring pull; big vaults stay airy.
-  const center = (count <= 12 ? 0.22 : count <= 60 ? 0.16 : 0.12) * forces.center;
+  const center = options.weightless ? 0 : (count <= 12 ? 0.22 : count <= 60 ? 0.16 : 0.12) * forces.center;
   let stretchX = 1;
   // Local graph: shape the layout like the (tall, narrow) panel (#z5abndiz).
   if (options.local && count >= 5) {
     const aspect = Math.min(2.5, Math.max(0.5, options.height / Math.max(1, options.width)));
     stretchX = aspect ** 0.35;
   }
+  // #5gui4ery: Weightless has no centre pull; a very weak boundary beyond a
+  // radius keeps unconnected pieces from drifting off forever, and small
+  // graphs get the gentle drift. Reduced motion keeps the boundary, never the drift.
+  const weightless = options.weightless === true;
+  const boundaryRadius = !weightless ? 0 : (options.boundaryRadius ?? Math.min(8000, 400 + Math.sqrt(count) * 160));
+  const driftStrength = weightless && !options.reducedMotion && count <= DRIFT_MAX_NODES ? 0.24 : 0;
   return {
     chargeStrength,
+    chargeDistanceMax: weightless ? 600 : LAYOUT_SETTINGS.chargeDistanceMax,
     centerStrengthX: center * stretchX,
     centerStrengthY: center / stretchX,
     linkStrength: LAYOUT_SETTINGS.linkStrength * forces.linkStrength,
     linkDistance: LAYOUT_SETTINGS.linkDistance * forces.linkDistance,
+    boundaryRadius,
+    boundaryStrength: weightless ? 0.2 : 0,
+    driftStrength,
   };
 }
 
@@ -131,6 +169,88 @@ interface SimNode {
   vy?: number;
   fx?: number | null;
   fy?: number | null;
+}
+
+/** A custom d3 force: called with alpha every tick, and given the nodes once. */
+export type NodeForce = ((alpha: number) => void) & { initialize(nodes: SimNode[]): void };
+
+function customForce(tick: (nodes: SimNode[]) => void): NodeForce {
+  let nodes: SimNode[] = [];
+  const force: NodeForce = () => tick(nodes);
+  force.initialize = (next) => {
+    nodes = next;
+  };
+  return force;
+}
+
+const isHeld = (node: SimNode): boolean => node.fx !== null && node.fx !== undefined && node.fy !== null && node.fy !== undefined;
+
+/**
+ * #5gui4ery: Weightless's soft boundary: beyond `radius`, a very weak pull
+ * back towards the origin keeps unconnected clusters and orphans from drifting
+ * off forever. Deliberately not scaled by alpha, so it still holds once the
+ * layout's alpha has decayed and the dots are only drifting.
+ */
+export function boundaryForce(
+  radius: number | (() => number),
+  strength: number,
+  center: () => { x: number; y: number } = () => ({ x: 0, y: 0 }),
+): NodeForce {
+  return customForce((nodes) => {
+    const limit = typeof radius === "function" ? radius() : radius;
+    if (!(limit > 0)) return;
+    const middle = center();
+    // #5gui4ery: a soft ramp, not a wall: nothing inside 65 % of the radius,
+    // then a smooth increase so clusters settle short of the edge instead of
+    // flattening against it.
+    const inner = limit * 0.65;
+    for (const node of nodes) {
+      if (isHeld(node) || node.x === undefined || node.y === undefined) continue;
+      const dx = node.x - middle.x;
+      const dy = node.y - middle.y;
+      const distance = Math.hypot(dx, dy);
+      if (distance <= inner) continue;
+      const t = Math.min(1, (distance - inner) / (limit - inner));
+      const ramp = t * t * (3 - 2 * t);
+      const pull = strength * ramp * Math.max(1, distance / limit);
+      node.vx = (node.vx ?? 0) - dx * (pull / distance);
+      node.vy = (node.vy ?? 0) - dy * (pull / distance);
+    }
+  });
+}
+
+/**
+ * #5gui4ery: the gentle drift: every free node gets a small persistent
+ * velocity that slowly turns, so the dots float instead of jittering. Also not
+ * scaled by alpha, so it keeps going after the layout has cooled; pinned pages
+ * (fx/fy) are left exactly where the user put them.
+ */
+export function driftForce(strength: number, active: () => boolean = () => true, intensity: () => number = () => 1): NodeForce {
+  const headings = new WeakMap<SimNode, { vx: number; vy: number }>();
+  return customForce((nodes) => {
+    if (!active()) return;
+    const scale = intensity();
+    if (scale <= 0) return;
+    for (const node of nodes) {
+      if (isHeld(node) || node.x === undefined || node.y === undefined) continue;
+      let heading = headings.get(node);
+      if (!heading) {
+        const angle = Math.random() * Math.PI * 2;
+        heading = { vx: Math.cos(angle) * strength, vy: Math.sin(angle) * strength };
+        headings.set(node, heading);
+      } else {
+        // A slow random turn keeps the float from becoming a straight line.
+        const turn = (Math.random() - 0.5) * 0.12;
+        const cos = Math.cos(turn);
+        const sin = Math.sin(turn);
+        const vx = heading.vx * cos - heading.vy * sin;
+        heading.vy = heading.vx * sin + heading.vy * cos;
+        heading.vx = vx;
+      }
+      node.vx = (node.vx ?? 0) + heading.vx * scale;
+      node.vy = (node.vy ?? 0) + heading.vy * scale;
+    }
+  });
 }
 
 /** A running layout: `tick()` advances one step and says whether it has settled. */
@@ -180,9 +300,13 @@ export function createLayout(input: LayoutInput): Layout {
     .alphaDecay(input.reducedMotion ? s.alphaDecayReduced : s.alphaDecay)
     .velocityDecay(s.velocityDecay)
     .force("link", forceLink(links).id((node: SimNode) => node.index).distance(input.linkDistance).strength(input.linkStrength))
-    .force("charge", forceManyBody().strength(input.chargeStrength).distanceMax(s.chargeDistanceMax).theta(chargeTheta(count)))
-    .force("x", forceX(0).strength(input.centerStrengthX))
-    .force("y", forceY(0).strength(input.centerStrengthY));
+    .force("charge", forceManyBody().strength(input.chargeStrength).distanceMax(input.chargeDistanceMax).theta(chargeTheta(count)));
+  // #5gui4ery: Weightless has no centre force at all (and no x/y force object);
+  // a soft boundary replaces it, and the drift keeps small graphs floating.
+  if (input.centerStrengthX !== 0) simulation.force("x", forceX(0).strength(input.centerStrengthX));
+  if (input.centerStrengthY !== 0) simulation.force("y", forceY(0).strength(input.centerStrengthY));
+  if (input.boundaryRadius > 0) simulation.force("boundary", boundaryForce(input.boundaryRadius, input.boundaryStrength) as never);
+  if (input.driftStrength > 0) simulation.force("drift", driftForce(input.driftStrength) as never);
   const maxTicks = input.reducedMotion ? s.maxTicksReduced : s.maxTicks;
   let ticks = 0;
   return {
@@ -219,7 +343,15 @@ export function createLayout(input: LayoutInput): Layout {
 export function layoutInputFor(
   nodes: ReadonlyArray<{ id: string; x?: number; y?: number; fx?: number | null; fy?: number | null }>,
   links: ReadonlyArray<{ source: string; target: string }>,
-  options: { centerId: string | null; width: number; height: number; reducedMotion: boolean; forces?: GraphForces },
+  options: {
+    centerId: string | null;
+    width: number;
+    height: number;
+    reducedMotion: boolean;
+    forces?: GraphForces;
+    weightless?: boolean;
+    boundaryRadius?: number;
+  },
 ): LayoutInput {
   const index = new Map<string, number>();
   const x = new Float32Array(nodes.length);
@@ -251,7 +383,15 @@ export function layoutInputFor(
     links: pairs.subarray(0, used),
     pinned: options.centerId === null ? -1 : (index.get(options.centerId) ?? -1),
     ...(fixed ? { fixed } : {}),
-    ...forceStrengths(nodes.length, { local: options.centerId !== null, width: options.width, height: options.height, forces: options.forces }),
+    ...forceStrengths(nodes.length, {
+      local: options.centerId !== null,
+      width: options.width,
+      height: options.height,
+      forces: options.forces,
+      weightless: options.weightless,
+      reducedMotion: options.reducedMotion,
+      boundaryRadius: options.boundaryRadius,
+    }),
     reducedMotion: options.reducedMotion,
     stream: streamsPositions(nodes.length, options.reducedMotion),
   };

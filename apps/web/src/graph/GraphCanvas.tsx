@@ -25,6 +25,7 @@ import {
   DRAG_THRESHOLD_PX,
   capAlpha,
   fitZoom,
+  floorAlpha,
   pickNode,
   visibleBounds,
   type AlphaForce,
@@ -34,7 +35,7 @@ import {
   nearestInDirection,
 } from "./graph-interaction.js";
 import { emojiNodeSize, emojiSprite, normaliseIcon } from "./emoji-sprites.js";
-import { engineTicks, forcesToken, forceStrengths, LAYOUT_SETTINGS, layoutInputFor, STREAM_MAX_NODES } from "./layout-forces.js";
+import { boundaryForce, DRIFT_MAX_NODES, driftForce, engineTicks, forcesToken, forceStrengths, LAYOUT_SETTINGS, layoutInputFor, STREAM_MAX_NODES } from "./layout-forces.js";
 import { ghostStrokeWidth, linkWidthFor, restingLinkWidth } from "./link-width.js";
 import { buildLinkIndex, GHOST_LINK_DASH, linkColorFor, linkDashFor, linkLayerData, linkLayerKey, linkLayerStyle, linksWithin, paintRestingLinks, visibleGraphRect, type LayerLink, type LinkIndex } from "./link-layer.js";
 import { startLayout } from "./layout-client.js";
@@ -53,6 +54,17 @@ import { layoutKey } from "../lib/shortcuts.js";
 
 /** N6 B (#9x4duwmg): how long after the last camera change of a big graph its links come back. */
 export const GESTURE_IDLE_MS = 150;
+
+/**
+ * #5gui4ery: the Weightless drift ticks and paints ~20 fps after the first
+ * layout (still ~2.6 px/s because the drift force scales up to match), and
+ * after this warm-up, so the layout itself still settles at full rate.
+ */
+export const DRIFT_TICK_MS = 50;
+export const DRIFT_WARMUP_MS = 4000;
+const DRIFT_SETTLED_RATE = 60 / (1000 / DRIFT_TICK_MS);
+/** #5gui4ery: the least alpha the link and charge forces see while drifting, so clusters hold together. */
+export const STRUCTURE_ALPHA_FLOOR = 0.05;
 
 export type CanvasNode = GraphNode | GhostNode;
 
@@ -85,6 +97,11 @@ export interface GraphCanvasProps {
    * Absent: the defaults. A change re-arranges the graph.
    */
   forces?: GraphForces;
+  /**
+   * #5gui4ery: "Weightless": no centre pull, a soft boundary and a gentle
+   * drift (unless reduced motion is on). Absent: off.
+   */
+  weightless?: boolean;
   /**
    * #yy347xgi (4): a search shown in context ("Show the rest"): these ids are the matches; every other node, its
    * label and its links are drawn dimmed, as hover dims. Keep it stable (memoised): it's part of the link picture's key.
@@ -377,6 +394,7 @@ export function GraphCanvas({
   onLeave,
   colorOf,
   forces,
+  weightless = false,
   spotlight = null,
   fitRequest = null,
   pins = null,
@@ -392,7 +410,7 @@ export function GraphCanvas({
   const fitTimer = useRef<number | null>(null);
   const size = useElementSize(containerRef);
   /** #nadk3urm: the effects re-run when a force changes, not when a new object has the same values. */
-  const forcesKey = forcesToken(forces);
+  const forcesKey = `${forcesToken(forces)}${weightless ? "|weightless" : ""}`;
   const pinsRef = useRef(pins);
   pinsRef.current = pins;
   const pinOnDropRef = useRef(pinOnDrop);
@@ -436,6 +454,14 @@ export function GraphCanvas({
    * off); small ones keep force-graph's engine, unchanged.
    */
   const engine = engineTicks(nodes.length, reducedMotion);
+  /** #5gui4ery: a small Weightless graph keeps drifting, so its engine never stops on purpose. */
+  const continuousDrift = weightless && !reducedMotion && nodes.length > 0 && nodes.length <= DRIFT_MAX_NODES && !engine.worker;
+  const continuousDriftRef = useRef(continuousDrift);
+  continuousDriftRef.current = continuousDrift;
+  /** When the current drift began (its warm-up runs at full rate) and the throttle's timer. */
+  const driftSinceRef = useRef(0);
+  const driftTimerRef = useRef<number | null>(null);
+  const driftThrottleRef = useRef(false);
   /** Bumped when the worker sends positions: requests a redraw. */
   const [layoutFrame, setLayoutFrame] = useState(0);
   /** A big graph being laid out without streaming: its progress (0–1), else null. */
@@ -521,12 +547,73 @@ export function GraphCanvas({
   const userViewRef = useRef(false);
   /** Highest alpha the forces see (see `capAlpha`); lowered while dragging. */
   const alphaCapRef = useRef(Number.POSITIVE_INFINITY);
+  /** #5gui4ery: false while the canvas is off screen; the Weightless drift pauses then. */
+  const onScreenRef = useRef(true);
+  /** The fitted view Weightless's boundary holds the clusters inside (graph units). */
+  const boundaryCenterRef = useRef({ x: 0, y: 0 });
+  const boundaryRadiusRef = useRef(0);
 
   /** Identity of the drawn data set; fit again when it (not just render) changes. */
   const dataKey = useMemo(
     () => `${nodes.map((node) => node.id).join("\u0000")}|${links.length}`,
     [nodes, links],
   );
+
+  // #5gui4ery: a drift nobody can see still costs CPU, so it pauses while the
+  // canvas is off screen (the tab-hidden case is checked when the force ticks).
+  useEffect(() => {
+    const element = containerRef.current;
+    if (!element || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver((entries) => {
+      const visible = entries.some((entry) => entry.isIntersecting);
+      onScreenRef.current = visible;
+      if (!continuousDriftRef.current) return;
+      if (visible) graphRef.current?.resumeAnimation();
+      else graphRef.current?.pauseAnimation();
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  // The warm-up clock; turning Weightless off stops the throttle and its paused animation.
+  useEffect(() => {
+    if (continuousDrift) {
+      driftSinceRef.current = performance.now();
+      return;
+    }
+    if (driftTimerRef.current !== null) window.clearTimeout(driftTimerRef.current);
+    driftTimerRef.current = null;
+    driftThrottleRef.current = false;
+    graphRef.current?.resumeAnimation();
+  }, [continuousDrift]);
+  useEffect(
+    () => () => {
+      if (driftTimerRef.current !== null) window.clearTimeout(driftTimerRef.current);
+    },
+    [],
+  );
+
+  /** #5gui4ery: after settling, tick and paint the drift at ~20 fps (the force scales up to match). */
+  const onEngineTick = useCallback(() => {
+    if (!continuousDriftRef.current || driftTimerRef.current !== null || driftThrottleRef.current) return;
+    if (!onScreenRef.current || document.hidden) return;
+    if (alphaCapRef.current !== Number.POSITIVE_INFINITY) return; // a drag is settling: full rate
+    if (performance.now() - driftSinceRef.current < DRIFT_WARMUP_MS) return;
+    const graph = graphRef.current;
+    if (!graph) return;
+    // Pause once this frame has scheduled its next rAF; resume for the next drift step.
+    window.setTimeout(() => {
+      if (!continuousDriftRef.current || !onScreenRef.current || alphaCapRef.current !== Number.POSITIVE_INFINITY) return;
+      if (driftTimerRef.current !== null) return;
+      graph.pauseAnimation();
+      driftThrottleRef.current = true;
+      driftTimerRef.current = window.setTimeout(() => {
+        driftTimerRef.current = null;
+        driftThrottleRef.current = false;
+        if (continuousDriftRef.current && onScreenRef.current) graph.resumeAnimation();
+      }, DRIFT_TICK_MS);
+    }, 0);
+  }, []);
 
   const neighbours = useMemo(
     () => (hoveredId ? neighbourIds(links, hoveredId) : new Set<string>()),
@@ -727,6 +814,13 @@ export function GraphCanvas({
       const target = fitTarget(only);
       if (!graph || !target) return;
       moveCamera(target, duration);
+      // #5gui4ery: remember the fitted view in graph units: Weightless holds its
+      // boundary there (a margin inside the canvas), fixed until the next Fit.
+      const { width, height } = sizeRef.current;
+      if (width > 0 && height > 0) {
+        boundaryCenterRef.current = { x: target.centerX, y: target.centerY };
+        boundaryRadiusRef.current = (0.8 * Math.min(width, height)) / 2 / Math.max(0.06, target.zoom);
+      }
       // The camera is "auto" again until the user moves it.
       userViewRef.current = false;
       setFitGeneration((generation) => generation + 1);
@@ -758,6 +852,22 @@ export function GraphCanvas({
     },
     [fitView],
   );
+
+  // #5gui4ery: once Weightless has warmed up and drifted for a moment, fit the
+  // view to it once; the boundary then tracks that view as it changes.
+  const weightlessFitted = useRef(false);
+  useEffect(() => {
+    if (!weightless) {
+      weightlessFitted.current = false;
+      return;
+    }
+    if (weightlessFitted.current) return;
+    const timer = window.setTimeout(() => {
+      weightlessFitted.current = true;
+      fitView(reducedMotion ? 0 : 300, "weightless");
+    }, DRIFT_WARMUP_MS + 250);
+    return () => window.clearTimeout(timer);
+  }, [weightless, fitView, reducedMotion]);
 
   const settleTimer = useRef<number | null>(null);
 
@@ -846,17 +956,30 @@ export function GraphCanvas({
     // with enough nodes to fill an area (a 2–3 node star would just collapse
     // into a line along the panel's long side).
     const { width, height } = sizeRef.current;
-    const strengths = forceStrengths(nodes.length, { local: centerId !== null, width, height, forces });
+    // #5gui4ery: Weightless's boundary follows the visible area at the current
+    // zoom, so the dots stay roughly in view instead of spreading to a huge
+    // size-based radius.
+    const viewRadius = Math.min(width, height) / 2 / Math.max(0.06, graph.zoom?.() ?? 1);
+    const strengths = forceStrengths(nodes.length, { local: centerId !== null, width, height, forces, weightless, reducedMotion, boundaryRadius: viewRadius });
+
+    // #5gui4ery: while Weightless drifts, the link and charge forces never fall
+    // silent: a floor keeps the clusters held together (a drag still caps alpha).
+    const structural = (force: AlphaForce): AlphaForce => {
+      const capped = capAlpha(force, alphaCapRef);
+      return weightless
+        ? floorAlpha(capped, () => (alphaCapRef.current === Number.POSITIVE_INFINITY ? STRUCTURE_ALPHA_FLOOR : 0))
+        : capped;
+    };
 
     const link = graph.d3Force("link") as AlphaForce | undefined;
     (link?.distance as ((value: number) => unknown) | undefined)?.(strengths.linkDistance);
     (link?.strength as ((value: number) => unknown) | undefined)?.(strengths.linkStrength);
-    if (link) graph.d3Force("link", capAlpha(link, alphaCapRef) as never);
+    if (link) graph.d3Force("link", structural(link) as never);
 
     const charge = graph.d3Force("charge") as AlphaForce | undefined;
     (charge?.strength as ((value: number) => unknown) | undefined)?.(strengths.chargeStrength);
-    (charge?.distanceMax as ((value: number) => unknown) | undefined)?.(LAYOUT_SETTINGS.chargeDistanceMax);
-    if (charge) graph.d3Force("charge", capAlpha(charge, alphaCapRef) as never);
+    (charge?.distanceMax as ((value: number) => unknown) | undefined)?.(strengths.chargeDistanceMax);
+    if (charge) graph.d3Force("charge", structural(charge) as never);
 
     // Local graph: pin the current page in the middle.
     if (centerId !== null) {
@@ -866,17 +989,45 @@ export function GraphCanvas({
         focus.fy = 0;
       }
     }
+    // #5gui4ery: Weightless has no centre force at all; a soft boundary holds
+    // the picture roughly in view, and a small graph also gets the gentle drift.
+    if (strengths.centerStrengthX !== 0) {
+      graph.d3Force("x", capAlpha(axisForce("x", strengths.centerStrengthX) as never, alphaCapRef) as never);
+    } else {
+      graph.d3Force("x", null);
+    }
+    if (strengths.centerStrengthY !== 0) {
+      graph.d3Force("y", capAlpha(axisForce("y", strengths.centerStrengthY) as never, alphaCapRef) as never);
+    } else {
+      graph.d3Force("y", null);
+    }
     graph.d3Force(
-      "x",
-      capAlpha(axisForce("x", strengths.centerStrengthX) as never, alphaCapRef) as never,
+      "boundary",
+      strengths.boundaryRadius > 0
+        ? (boundaryForce(
+            () => boundaryRadiusRef.current,
+            strengths.boundaryStrength,
+            () => boundaryCenterRef.current,
+          ) as never)
+        : null,
     );
     graph.d3Force(
-      "y",
-      capAlpha(axisForce("y", strengths.centerStrengthY) as never, alphaCapRef) as never,
+      "drift",
+      strengths.driftStrength > 0
+        ? (driftForce(
+            strengths.driftStrength,
+            () => !document.hidden && onScreenRef.current,
+            // At ~20 fps the per-tick push is scaled up, so the float keeps its ~2.6 px/s pace.
+            () => (performance.now() - driftSinceRef.current < DRIFT_WARMUP_MS ? 1 : DRIFT_SETTLED_RATE),
+          ) as never)
+        : null,
     );
     // The worker lays out big graphs: reheating force-graph's engine would run
     // its ticks on the main thread (#g95wkd9y).
-    if (!engine.worker) graph.d3ReheatSimulation();
+    if (!engine.worker) {
+      setEngineStopped(false);
+      graph.d3ReheatSimulation();
+    }
   }, [dataKey, hasSize, nodes, centerId, engine.worker, forcesKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // #9ig2rdw5: the pins hold their pages in place (fixed in the simulation and in the worker's layout); an unpinned
@@ -1389,7 +1540,9 @@ export function GraphCanvas({
           node.fy = undefined;
         }
         positionsRef.current += 1;
-        // Let neighbours settle; alpha stays capped until the engine stops.
+        // Let neighbours settle; alpha stays capped until the engine stops. Weightless
+        // never stops on its own, so there the cap is lifted when the drag ends.
+        if (continuousDriftRef.current) alphaCapRef.current = Number.POSITIVE_INFINITY;
         graphRef.current?.d3ReheatSimulation();
       } else if (!cancelled) {
         handleNodeClickRef.current(node);
@@ -1476,7 +1629,7 @@ export function GraphCanvas({
     setEngineStopped(false);
     const drawn = nodes as PositionedNode[];
     const { width, height } = sizeRef.current;
-    const input = layoutInputFor(drawn, links, { centerId, width, height, reducedMotion, forces });
+    const input = layoutInputFor(drawn, links, { centerId, width, height, reducedMotion, forces, weightless });
     // Above STREAM_MAX_NODES (or with reduced motion) the graph is drawn once,
     // settled; meanwhile its start layout shows dimmed with a status. With a
     // layout cache, only once the cache has no layout for it (no "Arranging"
@@ -1952,6 +2105,7 @@ export function GraphCanvas({
         data-graph-engine={engineStopped ? "stopped" : "running"}
         data-graph-layout={engine.worker ? "worker" : "engine"}
         data-graph-forces-runs={String(forcesRuns)}
+        data-graph-weightless={weightless ? "true" : "false"}
         data-graph-arranging={arranging === null ? undefined : "true"}
         // #5n2p7phw: one Tab stop; the keys go to the canvas while it has the focus (see onCanvasKey).
         role="application"
@@ -1992,7 +2146,9 @@ export function GraphCanvas({
             linkWidth={linkWidth}
             linkLineDash={linkLineDash}
             onEngineStop={handleEngineStop}
-            cooldownTicks={engine.cooldownTicks}
+            onEngineTick={onEngineTick}
+            cooldownTicks={continuousDrift ? Number.POSITIVE_INFINITY : engine.cooldownTicks}
+            cooldownTime={continuousDrift ? Number.POSITIVE_INFINITY : 15000}
             warmupTicks={engine.warmupTicks}
             d3AlphaDecay={reducedMotion ? 0.1 : 0.03}
             d3VelocityDecay={0.38}
