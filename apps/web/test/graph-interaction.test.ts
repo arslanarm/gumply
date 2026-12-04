@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   capAlpha,
   fitZoom,
+  floorAlpha,
   hitRadiusPx,
   MIN_HIT_RADIUS_PX,
   pickNode,
@@ -101,6 +102,36 @@ describe("capAlpha", () => {
     const twice = capAlpha(capAlpha(inner, cap), cap);
     twice(1);
     expect(inner.seen).toEqual([0.5]);
+  });
+});
+
+describe("floorAlpha (#5gui4ery)", () => {
+  function recordingForce(): AlphaForce & { seen: number[] } {
+    const seen: number[] = [];
+    const force = ((alpha: number) => {
+      seen.push(alpha);
+    }) as AlphaForce & { seen: number[] };
+    force.seen = seen;
+    return force;
+  }
+
+  it("raises a decayed alpha to the floor, then follows it when it is lifted", () => {
+    const inner = recordingForce();
+    let floor = 0.3;
+    const wrapped = floorAlpha(inner, () => floor);
+    wrapped(0);
+    wrapped(0.1);
+    wrapped(0.5);
+    floor = 0;
+    wrapped(0);
+    expect(inner.seen).toEqual([0.3, 0.3, 0.5, 0]);
+  });
+
+  it("keeps the force's other properties (the engine's setters keep working)", () => {
+    const inner = recordingForce();
+    inner.strength = (() => inner) as never;
+    const wrapped = floorAlpha(inner, () => 0.2);
+    expect(wrapped.strength).toBe(inner.strength);
   });
 });
 

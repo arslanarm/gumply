@@ -117,7 +117,16 @@ export interface ForceStrengths {
  */
 export function forceStrengths(
   count: number,
-  options: { local: boolean; width: number; height: number; forces?: GraphForces; weightless?: boolean; reducedMotion?: boolean },
+  options: {
+    local: boolean;
+    width: number;
+    height: number;
+    forces?: GraphForces;
+    weightless?: boolean;
+    reducedMotion?: boolean;
+    /** #5gui4ery: the visible area in graph units, so the boundary keeps the picture in view (else size-based). */
+    boundaryRadius?: number;
+  },
 ): ForceStrengths {
   const forces = options.forces ?? DEFAULT_GRAPH_FORCES;
   const chargeStrength = (-60 - Math.min(180, count * 0.6)) * forces.repel;
@@ -133,7 +142,7 @@ export function forceStrengths(
   // radius keeps unconnected pieces from drifting off forever, and small
   // graphs get the gentle drift. Reduced motion keeps the boundary, never the drift.
   const weightless = options.weightless === true;
-  const boundaryRadius = weightless ? Math.min(8000, 400 + Math.sqrt(count) * 160) : 0;
+  const boundaryRadius = !weightless ? 0 : (options.boundaryRadius ?? Math.min(8000, 400 + Math.sqrt(count) * 160));
   const driftStrength = weightless && !options.reducedMotion && count <= DRIFT_MAX_NODES ? 0.06 : 0;
   return {
     chargeStrength,
@@ -142,7 +151,7 @@ export function forceStrengths(
     linkStrength: LAYOUT_SETTINGS.linkStrength * forces.linkStrength,
     linkDistance: LAYOUT_SETTINGS.linkDistance * forces.linkDistance,
     boundaryRadius,
-    boundaryStrength: weightless ? 0.03 : 0,
+    boundaryStrength: weightless ? 3 : 0,
     driftStrength,
   };
 }
@@ -196,10 +205,12 @@ export function boundaryForce(radius: number, strength: number): NodeForce {
  * scaled by alpha, so it keeps going after the layout has cooled; pinned pages
  * (fx/fy) are left exactly where the user put them.
  */
-export function driftForce(strength: number, active: () => boolean = () => true): NodeForce {
+export function driftForce(strength: number, active: () => boolean = () => true, intensity: () => number = () => 1): NodeForce {
   const headings = new WeakMap<SimNode, { vx: number; vy: number }>();
   return customForce((nodes) => {
     if (!active()) return;
+    const scale = intensity();
+    if (scale <= 0) return;
     for (const node of nodes) {
       if (isHeld(node) || node.x === undefined || node.y === undefined) continue;
       let heading = headings.get(node);
@@ -216,8 +227,8 @@ export function driftForce(strength: number, active: () => boolean = () => true)
         heading.vy = heading.vx * sin + heading.vy * cos;
         heading.vx = vx;
       }
-      node.vx = (node.vx ?? 0) + heading.vx;
-      node.vy = (node.vy ?? 0) + heading.vy;
+      node.vx = (node.vx ?? 0) + heading.vx * scale;
+      node.vy = (node.vy ?? 0) + heading.vy * scale;
     }
   });
 }
@@ -312,7 +323,15 @@ export function createLayout(input: LayoutInput): Layout {
 export function layoutInputFor(
   nodes: ReadonlyArray<{ id: string; x?: number; y?: number; fx?: number | null; fy?: number | null }>,
   links: ReadonlyArray<{ source: string; target: string }>,
-  options: { centerId: string | null; width: number; height: number; reducedMotion: boolean; forces?: GraphForces; weightless?: boolean },
+  options: {
+    centerId: string | null;
+    width: number;
+    height: number;
+    reducedMotion: boolean;
+    forces?: GraphForces;
+    weightless?: boolean;
+    boundaryRadius?: number;
+  },
 ): LayoutInput {
   const index = new Map<string, number>();
   const x = new Float32Array(nodes.length);
@@ -351,6 +370,7 @@ export function layoutInputFor(
       forces: options.forces,
       weightless: options.weightless,
       reducedMotion: options.reducedMotion,
+      boundaryRadius: options.boundaryRadius,
     }),
     reducedMotion: options.reducedMotion,
     stream: streamsPositions(nodes.length, options.reducedMotion),

@@ -61,6 +61,7 @@ export function pickNode<T extends PickCandidate>(
 export type AlphaForce = ((alpha: number) => void) & Record<string, unknown>;
 
 const CAPPED = "__gumplyAlphaCap";
+const FLOORED = "__gumplyAlphaFloor";
 
 /**
  * Wrap a d3 force so it never sees an alpha above `cap.current`.
@@ -76,6 +77,22 @@ export function capAlpha(force: AlphaForce, cap: { current: number }): AlphaForc
   const wrapped = ((alpha: number) => inner(Math.min(alpha, cap.current))) as AlphaForce;
   for (const key of Object.keys(inner)) wrapped[key] = inner[key];
   wrapped[CAPPED] = inner;
+  return wrapped;
+}
+
+/**
+ * #5gui4ery: Wrap a d3 force so it never sees an alpha below `floor()`.
+ *
+ * Weightless keeps the simulation alive with a gentle drift after its alpha
+ * has decayed; without a floor the link and charge forces fade to nothing and
+ * the drift turns the clusters into a random scatter. A floor keeps them
+ * acting (0 while a drag is settling, so the cap still wins).
+ */
+export function floorAlpha(force: AlphaForce, floor: () => number): AlphaForce {
+  const inner = (force[FLOORED] as AlphaForce | undefined) ?? force;
+  const wrapped = ((alpha: number) => inner(Math.max(alpha, floor()))) as AlphaForce;
+  for (const key of Object.keys(inner)) wrapped[key] = inner[key];
+  wrapped[FLOORED] = inner;
   return wrapped;
 }
 

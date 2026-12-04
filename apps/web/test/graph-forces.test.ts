@@ -100,6 +100,8 @@ describe("graph Forces (#nadk3urm)", () => {
     expect(input.centerStrengthY).toBe(0);
     expect(input.boundaryRadius).toBeGreaterThan(0);
     expect(input.driftStrength).toBeGreaterThan(0);
+    // The visible area can override the size-based radius (the app passes the view at its zoom).
+    expect(forceStrengths(40, { local: false, width: 1200, height: 800, weightless: true, boundaryRadius: 333 }).boundaryRadius).toBe(333);
     // Reduced motion keeps the boundary but never the drift.
     const reduced = forceStrengths(40, { local: false, width: 1200, height: 800, weightless: true, reducedMotion: true });
     expect(reduced.boundaryRadius).toBeGreaterThan(0);
