@@ -143,7 +143,7 @@ export function forceStrengths(
   // graphs get the gentle drift. Reduced motion keeps the boundary, never the drift.
   const weightless = options.weightless === true;
   const boundaryRadius = !weightless ? 0 : (options.boundaryRadius ?? Math.min(8000, 400 + Math.sqrt(count) * 160));
-  const driftStrength = weightless && !options.reducedMotion && count <= DRIFT_MAX_NODES ? 0.06 : 0;
+  const driftStrength = weightless && !options.reducedMotion && count <= DRIFT_MAX_NODES ? 0.24 : 0;
   return {
     chargeStrength,
     centerStrengthX: center * stretchX,
@@ -151,7 +151,7 @@ export function forceStrengths(
     linkStrength: LAYOUT_SETTINGS.linkStrength * forces.linkStrength,
     linkDistance: LAYOUT_SETTINGS.linkDistance * forces.linkDistance,
     boundaryRadius,
-    boundaryStrength: weightless ? 3 : 0,
+    boundaryStrength: weightless ? 0.2 : 0,
     driftStrength,
   };
 }
@@ -186,13 +186,15 @@ const isHeld = (node: SimNode): boolean => node.fx !== null && node.fx !== undef
  * off forever. Deliberately not scaled by alpha, so it still holds once the
  * layout's alpha has decayed and the dots are only drifting.
  */
-export function boundaryForce(radius: number, strength: number): NodeForce {
+export function boundaryForce(radius: number | (() => number), strength: number): NodeForce {
   return customForce((nodes) => {
+    const limit = typeof radius === "function" ? radius() : radius;
+    if (!(limit > 0)) return;
     for (const node of nodes) {
       if (isHeld(node) || node.x === undefined || node.y === undefined) continue;
       const distance = Math.hypot(node.x, node.y);
-      if (distance <= radius) continue;
-      const pull = ((distance - radius) / distance) * strength;
+      if (distance <= limit) continue;
+      const pull = ((distance - limit) / distance) * strength;
       node.vx = (node.vx ?? 0) - node.x * pull;
       node.vy = (node.vy ?? 0) - node.y * pull;
     }

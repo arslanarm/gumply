@@ -64,7 +64,7 @@ export const DRIFT_TICK_MS = 50;
 export const DRIFT_WARMUP_MS = 4000;
 const DRIFT_SETTLED_RATE = 60 / (1000 / DRIFT_TICK_MS);
 /** #5gui4ery: the least alpha the link and charge forces see while drifting, so clusters hold together. */
-export const STRUCTURE_ALPHA_FLOOR = 0.3;
+export const STRUCTURE_ALPHA_FLOOR = 0.05;
 
 export type CanvasNode = GraphNode | GhostNode;
 
@@ -843,6 +843,22 @@ export function GraphCanvas({
     [fitView],
   );
 
+  // #5gui4ery: once Weightless has warmed up and drifted for a moment, fit the
+  // view to it once; the boundary then tracks that view as it changes.
+  const weightlessFitted = useRef(false);
+  useEffect(() => {
+    if (!weightless) {
+      weightlessFitted.current = false;
+      return;
+    }
+    if (weightlessFitted.current) return;
+    const timer = window.setTimeout(() => {
+      weightlessFitted.current = true;
+      fitView(reducedMotion ? 0 : 300, "weightless");
+    }, DRIFT_WARMUP_MS + 250);
+    return () => window.clearTimeout(timer);
+  }, [weightless, fitView, reducedMotion]);
+
   const settleTimer = useRef<number | null>(null);
 
   const clearSettleTimer = useCallback((): void => {
@@ -978,7 +994,10 @@ export function GraphCanvas({
     graph.d3Force(
       "boundary",
       strengths.boundaryRadius > 0
-        ? (boundaryForce(strengths.boundaryRadius, strengths.boundaryStrength) as never)
+        ? (boundaryForce(
+            () => Math.min(sizeRef.current.width, sizeRef.current.height) / 2 / Math.max(0.06, graph.zoom?.() ?? 1),
+            strengths.boundaryStrength,
+          ) as never)
         : null,
     );
     graph.d3Force(
