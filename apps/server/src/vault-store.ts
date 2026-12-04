@@ -149,8 +149,11 @@ import { badRequest, conflict, nameTaken, notFound, payloadTooLarge, readOnly, V
 import {
   boardDiff,
   budgetFor,
+  HISTORY_COALESCE_MS,
   HISTORY_DIR,
   historyDir,
+  inkHistoryDir,
+  isInkVersion,
   historyKeys,
   keyToId,
   lineDiff,
@@ -179,6 +182,7 @@ import {
   dropInk,
   readInk as readInkFile,
   restoreInk,
+  restoreInkBytes,
   trashInk,
   moveInk,
   writeInk as writeInkFile,
@@ -212,6 +216,8 @@ export interface HistoryItem {
 
 export interface HistoryList {
   items: HistoryItem[];
+  /** The page's drawing (ink) versions, newest first: "Restore drawings". */
+  ink: HistoryItem[];
   /** Pass as `cursor` for the next (older) page of items. */
   nextCursor?: string;
   /** The file as it is now. */
@@ -239,8 +245,6 @@ export interface HistoryOrphan {
 /** The kept last-written bytes (#yikrbg7h) stay under this in total; the oldest are saved early. */
 const SESSION_BYTES_CAP = 64 * 1024 * 1024;
 
-/** App versions while typing: at most one per 5 min (D41). */
-const HISTORY_COALESCE_MS = 5 * 60_000;
 /** An editing session ends 10 min after the last app save (D41). */
 const HISTORY_SESSION_MS = 10 * 60_000;
 import { PropertyTypesStore, readRawProperties, rewritePropertyLinks, typedProperties, type RawProperty } from "./properties.js";
@@ -7943,6 +7947,8 @@ export class VaultStore {
     return this.enqueue(async () => {
       const record = this.historyRecord(id);
       const { entries, moves } = await readHistory(historyDir(this.root, record.id));
+      // #fw5rrgsd: a page's drawings have their own versions beside its own, under `<key>/ink/`.
+      const inkEntries = record.kind === "page" ? (await readHistory(inkHistoryDir(this.root, record.id))).entries : [];
       const current = await readFile(record.filePath).catch(() => null);
       const newestFirst = [...entries].reverse();
       const start = options.cursor ? newestFirst.findIndex((entry) => entry.file === options.cursor) + 1 : 0;
@@ -7952,6 +7958,7 @@ export class VaultStore {
       const more = last !== undefined && newestFirst.indexOf(last) < newestFirst.length - 1;
       return {
         items: page.map((entry) => this.historyItem(entry, record)),
+        ink: [...inkEntries].reverse().map((entry) => this.historyItem(entry, record)),
         ...(more && last ? { nextCursor: last.file } : {}),
         current: { version: record.updated, sha256: current ? sha256(current) : null },
         moves,
@@ -7964,13 +7971,32 @@ export class VaultStore {
    * API answer is its parsed config, so the History dialog reads its text here). Version names are
    * always `<stamp>.<ext>`, so `current` can't be one.
    */
-  readVersion(id: PageId, file: string): Promise<{ bytes: Buffer; kind: "page" | "whiteboard" | "base" }> {
+  readVersion(id: PageId, file: string): Promise<{ bytes: Buffer; kind: "page" | "whiteboard" | "base" | "ink" }> {
     return this.enqueue(async () => {
       const record = this.historyRecord(id);
+      if (isInkVersion(file)) {
+        const dir = inkHistoryDir(this.root, record.id);
+        const { entries } = await readHistory(dir);
+        const entry = entries.find((item) => item.file === file);
+        if (!entry) throw notFound("No such version");
+        return { bytes: await readFile(join(dir, entry.file)), kind: "ink" };
+      }
       const kind = record.kind as "page" | "whiteboard" | "base";
       if (file === "current") return { bytes: await readFile(record.filePath), kind };
       const entry = await this.historyEntry(record, file);
       return { bytes: await this.versionBytes(record, entry), kind };
+    });
+  }
+
+  /** #fw5rrgsd: restore a page's drawings from ink History; the current drawings are kept first. */
+  restoreInkVersion(id: PageId, file: string): Promise<PageInkDocument> {
+    return this.enqueue(async () => {
+      const record = this.requireInkPage(id);
+      const dir = inkHistoryDir(this.root, record.id);
+      const { entries } = await readHistory(dir);
+      const entry = entries.find((item) => item.file === file && isInkVersion(item.file));
+      if (!entry) throw notFound("No such version");
+      return restoreInkBytes(this.root, record.id, await readFile(join(dir, entry.file)));
     });
   }
 

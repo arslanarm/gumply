@@ -801,6 +801,10 @@ export const api = {
       request(`${historyPath(id)}/${encodeURIComponent(file)}/restore`, { method: "POST", body: JSON.stringify({ expectedUpdated, ...(why ? { why } : {}) }) }),
     ),
 
+  /** #fw5rrgsd: restore the page's drawings from an ink version; the current ones are kept first. */
+  restoreInkVersion: (id: PageId, file: string): Promise<{ ink: PageInkDocument }> =>
+    mutate(() => request(`${historyPath(id)}/${encodeURIComponent(file)}/restore-ink`, { method: "POST", body: JSON.stringify({}) })),
+
   /**
    * spec/api v1.34 (#chbpc9yb): keep text about to be dropped (a save conflict's
    * Reload) as a "Before reload" version. Never writes the page file.
@@ -881,6 +885,8 @@ export interface HistoryItem {
 
 export interface HistoryList {
   items: HistoryItem[];
+  /** #fw5rrgsd: the page's drawing (ink) versions, newest first. */
+  ink?: HistoryItem[];
   nextCursor?: string;
   current: { version: string; sha256: string | null };
   moves: Array<{ event: "rename" | "move" | "recreated"; from: string; id: string; at: string }>;

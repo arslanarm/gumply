@@ -7794,6 +7794,34 @@ input {
   font-size: 0.85rem;
 }
 
+/* #fw5rrgsd: the page's drawing (ink) versions, kept beside its text versions. */
+.history-ink {
+  margin: 0.75rem 1.75rem 0;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.history-ink-title {
+  margin: 0 0 0.4rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+.history-ink-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.history-ink-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.85rem;
+}
+
 .history-empty {
   margin: auto;
   max-width: 340px;

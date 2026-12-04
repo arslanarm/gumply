@@ -71,7 +71,12 @@ interface PinLine {
   at: string;
 }
 
-const VERSION_FILE = /^\d{8}T\d{9}Z(-\d+)?\.(md|canvas|base)$/;
+/** Ink versions live in `<page key>/ink/`, under the page's own history directory. */
+export const INK_HISTORY_SUBDIR = "ink";
+/** App versions while typing: at most one per 5 min (D41). Ink versions use it too. */
+export const HISTORY_COALESCE_MS = 5 * 60_000;
+
+const VERSION_FILE = /^\d{8}T\d{9}Z(-\d+)?\.(md|canvas|base|ink)$/;
 const INDEX_FILE = "index.jsonl";
 /** Folder-sync conflict copies of the index (Syncthing, Dropbox, OneDrive, iCloud…). */
 const INDEX_COPY = /^index.+\.jsonl$/;
@@ -101,6 +106,9 @@ export function stamp(date: Date): string {
 
 export const historyDir = (root: string, id: string) => join(root, HISTORY_DIR, pageKey(id));
 
+/** A page's ink versions: inside its own history key directory, so they follow it. */
+export const inkHistoryDir = (root: string, id: string) => join(historyDir(root, id), INK_HISTORY_SUBDIR);
+
 export const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 
 /**
@@ -108,7 +116,7 @@ export const sha256 = (bytes: Buffer | string) => createHash("sha256").update(by
  * (`…Z.md` is 1, `…Z-2.md` is 2), so a clash sorts after its base.
  */
 export const fileOrder = (name: string) =>
-  name.replace(/(?:-(\d+))?\.(md|canvas|base)$/, (_all, n: string | undefined) => `#${(n ?? "1").padStart(6, "0")}`);
+  name.replace(/(?:-(\d+))?\.(md|canvas|base|ink)$/, (_all, n: string | undefined) => `#${(n ?? "1").padStart(6, "0")}`);
 const byFile = (a: { file: string }, b: { file: string }) => {
   const x = fileOrder(a.file);
   const y = fileOrder(b.file);
@@ -117,6 +125,9 @@ const byFile = (a: { file: string }, b: { file: string }) => {
 
 /** True for a name that can be a version file (never a path). */
 export const isVersionFile = (name: string) => VERSION_FILE.test(name);
+
+/** True for a version of a page's ink (stored under `<key>/ink/`, see {@link inkHistoryDir}). */
+export const isInkVersion = (name: string) => /\.ink$/.test(name);
 
 /** The history of one page, oldest first, plus its move events. */
 export interface PageHistory {
@@ -197,8 +208,8 @@ export async function readIndex(dir: string): Promise<HistoryEntry[]> {
 
 export interface SaveVersion {
   id: string;
-  /** N1 (#kw8th869): `base` for a database view. */
-  ext: "md" | "canvas" | "base";
+  /** N1 (#kw8th869): `base` for a database view; `ink` for a page's drawings sidecar. */
+  ext: "md" | "canvas" | "base" | "ink";
   bytes: Buffer;
   version: string;
   source?: HistorySource;
@@ -214,9 +225,8 @@ export interface SaveVersion {
  * Save one version and its index line, then prune that page's history.
  * A version whose bytes equal the newest entry's isn't written (returns that entry).
  */
-export async function saveVersion(root: string, input: SaveVersion): Promise<HistoryEntry> {
+export async function saveVersion(root: string, input: SaveVersion, dir = historyDir(root, input.id)): Promise<HistoryEntry> {
   const now = input.now ?? new Date();
-  const dir = historyDir(root, input.id);
   await mkdir(dir, { recursive: true });
   const hash = sha256(input.bytes);
   const { entries } = await readHistory(dir);
@@ -243,6 +253,31 @@ export async function saveVersion(root: string, input: SaveVersion): Promise<His
   await appendFile(join(dir, INDEX_FILE), `${JSON.stringify(entry)}\n`);
   await prune(dir, now.getTime());
   return entry;
+}
+
+/**
+ * Keep a page's ink sidecar as a version (the bytes are the sidecar exactly,
+ * `.ink`). Same key, coalescing and retention as the page's history; the ink
+ * versions live in `<key>/ink/` so renames, moves and Trash carry them too.
+ * `force` bypasses coalescing (a restore keeps the current drawings first).
+ */
+export async function saveInkVersion(
+  root: string,
+  id: string,
+  bytes: Buffer,
+  options: { force?: boolean; reason?: HistoryReason; now?: Date } = {},
+): Promise<HistoryEntry | null> {
+  const now = options.now ?? new Date();
+  const dir = inkHistoryDir(root, id);
+  const { entries } = await readHistory(dir);
+  const newest = entries[entries.length - 1];
+  if (newest && newest.sha256 === sha256(bytes) && options.reason === undefined) return null;
+  if (!options.force && newest && now.getTime() - Date.parse(newest.at) < HISTORY_COALESCE_MS) return null;
+  return saveVersion(
+    root,
+    { id, ext: "ink", bytes, version: "", source: "app", ...(options.reason ? { reason: options.reason } : {}), now },
+    dir,
+  );
 }
 
 /** The newest version of a page, or undefined. */
@@ -413,14 +448,20 @@ export async function historyKeys(root: string): Promise<string[]> {
 
 export async function usage(root: string): Promise<HistoryUsage> {
   const out: HistoryUsage = { bytes: 0, pages: 0, versions: 0 };
-  for (const key of await historyKeys(root)) {
-    const dir = join(root, HISTORY_DIR, key);
-    out.pages += 1;
+  const count = async (dir: string, isPageDir = false) => {
     for (const name of await readdir(dir).catch(() => [] as string[])) {
+      if (isPageDir && name === INK_HISTORY_SUBDIR) continue;
       const size = (await stat(join(dir, name)).catch(() => null))?.size ?? 0;
       out.bytes += size;
       if (isVersionFile(name)) out.versions += 1;
     }
+  };
+  for (const key of await historyKeys(root)) {
+    const dir = join(root, HISTORY_DIR, key);
+    out.pages += 1;
+    await count(dir, true);
+    // The ink versions sit in a subdirectory, so their bytes count too.
+    await count(join(dir, INK_HISTORY_SUBDIR));
   }
   return out;
 }
@@ -433,10 +474,14 @@ export async function usage(root: string): Promise<HistoryUsage> {
  */
 export async function pruneVault(root: string, options: { budget: number; now?: number; olderThanMs?: number }): Promise<HistoryUsage> {
   const now = options.now ?? Date.now();
-  for (const key of await historyKeys(root)) await prune(join(root, HISTORY_DIR, key), now);
-  const candidates: Array<{ dir: string; entry: HistoryEntry }> = [];
+  // Each page key has its own versions and, in `ink/`, its drawings' versions.
+  const dirs: string[] = [];
   for (const key of await historyKeys(root)) {
-    const dir = join(root, HISTORY_DIR, key);
+    dirs.push(join(root, HISTORY_DIR, key), join(root, HISTORY_DIR, key, INK_HISTORY_SUBDIR));
+  }
+  for (const dir of dirs) await prune(dir, now);
+  const candidates: Array<{ dir: string; entry: HistoryEntry }> = [];
+  for (const dir of dirs) {
     const { entries } = await readHistory(dir);
     entries.slice(0, -1).forEach((entry) => {
       if (!entry.pinned) candidates.push({ dir, entry });

@@ -827,3 +827,34 @@ for (const block of WRAPPED_BLOCKS) {
     });
   }
 }
+
+test("#fw5rrgsd: a drawing erased by accident comes back with Restore drawings in History", async ({ page, request, vault }) => {
+  await vault.seed([{ title: "Ink history", content: "Draw here.\n" }]);
+  await openPage(page, "Ink history");
+  const layer = await readyLayer(page);
+  await page.getByTestId("page-ink-pen").click();
+  await draw(page, layer);
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  await expect.poll(async () => (await inkOf(request, "Ink history")).ink.strokes.length).toBe(1);
+
+  // Erase the stroke: the previous drawing is kept as an ink version.
+  await page.getByTestId("page-ink-eraser").click();
+  const box = await layer.boundingBox();
+  if (!box) throw new Error("no ink layer");
+  await page.mouse.click(box.x + 40, box.y + 40);
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(0);
+  await expect.poll(async () => (await inkOf(request, "Ink history")).ink.strokes).toEqual([]);
+
+  await page.keyboard.press("Escape");
+  if (!(await page.getByTestId("page-item-Ink history").isVisible())) await page.getByTestId("sidebar-toggle").click();
+  await page.getByTestId("page-item-Ink history").hover();
+  await page.getByTestId("page-menu-button-Ink history").click();
+  await page.getByTestId("page-history-Ink history").click();
+  const dialog = page.getByTestId("history-dialog");
+  await expect(dialog.getByTestId("history-ink-item")).toHaveCount(1);
+  await dialog.getByTestId("history-ink-restore").first().click();
+  await expect(dialog.getByTestId("history-status")).toContainText("Drawings restored");
+  await page.getByTestId("history-close").click();
+  await expect(page.getByTestId("page-ink-stroke")).toHaveCount(1);
+  await expect.poll(async () => (await inkOf(request, "Ink history")).ink.strokes.length).toBe(1);
+});

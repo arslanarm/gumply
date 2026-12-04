@@ -11,7 +11,7 @@ import { emptyPageInk, MAX_PAGE_INK_BYTES, PAGE_INK_VERSION, parsePageInk, seria
 import { lstat, mkdir, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { conflict, payloadTooLarge } from "./errors.js";
-import { pageKey } from "./history.js";
+import { pageKey, saveInkVersion } from "./history.js";
 import { writeAtomic } from "./temp-files.js";
 
 export const INK_DIR = join(".gumply", "ink");
@@ -48,8 +48,37 @@ export async function writeInk(root: string, id: string, ink: unknown): Promise<
     throw payloadTooLarge(`Ink is over the ${MAX_PAGE_INK_BYTES / 1024} KB limit`);
   }
   const file = inkFile(root, id);
+  // #fw5rrgsd: replacing the drawings with a thinner set keeps the set it replaces,
+  // so an accidental erase (or a short write) can be brought back from History.
+  const before = await readFile(file).catch(() => null);
+  if (before) {
+    let previous: PageInkDocument | null = null;
+    try {
+      previous = parsePageInk(JSON.parse(before.toString("utf8")));
+    } catch {
+      previous = null;
+    }
+    if (previous && doc.strokes.length < previous.strokes.length) {
+      await saveInkVersion(root, id, before).catch((error) => console.warn(`[gumply] ink history for ${id} not saved:`, error));
+    }
+  }
   await mkdir(dirname(file), { recursive: true });
   await writeAtomic(file, serialized);
+  return doc;
+}
+
+/** #fw5rrgsd: write a drawing version back; the current drawings are kept first (undoable). */
+export async function restoreInkBytes(root: string, id: string, bytes: Buffer): Promise<PageInkDocument> {
+  const doc = parsePageInk(JSON.parse(bytes.toString("utf8")));
+  const file = inkFile(root, id);
+  const current = await readFile(file).catch(() => null);
+  if (current) {
+    await saveInkVersion(root, id, current, { force: true, reason: "before-restore" }).catch((error) =>
+      console.warn(`[gumply] ink history for ${id} not saved before restore:`, error),
+    );
+  }
+  await mkdir(dirname(file), { recursive: true });
+  await writeAtomic(file, bytes);
   return doc;
 }
 

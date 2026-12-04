@@ -1,8 +1,10 @@
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PageInkDocument } from "@gumply/core";
+import type { HistoryList } from "../src/vault-store";
 import { afterEach, describe, expect, it } from "vitest";
 import { inkFile } from "../src/ink";
+import { inkHistoryDir, readHistory } from "../src/history";
 import { cleanupVaults, createPage, createTestServer, encodeId, getJson, jsonRequest } from "./helpers";
 
 afterEach(cleanupVaults);
@@ -149,5 +151,76 @@ describe("ink follows its page", () => {
     expect((await jsonRequest(app, "DELETE", `/api/trash/${enc(trashId)}`)).status).toBe(200);
     expect(await exists(inkFile(dir, "Plan"))).toBe(false);
     expect(await exists(join(dir, ".trash", trashId))).toBe(false);
+  });
+});
+
+describe("#fw5rrgsd: a page's drawings get History", () => {
+  const empty: PageInkDocument = { version: 1, strokes: [] };
+
+  async function inkVersionFiles(dir: string, id: string) {
+    return (await readHistory(inkHistoryDir(dir, id))).entries;
+  }
+
+  it("erasing the strokes keeps the earlier drawing as an ink version", async () => {
+    const { app, dir } = await createTestServer();
+    await createPage(app, { title: "Plan" });
+    await putInk(app, "Plan");
+    await putInk(app, "Plan", empty);
+
+    const versions = await inkVersionFiles(dir, "Plan");
+    expect(versions).toHaveLength(1);
+    const saved = JSON.parse(await readFile(join(inkHistoryDir(dir, "Plan"), versions[0]!.file), "utf8")) as PageInkDocument;
+    expect(saved.strokes).toHaveLength(1);
+    expect((await getInk(app, "Plan")).strokes).toEqual([]);
+  });
+
+  it("restoring a drawing version brings its strokes back, keeping the current ones first", async () => {
+    const { app, dir } = await createTestServer();
+    await createPage(app, { title: "Plan" });
+    await putInk(app, "Plan");
+    await putInk(app, "Plan", empty);
+
+    const list = await getJson<HistoryList>(app, `/api/history/${enc("Plan")}`);
+    expect(list.ink).toHaveLength(1);
+    const response = await jsonRequest(app, "POST", `/api/history/${enc("Plan")}/${enc(list.ink[0]!.file)}/restore-ink`, {});
+    expect(response.status).toBe(200);
+    expect((await getInk(app, "Plan")).strokes).toHaveLength(1);
+    // The erased (current) drawings are a version too, so the restore is undoable.
+    expect((await inkVersionFiles(dir, "Plan")).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("a rename carries the ink versions, and restoring from the new name works", async () => {
+    const { app, dir } = await createTestServer();
+    await createPage(app, { title: "Old" });
+    await putInk(app, "Old");
+    await putInk(app, "Old", empty);
+
+    expect((await jsonRequest(app, "PUT", `/api/pages/${enc("Old")}`, { title: "New" })).status).toBe(200);
+    expect(await inkVersionFiles(dir, "New")).toHaveLength(1);
+    expect(await inkVersionFiles(dir, "Old")).toHaveLength(0);
+
+    const list = await getJson<HistoryList>(app, `/api/history/${enc("New")}`);
+    expect(list.ink).toHaveLength(1);
+    expect((await jsonRequest(app, "POST", `/api/history/${enc("New")}/${enc(list.ink[0]!.file)}/restore-ink`, {})).status).toBe(200);
+    expect(await getInk(app, "New")).toEqual(ink);
+  });
+
+  it("ink versions follow the Trash and the set-aside/reclaim path", async () => {
+    const { app } = await createTestServer();
+    await createPage(app, { title: "Plan" });
+    await putInk(app, "Plan");
+    await putInk(app, "Plan", empty);
+    const trashId = ((await (await jsonRequest(app, "DELETE", `/api/pages/${enc("Plan")}`)).json()) as { trashId: string }).trashId;
+
+    // A new page of the name sets the old ink versions aside; it then moves away.
+    await createPage(app, { title: "Plan" });
+    await createPage(app, { title: "Other" });
+    expect((await jsonRequest(app, "POST", `/api/pages/${enc("Plan")}/move`, { parentId: "Other" })).status).toBe(200);
+
+    expect((await jsonRequest(app, "POST", `/api/trash/${enc(trashId)}/restore`, {})).status).toBe(200);
+    const list = await getJson<HistoryList>(app, `/api/history/${enc("Plan")}`);
+    expect(list.ink).toHaveLength(1);
+    expect((await jsonRequest(app, "POST", `/api/history/${enc("Plan")}/${enc(list.ink[0]!.file)}/restore-ink`, {})).status).toBe(200);
+    expect(await getInk(app, "Plan")).toEqual(ink);
   });
 });
