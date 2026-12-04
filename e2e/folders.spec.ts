@@ -177,6 +177,35 @@ test.describe('plain folders in the sidebar (D33)', () => {
     await expect(row(page, 'Work/Index')).toBeVisible();
   });
 
+  // #q3wp8gb2: deleting the only sub-page leaves `Plan/` on disk with no indexed sub-page.
+  // Dragging the page out must take that folder along, not leave a plain "Plan" folder behind.
+  test('drag a page whose only sub-page was deleted: its empty folder moves too', async ({ page, request, vault }) => {
+    void vault; // resets the vault before and after
+    await writeVault({
+      'Other.md': 'Other',
+      'Plan.md': 'Plan note',
+      'Plan/Step.md': 'Step',
+    });
+    await expect
+      .poll(async () => (await api.listPages(request)).map((meta) => meta.id).sort(), { timeout: 10_000 })
+      .toEqual(['Other', 'Plan', 'Plan/Step']);
+    await api.deletePage(request, 'Plan/Step');
+    await expect.poll(() => exists('Plan/Step.md'), { timeout: 10_000 }).toBe(false);
+    expect(await exists('Plan')).toBe(true);
+
+    await page.goto('/#/Other');
+    await row(page, 'Plan').dragTo(row(page, 'Other'));
+    await expect.poll(() => exists('Other/Plan.md'), { timeout: 10_000 }).toBe(true);
+    // The note's old, now-empty folder went with it: no plain "Plan" folder is left.
+    expect(await exists('Plan')).toBe(false);
+    await expect(row(page, 'Plan')).toHaveCount(0);
+    await expect(page.getByTestId('folder-icon-Plan')).toHaveCount(0);
+    // The page is under its new parent.
+    await expect(row(page, 'Other/Plan')).toBeVisible();
+    const meta = (await api.listPages(request)).find((item) => item.id === 'Other/Plan');
+    expect(meta?.parentId).toBe('Other');
+  });
+
   test('folders are not search results or link suggestions; opening a page reveals its folder', async ({ page, request, vault }) => {
     void vault; // resets the vault before and after
     await obsidianVault(request);

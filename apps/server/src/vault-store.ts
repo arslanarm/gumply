@@ -2512,10 +2512,9 @@ export class VaultStore {
         const desired = pageSegment(record.title);
         if (!matchesTitleSegment(segment, desired)) {
           taken.delete(collisionKey(here));
-          const hasChildren = this.hasChildren(record.id);
           target = await this.freeTarget(
             childPageId(plannedFolder, record.title),
-            hasChildren,
+            await this.hasFolderOnDisk(record.id),
             taken,
           );
           plans.push({ from: record.id, to: target });
@@ -5992,7 +5991,7 @@ export class VaultStore {
     const taken = new Set(
       [...this.pages.keys(), ...this.folders.keys()].filter((key) => key !== id).map(collisionKey),
     );
-    const target = await this.freeTarget(stem, this.hasChildren(id), taken, kind);
+    const target = await this.freeTarget(stem, await this.hasFolderOnDisk(id), taken, kind);
     // #5q4vaacm, #hazfav7a: `exact` takes this name or nothing (checked here, in the store's queue, before any write).
     if (exact && target !== desired) throw nameTaken(title);
     return target;
@@ -6082,6 +6081,17 @@ export class VaultStore {
   }
 
   /**
+   * Whether a page's sub-page folder goes along with a rename or move. The index
+   * alone is not enough (#q3wp8gb2): `Plan/` may still exist on disk with no
+   * indexed sub-page (the sub-page was deleted or moved out, or it holds only
+   * plain folders/files like `Plan/a.png`). `removeNow` already checks the disk.
+   */
+  private async hasFolderOnDisk(id: PageId): Promise<boolean> {
+    const record = this.pages.get(id);
+    return record?.kind === "page" && (await pathExists(join(this.root, id)));
+  }
+
+  /**
    * First of `base`, `base 2`, `base 3`, … that no other page **or board**
    * uses (compared case-insensitively, v1.7) and that is free on disk as both
    * `.md` and `.canvas`. A page with sub-pages also needs its folder name free.
@@ -6122,12 +6132,14 @@ export class VaultStore {
 
     const oldDir = join(this.root, id);
     const newDir = join(this.root, newId);
-    const hasChildren = [...this.pages.keys()].some((key) => key.startsWith(`${id}/`));
+    const takeFolder = await this.hasFolderOnDisk(id);
+    // A rename of a dir onto an empty dir succeeds silently on Linux: refuse first, nothing moved.
+    if (takeFolder && (await pathExists(newDir))) throw nameTaken(titleFromId(newId));
 
     const newFile = this.movedFilePath(record, newId);
     await mkdir(dirname(newFile), { recursive: true });
-    this.markOwnWrite(record.filePath, newFile, ...(hasChildren ? [oldDir, newDir] : []));
-    if (hasChildren) {
+    this.markOwnWrite(record.filePath, newFile, ...(takeFolder ? [oldDir, newDir] : []));
+    if (takeFolder) {
       await mkdir(dirname(newDir), { recursive: true });
       await rename(oldDir, newDir);
     }
@@ -6135,7 +6147,7 @@ export class VaultStore {
     try {
       await movePageFile(record.filePath, newFile);
     } catch (error) {
-      if (hasChildren) await rename(newDir, oldDir).catch(() => undefined);
+      if (takeFolder) await rename(newDir, oldDir).catch(() => undefined);
       // #e3mwuspu: another app made a file at the new name since the check: nothing moves, named.
       if (isEexist(error)) throw Object.assign(conflict(`“${newId.split("/").pop() ?? newId}” was just made in another app, so nothing was moved or renamed.`), { nameTaken: true });
       throw error;
@@ -6179,7 +6191,7 @@ export class VaultStore {
     // the page it answers with is the one on disk: an editor's next save carries that version and never
     // meets a conflict from its own rename. Before the rewrite is captured, so I/O may fail here.
     let folderLinks: PageId[] = [];
-    if (hasChildren && this.deferRewrites) {
+    if (takeFolder && this.deferRewrites) {
       const own = this.pages.get(newId);
       const before = own?.content ?? null;
       // N10: a Keep mine from the editor's version before its rename merges this change, so the chain
@@ -6198,7 +6210,7 @@ export class VaultStore {
       } catch (error) {
         console.warn(`[gumply] rename: ${newId}'s own links into its folder not rewritten yet (the rename's batches try again):`, error instanceof Error ? error.message : error);
       }
-    } else if (hasChildren) folderLinks = await this.rewriteFolderLinks(id, newId);
+    } else if (takeFolder) folderLinks = await this.rewriteFolderLinks(id, newId);
     return [...new Set([...relinked, ...boards, ...folderLinks])];
   }
 
@@ -6952,11 +6964,13 @@ export class VaultStore {
 
     const oldDir = join(this.root, id);
     const newDir = join(this.root, newId);
-    const hasChildren = [...this.pages.keys()].some((key) => key.startsWith(`${id}/`));
+    const takeFolder = await this.hasFolderOnDisk(id);
+    // A rename of a dir onto an empty dir succeeds silently on Linux: refuse first, nothing moved.
+    if (takeFolder && (await pathExists(newDir))) throw nameTaken(record.title);
 
     await mkdir(dirname(newFile), { recursive: true });
-    this.markOwnWrite(record.filePath, newFile, ...(hasChildren ? [oldDir, newDir] : []));
-    if (hasChildren) {
+    this.markOwnWrite(record.filePath, newFile, ...(takeFolder ? [oldDir, newDir] : []));
+    if (takeFolder) {
       await mkdir(dirname(newDir), { recursive: true });
       await rename(oldDir, newDir);
     }
@@ -6964,7 +6978,7 @@ export class VaultStore {
     try {
       await movePageFile(record.filePath, newFile);
     } catch (error) {
-      if (hasChildren) await rename(newDir, oldDir).catch(() => undefined);
+      if (takeFolder) await rename(newDir, oldDir).catch(() => undefined);
       // #e3mwuspu: another app made a file at the new name since the check: nothing moves, named.
       if (isEexist(error)) throw Object.assign(conflict(`“${newId.split("/").pop() ?? newId}” was just made in another app, so nothing was moved or renamed.`), { nameTaken: true });
       throw error;
@@ -6999,7 +7013,7 @@ export class VaultStore {
     // D25: board cards pointing at them follow.
     await this.rewriteBoardCards(moves);
     // #ekp8ns58: its folder moved too, so other pages' links into it follow (as in relocateNow).
-    if (hasChildren) await this.rewriteFolderLinks(id, newId);
+    if (takeFolder) await this.rewriteFolderLinks(id, newId);
     // #idmfvvkg: Markdown links to the moved page's own file (`[x](P.md)`) follow it, each in its own form.
     // (Its sub-pages' files are inside the folder: the folder pass above covers them.)
     if (record.kind === "page") {

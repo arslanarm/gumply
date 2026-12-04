@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -564,6 +564,91 @@ describe("D20 follow-ups (#73xpk354)", () => {
       await expect(readFile(join(dir, "Old Plan", "Child Page.md"), "utf8")).resolves.toContain("C");
       expect(await store.syncFilenames(false)).toEqual([]);
     });
+  });
+});
+
+describe("#q3wp8gb2: a page's folder follows a rename/move with no indexed sub-page", () => {
+  type Kind = "empty" | "subfolder" | "file";
+
+  /** A `Plan.md` whose `Plan/` folder exists on disk with no indexed sub-page. */
+  async function seedVault(kind: Kind): Promise<{ dir: string; store: VaultStore }> {
+    const dir = await tempVault(async (root) => {
+      await writeFile(join(root, "Plan.md"), "---\ntitle: Plan\n---\nPlan note\n", "utf8");
+      await writeFile(join(root, "Other.md"), "Other note\n", "utf8");
+      if (kind === "empty") await mkdir(join(root, "Plan"), { recursive: true });
+      if (kind === "subfolder") await mkdir(join(root, "Plan", "Empty"), { recursive: true });
+      if (kind === "file") {
+        await mkdir(join(root, "Plan"), { recursive: true });
+        await writeFile(join(root, "Plan", "a.png"), "png-bytes", "utf8");
+        await writeFile(join(root, "Other.md"), "See ![[Plan/a.png]].\n", "utf8");
+      }
+    });
+    const store = trackStore(new VaultStore(dir));
+    await store.init();
+    return { dir, store };
+  }
+
+  const contents = (kind: Kind) => (kind === "empty" ? [] : kind === "subfolder" ? ["Empty"] : ["a.png"]);
+
+  for (const kind of ["empty", "subfolder", "file"] as const) {
+    it(`takes the folder along on rename and move: ${kind}`, async () => {
+      {
+        const { dir, store } = await seedVault(kind);
+        const renamed = await store.update("Plan", { title: "Plan B" });
+        expect(renamed.id).toBe("Plan B");
+        expect(store.list().map((meta) => meta.id)).not.toContain("Plan");
+        await expect(readdir(join(dir, "Plan"))).rejects.toMatchObject({ code: "ENOENT" });
+        expect((await readdir(join(dir, "Plan B"))).sort()).toEqual(contents(kind));
+        if (kind === "file") {
+          await expect(readFile(join(dir, "Other.md"), "utf8")).resolves.toContain("![[Plan B/a.png]]");
+        }
+      }
+
+      const { dir, store } = await seedVault(kind);
+      const moved = await store.move("Plan", "Other");
+      expect(moved.id).toBe("Other/Plan");
+      expect(store.list().map((meta) => meta.id)).not.toContain("Plan");
+      await expect(readdir(join(dir, "Plan"))).rejects.toMatchObject({ code: "ENOENT" });
+      expect((await readdir(join(dir, "Other", "Plan"))).sort()).toEqual(contents(kind));
+      if (kind === "file") {
+        await expect(readFile(join(dir, "Other.md"), "utf8")).resolves.toContain("![[Other/Plan/a.png]]");
+      }
+    });
+  }
+
+  it("refuses a rename when the target folder exists on disk, moving nothing", async () => {
+    const { dir, store } = await seedVault("file");
+    // Made outside the index: only the disk check in freeTarget catches it.
+    await mkdir(join(dir, "Plan B"), { recursive: true });
+    await expect(store.update("Plan", { title: "Plan B" })).rejects.toMatchObject({
+      status: 409,
+      reason: "name-taken",
+    });
+    await expect(readFile(join(dir, "Plan.md"), "utf8")).resolves.toContain("Plan note");
+    await expect(readFile(join(dir, "Plan", "a.png"), "utf8")).resolves.toBe("png-bytes");
+    await expect(readdir(join(dir, "Plan B"))).resolves.toEqual([]);
+  });
+
+  it("refuses a move when the target folder exists on disk, moving nothing", async () => {
+    const dir = await tempVault(async (root) => {
+      await writeFile(join(root, "Plan.md"), "---\ntitle: Plan\n---\nPlan note\n", "utf8");
+      await writeFile(join(root, "Other.md"), "Other note\n", "utf8");
+      await mkdir(join(root, "Plan"), { recursive: true });
+      await writeFile(join(root, "Plan", "a.png"), "png-bytes", "utf8");
+      // `Other/Plan/` exists but holds no page: the move must not merge into it.
+      await mkdir(join(root, "Other", "Plan"), { recursive: true });
+      await writeFile(join(root, "Other", "Plan", "keep.txt"), "keep", "utf8");
+    });
+    const store = trackStore(new VaultStore(dir));
+    await store.init();
+
+    await expect(store.move("Plan", "Other")).rejects.toMatchObject({
+      status: 409,
+      reason: "name-taken",
+    });
+    await expect(readFile(join(dir, "Plan.md"), "utf8")).resolves.toContain("Plan note");
+    await expect(readFile(join(dir, "Plan", "a.png"), "utf8")).resolves.toBe("png-bytes");
+    await expect(readFile(join(dir, "Other", "Plan", "keep.txt"), "utf8")).resolves.toBe("keep");
   });
 });
 
