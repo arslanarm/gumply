@@ -73,6 +73,8 @@ export interface LayoutInput {
    */
   fixed?: Uint8Array;
   chargeStrength: number;
+  /** The charge's reach (#5gui4ery: shorter while Weightless, so clusters stop pushing once apart). */
+  chargeDistanceMax: number;
   centerStrengthX: number;
   centerStrengthY: number;
   /** A link's spring and resting length (#nadk3urm: with the Forces applied). */
@@ -99,6 +101,8 @@ export function forcesToken(forces: GraphForces | undefined): string {
 
 export interface ForceStrengths {
   chargeStrength: number;
+  /** The charge's reach (#5gui4ery: shorter while Weightless, so clusters stop pushing once apart). */
+  chargeDistanceMax: number;
   centerStrengthX: number;
   centerStrengthY: number;
   linkStrength: number;
@@ -146,6 +150,7 @@ export function forceStrengths(
   const driftStrength = weightless && !options.reducedMotion && count <= DRIFT_MAX_NODES ? 0.24 : 0;
   return {
     chargeStrength,
+    chargeDistanceMax: weightless ? 600 : LAYOUT_SETTINGS.chargeDistanceMax,
     centerStrengthX: center * stretchX,
     centerStrengthY: center / stretchX,
     linkStrength: LAYOUT_SETTINGS.linkStrength * forces.linkStrength,
@@ -195,15 +200,21 @@ export function boundaryForce(
     const limit = typeof radius === "function" ? radius() : radius;
     if (!(limit > 0)) return;
     const middle = center();
+    // #5gui4ery: a soft ramp, not a wall: nothing inside 65 % of the radius,
+    // then a smooth increase so clusters settle short of the edge instead of
+    // flattening against it.
+    const inner = limit * 0.65;
     for (const node of nodes) {
       if (isHeld(node) || node.x === undefined || node.y === undefined) continue;
       const dx = node.x - middle.x;
       const dy = node.y - middle.y;
       const distance = Math.hypot(dx, dy);
-      if (distance <= limit) continue;
-      const pull = ((distance - limit) / distance) * strength;
-      node.vx = (node.vx ?? 0) - dx * pull;
-      node.vy = (node.vy ?? 0) - dy * pull;
+      if (distance <= inner) continue;
+      const t = Math.min(1, (distance - inner) / (limit - inner));
+      const ramp = t * t * (3 - 2 * t);
+      const pull = strength * ramp * Math.max(1, distance / limit);
+      node.vx = (node.vx ?? 0) - dx * (pull / distance);
+      node.vy = (node.vy ?? 0) - dy * (pull / distance);
     }
   });
 }
@@ -289,7 +300,7 @@ export function createLayout(input: LayoutInput): Layout {
     .alphaDecay(input.reducedMotion ? s.alphaDecayReduced : s.alphaDecay)
     .velocityDecay(s.velocityDecay)
     .force("link", forceLink(links).id((node: SimNode) => node.index).distance(input.linkDistance).strength(input.linkStrength))
-    .force("charge", forceManyBody().strength(input.chargeStrength).distanceMax(s.chargeDistanceMax).theta(chargeTheta(count)));
+    .force("charge", forceManyBody().strength(input.chargeStrength).distanceMax(input.chargeDistanceMax).theta(chargeTheta(count)));
   // #5gui4ery: Weightless has no centre force at all (and no x/y force object);
   // a soft boundary replaces it, and the drift keeps small graphs floating.
   if (input.centerStrengthX !== 0) simulation.force("x", forceX(0).strength(input.centerStrengthX));

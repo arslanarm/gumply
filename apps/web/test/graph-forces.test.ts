@@ -60,6 +60,7 @@ describe("graph Forces (#nadk3urm)", () => {
         const now = forceStrengths(count, { local: false, width: 800, height: 600, forces });
         expect(now).toEqual({
           chargeStrength: before(count).chargeStrength,
+          chargeDistanceMax: 1400,
           centerStrengthX: before(count).center,
           centerStrengthY: before(count).center,
           linkStrength: 0.45,
@@ -94,6 +95,8 @@ describe("graph Forces (#nadk3urm)", () => {
     expect(weightless.boundaryRadius).toBeGreaterThan(0);
     expect(weightless.boundaryStrength).toBeGreaterThan(0);
     expect(weightless.driftStrength).toBeGreaterThan(0);
+    // A shorter charge reach keeps clusters from pushing each other to the edge.
+    expect(weightless.chargeDistanceMax).toBeLessThan(forceStrengths(40, { local: false, width: 1200, height: 800 }).chargeDistanceMax);
     // The worker gets the same setup through layoutInputFor.
     const input = layoutInputFor(nodes, links, { centerId: null, width: 1200, height: 800, reducedMotion: false, forces: DEFAULT_GRAPH_FORCES, weightless: true });
     expect(input.centerStrengthX).toBe(0);
@@ -120,7 +123,8 @@ describe("graph Forces (#nadk3urm)", () => {
     pulling.initialize([outside]);
     pulling(1);
     // 150 from the centre: pulled back towards x=200, never towards the origin.
-    expect(outside.vx).toBeCloseTo(-50, 8);
+    expect(outside.vx).toBeLessThan(0);
+    expect(outside.vy).toBe(0);
   });
 
   it("the layout cache keeps its key at the defaults (kept layouts stay valid), and a changed force gets its own", () => {

@@ -978,7 +978,7 @@ export function GraphCanvas({
 
     const charge = graph.d3Force("charge") as AlphaForce | undefined;
     (charge?.strength as ((value: number) => unknown) | undefined)?.(strengths.chargeStrength);
-    (charge?.distanceMax as ((value: number) => unknown) | undefined)?.(LAYOUT_SETTINGS.chargeDistanceMax);
+    (charge?.distanceMax as ((value: number) => unknown) | undefined)?.(strengths.chargeDistanceMax);
     if (charge) graph.d3Force("charge", structural(charge) as never);
 
     // Local graph: pin the current page in the middle.
