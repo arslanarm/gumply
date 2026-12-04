@@ -1510,8 +1510,9 @@ export function GraphCanvas({
           node.fy = undefined;
         }
         positionsRef.current += 1;
-        // Let neighbours settle; alpha stays capped until the engine stops.
-        alphaCapRef.current = Number.POSITIVE_INFINITY;
+        // Let neighbours settle; alpha stays capped until the engine stops. Weightless
+        // never stops on its own, so there the cap is lifted when the drag ends.
+        if (continuousDriftRef.current) alphaCapRef.current = Number.POSITIVE_INFINITY;
         graphRef.current?.d3ReheatSimulation();
       } else if (!cancelled) {
         handleNodeClickRef.current(node);
