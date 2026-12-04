@@ -161,6 +161,7 @@ import {
   pageKey,
   pruneVault,
   readHistory,
+  reclaimHistoryDir,
   saveVersion,
   setAsideHistory,
   trashedItemHistory,
@@ -6758,6 +6759,15 @@ export class VaultStore {
       // another page lives there now.
       await this.rewriteBoardCards(moves.filter(({ from }) => !this.pages.has(from)));
       this.reindexAll();
+    } else {
+      // #cyd7kxip: a newer page of this name may have set this item's history aside when it was
+      // created and then moved or been renamed away, so the restore lands on the old id again:
+      // take the set-aside versions back (merging with any already there).
+      for (const id of entry.deleted) {
+        if (!this.pages.has(id)) continue;
+        const aside = await trashedItemHistory(this.root, id, entry.deletedAt);
+        if (aside) await reclaimHistoryDir(this.root, aside, id, "move");
+      }
     }
 
     const renamed = (newId.split("/").pop() ?? newId) !== name;

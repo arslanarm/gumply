@@ -522,4 +522,71 @@ describe("#4n2j4irt: an item restored from the Trash under a new name gets its o
     expect((await store.restore(trashId)).id).toBe("Solo");
     expect((await texts(dir, "Solo")).join("\n")).toContain("solo");
   });
+
+  it("#cyd7kxip probe B: the newer page moved away, so a same-id restore gets its set-aside history back", async () => {
+    const { store, dir } = await createTestServer();
+    await writeFile(join(dir, "Plan.md"), "old plan\n");
+    await store.rescan();
+    await store.update("Plan", { content: "old plan two" });
+    const { trashId } = await store.remove("Plan");
+
+    // A new page of the name sets the old history aside; then it moves into Other.
+    await store.create({ title: "Plan" });
+    await store.update("Plan", { content: "new plan" });
+    await store.checkpoint("Plan");
+    await store.create({ title: "Other" });
+    await store.move("Plan", "Other");
+
+    const restored = await store.restore(trashId);
+    expect(restored.id).toBe("Plan");
+    // The old versions, including the one Delete made, are back under the old name.
+    expect((await texts(dir, "Plan")).join("\n")).toContain("old plan");
+    expect((await entries(dir, "Plan")).some((entry) => entry.reason === "trash")).toBe(true);
+    // The moved page keeps only its own versions.
+    expect((await texts(dir, "Other/Plan")).join("\n")).toContain("new plan");
+    expect((await texts(dir, "Other/Plan")).join("\n")).not.toContain("old plan");
+  });
+
+  it("#cyd7kxip: a newer page renamed away, then a same-id restore, also gets the set-aside history back", async () => {
+    const { store, dir } = await createTestServer();
+    await writeFile(join(dir, "Plan.md"), "old plan\n");
+    await store.rescan();
+    await store.update("Plan", { content: "old plan two" });
+    const { trashId } = await store.remove("Plan");
+
+    await store.create({ title: "Plan" });
+    await store.update("Plan", { content: "new plan" });
+    await store.checkpoint("Plan");
+    await store.update("Plan", { title: "Plan B" });
+
+    const restored = await store.restore(trashId);
+    expect(restored.id).toBe("Plan");
+    expect((await texts(dir, "Plan")).join("\n")).toContain("old plan");
+    expect((await texts(dir, "Plan B")).join("\n")).toContain("new plan");
+    expect((await texts(dir, "Plan B")).join("\n")).not.toContain("old plan");
+  });
+
+  it("#cyd7kxip: a restore under a new name after a rename-away keeps the old history and leaves the newer ones alone", async () => {
+    const { store, dir } = await createTestServer();
+    await writeFile(join(dir, "Plan.md"), "old plan\n");
+    await store.rescan();
+    await store.update("Plan", { content: "old plan two" });
+    const { trashId } = await store.remove("Plan");
+
+    await store.create({ title: "Plan" });
+    await store.update("Plan", { content: "new plan" });
+    await store.checkpoint("Plan");
+    await store.update("Plan", { title: "Plan B" });
+    await store.create({ title: "Plan" });
+    await store.update("Plan", { content: "third plan" });
+    await store.checkpoint("Plan");
+
+    const restored = await store.restore(trashId);
+    expect(restored.id).toBe("Plan 2");
+    expect((await texts(dir, "Plan 2")).join("\n")).toContain("old plan");
+    expect((await entries(dir, "Plan 2")).some((entry) => entry.reason === "trash")).toBe(true);
+    expect((await texts(dir, "Plan")).join("\n")).toContain("third plan");
+    expect((await texts(dir, "Plan")).join("\n")).not.toContain("old plan");
+    expect((await texts(dir, "Plan B")).join("\n")).toContain("new plan");
+  });
 });
