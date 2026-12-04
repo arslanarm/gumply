@@ -316,41 +316,6 @@ export async function trashedItemHistory(root: string, id: string, trashedAt: st
 }
 
 /**
- * #cyd7kxip: take a set-aside history (`<key>~<stamp>`) back to page `id`.
- * With no history at `id` the whole directory moves, as {@link moveHistoryDir}
- * does; with one already there both sets are kept, sorted by time, and none is
- * dropped (a version file that would clash gets the usual `-2`, `-3` suffix).
- */
-export async function reclaimHistoryDir(root: string, source: string, id: string, event: "rename" | "move" = "move", now = new Date()): Promise<void> {
-  const target = historyDir(root, id);
-  if (source === target || !existsSync(source)) return;
-  if (!existsSync(target)) {
-    await moveHistoryDir(root, source, keyToId(basename(source)), id, event, now);
-    return;
-  }
-  const { entries, moves } = await readHistory(source);
-  const taken = new Set(await readdir(target));
-  const pins: string[] = [];
-  for (const entry of entries) {
-    const match = entry.file.match(/^(.*?)(?:-\d+)?\.(md|canvas|base)$/);
-    const stem = match ? match[1]! : entry.file;
-    const ext = match ? match[2]! : "md";
-    let file = entry.file;
-    for (let n = 2; taken.has(file); n += 1) file = `${stem}-${n}.${ext}`;
-    taken.add(file);
-    await rename(join(source, entry.file), join(target, file));
-    await appendFile(join(target, INDEX_FILE), `${JSON.stringify({ ...entry, file })}\n`);
-    if (entry.pinned) pins.push(file);
-  }
-  for (const move of moves) await appendFile(join(target, INDEX_FILE), `${JSON.stringify(move)}\n`);
-  for (const file of pins) {
-    const pin: PinLine = { event: "pin", file, pinned: true, at: now.toISOString() };
-    await appendFile(join(target, INDEX_FILE), `${JSON.stringify(pin)}\n`);
-  }
-  await rm(source, { recursive: true, force: true });
-}
-
-/**
  * A page or board file appeared outside Gumply at `id`, where history already
  * is (a page of that name was deleted earlier, or the file came back, e.g. a
  * git checkout). The history stays (it may be this page's own), with a marker.

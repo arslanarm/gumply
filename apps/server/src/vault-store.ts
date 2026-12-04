@@ -161,7 +161,6 @@ import {
   pageKey,
   pruneVault,
   readHistory,
-  reclaimHistoryDir,
   saveVersion,
   setAsideHistory,
   trashedItemHistory,
@@ -6762,11 +6761,15 @@ export class VaultStore {
     } else {
       // #cyd7kxip: a newer page of this name may have set this item's history aside when it was
       // created and then moved or been renamed away, so the restore lands on the old id again:
-      // take the set-aside versions back (merging with any already there).
+      // take the set-aside versions back. If a newer page of the name was deleted too, its history
+      // is still at the id; set it aside first (its newest version is that page's trash, so its own
+      // restore finds it again) and then bring this item's back. Never merge two pages' histories.
       for (const id of entry.deleted) {
         if (!this.pages.has(id)) continue;
         const aside = await trashedItemHistory(this.root, id, entry.deletedAt);
-        if (aside) await reclaimHistoryDir(this.root, aside, id, "move");
+        if (!aside) continue;
+        if (existsSync(historyDir(this.root, id))) await setAsideHistory(this.root, id);
+        await moveHistoryDir(this.root, aside, id, id, "move");
       }
     }
 

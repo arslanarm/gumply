@@ -589,4 +589,49 @@ describe("#4n2j4irt: an item restored from the Trash under a new name gets its o
     expect((await texts(dir, "Plan")).join("\n")).not.toContain("old plan");
     expect((await texts(dir, "Plan B")).join("\n")).toContain("new plan");
   });
+
+  /** Delete an older Plan (E1), then make and delete a newer one (E2), both of the same name. */
+  async function twoTrashedPlans(store: VaultStore, dir: string) {
+    await writeFile(join(dir, "Plan.md"), "older plan\n");
+    await store.rescan();
+    await store.update("Plan", { content: "older plan two" });
+    const older = await store.remove("Plan");
+
+    await store.create({ title: "Plan" });
+    await store.update("Plan", { content: "newer plan" });
+    const newer = await store.remove("Plan");
+    return { older, newer };
+  }
+
+  it("#cyd7kxip probe D: two trashed pages of one name each get only their own history back (older first)", async () => {
+    const { store, dir } = await createTestServer();
+    const { older, newer } = await twoTrashedPlans(store, dir);
+
+    expect((await store.restore(older.trashId)).id).toBe("Plan");
+    const first = (await texts(dir, "Plan")).join("\n");
+    expect(first).toContain("older plan");
+    expect(first).not.toContain("newer plan");
+    expect((await entries(dir, "Plan")).filter((entry) => entry.reason === "trash")).toHaveLength(1);
+
+    expect((await store.restore(newer.trashId)).id).toBe("Plan 2");
+    const second = (await texts(dir, "Plan 2")).join("\n");
+    expect(second).toContain("newer plan");
+    expect(second).not.toContain("older plan");
+    expect((await entries(dir, "Plan 2")).some((entry) => entry.reason === "trash")).toBe(true);
+  });
+
+  it("#cyd7kxip probe D reversed: the newer trashed page restored first, then the older", async () => {
+    const { store, dir } = await createTestServer();
+    const { older, newer } = await twoTrashedPlans(store, dir);
+
+    expect((await store.restore(newer.trashId)).id).toBe("Plan");
+    const first = (await texts(dir, "Plan")).join("\n");
+    expect(first).toContain("newer plan");
+    expect(first).not.toContain("older plan");
+
+    expect((await store.restore(older.trashId)).id).toBe("Plan 2");
+    const second = (await texts(dir, "Plan 2")).join("\n");
+    expect(second).toContain("older plan");
+    expect(second).not.toContain("newer plan");
+  });
 });
