@@ -1,6 +1,6 @@
 {
   "name": "@gumply/server",
-  "version": "1.0.0-rc.9",
+  "version": "1.0.0-rc.10",
   "private": true,
   "description": "Local Gumply server: vault file API, link index, graph and search.",
   "license": "MIT",

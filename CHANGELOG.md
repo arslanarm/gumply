@@ -2,6 +2,21 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.0.0-rc.10: safer deletes, renames and restores (2026-12-04)
+
+The tenth release candidate for Gumply 1.0.
+
+**Fixed**
+- **A renamed or moved page no longer leaves an empty folder behind.** If a page once had sub-pages (since deleted or moved out), renaming it or dragging it into another page left its old sub-page folder in place, so it looked as if the page had turned into a folder. The folder now always moves with the page, files and links inside it included. A move onto a folder that already exists is refused before anything changes.
+- **Restoring a page from Trash brings its History back.** When a newer page of the same name had been made and moved away, a restored page came back with an empty History. Its versions are now reattached, and two pages of the same name never share versions.
+
+**Changed**
+- **Delete is no longer one click away from Rename.** The trash icon in the page header is gone; Delete is in the header's new "…" menu (keyboard: Enter opens it with focus on Delete). The Undo toast is unchanged.
+- **Every delete is noted in `.gumply/delete-log.jsonl`:** when, which page, and from where (sidebar, menu, palette, keyboard, AI app…). No note text is written. It keeps the last 1,000 lines and is safe to delete.
+
+**Quality**
+- Typecheck clean; 3,002 unit tests, 32 desktop tests (12 skipped) and all 1,268 end-to-end tests pass.
+
 ## 1.0.0-rc.9: cleaner carousels (2026-12-02)
 
 The ninth release candidate for Gumply 1.0.
