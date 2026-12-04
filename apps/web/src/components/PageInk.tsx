@@ -268,6 +268,27 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     };
   }, [pageId, persist]);
 
+  // #fw5rrgsd: History restored the drawings; show them at once, without a page reload.
+  useEffect(() => {
+    const onInkRestored = (event: Event) => {
+      const detail = (event as CustomEvent<{ id?: string }>).detail;
+      if (detail?.id !== pageId) return;
+      void api
+        .ink(pageId)
+        .then((doc) => {
+          if (pageIdRef.current !== pageId) return;
+          inkRef.current = doc;
+          setInk(doc);
+          undoStack.current = [];
+          redoStack.current = [];
+          dirty.current = false;
+        })
+        .catch(() => undefined);
+    };
+    window.addEventListener("gumply:ink-restored", onInkRestored);
+    return () => window.removeEventListener("gumply:ink-restored", onInkRestored);
+  }, [pageId]);
+
   // Where the note's top-level blocks are right now: block anchoring moves a
   // stroke when its block moves (an edit above it, a resize).
   const measureBlocks = useCallback(() => {

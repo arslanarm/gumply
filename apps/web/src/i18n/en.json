@@ -2080,6 +2080,13 @@
     "restored": "Restored the version saved {{time}}. Undo is at the top of the list.",
     "changedOnDisk": "This page changed while you were looking. Check the list and try again.",
     "restoreFailed": "Couldn't restore: {{error}}",
+    "ink": {
+      "title": "Drawings",
+      "restore": "Restore drawings",
+      "restored": "Drawings restored from the version saved {{time}}.",
+      "strokes_one": "{{count}} stroke",
+      "strokes_other": "{{count}} strokes"
+    },
     "orphans": "Earlier versions of deleted pages",
     "orphanMeta_one": "{{count}} version, the last {{time}}",
     "orphanMeta_other": "{{count}} versions, the last {{time}}",

@@ -11,7 +11,7 @@ import { emptyPageInk, MAX_PAGE_INK_BYTES, PAGE_INK_VERSION, parsePageInk, seria
 import { lstat, mkdir, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { conflict, payloadTooLarge } from "./errors.js";
-import { pageKey } from "./history.js";
+import { pageKey, saveInkVersion } from "./history.js";
 import { writeAtomic } from "./temp-files.js";
 
 export const INK_DIR = join(".gumply", "ink");
@@ -48,8 +48,39 @@ export async function writeInk(root: string, id: string, ink: unknown): Promise<
     throw payloadTooLarge(`Ink is over the ${MAX_PAGE_INK_BYTES / 1024} KB limit`);
   }
   const file = inkFile(root, id);
+  // #fw5rrgsd: replacing the drawings with a thinner set keeps the set it replaces,
+  // so an accidental erase (or a short write) can be brought back from History.
+  const before = await readFile(file).catch(() => null);
+  if (before) {
+    let previous: PageInkDocument | null = null;
+    try {
+      previous = parsePageInk(JSON.parse(before.toString("utf8")));
+    } catch {
+      previous = null;
+    }
+    if (previous && doc.strokes.length < previous.strokes.length) {
+      await saveInkVersion(root, id, before, { strokes: previous.strokes.map((stroke) => stroke.id) }).catch((error) =>
+        console.warn(`[gumply] ink history for ${id} not saved:`, error),
+      );
+    }
+  }
   await mkdir(dirname(file), { recursive: true });
   await writeAtomic(file, serialized);
+  return doc;
+}
+
+/** #fw5rrgsd: write a drawing version back; the current drawings are kept first (undoable). */
+export async function restoreInkBytes(root: string, id: string, bytes: Buffer): Promise<PageInkDocument> {
+  const doc = parsePageInk(JSON.parse(bytes.toString("utf8")));
+  const file = inkFile(root, id);
+  const current = await readFile(file).catch(() => null);
+  if (current) {
+    await saveInkVersion(root, id, current, { force: true, reason: "before-restore" }).catch((error) =>
+      console.warn(`[gumply] ink history for ${id} not saved before restore:`, error),
+    );
+  }
+  await mkdir(dirname(file), { recursive: true });
+  await writeAtomic(file, bytes);
   return doc;
 }
 
@@ -73,12 +104,26 @@ async function moveIfExists(from: string, to: string): Promise<void> {
 /** The page was renamed or moved: its ink goes with it. */
 export async function moveInk(root: string, from: string, to: string): Promise<void> {
   if (from === to) return;
-  await moveIfExists(inkFile(root, from), inkFile(root, to));
+  const target = inkFile(root, to);
+  // #fw5rrgsd: stale ink at the target (an outside delete) is kept as a version before it is replaced.
+  const stale = await readFile(target).catch(() => null);
+  if (stale) await saveInkVersion(root, to, stale, { force: true }).catch(() => undefined);
+  await moveIfExists(inkFile(root, from), target);
 }
 
 /** Delete and Empty trash: the entry folder takes its ink with it. */
 export async function dropInk(root: string, id: string): Promise<void> {
-  await rm(inkFile(root, id), { force: true });
+  const file = inkFile(root, id);
+  // #fw5rrgsd: the sidecar is about to be deleted (an outside delete's stale ink): keep it as a
+  // version first. `freshHistory` calls this before `setAsideHistory`, so the version travels into
+  // the old page's set-aside history instead of the new page's.
+  const current = await readFile(file).catch(() => null);
+  if (current) {
+    await saveInkVersion(root, id, current, { force: true, reason: "trash" }).catch((error) =>
+      console.warn(`[gumply] ink history for ${id} not saved before drop:`, error),
+    );
+  }
+  await rm(file, { force: true });
 }
 
 /** A page went to the Trash: keep its ink inside that entry, so Restore brings it back. */
@@ -88,5 +133,8 @@ export async function trashInk(root: string, trashDir: string, id: string): Prom
 
 /** A page came back from the Trash (possibly at a new id): its ink comes back too. */
 export async function restoreInk(trashDir: string, root: string, from: string, to: string): Promise<void> {
-  await moveIfExists(trashInkFile(trashDir, from), inkFile(root, to));
+  const target = inkFile(root, to);
+  const stale = await readFile(target).catch(() => null);
+  if (stale) await saveInkVersion(root, to, stale, { force: true }).catch(() => undefined);
+  await moveIfExists(trashInkFile(trashDir, from), target);
 }

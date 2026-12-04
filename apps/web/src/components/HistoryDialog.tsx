@@ -204,6 +204,8 @@ export function HistoryDialog({ target, pages, onClose, onRestored, reconnectKey
   }, [board, text]);
 
   const items = list?.items ?? [];
+  // #fw5rrgsd: the page's drawings have their own versions; "Restore drawings" brings one back.
+  const inkItems = list?.ink ?? [];
   const item = selected === null ? null : (items.find((entry) => entry.file === selected) ?? null);
   const sameAsCurrent = item !== null && list !== null && item.sha256 === list.current.sha256;
   const timeOf = (file: string | undefined) => {
@@ -261,6 +263,22 @@ export function HistoryDialog({ target, pages, onClose, onRestored, reconnectKey
       } else {
         setStatus({ kind: "error", message: t("history.restoreFailed", { error: errorMessage(error) }) });
       }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const restoreDrawings = async (entry: HistoryItem) => {
+    if (busy) return;
+    setBusy(true);
+    setStatus(null);
+    try {
+      await api.restoreInkVersion(target.id, entry.file);
+      window.dispatchEvent(new CustomEvent("gumply:ink-restored", { detail: { id: target.id } }));
+      await load();
+      setStatus({ kind: "info", message: t("history.ink.restored", { time: versionTime(entry.at) }) });
+    } catch (error) {
+      setStatus({ kind: "error", message: t("history.restoreFailed", { error: errorMessage(error) }) });
     } finally {
       setBusy(false);
     }
@@ -470,7 +488,7 @@ export function HistoryDialog({ target, pages, onClose, onRestored, reconnectKey
                 <p>{t("history.failed", { error: loadError })}</p>
                 {retry("history-list-retry")}
               </div>
-            ) : list !== null && items.length === 0 ? (
+            ) : list !== null && items.length === 0 && inkItems.length === 0 ? (
               <div className="empty-state history-empty" data-testid="history-empty">
                 <span className="empty-state-icon" aria-hidden="true">
                   <Icon name="clock" size={26} />
@@ -527,6 +545,24 @@ export function HistoryDialog({ target, pages, onClose, onRestored, reconnectKey
                   <p className={status.kind === "error" ? "history-error" : "history-status"} role={status.kind === "error" ? "alert" : "status"} data-testid="history-status">
                     {status.message}
                   </p>
+                ) : null}
+                {inkItems.length > 0 ? (
+                  <div className="history-ink" data-testid="history-ink">
+                    <p className="history-ink-title">{t("history.ink.title")}</p>
+                    <ul className="history-ink-list">
+                      {inkItems.map((entry) => (
+                        <li key={entry.file} data-testid="history-ink-item">
+                          <span className="history-row-time">
+                            {versionTime(entry.at)}
+                            {entry.strokes !== undefined ? ` · ${t("history.ink.strokes", { count: entry.strokes })}` : null}
+                          </span>
+                          <button type="button" className="button-secondary" data-testid="history-ink-restore" disabled={busy} onClick={() => void restoreDrawings(entry)}>
+                            {t("history.ink.restore")}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 ) : null}
                 {item?.title !== undefined ? (
                   <p className="history-note" data-testid="history-other-title">

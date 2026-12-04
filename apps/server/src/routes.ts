@@ -318,7 +318,7 @@ export function createApiRoutes(store: VaultStore): Hono {
   api.get("/history/:id/:file", async (c) => {
     const { bytes, kind } = await store.readVersion(c.req.param("id"), c.req.param("file"));
     return c.body(new Uint8Array(bytes), 200, {
-      "Content-Type": kind === "whiteboard" ? "application/json; charset=utf-8" : kind === "base" ? "text/yaml; charset=utf-8" : "text/markdown; charset=utf-8",
+      "Content-Type": kind === "whiteboard" || kind === "ink" ? "application/json; charset=utf-8" : kind === "base" ? "text/yaml; charset=utf-8" : "text/markdown; charset=utf-8",
       "Cache-Control": "no-store",
     });
   });
@@ -343,6 +343,12 @@ export function createApiRoutes(store: VaultStore): Hono {
     // N1 (#kw8th869): a database view's restore answers its document.
     if ("config" in result) return c.json<BaseDocument>(result);
     return c.json<Page>({ ...result, properties: (await store.pageProperties(result.id)) ?? [] });
+  });
+
+  // #fw5rrgsd: bring back the page's drawings from an ink History version.
+  api.post("/history/:id/:file/restore-ink", async (c) => {
+    const ink = await store.restoreInkVersion(c.req.param("id"), c.req.param("file"));
+    return c.json<{ ink: PageInkDocument }>({ ink });
   });
 
   api.put("/history/:id/:file/pin", async (c) => {
