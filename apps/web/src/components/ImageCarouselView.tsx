@@ -381,6 +381,7 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
           type="file"
           accept="image/*"
           multiple
+          tabIndex={-1}
           data-testid="carousel-add-input"
           onChange={(event) => {
             const pos = getPos();
@@ -396,12 +397,18 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
       </div>
       <div className="carousel-footer" contentEditable={false}>
         {/* #ayhbwc8m review: the move/remove pair shares ‹ › with the navigation
-            arrows, so it only shows while the block is selected. */}
-        {selected ? (
-          <span className="carousel-controls">
+            arrows, so it is hidden while the block is unselected — but stays
+            in the layout (visibility, not display), so selecting never moves
+            the page and full-width blocks keep rc.11's height. */}
+        <span
+          className={`carousel-controls${selected ? "" : " is-hidden"}`}
+          {...(!selected ? { inert: "" } : {})}
+          aria-hidden={selected ? undefined : "true"}
+        >
             <button
               type="button"
               data-testid="carousel-move-earlier"
+              tabIndex={selected ? 0 : -1}
               aria-label={t("imageBlocks.moveEarlierNumbered", { index: current + 1 })}
               disabled={count === 0 || current <= 0}
               onMouseDown={(event) => event.preventDefault()}
@@ -417,6 +424,7 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
             <button
               type="button"
               data-testid="carousel-move-later"
+              tabIndex={selected ? 0 : -1}
               aria-label={t("imageBlocks.moveLaterNumbered", { index: current + 1 })}
               disabled={count === 0 || current >= count - 1}
               onMouseDown={(event) => event.preventDefault()}
@@ -432,6 +440,7 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
             <button
               type="button"
               data-testid="carousel-remove"
+              tabIndex={selected ? 0 : -1}
               aria-label={t("imageBlocks.removeNumbered", { index: current + 1 })}
               disabled={count === 0}
               onMouseDown={(event) => event.preventDefault()}
@@ -439,8 +448,7 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
             >
               ×
             </button>
-          </span>
-        ) : null}
+        </span>
         {fitsAll ? null : single ? (
           <span className="carousel-controls carousel-nav">
             {arrow("previous", "carousel-nav-arrow")}

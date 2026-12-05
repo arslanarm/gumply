@@ -205,6 +205,12 @@
   gap: 2px;
 }
 
+/* #ayhbwc8m: the move/remove group keeps its space while unselected, so the
+   page does not jump when the block is selected (and rc.11's height stays). */
+.carousel-controls.is-hidden {
+  visibility: hidden;
+}
+
 .carousel-controls button {
   display: grid;
   place-items: center;

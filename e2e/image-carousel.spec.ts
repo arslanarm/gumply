@@ -110,6 +110,17 @@ function peekImageInStrip(carousel: Locator, side: 'left' | 'right'): Promise<bo
   }, side);
 }
 
+/** The block's height and the counter's left edge: selecting must not move either. */
+function layout(carousel: Locator): Promise<{ height: number; counterLeft: number | null }> {
+  return carousel.evaluate((element) => {
+    const counter = element.querySelector<HTMLElement>('[data-testid="carousel-status"]');
+    return {
+      height: Math.round(element.getBoundingClientRect().height * 100) / 100,
+      counterLeft: counter ? Math.round(counter.getBoundingClientRect().left * 100) / 100 : null,
+    };
+  });
+}
+
 /** How much of the next slide shows past the right edge of the track, as a share of the track. */
 function peekShare(carousel: Locator): Promise<number> {
   return carousel.evaluate((element) => {
@@ -146,9 +157,14 @@ test.describe('image carousel block (format v1.5)', () => {
     // Captions still sit under each image.
     await expect(slot.getByTestId('image-caption')).toHaveValue('Shot 1');
 
+    // Selecting shows the move/remove group without moving anything.
+    const before = await layout(carousel);
+    await slot.getByTestId('image-block-img').click();
+    expect(await layout(carousel)).toEqual(before);
+    await expect(carousel.getByTestId('carousel-move-earlier')).toBeVisible();
+
     // Selecting the block outlines only the current image, tightly, not the
     // empty slot nor every child image a NodeSelection marks selected.
-    await slot.getByTestId('image-block-img').click();
     await expect(carousel.locator('[data-carousel-current="true"]')).toHaveCount(1);
     const currentOutline = await carousel
       .locator('[data-carousel-current="true"] img')
@@ -356,15 +372,16 @@ test.describe('image carousel block (format v1.5)', () => {
     await expect.poll(() => peekImageInStrip(carousel, 'left')).toBe(true);
     await expect(carousel.getByTestId('carousel-next')).toBeDisabled();
 
-    // #ayhbwc8m review: the move/remove pair (same ‹ › glyphs) only shows once
-    // the block is selected, so the footer normally reads just "‹ 3 / 3 ›".
-    await expect(carousel.getByTestId('carousel-move-earlier')).toHaveCount(0);
-    await expect(carousel.getByTestId('carousel-move-later')).toHaveCount(0);
-    await expect(carousel.getByTestId('carousel-remove')).toHaveCount(0);
+    // #ayhbwc8m review: the move/remove pair (same ‹ › glyphs) is hidden while
+    // unselected but keeps its space, so the footer reads "‹ 3 / 3 ›" and
+    // selecting does not shift the counter.
+    const before = await layout(carousel);
+    await expect(carousel.getByTestId('carousel-move-earlier')).toBeHidden();
     await carousel.locator('[data-carousel-current="true"] img').click();
     await expect(carousel.getByTestId('carousel-move-earlier')).toBeVisible();
     await expect(carousel.getByTestId('carousel-move-later')).toBeVisible();
     await expect(carousel.getByTestId('carousel-remove')).toBeVisible();
+    expect(await layout(carousel)).toEqual(before);
   });
 
   test('resizing from three to one re-syncs the counter and the track', async ({ page, request, vault }) => {
