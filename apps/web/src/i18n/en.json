@@ -1166,7 +1166,8 @@
       "userGuide": "User Guide",
       "licences": "Open-Source Licences",
       "checkUpdates": "Check for Updates…",
-      "newWindow": "New Window"
+      "newWindow": "New Window",
+      "openLogs": "Open Logs Folder"
     },
     "about": {
       "detail": "Notes as plain Markdown, with links, a graph and whiteboards."

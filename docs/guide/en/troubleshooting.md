@@ -61,6 +61,16 @@ See the troubleshooting section of [docs/mcp.md](../../mcp.md#troubleshooting). 
 - **Linux AppImage:** it needs FUSE 3 (`fusermount`). On Ubuntu: `sudo apt install fuse3`. Settings → AI apps says so too if it's missing.
 - **Windows and macOS:** the first start needs one confirmation, because the app isn't signed yet. See [Getting started](getting-started.md#install).
 
+## A blank window or a crash in the desktop app
+
+The desktop app keeps a small log of each launch and of any crash or hang. **Help → Open Logs Folder** opens it; send `main.log` when you report a problem. It never contains your notes or their names.
+
+- Linux: `~/.config/Gumply/logs/main.log`
+- Windows: `%APPDATA%\Gumply\logs\main.log`
+- macOS: `~/Library/Application Support/Gumply/logs/main.log`
+
+Older lines are in `main.log.1` next to it.
+
 ## Report a problem
 
 Open an issue on [GitHub](https://github.com/arslanarm/gumply/issues). Say what you did, what you expected and what happened, with your system and Gumply's version (**Help → About Gumply**). Please don't attach notes you wouldn't want to be public: issues are public.

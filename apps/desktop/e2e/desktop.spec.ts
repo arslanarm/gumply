@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { ChildProcess } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -946,6 +946,76 @@ test('Cmd/Ctrl+click on a tree row opens the page in a new window, and this wind
     await expectPageTitle(opened, 'Elsewhere');
     await expectPageTitle(window, 'Welcome');
   } finally {
+    await app.close();
+  }
+});
+
+test('keeps a log file, open from Help, and records a forced renderer crash (#yw65mcv9)', async () => {
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault });
+  const logPath = join(userData, 'logs', 'main.log');
+  const log = () => {
+    try {
+      return readFileSync(logPath, 'utf8');
+    } catch {
+      return '';
+    }
+  };
+  try {
+    await expectPageTitle(window, 'Welcome');
+    // The launch phases and the server's port are in <userData>/logs/main.log.
+    await expect.poll(log, { timeout: 10_000 }).toContain('launch page-loaded');
+    await expect.poll(log).toContain('server listening on 127.0.0.1:');
+    // Help → Open Logs Folder is enabled.
+    expect(await app.evaluate(({ Menu }) => Boolean(Menu.getApplicationMenu()!.getMenuItemById('open-logs')?.enabled))).toBe(true);
+    // A forced crash is recorded with its reason and exit code.
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.forcefullyCrashRenderer());
+    await expect.poll(log, { timeout: 15_000 }).toContain('render-process-gone reason=');
+  } finally {
+    await app.close();
+  }
+});
+
+test('the log never carries vault content: names with spaces and a renamed page stay out (#yw65mcv9)', async () => {
+  // Sentinels: a vault folder, an unreadable note, and a page rename, all with spaces.
+  const ownVault = join(vault, 'My Private Vault');
+  mkdirSync(ownVault, { recursive: true });
+  const diary = join(ownVault, 'Private diary.md');
+  writeFileSync(diary, 'secret');
+  chmodSync(diary, 0o000);
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: ownVault, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' });
+  try {
+    await window.getByTestId('sidebar').waitFor({ state: 'visible', timeout: 30_000 });
+    // Create and rename a page: rename messages used to carry the titles.
+    await window.evaluate(async () => {
+      const created = await fetch('/api/pages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Sentinel Alpha', content: 'body' }),
+      });
+      const page = (await created.json()) as { id: string; updated: string };
+      const renamed = await fetch(`/api/pages/${encodeURIComponent(page.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Sentinel Beta', expectedUpdated: page.updated, writer: 'privacy-test' }),
+      });
+      if (!renamed.ok) throw new Error(`rename: ${renamed.status}`);
+    });
+    const logPath = join(userData, 'logs', 'main.log');
+    await expect
+      .poll(() => {
+        try {
+          return readFileSync(logPath, 'utf8');
+        } catch {
+          return '';
+        }
+      })
+      .toContain('launch page-loaded');
+    const logged = readFileSync(logPath, 'utf8');
+    for (const secret of ['My Private Vault', 'Private diary', 'Sentinel Alpha', 'Sentinel Beta']) {
+      expect(logged).not.toContain(secret);
+    }
+  } finally {
+    chmodSync(diary, 0o600);
     await app.close();
   }
 });

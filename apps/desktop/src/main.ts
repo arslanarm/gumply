@@ -35,6 +35,7 @@ import { describeFlushes, flushAllSaved, NO_ANSWER, unsavedWindowNames, type Win
 import { desktopT, resolveDesktopLanguage } from "./i18n.js";
 import { spellcheckLanguages } from "./spellcheck.js";
 import { classifyNavigation, userGuideUrl, vaultFileAction, newWindowUrl } from "./urls.js";
+import { LogFile, redactForLog } from "./log-file.js";
 import { exitMcp, hasFusermount, MCP_MODE_USAGE, mcpLaunchCommand, mcpModeArgs, mcpTracer, userNamespacesWork, type McpModeArgs } from "./mcp-mode.js";
 import { runMcp } from "../../mcp/src/run.js";
 import { clearStalePendingUpdate, installKind, listWindowsProcesses, REQUEST_HEADERS, RELEASES_URL, UpdateController, updaterCacheBase, type UpdaterLike } from "./updates.js";
@@ -47,8 +48,15 @@ import { HttpStatusError, installerName, makeVerifier, publicKeyEntry, readCappe
  */
 const launchPhases: Array<[string, number]> = [];
 (globalThis as { __gumplyLaunchPhases?: Array<[string, number]> }).__gumplyLaunchPhases = launchPhases;
+/**
+ * The app's log file (#yw65mcv9), or null in `--mcp` mode and if it couldn't
+ * be opened. Set up once the mode is known, below.
+ */
+let logFile: LogFile | null = null;
 function launchPhase(phase: string): void {
-  launchPhases.push([phase, Math.round(process.uptime() * 1000)]);
+  const at = Math.round(process.uptime() * 1000);
+  launchPhases.push([phase, at]);
+  logFile?.write(`launch ${phase} ${at} ms`);
 }
 launchPhase("main-loaded");
 
@@ -159,6 +167,39 @@ let quitting = false;
 let updates: UpdateController | null = null;
 /** "Restart now": install at this quit, then start again. */
 let restartAfterQuit = false;
+
+/**
+ * A structured line in the app's log file (#yw65mcv9). Only events from a
+ * fixed allow-list go through here; free text from the server or the page
+ * (titles, ids, URLs, error messages) never does. The vault, app-data and home
+ * paths are redacted as a second line of defence.
+ */
+function logLine(message: string): void {
+  logFile?.write(redactForLog(message, { vault: vaultPath, userData: appUserData, home: homedir() }));
+}
+
+/** Open `<userData>/logs` and write the launch phases already recorded. */
+function startLogging(): void {
+  try {
+    logFile = new LogFile({ dir: join(appUserData, "logs") });
+    // Phases before the log existed ("main-loaded") still get a line.
+    for (const [phase, at] of launchPhases) logFile.write(`launch ${phase} ${at} ms`);
+    logLine(`log started, version ${app.getVersion()}, pid ${process.pid}`);
+  } catch (error) {
+    console.error("[gumply-desktop] could not open the log file:", error);
+    logFile = null;
+  }
+}
+
+/** A second launch says one line and leaves the running instance's log alone. */
+function noteSecondLaunch(): void {
+  try {
+    const log = new LogFile({ dir: join(appUserData, "logs"), rotate: false });
+    log.write(`second launch pid ${process.pid}: handing over to the running instance`);
+  } catch {
+    // No log is not a reason to fail the launch.
+  }
+}
 
 /**
  * The menu and dialog language (#7h5utv23): the app's `gumply:language`
@@ -308,6 +349,9 @@ async function openVault(path: string): Promise<void> {
   }
 
   launchPhase("server-starting");
+  // #yw65mcv9: redaction knows the target before the server (or its log) sees it,
+  // including on a vault switch.
+  vaultPath = target;
   server = await startGumplyServer({
     vaultPath: target,
     // D47: this installation's id, in app data (never the vault).
@@ -338,7 +382,7 @@ async function openVault(path: string): Promise<void> {
     log: (message) => console.log(message),
   });
   launchPhase("server-started");
-  vaultPath = target;
+  logLine(`server listening on 127.0.0.1:${new URL(server.url).port}`);
   persist(withOpenedVault(settings, target));
   buildMenu();
 
@@ -393,7 +437,9 @@ async function flushRenderer(only?: BrowserWindow): Promise<boolean> {
   // Why the dialog will show (#ms44vnit): logged, and readable by the tests.
   unsavedDialog.reason = describeFlushes(results, FLUSH_WAIT_MS);
   unsavedDialog.windows = unsavedWindowNames(results);
-  if (unsavedDialog.reason) console.warn(`Not everything is saved: ${unsavedDialog.reason}`);
+  // Counts only: window titles (which hold page names) must not reach the log.
+  logLine(`flush windows=${results.length} unsaved=${unsavedDialog.windows.length}`);
+  if (unsavedDialog.reason) console.warn(`Not everything is saved (${unsavedDialog.windows.length} window(s))`);
   return flushAllSaved(results);
 }
 
@@ -487,6 +533,12 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
   window.once("ready-to-show", () => window.show());
 
   const contents = window.webContents;
+  // #yw65mcv9: what went wrong with the page, in the log file.
+  contents.on("render-process-gone", (_event, details) =>
+    logLine(`render-process-gone reason=${details.reason} exitCode=${details.exitCode}`),
+  );
+  contents.on("unresponsive", () => logLine("renderer unresponsive"));
+  contents.on("responsive", () => logLine("renderer responsive"));
   // N3: Chromium starts its spellcheck service with the first page, and may set
   // its own default languages then; ours are applied again once it has loaded.
   contents.once("did-finish-load", () => applySpellcheckLanguages());
@@ -789,6 +841,15 @@ function buildMenu(): void {
         },
         { type: "separator" },
         {
+          // #yw65mcv9: the log the app keeps, for a blank window or a crash.
+          id: "open-logs",
+          label: tr("menu.openLogs"),
+          enabled: logFile !== null,
+          click: () => {
+            if (logFile) void shell.openPath(logFile.dir);
+          },
+        },
+        {
           id: "licences",
           label: tr("menu.licences"),
           click: () => {
@@ -1047,14 +1108,23 @@ function runMcpMode(args: McpModeArgs): void {
 if (mcpMode) {
   runMcpMode(mcpMode);
 } else if (!app.requestSingleInstanceLock()) {
+  // #yw65mcv9: the running instance owns the log; this one leaves one line and goes.
+  noteSecondLaunch();
   app.quit();
 } else {
+  startLogging();
   app.on("second-instance", () => {
+    logLine("second-instance");
     const target = activeWindow();
     if (!target) return;
     if (target.isMinimized()) target.restore();
     target.focus();
   });
+
+  // #yw65mcv9: a helper (GPU, network, utility) that died, with its reason.
+  app.on("child-process-gone", (_event, details) =>
+    logLine(`child-process-gone type=${details.type} reason=${details.reason} exitCode=${details.exitCode}`),
+  );
 
   app.on("web-contents-created", (_event, contents) => {
     // No webviews, ever.
