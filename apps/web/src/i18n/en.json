@@ -1166,7 +1166,8 @@
       "userGuide": "User Guide",
       "licences": "Open-Source Licences",
       "checkUpdates": "Check for Updates…",
-      "newWindow": "New Window"
+      "newWindow": "New Window",
+      "openLogs": "Open Logs Folder"
     },
     "about": {
       "detail": "Notes as plain Markdown, with links, a graph and whiteboards."
@@ -1220,6 +1221,19 @@
       "restart": "Restart now",
       "later": "Later",
       "ok": "OK"
+    },
+    "crash": {
+      "title": "Gumply ran into a problem",
+      "detail": "The page stopped working twice in a row. You can reload it; if it happens again, open the logs and send them when you report the problem.",
+      "reload": "Reload",
+      "openLogs": "Open Logs Folder",
+      "quit": "Quit Gumply"
+    },
+    "hang": {
+      "message": "Gumply isn't responding",
+      "detail": "The window is busy and hasn't answered for a while. Wait a little, or reload the page.",
+      "wait": "Wait",
+      "reload": "Reload"
     }
   },
   "pageEmbed": {
