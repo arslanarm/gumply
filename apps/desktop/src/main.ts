@@ -148,6 +148,12 @@ let vaultPath: string | null = null;
  */
 const windows = new Set<BrowserWindow>();
 let mainWindow: BrowserWindow | null = null;
+/**
+ * #gdsdpi7a: how to bring a window back after a crash or a hang. Each window
+ * registers one; a second launch uses it to reload the app and clear the
+ * crash-page state instead of only focusing a dead window.
+ */
+const windowRevive = new WeakMap<BrowserWindow, (forceCrash: boolean) => void>();
 
 /** Every window still open. */
 function liveWindows(): BrowserWindow[] {
@@ -771,6 +777,12 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
     }
   };
 
+  /** Kill a busy renderer so the crash handler can load the app again (its own reload). */
+  const killForReload = (): void => {
+    intentionalCrash = true;
+    contents.forcefullyCrashRenderer();
+  };
+
   const showHangDialog = async (): Promise<void> => {
     // A quit/close flush is already deciding; its own hang rule takes over.
     if (window.isDestroyed() || quitting || lifecycleFlush) return;
@@ -791,8 +803,7 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
         // A busy renderer ignores a reload: kill it first (Electron's pattern),
         // then reload once it is really gone (the handler below); the kill is
         // ours, so it must not count as a second crash.
-        intentionalCrash = true;
-        contents.forcefullyCrashRenderer();
+        killForReload();
       }
     } catch {
       // The window went away while the dialog was open.
@@ -804,7 +815,7 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
     unresponsiveWindows.delete(window);
     if (intentionalCrash) {
       intentionalCrash = false;
-      logLine("hang dialog: renderer killed, reloading");
+      logLine("intentional renderer kill; reloading");
       contents.reload();
       return;
     }
@@ -945,8 +956,27 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
   window.on("closed", () => {
     windows.delete(window);
     unresponsiveWindows.delete(window);
+    windowRevive.delete(window);
     // The main window went first: another one takes its place (and its remembered bounds from now on).
     if (mainWindow === window) mainWindow = [...windows].find((win) => !win.isDestroyed()) ?? null;
+  });
+  // #gdsdpi7a: a second launch reloads a crashed or hung window through here:
+  // the app again, and the crash countdown starts fresh.
+  windowRevive.set(window, (forceCrash: boolean) => {
+    if (window.isDestroyed() || !server) return;
+    showingError = false;
+    errorUrl = "";
+    lastCrashAt = 0;
+    unresponsiveWindows.delete(window);
+    if (forceCrash && !window.webContents.isCrashed()) {
+      // A busy renderer ignores a navigation; kill it and let the crash handler
+      // load the app again (its countdown was just reset).
+      killForReload();
+      return;
+    }
+    void window
+      .loadURL(`${server.url}/`)
+      .catch((error: unknown) => logLine(`second-instance reload failed: ${errorTag(error)}`));
   });
   return window;
 }
@@ -1449,9 +1479,38 @@ if (mcpMode) {
   app.on("second-instance", () => {
     logLine("second-instance");
     const target = activeWindow();
-    if (!target) return;
-    if (target.isMinimized()) target.restore();
-    target.focus();
+    if (!target) {
+      // #gdsdpi7a: no window at all (all closed while the app ran): open one.
+      if (server) openAppWindow();
+      return;
+    }
+    void (async () => {
+      // A second launch is the user asking for Gumply again: a dead or hung
+      // window is reloaded, not just focused, so "restart" really restarts.
+      const crashed = target.isDestroyed() || target.webContents.isCrashed();
+      // Same data-loss rule as quit (#bc9kq334): a slow page that only misses
+      // the ping is not revived; Electron must also have flagged it.
+      const flagged = !crashed && unresponsiveWindows.has(target);
+      const answers = !crashed && (await rendererAnswers(target));
+      if (crashed) {
+        logLine("second-instance: reloading a crashed window");
+        windowRevive.get(target)?.(false);
+      } else if (flagged && !answers) {
+        // Reuse the quit path's grace: a long save may answer shortly; then
+        // save it and leave it, instead of destroying the page and its text.
+        if (await waitForRecovery([target])) {
+          logLine("second-instance: page answered again; saving it, not reloading");
+          await flushRenderer(target).catch(() => undefined);
+        } else {
+          logLine("second-instance: reloading a hung window");
+          windowRevive.get(target)?.(true);
+        }
+      }
+      if (!target.isDestroyed()) {
+        if (target.isMinimized()) target.restore();
+        target.focus();
+      }
+    })();
   });
 
   // #yw65mcv9: a helper (GPU, network, utility) that died, with its reason.

@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import type { ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,7 @@ import { expectPageTitle } from '../../../e2e/support/ui';
  * vault and a temp settings dir. Build first: `npm run build -w @gumply/desktop`.
  */
 const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
+const electronPath = createRequire(import.meta.url)('electron') as unknown as string;
 const port = Number(process.env.GUMPLY_DESKTOP_PORT ?? 11010);
 const shots = process.env.GUMPLY_DESKTOP_SHOTS;
 
@@ -177,6 +179,36 @@ async function launch(env: Record<string, string> = {}): Promise<{ app: Electron
       { cause: error },
     );
   }
+}
+
+/**
+ * Start a second copy against the running app (same `userData`, so the
+ * single-instance lock hands it to the first), and wait for it to exit.
+ */
+function launchSecond(): Promise<number | null> {
+  const child = spawn(electronPath, ['--no-sandbox', '--ozone-platform=x11', appDir], {
+    env: {
+      ...isolatedEnv(),
+      GUMPLY_DESKTOP_USER_DATA: userData,
+      GUMPLY_DESKTOP_PORT: String(port),
+      GUMPLY_SPELLCHECK_DICTIONARY_URL: 'http://127.0.0.1:9/',
+    },
+    stdio: 'ignore',
+  });
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error('the second launch did not exit within 20 s'));
+    }, 20_000);
+    child.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      resolve(code);
+    });
+  });
 }
 
 test('spellcheck follows the app\'s language (1.0 N3)', async () => {
@@ -1264,3 +1296,89 @@ test('a note link to a crash-page action does nothing (#bc9kq334)', async () => 
   }
 });
 
+// ---- #gdsdpi7a: a second launch revives a crashed or hung first window ------
+
+const crashNow = (app: ElectronApplication): Promise<void> =>
+  app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.forcefullyCrashRenderer());
+const isCrashed = (app: ElectronApplication): Promise<boolean> =>
+  app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.isCrashed());
+
+test('a second launch reloads a crashed first window (#gdsdpi7a)', async () => {
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' });
+  try {
+    await expectPageTitle(window, 'Welcome');
+    // Crash 1 reloads once; crash 2 shows the local crash page.
+    await crashNow(app);
+    await expect.poll(() => appRenders(app), { timeout: 30_000 }).toBe(true);
+    await crashNow(app);
+    await expect.poll(() => pageText(app), { timeout: 30_000 }).toContain('Gumply ran into a problem');
+    // Crash the crash page's renderer too: the handler leaves that one dead.
+    await crashNow(app);
+    await expect.poll(() => isCrashed(app), { timeout: 10_000 }).toBe(true);
+
+    // A second launch brings the app back in the dead window.
+    expect(await launchSecond()).toBe(0);
+    await expect.poll(() => appRenders(app), { timeout: 30_000 }).toBe(true);
+    expect(readFileSync(join(userData, 'logs', 'main.log'), 'utf8')).toContain('second-instance: reloading a crashed window');
+  } finally {
+    await app.close();
+  }
+});
+
+test('a second launch reloads a hung first window after the recovery grace (#gdsdpi7a)', async () => {
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault });
+  try {
+    await expectPageTitle(window, 'Welcome');
+    await hangRenderer(app);
+    await markUnresponsive(app);
+    expect(await launchSecond()).toBe(0);
+    const exitedAt = Date.now();
+    // 2 s ping + up to 10 s grace (it never answers), then the reload.
+    await expect.poll(() => appRenders(app), { timeout: 25_000 }).toBe(true);
+    expect(Date.now() - exitedAt).toBeLessThan(20_000);
+    expect(readFileSync(join(userData, 'logs', 'main.log'), 'utf8')).toContain('second-instance: reloading a hung window');
+  } finally {
+    await app.close();
+  }
+});
+
+test('a slow page is not force-crashed by a second launch: its text is saved (#gdsdpi7a)', async () => {
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault });
+  try {
+    await expectPageTitle(window, 'Welcome');
+    await window.evaluate(() => {
+      (window as unknown as { __gdsdpi7aProbe?: string }).__gdsdpi7aProbe = 'kept';
+    });
+    await typeAtEnd(window, ' Typed on a slow page.', 'Gumply is a quiet place for notes');
+    // Busy ~4 s: it misses the second launch's 2 s ping, but it is alive.
+    await hangRenderer(app, 4_000);
+    expect(await launchSecond()).toBe(0);
+    // No reload: the page's own marker survived.
+    expect(await window.evaluate(() => (window as unknown as { __gdsdpi7aProbe?: string }).__gdsdpi7aProbe)).toBe('kept');
+    // Once it answers, the typed words reach disk.
+    await expect
+      .poll(() => readFileSync(join(vault, 'Welcome.md'), 'utf8'), { timeout: 15_000 })
+      .toContain('Typed on a slow page.');
+  } finally {
+    await app.close();
+  }
+});
+
+test('a second launch only focuses a healthy window, no reload (#gdsdpi7a)', async () => {
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault });
+  try {
+    await expectPageTitle(window, 'Welcome');
+    await window.evaluate(() => {
+      (window as unknown as { __gdsdpi7aProbe?: string }).__gdsdpi7aProbe = 'kept';
+    });
+    expect(await launchSecond()).toBe(0);
+    await window.waitForTimeout(500);
+    // A reload would clear the page's own marker.
+    expect(await window.evaluate(() => (window as unknown as { __gdsdpi7aProbe?: string }).__gdsdpi7aProbe)).toBe('kept');
+    const log = readFileSync(join(userData, 'logs', 'main.log'), 'utf8');
+    expect(log).toContain('second-instance');
+    expect(log).not.toContain('second-instance: reloading');
+  } finally {
+    await app.close();
+  }
+});
