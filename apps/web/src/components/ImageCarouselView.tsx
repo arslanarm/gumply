@@ -395,52 +395,52 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
         {fitsAll || single ? null : arrow("next", "carousel-arrow is-next")}
       </div>
       <div className="carousel-footer" contentEditable={false}>
-        <span className="carousel-controls">
-          <button
-            type="button"
-            data-testid="carousel-move-earlier"
-            className="carousel-move"
-            aria-label={t("imageBlocks.moveEarlierNumbered", { index: current + 1 })}
-            title={t("imageBlocks.moveEarlierNumbered", { index: current + 1 })}
-            disabled={count === 0 || current <= 0}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => {
-              const target = current - 1;
-              move(current, target);
-              setCurrent(target);
-              reveal(target);
-            }}
-          >
-            ⇠
-          </button>
-          <button
-            type="button"
-            data-testid="carousel-move-later"
-            className="carousel-move"
-            aria-label={t("imageBlocks.moveLaterNumbered", { index: current + 1 })}
-            title={t("imageBlocks.moveLaterNumbered", { index: current + 1 })}
-            disabled={count === 0 || current >= count - 1}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => {
-              const target = current + 1;
-              move(current, target);
-              setCurrent(target);
-              reveal(target);
-            }}
-          >
-            ⇢
-          </button>
-          <button
-            type="button"
-            data-testid="carousel-remove"
-            aria-label={t("imageBlocks.removeNumbered", { index: current + 1 })}
-            disabled={count === 0}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => remove(current)}
-          >
-            ×
-          </button>
-        </span>
+        {/* #ayhbwc8m review: the move/remove pair shares ‹ › with the navigation
+            arrows, so it only shows while the block is selected. */}
+        {selected ? (
+          <span className="carousel-controls">
+            <button
+              type="button"
+              data-testid="carousel-move-earlier"
+              aria-label={t("imageBlocks.moveEarlierNumbered", { index: current + 1 })}
+              disabled={count === 0 || current <= 0}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                const target = current - 1;
+                move(current, target);
+                setCurrent(target);
+                reveal(target);
+              }}
+            >
+              ‹
+            </button>
+            <button
+              type="button"
+              data-testid="carousel-move-later"
+              aria-label={t("imageBlocks.moveLaterNumbered", { index: current + 1 })}
+              disabled={count === 0 || current >= count - 1}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                const target = current + 1;
+                move(current, target);
+                setCurrent(target);
+                reveal(target);
+              }}
+            >
+              ›
+            </button>
+            <button
+              type="button"
+              data-testid="carousel-remove"
+              aria-label={t("imageBlocks.removeNumbered", { index: current + 1 })}
+              disabled={count === 0}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => remove(current)}
+            >
+              ×
+            </button>
+          </span>
+        ) : null}
         {fitsAll ? null : single ? (
           <span className="carousel-controls carousel-nav">
             {arrow("previous", "carousel-nav-arrow")}

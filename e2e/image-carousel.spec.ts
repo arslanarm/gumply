@@ -356,9 +356,15 @@ test.describe('image carousel block (format v1.5)', () => {
     await expect.poll(() => peekImageInStrip(carousel, 'left')).toBe(true);
     await expect(carousel.getByTestId('carousel-next')).toBeDisabled();
 
-    // The move pair reads differently from the navigation arrows.
-    await expect(carousel.getByTestId('carousel-move-earlier')).toHaveText('⇠');
-    await expect(carousel.getByTestId('carousel-move-later')).toHaveText('⇢');
+    // #ayhbwc8m review: the move/remove pair (same ‹ › glyphs) only shows once
+    // the block is selected, so the footer normally reads just "‹ 3 / 3 ›".
+    await expect(carousel.getByTestId('carousel-move-earlier')).toHaveCount(0);
+    await expect(carousel.getByTestId('carousel-move-later')).toHaveCount(0);
+    await expect(carousel.getByTestId('carousel-remove')).toHaveCount(0);
+    await carousel.locator('[data-carousel-current="true"] img').click();
+    await expect(carousel.getByTestId('carousel-move-earlier')).toBeVisible();
+    await expect(carousel.getByTestId('carousel-move-later')).toBeVisible();
+    await expect(carousel.getByTestId('carousel-remove')).toBeVisible();
   });
 
   test('resizing from three to one re-syncs the counter and the track', async ({ page, request, vault }) => {
@@ -442,6 +448,8 @@ test.describe('image carousel block (format v1.5)', () => {
     await expect(carousel.getByTestId('carousel-status')).toHaveText('1–3 из 7');
     await expect(carousel.getByTestId('carousel-previous')).toHaveAttribute('aria-label', 'Предыдущее изображение');
     await expect(carousel.getByTestId('carousel-next')).toHaveAttribute('aria-label', 'Следующее изображение');
+    // The move/remove pair shows while selected (the same ‹ › as navigation).
+    await carousel.locator('[data-carousel-current="true"] img').click();
     await expect(carousel.getByTestId('carousel-remove')).toHaveAttribute('aria-label', 'Удалить изображение 1');
     await expect(carousel.getByTestId('carousel-move-later')).toHaveAttribute('aria-label', 'Переместить изображение 1 позже');
   });
