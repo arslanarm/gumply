@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyPageAppearance,
+  clearLastPage,
   followPageInStorage,
   loadLastPage,
   loadPageFont,
@@ -65,6 +66,13 @@ describe("startup", () => {
     expect(loadLastPage("/vaults/b", storage)).toBeNull();
     saveStartupPage("/vaults/a", null, storage);
     expect(loadStartupPage("/vaults/a", storage)).toBeNull();
+
+    // #e6zd94ma: a crash's Reload forgets the last page (this vault only).
+    clearLastPage("/vaults/a", storage);
+    expect(loadLastPage("/vaults/a", storage)).toBeNull();
+    saveLastPage("/vaults/b", "Sketch", storage);
+    clearLastPage(null, storage);
+    expect(loadLastPage("/vaults/b", storage)).toBeNull();
   });
 
   it("precedence: a new vault's welcome page, then the setting, then the default landing page", () => {

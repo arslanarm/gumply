@@ -124,6 +124,15 @@ export function saveLastPage(vault: string, id: string, storage: ThemeStorage | 
 }
 
 /**
+ * #e6zd94ma: forget the last opened page, so a reload after a render error
+ * does not reopen the page that just failed. A null vault clears every entry.
+ */
+export function clearLastPage(vault: string | null, storage: ThemeStorage | null = browserStorage()): void {
+  if (vault === null) write(storage, LAST_PAGE_KEY, null);
+  else writePerVault(storage, LAST_PAGE_KEY, vault, null);
+}
+
+/**
  * #chbpc9yb: `id` after the page `from` became `to` (a rename or a move; ids
  * are paths, so a sub-page's id changes with its parent's).
  */

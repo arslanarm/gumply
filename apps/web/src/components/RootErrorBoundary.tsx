@@ -6,7 +6,9 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { t } from "../i18n/index.js";
 import { canOpenLogs, openLogs } from "../lib/desktop-app.js";
-import { renderCrashRequested, safeErrorName } from "../lib/root-error.js";
+import { clearLastPage } from "../lib/page-appearance.js";
+import { forgetRenderCrash, rememberRenderCrash, renderCrashIsRecent, renderCrashRequested, safeErrorName } from "../lib/root-error.js";
+import { startupVaultPath } from "../lib/ui-state.js";
 import { Icon } from "./Icon.js";
 
 interface Props {
@@ -24,7 +26,17 @@ function CrashForTest({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+/**
+ * After a crash, Reload goes back to the start instead of straight into the
+ * page that just failed: a render error caused by the page's data would
+ * otherwise crash on every Reload and every restart (#kxgqmcmd).
+ */
 function reload(): void {
+  if (renderCrashIsRecent()) {
+    forgetRenderCrash();
+    clearLastPage(startupVaultPath);
+    window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#/`);
+  }
   window.location.reload();
 }
 
@@ -36,12 +48,18 @@ export class RootErrorBoundary extends Component<Props, State> {
   }
 
   override componentDidCatch(error: unknown, info: ErrorInfo) {
-    // Straight to the console: the desktop app writes it to its log file.
-    console.error("[gumply] the app could not render:", error, info.componentStack);
+    // Safe to forward to a log: the name and component stack (component names
+    // and bundle URLs), never the message, which could hold vault text.
+    console.error("[gumply] the app could not render:", safeErrorName(error), info.componentStack);
+    rememberRenderCrash();
   }
 
   override render() {
-    if (!this.state.failed) return <CrashForTest>{this.props.children}</CrashForTest>;
+    if (!this.state.failed) {
+      // The test hook is development-only, so neither it nor its string ends up
+      // in the desktop's production bundle.
+      return import.meta.env.DEV ? <CrashForTest>{this.props.children}</CrashForTest> : <>{this.props.children}</>;
+    }
     return (
       <div className="root-error" role="alert" data-testid="root-error">
         <div className="empty-state">
