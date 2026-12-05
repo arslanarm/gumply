@@ -1,11 +1,19 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { RootErrorBoundary } from "./components/RootErrorBoundary.js";
 import { initLanguage } from "./i18n/preference.js";
+import { setDesktopApp } from "./lib/desktop-app.js";
+import { requestRenderCrash } from "./lib/root-error.js";
 import { restoreUiState } from "./lib/ui-state";
 import { applyPageAppearance } from "./lib/page-appearance";
 import { applyLinkColor } from "./lib/link-color";
 import "./styles.css";
+
+// Test hook (#e6zd94ma): take `?__gumplyRenderCrash` out of the address bar
+// before anything renders, so Reload comes back to a normal app. Development
+// builds only (the e2e suite runs the Vite dev server).
+if (import.meta.env.DEV) requestRenderCrash();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing #root element");
@@ -15,6 +23,12 @@ const container = root;
 // render (#c7fzzxk8); the browser app has no such route and starts at once.
 // The interface language loads next, so no English flashes (#7h5utv23).
 void restoreUiState()
+  // The desktop app's own preferences answered: the root error screen may
+  // offer "Open logs" even if App crashes before its own health check.
+  .then(
+    (desktop) => setDesktopApp(desktop),
+    () => undefined,
+  )
   // v0.9 F: the page font and width before the first paint of a page.
   .finally(() => applyPageAppearance())
   // #dssv5666: the "Link colour" setting, before the first paint of a link.
@@ -23,7 +37,9 @@ void restoreUiState()
   .finally(() => {
     createRoot(container).render(
       <StrictMode>
-        <App />
+        <RootErrorBoundary>
+          <App />
+        </RootErrorBoundary>
       </StrictMode>,
     );
   });

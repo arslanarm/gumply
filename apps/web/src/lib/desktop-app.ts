@@ -34,3 +34,33 @@ export function openInNewWindow(id: PageId): void {
 export function wantsNewWindow(event: Pick<MouseEvent, "metaKey" | "ctrlKey">): boolean {
   return desktopApp && (event.metaKey || event.ctrlKey);
 }
+
+/**
+ * #e6zd94ma: the desktop shell's log folder. The app has no preload (D26), so
+ * the shell puts a small `window.__gumplyOpenLogs` function on a loaded page;
+ * a browser never has one and the button stays hidden.
+ */
+interface LogsBridge {
+  __gumplyOpenLogs?: unknown;
+}
+
+function logsBridge(): LogsBridge | null {
+  return typeof window === "undefined" ? null : (window as unknown as LogsBridge);
+}
+
+/** Whether "Open logs" can do anything here: the desktop app, with the shell's bridge. */
+export function canOpenLogs(): boolean {
+  return desktopApp && typeof logsBridge()?.__gumplyOpenLogs === "function";
+}
+
+/** Ask the desktop shell to show its log folder; false when there is no bridge. */
+export function openLogs(): boolean {
+  const bridge = logsBridge();
+  if (!desktopApp || typeof bridge?.__gumplyOpenLogs !== "function") return false;
+  try {
+    (bridge.__gumplyOpenLogs as () => void)();
+    return true;
+  } catch {
+    return false;
+  }
+}
