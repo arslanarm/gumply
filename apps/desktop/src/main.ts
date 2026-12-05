@@ -31,7 +31,7 @@ import {
   type WindowState,
 } from "./settings.js";
 import { isAppDownload, isPrintDownload, pdfName, suggestedName } from "./downloads.js";
-import { describeFlushes, flushAllSaved, NO_ANSWER, unsavedWindowNames, type WindowFlush } from "./flush-report.js";
+import { describeFlushes, flushAllSaved, flushSaved, NO_ANSWER, unsavedWindowNames, type WindowFlush } from "./flush-report.js";
 import { desktopT, resolveDesktopLanguage } from "./i18n.js";
 import { spellcheckLanguages } from "./spellcheck.js";
 import { classifyNavigation, userGuideUrl, vaultFileAction, newWindowUrl } from "./urls.js";
@@ -178,6 +178,14 @@ function logLine(message: string): void {
   logFile?.write(redactForLog(message, { vault: vaultPath, userData: appUserData, home: homedir() }));
 }
 
+/** An error as a fixed tag plus name/code: never its message or a stack with paths. */
+function errorTag(error: unknown): string {
+  const value = error as { name?: unknown; code?: unknown } | null;
+  const name = String(value?.name ?? "Error").replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 40) || "Error";
+  const code = value?.code;
+  return typeof code === "string" || typeof code === "number" ? `${name} code=${code}` : name;
+}
+
 /** Open `<userData>/logs` and write the launch phases already recorded. */
 function startLogging(): void {
   try {
@@ -199,6 +207,11 @@ function noteSecondLaunch(): void {
   } catch {
     // No log is not a reason to fail the launch.
   }
+}
+
+/** Help → Open Logs Folder, and the page's bridge: open `<userData>/logs` only. */
+function openLogsFolder(): void {
+  if (logFile) void shell.openPath(logFile.dir);
 }
 
 /**
@@ -350,7 +363,9 @@ async function openVault(path: string): Promise<void> {
 
   launchPhase("server-starting");
   // #yw65mcv9: redaction knows the target before the server (or its log) sees it,
-  // including on a vault switch.
+  // including on a vault switch. A switch that fails to start names the old
+  // (closed) vault again, as before.
+  const previousVaultPath = vaultPath;
   vaultPath = target;
   server = await startGumplyServer({
     vaultPath: target,
@@ -380,6 +395,9 @@ async function openVault(path: string): Promise<void> {
     }),
     printToken,
     log: (message) => console.log(message),
+  }).catch((error: unknown) => {
+    vaultPath = previousVaultPath;
+    throw error;
   });
   launchPhase("server-started");
   logLine(`server listening on 127.0.0.1:${new URL(server.url).port}`);
@@ -408,11 +426,16 @@ async function openVault(path: string): Promise<void> {
  * (#8zc7xkgq: 3 s made a slow-but-fine save on a busy machine look failed).
  */
 const FLUSH_WAIT_MS = 11_000;
+/** How long a window gets to answer a tiny `executeJavaScript` ping (#bc9kq334). */
+const PING_WAIT_MS = 2_000;
 
 /** Ask one window's page to save everything; its answer, or NO_ANSWER after the wait. */
 async function flushWindow(win: BrowserWindow): Promise<WindowFlush> {
   const name = win.isDestroyed() ? "" : win.getTitle();
   if (win.isDestroyed()) return { name, result: true };
+  // #bc9kq334: a crashed page is gone; what it held was already lost with the
+  // renderer, and its reload starts clean, so it counts as saved.
+  if (win.webContents.isCrashed()) return { name, result: true };
   try {
     const result: unknown = await Promise.race([
       win.webContents.executeJavaScript(
@@ -427,20 +450,145 @@ async function flushWindow(win: BrowserWindow): Promise<WindowFlush> {
 }
 
 /**
+ * Whether the window's page still answers a trivial script (#bc9kq334). A
+ * slow save can miss the short wait too, so this alone never decides a page is
+ * hung: {@link unresponsiveWindows} must also hold it. Crashed or destroyed
+ * windows count as not answering.
+ */
+async function rendererAnswers(win: BrowserWindow): Promise<boolean> {
+  if (win.isDestroyed() || win.webContents.isCrashed()) return false;
+  try {
+    const answer: unknown = await Promise.race([
+      win.webContents.executeJavaScript("1"),
+      new Promise((resolve) => setTimeout(() => resolve(NO_ANSWER), PING_WAIT_MS)),
+    ]);
+    return answer !== NO_ANSWER;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Windows Electron has reported `unresponsive` for and not `responsive` since
+ * (#bc9kq334). A slow but alive page (a big save on a slow laptop) never gets
+ * here, so it keeps today's flush wait and dialog; only a real hang may skip
+ * the dialog and be destroyed.
+ */
+const unresponsiveWindows = new Set<BrowserWindow>();
+
+/** How long a flagged page gets to answer again before it may be destroyed at quit/close. */
+const HANG_RECOVERY_MS = 10_000;
+/** Windows whose last flush didn't finish and didn't answer the ping (slow or hung). */
+const stalledAtFlush = new Set<BrowserWindow>();
+/** The stalled windows Electron has also flagged `unresponsive`: the only ones that may be destroyed. */
+const hungAtFlush = new Set<BrowserWindow>();
+/** A quit/close/vault-switch flush is running: the hang dialog would only get in its way. */
+let lifecycleFlush = false;
+/** The flush's per-window outcomes, kept for the quit/close decision. */
+let lastFlush = new Map<BrowserWindow, boolean>();
+
+/**
  * Save what the given windows (default: all of them, at once) still hold and wait for the server
  * (#3t6v62cb). True when everything is on disk. Quitting and a vault switch ask every window;
  * closing one window asks only it.
  */
 async function flushRenderer(only?: BrowserWindow): Promise<boolean> {
+  lifecycleFlush = true;
+  try {
+    return await flushRendererBody(only);
+  } finally {
+    lifecycleFlush = false;
+  }
+}
+
+async function flushRendererBody(only?: BrowserWindow): Promise<boolean> {
   const targets = only ? [only] : liveWindows();
-  const results = await Promise.all(targets.map((win) => flushWindow(win)));
+  // The ping runs next to the flush, so the decision below has it without a
+  // second wait. The full flush wait stays: a slow page must get its chance.
+  const outcomes = await Promise.all(
+    targets.map(async (win) => {
+      if (win.isDestroyed() || win.webContents.isCrashed()) {
+        return { win, result: await flushWindow(win), answers: true };
+      }
+      const answers = rendererAnswers(win);
+      const result = await flushWindow(win);
+      return { win, result, answers: await answers };
+    }),
+  );
+  const results = outcomes.map(({ result }) => result);
   // Why the dialog will show (#ms44vnit): logged, and readable by the tests.
   unsavedDialog.reason = describeFlushes(results, FLUSH_WAIT_MS);
   unsavedDialog.windows = unsavedWindowNames(results);
   // Counts only: window titles (which hold page names) must not reach the log.
   logLine(`flush windows=${results.length} unsaved=${unsavedDialog.windows.length}`);
   if (unsavedDialog.reason) console.warn(`Not everything is saved (${unsavedDialog.windows.length} window(s))`);
+  lastFlush = new Map(outcomes.map(({ win, result }) => [win, flushSaved(result.result)]));
+  stalledAtFlush.clear();
+  hungAtFlush.clear();
+  for (const { win, result, answers } of outcomes) {
+    if (flushSaved(result.result) || answers) continue;
+    stalledAtFlush.add(win);
+    // Destroying needs all three: unsaved, Electron says unresponsive, and no ping.
+    if (unresponsiveWindows.has(win)) hungAtFlush.add(win);
+  }
   return flushAllSaved(results);
+}
+
+/**
+ * Whether every window still holding unsaved work is hung (#bc9kq334). Then
+ * the "couldn't be saved" dialog can't help: a hung page never sees it, and
+ * waiting on a modal would block quit and the installer that asks the app to
+ * close. A page that is responsive and only reports unsaved work keeps the
+ * dialog.
+ */
+function unsavedIsOnlyHung(): boolean {
+  const unsaved = [...lastFlush].filter(([, saved]) => !saved).map(([win]) => win);
+  return unsaved.length > 0 && unsaved.every((win) => hungAtFlush.has(win));
+}
+
+/**
+ * Give windows Electron flagged as unresponsive up to `timeoutMs` to answer
+ * again. A long save on a slow laptop can be flagged and still finish a few
+ * seconds later; destroying it would lose the text (#bc9kq334 review, must 1).
+ * True once none of them is still flagged (or one answers a ping).
+ */
+async function waitForRecovery(windows: Iterable<BrowserWindow>, timeoutMs = HANG_RECOVERY_MS): Promise<boolean> {
+  const alive = [...windows].filter((win) => !win.isDestroyed());
+  if (alive.length === 0) return true;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (alive.every((win) => !unresponsiveWindows.has(win))) return true;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  // A page can answer again without a `responsive` event: check the pings too.
+  for (const win of alive) {
+    if (!win.isDestroyed() && (await rendererAnswers(win))) return true;
+  }
+  return alive.every((win) => !unresponsiveWindows.has(win));
+}
+
+/**
+ * The flush before quit or close, with the hang rules (#bc9kq334):
+ * saved -> proceed; an unsaved window Electron flagged gets up to
+ * {@link HANG_RECOVERY_MS} to answer, then a fresh flush and today's path;
+ * only a page still flagged and still silent may be destroyed. Anything else
+ * keeps the "couldn't be saved" dialog, and a confirmed quit destroys the
+ * silent windows so it really can exit (the installer's case).
+ */
+async function settleBeforeExit(action: "quit" | "close", only?: BrowserWindow): Promise<"proceed" | "cancel" | "destroy"> {
+  let saved = await flushRenderer(only);
+  if (saved) return "proceed";
+  const hung = only ? hungAtFlush.has(only) : unsavedIsOnlyHung();
+  if (hung) {
+    if (await waitForRecovery(hungAtFlush)) {
+      saved = await flushRenderer(only);
+      if (saved) return "proceed";
+    } else {
+      logLine(`unsaved: page didn't answer after ${Math.round(HANG_RECOVERY_MS / 1000)} s; not waiting for it`);
+      return "destroy";
+    }
+  }
+  return (await confirmUnsaved(action)) ? "proceed" : "cancel";
 }
 
 /**
@@ -483,6 +631,54 @@ async function confirmUnsaved(action: "switchVaults" | "close" | "quit"): Promis
 }
 
 // --- window --------------------------------------------------------------
+
+/**
+ * #bc9kq334: crash and hang recovery.
+ * - A renderer that goes away (not a clean exit) is reloaded once; a second
+ *   crash within a minute shows a local crash page instead of reloading
+ *   forever.
+ * - A page that stays unresponsive for 10 s gets a native Wait / Reload dialog.
+ */
+const CRASH_RELOAD_WINDOW_MS = 60_000;
+const HANG_ALERT_MS = 10_000;
+/** A fake https origin: the crash page's links are caught before any navigation. */
+const ERROR_ACTION_BASE = "https://gumply.invalid/error/";
+/** The page's `window.__gumplyOpenLogs()` navigates here; caught before any navigation. */
+const OPEN_LOGS_URL = "https://gumply.invalid/open-logs";
+/**
+ * The web app's root error screen calls this (it has no preload, D26). It
+ * takes no arguments, exposes no path, and opens a new window at a sentinel
+ * URL that `setWindowOpenHandler` swallows, so the page itself never navigates.
+ */
+const LOGS_BRIDGE = `window.__gumplyOpenLogs = () => { window.open(${JSON.stringify(OPEN_LOGS_URL)}, "_blank", "noopener"); };`;
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
+}
+
+/** The local crash page (no network): Reload, Open Logs Folder, Quit. */
+function crashPageUrl(): string {
+  const language = resolveDesktopLanguage(settings?.uiState[LANGUAGE_KEY], app.getLocale());
+  const html = `<!doctype html>
+<html lang="${escapeHtml(language)}"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>${escapeHtml(tr("crash.title"))}</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:#191919;color:#eee}
+main{max-width:34rem;padding:2rem}
+h1{font-size:1.4rem}
+a.button{display:inline-block;margin:.6rem .6rem 0 0;padding:.5rem 1rem;border-radius:6px;background:#4c8bf5;color:#fff;text-decoration:none}
+a.secondary{background:#3a3a3a}
+</style></head><body><main>
+<h1>${escapeHtml(tr("crash.title"))}</h1>
+<p>${escapeHtml(tr("crash.detail"))}</p>
+<p>
+<a class="button" href="${ERROR_ACTION_BASE}reload">${escapeHtml(tr("crash.reload"))}</a>
+<a class="button secondary" href="${ERROR_ACTION_BASE}logs">${escapeHtml(tr("crash.openLogs"))}</a>
+<a class="button secondary" href="${ERROR_ACTION_BASE}quit">${escapeHtml(tr("crash.quit"))}</a>
+</p></main></body></html>`;
+  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+}
 
 function initialBounds(): Partial<WindowState> {
   const saved = settings.window;
@@ -533,18 +729,143 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
   window.once("ready-to-show", () => window.show());
 
   const contents = window.webContents;
-  // #yw65mcv9: what went wrong with the page, in the log file.
-  contents.on("render-process-gone", (_event, details) =>
-    logLine(`render-process-gone reason=${details.reason} exitCode=${details.exitCode}`),
-  );
-  contents.on("unresponsive", () => logLine("renderer unresponsive"));
-  contents.on("responsive", () => logLine("renderer responsive"));
+  // #bc9kq334: reload once after a crash; a second crash within a minute shows
+  // the local crash page. A page that stays hung gets a Wait / Reload dialog.
+  let lastCrashAt = 0;
+  let showingError = false;
+  let errorUrl = "";
+  let hangTimer: ReturnType<typeof setTimeout> | null = null;
+  let unresponsive = false;
+  /** A reload we started by killing a hung renderer; not a crash to recover from. */
+  let intentionalCrash = false;
+
+  const showCrashPage = (): void => {
+    if (window.isDestroyed() || showingError) return;
+    showingError = true;
+    errorUrl = crashPageUrl();
+    logLine("renderer crashed again within 60 s; showing the crash page");
+    void window.loadURL(errorUrl).catch((error: unknown) => logLine(`crash page failed: ${errorTag(error)}`));
+  };
+
+  const handleErrorAction = (action: string): void => {
+    if (action === "reload") {
+      setImmediate(() => {
+        if (window.isDestroyed() || !server) return;
+        showingError = false;
+        errorUrl = "";
+        lastCrashAt = 0;
+        // #bc9kq334 review (should): the page that crashed may be the last or
+        // the chosen startup page; forget it so Reload lands on the start.
+        try {
+          uiStateStore.update({ remove: ["gumply:last-page"] });
+        } catch {
+          // A preference is never worth blocking the escape.
+        }
+        logLine("crash page: reloading the app");
+        void window.loadURL(`${server.url}/#/`).catch((error: unknown) => logLine(`reload from crash page failed: ${errorTag(error)}`));
+      });
+    } else if (action === "logs") {
+      openLogsFolder();
+    } else if (action === "quit") {
+      app.quit();
+    }
+  };
+
+  const showHangDialog = async (): Promise<void> => {
+    // A quit/close flush is already deciding; its own hang rule takes over.
+    if (window.isDestroyed() || quitting || lifecycleFlush) return;
+    const options = {
+      type: "warning" as const,
+      buttons: [tr("hang.wait"), tr("hang.reload")],
+      defaultId: 0,
+      cancelId: 0,
+      message: tr("hang.message"),
+      detail: tr("hang.detail"),
+    };
+    try {
+      const { response } = await dialog.showMessageBox(window, options);
+      if (response === 1 && !window.isDestroyed()) {
+        logLine("hang dialog: reloading the page");
+        unresponsive = false;
+        lastCrashAt = 0;
+        // A busy renderer ignores a reload: kill it first (Electron's pattern),
+        // then reload once it is really gone (the handler below); the kill is
+        // ours, so it must not count as a second crash.
+        intentionalCrash = true;
+        contents.forcefullyCrashRenderer();
+      }
+    } catch {
+      // The window went away while the dialog was open.
+    }
+  };
+
+  contents.on("render-process-gone", (_event, details) => {
+    logLine(`render-process-gone reason=${details.reason} exitCode=${details.exitCode}`);
+    unresponsiveWindows.delete(window);
+    if (intentionalCrash) {
+      intentionalCrash = false;
+      logLine("hang dialog: renderer killed, reloading");
+      contents.reload();
+      return;
+    }
+    if (details.reason === "clean-exit" || showingError) return;
+    const now = Date.now();
+    if (lastCrashAt && now - lastCrashAt < CRASH_RELOAD_WINDOW_MS) {
+      showCrashPage();
+      return;
+    }
+    lastCrashAt = now;
+    const target = contents.getURL() || (server ? `${server.url}/` : "");
+    logLine("renderer gone; reloading once");
+    if (target) void window.loadURL(target).catch((error: unknown) => logLine(`reload after crash failed: ${errorTag(error)}`));
+  });
+  contents.on("unresponsive", () => {
+    logLine("renderer unresponsive");
+    // #bc9kq334: only a real Electron-reported hang may skip the unsaved dialog.
+    unresponsiveWindows.add(window);
+    if (unresponsive || hangTimer || showingError) return;
+    hangTimer = setTimeout(() => {
+      hangTimer = null;
+      unresponsive = true;
+      void showHangDialog();
+    }, HANG_ALERT_MS);
+  });
+  contents.on("responsive", () => {
+    logLine("renderer responsive");
+    unresponsiveWindows.delete(window);
+    if (hangTimer) {
+      clearTimeout(hangTimer);
+      hangTimer = null;
+    }
+    unresponsive = false;
+  });
   // N3: Chromium starts its spellcheck service with the first page, and may set
   // its own default languages then; ours are applied again once it has loaded.
   contents.once("did-finish-load", () => applySpellcheckLanguages());
+  // #bc9kq334: the page's "Open logs" bridge, on every load (and reload).
+  contents.on("did-finish-load", () => {
+    intentionalCrash = false;
+    void contents.executeJavaScript(LOGS_BRIDGE).catch(() => undefined);
+  });
   const appOrigin = () => (server ? new URL(server.url).origin : "");
 
   const handle = (url: string): boolean => {
+    // The crash page itself, and its own buttons (no navigation goes anywhere).
+    if (url === errorUrl) return true;
+    if (url === OPEN_LOGS_URL) {
+      openLogsFolder();
+      return false;
+    }
+    if (url.startsWith(ERROR_ACTION_BASE)) {
+      // Only the crash page's own buttons may use these URLs; a note or an
+      // imported page carrying one is just an external link (#bc9kq334 review).
+      if (showingError && contents.getURL() === errorUrl) {
+        handleErrorAction(url.slice(ERROR_ACTION_BASE.length));
+        return false;
+      }
+      void shell.openExternal(url);
+      return false;
+    }
     const action = classifyNavigation(url, appOrigin());
     if (action.kind === "app") return true;
     if (action.kind === "external") void shell.openExternal(action.url);
@@ -559,6 +880,11 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
     if (!handle(url)) event.preventDefault();
   });
   contents.setWindowOpenHandler(({ url }) => {
+    // #bc9kq334: the logs bridge never opens a window.
+    if (url === OPEN_LOGS_URL) {
+      openLogsFolder();
+      return { action: "deny" };
+    }
     // N8: "Open in new window" (the app's own page) becomes a Gumply window on the same vault.
     const page = newWindowUrl(url, appOrigin());
     if (page) {
@@ -588,9 +914,17 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
     event.preventDefault();
     void (async () => {
       // N8: closing one window saves only what that window holds.
-      if (!(await flushRenderer(window)) && !(await confirmUnsaved("close"))) return;
+      const outcome = await settleBeforeExit("close", window);
+      if (outcome === "cancel") return;
       closeReady = true;
-      if (!window.isDestroyed()) window.close();
+      if (!window.isDestroyed() && stalledAtFlush.has(window)) {
+        // A page that never answered (and the user chose to close anyway) can't
+        // run its unload: destroy it so the close really happens.
+        logLine("unsaved: page didn't answer; closing");
+        window.destroy();
+      } else if (!window.isDestroyed()) {
+        window.close();
+      }
     })();
   });
   // The page asks to stay ("Leave site?", only when a save can't go out):
@@ -610,6 +944,7 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
   });
   window.on("closed", () => {
     windows.delete(window);
+    unresponsiveWindows.delete(window);
     // The main window went first: another one takes its place (and its remembered bounds from now on).
     if (mainWindow === window) mainWindow = [...windows].find((win) => !win.isDestroyed()) ?? null;
   });
@@ -845,9 +1180,7 @@ function buildMenu(): void {
           id: "open-logs",
           label: tr("menu.openLogs"),
           enabled: logFile !== null,
-          click: () => {
-            if (logFile) void shell.openPath(logFile.dir);
-          },
+          click: () => openLogsFolder(),
         },
         {
           id: "licences",
@@ -1200,12 +1533,20 @@ if (mcpMode) {
     closing = true;
     void (async () => {
       // Save the last edits while the server still runs (#3t6v62cb).
-      if (!(await flushRenderer()) && !(await confirmUnsaved("quit"))) {
+      const outcome = await settleBeforeExit("quit");
+      if (outcome === "cancel") {
         closing = false;
         restartAfterQuit = false;
         return;
       }
       quitting = true;
+      // A page that never answered can't close itself either: destroy it so the
+      // process (and an installer waiting for it) can really exit.
+      for (const win of stalledAtFlush) {
+        if (win.isDestroyed()) continue;
+        logLine("unsaved: page didn't answer; quitting");
+        win.destroy();
+      }
       await server?.close().catch(() => undefined);
       server = null;
       installUpdateOnQuit();

@@ -1019,3 +1019,248 @@ test('the log never carries vault content: names with spaces and a renamed page 
     await app.close();
   }
 });
+// ---- #bc9kq334: crash and hang recovery ------------------------------------
+
+/**
+ * Block the window's renderer: a `duration` of 0 means forever. The call is
+ * not awaited, because a busy renderer never returns.
+ */
+async function hangRenderer(app: ElectronApplication, duration = 0): Promise<void> {
+  await app.evaluate(({ BrowserWindow }, ms) => {
+    const wc = BrowserWindow.getAllWindows()[0]!.webContents;
+    void wc.executeJavaScript(`{ const end = Date.now() + ${ms}; while (${ms} === 0 || Date.now() < end) {} }`);
+  }, duration);
+}
+
+/**
+ * Under xvfb Chromium's hang monitor never emits `unresponsive` for a busy
+ * renderer (checked for 40 s), so the test delivers the same event to the
+ * window's real handler. The decision it drives is production code.
+ */
+async function markUnresponsive(app: ElectronApplication): Promise<void> {
+  await app.evaluate(({ BrowserWindow }) => {
+    (BrowserWindow.getAllWindows()[0]!.webContents as unknown as { emit: (event: string) => void }).emit('unresponsive');
+  });
+}
+
+/** The same seam for Chromium's `responsive` event. */
+async function markResponsive(app: ElectronApplication): Promise<void> {
+  await app.evaluate(({ BrowserWindow }) => {
+    (BrowserWindow.getAllWindows()[0]!.webContents as unknown as { emit: (event: string) => void }).emit('responsive');
+  });
+}
+
+/** Make every native message box answer with one button index (0-first). */
+async function answerDialogs(app: ElectronApplication, response: number): Promise<void> {
+  await app.evaluate(({ dialog }, choice) => {
+    dialog.showMessageBox = (async () => ({ response: choice, checkboxChecked: false })) as typeof dialog.showMessageBox;
+  }, response);
+}
+
+/** Whether the window still renders the app (not the crash page, not blank). */
+const appRenders = (app: ElectronApplication): Promise<boolean> =>
+  app
+    .evaluate(async ({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      if (!win || win.isDestroyed() || win.webContents.isCrashed()) return false;
+      try {
+        return (await win.webContents.executeJavaScript('document.querySelector("[data-testid=\\"editor-content\\"]") !== null')) === true;
+      } catch {
+        return false;
+      }
+    })
+    .catch(() => false);
+
+/** The visible text of the window's page ('' while it doesn't answer). */
+const pageText = (app: ElectronApplication): Promise<string> =>
+  app
+    .evaluate(async ({ BrowserWindow }) => {
+      try {
+        return String(await BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript('document.body.innerText'));
+      } catch {
+        return '';
+      }
+    })
+    .catch(() => '');
+
+test('a crashed page reloads once and works; two crashes within a minute show the crash page (#bc9kq334)', async () => {
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' });
+  try {
+    await expectPageTitle(window, 'Welcome');
+    // First crash: reloaded automatically and usable again.
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.forcefullyCrashRenderer());
+    await expect.poll(() => appRenders(app), { timeout: 30_000 }).toBe(true);
+    // The log records it.
+    await expect.poll(() => readFileSync(join(userData, 'logs', 'main.log'), 'utf8')).toContain('render-process-gone reason=');
+
+    // Second crash within the minute: the local crash page, with its three buttons.
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.forcefullyCrashRenderer());
+    await expect.poll(() => pageText(app), { timeout: 30_000 }).toContain('Gumply ran into a problem');
+    const text = await pageText(app);
+    expect(text).toContain('Reload');
+    expect(text).toContain('Open Logs Folder');
+    expect(text).toContain('Quit Gumply');
+
+    // Reload on the crash page brings the app back, once.
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript('document.querySelector(\'a[href$="/reload"]\').click()'),
+    );
+    await expect.poll(() => appRenders(app), { timeout: 30_000 }).toBe(true);
+  } finally {
+    await app.close();
+  }
+});
+
+test('a slow page (about 4 s) is not hung: quit waits and saves the typed text (#bc9kq334)', async () => {
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault });
+  try {
+    await expectPageTitle(window, 'Welcome');
+    await typeAtEnd(window, ' Typed while the page was slow.', 'Gumply is a quiet place for notes');
+    // Busy for ~4 s: well past the 2 s ping, but the page is alive and answers after.
+    await hangRenderer(app, 4_000);
+    const started = Date.now();
+    const closed = app.waitForEvent('close', { timeout: 30_000 });
+    await app.evaluate(({ app: electronApp }) => electronApp.quit());
+    await closed;
+    // It waited for the page instead of deciding it was hung, and the words are saved.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(3_000);
+    expect(readFileSync(join(vault, 'Welcome.md'), 'utf8')).toContain('Typed while the page was slow.');
+  } finally {
+    const child = launched.get(app);
+    if (child) stopProcess(child);
+  }
+});
+
+test('a hung page does not block quitting: app.quit() exits (#bc9kq334)', async () => {
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault });
+  await expectPageTitle(window, 'Welcome');
+  await hangRenderer(app);
+  await markUnresponsive(app);
+  const closed = app.waitForEvent('close', { timeout: 35_000 });
+  await app.evaluate(({ app: electronApp }) => electronApp.quit());
+  await closed;
+  // Still bounded for the installer (11 s flush + 10 s recovery wait).
+  expect(readFileSync(join(userData, 'logs', 'main.log'), 'utf8')).toContain("unsaved: page didn't answer");
+});
+
+test('a hung page does not block closing its window (#bc9kq334)', async () => {
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault });
+  await expectPageTitle(window, 'Welcome');
+  await hangRenderer(app);
+  await markUnresponsive(app);
+  const closed = app.waitForEvent('close', { timeout: 35_000 });
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+  await closed;
+});
+
+test('the page gets __gumplyOpenLogs; it opens only <userData>/logs and never navigates (#bc9kq334)', async () => {
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault });
+  try {
+    await expectPageTitle(window, 'Welcome');
+    const url = window.url();
+    // Stub shell.openPath so the test asserts the path, not a file manager.
+    await app.evaluate(({ shell }) => {
+      const opened: string[] = [];
+      (globalThis as { __openPath?: string[] }).__openPath = opened;
+      shell.openPath = (async (path: string) => {
+        opened.push(path);
+        return '';
+      }) as typeof shell.openPath;
+    });
+    expect(await window.evaluate(() => typeof (window as unknown as { __gumplyOpenLogs?: unknown }).__gumplyOpenLogs)).toBe('function');
+    // A synchronous call that asks main to open <userData>/logs; the page stays put.
+    await window.evaluate(() => (window as unknown as { __gumplyOpenLogs: () => void }).__gumplyOpenLogs());
+    await expect.poll(() => app.evaluate(() => (globalThis as { __openPath?: string[] }).__openPath ?? [])).toEqual([join(userData, 'logs')]);
+    expect(window.url()).toBe(url);
+    await expect(window.getByTestId('editor-content')).toBeVisible();
+  } finally {
+    await app.close();
+  }
+});
+
+
+test('a flagged page that is still saving is not destroyed: its text is saved (#bc9kq334)', async () => {
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault });
+  let responsive: NodeJS.Timeout | undefined;
+  try {
+    await expectPageTitle(window, 'Welcome');
+    await typeAtEnd(window, ' Typed on a long save.', 'Gumply is a quiet place for notes');
+    // Busy 13 s: the 11 s flush sees it flagged and silent, but it answers 2 s later.
+    await hangRenderer(app, 13_000);
+    await markUnresponsive(app);
+    responsive = setTimeout(() => {
+      void markResponsive(app).catch(() => undefined);
+    }, 13_200);
+    const closed = app.waitForEvent('close', { timeout: 35_000 });
+    await app.evaluate(({ app: electronApp }) => electronApp.quit());
+    await closed;
+    // The recovery wait gave it time; destroying at 11 s would have lost this.
+    expect(readFileSync(join(vault, 'Welcome.md'), 'utf8')).toContain('Typed on a long save.');
+  } finally {
+    if (responsive) clearTimeout(responsive);
+    const child = launched.get(app);
+    if (child) stopProcess(child);
+  }
+});
+
+test('"Quit anyway" really quits a hung page Electron never flagged (#bc9kq334)', async () => {
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault });
+  try {
+    await expectPageTitle(window, 'Welcome');
+    // No `unresponsive`: the fallback dialog path.
+    await hangRenderer(app);
+    await answerDialogs(app, 0); // Quit anyway
+    const closed = app.waitForEvent('close', { timeout: 30_000 });
+    await app.evaluate(({ app: electronApp }) => electronApp.quit());
+    await closed;
+    expect(readFileSync(join(userData, 'logs', 'main.log'), 'utf8')).toContain("unsaved: page didn't answer; quitting");
+  } finally {
+    const child = launched.get(app);
+    if (child) stopProcess(child);
+  }
+});
+
+test('Reload in the hang dialog revives a really hung page (#bc9kq334)', async () => {
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault });
+  try {
+    await expectPageTitle(window, 'Welcome');
+    await hangRenderer(app);
+    await markUnresponsive(app);
+    await answerDialogs(app, 1); // Reload
+    await expect.poll(() => appRenders(app), { timeout: 30_000 }).toBe(true);
+  } finally {
+    const child = launched.get(app);
+    if (child) stopProcess(child);
+  }
+});
+
+test('a note link to a crash-page action does nothing (#bc9kq334)', async () => {
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault });
+  try {
+    await expectPageTitle(window, 'Welcome');
+    // Stub shell.openExternal: the action URL is treated as any external link.
+    await app.evaluate(({ shell }) => {
+      const opened: string[] = [];
+      (globalThis as { __openExternal?: string[] }).__openExternal = opened;
+      shell.openExternal = (async (url: string) => {
+        opened.push(url);
+      }) as typeof shell.openExternal;
+    });
+    await window.evaluate(() => {
+      const link = document.createElement('a');
+      link.href = 'https://gumply.invalid/error/quit';
+      link.textContent = 'not a crash page action';
+      document.body.appendChild(link);
+      link.click();
+    });
+    await window.waitForTimeout(500);
+    // Still running and rendering, and the URL only went to the system browser.
+    expect(await appRenders(app)).toBe(true);
+    expect(await app.evaluate(() => (globalThis as { __openExternal?: string[] }).__openExternal ?? [])).toContain(
+      'https://gumply.invalid/error/quit',
+    );
+  } finally {
+    await app.close();
+  }
+});
+
