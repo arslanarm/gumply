@@ -90,6 +90,26 @@ function fittingSlides(carousel: Locator): Promise<number> {
   });
 }
 
+/** Whether a peeking neighbour's picture actually reaches the visible strip at that edge. */
+function peekImageInStrip(carousel: Locator, side: 'left' | 'right'): Promise<boolean> {
+  return carousel.evaluate((element, edge) => {
+    const track = element.querySelector<HTMLElement>('[data-testid="carousel-track"]');
+    if (!track) return false;
+    const inner = track.querySelector<HTMLElement>(':scope > [data-node-view-content-react]') ?? track;
+    const box = track.getBoundingClientRect();
+    const strip = box.width * 0.2;
+    const from = edge === 'left' ? box.left : box.right - strip;
+    const to = edge === 'left' ? box.left + strip : box.right;
+    return [...inner.children].some((child) => {
+      if (child.querySelector('[data-carousel-current="true"]')) return false;
+      const image = child.querySelector('img');
+      if (!image) return false;
+      const rect = image.getBoundingClientRect();
+      return rect.width > 0 && rect.right > from + 2 && rect.left < to - 2;
+    });
+  }, side);
+}
+
 /** How much of the next slide shows past the right edge of the track, as a share of the track. */
 function peekShare(carousel: Locator): Promise<number> {
   return carousel.evaluate((element) => {
@@ -321,6 +341,7 @@ test.describe('image carousel block (format v1.5)', () => {
     await expect.poll(() => visibleSlides(carousel)).toBe(2);
     await expect.poll(() => peekShare(carousel)).toBeGreaterThan(0.15);
     await expect.poll(() => peekShare(carousel)).toBeLessThan(0.22);
+    await expect.poll(() => peekImageInStrip(carousel, 'right')).toBe(true);
     // The counter and both arrows stay visible, not only on hover.
     await expect(carousel.getByTestId('carousel-status')).toHaveText('1 / 3');
     await expect(carousel.getByTestId('carousel-previous')).toBeVisible();
@@ -328,6 +349,16 @@ test.describe('image carousel block (format v1.5)', () => {
 
     await carousel.getByTestId('carousel-next').click();
     await expect(carousel.getByTestId('carousel-status')).toHaveText('2 / 3');
+    await carousel.getByTestId('carousel-next').click();
+    await expect(carousel.getByTestId('carousel-status')).toHaveText('3 / 3');
+    // At the end the previous tile peeks from the left, showing its picture
+    // (right-aligned), not the empty side of the tile.
+    await expect.poll(() => peekImageInStrip(carousel, 'left')).toBe(true);
+    await expect(carousel.getByTestId('carousel-next')).toBeDisabled();
+
+    // The move pair reads differently from the navigation arrows.
+    await expect(carousel.getByTestId('carousel-move-earlier')).toHaveText('⇠');
+    await expect(carousel.getByTestId('carousel-move-later')).toHaveText('⇢');
   });
 
   test('resizing from three to one re-syncs the counter and the track', async ({ page, request, vault }) => {

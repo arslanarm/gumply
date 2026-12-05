@@ -60,10 +60,17 @@
   flex-basis: 82%;
 }
 
-/* The next tile starts at the visible edge; left-align its image so the peek
-   shows a bit of the picture itself, not an empty centred slot. */
-.image-block-carousel[data-carousel-peek="true"] .carousel-track [data-testid="image-block"]:not([data-carousel-current="true"]) img {
+/* A peek shows the picture itself, not an empty slot: the neighbour after the
+   current image aligns left (it appears at the right edge), the one before it
+   aligns right (it appears at the left edge). The current image stays centred. */
+.image-block-carousel[data-carousel-peek="true"] .carousel-track [data-carousel-after="true"] img {
   margin-left: 0;
+  margin-right: auto;
+}
+
+.image-block-carousel[data-carousel-peek="true"] .carousel-track [data-carousel-before="true"] img {
+  margin-left: auto;
+  margin-right: 0;
 }
 
 .carousel-track .image-block {

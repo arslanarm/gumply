@@ -188,13 +188,24 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
   }, [count, index, shown]);
 
   // Mark the footer's target in the DOM; Tiptap's slide wrappers hold the image.
+  // `before`/`after` are about the visible window (not the footer's target), so
+  // a peeking neighbour aligns its picture toward the edge it shows on
+  // (#ayhbwc8m review): left-aligned after the window, right-aligned before it.
   useEffect(() => {
     const all = slides();
     all.forEach((slide, at) => {
       const image = slide.querySelector<HTMLElement>("[data-testid='image-block']") ?? slide;
       if (at === current) image.dataset.carouselCurrent = "true";
       else delete image.dataset.carouselCurrent;
-      if (image !== slide) delete slide.dataset.carouselCurrent;
+      if (at < index) image.dataset.carouselBefore = "true";
+      else delete image.dataset.carouselBefore;
+      if (at > index + shown - 1) image.dataset.carouselAfter = "true";
+      else delete image.dataset.carouselAfter;
+      if (image !== slide) {
+        delete slide.dataset.carouselCurrent;
+        delete slide.dataset.carouselBefore;
+        delete slide.dataset.carouselAfter;
+      }
     });
   });
 
@@ -388,7 +399,9 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
           <button
             type="button"
             data-testid="carousel-move-earlier"
+            className="carousel-move"
             aria-label={t("imageBlocks.moveEarlierNumbered", { index: current + 1 })}
+            title={t("imageBlocks.moveEarlierNumbered", { index: current + 1 })}
             disabled={count === 0 || current <= 0}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
@@ -398,12 +411,14 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
               reveal(target);
             }}
           >
-            ‹
+            ⇠
           </button>
           <button
             type="button"
             data-testid="carousel-move-later"
+            className="carousel-move"
             aria-label={t("imageBlocks.moveLaterNumbered", { index: current + 1 })}
+            title={t("imageBlocks.moveLaterNumbered", { index: current + 1 })}
             disabled={count === 0 || current >= count - 1}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
@@ -413,7 +428,7 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
               reveal(target);
             }}
           >
-            ›
+            ⇢
           </button>
           <button
             type="button"
