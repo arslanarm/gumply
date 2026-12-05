@@ -44,8 +44,8 @@ test('a crash from a page keeps Reload from looping: it goes to the start page, 
   await page.getByTestId('root-error-reload').click();
   await page.getByTestId('page-tree').waitFor();
   await expect(page.getByTestId('root-error')).toHaveCount(0);
-  // Not reloaded back into Sketch: the start page, with no remembered last page.
-  expect(new URL(page.url()).hash).toBe('#/');
+  // Not reloaded back into Sketch: the landing page opens instead, with no remembered last page.
+  expect(new URL(page.url()).hash).not.toBe('#/Sketch');
   expect(new URL(page.url()).searchParams.has('__gumplyRenderCrashAt')).toBe(false);
   await expect(page.getByTestId('editor-content')).toContainText('Welcome page.');
 

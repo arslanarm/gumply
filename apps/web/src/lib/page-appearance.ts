@@ -133,6 +133,40 @@ export function clearLastPage(vault: string | null, storage: ThemeStorage | null
 }
 
 /**
+ * #e6zd94ma: the next start opens the landing page instead of the chosen
+ * startup page, without changing that saved setting. One shot, kept in this
+ * tab's session storage: a crashed page may be the user's startup page too.
+ */
+const LANDING_NEXT_KEY = "gumply:landing-next";
+
+function sessionStorageOrNull(): Storage | null {
+  try {
+    return typeof sessionStorage === "undefined" ? null : sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function requestLandingPageNextStart(storage: Storage | null = sessionStorageOrNull()): void {
+  try {
+    storage?.setItem(LANDING_NEXT_KEY, "1");
+  } catch {
+    // A crashed app does not need another error from storage.
+  }
+}
+
+/** Read and clear the one-shot landing request. */
+export function takeLandingPageRequest(storage: Storage | null = sessionStorageOrNull()): boolean {
+  try {
+    const requested = storage?.getItem(LANDING_NEXT_KEY) === "1";
+    if (requested) storage?.removeItem(LANDING_NEXT_KEY);
+    return requested;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * #chbpc9yb: `id` after the page `from` became `to` (a rename or a move; ids
  * are paths, so a sub-page's id changes with its parent's).
  */

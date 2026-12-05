@@ -3,7 +3,10 @@
  * blank the whole app, the message must not leak vault content, and Reload
  * must not loop back into the page that just failed.
  */
+import { clearLastPage, requestLandingPageNextStart } from "./page-appearance.js";
+import { flushAllSaves } from "./pending-saves.js";
 import { pageIdFromHash } from "./routing.js";
+import { startupVaultPath } from "./ui-state.js";
 
 const MAX_NAME = 60;
 
@@ -56,46 +59,39 @@ export function renderCrashRequested(): boolean {
 }
 
 /**
- * A crash survives a reload only in this tab's storage: after `Reload` the
- * boundary must not reload straight back into the page that just failed (the
- * desktop app reopens the last page too). 30 s is well past the boot time.
+ * Reload from the error screen always goes to the start instead of straight
+ * back into the page that just failed (#kxgqmcmd). It also forgets the last
+ * page and asks the next start to use the landing page, so neither the last
+ * page nor a chosen startup page can reopen the crashed one.
+ *
+ * The desktop mirrors `gumply:*` to `/api/ui/state` with a short debounce; a
+ * reload would drop that request, so flush before reloading. Injectable for
+ * the unit test.
  */
-const CRASH_MARKER = "gumply:root-error";
-const CRASH_WINDOW_MS = 30_000;
-
-function defaultStorage(): Storage | null {
-  try {
-    return typeof sessionStorage === "undefined" ? null : sessionStorage;
-  } catch {
-    return null; // blocked storage: no marker, no worse than before
-  }
+export interface CrashReloadDeps {
+  clearLastPage?: () => void;
+  requestLandingPage?: () => void;
+  flush?: () => Promise<unknown>;
+  /** Point the address at the start page before reloading (no navigation yet). */
+  goHome?: () => void;
+  reload?: () => void;
 }
 
-/** Remember that the app crashed just now, so the next Reload can go somewhere safe. */
-export function rememberRenderCrash(storage: Storage | null = defaultStorage(), now = Date.now()): void {
+export async function reloadAfterCrash(deps: CrashReloadDeps = {}): Promise<void> {
+  const clear = deps.clearLastPage ?? (() => clearLastPage(startupVaultPath));
+  const requestLanding = deps.requestLandingPage ?? requestLandingPageNextStart;
+  const flush = deps.flush ?? (() => flushAllSaves(2000));
+  const goHome =
+    deps.goHome ??
+    (() => window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#/`));
+  const reload = deps.reload ?? (() => window.location.reload());
+  clear();
+  requestLanding();
   try {
-    storage?.setItem(CRASH_MARKER, String(now));
+    await flush();
   } catch {
-    // A crashed app does not need another error from storage.
+    // Reload anyway: a preference is never worth an error screen that cannot move.
   }
-}
-
-/** Whether a crash was remembered moments ago (i.e. Reload already failed). */
-export function renderCrashIsRecent(storage: Storage | null = defaultStorage(), now = Date.now()): boolean {
-  try {
-    const raw = storage?.getItem(CRASH_MARKER);
-    if (!raw) return false;
-    const at = Number(raw);
-    return Number.isFinite(at) && at <= now && now - at <= CRASH_WINDOW_MS;
-  } catch {
-    return false;
-  }
-}
-
-export function forgetRenderCrash(storage: Storage | null = defaultStorage()): void {
-  try {
-    storage?.removeItem(CRASH_MARKER);
-  } catch {
-    // Nothing to do.
-  }
+  goHome();
+  reload();
 }

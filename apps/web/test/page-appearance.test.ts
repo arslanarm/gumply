@@ -13,8 +13,10 @@ import {
   savePageFont,
   savePageWidth,
   saveStartupMode,
+  requestLandingPageNextStart,
   saveStartupPage,
   startupTarget,
+  takeLandingPageRequest,
 } from "../src/lib/page-appearance";
 
 /** v0.9 F (#if236h9k): page font and width, and startup, per device (`gumply:*`). */
@@ -86,6 +88,28 @@ describe("startup", () => {
     expect(startupTarget({ ...base, mode: "page", chosen: "Deleted" })).toEqual({ kind: "page", id: "Plan" });
     expect(startupTarget({ ...base, mode: "last", last: "Deleted" })).toEqual({ kind: "page", id: "Welcome" });
     expect(startupTarget({ ...base, mode: "last", last: null, fallback: null })).toEqual({ kind: "none" });
+  });
+});
+
+describe("the one-shot landing request (#e6zd94ma)", () => {
+  it("is taken once and does not touch the saved startup setting", () => {
+    const storage = memory();
+    const startupStorage = memory();
+    saveStartupPage("/vaults/a", "Sketch", startupStorage);
+    saveStartupMode("page", startupStorage);
+
+    expect(takeLandingPageRequest(storage as unknown as Storage)).toBe(false);
+    requestLandingPageNextStart(storage as unknown as Storage);
+    expect(takeLandingPageRequest(storage as unknown as Storage)).toBe(true);
+    expect(takeLandingPageRequest(storage as unknown as Storage)).toBe(false);
+    // The chosen startup page is still saved for the next normal start.
+    expect(loadStartupPage("/vaults/a", startupStorage)).toBe("Sketch");
+    expect(loadStartupMode(startupStorage)).toBe("page");
+  });
+
+  it("does nothing without storage", () => {
+    expect(() => requestLandingPageNextStart(null)).not.toThrow();
+    expect(takeLandingPageRequest(null)).toBe(false);
   });
 });
 

@@ -109,7 +109,7 @@ import { ConflictBanner, ConflictCopyBanner } from "./components/ConflictBanner.
 import { ConflictCompareDialog, type CompareTarget } from "./components/ConflictCompareDialog.js";
 import { ConflictsView, fileNameOf } from "./components/ConflictsView.js";
 import { resolvedToast } from "./lib/conflicts.js";
-import { choosePageFont, choosePageWidth, followPageInStorage, loadLastPage, loadStartupMode, loadStartupPage, saveLastPage, saveStartupMode, saveStartupPage, startupTarget } from "./lib/page-appearance.js";
+import { choosePageFont, choosePageWidth, followPageInStorage, loadLastPage, loadStartupMode, loadStartupPage, saveLastPage, saveStartupMode, saveStartupPage, startupTarget, takeLandingPageRequest } from "./lib/page-appearance.js";
 import { PagePickerDialog } from "./components/PagePickerDialog.js";
 import { LazyBoardPreview } from "./board/index.js";
 import type { ConflictCopy, ConflictKeep, PossibleCopy } from "@gumply/core";
@@ -1134,6 +1134,9 @@ export function App() {
 
       // Consume even when a hash is present so it never leaks into a later load.
       const newVaultPage = consumeNewVaultPage();
+      // #e6zd94ma: after a render crash, this start opens the landing page
+      // instead of a chosen startup page (which may be the page that crashed).
+      const landingRequested = takeLandingPageRequest();
 
       if (list.length === 0) return;
       // The user already went somewhere (a page, the graph, Conflicts, the Trash): the
@@ -1159,14 +1162,17 @@ export function App() {
           chosen = renamed;
         }
       }
-      const choice = startupTarget({
-        ids,
-        newVaultPage,
-        mode: loadStartupMode(),
-        chosen,
-        last: vault ? loadLastPage(vault) : null,
-        fallback: chooseLandingPage(list, null),
-      });
+      const landing = chooseLandingPage(list, null);
+      const choice = landingRequested && landing
+        ? { kind: "page" as const, id: landing }
+        : startupTarget({
+            ids,
+            newVaultPage,
+            mode: loadStartupMode(),
+            chosen,
+            last: vault ? loadLastPage(vault) : null,
+            fallback: landing,
+          });
       if (userWentElsewhere()) return;
       if (choice.kind === "daily") {
         // Opened interactively, once per launch: today's note, made if missing (as Obsidian does).

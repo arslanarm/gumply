@@ -1,24 +1,37 @@
-import { describe, expect, it } from "vitest";
-import {
-  forgetRenderCrash,
-  rememberRenderCrash,
-  renderCrashIsRecent,
-  safeErrorName,
-  withoutRenderCrash,
-} from "../src/lib/root-error.js";
+import { describe, expect, it, vi } from "vitest";
+import { clearLastPage } from "../src/lib/page-appearance.js";
+import { flushAllSaves } from "../src/lib/pending-saves.js";
+import { reloadAfterCrash, safeErrorName, withoutRenderCrash } from "../src/lib/root-error.js";
+import { installUiStateMirror } from "../src/lib/ui-state.js";
 
-function memory(): Storage {
-  const map = new Map<string, string>();
-  return {
-    get length() {
-      return map.size;
-    },
-    clear: () => map.clear(),
-    getItem: (key: string) => map.get(key) ?? null,
-    key: (index: number) => [...map.keys()][index] ?? null,
-    removeItem: (key: string) => void map.delete(key),
-    setItem: (key: string, value: string) => void map.set(key, value),
-  };
+class MemoryStorage {
+  private data = new Map<string, string>();
+  get length() {
+    return this.data.size;
+  }
+  key(index: number) {
+    return [...this.data.keys()][index] ?? null;
+  }
+  getItem(key: string) {
+    return this.data.get(key) ?? null;
+  }
+  setItem(key: string, value: string) {
+    this.data.set(key, String(value));
+  }
+  removeItem(key: string) {
+    this.data.delete(key);
+  }
+  clear() {
+    this.data.clear();
+  }
+}
+
+/** A fresh class per test, so patching its prototype never leaks. */
+function storage(entries: Record<string, string> = {}): Storage {
+  const Fresh = class extends MemoryStorage {};
+  const instance = new Fresh() as unknown as Storage;
+  for (const [key, value] of Object.entries(entries)) instance.setItem(key, value);
+  return instance;
 }
 
 /** #e6zd94ma: the root error screen names the error but never shows its message. */
@@ -60,31 +73,44 @@ describe("the test-only render crash hook", () => {
   });
 });
 
-/** #e6zd94ma: a crash marker decides whether Reload may retry the same page. */
-describe("the recent-crash marker", () => {
-  it("is recent within 30 s and forgotten after", () => {
-    const storage = memory();
-    rememberRenderCrash(storage, 1_000);
-    expect(renderCrashIsRecent(storage, 1_000)).toBe(true);
-    expect(renderCrashIsRecent(storage, 30_000)).toBe(true);
-    expect(renderCrashIsRecent(storage, 31_001)).toBe(false);
+/** #e6zd94ma: Reload must send the cleared last page before it reloads (the desktop mirror). */
+describe("reloadAfterCrash", () => {
+  it("clears the last page, asks for the landing page, flushes it, then reloads", async () => {
+    const local = storage({ "gumply:last-page": JSON.stringify({ "/vaults/a": "Sketch" }) });
+    const events: string[] = [];
+    const puts: unknown[] = [];
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "PUT") {
+        puts.push(JSON.parse(String(init.body)));
+        events.push("flush");
+      }
+      return new Response("{}", { status: 200 });
+    });
+    // The desktop app mirrors gumply:* through this saver (#c7fzzxk8).
+    installUiStateMirror(local, fetchImpl as unknown as typeof fetch);
+
+    await reloadAfterCrash({
+      clearLastPage: () => clearLastPage("/vaults/a", local),
+      requestLandingPage: () => events.push("landing"),
+      flush: () => flushAllSaves(2000),
+      goHome: () => events.push("home"),
+      reload: () => events.push("reload"),
+    });
+
+    expect(events).toEqual(["landing", "flush", "home", "reload"]);
+    expect(puts).toEqual([{ set: {}, remove: ["gumply:last-page"] }]);
+    expect(JSON.parse(local.getItem("gumply:last-page") ?? "{}")).toEqual({});
   });
 
-  it("is forgotten by Reload, and ignores junk", () => {
-    const storage = memory();
-    rememberRenderCrash(storage, 5_000);
-    forgetRenderCrash(storage);
-    expect(renderCrashIsRecent(storage, 5_000)).toBe(false);
-
-    storage.setItem("gumply:root-error", "not a time");
-    expect(renderCrashIsRecent(storage, 5_000)).toBe(false);
-    storage.setItem("gumply:root-error", String(9_000));
-    expect(renderCrashIsRecent(storage, 5_000)).toBe(false);
-  });
-
-  it("does nothing without storage", () => {
-    expect(() => rememberRenderCrash(null)).not.toThrow();
-    expect(renderCrashIsRecent(null)).toBe(false);
-    expect(() => forgetRenderCrash(null)).not.toThrow();
+  it("still reloads when the flush fails", async () => {
+    const events: string[] = [];
+    await reloadAfterCrash({
+      clearLastPage: () => events.push("clear"),
+      requestLandingPage: () => events.push("landing"),
+      flush: () => Promise.reject(new Error("offline")),
+      goHome: () => events.push("home"),
+      reload: () => events.push("reload"),
+    });
+    expect(events).toEqual(["clear", "landing", "home", "reload"]);
   });
 });
