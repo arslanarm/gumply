@@ -2,6 +2,23 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.0.0-rc.12: recovering from a frozen window, a log file (2026-12-05)
+
+The twelfth release candidate for Gumply 1.0.
+
+**Fixed**
+- **A crashed page comes back.** If the page inside the desktop window crashes, Gumply reloads it once. If it crashes again within a minute, a short error page offers **Reload**, **Open Logs Folder** and **Quit**, instead of an empty window.
+- **A frozen window no longer blocks quitting or reinstalling.** When the page stops responding, closing or quitting waits briefly for it to recover and then offers **Quit anyway** or **Reload**; quitting no longer hangs. A slow page that is still working is never closed, so typing in progress is not lost.
+- **Starting Gumply again revives a crashed or frozen window.** Before, a second launch only brought the stuck window forward. A healthy or merely slow window is still only brought forward. Gumply can tell that a window is frozen only after it ignores a click or key press, so **if Gumply is frozen, click in the window once before you restart it.**
+- **An error screen instead of a blank window.** If the interface itself fails, Gumply shows "Something went wrong" with **Reload** (which saves what it can and opens the start page) and, in the desktop app, **Open logs**. Your pages stay on disk.
+- **Carousel with one image at a time now shows that it has more.** In one-image mode the next image peeks in from the side, so a carousel no longer looks like a single picture. The move and remove buttons appear only when the carousel is selected, and no longer shift the layout.
+
+**New**
+- **A log file for the desktop app.** **Help → Open Logs Folder** opens it; attach `main.log` when you report a problem. It records launches, crashes and hangs only: never your notes, their names or their text. It stays under about 2 MB.
+
+**Quality**
+- Typecheck clean; 3,034 unit tests, 47 desktop tests (12 skipped) and all 1,274 end-to-end tests pass.
+
 ## 1.0.0-rc.11: drawings get History, a weightless graph (2026-12-04)
 
 The eleventh release candidate for Gumply 1.0.
