@@ -52,6 +52,20 @@
   scroll-snap-stop: always;
 }
 
+/* #ayhbwc8m: when only one tile fits, 82% width leaves about a fifth of the
+   next tile in view (less the gap), so a narrow column still reads as a
+   carousel instead of a lone image. */
+.image-block-carousel[data-carousel-peek="true"] .carousel-track > [data-node-view-content-react] > *,
+.image-block-carousel[data-carousel-peek="true"] .carousel-track > .image-block {
+  flex-basis: 82%;
+}
+
+/* The next tile starts at the visible edge; left-align its image so the peek
+   shows a bit of the picture itself, not an empty centred slot. */
+.image-block-carousel[data-carousel-peek="true"] .carousel-track [data-testid="image-block"]:not([data-carousel-current="true"]) img {
+  margin-left: 0;
+}
+
 .carousel-track .image-block {
   display: flex;
   flex-direction: column;
@@ -214,6 +228,23 @@
   color: var(--muted);
   font-size: 0.78rem;
   text-align: center;
+}
+
+/* #ayhbwc8m: at one tile the arrows sit with the counter below the images,
+   always visible and clear of the next tile's peek. */
+.carousel-nav {
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.carousel-nav .carousel-status {
+  margin: 0;
+}
+
+.carousel-controls button.carousel-nav-arrow {
+  width: 30px;
+  height: 30px;
+  font-size: 1.1rem;
 }
 
 @media (prefers-reduced-motion: reduce) {

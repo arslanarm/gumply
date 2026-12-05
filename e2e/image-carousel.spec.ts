@@ -62,7 +62,7 @@ async function setWidth(page: Page, selector: string, width: number): Promise<vo
   await page.addStyleTag({ content: `${selector} { width: ${width}px !important; }` });
 }
 
-/** How many slides currently intersect the track's viewport. */
+/** How many slides currently intersect the track's viewport (a peek counts). */
 function visibleSlides(carousel: Locator): Promise<number> {
   return carousel.evaluate((element) => {
     const track = element.querySelector<HTMLElement>('[data-testid="carousel-track"]');
@@ -73,6 +73,33 @@ function visibleSlides(carousel: Locator): Promise<number> {
       const slide = child.getBoundingClientRect();
       return slide.width > 0 && slide.right > box.left + 2 && slide.left < box.right - 2;
     }).length;
+  });
+}
+
+/** How many slides fit inside the track (a peeking next tile does not count). */
+function fittingSlides(carousel: Locator): Promise<number> {
+  return carousel.evaluate((element) => {
+    const track = element.querySelector<HTMLElement>('[data-testid="carousel-track"]');
+    if (!track) return 0;
+    const inner = track.querySelector<HTMLElement>(':scope > [data-node-view-content-react]') ?? track;
+    const box = track.getBoundingClientRect();
+    return [...inner.children].filter((child) => {
+      const slide = child.getBoundingClientRect();
+      return slide.width > 0 && slide.left >= box.left - 2 && slide.right <= box.right + 2;
+    }).length;
+  });
+}
+
+/** How much of the next slide shows past the right edge of the track, as a share of the track. */
+function peekShare(carousel: Locator): Promise<number> {
+  return carousel.evaluate((element) => {
+    const track = element.querySelector<HTMLElement>('[data-testid="carousel-track"]');
+    if (!track) return 0;
+    const inner = track.querySelector<HTMLElement>(':scope > [data-node-view-content-react]') ?? track;
+    const box = track.getBoundingClientRect();
+    const next = [...inner.children].find((child) => child.getBoundingClientRect().right > box.right + 2);
+    if (!next) return 0;
+    return Math.max(0, (box.right - next.getBoundingClientRect().left) / box.width);
   });
 }
 
@@ -153,16 +180,27 @@ test.describe('image carousel block (format v1.5)', () => {
     for (let index = 1; index <= 7; index += 1) expect(saved).toContain(`> ![Shot ${index}](attachments/p${index}.png)`);
   });
 
-  test('at 400 px one image shows, in the single form', async ({ page, request, vault }) => {
+  test('at 400 px one image fits, the next peeks, and the footer keeps the arrows and counter', async ({ page, request, vault }) => {
     void vault;
     await open(page, request, body(7), 7);
     await setWidth(page, '.image-block-carousel', 400);
 
     const carousel = page.getByTestId('image-carousel');
     await expect(carousel).toBeVisible();
-    await expect.poll(() => visibleSlides(carousel)).toBe(1);
+    await expect.poll(() => fittingSlides(carousel)).toBe(1);
+    // #ayhbwc8m: the next tile is partly visible, about a fifth of the width.
+    await expect(carousel).toHaveAttribute('data-carousel-peek', 'true');
+    await expect.poll(() => visibleSlides(carousel)).toBe(2);
+    await expect.poll(() => peekShare(carousel)).toBeGreaterThan(0.15);
+    await expect.poll(() => peekShare(carousel)).toBeLessThan(0.22);
+
     const status = carousel.getByTestId('carousel-status');
     await expect(status).toHaveText('1 / 7');
+    // The arrows sit in the footer (not only over the image, and not only on hover).
+    const previous = carousel.getByTestId('carousel-previous');
+    await expect(previous).toBeVisible();
+    await expect(carousel.getByTestId('carousel-next')).toBeVisible();
+    await expect(previous.locator('xpath=..')).toHaveClass(/carousel-nav/);
 
     await carousel.getByTestId('carousel-next').click();
     await expect(status).toHaveText('2 / 7');
@@ -270,6 +308,28 @@ test.describe('image carousel block (format v1.5)', () => {
     await expect(carousel.getByTestId('carousel-status')).toHaveText('1–2 / 7');
   });
 
+  test('a 3-image carousel in a narrow column at the desktop default size shows its next tile and counter', async ({ page, request, vault }) => {
+    void vault;
+    await open(page, request, columnBody(3), 3);
+
+    const carousel = page.getByTestId('image-carousel');
+    await expect(carousel).toBeVisible();
+    // The desktop default window leaves each column under 440 px: one tile fits.
+    await expect.poll(() => fittingSlides(carousel)).toBe(1);
+    await expect(carousel).toHaveAttribute('data-carousel-peek', 'true');
+    // The next image peeks in from the right, so the block reads as a carousel.
+    await expect.poll(() => visibleSlides(carousel)).toBe(2);
+    await expect.poll(() => peekShare(carousel)).toBeGreaterThan(0.15);
+    await expect.poll(() => peekShare(carousel)).toBeLessThan(0.22);
+    // The counter and both arrows stay visible, not only on hover.
+    await expect(carousel.getByTestId('carousel-status')).toHaveText('1 / 3');
+    await expect(carousel.getByTestId('carousel-previous')).toBeVisible();
+    await expect(carousel.getByTestId('carousel-next')).toBeVisible();
+
+    await carousel.getByTestId('carousel-next').click();
+    await expect(carousel.getByTestId('carousel-status')).toHaveText('2 / 3');
+  });
+
   test('resizing from three to one re-syncs the counter and the track', async ({ page, request, vault }) => {
     void vault;
     await open(page, request, body(7), 7);
@@ -285,7 +345,7 @@ test.describe('image carousel block (format v1.5)', () => {
     await expect(carousel.getByTestId('carousel-next')).toBeDisabled();
 
     await setWidth(page, '.image-block-carousel', 400);
-    await expect.poll(() => visibleSlides(carousel)).toBe(1);
+    await expect.poll(() => fittingSlides(carousel)).toBe(1);
     await expect(status).toHaveText('5 / 7');
     await expect(carousel.getByTestId('carousel-next')).toBeEnabled();
 
