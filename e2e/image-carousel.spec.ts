@@ -62,7 +62,7 @@ async function setWidth(page: Page, selector: string, width: number): Promise<vo
   await page.addStyleTag({ content: `${selector} { width: ${width}px !important; }` });
 }
 
-/** How many slides currently intersect the track's viewport. */
+/** How many slides currently intersect the track's viewport (a peek counts). */
 function visibleSlides(carousel: Locator): Promise<number> {
   return carousel.evaluate((element) => {
     const track = element.querySelector<HTMLElement>('[data-testid="carousel-track"]');
@@ -73,6 +73,64 @@ function visibleSlides(carousel: Locator): Promise<number> {
       const slide = child.getBoundingClientRect();
       return slide.width > 0 && slide.right > box.left + 2 && slide.left < box.right - 2;
     }).length;
+  });
+}
+
+/** How many slides fit inside the track (a peeking next tile does not count). */
+function fittingSlides(carousel: Locator): Promise<number> {
+  return carousel.evaluate((element) => {
+    const track = element.querySelector<HTMLElement>('[data-testid="carousel-track"]');
+    if (!track) return 0;
+    const inner = track.querySelector<HTMLElement>(':scope > [data-node-view-content-react]') ?? track;
+    const box = track.getBoundingClientRect();
+    return [...inner.children].filter((child) => {
+      const slide = child.getBoundingClientRect();
+      return slide.width > 0 && slide.left >= box.left - 2 && slide.right <= box.right + 2;
+    }).length;
+  });
+}
+
+/** Whether a peeking neighbour's picture actually reaches the visible strip at that edge. */
+function peekImageInStrip(carousel: Locator, side: 'left' | 'right'): Promise<boolean> {
+  return carousel.evaluate((element, edge) => {
+    const track = element.querySelector<HTMLElement>('[data-testid="carousel-track"]');
+    if (!track) return false;
+    const inner = track.querySelector<HTMLElement>(':scope > [data-node-view-content-react]') ?? track;
+    const box = track.getBoundingClientRect();
+    const strip = box.width * 0.2;
+    const from = edge === 'left' ? box.left : box.right - strip;
+    const to = edge === 'left' ? box.left + strip : box.right;
+    return [...inner.children].some((child) => {
+      if (child.querySelector('[data-carousel-current="true"]')) return false;
+      const image = child.querySelector('img');
+      if (!image) return false;
+      const rect = image.getBoundingClientRect();
+      return rect.width > 0 && rect.right > from + 2 && rect.left < to - 2;
+    });
+  }, side);
+}
+
+/** The block's height and the counter's left edge: selecting must not move either. */
+function layout(carousel: Locator): Promise<{ height: number; counterLeft: number | null }> {
+  return carousel.evaluate((element) => {
+    const counter = element.querySelector<HTMLElement>('[data-testid="carousel-status"]');
+    return {
+      height: Math.round(element.getBoundingClientRect().height * 100) / 100,
+      counterLeft: counter ? Math.round(counter.getBoundingClientRect().left * 100) / 100 : null,
+    };
+  });
+}
+
+/** How much of the next slide shows past the right edge of the track, as a share of the track. */
+function peekShare(carousel: Locator): Promise<number> {
+  return carousel.evaluate((element) => {
+    const track = element.querySelector<HTMLElement>('[data-testid="carousel-track"]');
+    if (!track) return 0;
+    const inner = track.querySelector<HTMLElement>(':scope > [data-node-view-content-react]') ?? track;
+    const box = track.getBoundingClientRect();
+    const next = [...inner.children].find((child) => child.getBoundingClientRect().right > box.right + 2);
+    if (!next) return 0;
+    return Math.max(0, (box.right - next.getBoundingClientRect().left) / box.width);
   });
 }
 
@@ -99,9 +157,14 @@ test.describe('image carousel block (format v1.5)', () => {
     // Captions still sit under each image.
     await expect(slot.getByTestId('image-caption')).toHaveValue('Shot 1');
 
+    // Selecting shows the move/remove group without moving anything.
+    const before = await layout(carousel);
+    await slot.getByTestId('image-block-img').click();
+    expect(await layout(carousel)).toEqual(before);
+    await expect(carousel.getByTestId('carousel-move-earlier')).toBeVisible();
+
     // Selecting the block outlines only the current image, tightly, not the
     // empty slot nor every child image a NodeSelection marks selected.
-    await slot.getByTestId('image-block-img').click();
     await expect(carousel.locator('[data-carousel-current="true"]')).toHaveCount(1);
     const currentOutline = await carousel
       .locator('[data-carousel-current="true"] img')
@@ -153,16 +216,27 @@ test.describe('image carousel block (format v1.5)', () => {
     for (let index = 1; index <= 7; index += 1) expect(saved).toContain(`> ![Shot ${index}](attachments/p${index}.png)`);
   });
 
-  test('at 400 px one image shows, in the single form', async ({ page, request, vault }) => {
+  test('at 400 px one image fits, the next peeks, and the footer keeps the arrows and counter', async ({ page, request, vault }) => {
     void vault;
     await open(page, request, body(7), 7);
     await setWidth(page, '.image-block-carousel', 400);
 
     const carousel = page.getByTestId('image-carousel');
     await expect(carousel).toBeVisible();
-    await expect.poll(() => visibleSlides(carousel)).toBe(1);
+    await expect.poll(() => fittingSlides(carousel)).toBe(1);
+    // #ayhbwc8m: the next tile is partly visible, about a fifth of the width.
+    await expect(carousel).toHaveAttribute('data-carousel-peek', 'true');
+    await expect.poll(() => visibleSlides(carousel)).toBe(2);
+    await expect.poll(() => peekShare(carousel)).toBeGreaterThan(0.15);
+    await expect.poll(() => peekShare(carousel)).toBeLessThan(0.22);
+
     const status = carousel.getByTestId('carousel-status');
     await expect(status).toHaveText('1 / 7');
+    // The arrows sit in the footer (not only over the image, and not only on hover).
+    const previous = carousel.getByTestId('carousel-previous');
+    await expect(previous).toBeVisible();
+    await expect(carousel.getByTestId('carousel-next')).toBeVisible();
+    await expect(previous.locator('xpath=..')).toHaveClass(/carousel-nav/);
 
     await carousel.getByTestId('carousel-next').click();
     await expect(status).toHaveText('2 / 7');
@@ -270,6 +344,46 @@ test.describe('image carousel block (format v1.5)', () => {
     await expect(carousel.getByTestId('carousel-status')).toHaveText('1–2 / 7');
   });
 
+  test('a 3-image carousel in a narrow column at the desktop default size shows its next tile and counter', async ({ page, request, vault }) => {
+    void vault;
+    await open(page, request, columnBody(3), 3);
+
+    const carousel = page.getByTestId('image-carousel');
+    await expect(carousel).toBeVisible();
+    // The desktop default window leaves each column under 440 px: one tile fits.
+    await expect.poll(() => fittingSlides(carousel)).toBe(1);
+    await expect(carousel).toHaveAttribute('data-carousel-peek', 'true');
+    // The next image peeks in from the right, so the block reads as a carousel.
+    await expect.poll(() => visibleSlides(carousel)).toBe(2);
+    await expect.poll(() => peekShare(carousel)).toBeGreaterThan(0.15);
+    await expect.poll(() => peekShare(carousel)).toBeLessThan(0.22);
+    await expect.poll(() => peekImageInStrip(carousel, 'right')).toBe(true);
+    // The counter and both arrows stay visible, not only on hover.
+    await expect(carousel.getByTestId('carousel-status')).toHaveText('1 / 3');
+    await expect(carousel.getByTestId('carousel-previous')).toBeVisible();
+    await expect(carousel.getByTestId('carousel-next')).toBeVisible();
+
+    await carousel.getByTestId('carousel-next').click();
+    await expect(carousel.getByTestId('carousel-status')).toHaveText('2 / 3');
+    await carousel.getByTestId('carousel-next').click();
+    await expect(carousel.getByTestId('carousel-status')).toHaveText('3 / 3');
+    // At the end the previous tile peeks from the left, showing its picture
+    // (right-aligned), not the empty side of the tile.
+    await expect.poll(() => peekImageInStrip(carousel, 'left')).toBe(true);
+    await expect(carousel.getByTestId('carousel-next')).toBeDisabled();
+
+    // #ayhbwc8m review: the move/remove pair (same ‹ › glyphs) is hidden while
+    // unselected but keeps its space, so the footer reads "‹ 3 / 3 ›" and
+    // selecting does not shift the counter.
+    const before = await layout(carousel);
+    await expect(carousel.getByTestId('carousel-move-earlier')).toBeHidden();
+    await carousel.locator('[data-carousel-current="true"] img').click();
+    await expect(carousel.getByTestId('carousel-move-earlier')).toBeVisible();
+    await expect(carousel.getByTestId('carousel-move-later')).toBeVisible();
+    await expect(carousel.getByTestId('carousel-remove')).toBeVisible();
+    expect(await layout(carousel)).toEqual(before);
+  });
+
   test('resizing from three to one re-syncs the counter and the track', async ({ page, request, vault }) => {
     void vault;
     await open(page, request, body(7), 7);
@@ -285,7 +399,7 @@ test.describe('image carousel block (format v1.5)', () => {
     await expect(carousel.getByTestId('carousel-next')).toBeDisabled();
 
     await setWidth(page, '.image-block-carousel', 400);
-    await expect.poll(() => visibleSlides(carousel)).toBe(1);
+    await expect.poll(() => fittingSlides(carousel)).toBe(1);
     await expect(status).toHaveText('5 / 7');
     await expect(carousel.getByTestId('carousel-next')).toBeEnabled();
 
@@ -351,6 +465,8 @@ test.describe('image carousel block (format v1.5)', () => {
     await expect(carousel.getByTestId('carousel-status')).toHaveText('1–3 из 7');
     await expect(carousel.getByTestId('carousel-previous')).toHaveAttribute('aria-label', 'Предыдущее изображение');
     await expect(carousel.getByTestId('carousel-next')).toHaveAttribute('aria-label', 'Следующее изображение');
+    // The move/remove pair shows while selected (the same ‹ › as navigation).
+    await carousel.locator('[data-carousel-current="true"] img').click();
     await expect(carousel.getByTestId('carousel-remove')).toHaveAttribute('aria-label', 'Удалить изображение 1');
     await expect(carousel.getByTestId('carousel-move-later')).toHaveAttribute('aria-label', 'Переместить изображение 1 позже');
   });

@@ -51,6 +51,9 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
   const status = shown === 1
     ? { text: t("imageBlocks.single", { index: index + 1, total: count }), aria: t("imageBlocks.singleAria", { index: index + 1, total: count }) }
     : { text: t("imageBlocks.range", { start: index + 1, end: index + shown, total: count }), aria: t("imageBlocks.rangeAria", { start: index + 1, end: index + shown, total: count }) };
+  // #ayhbwc8m: at one tile the next one peeks in from the right, and the
+  // arrows move to the footer (over the image they would cover that peek).
+  const single = !fitsAll && shown === 1;
 
   // The visible count follows the block's own width, not the window, so a
   // carousel inside a column uses the column's width.
@@ -185,13 +188,24 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
   }, [count, index, shown]);
 
   // Mark the footer's target in the DOM; Tiptap's slide wrappers hold the image.
+  // `before`/`after` are about the visible window (not the footer's target), so
+  // a peeking neighbour aligns its picture toward the edge it shows on
+  // (#ayhbwc8m review): left-aligned after the window, right-aligned before it.
   useEffect(() => {
     const all = slides();
     all.forEach((slide, at) => {
       const image = slide.querySelector<HTMLElement>("[data-testid='image-block']") ?? slide;
       if (at === current) image.dataset.carouselCurrent = "true";
       else delete image.dataset.carouselCurrent;
-      if (image !== slide) delete slide.dataset.carouselCurrent;
+      if (at < index) image.dataset.carouselBefore = "true";
+      else delete image.dataset.carouselBefore;
+      if (at > index + shown - 1) image.dataset.carouselAfter = "true";
+      else delete image.dataset.carouselAfter;
+      if (image !== slide) {
+        delete slide.dataset.carouselCurrent;
+        delete slide.dataset.carouselBefore;
+        delete slide.dataset.carouselAfter;
+      }
     });
   });
 
@@ -229,6 +243,25 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
   };
 
   const pick = () => fileRef.current?.click();
+
+  /** One arrow; the frame overlays it at full width, the footer holds it at one tile. */
+  const arrow = (direction: "previous" | "next", className: string) => {
+    const previous = direction === "previous";
+    return (
+      <button
+        type="button"
+        className={className}
+        data-testid={previous ? "carousel-previous" : "carousel-next"}
+        aria-label={previous ? t("imageBlocks.previous") : t("imageBlocks.next")}
+        disabled={previous ? index <= 0 : index >= maxIndex}
+        contentEditable={false}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => goTo(previous ? index - 1 : index + 1)}
+      >
+        {previous ? "‹" : "›"}
+      </button>
+    );
+  };
 
   const selectBlock = useCallback(() => {
     const pos = getPos();
@@ -307,6 +340,7 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
       className={`image-block-carousel${selected ? " is-selected" : ""}${dropTarget ? " is-drop-target" : ""}`}
       style={{ "--carousel-visible": shown } as CSSProperties}
       data-testid="image-carousel"
+      data-carousel-peek={single ? "true" : undefined}
       {...{ [GALLERY_ATTR]: "carousel" }}
       data-image-block="carousel"
       role="group"
@@ -347,6 +381,7 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
           type="file"
           accept="image/*"
           multiple
+          tabIndex={-1}
           data-testid="carousel-add-input"
           onChange={(event) => {
             const pos = getPos();
@@ -356,80 +391,72 @@ export function ImageCarouselView({ node, selected, editor, getPos }: NodeViewPr
         />
       </div>
       <div className="carousel-frame" ref={frameRef}>
-        {fitsAll ? null : (
-          <button
-            type="button"
-            className="carousel-arrow is-previous"
-            data-testid="carousel-previous"
-            aria-label={t("imageBlocks.previous")}
-            disabled={index <= 0}
-            contentEditable={false}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => goTo(index - 1)}
-          >
-            ‹
-          </button>
-        )}
+        {fitsAll || single ? null : arrow("previous", "carousel-arrow is-previous")}
         <NodeViewContent as="div" className="carousel-track" data-testid="carousel-track" />
-        {fitsAll ? null : (
-          <button
-            type="button"
-            className="carousel-arrow is-next"
-            data-testid="carousel-next"
-            aria-label={t("imageBlocks.next")}
-            disabled={index >= maxIndex}
-            contentEditable={false}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => goTo(index + 1)}
-          >
-            ›
-          </button>
-        )}
+        {fitsAll || single ? null : arrow("next", "carousel-arrow is-next")}
       </div>
       <div className="carousel-footer" contentEditable={false}>
-        <span className="carousel-controls">
-          <button
-            type="button"
-            data-testid="carousel-move-earlier"
-            aria-label={t("imageBlocks.moveEarlierNumbered", { index: current + 1 })}
-            disabled={count === 0 || current <= 0}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => {
-              const target = current - 1;
-              move(current, target);
-              setCurrent(target);
-              reveal(target);
-            }}
-          >
-            ‹
-          </button>
-          <button
-            type="button"
-            data-testid="carousel-move-later"
-            aria-label={t("imageBlocks.moveLaterNumbered", { index: current + 1 })}
-            disabled={count === 0 || current >= count - 1}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => {
-              const target = current + 1;
-              move(current, target);
-              setCurrent(target);
-              reveal(target);
-            }}
-          >
-            ›
-          </button>
-          <button
-            type="button"
-            data-testid="carousel-remove"
-            aria-label={t("imageBlocks.removeNumbered", { index: current + 1 })}
-            disabled={count === 0}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => remove(current)}
-          >
-            ×
-          </button>
+        {/* #ayhbwc8m review: the move/remove pair shares ‹ › with the navigation
+            arrows, so it is hidden while the block is unselected — but stays
+            in the layout (visibility, not display), so selecting never moves
+            the page and full-width blocks keep rc.11's height. */}
+        <span
+          className={`carousel-controls${selected ? "" : " is-hidden"}`}
+          {...(!selected ? { inert: "" } : {})}
+          aria-hidden={selected ? undefined : "true"}
+        >
+            <button
+              type="button"
+              data-testid="carousel-move-earlier"
+              tabIndex={selected ? 0 : -1}
+              aria-label={t("imageBlocks.moveEarlierNumbered", { index: current + 1 })}
+              disabled={count === 0 || current <= 0}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                const target = current - 1;
+                move(current, target);
+                setCurrent(target);
+                reveal(target);
+              }}
+            >
+              ‹
+            </button>
+            <button
+              type="button"
+              data-testid="carousel-move-later"
+              tabIndex={selected ? 0 : -1}
+              aria-label={t("imageBlocks.moveLaterNumbered", { index: current + 1 })}
+              disabled={count === 0 || current >= count - 1}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                const target = current + 1;
+                move(current, target);
+                setCurrent(target);
+                reveal(target);
+              }}
+            >
+              ›
+            </button>
+            <button
+              type="button"
+              data-testid="carousel-remove"
+              tabIndex={selected ? 0 : -1}
+              aria-label={t("imageBlocks.removeNumbered", { index: current + 1 })}
+              disabled={count === 0}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => remove(current)}
+            >
+              ×
+            </button>
         </span>
-        {fitsAll ? null : (
+        {fitsAll ? null : single ? (
+          <span className="carousel-controls carousel-nav">
+            {arrow("previous", "carousel-nav-arrow")}
+            <p className="carousel-status" data-testid="carousel-status">{status.text}</p>
+            <span className="visually-hidden" aria-live="polite">{status.aria}</span>
+            {arrow("next", "carousel-nav-arrow")}
+          </span>
+        ) : (
           <>
             <p className="carousel-status" data-testid="carousel-status">{status.text}</p>
             <span className="visually-hidden" aria-live="polite">{status.aria}</span>

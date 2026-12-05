@@ -52,6 +52,27 @@
   scroll-snap-stop: always;
 }
 
+/* #ayhbwc8m: when only one tile fits, 82% width leaves about a fifth of the
+   next tile in view (less the gap), so a narrow column still reads as a
+   carousel instead of a lone image. */
+.image-block-carousel[data-carousel-peek="true"] .carousel-track > [data-node-view-content-react] > *,
+.image-block-carousel[data-carousel-peek="true"] .carousel-track > .image-block {
+  flex-basis: 82%;
+}
+
+/* A peek shows the picture itself, not an empty slot: the neighbour after the
+   current image aligns left (it appears at the right edge), the one before it
+   aligns right (it appears at the left edge). The current image stays centred. */
+.image-block-carousel[data-carousel-peek="true"] .carousel-track [data-carousel-after="true"] img {
+  margin-left: 0;
+  margin-right: auto;
+}
+
+.image-block-carousel[data-carousel-peek="true"] .carousel-track [data-carousel-before="true"] img {
+  margin-left: auto;
+  margin-right: 0;
+}
+
 .carousel-track .image-block {
   display: flex;
   flex-direction: column;
@@ -184,6 +205,12 @@
   gap: 2px;
 }
 
+/* #ayhbwc8m: the move/remove group keeps its space while unselected, so the
+   page does not jump when the block is selected (and rc.11's height stays). */
+.carousel-controls.is-hidden {
+  visibility: hidden;
+}
+
 .carousel-controls button {
   display: grid;
   place-items: center;
@@ -214,6 +241,23 @@
   color: var(--muted);
   font-size: 0.78rem;
   text-align: center;
+}
+
+/* #ayhbwc8m: at one tile the arrows sit with the counter below the images,
+   always visible and clear of the next tile's peek. */
+.carousel-nav {
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.carousel-nav .carousel-status {
+  margin: 0;
+}
+
+.carousel-controls button.carousel-nav-arrow {
+  width: 30px;
+  height: 30px;
+  font-size: 1.1rem;
 }
 
 @media (prefers-reduced-motion: reduce) {
