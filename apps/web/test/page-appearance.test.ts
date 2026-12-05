@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyPageAppearance,
+  clearLastPage,
   followPageInStorage,
   loadLastPage,
   loadPageFont,
@@ -12,8 +13,10 @@ import {
   savePageFont,
   savePageWidth,
   saveStartupMode,
+  requestLandingPageNextStart,
   saveStartupPage,
   startupTarget,
+  takeLandingPageRequest,
 } from "../src/lib/page-appearance";
 
 /** v0.9 F (#if236h9k): page font and width, and startup, per device (`gumply:*`). */
@@ -65,6 +68,13 @@ describe("startup", () => {
     expect(loadLastPage("/vaults/b", storage)).toBeNull();
     saveStartupPage("/vaults/a", null, storage);
     expect(loadStartupPage("/vaults/a", storage)).toBeNull();
+
+    // #e6zd94ma: a crash's Reload forgets the last page (this vault only).
+    clearLastPage("/vaults/a", storage);
+    expect(loadLastPage("/vaults/a", storage)).toBeNull();
+    saveLastPage("/vaults/b", "Sketch", storage);
+    clearLastPage(null, storage);
+    expect(loadLastPage("/vaults/b", storage)).toBeNull();
   });
 
   it("precedence: a new vault's welcome page, then the setting, then the default landing page", () => {
@@ -78,6 +88,28 @@ describe("startup", () => {
     expect(startupTarget({ ...base, mode: "page", chosen: "Deleted" })).toEqual({ kind: "page", id: "Plan" });
     expect(startupTarget({ ...base, mode: "last", last: "Deleted" })).toEqual({ kind: "page", id: "Welcome" });
     expect(startupTarget({ ...base, mode: "last", last: null, fallback: null })).toEqual({ kind: "none" });
+  });
+});
+
+describe("the one-shot landing request (#e6zd94ma)", () => {
+  it("is taken once and does not touch the saved startup setting", () => {
+    const storage = memory();
+    const startupStorage = memory();
+    saveStartupPage("/vaults/a", "Sketch", startupStorage);
+    saveStartupMode("page", startupStorage);
+
+    expect(takeLandingPageRequest(storage as unknown as Storage)).toBe(false);
+    requestLandingPageNextStart(storage as unknown as Storage);
+    expect(takeLandingPageRequest(storage as unknown as Storage)).toBe(true);
+    expect(takeLandingPageRequest(storage as unknown as Storage)).toBe(false);
+    // The chosen startup page is still saved for the next normal start.
+    expect(loadStartupPage("/vaults/a", startupStorage)).toBe("Sketch");
+    expect(loadStartupMode(startupStorage)).toBe("page");
+  });
+
+  it("does nothing without storage", () => {
+    expect(() => requestLandingPageNextStart(null)).not.toThrow();
+    expect(takeLandingPageRequest(null)).toBe(false);
   });
 });
 

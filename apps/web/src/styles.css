@@ -2222,6 +2222,39 @@ input {
   padding: 0.45rem 0.95rem;
 }
 
+/* #e6zd94ma: a render error replaces the whole app, not a panel inside it. */
+.root-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 1rem;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.root-error .empty-state {
+  margin: 0;
+}
+
+.root-error-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+
+.root-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
+.root-error-actions .button-primary,
+.root-error-actions .button-secondary {
+  padding: 0.45rem 0.95rem;
+}
+
 .button-primary,
 .button-secondary {
   border-radius: 6px;

@@ -1015,6 +1015,12 @@
       "gallery": "Could not load the gallery."
     }
   },
+  "rootError": {
+    "title": "Something went wrong",
+    "hint": "Gumply couldn't show this window. Your pages are saved on disk and are safe.",
+    "reload": "Reload",
+    "openLogs": "Open logs"
+  },
   "settings": {
     "theme": {
       "label": "Theme: {{name}}",
