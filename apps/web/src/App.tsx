@@ -40,6 +40,8 @@ import { TrashedPageView } from "./components/TrashedPageView.js";
 import { TrashView } from "./components/TrashView.js";
 import { Editor, type EditorControls } from "./components/Editor.js";
 import { PageHeader } from "./components/PageHeader.js";
+import { WebsitePageView } from "./components/WebsitePageView.js";
+import { useWebPageMode, webPageAddress } from "./lib/web-page.js";
 import { Icon, type IconName } from "./components/Icon.js";
 import { QuickSwitcher } from "./components/QuickSwitcher.js";
 import { framesOutline } from "./outline/headings.js";
@@ -244,6 +246,8 @@ export function App() {
     [pages, selectedId],
   );
   const [page, setPage] = useState<Page | null>(null);
+  const [webMode, setWebMode] = useWebPageMode(page?.id ?? "");
+  const websiteAddress = webPageAddress(page);
   // The open board's document as loaded (BoardView starts from it).
   const [boardDoc, setBoardDoc] = useState<BoardDocument | null>(null);
   // D34: the open database view's file as loaded (BaseView starts from it).
@@ -3321,15 +3325,17 @@ export function App() {
                 </div>
               ) : showingPage ? (
                 <>
+                  {!(websiteAddress && webMode === "website") ? (
                   <PageCover
-                    key={sessionKeyOf(page.id)}
-                    look={look}
-                    pageId={page.id}
-                    fileLinks={page.fileLinks}
-                    pickerSignal={coverPickerSignal}
-                    pickerAnchor={coverPickerAnchor}
-                    onChange={handlePropertiesChange}
-                  />
+                      key={sessionKeyOf(page.id)}
+                      look={look}
+                      pageId={page.id}
+                      fileLinks={page.fileLinks}
+                      pickerSignal={coverPickerSignal}
+                      pickerAnchor={coverPickerAnchor}
+                      onChange={handlePropertiesChange}
+                    />
+                  ) : null}
                   <PageHeader
                     page={page}
                     fallbackIcon={look.bannerIcon}
@@ -3373,35 +3379,39 @@ export function App() {
                     onChange={handlePropertiesChange}
                     onSetType={handleSetPropertyType}
                   />
+                  {websiteAddress && webMode === "website" ? (
+                    <WebsitePageView src={websiteAddress.href} mode={webMode} onMode={setWebMode} />
+                  ) : (
                   <Editor
-                    key={`${sessionKeyOf(page.id)}:${editorRevision}`}
-                    page={page}
-                    pages={documentPages}
-                    onSaveState={setSaveState}
-                    onSaveError={handleSaveError}
-                    onSaved={handlePageSaved}
-                    waitForRename={waitForRename}
-                    onRenameRewroteOwn={reloadAfterOwnRewrite}
-                    onConflictBackup={handleConflictBackup}
-                    onReady={handleEditorReady}
-                    onOpenLink={handleOpenLink}
-                    onOpenImage={openPageImage}
-                    onCreateLink={createLinkedPage}
-                    headingToReveal={
-                      pendingHeading && pendingHeading.pageId === page.id
-                        ? pendingHeading.heading
-                        : null
-                    }
-                    onHeadingResult={handleHeadingResult}
-                    revealText={pendingReveal && pendingReveal.pageId === page.id ? pendingReveal.query : null}
-                    revealToken={pendingReveal?.token}
-                    onAttachmentError={setActionError}
-                    onExitTop={handleExitTop}
-                    onCreateBoard={createBoardForLink}
-                    onCreateBase={createBaseInPage}
-                    onOpenTag={openTagSearch}
-                    onInsertTemplate={insertTemplate}
-                  />
+                      key={`${sessionKeyOf(page.id)}:${editorRevision}`}
+                      page={page}
+                      pages={documentPages}
+                      onSaveState={setSaveState}
+                      onSaveError={handleSaveError}
+                      onSaved={handlePageSaved}
+                      waitForRename={waitForRename}
+                      onRenameRewroteOwn={reloadAfterOwnRewrite}
+                      onConflictBackup={handleConflictBackup}
+                      onReady={handleEditorReady}
+                      onOpenLink={handleOpenLink}
+                      onOpenImage={openPageImage}
+                      onCreateLink={createLinkedPage}
+                      headingToReveal={
+                        pendingHeading && pendingHeading.pageId === page.id
+                          ? pendingHeading.heading
+                          : null
+                      }
+                      onHeadingResult={handleHeadingResult}
+                      revealText={pendingReveal && pendingReveal.pageId === page.id ? pendingReveal.query : null}
+                      revealToken={pendingReveal?.token}
+                      onAttachmentError={setActionError}
+                      onExitTop={handleExitTop}
+                      onCreateBoard={createBoardForLink}
+                      onCreateBase={createBaseInPage}
+                      onOpenTag={openTagSearch}
+                      onInsertTemplate={insertTemplate}
+                    />
+                  )}
                   <BacklinksPanel
                     items={backlinks}
                     loading={backlinksLoading}
