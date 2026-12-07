@@ -46,6 +46,7 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
   const [hintVisible, setHintVisible] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draftSrc, setDraftSrc] = useState("");
+  const [online, setOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine));
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const drag = useRef<{ startY: number; startHeight: number } | null>(null);
@@ -93,6 +94,22 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
       }
     };
   }, [token, editor, getPos]);
+
+  // Offline is a failed card (§3.4); on the window's `online`, retry once.
+  useEffect(() => {
+    const up = () => {
+      setOnline(true);
+      setFailure((current) => (current === "network" ? null : current));
+      setReloadKey((value) => value + 1);
+    };
+    const down = () => setOnline(false);
+    window.addEventListener("online", up);
+    window.addEventListener("offline", down);
+    return () => {
+      window.removeEventListener("online", up);
+      window.removeEventListener("offline", down);
+    };
+  }, []);
 
   // Focus moved into the frame: offer the way back out (Esc / Tab).
   useEffect(() => {
@@ -238,7 +255,7 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
             card(refusalText(t, refused), host)
           ) : failure === "refused" ? (
             card(t("webEmbed.refused"), t("webEmbed.refusedWhy"))
-          ) : failure === "network" ? (
+          ) : !online || failure === "network" ? (
             card(t("webEmbed.failed"), t("webEmbed.failedWhy"), true)
           ) : (
             <iframe
