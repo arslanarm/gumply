@@ -1510,6 +1510,8 @@ export function App() {
         const created = await api.createPage({ title: address.hostname, parentId });
         await api.updatePage(created.id, { properties: { set: { "gumply-web": address.href } } });
         await loadPages();
+        setAutoFocusTitle(true);
+        setEditTitleId(created.id);
         navigate(created.id);
       } catch (error) {
         setActionError(errorMessage(error));
