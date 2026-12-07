@@ -54,6 +54,15 @@ export {
   type UnwrapPrivateKeyParams,
 } from "./recovery.js";
 
+export {
+  deriveEstablishKey,
+  establishResponse,
+  deviceEstablishResponse,
+  serverEstablishResponse,
+  establishResponsesEqual,
+  type EstablishKeyParams,
+} from "./establish.js";
+
 export { BIP39_ENGLISH_WORDS } from "./wordlist.js";
 export { detectX25519, assertX25519 } from "./platform.js";
 export {
