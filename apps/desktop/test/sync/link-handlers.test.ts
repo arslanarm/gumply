@@ -14,10 +14,10 @@ function fakePorts() {
   let revealed = false;
   const view = (): LinkView =>
     revealed
-      ? { step: "payload", pkN: b64(new Uint8Array(32).fill(1)), pkE: null, commitment: null, nN, nE: null, ct: "AAAA", expiresAt: "" }
+      ? { step: "payload", newDeviceId: "device-c", pkN: b64(new Uint8Array(32).fill(1)), pkE: null, commitment: null, nN, nE: null, ct: "AAAA", expiresAt: "" }
       : committed
-        ? { step: "nonce", pkN: b64(new Uint8Array(32).fill(1)), pkE: null, commitment: null, nN, nE: null, ct: null, expiresAt: "" }
-        : { step: "started", pkN: b64(new Uint8Array(32).fill(1)), pkE: null, commitment: null, nN: null, nE: null, ct: null, expiresAt: "" };
+        ? { step: "nonce", newDeviceId: "device-c", pkN: b64(new Uint8Array(32).fill(1)), pkE: null, commitment: null, nN, nE: null, ct: null, expiresAt: "" }
+        : { step: "started", newDeviceId: "device-c", pkN: b64(new Uint8Array(32).fill(1)), pkE: null, commitment: null, nN: null, nE: null, ct: null, expiresAt: "" };
   const api: SyncApi = {
     getAccountPublicKey: async () => accountPublic,
     startLink: async () => ({ rid: "r" }),
@@ -58,30 +58,32 @@ describe("link command handlers", () => {
   it("rejects an incoming request before commit and cancels it on the server", async () => {
     const { ports, calls } = fakePorts();
     const handlers = createLinkHandlers({ ports, onState: () => undefined });
-    handlers.incoming({ rid: "r", deviceName: "new", requestedAt: "12:00" });
+    await handlers.incoming({ rid: "r", deviceName: "new", requestedAt: "12:00" });
     await expect(handlers.reject()).resolves.toEqual({ ok: false, failure: "cancelled" });
     expect(calls).toEqual(["cancel:cancelled"]);
   });
 
-  it("cancels with mismatch when the typed code is wrong", async () => {
+  it("cancels with mismatch when the typed code is wrong and never sends E's code", async () => {
     const { ports, calls } = fakePorts();
-    const states: string[] = [];
+    const phases: string[] = [];
+    const seen: unknown[] = [];
     const handlers = createLinkHandlers({
       ports,
       onState: (state) => {
-        if (state.code) states.push(state.code);
+        phases.push(state.phase);
+        seen.push(state);
       },
       sleep: async () => undefined,
     });
-    handlers.incoming({ rid: "r", deviceName: "new", requestedAt: "12:00" });
+    await handlers.incoming({ rid: "r", deviceName: "new", requestedAt: "12:00" });
     const running = handlers.approve();
     const deadline = Date.now() + 2000;
-    while (states.length === 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+    while (!phases.includes("code") && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
     handlers.typeCode("999999");
     const result = await running;
     expect(result).toEqual({ ok: false, failure: "mismatch" });
     expect(calls).toContain("cancel:mismatch");
     expect(calls).not.toContain("payload");
-    expect(states[0]).toMatch(/^\d{3} \d{3}$/);
+    for (const state of seen) expect((state as { code?: string }).code).toBeUndefined();
   });
 });

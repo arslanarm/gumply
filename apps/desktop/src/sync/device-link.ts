@@ -19,6 +19,8 @@ export type LinkStep = "started" | "committed" | "nonce" | "revealed" | "payload
 
 export interface LinkView {
   step: LinkStep;
+  /** N's device id: E binds T and the payload AAD to it. */
+  newDeviceId?: string | null;
   pkN: string | null;
   pkE: string | null;
   commitment: string | null;
@@ -130,6 +132,8 @@ async function abort(deps: CommonDeps, rid: string | null, reason: "mismatch" | 
 
 export interface NewDeviceDeps extends CommonDeps {
   accountPublicKey: Uint8Array;
+  /** Called with the request id as soon as the server creates it. */
+  onStarted?: (rid: string) => void;
   /** Proves the account key and uploads this device's wrapping. */
   proveAndWrap(accountPrivatePkcs8: Uint8Array): Promise<void>;
 }
@@ -143,24 +147,25 @@ export async function runNewDeviceLink(deps: NewDeviceDeps): Promise<LinkResult>
     state("starting");
     const pair = await ephemeral();
     rid = (await deps.transport.start(b64(pair.publicKey))).rid;
+    deps.onStarted?.(rid);
 
     state("waiting");
     const committed = await waitFor({ ...deps, rid }, (view) => view.step === "committed");
-    if (!committed.pkE || !committed.nE || !committed.commitment) return fail(deps, rid, "bad_commitment");
+    // At commit the server has pkE and C, but nE is only revealed after our nonce.
+    if (!committed.pkE || !committed.commitment) return fail(deps, rid, "bad_commitment");
+
+    const nN = crypto.getRandomValues(new Uint8Array(32));
+    await deps.transport.nonce(rid, b64(nN));
+    const revealed = await waitFor({ ...deps, rid }, (view) => view.step === "revealed");
+    if (!revealed.pkE || !revealed.nN || !revealed.nE) return fail(deps, rid, "bad_commitment");
 
     const expected = await linkCommitment({
       rid,
       pkN: pair.publicKey,
-      pkE: fromB64(committed.pkE),
-      nE: fromB64(committed.nE),
+      pkE: fromB64(revealed.pkE),
+      nE: fromB64(revealed.nE),
     });
     if (!constantTimeEqual(expected, fromB64(committed.commitment))) return fail(deps, rid, "bad_commitment");
-
-    const nN = crypto.getRandomValues(new Uint8Array(32));
-    await deps.transport.nonce(rid, b64(nN));
-    await waitFor({ ...deps, rid }, (view) => view.step === "revealed");
-    const revealed = await deps.transport.view(rid);
-    if (!revealed.pkE || !revealed.nN || !revealed.nE) return fail(deps, rid, "bad_commitment");
 
     const transcript = await linkTranscript({
       rid,
@@ -212,6 +217,8 @@ export interface ExistingDeviceDeps extends CommonDeps {
   /** The request id from the incoming prompt. */
   rid: string;
   accountPrivatePkcs8: Uint8Array;
+  /** N's device id, from the request view (never E's own id). */
+  newDeviceId: string;
   deviceName: string;
   requestedAt: string;
   /** The person saw the prompt and chose Continue. */
@@ -250,29 +257,29 @@ export async function runExistingDeviceLink(deps: ExistingDeviceDeps): Promise<L
     const transcript = await linkTranscript({
       rid,
       accountId: deps.accountId,
-      deviceId: deps.deviceId,
+      deviceId: deps.newDeviceId,
       pkN: fromB64(withNonce.pkN),
       pkE: pair.publicKey,
       nN: fromB64(withNonce.nN),
       nE,
     });
     const expected = await linkCode(transcript);
-    state("code", { code: formatLinkCode(expected) });
+    // Reveal first: N needs nE to compute the code the person will type on E.
+    await deps.transport.reveal(rid, b64(nE));
+    // E must NOT see the code: the person types it from N.
+    state("code");
     if (!codeMatches(await deps.readCode(), expected)) {
       await deps.transport.cancel(rid, "mismatch").catch(() => undefined);
       deps.onState?.({ phase: "failed", failure: "mismatch", deviceName: deps.deviceName });
       return { ok: false, failure: "mismatch" };
     }
-
-    await deps.transport.reveal(rid, b64(nE));
-    await waitFor({ ...deps, rid }, (next) => next.step === "payload");
     const key = await linkSharedKey({ privateKey: pair.privateKey, peerPublicKey: fromB64(withNonce.pkN), transcript });
     const ct = await sealLinkPayload({
       key,
       accountPrivatePkcs8: deps.accountPrivatePkcs8,
       rid,
       accountId: deps.accountId,
-      deviceId: deps.deviceId,
+      deviceId: deps.newDeviceId,
     });
     await deps.transport.payload(rid, b64(ct));
     state("linked");
