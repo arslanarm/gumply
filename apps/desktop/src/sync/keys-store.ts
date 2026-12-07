@@ -28,6 +28,8 @@ export interface SyncKeyMaterial {
   devicePublicKey: string;
   /** Base64 PKCS#8; sensitive. */
   devicePrivatePkcs8: string;
+  /** Base64 32 random bytes used only for this device's local wrapping key derivation. */
+  deviceWrapSecret?: string;
   /** Base64 raw 32-byte Ed25519 device auth public key. */
   deviceAuthPublicKey: string;
   /** Base64 PKCS#8; sensitive. */
@@ -52,7 +54,7 @@ function isMaterial(value: unknown): value is SyncKeyMaterial {
   ];
   if (m.version !== 1 || typeof m.setupConfirmed !== "boolean") return false;
   if (!strings.every((key) => typeof m[key] === "string" && (m[key] as string).length > 0)) return false;
-  for (const key of ["accountPublicKey", "accountPrivatePkcs8"] as const) {
+  for (const key of ["accountPublicKey", "accountPrivatePkcs8", "deviceWrapSecret"] as const) {
     if (m[key] !== undefined && (typeof m[key] !== "string" || (m[key] as string).length === 0)) return false;
   }
   const session = m.session;

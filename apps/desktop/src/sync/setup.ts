@@ -85,10 +85,15 @@ async function signEd25519(privatePkcs8: Uint8Array, message: Uint8Array): Promi
   return new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, key, buf(message)));
 }
 
-/** A symmetric key derived from this device's X25519 private key for its wrapping. */
-async function deviceWrapKey(devicePrivatePkcs8: Uint8Array, accountId: string, deviceId: string): Promise<CryptoKey> {
-  const ikm = await crypto.subtle.importKey("raw", buf(devicePrivatePkcs8), "HKDF", false, ["deriveKey"]);
-  const info = textEncoder.encode(`gumply-sync/device-wrap/v1\n${accountId}\n${deviceId}`);
+/**
+ * A local symmetric key for this device's wrapping (not ECDH). New devices
+ * store 32 random bytes for it; a device stored before this field existed
+ * falls back to the high-entropy X25519 PKCS#8 bytes as HKDF input.
+ */
+async function deviceWrapKey(material: SyncKeyMaterial): Promise<CryptoKey> {
+  const ikmBytes = fromBase64(material.deviceWrapSecret ?? material.devicePrivatePkcs8);
+  const ikm = await crypto.subtle.importKey("raw", buf(ikmBytes), "HKDF", false, ["deriveKey"]);
+  const info = textEncoder.encode(`gumply-sync/device-wrap/v1\n${material.accountId}\n${material.deviceId}`);
   return crypto.subtle.deriveKey(
     { name: "HKDF", hash: "SHA-256", salt: buf(DEVICE_WRAP_SALT), info: buf(info) },
     ikm,
@@ -199,6 +204,7 @@ export class SyncSetup {
       deviceName,
       devicePublicKey: toBase64(await exportAccountPublicKey(device)),
       devicePrivatePkcs8: toBase64(await exportAccountPrivateKey(device)),
+      deviceWrapSecret: toBase64(randomBytes(32)),
       deviceAuthPublicKey: toBase64(auth.publicKey),
       deviceAuthPrivatePkcs8: toBase64(auth.privatePkcs8),
       setupConfirmed: false,
@@ -249,6 +255,7 @@ export class SyncSetup {
       accountPrivatePkcs8: toBase64(await exportAccountPrivateKey(account)),
       devicePublicKey: toBase64(await exportAccountPublicKey(device)),
       devicePrivatePkcs8: toBase64(await exportAccountPrivateKey(device)),
+      deviceWrapSecret: toBase64(randomBytes(32)),
       deviceAuthPublicKey: toBase64(auth.publicKey),
       deviceAuthPrivatePkcs8: toBase64(auth.privatePkcs8),
       setupConfirmed: false,
@@ -258,6 +265,13 @@ export class SyncSetup {
   async setup(): Promise<SetupResult> {
     const { accountId } = await this.signedIn();
     let material = await this.materialFor(accountId);
+    if (this.pending && this.pending.accountId === accountId) {
+      // Reopening the setup screen must not regenerate the words.
+      return {
+        state: this.stateOf(material, accountId, true),
+        recovery: { words: this.pending.words, confirmIndices: this.pending.indices },
+      };
+    }
     if (!material) {
       // A fresh device only. An account public key already on the server means
       // this is the recovery/link flow, not first-device setup.
@@ -382,11 +396,7 @@ export class SyncSetup {
       accountId: material.accountId,
       accountPublicKey: fromBase64(accountKeys.publicKey),
     };
-    const wrappingKey = await deviceWrapKey(
-      fromBase64(material.devicePrivatePkcs8),
-      material.accountId,
-      material.deviceId,
-    );
+    const wrappingKey = await deviceWrapKey(material);
     const wrapped = await wrapPrivateKey({
       wrappingKey,
       privateKeyPkcs8: fromBase64(accountKeys.privatePkcs8),
