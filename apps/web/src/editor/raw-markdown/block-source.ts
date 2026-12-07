@@ -18,9 +18,34 @@
  */
 import { Extension } from "@tiptap/core";
 import { Fragment, Slice, type Node as PMNode } from "@tiptap/pm/model";
-import { BLOCK_SOURCE_ATTR, blockSourcesForGeneration, type ParsedBlockSource } from "./markdown-plugin.js";
+import type { Transaction } from "@tiptap/pm/state";
+import {
+  BLOCK_SOURCE_ATTR,
+  BLOCK_SOURCE_HASH_ATTR,
+  BLOCK_SOURCE_TEXT_ATTR,
+  blockSourcesForGeneration,
+  type ParsedBlockSource,
+} from "./markdown-plugin.js";
 
 const blockSources = new WeakMap<PMNode, string>();
+
+/** A short, deterministic fingerprint of a node's content and attrs (source attrs excluded). */
+export function nodeFingerprint(node: PMNode): string {
+  const json = JSON.stringify(node.toJSON(), (key, value) => {
+    if (key === "blockSource" || key === "blockSourceHash" || key === "blockSourceId") return undefined;
+    if (key === "source" || key === "sourceHash") return undefined;
+    return value;
+  });
+  // Two FNV-1a passes with different seeds: 16 hex chars, enough to catch an edit.
+  let a = 0x811c9dc5;
+  let b = 0x9e3779b9;
+  for (let i = 0; i < json.length; i += 1) {
+    const code = json.charCodeAt(i);
+    a = Math.imul(a ^ code, 0x01000193) >>> 0;
+    b = Math.imul(b ^ code, 0x85ebca6b) >>> 0;
+  }
+  return a.toString(16).padStart(8, "0") + b.toString(16).padStart(8, "0");
+}
 
 /**
  * The marker attribute. `renderHTML` emits nothing, so copy/paste and the DOM never carry it.
@@ -39,6 +64,24 @@ export const MarkdownBlockSource = Extension.create({
             // Never copy the marker onto a paragraph Enter splits off: that would be a second claim.
             keepOnSplit: false,
             parseHTML: (element: HTMLElement) => element.getAttribute(BLOCK_SOURCE_ATTR),
+            renderHTML: () => ({}),
+          },
+          /**
+           * Sync spike (park/sync-spike): the block's source bytes travel with the document, so a
+           * peer that receives a Yjs update can still write untouched blocks byte-for-byte (D37).
+           * `blockSourceHash` is a fingerprint of the node; the source is trusted only while it
+           * still matches, so an edit (local, remote or concurrent) can never write stale bytes.
+           */
+          blockSource: {
+            default: null,
+            keepOnSplit: false,
+            parseHTML: (element: HTMLElement) => element.getAttribute(BLOCK_SOURCE_TEXT_ATTR),
+            renderHTML: () => ({}),
+          },
+          blockSourceHash: {
+            default: null,
+            keepOnSplit: false,
+            parseHTML: (element: HTMLElement) => element.getAttribute(BLOCK_SOURCE_HASH_ATTR),
             renderHTML: () => ({}),
           },
         },
@@ -181,7 +224,9 @@ export function withoutBlockSourceMarkers(node: PMNode): PMNode {
   const children: PMNode[] = [];
   node.forEach((child) => children.push(withoutBlockSourceMarkers(child)));
   const content = node.content.size > 0 ? Fragment.fromArray(children) : node.content;
-  const attrs = markedType(node) ? { ...node.attrs, blockSourceId: null } : node.attrs;
+  const attrs = markedType(node)
+    ? { ...node.attrs, blockSourceId: null, blockSource: null, blockSourceHash: null }
+    : node.attrs;
   if (content === node.content && attrs === node.attrs) return node;
   return node.type.create(attrs, content, node.marks);
 }
@@ -192,7 +237,63 @@ export function withoutBlockSourceMarkers(node: PMNode): PMNode {
  * the parsed content only while no attribute or child changed; such a transaction makes new nodes.
  */
 export function keptBlockSource(node: PMNode): string | null {
+  const carried = node.attrs.blockSource;
+  if (typeof carried === "string") {
+    // Sync spike: the source travels in the node. It is trusted only while the block's content
+    // still matches the fingerprint taken when the source was stored, so a local, remote or
+    // concurrent edit can never write stale bytes over the new text.
+    const hash = node.attrs.blockSourceHash;
+    return typeof hash === "string" && hash === nodeFingerprint(node) ? carried : null;
+  }
   return blockSources.get(node) ?? null;
+}
+
+/**
+ * Sync spike: copy each freshly parsed block's source (and a fingerprint of its content) onto its
+ * node attrs, so the source travels through Yjs to other devices. Call once after a page's parse;
+ * `setNodeMarkup` only changes attrs, so node sizes and positions stay put.
+ */
+export function stampBlockSources(tr: Transaction): boolean {
+  const targets: Array<[number, PMNode]> = [];
+  tr.doc.descendants((node, pos) => {
+    if (node.type.name !== "paragraph" && node.type.name !== "heading") return true;
+    const hasSource = typeof node.attrs.blockSource === "string";
+    const hasHash = typeof node.attrs.blockSourceHash === "string";
+    if (hasSource && hasHash) return true;
+    if (hasSource || blockSources.has(node)) targets.push([pos, node]);
+    return true;
+  });
+  for (const [pos, node] of targets) {
+    tr.setNodeMarkup(pos, undefined, {
+      ...node.attrs,
+      blockSource: typeof node.attrs.blockSource === "string" ? node.attrs.blockSource : blockSources.get(node),
+      // Fingerprint the node without the source attrs, so the value is stable.
+      blockSourceHash: nodeFingerprint(node),
+    });
+  }
+  return targets.length > 0;
+}
+
+/**
+ * Sync spike: drop a carried source whose fingerprint no longer matches the block (an edited block).
+ * The source is already ignored by `keptBlockSource`; clearing it keeps the CRDT from carrying
+ * stale bytes. Returns whether anything was cleared.
+ */
+export function clearStaleBlockSources(tr: Transaction): boolean {
+  const stale: number[] = [];
+  tr.doc.descendants((node, pos) => {
+    if (node.type.name !== "paragraph" && node.type.name !== "heading") return true;
+    if (typeof node.attrs.blockSource === "string" && node.attrs.blockSourceHash !== nodeFingerprint(node)) {
+      stale.push(pos);
+    }
+    return true;
+  });
+  for (const pos of stale) {
+    const node = tr.doc.nodeAt(pos);
+    if (!node) continue;
+    tr.setNodeMarkup(pos, undefined, { ...node.attrs, blockSource: null, blockSourceHash: null });
+  }
+  return stale.length > 0;
 }
 
 /**

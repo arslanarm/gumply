@@ -26,6 +26,7 @@ import {
   GumplyTableHeader,
   GumplyTableRow,
   registerTableSources,
+  stampTableSources,
 } from "../src/editor/table/table.js";
 import {
   MarkdownHeading,
@@ -56,8 +57,8 @@ import { Spoiler } from "../src/editor/spoiler.js";
 import { ColorMarks } from "../src/editor/color.js";
 import { WikiLink } from "../src/editor/wikilink/node.js";
 import { MarkdownTaskListFix, TaskListTight } from "../src/editor/markdown-task-list-fix.js";
-import { MarkdownBlockSource, registerBlockSources } from "../src/editor/raw-markdown/block-source.js";
-import { blockSourcesForGeneration, lastParsedTableSources } from "../src/editor/raw-markdown/markdown-plugin.js";
+import { MarkdownBlockSource, nodeFingerprint, registerBlockSources, stampBlockSources } from "../src/editor/raw-markdown/block-source.js";
+import { lastParsedTableSources } from "../src/editor/raw-markdown/markdown-plugin.js";
 import { normalizeEditorMarkdown } from "../src/lib/markdown.js";
 import { restoreSliceEscapes } from "../src/editor/raw-markdown/block-source.js";
 
@@ -165,6 +166,10 @@ function makeEditor(content: string): Editor {
   setListStyle(editor, content);
   registerTableSources(editor.state.doc, lastParsedTableSources());
   registerBlockSources(editor.state.doc);
+  const carry = editor.state.tr;
+  const blocks = stampBlockSources(carry);
+  const tables = stampTableSources(carry);
+  if (blocks || tables) editor.view.dispatch(carry);
   return editor;
 }
 
@@ -189,6 +194,10 @@ const FIXTURE = [
   "####   Extra spaces",
   "",
   "Some __bold__ and _italic_ and `code|pipe`.",
+  "",
+  "X __bold__ block.",
+  "",
+  "Y _italic_ block.",
   "",
   "> quote line",
   "lazy continuation",
@@ -242,66 +251,100 @@ describe("sync spike step 1: byte identity on one page", () => {
     expect(bytesA).toContain(" B");
   });
 
-  // Known gap found by this spike (report/sync-spike). Both devices agree, but
-  // untouched blocks are re-serialized: the Y document carries only a
-  // generation:index marker, while the source bytes live in a process-local
-  // WeakMap. Table sources are keyed by node identity alone, which a Y
-  // round-trip replaces. Kept as `fails` so the gap stays visible.
-  it.fails("untouched blocks keep their exact source through the Y round-trip (D37)", () => {
+  it("untouched blocks keep their exact source through the Y round-trip (D37)", () => {
     const { bytesA } = concurrentEdit();
     expect(bytesA).toContain("Some __bold__ and _italic_ and `code|pipe`.");
     expect(bytesA).toContain("####   Extra spaces");
     expect(bytesA).toContain("> quote line\nlazy continuation");
     expect(bytesA).toContain("| Ann  |    10 |");
   });
+
+  it("A edits X while B edits Y: both are canonical, every other block keeps its source", () => {
+    const { bytesA, bytesB } = twoEditedBlocks();
+    for (const bytes of [bytesA, bytesB]) {
+      expect(bytes).toBe(bytesA);
+      // X and Y were edited: their stale sources must not be written.
+      expect(bytes).not.toContain("X __bold__ block.");
+      expect(bytes).not.toContain("Y _italic_ block.");
+      expect(bytes).toContain("X **bold** block. A");
+      expect(bytes).toContain("Y *italic* block. B");
+      // Everything else keeps its bytes.
+      expect(bytes).toContain("Some __bold__ and _italic_ and `code|pipe`.");
+      expect(bytes).toContain("####   Extra spaces");
+      expect(bytes).toContain("| Ann  |    10 |");
+    }
+  });
+
+  it("both edit X: the stale source is never written, both texts survive", () => {
+    const { bytesA, bytesB } = bothEditSameBlock();
+    expect(bytesA).toBe(bytesB);
+    expect(bytesA).not.toContain("X __bold__ block.");
+    expect(bytesA).toContain("X **bold** block.");
+    expect(bytesA).toContain(" A");
+    expect(bytesA).toContain(" B");
+    expect(bytesA).toContain("Y _italic_ block.");
+    expect(bytesA).toContain("| Ann  |    10 |");
+  });
 });
 
-/** Two devices, one base document, one concurrent text edit each, then sync. */
-function concurrentEdit(): { bytesA: string; bytesB: string } {
+type PeerEdit = [peer: "A" | "B", markerText: string, text: string];
+
+/** Two devices from one base; apply the edits, exchange full state, serialize each. */
+function runScenario(edits: PeerEdit[]): { bytesA: string; bytesB: string } {
   const editor = makeEditor(FIXTURE);
   const baseY = prosemirrorToYDoc(editor.state.doc, "prosemirror");
-  const peerA = new Y.Doc();
-  const peerB = new Y.Doc();
-  Y.applyUpdate(peerA, Y.encodeStateAsUpdate(baseY));
-  Y.applyUpdate(peerB, Y.encodeStateAsUpdate(baseY));
+  const peers = { A: new Y.Doc(), B: new Y.Doc() };
+  for (const peer of [peers.A, peers.B]) Y.applyUpdate(peer, Y.encodeStateAsUpdate(baseY));
 
-  const edit = (peer: Y.Doc, text: string) => {
-    const fragment = peer.getXmlFragment("prosemirror");
-    const paragraph = fragment.get(paragraphIndex(fragment, "Target paragraph.")) as Y.XmlElement;
-    const xmlText = paragraph.get(0) as Y.XmlText;
+  for (const [who, markerText, text] of edits) {
+    const fragment = peers[who].getXmlFragment("prosemirror");
+    const paragraph = fragment.get(paragraphIndex(fragment, markerText)) as Y.XmlElement;
+    const xmlText = paragraph.get(paragraph.length - 1) as Y.XmlText;
     xmlText.insert(xmlText.length, text);
-  };
-  edit(peerA, " A");
-  edit(peerB, " B");
+  }
 
-  Y.applyUpdate(peerA, Y.encodeStateAsUpdate(peerB));
-  Y.applyUpdate(peerB, Y.encodeStateAsUpdate(peerA));
+  Y.applyUpdate(peers.A, Y.encodeStateAsUpdate(peers.B));
+  Y.applyUpdate(peers.B, Y.encodeStateAsUpdate(peers.A));
 
   const schema = editor.schema;
-  const docA = schema.nodeFromJSON(yDocToProsemirrorJSON(peerA, "prosemirror"));
-  const docB = schema.nodeFromJSON(yDocToProsemirrorJSON(peerB, "prosemirror"));
-  registerBlockSources(docA, blockSourcesForGeneration(markerGeneration(docA)));
-  registerBlockSources(docB, blockSourcesForGeneration(markerGeneration(docB)));
-  registerTableSources(docA, lastParsedTableSources());
-  registerTableSources(docB, lastParsedTableSources());
-
+  const docA = schema.nodeFromJSON(yDocToProsemirrorJSON(peers.A, "prosemirror"));
+  const docB = schema.nodeFromJSON(yDocToProsemirrorJSON(peers.B, "prosemirror"));
   return { bytesA: readMarkdown(editor, docA), bytesB: readMarkdown(editor, docB) };
+}
+
+function concurrentEdit() {
+  return runScenario([
+    ["A", "Target paragraph.", " A"],
+    ["B", "Target paragraph.", " B"],
+  ]);
+}
+
+/** A edits X, B edits Y (different blocks). */
+function twoEditedBlocks() {
+  return runScenario([
+    ["A", "X bold block.", " A"],
+    ["B", "Y italic block.", " B"],
+  ]);
+}
+
+/** Both devices edit the same block X. */
+function bothEditSameBlock() {
+  return runScenario([
+    ["A", "X bold block.", " A"],
+    ["B", "X bold block.", " B"],
+  ]);
+}
+
+function yPlainText(node: Y.XmlElement | Y.XmlText | undefined): string {
+  if (!node) return "";
+  return node.toString().replace(/<[^>]+>/g, "");
 }
 
 function paragraphIndex(fragment: Y.XmlFragment, text: string): number {
   for (let i = 0; i < fragment.length; i += 1) {
     const child = fragment.get(i);
-    if (child instanceof Y.XmlElement && child.toString().includes(text)) return i;
+    if (child instanceof Y.XmlElement && yPlainText(child).includes(text)) return i;
   }
   throw new Error(`no paragraph with ${text}`);
 }
 
-function markerGeneration(doc: { descendants(fn: (node: { attrs: Record<string, unknown> }) => boolean): void }): number {
-  let generation = 1;
-  doc.descendants((node) => {
-    const marker = node.attrs?.blockSourceId;
-    if (typeof marker === "string" && marker.includes(":")) generation = Number(marker.split(":")[0]);
-    return true;
-  });
-  return generation;
-}

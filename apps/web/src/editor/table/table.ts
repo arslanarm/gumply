@@ -18,8 +18,10 @@ import TableHeader from "@tiptap/extension-table-header";
 import TableRow from "@tiptap/extension-table-row";
 import type { Editor } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
-import { TextSelection } from "@tiptap/pm/state";
+import { TextSelection, type Transaction } from "@tiptap/pm/state";
 import { TableMap, addRow, findTable } from "@tiptap/pm/tables";
+import { nodeFingerprint } from "../raw-markdown/block-source.js";
+import { TABLE_SOURCE_ATTR, TABLE_SOURCE_HASH_ATTR } from "../raw-markdown/markdown-plugin.js";
 
 export type Align = "left" | "center" | "right" | null;
 
@@ -95,6 +97,51 @@ function registerTable(table: PMNode, source: string): void {
   });
 }
 
+/** Sync spike: the table source carried in the node, trusted only while its fingerprint matches. */
+function carriedTableSource(node: PMNode): string | null {
+  const source = node.attrs.source;
+  const hash = node.attrs.sourceHash;
+  if (typeof source !== "string") return null;
+  return typeof hash === "string" && hash === nodeFingerprint(node) ? source : null;
+}
+
+/** Sync spike: copy each freshly parsed table's source onto its node attrs, so Yjs carries it. */
+export function stampTableSources(tr: Transaction): boolean {
+  const targets: Array<[number, PMNode]> = [];
+  tr.doc.descendants((node, pos) => {
+    if (node.type.name !== "table") return true;
+    const hasSource = typeof node.attrs.source === "string";
+    const hasHash = typeof node.attrs.sourceHash === "string";
+    if (hasSource && hasHash) return false;
+    if (hasSource || tableSources.has(node)) targets.push([pos, node]);
+    return false;
+  });
+  for (const [pos, node] of targets) {
+    tr.setNodeMarkup(pos, undefined, {
+      ...node.attrs,
+      source: typeof node.attrs.source === "string" ? node.attrs.source : tableSources.get(node),
+      sourceHash: nodeFingerprint(node),
+    });
+  }
+  return targets.length > 0;
+}
+
+/** Sync spike: drop carried table sources whose fingerprint no longer matches (an edited table). */
+export function clearStaleTableSources(tr: Transaction): boolean {
+  const stale: number[] = [];
+  tr.doc.descendants((node, pos) => {
+    if (node.type.name !== "table") return true;
+    if (typeof node.attrs.source === "string" && node.attrs.sourceHash !== nodeFingerprint(node)) stale.push(pos);
+    return false;
+  });
+  for (const pos of stale) {
+    const node = tr.doc.nodeAt(pos);
+    if (!node) continue;
+    tr.setNodeMarkup(pos, undefined, { ...node.attrs, source: null, sourceHash: null });
+  }
+  return stale.length > 0;
+}
+
 /** Remember the Markdown source of each table in a freshly loaded doc (document order). */
 export function registerTableSources(doc: PMNode, sources: ReadonlyArray<string | null>): void {
   const tables: PMNode[] = [];
@@ -138,8 +185,9 @@ function writeCell(state: TableSerializerState, cell: PMNode): void {
 }
 
 export function serializeTable(state: TableSerializerState, node: PMNode): void {
-  const source = tableSources.get(node);
-  if (source !== undefined) {
+  // Sync spike: a table whose source travelled through Yjs wins when its fingerprint still matches.
+  const source = carriedTableSource(node) ?? tableSources.get(node);
+  if (source !== undefined && source !== null) {
     state.text(source, false);
     state.closeBlock(node);
     return;
@@ -297,6 +345,24 @@ export const GumplyTable = Table.extend({
         const moved = editor.commands.goToPreviousCell();
         if (moved) caretToEnd(editor);
         return moved;
+      },
+    };
+  },
+
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      // Sync spike (park/sync-spike): the table's source bytes travel with the document (D37);
+      // `sourceHash` is checked before the source is trusted, so an edited table never writes it.
+      source: {
+        default: null,
+        parseHTML: (element: HTMLElement) => element.getAttribute(TABLE_SOURCE_ATTR),
+        renderHTML: () => ({}),
+      },
+      sourceHash: {
+        default: null,
+        parseHTML: (element: HTMLElement) => element.getAttribute(TABLE_SOURCE_HASH_ATTR),
+        renderHTML: () => ({}),
       },
     };
   },
