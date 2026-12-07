@@ -38,7 +38,7 @@ export interface LinkHandlers {
   start(): Promise<LinkResult>;
   incoming(request: LinkIncoming): Promise<boolean>;
   /** A terminal relay event ends the E flow (linked/cancelled/mismatch/expired). */
-  terminal(outcome: string): void;
+  terminal(outcome: string, rid?: string): void;
   approve(): Promise<LinkResult>;
   reject(): Promise<LinkResult>;
   typeCode(code: string): boolean;
@@ -126,7 +126,9 @@ export function createLinkHandlers(options: {
       return true;
     },
 
-    terminal(outcome) {
+    terminal(outcome, rid) {
+      // Ignore terminal events for requests this dialog is not handling.
+      if (rid && rid !== incoming?.rid && !ownRequests.has(rid)) return;
       settleCancelled();
       if (outcome === "linked") onState({ phase: "linked" });
       else onState({ phase: "failed", failure: outcome === "mismatch" ? "mismatch" : "cancelled" });

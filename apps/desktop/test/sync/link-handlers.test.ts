@@ -63,6 +63,21 @@ describe("link command handlers", () => {
     expect(calls).toEqual(["cancel:cancelled"]);
   });
 
+  it("terminal events only close the request this device is handling", async () => {
+    const { ports } = fakePorts();
+    const phases: string[] = [];
+    const handlers = createLinkHandlers({
+      ports,
+      onState: (state) => phases.push(state.phase),
+      sleep: async () => undefined,
+    });
+    await handlers.incoming({ rid: "request-a", deviceName: "new", requestedAt: "12:00" });
+    handlers.terminal("linked", "request-b");
+    expect(phases).toEqual(["commit"]);
+    handlers.terminal("linked", "request-a");
+    expect(phases).toEqual(["commit", "linked"]);
+  });
+
   it("cancels with mismatch when the typed code is wrong and never sends E's code", async () => {
     const { ports, calls } = fakePorts();
     const phases: string[] = [];
