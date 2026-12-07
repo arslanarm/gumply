@@ -5,6 +5,7 @@
  */
 import { Extension } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
+import type { Node as PMNode } from "@tiptap/pm/model";
 import type { Editor } from "@tiptap/react";
 import {
   blockAt,
@@ -44,6 +45,20 @@ export const TURN_INTO: ReadonlyArray<{ readonly kind: TurnIntoKind; readonly la
     return t(`blocks.turnInto.${kind}`);
   },
 }));
+
+/**
+ * "Turn into → Web page" applies only to a paragraph that is one bare https
+ * link: one text child, whose link (when it has one) points at the same text.
+ */
+export function canTurnIntoWebPage(node: PMNode): boolean {
+  if (node.type.name !== "paragraph" || node.childCount !== 1) return false;
+  const child = node.firstChild;
+  if (!child || !child.isText) return false;
+  const text = (child.text ?? "").trim();
+  if (!(webEmbedUrl(text) instanceof URL)) return false;
+  const link = child.marks.find((mark) => mark.type.name === "link");
+  return !link || String(link.attrs.href ?? "") === text;
+}
 
 /** Put the caret at the start of a block so block commands act on it. */
 function focusBlock(editor: Editor, block: BlockRef): boolean {
@@ -102,7 +117,7 @@ export function turnInto(editor: Editor, block: BlockRef, kind: TurnIntoKind): b
 
   // format v1.7: a paragraph holding only a bare https link becomes an embed.
   if (kind === "webPage") {
-    if (block.node.type.name !== "paragraph") return false;
+    if (!canTurnIntoWebPage(block.node)) return false;
     const address = webEmbedUrl(block.node.textContent.trim());
     if (!(address instanceof URL)) return false;
     editor
