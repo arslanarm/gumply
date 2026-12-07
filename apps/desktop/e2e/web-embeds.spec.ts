@@ -68,7 +68,7 @@ async function launch(): Promise<Page> {
       GUMPLY_DESKTOP_VAULT: vault,
       GUMPLY_SPELLCHECK_DICTIONARY_URL: 'http://127.0.0.1:9/',
       GUMPLY_WEB_EMBED_TEST: '1',
-      GUMPLY_WEB_EMBED_RESOLVER: 'MAP *.gumply.test 127.0.0.1',
+      GUMPLY_WEB_EMBED_RESOLVER: 'MAP nx.gumply.test ~NOTFOUND, MAP *.gumply.test 127.0.0.1',
       GUMPLY_WEB_EMBED_PORT: String(fixtures.port),
     },
   });
@@ -134,6 +134,28 @@ async function spyOpenExternal(): Promise<void> {
     };
   });
 }
+
+interface MainFailure {
+  code: number;
+  isMainFrame: boolean;
+  parentIsMain: boolean;
+}
+
+/** Record what the main process saw at `did-fail-load` (independent of our handler). */
+async function recordMainFailures(): Promise<void> {
+  await app!.evaluate(({ BrowserWindow, webFrameMain }) => {
+    const wc = BrowserWindow.getAllWindows()[0]!.webContents;
+    const g = globalThis as unknown as { __failures: MainFailure[] };
+    g.__failures = [];
+    wc.on('did-fail-load', (_e, code, _desc, _url, isMainFrame, pid, rid) => {
+      const frame = webFrameMain.fromId(pid, rid);
+      g.__failures.push({ code, isMainFrame, parentIsMain: frame ? frame.parent === wc.mainFrame : false });
+    });
+  });
+}
+
+const mainFailures = (): Promise<MainFailure[]> =>
+  app!.evaluate(() => (globalThis as unknown as { __failures: MainFailure[] }).__failures);
 
 test('1. the framed site can never reach the vault API or the app', async () => {
   const page = await launch();
@@ -217,8 +239,12 @@ test('3. nested frames: srcdoc works, the app origin is blocked, a child XFO kee
   expect(page.frames().filter((f) => f !== page.mainFrame()).some((f) => f.url().startsWith(origin))).toBe(false);
   expect(await openExternalCalls()).toEqual([]);
 
+  await recordMainFailures();
   await mount(page, 'gumply-embed-3', `https://ok.gumply.test:${fixtures.port}/nested-xfo`);
   await page.waitForTimeout(1500);
+  // The child's XFO failure reaches `did-fail-load` but its parent is not the
+  // main frame, so the embed is not flipped: the bridge itself is never called.
+  expect((await mainFailures()).some((f) => f.code === -27 && !f.parentIsMain)).toBe(true);
   expect(await events(page)).toEqual([]);
   expect(page.frame({ name: 'gumply-embed-3' })?.url()).toContain('nested-xfo');
 });
@@ -317,6 +343,18 @@ test('9. refused framing flips only the right embed, by token', async () => {
   expect(await openExternalCalls()).toEqual([]);
 });
 
+test('10. an unresolvable host shows the failed card and never queries real DNS', async () => {
+  const page = await launch();
+  await installBridge(page);
+  await recordMainFailures();
+  // `nx.gumply.test` is mapped to ~NOTFOUND by the test resolver rule.
+  await mount(page, 'gumply-embed-1', `https://nx.gumply.test:${fixtures.port}/`);
+  await expect
+    .poll(async () => (await events(page)).filter((e) => e.type === 'failed' && e.token === 'gumply-embed-1'), { timeout: 15_000 })
+    .toEqual([{ type: 'failed', token: 'gumply-embed-1', kind: 'network' }]);
+  expect((await mainFailures()).some((f) => f.code === -105 && f.parentIsMain)).toBe(true);
+});
+
 test('11. Esc leaves a focused embed frame', async () => {
   const page = await launch();
   await installBridge(page);
@@ -333,4 +371,17 @@ test('11. Esc leaves a focused embed frame', async () => {
     wc.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
   });
   await expect.poll(async () => (await events(page)).some((e) => e.type === 'leave' && e.token === 'gumply-embed-1')).toBe(true);
+
+  // Focus inside a nested srcdoc frame too: walk up to the outer embed's token.
+  await mount(page, 'gumply-embed-2', `https://ok.gumply.test:${fixtures.port}/nested-srcdoc`);
+  await expect.poll(() => page.frames().some((f) => f.url() === 'about:srcdoc'), { timeout: 10_000 }).toBe(true);
+  const srcdoc = page.frames().find((f) => f.url() === 'about:srcdoc')!;
+  await srcdoc.locator('#srcdoc-field').click();
+  await expect(srcdoc.locator('#srcdoc-field')).toBeFocused();
+  await app!.evaluate(({ BrowserWindow }) => {
+    const wc = BrowserWindow.getAllWindows()[0]!.webContents;
+    wc.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    wc.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+  });
+  await expect.poll(async () => (await events(page)).some((e) => e.type === 'leave' && e.token === 'gumply-embed-2')).toBe(true);
 });

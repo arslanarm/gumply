@@ -129,7 +129,7 @@ export async function startWebEmbedFixtures(port = Number(process.env.GUMPLY_WEB
       return;
     }
     if (path === "/nested-srcdoc") {
-      send(res, 200, '<iframe srcdoc="<p id=child>srcdoc ok</p>"></iframe>');
+      send(res, 200, '<iframe srcdoc="<p id=child>srcdoc ok</p><input id=srcdoc-field value=x>"></iframe>');
       return;
     }
     if (path === "/nested-app") {
