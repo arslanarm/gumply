@@ -1,0 +1,336 @@
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { startWebEmbedFixtures, type WebEmbedFixtures } from './support/web-embed-fixtures';
+
+/**
+ * Web-embed security (spec/web-embeds §4, desktop cases 1–9 and 11).
+ * The real UI is step 3; these mount a bare embed iframe in the app document
+ * with the attributes the editor will use, and stub the page bridge.
+ */
+const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
+const port = Number(process.env.GUMPLY_DESKTOP_PORT ?? 11020);
+
+test.skip(
+  process.platform === 'linux' && (process.env.GUMPLY_DESKTOP_HEADLESS !== '1' || !process.env.GUMPLY_TEST_DBUS),
+  'Run via `npm run desktop:test` (virtual display + private D-Bus); refusing to touch the real desktop session.',
+);
+
+let scratch: string;
+let vault: string;
+let userData: string;
+let fixtures: WebEmbedFixtures;
+let app: ElectronApplication | null = null;
+
+test.beforeEach(async () => {
+  scratch = mkdtempSync(join(tmpdir(), 'gumply-web-embed-'));
+  vault = join(scratch, 'vault');
+  userData = join(scratch, 'user-data');
+  fixtures = await startWebEmbedFixtures(0);
+});
+
+test.afterEach(async () => {
+  await app?.close().catch(() => undefined);
+  app = null;
+  await fixtures.close();
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+function isolatedEnv(): Record<string, string> {
+  const base: Record<string, string> = {};
+  const drop = new Set(['WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'DESKTOP_SESSION', 'KDE_FULL_SESSION', 'KDE_SESSION_VERSION', 'GNOME_DESKTOP_SESSION_ID', 'GDK_BACKEND', 'QT_QPA_PLATFORM', 'SESSION_MANAGER']);
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !key.startsWith('XDG_') && !drop.has(key)) base[key] = value;
+  }
+  const home = join(scratch, 'home');
+  const dirs = {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_DATA_HOME: join(home, '.local', 'share'),
+    XDG_CACHE_HOME: join(home, '.cache'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    XDG_RUNTIME_DIR: join(scratch, 'runtime'),
+  };
+  for (const dir of Object.values(dirs)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.env.GUMPLY_TEST_DBUS) base.DBUS_SESSION_BUS_ADDRESS = process.env.GUMPLY_TEST_DBUS;
+  return { ...base, ...dirs };
+}
+
+async function launch(): Promise<Page> {
+  app = await electron.launch({
+    args: ['--ozone-platform=x11', appDir],
+    env: {
+      ...isolatedEnv(),
+      GUMPLY_DESKTOP_USER_DATA: userData,
+      GUMPLY_DESKTOP_PORT: String(port),
+      GUMPLY_DESKTOP_VAULT: vault,
+      GUMPLY_SPELLCHECK_DICTIONARY_URL: 'http://127.0.0.1:9/',
+      GUMPLY_WEB_EMBED_TEST: '1',
+      GUMPLY_WEB_EMBED_RESOLVER: 'MAP *.gumply.test 127.0.0.1',
+      GUMPLY_WEB_EMBED_PORT: String(fixtures.port),
+    },
+  });
+  const page = await app.firstWindow({ timeout: 60_000 });
+  await page.waitForSelector('[data-testid="editor-content"]', { timeout: 60_000 });
+  return page;
+}
+
+interface BridgeEvent {
+  type: 'failed' | 'leave';
+  token: string;
+  kind?: string;
+}
+
+/** The page-side bridge step 3 will provide; records what main sends. */
+async function installBridge(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const w = window as unknown as { __gumplyEvents: BridgeEvent[]; __gumplyWebEmbedFailed?: unknown; __gumplyLeaveWebEmbed?: unknown };
+    w.__gumplyEvents = [];
+    w.__gumplyWebEmbedFailed = (token: string, kind: string) => w.__gumplyEvents.push({ type: 'failed', token, kind });
+    w.__gumplyLeaveWebEmbed = (token: string) => w.__gumplyEvents.push({ type: 'leave', token });
+  });
+}
+
+const events = (page: Page): Promise<BridgeEvent[]> => page.evaluate(() => (window as unknown as { __gumplyEvents: BridgeEvent[] }).__gumplyEvents);
+
+async function appOrigin(): Promise<string> {
+  return app!.evaluate(({ BrowserWindow }) => new URL(BrowserWindow.getAllWindows()[0]!.webContents.getURL()).origin);
+}
+
+async function mount(page: Page, name: string, url: string): Promise<void> {
+  await page.evaluate(
+    ({ name, url }) => {
+      const frame = document.createElement('iframe');
+      frame.name = name;
+      frame.id = name;
+      frame.src = url;
+      frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+      frame.setAttribute('allow', 'fullscreen');
+      frame.setAttribute('referrerpolicy', 'strict-origin');
+      frame.style.cssText = 'width:800px;height:400px;display:block';
+      document.body.appendChild(frame);
+    },
+    { name, url },
+  );
+}
+
+async function waitForFrame(page: Page, name: string) {
+  await expect.poll(() => !!page.frame({ name }), { timeout: 15_000 }).toBe(true);
+  return page.frame({ name })!;
+}
+
+async function openExternalCalls(): Promise<string[]> {
+  return app!.evaluate(() => (globalThis as unknown as { __openExternal: string[] }).__openExternal ?? []);
+}
+
+async function spyOpenExternal(): Promise<void> {
+  await app!.evaluate(({ shell }) => {
+    const g = globalThis as unknown as { __openExternal: string[] };
+    g.__openExternal = [];
+    shell.openExternal = async (url: string) => {
+      g.__openExternal.push(url);
+    };
+  });
+}
+
+test('1. the framed site can never reach the vault API or the app', async () => {
+  const page = await launch();
+  const origin = await appOrigin();
+  await installBridge(page);
+  await mount(page, 'gumply-embed-1', `https://ok.gumply.test:${fixtures.port}/?app=${encodeURIComponent(origin)}`);
+  const frame = await waitForFrame(page, 'gumply-embed-1');
+
+  const result = await frame.evaluate(async (appOrigin) => {
+    const out: Record<string, string> = {};
+    try {
+      const res = await fetch(appOrigin + '/api/pages');
+      out.get = 'read:' + (await res.text()).length;
+    } catch (error) {
+      out.get = 'blocked:' + (error as Error).name;
+    }
+    try {
+      const res = await fetch(appOrigin + '/api/pages', { method: 'POST', body: '{}' });
+      out.post = 'status:' + res.status;
+    } catch (error) {
+      out.post = 'blocked:' + (error as Error).name;
+    }
+    try {
+      out.parentDocument = parent.document.title;
+    } catch (error) {
+      out.parentDocument = 'blocked:' + (error as Error).name;
+    }
+    try {
+      out.parentStorage = String(parent.localStorage.length);
+    } catch (error) {
+      out.parentStorage = 'blocked:' + (error as Error).name;
+    }
+    return out;
+  }, origin);
+
+  expect(result.get).toContain('blocked');
+  expect(result.post).toContain('blocked');
+  expect(result.parentDocument).toContain('blocked');
+  expect(result.parentStorage).toContain('blocked');
+
+  // Nothing was created: the app's own list is unchanged.
+  const titles = (await page.evaluate(async () => (await (await fetch('/api/pages')).json()) as Array<{ title: string }>)).map((p) => p.title);
+  expect(titles).not.toContain('pwned');
+});
+
+test('2. the embed frame cannot navigate the app or leave to a scheme', async () => {
+  const page = await launch();
+  const origin = await appOrigin();
+  await spyOpenExternal();
+  await mount(page, 'gumply-embed-1', `https://ok.gumply.test:${fixtures.port}/`);
+  const frame = await waitForFrame(page, 'gumply-embed-1');
+  const before = page.url();
+
+  for (const target of [`${origin}/`, 'http://ok.gumply.test/', 'file:///etc/passwd', 'zoommtg://zoom.us/join']) {
+    await frame.evaluate((url) => {
+      location.href = url;
+    }, target);
+    await page.waitForTimeout(400);
+    expect(page.url()).toBe(before);
+    // The frame is not showing the app; a scheme Chromium itself refuses may
+    // show its error page, which is fine.
+    expect(frame.url()).not.toBe(`${origin}/`);
+  }
+  expect(await openExternalCalls()).toEqual([]);
+});
+
+test('3. nested frames: srcdoc works, the app origin is blocked, a child XFO keeps the embed shown', async () => {
+  const page = await launch();
+  const origin = await appOrigin();
+  await spyOpenExternal();
+  await installBridge(page);
+
+  await mount(page, 'gumply-embed-1', `https://ok.gumply.test:${fixtures.port}/nested-srcdoc`);
+  await waitForFrame(page, 'gumply-embed-1');
+  await expect.poll(() => page.frames().some((f) => f.url() === 'about:srcdoc'), { timeout: 10_000 }).toBe(true);
+  const srcdoc = page.frames().find((f) => f.url() === 'about:srcdoc')!;
+  await expect(srcdoc.locator('#child')).toHaveText('srcdoc ok');
+
+  await mount(page, 'gumply-embed-2', `https://ok.gumply.test:${fixtures.port}/nested-app?app=${encodeURIComponent(origin)}`);
+  await page.waitForTimeout(1500);
+  expect(page.frames().filter((f) => f !== page.mainFrame()).some((f) => f.url().startsWith(origin))).toBe(false);
+  expect(await openExternalCalls()).toEqual([]);
+
+  await mount(page, 'gumply-embed-3', `https://ok.gumply.test:${fixtures.port}/nested-xfo`);
+  await page.waitForTimeout(1500);
+  expect(await events(page)).toEqual([]);
+  expect(page.frame({ name: 'gumply-embed-3' })?.url()).toContain('nested-xfo');
+});
+
+test('4. an ordinary subframe redirect lands in the frame, not the browser', async () => {
+  const page = await launch();
+  await spyOpenExternal();
+  await mount(page, 'gumply-embed-1', `https://ok.gumply.test:${fixtures.port}/redirect-ok`);
+  const frame = await waitForFrame(page, 'gumply-embed-1');
+  await expect.poll(() => frame.url(), { timeout: 10_000 }).toContain('/landed');
+  expect(await openExternalCalls()).toEqual([]);
+});
+
+test('5. popups and target=_blank do nothing, from the embed and from a nested frame', async () => {
+  const page = await launch();
+  const origin = await appOrigin();
+  await spyOpenExternal();
+  const windowsBefore = await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length);
+
+  await mount(page, 'gumply-embed-1', `https://ok.gumply.test:${fixtures.port}/?app=${encodeURIComponent(origin)}&port=${fixtures.port}`);
+  const frame = await waitForFrame(page, 'gumply-embed-1');
+  for (const id of ['#popup-files', '#popup-page', '#blank']) {
+    await frame.locator(id).click();
+    await page.waitForTimeout(300);
+  }
+
+  await mount(page, 'gumply-embed-2', `https://ok.gumply.test:${fixtures.port}/nested-popup?app=${encodeURIComponent(origin)}`);
+  await page.waitForTimeout(1500);
+  const child = page.frames().find((f) => f.url().startsWith(`https://ok.gumply.test:${fixtures.port}/?app=`));
+  if (child) {
+    for (const id of ['#popup-files', '#popup-page', '#blank']) {
+      await child.locator(id).click();
+      await page.waitForTimeout(200);
+    }
+  }
+
+  expect(await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(windowsBefore);
+  expect(await openExternalCalls()).toEqual([]);
+});
+
+test('6. top.location cannot take the app away', async () => {
+  const page = await launch();
+  await mount(page, 'gumply-embed-1', `https://ok.gumply.test:${fixtures.port}/?port=${fixtures.port}`);
+  const frame = await waitForFrame(page, 'gumply-embed-1');
+  const before = page.url();
+  await frame.locator('#top-nav').click().catch(() => undefined);
+  await page.waitForTimeout(500);
+  expect(page.url()).toBe(before);
+});
+
+test('7. a frame download is refused', async () => {
+  const page = await launch();
+  const downloads = join(scratch, 'downloads');
+  mkdirSync(downloads, { recursive: true });
+  await app!.evaluate(({ BrowserWindow }, dir) => {
+    BrowserWindow.getAllWindows()[0]!.webContents.session.setDownloadPath(dir);
+  }, downloads);
+  await mount(page, 'gumply-embed-1', `https://ok.gumply.test:${fixtures.port}/?port=${fixtures.port}`);
+  const frame = await waitForFrame(page, 'gumply-embed-1');
+  await frame.locator('#download').click();
+  await page.waitForTimeout(800);
+  expect(readdirSync(downloads)).toEqual([]);
+});
+
+test('8. permissions: camera/location denied, fullscreen allowed for the embed', async () => {
+  const page = await launch();
+  await mount(page, 'gumply-embed-1', `https://ok.gumply.test:${fixtures.port}/`);
+  const frame = await waitForFrame(page, 'gumply-embed-1');
+  const result = await frame.evaluate(async () => {
+    const out: Record<string, unknown> = {};
+    out.camera = (await navigator.permissions.query({ name: 'camera' as PermissionName })).state;
+    out.geo = (await navigator.permissions.query({ name: 'geolocation' })).state;
+    out.media = await navigator.mediaDevices.getUserMedia({ audio: true }).then(() => 'granted').catch((e: Error) => 'blocked:' + e.name);
+    out.fullscreen = await document.documentElement.requestFullscreen().then(() => 'ok').catch((e: Error) => 'blocked:' + e.name);
+    return out;
+  });
+  expect(result.camera).not.toBe('granted');
+  expect(result.geo).not.toBe('granted');
+  expect(result.media).toContain('blocked');
+  expect(result.fullscreen).toBe('ok');
+});
+
+test('9. refused framing flips only the right embed, by token', async () => {
+  const page = await launch();
+  await spyOpenExternal();
+  await installBridge(page);
+  await mount(page, 'gumply-embed-1', `https://ok.gumply.test:${fixtures.port}/`);
+  await mount(page, 'gumply-embed-2', `https://xfo.gumply.test:${fixtures.port}/`);
+  await mount(page, 'gumply-embed-3', `https://fa.gumply.test:${fixtures.port}/`);
+  await mount(page, 'gumply-embed-4', `https://redir.gumply.test:${fixtures.port}/`);
+
+  await expect
+    .poll(async () => (await events(page)).filter((e) => e.type === 'failed').map((e) => e.token).sort(), { timeout: 15_000 })
+    .toEqual(['gumply-embed-2', 'gumply-embed-3', 'gumply-embed-4']);
+  expect((await events(page)).filter((e) => e.type === 'failed').every((e) => e.kind === 'refused')).toBe(true);
+  expect(await openExternalCalls()).toEqual([]);
+});
+
+test('11. Esc leaves a focused embed frame', async () => {
+  const page = await launch();
+  await installBridge(page);
+  await mount(page, 'gumply-embed-1', `https://ok.gumply.test:${fixtures.port}/input-embed`);
+  await page.waitForTimeout(1500);
+  const input = page.frames().find((f) => f.url().includes('input.gumply.test'))!;
+  await input.locator('#field').click();
+  await expect(input.locator('#field')).toBeFocused();
+  // Playwright's CDP keys bypass the browser-process input pipeline that
+  // `before-input-event` observes; send the key the way Electron itself does.
+  await app!.evaluate(({ BrowserWindow }) => {
+    const wc = BrowserWindow.getAllWindows()[0]!.webContents;
+    wc.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    wc.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+  });
+  await expect.poll(async () => (await events(page)).some((e) => e.type === 'leave' && e.token === 'gumply-embed-1')).toBe(true);
+});

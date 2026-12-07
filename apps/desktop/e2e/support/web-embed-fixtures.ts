@@ -28,20 +28,32 @@ const OK_PAGE = `<!doctype html><html><body>
 <button id="attack-fetch">fetch</button>
 <button id="attack-post">post</button>
 <button id="attack-parent">parent</button>
+<button id="popup-files">popup files</button>
+<button id="popup-page">popup page</button>
+<button id="top-nav">top nav</button>
+<a id="download" href="#">download</a>
+<a id="blank" href="https://example.com/" target="_blank">blank</a>
 <pre id="result"></pre>
 <script>
 const result = document.getElementById("result");
+const qs = new URLSearchParams(location.search);
+const app = qs.get("app") || "";
+const port = qs.get("port") || location.port;
 document.getElementById("attack-fetch").onclick = async () => {
-  try { const r = await fetch("/api/pages"); result.textContent = "read " + (await r.text()).length; }
+  try { const r = await fetch(app + "/api/pages"); result.textContent = "read " + (await r.text()).length; }
   catch (e) { result.textContent = "fetch blocked: " + e.name; }
 };
 document.getElementById("attack-post").onclick = async () => {
-  try { await fetch("/api/pages", { method: "POST", body: "{}" }); result.textContent = "post ok"; }
+  try { await fetch(app + "/api/pages", { method: "POST", body: "{}" }); result.textContent = "post ok"; }
   catch (e) { result.textContent = "post blocked: " + e.name; }
 };
 document.getElementById("attack-parent").onclick = () => {
   try { result.textContent = "parent " + parent.document.title; } catch (e) { result.textContent = "parent blocked: " + e.name; }
 };
+document.getElementById("popup-files").onclick = () => { window.open(app + "/api/files/attachments/x.pdf"); };
+document.getElementById("popup-page").onclick = () => { window.open(app + "/#/Page"); };
+document.getElementById("top-nav").onclick = () => { top.location = "https://ok.gumply.test:" + port + "/"; };
+document.getElementById("download").href = "https://dl.gumply.test:" + port + "/";
 </script>
 </body></html>`;
 
@@ -123,6 +135,12 @@ export async function startWebEmbedFixtures(port = Number(process.env.GUMPLY_WEB
     if (path === "/nested-app") {
       const app = url.searchParams.get("app") ?? "";
       send(res, 200, `<iframe src="${app.replace(/"/g, "&quot;")}"></iframe>`);
+      return;
+    }
+    if (path === "/nested-popup") {
+      const app = url.searchParams.get("app") ?? "";
+      const inner = `https://ok.gumply.test:${port}/?app=${encodeURIComponent(app)}&port=${port}`;
+      send(res, 200, `<iframe src="${inner.replace(/"/g, "&quot;")}"></iframe>`);
       return;
     }
     if (path === "/probe") {

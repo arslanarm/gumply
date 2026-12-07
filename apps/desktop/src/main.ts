@@ -987,7 +987,7 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
   });
   contents.on("before-input-event", (event, input) => {
     if (htmlFullscreen) return;
-    if (input.type !== "keyDown" || input.key !== "Escape" || input.isAutoRepeat) return;
+    if ((input.type !== "keyDown" && input.type !== "rawKeyDown") || input.key !== "Escape" || input.isAutoRepeat) return;
     const focused = contents.focusedFrame;
     if (!focused || focused === contents.mainFrame) return;
     let frame: Electron.WebFrameMain | null = focused;
