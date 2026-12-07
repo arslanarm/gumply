@@ -1156,6 +1156,7 @@
       },
       "devices": {
         "title": "Devices",
+        "add": "Add a device…",
         "thisDevice": "This device",
         "revoke": "Revoke",
         "revoking": "Revoking…",

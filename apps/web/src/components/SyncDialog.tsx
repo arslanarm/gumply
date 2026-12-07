@@ -51,10 +51,13 @@ export function SyncDialog({
   state,
   onChange,
   onClose,
+  onAddDevice,
 }: {
   state: SyncState;
   onChange: (state: SyncState) => void;
   onClose: () => void;
+  /** C5: opens the shared DeviceLinkDialog for the new-device flow. */
+  onAddDevice?: () => void;
 }) {
   const modalRef = useRef<HTMLDivElement | null>(null);
   useModal(modalRef);
@@ -279,7 +282,14 @@ export function SyncDialog({
         {state.phase === "ready" ? (
           <>
             <section className="mcp-section">
-              <h3>{t("settings.sync.devices.title")}</h3>
+              <div className="sync-devices-head">
+                <h3>{t("settings.sync.devices.title")}</h3>
+                {onAddDevice ? (
+                  <button type="button" className="button-secondary" data-testid="sync-add-device" onClick={onAddDevice}>
+                    {t("settings.sync.devices.add")}
+                  </button>
+                ) : null}
+              </div>
               {devices === null ? <p className="mcp-note">{t("settings.sync.devices.empty")}</p> : null}
               {devices?.map((device) => (
                 <div key={device.id} className="sync-device-row" data-testid={`sync-device-${device.id}`}>
