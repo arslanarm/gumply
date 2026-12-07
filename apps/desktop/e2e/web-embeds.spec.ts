@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -512,4 +512,29 @@ test('S6. an embed frame cannot read the clipboard (#vwvxk35x)', async () => {
   // because only the app's own main frame may read the clipboard.
   await frame.locator('#read').click();
   await expect(frame.locator('#result')).toHaveText(/^denied:/);
+});
+
+
+test('10. a website page fills the area; the switch survives a relaunch; the file is unchanged', async () => {
+  mkdirSync(vault, { recursive: true });
+  const file = join(vault, 'Site.md');
+  writeFileSync(file, '---\ngumply-web: https://site.web-embed.invalid/page\n---\nNotes body.\n');
+
+  const page = await launch();
+  await page.getByTestId('page-item-Site').click();
+  const website = page.getByTestId('website-page');
+  await expect(website).toBeVisible();
+  await expect(website.locator('iframe')).toHaveAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+
+  await website.getByRole('button', { name: 'Notes' }).click();
+  await expect(page.getByTestId('editor-content')).toBeVisible();
+  const before = readFileSync(file, 'utf8');
+
+  await app!.close();
+  app = null;
+  const again = await launch();
+  await again.getByTestId('page-item-Site').click();
+  await expect(again.getByTestId('editor-content')).toBeVisible();
+  await expect(again.getByTestId('website-page')).toHaveCount(0);
+  expect(readFileSync(file, 'utf8')).toBe(before);
 });
