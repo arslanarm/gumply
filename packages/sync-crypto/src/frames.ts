@@ -11,7 +11,7 @@
  * nonce is used per frame (AES-GCM needs uniqueness, not secrecy, of the nonce).
  *
  * With random 96-bit nonces, NIST SP 800-38D caps one AES key at 2^32 frames.
- * That is far beyond two accounts, but phase 3 must count frames per key
+ * That is far beyond two accounts, but phase 2 must count frames per key
  * server-side, alert at 2^31 and rotate the vault key epoch before the cap.
  */
 

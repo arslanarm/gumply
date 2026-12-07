@@ -21,6 +21,21 @@ function flip(bytes: Uint8Array, index: number): Uint8Array {
   return copy;
 }
 
+/** Little-endian 32 bytes of a Curve25519 u-coordinate. */
+function le32(value: bigint): Uint8Array {
+  const out = new Uint8Array(32);
+  let rest = value;
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = Number(rest & 0xffn);
+    rest >>= 8n;
+  }
+  return out;
+}
+
+// A point of order 8 on Curve25519 (one of the small-order points WebCrypto
+// must refuse: its shared secret would be all zero).
+const ORDER_8 = le32(325606250916557431795983626356110631294008115727848805560023387167927233504n);
+
 async function wrapFor(
   sender: AccountKeyPair,
   recipient: AccountKeyPair,
@@ -125,15 +140,17 @@ describe("account keys and vault-key wrapping", () => {
     const zero = new Uint8Array(32);
 
     // Wrapping to a zero recipient either refuses the import or throws in ECDH.
-    await expect(
-      wrapVaultKey({
-        vaultKey: generateVaultKeyBytes(),
-        sender: owner,
-        recipientPublicKey: zero,
-        vaultId: VAULT,
-        epoch: EPOCH,
-      }),
-    ).rejects.toThrow();
+    for (const lowOrder of [zero, ORDER_8]) {
+      await expect(
+        wrapVaultKey({
+          vaultKey: generateVaultKeyBytes(),
+          sender: owner,
+          recipientPublicKey: lowOrder,
+          vaultId: VAULT,
+          epoch: EPOCH,
+        }),
+      ).rejects.toThrow();
+    }
 
     // A blob whose sender is zero and a caller that trusts zero is refused by ECDH.
     const wrapped = await wrapFor(owner, member, generateVaultKeyBytes());
