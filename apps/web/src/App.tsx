@@ -119,6 +119,8 @@ import { McpSettingsDialog } from "./components/McpSettingsDialog.js";
 import { UpdateNotice, updateNoticeKey } from "./components/UpdateNotice.js";
 import { UpdatesDialog, useDesktopUpdates } from "./components/UpdatesDialog.js";
 import { SyncDialog, useDesktopSync } from "./components/SyncDialog.js";
+import { DeviceLinkDialog } from "./components/DeviceLinkDialog.js";
+import { syncBridge } from "./lib/sync-bridge.js";
 import { NotionImportDialog } from "./components/NotionImportDialog.js";
 
 type ListStatus = "loading" | "ready" | "error";
@@ -263,6 +265,8 @@ export function App() {
   const [mcpOpen, setMcpOpen] = useState(false);
   const [updatesOpen, setUpdatesOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
+  /** C5: the device-link dialog ("new" on this device, "existing" for an incoming request). */
+  const [deviceLinkMode, setDeviceLinkMode] = useState<"new" | "existing" | null>(null);
   /** B4: "Import from Notion…" is open, importing into this page or folder by default (null: the top level). */
   const [notionImport, setNotionImport] = useState<{ target: PageMeta | null } | null>(null);
   /** G2: the page "Export as PDF…" was picked for. */
@@ -353,6 +357,16 @@ export function App() {
   const [updates, setUpdates] = useDesktopUpdates(desktop);
   // C3 (dev flag): first-device setup and Settings → Devices.
   const [sync, setSync, refreshSync] = useDesktopSync(desktop);
+  useEffect(() => {
+    if (!desktop) return;
+    const bridge = syncBridge();
+    if (!bridge) return;
+    return bridge.onState((next) => {
+      if (next && next.kind === "link" && next.phase === "commit") {
+        setDeviceLinkMode((current) => current ?? "existing");
+      }
+    });
+  }, [desktop]);
   /** The update notice's "Later": hides that `version:status` until the next start. */
   const [hiddenUpdate, setHiddenUpdate] = useState<string | null>(null);
   const [lastPageId, setLastPageId] = useState<PageId | null>(null);
@@ -3706,7 +3720,19 @@ export function App() {
 
       {updatesOpen && updates ? <UpdatesDialog state={updates} onChange={setUpdates} onClose={() => setUpdatesOpen(false)} /> : null}
 
-      {syncOpen && sync ? <SyncDialog state={sync} onChange={setSync} onClose={() => setSyncOpen(false)} /> : null}
+      {syncOpen && sync ? (
+        <SyncDialog
+          state={sync}
+          onChange={setSync}
+          onClose={() => setSyncOpen(false)}
+          onAddDevice={() => {
+            setSyncOpen(false);
+            setDeviceLinkMode("new");
+          }}
+        />
+      ) : null}
+
+      {deviceLinkMode ? <DeviceLinkDialog mode={deviceLinkMode} onClose={() => setDeviceLinkMode(null)} /> : null}
 
       {shortcutsOpen ? <ShortcutsDialog onClose={() => setShortcutsOpen(false)} /> : null}
 

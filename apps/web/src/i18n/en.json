@@ -2362,5 +2362,21 @@
       "shortcuts": "Keyboard shortcuts",
       "guide": "Open the user guide"
     }
+  },
+  "syncLink": {
+    "newTitle": "Add this device",
+    "existingTitle": "Approve a new device",
+    "waiting": "Waiting for your other device…",
+    "newCode": "Open Gumply on a device you already use and choose Settings → Devices → Approve a new device. Then type this code there: {{code}}",
+    "incoming": "A new device wants your keys: {{name}}, requested at {{time}}. Only continue if you are holding that device right now.",
+    "aDevice": "a new device",
+    "approve": "Continue",
+    "reject": "This isn't me",
+    "typeCode": "Type the code shown on the new device.",
+    "mismatch": "The codes don't match. Nothing was shared. If you didn't just set up a new device, someone may be trying to get into your account: change your password.",
+    "failed": "Linking failed. Nothing was shared. Try again, or use your recovery key.",
+    "linked": "Device added.",
+    "cancel": "Cancel",
+    "close": "Close"
   }
 }
