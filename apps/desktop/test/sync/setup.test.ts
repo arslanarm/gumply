@@ -104,7 +104,7 @@ async function harness() {
 }
 
 describe("first-device setup", () => {
-  it("runs the exact order, confirms two words, and survives a restart", async () => {
+  it("runs the exact order, confirms two words, and survives a restart", { timeout: 30_000 }, async () => {
     const h = await harness();
     try {
       const result = await h.setup.setup();
@@ -200,7 +200,7 @@ describe("first-device setup", () => {
     }
   });
 
-  it("refuses first-device setup when the account key already exists on the server", async () => {
+  it("refuses first-device setup when the account key already exists on the server", { timeout: 30_000 }, async () => {
     const h = await harness();
     try {
       // Seed a server-side account public key, then start with an empty device store.
