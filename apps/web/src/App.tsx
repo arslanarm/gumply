@@ -41,6 +41,7 @@ import { TrashView } from "./components/TrashView.js";
 import { Editor, type EditorControls } from "./components/Editor.js";
 import { PageHeader } from "./components/PageHeader.js";
 import { WebsitePageView } from "./components/WebsitePageView.js";
+import { WebEmbedUrlDialog } from "./components/WebEmbedUrlDialog.js";
 import { useWebPageMode, webPageAddress } from "./lib/web-page.js";
 import { Icon, type IconName } from "./components/Icon.js";
 import { QuickSwitcher } from "./components/QuickSwitcher.js";
@@ -248,6 +249,7 @@ export function App() {
   const [page, setPage] = useState<Page | null>(null);
   const [webMode, setWebMode] = useWebPageMode(page?.id ?? "");
   const websiteAddress = webPageAddress(page);
+  const [websitePrompt, setWebsitePrompt] = useState(false);
   // The open board's document as loaded (BoardView starts from it).
   const [boardDoc, setBoardDoc] = useState<BoardDocument | null>(null);
   // D34: the open database view's file as loaded (BaseView starts from it).
@@ -3363,6 +3365,9 @@ export function App() {
                     onRename={(title) => handleRename(page.id, title).then(() => undefined)}
                     onSetIcon={handleSetIcon}
                     onDelete={() => requestDelete(page.id, "header/menu")}
+                    website={websiteAddress !== null}
+                    onShowWebsite={() => setWebsitePrompt(true)}
+                    onShowNormal={() => void handlePropertiesChange({ remove: ["gumply-web"] })}
                     onStartBody={handleStartBody}
                     // A duplicate opens with its title selected (#ux5cukze).
                     editTitleOnOpen={editTitleId === page.id ? true : undefined}
@@ -3379,6 +3384,14 @@ export function App() {
                     onChange={handlePropertiesChange}
                     onSetType={handleSetPropertyType}
                   />
+                  {websitePrompt ? (
+                    <WebEmbedUrlDialog
+                      onDone={(url) => {
+                        setWebsitePrompt(false);
+                        if (url) void handlePropertiesChange({ set: { "gumply-web": url } });
+                      }}
+                    />
+                  ) : null}
                   {websiteAddress && webMode === "website" ? (
                     <WebsitePageView src={websiteAddress.href} mode={webMode} onMode={setWebMode} />
                   ) : (

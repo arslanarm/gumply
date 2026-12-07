@@ -27,6 +27,10 @@ export interface PageHeaderProps {
   onRename: (title: string) => Promise<void>;
   onSetIcon?: (icon: string | null) => Promise<void>;
   onDelete: () => void;
+  /** Website pages: turn the site on (ask for a URL) or off (§3.5). */
+  onShowWebsite?: () => void;
+  onShowNormal?: () => void;
+  website?: boolean;
   /** Enter in the title moves the caret into the first body block. */
   onStartBody: () => void;
   /** Local graph panel is open for this page. */
@@ -95,6 +99,9 @@ export function PageHeader({
   onRename,
   onSetIcon,
   onDelete,
+  onShowWebsite,
+  onShowNormal,
+  website,
   onStartBody,
   localGraphOpen = false,
   onToggleLocalGraph,
@@ -769,6 +776,32 @@ export function PageHeader({
               : { display: "none" }
           }
         >
+          {website === false && onShowWebsite ? (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="page-show-website"
+              onClick={() => {
+                setMoreOpen(false);
+                onShowWebsite();
+              }}
+            >
+              {t("webPage.show")}
+            </button>
+          ) : null}
+          {website && onShowNormal ? (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="page-show-normal"
+              onClick={() => {
+                setMoreOpen(false);
+                onShowNormal();
+              }}
+            >
+              {t("webPage.showNormal")}
+            </button>
+          ) : null}
           <button
             type="button"
             role="menuitem"
