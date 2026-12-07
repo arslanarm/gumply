@@ -126,11 +126,11 @@ export function stampTableSources(tr: Transaction): boolean {
 }
 
 /** Sync spike: drop carried table sources whose fingerprint no longer matches (an edited table). */
-export function clearStaleTableSources(tr: Transaction): boolean {
+export function clearStaleTableSources(transactions: readonly Transaction[], tr: Transaction): boolean {
   const stale = new Set<number>();
-  for (const [from, to] of changedRanges(tr)) {
-    const start = Math.max(0, from);
-    const end = Math.min(tr.doc.content.size, to);
+  for (const [from, to] of changedRanges(transactions)) {
+    const start = Math.max(0, from - 1);
+    const end = Math.min(tr.doc.content.size, to + 1);
     if (end <= start) continue;
     tr.doc.nodesBetween(start, end, (node, pos) => {
       if (node.type.name !== "table") return true;

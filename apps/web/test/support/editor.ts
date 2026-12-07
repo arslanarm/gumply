@@ -56,7 +56,8 @@ import { Spoiler } from "../../src/editor/spoiler.js";
 import { ColorMarks } from "../../src/editor/color.js";
 import { WikiLink } from "../../src/editor/wikilink/node.js";
 import { MarkdownTaskListFix, TaskListTight } from "../../src/editor/markdown-task-list-fix.js";
-import { MarkdownBlockSource, nodeFingerprint, registerBlockSources, stampBlockSources } from "../../src/editor/raw-markdown/block-source.js";
+import { MarkdownBlockSource, registerBlockSources, stampBlockSources } from "../../src/editor/raw-markdown/block-source.js";
+import { MarkdownSourceCarry } from "../../src/editor/raw-markdown/source-carry.js";
 import { lastParsedTableSources } from "../../src/editor/raw-markdown/markdown-plugin.js";
 import { normalizeEditorMarkdown } from "../../src/lib/markdown.js";
 import { restoreSliceEscapes } from "../../src/editor/raw-markdown/block-source.js";
@@ -125,6 +126,7 @@ function extensions() {
     MarkdownListSource,
     MarkdownBlockJoins,
     MarkdownBlockSource,
+    MarkdownSourceCarry,
     MarkdownBlockquote,
     EmptyLineParagraph,
     MarkdownText,

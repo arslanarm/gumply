@@ -86,6 +86,11 @@ async function openPage(page: Page, role: 'A' | 'B', resume?: string): Promise<v
   await page.goto(`${origin}/?syncSpike=${encodeURIComponent(configParam(role, resume))}#/Page`);
   await expect(page.getByTestId('editor-content')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('editor-content')).toContainText('Base paragraph one.');
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __syncSpike?: { connected(): boolean } }).__syncSpike?.connected() ?? false), {
+      timeout: 20_000,
+    })
+    .toBe(true);
 }
 
 /** Persist the renderer's Yjs state into `<userData>/sync/<vault>/live/Page.ydoc`. */

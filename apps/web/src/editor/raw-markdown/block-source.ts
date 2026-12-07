@@ -34,17 +34,42 @@ const OWN_SOURCE_KEYS = new Set(["blockSource", "blockSourceHash", "blockSourceI
  * content in an attribute named `source`, so filtering by key at every depth would miss an edit
  * inside them and let a stale block source overwrite it.
  */
-export function nodeFingerprint(node: PMNode): string {
-  const ownAttrs: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(node.attrs)) {
-    if (!OWN_SOURCE_KEYS.has(key)) ownAttrs[key] = value;
+const CARRY_TYPES = new Set(["paragraph", "heading", "listItem", "taskItem", "table"]);
+
+/**
+ * Strip carry attrs from block nodes, at any depth, while leaving inline nodes and marks alone.
+ * A table's cells may hold stamped paragraphs, and a table edit clears a cell's source; ignoring
+ * nested block carry attrs keeps that from changing the table's own fingerprint.
+ */
+function stripNestedCarry(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripNestedCarry);
+  if (!value || typeof value !== "object") return value;
+  const obj = value as Record<string, unknown>;
+  const type = typeof obj.type === "string" ? obj.type : undefined;
+  const out: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(obj)) {
+    if (key === "attrs" && type && CARRY_TYPES.has(type)) {
+      const attrs: Record<string, unknown> = {};
+      for (const [attrKey, attrValue] of Object.entries(child as Record<string, unknown>)) {
+        if (!OWN_SOURCE_KEYS.has(attrKey)) attrs[attrKey] = attrValue;
+      }
+      out.attrs = attrs;
+    } else {
+      out[key] = stripNestedCarry(child);
+    }
   }
-  const json = JSON.stringify({
-    type: node.type.name,
-    attrs: ownAttrs,
-    content: node.content.toJSON(),
-    marks: node.marks.map((mark) => ({ type: mark.type.name, attrs: mark.attrs })),
-  });
+  return out;
+}
+
+export function nodeFingerprint(node: PMNode): string {
+  const json = JSON.stringify(
+    stripNestedCarry({
+      type: node.type.name,
+      attrs: node.attrs,
+      content: node.content.toJSON(),
+      marks: node.marks.map((mark) => ({ type: mark.type.name, attrs: mark.attrs })),
+    }),
+  );
   // Two FNV-1a passes with different seeds: 16 hex chars, enough to catch an edit.
   let a = 0x811c9dc5;
   let b = 0x9e3779b9;
@@ -285,12 +310,24 @@ export function stampBlockSources(tr: Transaction): boolean {
   return targets.length > 0;
 }
 
-/** The new-document ranges a transaction changed (S1: clear only what changed). */
-export function changedRanges(tr: Transaction): Array<[number, number]> {
+/**
+ * The new-document ranges a set of transactions changed (S1: clear only what changed).
+ * Ranges from each step are mapped forward through the later steps of the same dispatch.
+ */
+export function changedRanges(transactions: readonly Transaction[]): Array<[number, number]> {
+  const maps = transactions.flatMap((tr) => (tr.docChanged ? tr.mapping.maps : []));
   const ranges: Array<[number, number]> = [];
-  tr.mapping.maps.forEach((map) => {
-    map.forEach((_oldStart, _oldEnd, newStart, newEnd) => ranges.push([newStart, newEnd]));
-  });
+  for (let i = 0; i < maps.length; i += 1) {
+    maps[i]!.forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+      let from = newStart;
+      let to = newEnd;
+      for (let j = i + 1; j < maps.length; j += 1) {
+        from = maps[j]!.map(from, -1);
+        to = maps[j]!.map(to, 1);
+      }
+      ranges.push([from, to]);
+    });
+  }
   return ranges;
 }
 
@@ -302,11 +339,12 @@ export function changedRanges(tr: Transaction): Array<[number, number]> {
  * S1: only blocks inside the transaction's changed ranges are visited, so a keystroke costs
  * O(changed blocks), not O(page).
  */
-export function clearStaleBlockSources(tr: Transaction): boolean {
+export function clearStaleBlockSources(transactions: readonly Transaction[], tr: Transaction): boolean {
   const stale = new Set<number>();
-  for (const [from, to] of changedRanges(tr)) {
-    const start = Math.max(0, from);
-    const end = Math.min(tr.doc.content.size, to);
+  for (const [from, to] of changedRanges(transactions)) {
+    // A pure deletion gives an empty range; widen by one so the enclosing block is visited.
+    const start = Math.max(0, from - 1);
+    const end = Math.min(tr.doc.content.size, to + 1);
     if (end <= start) continue;
     tr.doc.nodesBetween(start, end, (node, pos) => {
       if (node.type.name !== "paragraph" && node.type.name !== "heading") return true;

@@ -77,7 +77,8 @@ export function createSyncSpikeExtension(config: SyncSpikeConfig): Extension {
         })();
       };
       socket.onopen = () => {
-        if (config.role === "A" && doc) void send(Y.encodeStateAsUpdate(doc));
+        // The opener seeds; a resumed device also pushes its state so a peer catches up.
+        if ((config.role === "A" || config.resume) && doc) void send(Y.encodeStateAsUpdate(doc));
       };
     })();
   };
@@ -89,6 +90,7 @@ export function createSyncSpikeExtension(config: SyncSpikeConfig): Extension {
       // Test bridge: persist `<userData>/sync/…/*.ydoc` without a preload in the window.
       (window as unknown as Record<string, unknown>).__syncSpike = {
         stateBase64: () => (doc ? bytesBase64(Y.encodeStateAsUpdate(doc)) : ""),
+        connected: () => socket?.readyState === WebSocket.OPEN,
       };
       if (config.role === "A" || config.resume) {
         const base = prosemirrorToYDoc(editor.state.doc, "prosemirror");

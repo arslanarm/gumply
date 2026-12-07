@@ -117,6 +117,74 @@ describe("an attribute-held edit is never hidden by a carried source (must 1)", 
   });
 });
 
+describe("stale sources are cleared in the same dispatch (review must)", () => {
+  const paragraphs = (editor: ReturnType<typeof makeEditor>) => {
+    const result: Array<{ pos: number; node: import("@tiptap/pm/model").Node }> = [];
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === "paragraph") result.push({ pos, node });
+      return true;
+    });
+    return result;
+  };
+  const textPos = (editor: ReturnType<typeof makeEditor>, text: string): number => {
+    let at = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (at < 0 && node.isText && node.text?.includes(text)) at = pos + (node.text.indexOf(text) + text.length);
+      return at < 0;
+    });
+    if (at < 0) throw new Error(`no text ${text}`);
+    return at;
+  };
+
+  it("a typed edit clears the edited paragraph and keeps the untouched one", () => {
+    const editor = makeEditor("First __bold__ block.\n\nSecond __italic__ block.");
+    expect(paragraphs(editor).every(({ node }) => typeof node.attrs.blockSource === "string")).toBe(true);
+    editor.view.dispatch(editor.state.tr.insertText(" X", textPos(editor, "block.")));
+    const [first, second] = paragraphs(editor);
+    expect(first!.node.attrs.blockSource).toBeNull();
+    expect(typeof second!.node.attrs.blockSource).toBe("string");
+  });
+
+  it("a deletion-only edit still clears the edited paragraph", () => {
+    const editor = makeEditor("First __bold__ block.\n\nSecond block.");
+    const end = textPos(editor, "First");
+    editor.view.dispatch(editor.state.tr.delete(end - 1, end));
+    const [first, second] = paragraphs(editor);
+    expect(first!.node.attrs.blockSource).toBeNull();
+    expect(typeof second!.node.attrs.blockSource).toBe("string");
+  });
+
+  it("a multi-step transaction (replace a selection) clears it", () => {
+    const editor = makeEditor("First __bold__ block.\n\nSecond block.");
+    const at = textPos(editor, "First");
+    const tr = editor.state.tr.delete(at - 5, at).insertText("Replaced", at - 5);
+    editor.view.dispatch(tr);
+    const [first, second] = paragraphs(editor);
+    expect(first!.node.attrs.blockSource).toBeNull();
+    expect(typeof second!.node.attrs.blockSource).toBe("string");
+  });
+
+  it("an edit inside a table cell clears the table source and keeps outside paragraphs", () => {
+    const editor = makeEditor("Before __bold__.\n\n| A | B |\n|---|---|\n| one | two |\n\nAfter _italic_.");
+    let tableSource: unknown = "missing";
+    editor.state.doc.descendants((node) => {
+      if (node.type.name === "table") tableSource = node.attrs.source;
+      return true;
+    });
+    expect(typeof tableSource).toBe("string");
+    editor.view.dispatch(editor.state.tr.insertText(" X", textPos(editor, "one")));
+    let afterSource: unknown = "missing";
+    editor.state.doc.descendants((node) => {
+      if (node.type.name === "table") afterSource = node.attrs.source;
+      return true;
+    });
+    expect(afterSource).toBeNull();
+    const stripped = paragraphs(editor).filter(({ node }) => node.textContent === "Before bold." || node.textContent === "After italic.");
+    expect(stripped.length).toBeGreaterThan(0);
+    for (const { node } of stripped) expect(typeof node.attrs.blockSource).toBe("string");
+  });
+});
+
 describe("carried attrs never come from HTML (must 2)", () => {
   it("a pasted paragraph or table cannot smuggle a source", () => {
     const editor = makeEditor("Start.");

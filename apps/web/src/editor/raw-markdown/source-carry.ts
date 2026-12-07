@@ -8,18 +8,25 @@
  * carrying stale bytes for an edited block.
  */
 import { Extension } from "@tiptap/core";
-import type { EditorState, Transaction } from "@tiptap/pm/state";
+import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { clearStaleBlockSources } from "./block-source.js";
 import { clearStaleTableSources } from "../table/table.js";
 
 export const MarkdownSourceCarry = Extension.create({
   name: "markdownSourceCarry",
-  appendTransaction(transactions: readonly Transaction[], _oldState: EditorState, newState: EditorState) {
-    if (!transactions.some((tr) => tr.docChanged)) return null;
-    // S2: attribute clears are bookkeeping, not user edits; keep them out of undo.
-    const tr = newState.tr.setMeta("addToHistory", false);
-    const blocks = clearStaleBlockSources(tr);
-    const tables = clearStaleTableSources(tr);
-    return blocks || tables ? tr : null;
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: new PluginKey("markdownSourceCarry"),
+        appendTransaction(transactions: readonly Transaction[], _oldState: EditorState, newState: EditorState) {
+          if (!transactions.some((tr) => tr.docChanged)) return null;
+          // S2: attribute clears are bookkeeping, not user edits; keep them out of undo.
+          const tr = newState.tr.setMeta("addToHistory", false);
+          const blocks = clearStaleBlockSources(transactions, tr);
+          const tables = clearStaleTableSources(transactions, tr);
+          return blocks || tables ? tr : null;
+        },
+      }),
+    ];
   },
 });
