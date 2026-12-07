@@ -34,7 +34,7 @@ import { isAppDownload, isPrintDownload, pdfName, suggestedName } from "./downlo
 import { describeFlushes, flushAllSaved, flushSaved, NO_ANSWER, unsavedWindowNames, type WindowFlush } from "./flush-report.js";
 import { desktopT, resolveDesktopLanguage } from "./i18n.js";
 import { spellcheckLanguages } from "./spellcheck.js";
-import { appFrameUrl, classifyNavigation, embedFrameUrl, isEmbedFrameName, nestedFrameUrl, userGuideUrl, vaultFileAction, webEmbedFailureKind, newWindowUrl } from "./urls.js";
+import { appFrameUrl, classifyNavigation, embedFrameUrl, isEmbedFrameName, mayReadClipboard, nestedFrameUrl, userGuideUrl, vaultFileAction, webEmbedFailureKind, newWindowUrl } from "./urls.js";
 import { LogFile, redactForLog } from "./log-file.js";
 import { exitMcp, hasFusermount, MCP_MODE_USAGE, mcpLaunchCommand, mcpModeArgs, mcpTracer, userNamespacesWork, type McpModeArgs } from "./mcp-mode.js";
 import { runMcp } from "../../mcp/src/run.js";
@@ -808,7 +808,10 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
           // A preference is never worth blocking the escape.
         }
         logLine("crash page: reloading the app");
-        void window.loadURL(`${server.url}/#/`).catch((error: unknown) => logLine(`reload from crash page failed: ${errorTag(error)}`));
+        // #efti9z82: `?landing=1` makes the web app open its landing page even
+        // when a chosen `startup=page`/`daily` would otherwise reopen the page
+        // that just crashed (a `data:` document can't set session storage).
+        void window.loadURL(`${server.url}/?landing=1#/`).catch((error: unknown) => logLine(`reload from crash page failed: ${errorTag(error)}`));
       });
     } else if (action === "logs") {
       openLogsFolder();
@@ -1663,16 +1666,21 @@ if (mcpMode) {
   app.whenReady().then(async () => {
     launchPhase("app-ready");
     // spec/web-embeds §2.4.4: the app's main frame keeps clipboard writes
-    // (Copy buttons); an embed frame gets only fullscreen, and only when its
+    // (Copy buttons) and may read the clipboard for the editor's context-menu
+    // Paste (#vwvxk35x); an embed frame gets only fullscreen, and only when its
     // address passes `webEmbedUrl`. No camera, microphone, location…
     const appOriginNow = () => (server ? new URL(server.url).origin : "");
     const frameMayFullscreen = (url: string | undefined, isMainFrame: boolean) =>
       !isMainFrame && !!url && embedFrameUrl(url, appOriginNow());
     session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) => {
       if (permission === "fullscreen") return callback(frameMayFullscreen(details.requestingUrl, details.isMainFrame));
-      // Exactly as before, narrowed to the app's main frame: clipboard writes
-      // (the Copy buttons), nothing for frames. Native menu Paste does not use
-      // this handler.
+      // Clipboard reads (the context-menu Paste) only from the app's own main
+      // frame: never the data: crash page, an embed frame or another origin.
+      if (permission === "clipboard-read") {
+        return callback(mayReadClipboard(details.requestingUrl, details.isMainFrame, appOriginNow()));
+      }
+      // Clipboard writes (the Copy buttons) only from the app's main frame;
+      // nothing for frames. Native menu Paste does not use this handler.
       callback(permission === "clipboard-sanitized-write" && details.isMainFrame);
     });
     // Some APIs check first (`navigator.permissions.query`). The app's main

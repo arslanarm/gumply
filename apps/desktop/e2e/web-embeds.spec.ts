@@ -490,3 +490,29 @@ test('S5. the app main frame keeps Copy link and Copy image; context-menu Paste 
   await expect(page.getByRole('alert').filter({ hasText: 'blocked reading the clipboard' })).toBeVisible();
   await expect(editor.getByText('PASTED-FROM-MENU')).toHaveCount(0);
 });
+
+test('S6. an embed frame cannot read the clipboard (#vwvxk35x)', async () => {
+  const page = await launch();
+  const url = `https://ok.gumply.test:${fixtures.port}/clipboard`;
+  await page.evaluate((src) => {
+    const frame = document.createElement('iframe');
+    // A direct child named `gumply-embed-<n>` is the editor's embed frame.
+    frame.name = 'gumply-embed-1';
+    frame.id = 'clipboard-embed';
+    frame.src = src;
+    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+    // The site may ask (permissions policy); main's handler must still deny it.
+    frame.setAttribute('allow', 'clipboard-read');
+    frame.setAttribute('referrerpolicy', 'strict-origin');
+    frame.style.cssText = 'width:600px;height:300px;display:block';
+    document.body.appendChild(frame);
+  }, url);
+
+  await expect.poll(() => page.frames().some((candidate) => candidate.url() === url), { timeout: 15_000 }).toBe(true);
+  const frame = page.frames().find((candidate) => candidate.url() === url)!;
+  await frame.locator('#read').waitFor();
+  // A real click: the frame has focus and a user gesture, yet readText is denied
+  // because only the app's own main frame may read the clipboard.
+  await frame.locator('#read').click();
+  await expect(frame.locator('#result')).toHaveText(/^denied:/);
+});

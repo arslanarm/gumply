@@ -167,6 +167,20 @@ export function takeLandingPageRequest(storage: Storage | null = sessionStorageO
 }
 
 /**
+ * #efti9z82: the desktop's crash page (a `data:` document) cannot write this
+ * tab's session storage, so its Reload loads `/?landing=1#/` instead. Treat
+ * that query as the same one-shot landing request, and drop the parameter so
+ * it never reaches a later start. Pure: the caller applies the cleaned search.
+ */
+export function takeLandingQueryRequest(search: string): { requested: boolean; search: string } {
+  const params = new URLSearchParams(search);
+  if (params.get("landing") !== "1") return { requested: false, search };
+  params.delete("landing");
+  const rest = params.toString();
+  return { requested: true, search: rest ? `?${rest}` : "" };
+}
+
+/**
  * #chbpc9yb: `id` after the page `from` became `to` (a rename or a move; ids
  * are paths, so a sub-page's id changes with its parent's).
  */

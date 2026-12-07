@@ -62,6 +62,19 @@ const INPUT_PAGE = `<!doctype html><html><body>
 <script>document.getElementById("field").focus();</script>
 </body></html>`;
 
+/** #vwvxk35x: a framed site asking to read the clipboard; the result goes in #result. */
+const CLIPBOARD_PAGE = `<!doctype html><html><body>
+<button id="read">read clipboard</button>
+<pre id="result">pending</pre>
+<script>
+document.getElementById("read").onclick = async () => {
+  const result = document.getElementById("result");
+  try { result.textContent = "read:" + (await navigator.clipboard.readText()); }
+  catch (e) { result.textContent = "denied:" + e.name; }
+};
+</script>
+</body></html>`;
+
 function send(res: ServerResponse, status: number, body: string, headers: Record<string, string> = {}): void {
   res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", ...headers });
   res.end(body);
@@ -115,6 +128,10 @@ export async function startWebEmbedFixtures(port = Number(process.env.GUMPLY_WEB
     }
 
     // ok.gumply.test
+    if (path === "/clipboard") {
+      send(res, 200, CLIPBOARD_PAGE);
+      return;
+    }
     if (path === "/redirect-ok") {
       res.writeHead(302, { Location: `https://ok.gumply.test:${port}/landed` });
       res.end();

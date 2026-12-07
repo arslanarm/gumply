@@ -1,5 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -1115,6 +1117,22 @@ const pageText = (app: ElectronApplication): Promise<string> =>
     })
     .catch(() => '');
 
+/** The open page's title ('' while the window is crashing or reloading). */
+const pageTitleText = (app: ElectronApplication): Promise<string> =>
+  app
+    .evaluate(async ({ BrowserWindow }) => {
+      try {
+        return String(
+          await BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript(
+            'document.querySelector("[data-testid=\\"page-title\\"]")?.textContent ?? ""',
+          ),
+        );
+      } catch {
+        return '';
+      }
+    })
+    .catch(() => '');
+
 test('a crashed page reloads once and works; two crashes within a minute show the crash page (#bc9kq334)', async () => {
   const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' });
   try {
@@ -1138,6 +1156,48 @@ test('a crashed page reloads once and works; two crashes within a minute show th
       BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript('document.querySelector(\'a[href$="/reload"]\').click()'),
     );
     await expect.poll(() => appRenders(app), { timeout: 30_000 }).toBe(true);
+  } finally {
+    await app.close();
+  }
+});
+
+test('crash-page Reload opens the start even with a chosen startup page (#efti9z82)', async () => {
+  mkdirSync(vault, { recursive: true });
+  // No page titled Welcome: that would be announced as the new-vault landing
+  // page and win over the chosen startup page, hiding the bug this covers.
+  writeFileSync(join(vault, 'Home.md'), '# Home\n\nHome page.\n');
+  writeFileSync(join(vault, 'Sketch.md'), '# Sketch\n\nSketched.\n');
+  mkdirSync(userData, { recursive: true });
+  writeFileSync(
+    join(userData, 'gumply-desktop.json'),
+    JSON.stringify({
+      lastVault: null,
+      recentVaults: [],
+      window: null,
+      uiState: {
+        'gumply:startup': 'page',
+        'gumply:startup-page': JSON.stringify({ [vault]: 'Sketch' }),
+        'gumply:last-page': JSON.stringify({ [vault]: 'Sketch' }),
+      },
+    }),
+  );
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' });
+  try {
+    // The chosen startup page opens first.
+    await expectPageTitle(window, 'Sketch');
+    // Crash 1 reloads the current page; crash 2 within the minute shows the crash page.
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.forcefullyCrashRenderer());
+    await expect.poll(() => pageTitleText(app), { timeout: 30_000 }).toBe('Sketch');
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.forcefullyCrashRenderer());
+    await expect.poll(() => pageText(app), { timeout: 30_000 }).toContain('Gumply ran into a problem');
+    // Reload must land on the start (Home), not reopen the chosen Sketch.
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript('document.querySelector(\'a[href$="/reload"]\').click()'),
+    );
+    await expect.poll(() => pageTitleText(app), { timeout: 30_000 }).toBe('Home');
+    // The one-shot `?landing=1` is cleaned from the address.
+    const url = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.getURL());
+    expect(new URL(url).searchParams.has('landing')).toBe(false);
   } finally {
     await app.close();
   }
@@ -1380,5 +1440,60 @@ test('a second launch only focuses a healthy window, no reload (#gdsdpi7a)', asy
     expect(log).not.toContain('second-instance: reloading');
   } finally {
     await app.close();
+  }
+});
+
+test('context-menu Paste reads the clipboard in the app frame, and no other origin can (#vwvxk35x)', async () => {
+  // A page on another origin, to prove the new clipboard-read grant is the
+  // app's own main frame only (not the data: crash page, a frame, a foreign site).
+  const foreign = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end('<!doctype html><meta charset="utf-8"><title>foreign</title>');
+  });
+  await new Promise<void>((resolve) => foreign.listen(0, '127.0.0.1', resolve));
+  const foreignOrigin = `http://127.0.0.1:${(foreign.address() as AddressInfo).port}`;
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' });
+  try {
+    await expectPageTitle(window, 'Welcome');
+    const editor = window.getByTestId('editor-content');
+    const line = editor.getByText('Gumply is a quiet place for notes', { exact: false });
+    const menu = window.getByTestId('editor-context-menu');
+    // A clipboard read also fails when the document isn't focused; wait so the
+    // Paste result really shows whether the permission was granted.
+    await expect.poll(() => window.evaluate(() => document.hasFocus())).toBe(true);
+    const blockedNotice = window.getByText('blocked reading the clipboard');
+
+    // Paste: the context menu reads the clipboard (navigator.clipboard.read);
+    // with only clipboard-sanitized-write granted this showed "Use Ctrl+V".
+    await app.evaluate(({ clipboard }) => clipboard.writeText('CONTEXT-PASTE'));
+    await line.click({ button: 'right' });
+    await expect(menu).toBeVisible();
+    await window.getByTestId('context-paste').click();
+    await expect(editor.getByText('CONTEXT-PASTE', { exact: false })).toBeVisible();
+    await expect(blockedNotice).toHaveCount(0);
+
+    // Paste as plain text inserts the clipboard text; Markdown stays literal.
+    await app.evaluate(({ clipboard }) => clipboard.writeText('**PLAIN-PASTE**'));
+    await editor.getByText('CONTEXT-PASTE', { exact: false }).click({ button: 'right' });
+    await expect(menu).toBeVisible();
+    await window.getByTestId('context-paste-plain').click();
+    await expect(editor.getByText('**PLAIN-PASTE**', { exact: false })).toBeVisible();
+    await expect(blockedNotice).toHaveCount(0);
+
+    // A page from another origin still cannot read the clipboard.
+    const foreignResult = await app.evaluate(async ({ BrowserWindow }, url) => {
+      const win = new BrowserWindow({ show: true, width: 400, height: 300 });
+      await win.loadURL(url);
+      win.focus();
+      return win.webContents.executeJavaScript(
+        "Promise.race([new Promise((resolve) => setTimeout(() => resolve('timeout'), 5000)), (async () => { const focused = document.hasFocus(); const result = await navigator.clipboard.readText().then(() => 'granted', () => 'denied'); return focused ? result : `unfocused:${result}`; })()])",
+      );
+    }, foreignOrigin);
+    // `denied` must be the handler's answer, not a readText rejection because
+    // the window never got focus (see the e2e note in #vwvxk35x).
+    expect(foreignResult).toBe('denied');
+  } finally {
+    await app.close();
+    await new Promise<void>((resolve) => foreign.close(() => resolve()));
   }
 });

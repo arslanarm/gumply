@@ -109,7 +109,7 @@ import { ConflictBanner, ConflictCopyBanner } from "./components/ConflictBanner.
 import { ConflictCompareDialog, type CompareTarget } from "./components/ConflictCompareDialog.js";
 import { ConflictsView, fileNameOf } from "./components/ConflictsView.js";
 import { resolvedToast } from "./lib/conflicts.js";
-import { choosePageFont, choosePageWidth, followPageInStorage, loadLastPage, loadStartupMode, loadStartupPage, saveLastPage, saveStartupMode, saveStartupPage, startupTarget, takeLandingPageRequest } from "./lib/page-appearance.js";
+import { choosePageFont, choosePageWidth, followPageInStorage, loadLastPage, loadStartupMode, loadStartupPage, saveLastPage, saveStartupMode, saveStartupPage, startupTarget, takeLandingPageRequest, takeLandingQueryRequest } from "./lib/page-appearance.js";
 import { PagePickerDialog } from "./components/PagePickerDialog.js";
 import { LazyBoardPreview } from "./board/index.js";
 import type { ConflictCopy, ConflictKeep, PossibleCopy } from "@gumply/core";
@@ -1134,9 +1134,16 @@ export function App() {
 
       // Consume even when a hash is present so it never leaks into a later load.
       const newVaultPage = consumeNewVaultPage();
+      // #efti9z82: the desktop's crash page cannot write this tab's session
+      // storage, so its Reload loads `?landing=1`; that is the same one-shot
+      // landing request, and the parameter is stripped from the address.
+      const landingQuery = takeLandingQueryRequest(window.location.search);
+      if (landingQuery.requested) {
+        window.history.replaceState(null, "", `${window.location.pathname}${landingQuery.search}${window.location.hash}`);
+      }
       // #e6zd94ma: after a render crash, this start opens the landing page
       // instead of a chosen startup page (which may be the page that crashed).
-      const landingRequested = takeLandingPageRequest();
+      const landingRequested = takeLandingPageRequest() || landingQuery.requested;
 
       if (list.length === 0) return;
       // The user already went somewhere (a page, the graph, Conflicts, the Trash): the
