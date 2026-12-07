@@ -61,7 +61,7 @@ test.beforeEach(async () => {
     [issuer.issuer, "account-ada"],
   );
   accountId = rows[0]!.id;
-  token = await issuer.issueIdToken("account-ada");
+  token = await issuer.issueIdToken("account-ada", DESKTOP_CLIENT_ID);
   const logger = createLogger({ level: "error", sink: () => undefined });
   syncApi = await startSyncApi({
     config: { env: "test", host: "127.0.0.1", port: 0, databaseUrl: null, logLevel: "error", oidc: null },
@@ -69,7 +69,7 @@ test.beforeEach(async () => {
       logger,
       auth: {
         logger,
-        verify: createTokenVerifier({ issuer: issuer.issuer, audience: issuer.audience, jwksUri: issuer.jwksUri }),
+        verify: createTokenVerifier({ issuer: issuer.issuer, audience: DESKTOP_CLIENT_ID, jwksUri: issuer.jwksUri }),
         resolveAccount: async () => ({ id: accountId }),
       },
       isAllowlisted: async () => true,
