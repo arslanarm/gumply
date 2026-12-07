@@ -1,0 +1,307 @@
+/**
+ * Sync spike, phase 0, step 1: byte identity on one page.
+ *
+ * The real editor pipeline (same extensions as apps/web/src/components/Editor.tsx)
+ * is instantiated headlessly under jsdom. A page is turned into a Yjs document,
+ * edited concurrently on two replicas, synced, and serialized on each replica
+ * with the same Markdown serializer the app saves with.
+ *
+ * This is spike evidence, not production code. See report/sync-spike.
+ */
+import { JSDOM } from "jsdom";
+import { Editor } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
+import { Markdown } from "tiptap-markdown";
+import * as Y from "yjs";
+import { prosemirrorToYDoc, yDocToProsemirrorJSON } from "y-prosemirror";
+import { describe, expect, it, beforeAll } from "vitest";
+
+import { PlainSplitBold, PlainSplitItalic, PlainSplitStrike } from "../src/editor/plain-new-line.js";
+import { InnermostCode } from "../src/editor/highlight.js";
+import { NotionCodeBlock } from "../src/editor/code-block.js";
+import { MarkdownBulletList, MarkdownTaskList, setListStyle } from "../src/editor/raw-markdown/list-style.js";
+import {
+  GumplyTable,
+  GumplyTableCell,
+  GumplyTableHeader,
+  GumplyTableRow,
+  registerTableSources,
+} from "../src/editor/table/table.js";
+import {
+  MarkdownHeading,
+  MarkdownHorizontalRule,
+  MarkdownMarkup,
+  MarkdownOrderedList,
+} from "../src/editor/raw-markdown/markup.js";
+import { MarkdownListSource } from "../src/editor/raw-markdown/list-source.js";
+import { MarkdownBlockJoins, MarkdownBlockquote } from "../src/editor/raw-markdown/block-joins.js";
+import { EmptyLineParagraph } from "../src/editor/empty-lines.js";
+import { BreakAwareEnter, MarkdownHardBreak, MarkdownText } from "../src/editor/raw-markdown/text.js";
+import { RawBlock, RawInline } from "../src/editor/raw-markdown/nodes.js";
+import { Callout, CalloutTitle } from "../src/editor/callout/callout.js";
+import { Column, Columns } from "../src/editor/columns/columns.js";
+import { Carousel, Gallery } from "../src/editor/image-blocks/nodes.js";
+import { MarkdownLink } from "../src/editor/link.js";
+import { AccessibleTaskItem } from "../src/editor/task-item.js";
+import { ImageBlock, FileAttachment } from "../src/editor/attachments/nodes.js";
+import { InlineImage } from "../src/editor/attachments/inline-image.js";
+import { BoardEmbed } from "../src/editor/board-embed/node.js";
+import { BaseEmbed } from "../src/editor/base-embed/node.js";
+import { PageEmbed } from "../src/editor/page-embed/node.js";
+import { BlockIdChips } from "../src/editor/page-embed/block-ids.js";
+import { TagChips } from "../src/editor/tag-chip.js";
+import { SearchReveal } from "../src/editor/search-reveal.js";
+import { Highlight } from "../src/editor/highlight.js";
+import { Spoiler } from "../src/editor/spoiler.js";
+import { ColorMarks } from "../src/editor/color.js";
+import { WikiLink } from "../src/editor/wikilink/node.js";
+import { MarkdownTaskListFix, TaskListTight } from "../src/editor/markdown-task-list-fix.js";
+import { MarkdownBlockSource, registerBlockSources } from "../src/editor/raw-markdown/block-source.js";
+import { blockSourcesForGeneration, lastParsedTableSources } from "../src/editor/raw-markdown/markdown-plugin.js";
+import { normalizeEditorMarkdown } from "../src/lib/markdown.js";
+import { restoreSliceEscapes } from "../src/editor/raw-markdown/block-source.js";
+
+beforeAll(() => {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost" });
+  const g = globalThis as unknown as Record<string, unknown>;
+  const define = (key: string, value: unknown) =>
+    Object.defineProperty(g, key, { value, writable: true, configurable: true });
+  define("window", dom.window);
+  define("document", dom.window.document);
+  define("navigator", dom.window.navigator);
+  define("DOMParser", dom.window.DOMParser);
+  define("MutationObserver", dom.window.MutationObserver);
+  define("getSelection", dom.window.getSelection.bind(dom.window));
+  define("HTMLElement", dom.window.HTMLElement);
+  define("Node", dom.window.Node);
+  define("Element", dom.window.Element);
+  define("NodeFilter", dom.window.NodeFilter);
+  define("DocumentFragment", dom.window.DocumentFragment);
+  define("XMLSerializer", dom.window.XMLSerializer);
+  define("Range", dom.window.Range);
+});
+
+function extensions() {
+  return [
+    StarterKit.configure({
+      heading: false,
+      orderedList: false,
+      horizontalRule: false,
+      paragraph: false,
+      text: false,
+      hardBreak: false,
+      bulletList: false,
+      codeBlock: false,
+      blockquote: false,
+      code: false,
+      bold: false,
+      italic: false,
+      strike: false,
+    }),
+    PlainSplitBold,
+    PlainSplitItalic,
+    PlainSplitStrike,
+    InnermostCode,
+    NotionCodeBlock,
+    MarkdownBulletList,
+    GumplyTable,
+    GumplyTableRow,
+    GumplyTableHeader,
+    GumplyTableCell,
+    MarkdownHeading.configure({ levels: [1, 2, 3, 4, 5, 6] }),
+    MarkdownOrderedList,
+    MarkdownHorizontalRule,
+    MarkdownMarkup,
+    MarkdownListSource,
+    MarkdownBlockJoins,
+    MarkdownBlockSource,
+    MarkdownBlockquote,
+    EmptyLineParagraph,
+    MarkdownText,
+    MarkdownHardBreak,
+    BreakAwareEnter,
+    RawBlock,
+    RawInline,
+    Callout,
+    CalloutTitle,
+    Columns,
+    Column,
+    Gallery,
+    Carousel,
+    MarkdownLink,
+    MarkdownTaskList,
+    AccessibleTaskItem.configure({ nested: true }),
+    ImageBlock,
+    BoardEmbed,
+    BaseEmbed,
+    PageEmbed,
+    TagChips,
+    BlockIdChips,
+    SearchReveal,
+    Highlight,
+    Spoiler,
+    ...ColorMarks,
+    InlineImage,
+    FileAttachment,
+    Markdown.configure({
+      html: false,
+      linkify: true,
+      breaks: false,
+      transformPastedText: true,
+      tightLists: true,
+    }),
+    WikiLink,
+    MarkdownTaskListFix,
+    TaskListTight,
+  ];
+}
+
+function makeEditor(content: string): Editor {
+  const editor = new Editor({
+    element: document.createElement("div"),
+    extensions: extensions(),
+    content,
+  });
+  setListStyle(editor, content);
+  registerTableSources(editor.state.doc, lastParsedTableSources());
+  registerBlockSources(editor.state.doc);
+  return editor;
+}
+
+/** Serialize exactly as components/Editor.tsx readMarkdown() does. */
+function readMarkdown(editor: Editor, doc = editor.state.doc): string {
+  const storage = editor.storage as unknown as {
+    markdown?: { serializer?: { serialize(d: unknown): string } };
+  };
+  const serializer = storage.markdown?.serializer;
+  if (!serializer) throw new Error("no markdown serializer");
+  return restoreSliceEscapes(normalizeEditorMarkdown(serializer.serialize(doc)));
+}
+
+/** A page exercising constructs whose bytes D37 protects. */
+const FIXTURE = [
+  "---",
+  "status: draft",
+  "tags: [a, b]",
+  "---",
+  "# Closed one #",
+  "",
+  "####   Extra spaces",
+  "",
+  "Some __bold__ and _italic_ and `code|pipe`.",
+  "",
+  "> quote line",
+  "lazy continuation",
+  "",
+  "> [!note] Callout title",
+  "> body line",
+  "",
+  "- [ ] todo item",
+  "- [x] done item",
+  "",
+  "1. one",
+  "10. ten",
+  "",
+  "| Name | Score |",
+  "|------|------:|",
+  "| Ann  |    10 |",
+  "",
+  "Text with $x^2 + y_1$ and a [link](https://example.com).",
+  "",
+  "$$",
+  "\\int_0^1 f(x)\\,dx",
+  "$$",
+  "",
+  "Target paragraph.",
+].join("\n");
+
+describe("sync spike step 1: byte identity on one page", () => {
+  it("the harness is byte-exact for an untouched load", () => {
+    const editor = makeEditor(FIXTURE);
+    expect(readMarkdown(editor)).toBe(FIXTURE);
+  });
+
+  it("an edit elsewhere keeps untouched blocks byte-exact (baseline)", () => {
+    const editor = makeEditor(FIXTURE);
+    const doc = editor.state.doc;
+    let targetPos = -1;
+    doc.descendants((node, pos) => {
+      if (node.isText && node.text === "Target paragraph.") targetPos = pos;
+      return true;
+    });
+    expect(targetPos).toBeGreaterThan(0);
+    editor.view.dispatch(editor.state.tr.insertText(" X", targetPos + "Target paragraph.".length));
+    expect(readMarkdown(editor)).toBe(FIXTURE.replace("Target paragraph.", "Target paragraph. X"));
+  });
+
+  it("two replicas serialize the same bytes after concurrent edits", () => {
+    const { bytesA, bytesB } = concurrentEdit();
+    expect(bytesA).toBe(bytesB);
+    expect(bytesA).toContain("Target paragraph.");
+    expect(bytesA).toContain(" A");
+    expect(bytesA).toContain(" B");
+  });
+
+  // Known gap found by this spike (report/sync-spike). Both devices agree, but
+  // untouched blocks are re-serialized: the Y document carries only a
+  // generation:index marker, while the source bytes live in a process-local
+  // WeakMap. Table sources are keyed by node identity alone, which a Y
+  // round-trip replaces. Kept as `fails` so the gap stays visible.
+  it.fails("untouched blocks keep their exact source through the Y round-trip (D37)", () => {
+    const { bytesA } = concurrentEdit();
+    expect(bytesA).toContain("Some __bold__ and _italic_ and `code|pipe`.");
+    expect(bytesA).toContain("####   Extra spaces");
+    expect(bytesA).toContain("> quote line\nlazy continuation");
+    expect(bytesA).toContain("| Ann  |    10 |");
+  });
+});
+
+/** Two devices, one base document, one concurrent text edit each, then sync. */
+function concurrentEdit(): { bytesA: string; bytesB: string } {
+  const editor = makeEditor(FIXTURE);
+  const baseY = prosemirrorToYDoc(editor.state.doc, "prosemirror");
+  const peerA = new Y.Doc();
+  const peerB = new Y.Doc();
+  Y.applyUpdate(peerA, Y.encodeStateAsUpdate(baseY));
+  Y.applyUpdate(peerB, Y.encodeStateAsUpdate(baseY));
+
+  const edit = (peer: Y.Doc, text: string) => {
+    const fragment = peer.getXmlFragment("prosemirror");
+    const paragraph = fragment.get(paragraphIndex(fragment, "Target paragraph.")) as Y.XmlElement;
+    const xmlText = paragraph.get(0) as Y.XmlText;
+    xmlText.insert(xmlText.length, text);
+  };
+  edit(peerA, " A");
+  edit(peerB, " B");
+
+  Y.applyUpdate(peerA, Y.encodeStateAsUpdate(peerB));
+  Y.applyUpdate(peerB, Y.encodeStateAsUpdate(peerA));
+
+  const schema = editor.schema;
+  const docA = schema.nodeFromJSON(yDocToProsemirrorJSON(peerA, "prosemirror"));
+  const docB = schema.nodeFromJSON(yDocToProsemirrorJSON(peerB, "prosemirror"));
+  registerBlockSources(docA, blockSourcesForGeneration(markerGeneration(docA)));
+  registerBlockSources(docB, blockSourcesForGeneration(markerGeneration(docB)));
+  registerTableSources(docA, lastParsedTableSources());
+  registerTableSources(docB, lastParsedTableSources());
+
+  return { bytesA: readMarkdown(editor, docA), bytesB: readMarkdown(editor, docB) };
+}
+
+function paragraphIndex(fragment: Y.XmlFragment, text: string): number {
+  for (let i = 0; i < fragment.length; i += 1) {
+    const child = fragment.get(i);
+    if (child instanceof Y.XmlElement && child.toString().includes(text)) return i;
+  }
+  throw new Error(`no paragraph with ${text}`);
+}
+
+function markerGeneration(doc: { descendants(fn: (node: { attrs: Record<string, unknown> }) => boolean): void }): number {
+  let generation = 1;
+  doc.descendants((node) => {
+    const marker = node.attrs?.blockSourceId;
+    if (typeof marker === "string" && marker.includes(":")) generation = Number(marker.split(":")[0]);
+    return true;
+  });
+  return generation;
+}

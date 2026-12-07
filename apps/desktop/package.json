@@ -124,5 +124,8 @@
       "identity": null,
       "hardenedRuntime": false
     }
+  },
+  "dependencies": {
+    "ws": "^8.23.1"
   }
 }
