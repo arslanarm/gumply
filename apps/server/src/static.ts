@@ -57,7 +57,10 @@ export function appContentSecurityPolicy(scriptHashes: readonly string[]): strin
     "connect-src 'self'",
     "worker-src 'self' blob:",
     "object-src 'none'",
-    "frame-src 'none'",
+    // Web embeds (spec/web-embeds §2.2): only https in a frame. `frame-src`
+    // governs only frames the app document creates, so `about:`/`data:`/`blob:`
+    // nested frames follow the embed's own policy, not ours. Never `'self'`.
+    "frame-src https:",
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'none'",
