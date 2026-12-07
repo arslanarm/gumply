@@ -16,7 +16,7 @@ import { homedir, tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { app, BrowserWindow, dialog, Menu, nativeTheme, net, screen, session, shell, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, dialog, Menu, nativeTheme, net, screen, session, shell, webFrameMain, type MenuItemConstructorOptions } from "electron";
 import { startGumplyServer, type RunningServer } from "../../server/src/start.js";
 import { instanceIdIn } from "../../server/src/instance-id.js";
 import { logUnhandledRejections } from "../../server/src/last-resort.js";
@@ -59,6 +59,16 @@ function launchPhase(phase: string): void {
   logFile?.write(`launch ${phase} ${at} ms`);
 }
 launchPhase("main-loaded");
+
+// Tests only (spec/web-embeds §4): the local `*.gumply.test` HTTPS fixtures use
+// a self-signed certificate, mapped to loopback by the test's resolver rule.
+// Never set outside the desktop test harness.
+if (process.env.GUMPLY_WEB_EMBED_TEST === "1") {
+  app.commandLine.appendSwitch("ignore-certificate-errors");
+  if (process.env.GUMPLY_WEB_EMBED_RESOLVER) {
+    app.commandLine.appendSwitch("host-resolver-rules", process.env.GUMPLY_WEB_EMBED_RESOLVER);
+  }
+}
 
 const here = dirname(fileURLToPath(import.meta.url));
 /** The built web app, copied next to this bundle by scripts/build.mjs. */
@@ -711,6 +721,20 @@ function navigationScheme(target: string): string {
   return colon > 0 ? target.slice(0, colon).toLowerCase() : "none";
 }
 
+/**
+ * A subframe load failure as the page's card kind (spec/web-embeds §2.6):
+ * `refused` for XFO/frame-ancestors, `network` for name/connection/certificate
+ * failures (and the 30 s timeout, which the page handles), null when ignored.
+ * ERR_ABORTED is our own reloads and the user's navigations, so it never flips
+ * a card.
+ */
+function webEmbedFailureKind(code: number): "refused" | "network" | null {
+  if (code === -27 || code === -30) return "refused"; // ERR_BLOCKED_BY_RESPONSE, ERR_BLOCKED_BY_CSP
+  if ([-105, -106, -102, -101, -118, -7, -21].includes(code)) return "network"; // name/connection/network
+  if (code <= -200 && code >= -219) return "network"; // certificate errors
+  return null; // including -3 ERR_ABORTED
+}
+
 function createWindow({ main }: { main: boolean }): BrowserWindow {
   // Only the main window opens where it was; another opens at the default size, placed by the system.
   const bounds = main ? initialBounds() : {};
@@ -935,6 +959,47 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
     }
     if (!handle(details.url)) details.preventDefault();
   });
+  const callPage = (script: string): void => {
+    void contents.executeJavaScript(script).catch(() => undefined);
+  };
+  // spec/web-embeds §2.6: a refused or failed *embed* frame flips to a card.
+  // Nested frames (ads, captchas) never do; match on the frame, never the URL.
+  contents.on("did-fail-load", (_event, errorCode, _errorDescription, _validatedURL, isMainFrame, frameProcessId, frameRoutingId) => {
+    if (isMainFrame) return;
+    const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+    if (!frame || frame.parent !== contents.mainFrame) return;
+    const token = embedFrameTokens.get(frame.frameTreeNodeId);
+    const kind = webEmbedFailureKind(errorCode);
+    if (!token || !kind) return;
+    logLine(`web-embed refused reason=${kind}`);
+    callPage(`window.__gumplyWebEmbedFailed && window.__gumplyWebEmbedFailed(${JSON.stringify(token)}, ${JSON.stringify(kind)})`);
+  });
+
+  // spec/web-embeds §3.3: Esc leaves a focused embed frame. Key events inside
+  // a cross-origin frame never reach the page, but this main-process hook sees
+  // them; inside HTML fullscreen Esc is left to Chromium.
+  let htmlFullscreen = false;
+  contents.on("enter-html-full-screen", () => {
+    htmlFullscreen = true;
+  });
+  contents.on("leave-html-full-screen", () => {
+    htmlFullscreen = false;
+  });
+  contents.on("before-input-event", (event, input) => {
+    if (htmlFullscreen) return;
+    if (input.type !== "keyDown" || input.key !== "Escape" || input.isAutoRepeat) return;
+    const focused = contents.focusedFrame;
+    if (!focused || focused === contents.mainFrame) return;
+    let frame: Electron.WebFrameMain | null = focused;
+    while (frame && frame.parent && frame.parent !== contents.mainFrame) frame = frame.parent;
+    if (!frame || frame.parent !== contents.mainFrame) return;
+    const token = embedFrameTokens.get(frame.frameTreeNodeId);
+    if (!token) return;
+    event.preventDefault();
+    logLine("web-embed esc-leave");
+    callPage(`window.__gumplyLeaveWebEmbed && window.__gumplyLeaveWebEmbed(${JSON.stringify(token)})`);
+  });
+
   contents.setWindowOpenHandler(({ url }) => {
     // #bc9kq334: the logs bridge never opens a window.
     if (url === OPEN_LOGS_URL) {

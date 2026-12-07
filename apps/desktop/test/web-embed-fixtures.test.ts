@@ -41,18 +41,18 @@ describe("web-embed HTTPS fixtures (§4)", () => {
     const ok = await get(port, "ok.gumply.test");
     expect(ok.status).toBe(200);
     expect(ok.body).toContain("ok.gumply.test");
-    expect((await get(port, "ok.gumply.test", "/probe")).body).toContain('src="https://xfo.gumply.test/"');
+    expect((await get(port, "ok.gumply.test", "/probe")).body).toContain(`src="https://xfo.gumply.test:${port}/"`);
 
     expect((await get(port, "xfo.gumply.test")).headers["x-frame-options"]).toBe("DENY");
     expect((await get(port, "fa.gumply.test")).headers["content-security-policy"]).toContain("frame-ancestors 'none'");
 
     const redir = await get(port, "redir.gumply.test");
     expect(redir.status).toBe(302);
-    expect(redir.headers.location).toBe("https://www.redir.gumply.test/");
+    expect(redir.headers.location).toBe(`https://www.redir.gumply.test:${port}/`);
     expect((await get(port, "www.redir.gumply.test")).headers["x-frame-options"]).toBe("DENY");
 
     const nestedXfo = await get(port, "ok.gumply.test", "/nested-xfo");
-    expect(nestedXfo.body).toContain('src="https://xfo.gumply.test/"');
+    expect(nestedXfo.body).toContain(`src="https://xfo.gumply.test:${port}/"`);
     const srcDoc = await get(port, "ok.gumply.test", "/nested-srcdoc");
     expect(srcDoc.body).toContain("srcdoc=");
     const nestedApp = await get(port, "ok.gumply.test", "/nested-app?app=https%3A%2F%2Fapp.example%2F");
@@ -60,7 +60,7 @@ describe("web-embed HTTPS fixtures (§4)", () => {
 
     const redirectOk = await get(port, "ok.gumply.test", "/redirect-ok");
     expect(redirectOk.status).toBe(302);
-    expect(redirectOk.headers.location).toBe("https://ok.gumply.test/landed");
+    expect(redirectOk.headers.location).toBe(`https://ok.gumply.test:${port}/landed`);
     expect((await get(port, "ok.gumply.test", "/landed")).body).toContain("landed");
 
     const download = await get(port, "dl.gumply.test");

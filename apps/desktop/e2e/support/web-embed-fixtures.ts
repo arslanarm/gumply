@@ -7,7 +7,8 @@
  * only under the test's own `ignore-certificate-errors` switch.
  */
 import { readFileSync } from "node:fs";
-import { createServer, type Server, type ServerResponse } from "node:https";
+import type { ServerResponse } from "node:http";
+import { createServer, type Server } from "node:https";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -60,13 +61,15 @@ function send(res: ServerResponse, status: number, body: string, headers: Record
  */
 export async function startWebEmbedFixtures(port = Number(process.env.GUMPLY_WEB_EMBED_PORT ?? 0)): Promise<WebEmbedFixtures> {
   let requests = 0;
-  const sockets = new Set<import("node:net").Socket>();
+  const sockets = new Set<{ destroy(): void }>();
 
   const handler = (req: import("node:http").IncomingMessage, res: ServerResponse): void => {
     requests += 1;
     const host = (req.headers.host ?? "").split(":")[0]!.toLowerCase();
     const url = new URL(req.url ?? "/", `https://${host}`);
     const path = url.pathname;
+    // Every test host is on the same random port; child URLs and redirects must carry it.
+    const port = req.socket.localPort!;
 
     if (host === "slow.gumply.test") return; // never answers; the test times out the frame
     if (host === "dl.gumply.test") {
@@ -86,7 +89,7 @@ export async function startWebEmbedFixtures(port = Number(process.env.GUMPLY_WEB
       return;
     }
     if (host === "redir.gumply.test") {
-      res.writeHead(302, { Location: "https://www.redir.gumply.test/" });
+      res.writeHead(302, { Location: `https://www.redir.gumply.test:${port}/` });
       res.end();
       return;
     }
@@ -101,7 +104,7 @@ export async function startWebEmbedFixtures(port = Number(process.env.GUMPLY_WEB
 
     // ok.gumply.test
     if (path === "/redirect-ok") {
-      res.writeHead(302, { Location: "https://ok.gumply.test/landed" });
+      res.writeHead(302, { Location: `https://ok.gumply.test:${port}/landed` });
       res.end();
       return;
     }
@@ -110,7 +113,7 @@ export async function startWebEmbedFixtures(port = Number(process.env.GUMPLY_WEB
       return;
     }
     if (path === "/nested-xfo") {
-      send(res, 200, '<iframe src="https://xfo.gumply.test/"></iframe>');
+      send(res, 200, `<iframe src="https://xfo.gumply.test:${port}/"></iframe>`);
       return;
     }
     if (path === "/nested-srcdoc") {
@@ -123,14 +126,14 @@ export async function startWebEmbedFixtures(port = Number(process.env.GUMPLY_WEB
       return;
     }
     if (path === "/probe") {
-      send(res, 200, PROBE_PAGE);
+      send(res, 200, probePage(port));
       return;
     }
     if (path === "/input-embed") {
       send(
         res,
         200,
-        '<iframe name="gumply-embed-9" src="https://input.gumply.test/" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>',
+        `<iframe name="gumply-embed-9" src="https://input.gumply.test:${port}/" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>`,
       );
       return;
     }
@@ -162,11 +165,11 @@ export async function startWebEmbedFixtures(port = Number(process.env.GUMPLY_WEB
 }
 
 /** The page the probes load: one healthy embed, one XFO, one frame-ancestors site. */
-const PROBE_PAGE = `<!doctype html><html><body>
-<iframe name="gumply-embed-1" src="https://ok.gumply.test/" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
-<iframe name="gumply-embed-2" src="https://xfo.gumply.test/" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
-<iframe name="gumply-embed-3" src="https://fa.gumply.test/" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
-<iframe name="gumply-embed-4" src="https://redir.gumply.test/" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
+const probePage = (port: number) => `<!doctype html><html><body>
+<iframe name="gumply-embed-1" src="https://ok.gumply.test:${port}/" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
+<iframe name="gumply-embed-2" src="https://xfo.gumply.test:${port}/" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
+<iframe name="gumply-embed-3" src="https://fa.gumply.test:${port}/" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
+<iframe name="gumply-embed-4" src="https://redir.gumply.test:${port}/" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
 </body></html>`;
 
 /** The probe page's URL on the fixture server. */
