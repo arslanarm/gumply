@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyNavigation, newWindowUrl, userGuideUrl, vaultFileAction } from "../src/urls";
+import { classifyNavigation, mayReadClipboard, newWindowUrl, userGuideUrl, vaultFileAction } from "../src/urls";
 
 const origin = "http://127.0.0.1:43123";
 
@@ -33,6 +33,32 @@ describe("desktop navigation policy (D26)", () => {
     for (const bad of ["/api/files/..%2Fsecret", "/api/files/a%2F..%2F..%2Fb", "/api/files/.gumply/x", "/api/files/%2Fetc%2Fpasswd", "/api/files/", "/api/files/%E0%A4%A"]) {
       expect(classifyNavigation(`${origin}${bad}`, origin), bad).toEqual({ kind: "ignore" });
     }
+  });
+});
+
+describe("clipboard read: the app's own main frame only (#vwvxk35x)", () => {
+  it("grants the app's own main frame", () => {
+    expect(mayReadClipboard(`${origin}/`, true, origin)).toBe(true);
+    expect(mayReadClipboard(`${origin}/#/Projects/Map.canvas`, true, origin)).toBe(true);
+  });
+
+  it("denies any other origin, including the data: crash page", () => {
+    // Another local port is another site, and the crash page has an opaque origin.
+    expect(mayReadClipboard("http://127.0.0.1:9999/", true, origin)).toBe(false);
+    expect(mayReadClipboard("https://example.com/", true, origin)).toBe(false);
+    expect(mayReadClipboard("data:text/html,<b>crash</b>", true, origin)).toBe(false);
+    expect(mayReadClipboard("file:///etc/passwd", true, origin)).toBe(false);
+    expect(mayReadClipboard(undefined, true, origin)).toBe(false);
+    expect(mayReadClipboard("", true, origin)).toBe(false);
+  });
+
+  it("denies every frame, even the app's own", () => {
+    expect(mayReadClipboard(`${origin}/`, false, origin)).toBe(false);
+    expect(mayReadClipboard("http://127.0.0.1:9999/", false, origin)).toBe(false);
+  });
+
+  it("denies everything before the app's origin is known", () => {
+    expect(mayReadClipboard(`${origin}/`, true, "")).toBe(false);
   });
 });
 

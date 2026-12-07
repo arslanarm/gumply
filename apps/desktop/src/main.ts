@@ -34,7 +34,7 @@ import { isAppDownload, isPrintDownload, pdfName, suggestedName } from "./downlo
 import { describeFlushes, flushAllSaved, flushSaved, NO_ANSWER, unsavedWindowNames, type WindowFlush } from "./flush-report.js";
 import { desktopT, resolveDesktopLanguage } from "./i18n.js";
 import { spellcheckLanguages } from "./spellcheck.js";
-import { classifyNavigation, userGuideUrl, vaultFileAction, newWindowUrl } from "./urls.js";
+import { classifyNavigation, mayReadClipboard, userGuideUrl, vaultFileAction, newWindowUrl } from "./urls.js";
 import { LogFile, redactForLog } from "./log-file.js";
 import { exitMcp, hasFusermount, MCP_MODE_USAGE, mcpLaunchCommand, mcpModeArgs, mcpTracer, userNamespacesWork, type McpModeArgs } from "./mcp-mode.js";
 import { runMcp } from "../../mcp/src/run.js";
@@ -1525,10 +1525,17 @@ if (mcpMode) {
 
   app.whenReady().then(async () => {
     launchPhase("app-ready");
-    // Only clipboard writes (Copy buttons) are allowed; no camera, location…
-    session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) =>
-      callback(permission === "clipboard-sanitized-write"),
-    );
+    // Clipboard writes (Copy buttons) are allowed; clipboard reads only for the
+    // app's own main frame (the editor's context-menu Paste, #vwvxk35x), never
+    // the data: crash page, an embed frame or any other origin. No camera, location…
+    session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) => {
+      if (permission === "clipboard-sanitized-write") return callback(true);
+      if (permission === "clipboard-read") {
+        const appOrigin = server ? new URL(server.url).origin : "";
+        return callback(mayReadClipboard(details.requestingUrl, details.isMainFrame, appOrigin));
+      }
+      return callback(false);
+    });
     // Tests only: never fetch a real dictionary (an unreachable URL; Chromium just keeps the list).
     if (process.env.GUMPLY_SPELLCHECK_DICTIONARY_URL) {
       session.defaultSession.setSpellCheckerDictionaryDownloadURL(process.env.GUMPLY_SPELLCHECK_DICTIONARY_URL);

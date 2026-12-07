@@ -1,5 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -1380,5 +1382,52 @@ test('a second launch only focuses a healthy window, no reload (#gdsdpi7a)', asy
     expect(log).not.toContain('second-instance: reloading');
   } finally {
     await app.close();
+  }
+});
+
+test('context-menu Paste reads the clipboard in the app frame, and no other origin can (#vwvxk35x)', async () => {
+  // A page on another origin, to prove the new clipboard-read grant is the
+  // app's own main frame only (not the data: crash page, a frame, a foreign site).
+  const foreign = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end('<!doctype html><meta charset="utf-8"><title>foreign</title>');
+  });
+  await new Promise<void>((resolve) => foreign.listen(0, '127.0.0.1', resolve));
+  const foreignOrigin = `http://127.0.0.1:${(foreign.address() as AddressInfo).port}`;
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault });
+  try {
+    await expectPageTitle(window, 'Welcome');
+    const editor = window.getByTestId('editor-content');
+    const line = editor.getByText('Gumply is a quiet place for notes', { exact: false });
+    const menu = window.getByTestId('editor-context-menu');
+
+    // Paste: the context menu reads the clipboard (navigator.clipboard.read);
+    // with only clipboard-sanitized-write granted this showed "Use Ctrl+V".
+    await app.evaluate(({ clipboard }) => clipboard.writeText('CONTEXT-PASTE'));
+    await line.click({ button: 'right' });
+    await expect(menu).toBeVisible();
+    await window.getByTestId('context-paste').click();
+    await expect(editor.getByText('CONTEXT-PASTE', { exact: false })).toBeVisible();
+
+    // Paste as plain text inserts the clipboard text; Markdown stays literal.
+    await app.evaluate(({ clipboard }) => clipboard.writeText('**PLAIN-PASTE**'));
+    await editor.getByText('CONTEXT-PASTE', { exact: false }).click({ button: 'right' });
+    await expect(menu).toBeVisible();
+    await window.getByTestId('context-paste-plain').click();
+    await expect(editor.getByText('**PLAIN-PASTE**', { exact: false })).toBeVisible();
+
+    // A page from another origin still cannot read the clipboard.
+    const foreignResult = await app.evaluate(async ({ BrowserWindow }, url) => {
+      const win = new BrowserWindow({ show: true, width: 400, height: 300 });
+      await win.loadURL(url);
+      win.focus();
+      return win.webContents.executeJavaScript(
+        "Promise.race([navigator.clipboard.readText().then(() => 'granted', () => 'denied'), new Promise((resolve) => setTimeout(() => resolve('timeout'), 5000))])",
+      );
+    }, foreignOrigin);
+    expect(foreignResult).toBe('denied');
+  } finally {
+    await app.close();
+    await new Promise<void>((resolve) => foreign.close(() => resolve()));
   }
 });

@@ -97,6 +97,22 @@ export function vaultFileAction(path: string): VaultFileAction {
   return OPENABLE_EXTENSIONS.has(name.slice(dot + 1).toLowerCase()) ? "open" : "reveal";
 }
 
+/**
+ * #vwvxk35x: the editor's context-menu Paste reads the clipboard through
+ * `navigator.clipboard`. Allow it only from the app's own main frame — never
+ * the `data:` crash page, an embed frame or any other origin.
+ */
+export function mayReadClipboard(requestingUrl: string | undefined, isMainFrame: boolean, appOrigin: string): boolean {
+  if (!isMainFrame || !appOrigin) return false;
+  let origin: string;
+  try {
+    origin = new URL(requestingUrl ?? "").origin;
+  } catch {
+    return false;
+  }
+  return origin === appOrigin;
+}
+
 /** The user guide on GitHub (#6ka8s7mf): `docs/guide/<en|ru>/README.md`, by the app's language. */
 export const USER_GUIDE_BASE = "https://github.com/arslanarm/gumply/blob/main/docs/guide";
 
