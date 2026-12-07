@@ -768,7 +768,10 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
           // A preference is never worth blocking the escape.
         }
         logLine("crash page: reloading the app");
-        void window.loadURL(`${server.url}/#/`).catch((error: unknown) => logLine(`reload from crash page failed: ${errorTag(error)}`));
+        // #efti9z82: `?landing=1` makes the web app open its landing page even
+        // when a chosen `startup=page`/`daily` would otherwise reopen the page
+        // that just crashed (a `data:` document can't set session storage).
+        void window.loadURL(`${server.url}/?landing=1#/`).catch((error: unknown) => logLine(`reload from crash page failed: ${errorTag(error)}`));
       });
     } else if (action === "logs") {
       openLogsFolder();
