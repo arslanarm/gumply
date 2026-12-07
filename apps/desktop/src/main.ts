@@ -760,8 +760,6 @@ function navigationScheme(target: string): string {
  * flag and an issuer are set, and the main-process global is only for the
  * desktop e2e (the renderer has no preload and cannot reach it).
  */
-let syncAuth: SyncAuth | null = null;
-
 function setUpSyncAuth(): void {
   if (!isDev || process.env.GUMPLY_SYNC_DEV !== "1") return;
   const issuer = process.env.GUMPLY_SYNC_ISSUER;
@@ -779,10 +777,12 @@ function setUpSyncAuth(): void {
     issuer,
     clientId,
     openExternal: (url) => shell.openExternal(url),
-    store: new SafeStorageTokenStore(join(app.getPath("userData"), "sync-session.json"), safeStorage, logLine),
+    store: new SafeStorageTokenStore(join(app.getPath("userData"), "sync-session.json"), safeStorage, logLine, {
+      // The plain-text fallback is reachable only through the dev/test env.
+      allowPlainText: process.env.GUMPLY_SYNC_PASSWORD_STORE === "basic",
+    }),
     log: (code) => logLine(`sync-auth: ${code}`),
   });
-  syncAuth = auth;
   (globalThis as { __gumplySync?: unknown }).__gumplySync = {
     signIn: () => auth.signIn(),
     signOut: () => auth.signOut(),

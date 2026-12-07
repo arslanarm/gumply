@@ -14,6 +14,8 @@ export interface SafeStorageLike {
   isEncryptionAvailable(): boolean;
   encryptString(text: string): Buffer;
   decryptString(buffer: Buffer): string;
+  /** Linux only: `basic_text` is a fixed key, i.e. effectively plain text. */
+  getSelectedStorageBackend?(): string;
 }
 
 const ENVELOPE_VERSION = 1;
@@ -38,6 +40,7 @@ export class SafeStorageTokenStore implements TokenStore {
     private readonly filePath: string,
     private readonly safeStorage: SafeStorageLike,
     private readonly log: (code: string) => void = () => undefined,
+    private readonly options: { allowPlainText?: boolean } = {},
   ) {}
 
   async load(): Promise<StoredSession | null> {
@@ -70,7 +73,11 @@ export class SafeStorageTokenStore implements TokenStore {
   }
 
   async save(session: StoredSession): Promise<void> {
-    if (!this.safeStorage.isEncryptionAvailable()) throw new Error("safeStorage encryption is unavailable");
+    if (!this.safeStorage.isEncryptionAvailable()) throw new Error("storage_unavailable: encryption is unavailable");
+    const backend = this.safeStorage.getSelectedStorageBackend?.();
+    if (!this.options.allowPlainText && (backend === "basic_text" || backend === "unknown")) {
+      throw new Error("storage_unavailable: no OS keyring (safeStorage fell back to basic_text)");
+    }
     const plaintext = JSON.stringify(session);
     const data = this.safeStorage.encryptString(plaintext).toString("base64");
     await mkdir(dirname(this.filePath), { recursive: true });

@@ -137,6 +137,8 @@ export interface CallbackParams {
   code?: string;
   state?: string;
   error?: string;
+  /** RFC 9207 issuer identifier, when the issuer sends one. */
+  iss?: string;
 }
 
 export interface Loopback {
@@ -149,7 +151,7 @@ export interface Loopback {
  * One-shot HTTP listener on a random 127.0.0.1 port (RFC 8252). It answers the
  * first `/callback` request with a tiny close-your-browser page, then closes.
  */
-export async function startLoopback(callbackPath = "/callback"): Promise<Loopback> {
+export async function startLoopback(callbackPath = "/callback", expectedState?: string): Promise<Loopback> {
   let settle!: (value: CallbackParams) => void;
   let fail!: (error: unknown) => void;
   const received = new Promise<CallbackParams>((resolve, reject) => {
@@ -171,6 +173,15 @@ export async function startLoopback(callbackPath = "/callback"): Promise<Loopbac
       response.end();
       return;
     }
+    const state = url.searchParams.get("state") ?? undefined;
+    // A stray local request must not consume the one callback: answer 400 and
+    // keep waiting for the one with our state.
+    if (expectedState !== undefined && !sameSecret(expectedState, state)) {
+      response.statusCode = 400;
+      response.setHeader("cache-control", "no-store");
+      response.end("state mismatch");
+      return;
+    }
     response.writeHead(200, {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
@@ -179,8 +190,9 @@ export async function startLoopback(callbackPath = "/callback"): Promise<Loopbac
     response.end("<!doctype html><meta charset=utf-8><title>Gumply</title><p>You can close this window and return to Gumply.</p>");
     settle({
       code: url.searchParams.get("code") ?? undefined,
-      state: url.searchParams.get("state") ?? undefined,
+      state,
       error: url.searchParams.get("error") ?? undefined,
+      iss: url.searchParams.get("iss") ?? undefined,
     });
   });
   server.on("error", fail);
@@ -210,6 +222,11 @@ export async function startLoopback(callbackPath = "/callback"): Promise<Loopbac
   };
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]" || hostname === "::1";
+}
+
+/** HTTPS everywhere; plain HTTP only for a loopback endpoint (the test issuer). */
 function requireUrl(value: unknown): string {
   if (typeof value !== "string") throw new SyncAuthError("bad_discovery");
   let url: URL;
@@ -218,21 +235,33 @@ function requireUrl(value: unknown): string {
   } catch {
     throw new SyncAuthError("bad_discovery");
   }
-  if (url.protocol !== "https:" && url.protocol !== "http:") throw new SyncAuthError("bad_discovery");
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopbackHost(url.hostname))) {
+    throw new SyncAuthError("bad_discovery");
+  }
   return value;
 }
 
-function withoutTrailingSlash(value: string): string {
-  return value.endsWith("/") ? value.slice(0, -1) : value;
+/** The configured issuer must be HTTPS unless it is a loopback test issuer. */
+function assertIssuerScheme(issuer: string): void {
+  let url: URL;
+  try {
+    url = new URL(issuer);
+  } catch {
+    throw new SyncAuthError("bad_issuer");
+  }
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopbackHost(url.hostname))) {
+    throw new SyncAuthError("insecure_issuer");
+  }
 }
 
 export async function discover(issuer: string, doFetch: FetchLike): Promise<Discovery> {
-  const response = await doFetch(`${withoutTrailingSlash(issuer)}/.well-known/openid-configuration`, {
+  const response = await doFetch(`${issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`, {
     headers: { accept: "application/json" },
   });
   if (!response.ok) throw new SyncAuthError("discovery_failed");
   const body = (await response.json()) as Record<string, unknown>;
-  if (typeof body.issuer !== "string" || withoutTrailingSlash(body.issuer) !== withoutTrailingSlash(issuer)) {
+  // OIDC Discovery compares the issuer exactly; a trailing slash is a different value.
+  if (typeof body.issuer !== "string" || body.issuer !== issuer) {
     throw new SyncAuthError("issuer_mismatch");
   }
   const discovery: Discovery = {
@@ -251,6 +280,7 @@ interface TokenResponse {
   id_token?: unknown;
   token_type?: unknown;
   expires_in?: unknown;
+  error?: unknown;
 }
 
 async function postForm(doFetch: FetchLike, url: string, form: Record<string, string>): Promise<{ status: number; body: TokenResponse }> {
@@ -268,17 +298,26 @@ async function postForm(doFetch: FetchLike, url: string, form: Record<string, st
   return { status: response.status, body };
 }
 
-function readTokens(body: TokenResponse): { accessToken: string; refreshToken?: string; idToken: string; expiresIn: number } {
+interface TokenSet {
+  accessToken: string;
+  refreshToken?: string;
+  /** Optional on refresh (OIDC Core §12.2); required from the code exchange. */
+  idToken?: string;
+  expiresIn: number;
+}
+
+function readTokens(body: TokenResponse, requireIdToken: boolean): TokenSet {
   if (typeof body.access_token !== "string" || body.access_token.length === 0) throw new SyncAuthError("token_exchange_failed");
-  if (typeof body.id_token !== "string" || body.id_token.length === 0) throw new SyncAuthError("token_exchange_failed");
   if (typeof body.token_type !== "string" || body.token_type.toLowerCase() !== "bearer") {
     throw new SyncAuthError("token_exchange_failed");
   }
+  const idToken = typeof body.id_token === "string" && body.id_token.length > 0 ? body.id_token : undefined;
+  if (requireIdToken && !idToken) throw new SyncAuthError("token_exchange_failed");
   const expiresIn = typeof body.expires_in === "number" && Number.isFinite(body.expires_in) ? Math.max(0, body.expires_in) : 3600;
   return {
     accessToken: body.access_token,
-    idToken: body.id_token,
     expiresIn,
+    ...(idToken ? { idToken } : {}),
     ...(typeof body.refresh_token === "string" && body.refresh_token.length > 0 ? { refreshToken: body.refresh_token } : {}),
   };
 }
@@ -315,9 +354,11 @@ export class SyncAuth {
   private readonly callbackTimeoutMs: number;
   private readonly log: (code: string) => void;
   private discovery: Discovery | null = null;
+  private refreshInFlight: Promise<StoredSession> | null = null;
 
   constructor(options: SyncAuthOptions) {
     if (!options.issuer || !options.clientId) throw new Error("issuer and clientId are required");
+    assertIssuerScheme(options.issuer);
     this.issuer = options.issuer;
     this.clientId = options.clientId;
     this.scopes = options.scopes ?? ["openid", "offline_access"];
@@ -341,7 +382,7 @@ export class SyncAuth {
       const pkce = createPkce();
       const state = base64Url(randomBytes(32));
       const nonce = base64Url(randomBytes(32));
-      const loopback = await startLoopback();
+      const loopback = await startLoopback("/callback", state);
       try {
         const authorizeUrl = buildAuthorizeUrl(discovery.authorizationEndpoint, {
           clientId: this.clientId,
@@ -354,6 +395,7 @@ export class SyncAuth {
         await this.openExternal(authorizeUrl);
 
         const callback = await withTimeout(loopback.waitForCallback(), this.callbackTimeoutMs);
+        if (callback.iss !== undefined && callback.iss !== discovery.issuer) throw new SyncAuthError("issuer_mismatch");
         if (callback.error) throw new SyncAuthError("authorization_denied");
         if (!callback.code) throw new SyncAuthError("authorization_failed");
         assertCallbackState(state, callback.state);
@@ -366,15 +408,15 @@ export class SyncAuth {
           code_verifier: pkce.verifier,
         });
         if (status !== 200) throw new SyncAuthError("token_exchange_failed");
-        const tokens = readTokens(body);
-        const { subject } = await verifyIdToken(tokens.idToken, discovery, this.clientId, nonce);
+        const tokens = readTokens(body, true);
+        const { subject } = await verifyIdToken(tokens.idToken!, discovery, this.clientId, nonce);
 
         const session: StoredSession = {
           issuer: this.issuer,
           clientId: this.clientId,
           accountId: subject,
           accessToken: tokens.accessToken,
-          idToken: tokens.idToken,
+          ...(tokens.idToken ? { idToken: tokens.idToken } : {}),
           expiresAt: this.now() + tokens.expiresIn * 1000,
           ...(tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
         };
@@ -397,13 +439,17 @@ export class SyncAuth {
 
   /** Sign-in state for the UI: never a token. Refreshes an expired access token. */
   async status(): Promise<SyncStatus> {
-    const session = await this.currentSession();
-    return session ? { signedIn: true, accountId: session.accountId } : { signedIn: false };
+    const current = await this.currentSession();
+    return current ? { signedIn: true, accountId: current.session.accountId } : { signedIn: false };
   }
 
-  /** A usable access token for API calls, refreshed if needed; main process only. */
+  /**
+   * A usable access token for API calls, refreshed if needed; main process only.
+   * `null` while offline with an expired token, without signing the user out.
+   */
   async getAccessToken(): Promise<string | null> {
-    return (await this.currentSession())?.accessToken ?? null;
+    const current = await this.currentSession();
+    return current?.usable ? current.session.accessToken : null;
   }
 
   /** Revoke what the issuer allows, then forget the session. */
@@ -428,47 +474,90 @@ export class SyncAuth {
     this.log("signed_out");
   }
 
-  private async currentSession(): Promise<StoredSession | null> {
+  /**
+   * `usable: false` means the stored session is still valid but its access
+   * token cannot be refreshed right now (offline or issuer 5xx). That must not
+   * sign the user out (plan/sync §3.1: sync keeps working offline).
+   */
+  private async currentSession(): Promise<{ session: StoredSession; usable: boolean } | null> {
     const session = await this.store.load();
     if (!session) return null;
     if (session.issuer !== this.issuer || session.clientId !== this.clientId) {
       await this.store.clear();
       return null;
     }
-    if (session.expiresAt > this.now() + 30_000) return session;
+    if (session.expiresAt > this.now() + 30_000) return { session, usable: true };
     if (!session.refreshToken) {
       await this.store.clear();
       return null;
     }
+
+    // One refresh in flight: concurrent status()/getAccessToken() calls share it,
+    // so a rotating refresh token is not spent twice.
+    this.refreshInFlight ??= this.refresh(session).finally(() => {
+      this.refreshInFlight = null;
+    });
     try {
-      return await this.refresh(session);
-    } catch {
-      await this.store.clear();
-      this.log("session_expired");
-      return null;
+      const next = await this.refreshInFlight;
+      return { session: next, usable: true };
+    } catch (error) {
+      const code = error instanceof SyncAuthError ? error.code : "refresh_unavailable";
+      if (code === "refresh_rejected") {
+        await this.store.clear();
+        this.log("session_expired");
+        return null;
+      }
+      this.log("refresh_deferred");
+      return { session, usable: false };
     }
   }
 
   private async refresh(session: StoredSession): Promise<StoredSession> {
-    const discovery = await this.endpoints();
-    const { status, body } = await postForm(this.doFetch, discovery.tokenEndpoint, {
-      grant_type: "refresh_token",
-      refresh_token: session.refreshToken!,
-      client_id: this.clientId,
-    });
-    if (status !== 200) throw new SyncAuthError("refresh_failed");
-    const tokens = readTokens(body);
+    let discovery: Discovery;
+    try {
+      discovery = await this.endpoints();
+    } catch {
+      throw new SyncAuthError("refresh_unavailable");
+    }
+
+    let result: { status: number; body: TokenResponse };
+    try {
+      result = await postForm(this.doFetch, discovery.tokenEndpoint, {
+        grant_type: "refresh_token",
+        refresh_token: session.refreshToken!,
+        client_id: this.clientId,
+      });
+    } catch {
+      // Network error: keep the session and try again later.
+      throw new SyncAuthError("refresh_unavailable");
+    }
+
+    if (result.status === 401) throw new SyncAuthError("refresh_rejected");
+    if (result.status === 400) {
+      if (result.body.error === "invalid_grant") throw new SyncAuthError("refresh_rejected");
+      throw new SyncAuthError("refresh_unavailable");
+    }
+    if (result.status < 200 || result.status >= 300) throw new SyncAuthError("refresh_unavailable");
+
+    const tokens = readTokens(result.body, false);
     let accountId = session.accountId;
     if (tokens.idToken) {
-      const verified = await verifyIdToken(tokens.idToken, discovery, this.clientId, null);
+      let verified: { subject: string };
+      try {
+        verified = await verifyIdToken(tokens.idToken, discovery, this.clientId, null);
+      } catch {
+        throw new SyncAuthError("refresh_rejected");
+      }
+      if (verified.subject !== session.accountId) throw new SyncAuthError("refresh_rejected");
       accountId = verified.subject;
     }
+
     const next: StoredSession = {
       ...session,
       accountId,
       accessToken: tokens.accessToken,
-      idToken: tokens.idToken,
       expiresAt: this.now() + tokens.expiresIn * 1000,
+      ...(tokens.idToken ? { idToken: tokens.idToken } : {}),
       ...(tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
     };
     await this.store.save(next);
