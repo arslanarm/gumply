@@ -1452,12 +1452,16 @@ test('context-menu Paste reads the clipboard in the app frame, and no other orig
   });
   await new Promise<void>((resolve) => foreign.listen(0, '127.0.0.1', resolve));
   const foreignOrigin = `http://127.0.0.1:${(foreign.address() as AddressInfo).port}`;
-  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault });
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' });
   try {
     await expectPageTitle(window, 'Welcome');
     const editor = window.getByTestId('editor-content');
     const line = editor.getByText('Gumply is a quiet place for notes', { exact: false });
     const menu = window.getByTestId('editor-context-menu');
+    // A clipboard read also fails when the document isn't focused; wait so the
+    // Paste result really shows whether the permission was granted.
+    await expect.poll(() => window.evaluate(() => document.hasFocus())).toBe(true);
+    const blockedNotice = window.getByText('blocked reading the clipboard');
 
     // Paste: the context menu reads the clipboard (navigator.clipboard.read);
     // with only clipboard-sanitized-write granted this showed "Use Ctrl+V".
@@ -1466,6 +1470,7 @@ test('context-menu Paste reads the clipboard in the app frame, and no other orig
     await expect(menu).toBeVisible();
     await window.getByTestId('context-paste').click();
     await expect(editor.getByText('CONTEXT-PASTE', { exact: false })).toBeVisible();
+    await expect(blockedNotice).toHaveCount(0);
 
     // Paste as plain text inserts the clipboard text; Markdown stays literal.
     await app.evaluate(({ clipboard }) => clipboard.writeText('**PLAIN-PASTE**'));
@@ -1473,6 +1478,7 @@ test('context-menu Paste reads the clipboard in the app frame, and no other orig
     await expect(menu).toBeVisible();
     await window.getByTestId('context-paste-plain').click();
     await expect(editor.getByText('**PLAIN-PASTE**', { exact: false })).toBeVisible();
+    await expect(blockedNotice).toHaveCount(0);
 
     // A page from another origin still cannot read the clipboard.
     const foreignResult = await app.evaluate(async ({ BrowserWindow }, url) => {
@@ -1480,9 +1486,11 @@ test('context-menu Paste reads the clipboard in the app frame, and no other orig
       await win.loadURL(url);
       win.focus();
       return win.webContents.executeJavaScript(
-        "Promise.race([navigator.clipboard.readText().then(() => 'granted', () => 'denied'), new Promise((resolve) => setTimeout(() => resolve('timeout'), 5000))])",
+        "Promise.race([new Promise((resolve) => setTimeout(() => resolve('timeout'), 5000)), (async () => { const focused = document.hasFocus(); const result = await navigator.clipboard.readText().then(() => 'granted', () => 'denied'); return focused ? result : `unfocused:${result}`; })()])",
       );
     }, foreignOrigin);
+    // `denied` must be the handler's answer, not a readText rejection because
+    // the window never got focus (see the e2e note in #vwvxk35x).
     expect(foreignResult).toBe('denied');
   } finally {
     await app.close();
