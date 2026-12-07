@@ -342,6 +342,26 @@ async function verifyIdToken(
   return { subject: payload.sub, ...(actualNonce ? { nonce: actualNonce } : {}) };
 }
 
+const REJECTED_ID_TOKEN_CODES = new Set([
+  "ERR_JWS_SIGNATURE_VERIFICATION_FAILED",
+  "ERR_JWS_INVALID",
+  "ERR_JWT_CLAIM_VALIDATION_FAILED",
+  "ERR_JWT_EXPIRED",
+  "ERR_JWT_INVALID",
+  "ERR_JWK_INVALID",
+  "ERR_JWKS_INVALID",
+  "ERR_JOSE_ALG_NOT_ALLOWED",
+]);
+
+/** A real id_token failure (signature/claims/subject), not a transient fetch. */
+function isRejectedIdTokenError(error: unknown): boolean {
+  if (error instanceof SyncAuthError) {
+    return error.code === "no_subject" || error.code === "nonce_mismatch";
+  }
+  const code = (error as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" && REJECTED_ID_TOKEN_CODES.has(code);
+}
+
 /** The desktop sign-in state machine. One instance per app process. */
 export class SyncAuth {
   private readonly issuer: string;
@@ -545,8 +565,11 @@ export class SyncAuth {
       let verified: { subject: string };
       try {
         verified = await verifyIdToken(tokens.idToken, discovery, this.clientId, null);
-      } catch {
-        throw new SyncAuthError("refresh_rejected");
+      } catch (error) {
+        // A JWKS fetch failure or timeout is transient: keep the session and
+        // retry later. Only a real signature/claim/subject failure signs out.
+        if (isRejectedIdTokenError(error)) throw new SyncAuthError("refresh_rejected");
+        throw new SyncAuthError("refresh_unavailable");
       }
       if (verified.subject !== session.accountId) throw new SyncAuthError("refresh_rejected");
       accountId = verified.subject;

@@ -40,7 +40,7 @@ export class SafeStorageTokenStore implements TokenStore {
     private readonly filePath: string,
     private readonly safeStorage: SafeStorageLike,
     private readonly log: (code: string) => void = () => undefined,
-    private readonly options: { allowPlainText?: boolean } = {},
+    private readonly options: { allowPlainText?: boolean; platform?: NodeJS.Platform } = {},
   ) {}
 
   async load(): Promise<StoredSession | null> {
@@ -74,9 +74,12 @@ export class SafeStorageTokenStore implements TokenStore {
 
   async save(session: StoredSession): Promise<void> {
     if (!this.safeStorage.isEncryptionAvailable()) throw new Error("storage_unavailable: encryption is unavailable");
-    const backend = this.safeStorage.getSelectedStorageBackend?.();
-    if (!this.options.allowPlainText && (backend === "basic_text" || backend === "unknown")) {
-      throw new Error("storage_unavailable: no OS keyring (safeStorage fell back to basic_text)");
+    // `getSelectedStorageBackend` is Linux-only; ask only there.
+    if ((this.options.platform ?? process.platform) === "linux") {
+      const backend = this.safeStorage.getSelectedStorageBackend?.();
+      if (!this.options.allowPlainText && (backend === "basic_text" || backend === "unknown")) {
+        throw new Error("storage_unavailable: no OS keyring (safeStorage fell back to basic_text)");
+      }
     }
     const plaintext = JSON.stringify(session);
     const data = this.safeStorage.encryptString(plaintext).toString("base64");

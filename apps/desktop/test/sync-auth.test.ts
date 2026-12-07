@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { SignJWT, generateKeyPair } from "jose";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -290,6 +291,58 @@ describe("session refresh", () => {
     expect(get()?.accessToken).toBe("new-token");
   });
 
+  it("clears the session when the refresh id_token is malformed", async () => {
+    const { store, get } = memoryStore(EXPIRED);
+    const auth = authWith(
+      store,
+      discoveryFetch(
+        () =>
+          new Response(
+            JSON.stringify({ access_token: "a2", token_type: "Bearer", expires_in: 3600, id_token: "not-a-jwt" }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+      ),
+    );
+    await expect(auth.status()).resolves.toEqual({ signedIn: false });
+    expect(get()).toBeNull();
+  });
+
+  it("keeps the session when the JWKS cannot be fetched during refresh", async () => {
+    const { privateKey } = await generateKeyPair("RS256", { extractable: true });
+    const idToken = await new SignJWT({ sub: "account-ada" })
+      .setProtectedHeader({ alg: "RS256", kid: "k1" })
+      .setIssuer(ISSUER)
+      .setAudience("gumply-desktop")
+      .setIssuedAt()
+      .setExpirationTime("1h")
+      .sign(privateKey);
+    const { store, get } = memoryStore(EXPIRED);
+    const doFetch = (async (input: unknown) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : (input as { url: string }).url;
+      if (url.endsWith("/.well-known/openid-configuration")) {
+        return new Response(
+          JSON.stringify({
+            issuer: ISSUER,
+            authorization_endpoint: `${ISSUER}/authorize`,
+            token_endpoint: `${ISSUER}/token`,
+            // Loopback HTTP is allowed by the client, but nothing listens here.
+            jwks_uri: "http://127.0.0.1:1/jwks",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ access_token: "a2", token_type: "Bearer", expires_in: 3600, id_token: idToken }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const auth = authWith(store, doFetch);
+    await expect(auth.status()).resolves.toEqual({ signedIn: true, accountId: "account-ada" });
+    await expect(auth.getAccessToken()).resolves.toBeNull();
+    expect(get()).not.toBeNull();
+  });
+
   it("shares one refresh between concurrent callers", async () => {
     let calls = 0;
     const { store } = memoryStore(EXPIRED);
@@ -366,8 +419,31 @@ describe("SafeStorageTokenStore", () => {
     try {
       const file = join(dir, "sync-session.json");
       const backend = fakeSafeStorage(true, "basic_text");
-      await expect(new SafeStorageTokenStore(file, backend).save(SESSION)).rejects.toThrow(/storage_unavailable/);
-      await expect(new SafeStorageTokenStore(file, backend, () => undefined, { allowPlainText: true }).save(SESSION)).resolves.toBeUndefined();
+      await expect(new SafeStorageTokenStore(file, backend, () => undefined, { platform: "linux" }).save(SESSION)).rejects.toThrow(
+        /storage_unavailable/,
+      );
+      await expect(
+        new SafeStorageTokenStore(file, backend, () => undefined, { platform: "linux", allowPlainText: true }).save(SESSION),
+      ).resolves.toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not ask for the Linux-only backend on macOS or Windows", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-sync-token-"));
+    try {
+      const file = join(dir, "sync-session.json");
+      const backend: SafeStorageLike = {
+        isEncryptionAvailable: () => true,
+        encryptString: (text) => Buffer.from(`sealed:${text}`, "utf8"),
+        decryptString: (buffer) => buffer.toString("utf8").slice("sealed:".length),
+        getSelectedStorageBackend: () => {
+          throw new Error("getSelectedStorageBackend is Linux-only and must not be called");
+        },
+      };
+      await expect(new SafeStorageTokenStore(file, backend, () => undefined, { platform: "darwin" }).save(SESSION)).resolves.toBeUndefined();
+      await expect(new SafeStorageTokenStore(file, backend, () => undefined, { platform: "win32" }).save(SESSION)).resolves.toBeUndefined();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
