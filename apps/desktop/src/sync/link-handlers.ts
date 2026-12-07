@@ -167,7 +167,7 @@ export function createLinkHandlers(options: {
     async cancel() {
       cancelled = true;
       if (incoming) await ports.api.cancelLink(incoming.rid, "cancelled").catch(() => undefined);
-      resolveCode?.("000000");
+      settleCancelled();
       onState({ phase: "failed", failure: "cancelled" });
       return { ok: false, failure: "cancelled" };
     },

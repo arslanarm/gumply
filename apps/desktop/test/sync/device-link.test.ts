@@ -189,6 +189,29 @@ describe("new-device link state machine", () => {
     expect(state.calls).toContain("cancel:cancelled");
   });
 
+  it("fails with bad_commitment when the revealed nE is substituted", async () => {
+    const { transport, state } = fakeNewTransport();
+    const originalView = transport.view.bind(transport);
+    transport.view = async () => {
+      const view = await originalView(state.rid);
+      if (view.step === "revealed" && view.nE) {
+        return { ...view, nE: b64(new Uint8Array(32).fill(42)) };
+      }
+      return view;
+    };
+    const result = await runNewDeviceLink({
+      transport,
+      accountId: "account-ada",
+      deviceId: "device-c",
+      accountPublicKey: accountPublic,
+      proveAndWrap: async () => undefined,
+      sleep: async () => undefined,
+    });
+    expect(result).toEqual({ ok: false, failure: "bad_commitment" });
+    expect(state.calls).toContain("nonce");
+    expect(state.calls).toContain("cancel:cancelled");
+  });
+
   it("times out while waiting for the other device", async () => {
     let now = 0;
     const transport = fakeNewTransport().transport;
@@ -308,7 +331,7 @@ describe("existing-device approval state machine", () => {
     const { result } = await existingDeps(fake, "000000");
     expect(result).toEqual({ ok: false, failure: "mismatch" });
     expect(fake.cancellations).toEqual(["mismatch"]);
-    expect(fake.reveals).toBe(0);
+    expect(fake.reveals).toBe(1); // E reveals nE before the person types the code
     expect(fake.payloads).toBe(0);
     expect(linkMessages.en.mismatch).toContain("Nothing was shared");
     expect(linkMessages.ru.mismatch).toContain("Ничего не передано");

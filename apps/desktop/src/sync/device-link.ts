@@ -264,6 +264,8 @@ export async function runExistingDeviceLink(deps: ExistingDeviceDeps): Promise<L
       nE,
     });
     const expected = await linkCode(transcript);
+    // Reveal first: N needs nE to compute the code the person will type on E.
+    await deps.transport.reveal(rid, b64(nE));
     // E must NOT see the code: the person types it from N.
     state("code");
     if (!codeMatches(await deps.readCode(), expected)) {
@@ -271,9 +273,6 @@ export async function runExistingDeviceLink(deps: ExistingDeviceDeps): Promise<L
       deps.onState?.({ phase: "failed", failure: "mismatch", deviceName: deps.deviceName });
       return { ok: false, failure: "mismatch" };
     }
-
-    await deps.transport.reveal(rid, b64(nE));
-    await waitFor({ ...deps, rid }, (next) => next.step === "payload");
     const key = await linkSharedKey({ privateKey: pair.privateKey, peerPublicKey: fromB64(withNonce.pkN), transcript });
     const ct = await sealLinkPayload({
       key,
