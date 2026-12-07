@@ -13,7 +13,7 @@
 import { appendFileSync, createReadStream, createWriteStream, existsSync, fstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
-import { randomBytes } from "node:crypto";
+import { randomBytes, X509Certificate } from "node:crypto";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, Menu, nativeTheme, net, screen, session, shell, webFrameMain, type MenuItemConstructorOptions } from "electron";
@@ -34,7 +34,7 @@ import { isAppDownload, isPrintDownload, pdfName, suggestedName } from "./downlo
 import { describeFlushes, flushAllSaved, flushSaved, NO_ANSWER, unsavedWindowNames, type WindowFlush } from "./flush-report.js";
 import { desktopT, resolveDesktopLanguage } from "./i18n.js";
 import { spellcheckLanguages } from "./spellcheck.js";
-import { classifyNavigation, embedFrameUrl, nestedFrameUrl, userGuideUrl, vaultFileAction, newWindowUrl } from "./urls.js";
+import { appFrameUrl, classifyNavigation, embedFrameUrl, isEmbedFrameName, nestedFrameUrl, userGuideUrl, vaultFileAction, webEmbedFailureKind, newWindowUrl } from "./urls.js";
 import { LogFile, redactForLog } from "./log-file.js";
 import { exitMcp, hasFusermount, MCP_MODE_USAGE, mcpLaunchCommand, mcpModeArgs, mcpTracer, userNamespacesWork, type McpModeArgs } from "./mcp-mode.js";
 import { runMcp } from "../../mcp/src/run.js";
@@ -62,13 +62,37 @@ launchPhase("main-loaded");
 
 // Tests only (spec/web-embeds §4): the local `*.gumply.test` HTTPS fixtures use
 // a self-signed certificate, mapped to loopback by the test's resolver rule.
-// Never set outside the desktop test harness.
+// Trust that one certificate, only under the test env var, never every cert.
+const webEmbedTestCertificate = (() => {
+  if (process.env.GUMPLY_WEB_EMBED_TEST !== "1" || !process.env.GUMPLY_WEB_EMBED_CERT) return null;
+  try {
+    return new X509Certificate(readFileSync(process.env.GUMPLY_WEB_EMBED_CERT)).fingerprint256;
+  } catch {
+    return null;
+  }
+})();
 if (process.env.GUMPLY_WEB_EMBED_TEST === "1") {
-  app.commandLine.appendSwitch("ignore-certificate-errors");
   if (process.env.GUMPLY_WEB_EMBED_RESOLVER) {
     app.commandLine.appendSwitch("host-resolver-rules", process.env.GUMPLY_WEB_EMBED_RESOLVER);
   }
 }
+app.on("certificate-error", (event, _contents, url, _error, certificate, callback) => {
+  if (!webEmbedTestCertificate) return callback(false);
+  let host = "";
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return callback(false);
+  }
+  if (!host.endsWith(".gumply.test")) return callback(false);
+  try {
+    if (new X509Certificate(certificate.data).fingerprint256 !== webEmbedTestCertificate) return callback(false);
+  } catch {
+    return callback(false);
+  }
+  event.preventDefault();
+  callback(true);
+});
 
 const here = dirname(fileURLToPath(import.meta.url));
 /** The built web app, copied next to this bundle by scripts/build.mjs. */
@@ -721,20 +745,6 @@ function navigationScheme(target: string): string {
   return colon > 0 ? target.slice(0, colon).toLowerCase() : "none";
 }
 
-/**
- * A subframe load failure as the page's card kind (spec/web-embeds §2.6):
- * `refused` for XFO/frame-ancestors, `network` for name/connection/certificate
- * failures (and the 30 s timeout, which the page handles), null when ignored.
- * ERR_ABORTED is our own reloads and the user's navigations, so it never flips
- * a card.
- */
-function webEmbedFailureKind(code: number): "refused" | "network" | null {
-  if (code === -27 || code === -30) return "refused"; // ERR_BLOCKED_BY_RESPONSE, ERR_BLOCKED_BY_CSP
-  if ([-105, -106, -102, -101, -118, -7, -21].includes(code)) return "network"; // name/connection/network
-  if (code <= -200 && code >= -219) return "network"; // certificate errors
-  return null; // including -3 ERR_ABORTED
-}
-
 function createWindow({ main }: { main: boolean }): BrowserWindow {
   // Only the main window opens where it was; another opens at the default size, placed by the system.
   const bounds = main ? initialBounds() : {};
@@ -914,15 +924,26 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
     else if (action.kind === "trash-reveal" && vaultPath) revealTrashed(action.trashId);
     return false;
   };
-  // spec/web-embeds §2.4.1: the app window's direct iframe children are embed
-  // frames; anything deeper is the framed site's own frame. The token map is
-  // filled at `frame-created`, before the site's document runs, and keyed by the
-  // stable `frameTreeNodeId` so a later `window.name` change doesn't matter.
+  // spec/web-embeds §2.4.1: a direct child of the main frame is an embed frame
+  // only when the name we gave it at creation is `gumply-embed-<n>`. Other
+  // direct children are the app's own frames (the print srcdoc); deeper frames
+  // are the framed site's own. The map is keyed by the stable
+  // `frameTreeNodeId`, so a later `window.name` change doesn't matter.
   const embedFrameTokens = new Map<number, string>();
-  const isEmbedFrame = (frame: Electron.WebFrameMain) => frame.parent === contents.mainFrame;
+  const isDirectChild = (frame: Electron.WebFrameMain) => frame.parent === contents.mainFrame;
+  const frameDepth = (frame: Electron.WebFrameMain): "embed" | "app-frame" | "nested" => {
+    if (!isDirectChild(frame)) return "nested";
+    return embedFrameTokens.has(frame.frameTreeNodeId) ? "embed" : "app-frame";
+  };
+  const frameAllowed = (frame: Electron.WebFrameMain, url: string): boolean => {
+    const depth = frameDepth(frame);
+    if (depth === "embed") return embedFrameUrl(url, appOrigin());
+    if (depth === "app-frame") return appFrameUrl(url, appOrigin());
+    return nestedFrameUrl(url, appOrigin());
+  };
   contents.on("frame-created", (_event, { frame }) => {
-    if (!frame || !isEmbedFrame(frame)) return;
-    embedFrameTokens.set(frame.frameTreeNodeId, frame.name);
+    if (!frame || !isDirectChild(frame)) return;
+    if (isEmbedFrameName(frame.name)) embedFrameTokens.set(frame.frameTreeNodeId, frame.name);
     // Drop entries for frames that are gone (WebFrameMain has no destroyed event).
     const live = new Set(contents.mainFrame.framesInSubtree.map((child) => child.frameTreeNodeId));
     for (const id of embedFrameTokens.keys()) if (!live.has(id)) embedFrameTokens.delete(id);
@@ -932,12 +953,15 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
     // The main frame keeps its existing `will-navigate` handling; this event
     // also fires for it, so only the subframes are guarded here.
     if (details.isMainFrame || details.isSameDocument) return;
-    if (!details.frame) return;
-    const embed = isEmbedFrame(details.frame);
-    const allowed = embed ? embedFrameUrl(details.url, appOrigin()) : nestedFrameUrl(details.url, appOrigin());
-    if (!allowed) {
+    // Fail closed: a subframe we can't place is one we don't allow.
+    if (!details.frame) {
       details.preventDefault();
-      logLine(`web-embed blocked-navigation depth=${embed ? "embed" : "nested"} scheme=${navigationScheme(details.url)}`);
+      logLine(`web-embed blocked-navigation depth=unknown scheme=${navigationScheme(details.url)}`);
+      return;
+    }
+    if (!frameAllowed(details.frame, details.url)) {
+      details.preventDefault();
+      logLine(`web-embed blocked-navigation depth=${frameDepth(details.frame)} scheme=${navigationScheme(details.url)}`);
     }
   });
   contents.on("will-navigate", (event, url) => {
@@ -948,12 +972,15 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
     // an ordinary https → https redirect inside the embed would otherwise be
     // cancelled and opened in the system browser (spec/web-embeds §2.0, §2.4.1).
     if (!details.isMainFrame) {
-      if (details.isSameDocument || !details.frame) return;
-      const embed = isEmbedFrame(details.frame);
-      const allowed = embed ? embedFrameUrl(details.url, appOrigin()) : nestedFrameUrl(details.url, appOrigin());
-      if (!allowed) {
+      if (details.isSameDocument) return;
+      if (!details.frame) {
         details.preventDefault();
-        logLine(`web-embed blocked-navigation depth=${embed ? "embed" : "nested"} scheme=${navigationScheme(details.url)}`);
+        logLine(`web-embed blocked-navigation depth=unknown scheme=${navigationScheme(details.url)}`);
+        return;
+      }
+      if (!frameAllowed(details.frame, details.url)) {
+        details.preventDefault();
+        logLine(`web-embed blocked-navigation depth=${frameDepth(details.frame)} scheme=${navigationScheme(details.url)}`);
       }
       return;
     }
@@ -967,7 +994,7 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
   contents.on("did-fail-load", (_event, errorCode, _errorDescription, _validatedURL, isMainFrame, frameProcessId, frameRoutingId) => {
     if (isMainFrame) return;
     const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
-    if (!frame || frame.parent !== contents.mainFrame) return;
+    if (!frame || !isDirectChild(frame)) return;
     const token = embedFrameTokens.get(frame.frameTreeNodeId);
     const kind = webEmbedFailureKind(errorCode);
     if (!token || !kind) return;
@@ -992,7 +1019,7 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
     if (!focused || focused === contents.mainFrame) return;
     let frame: Electron.WebFrameMain | null = focused;
     while (frame && frame.parent && frame.parent !== contents.mainFrame) frame = frame.parent;
-    if (!frame || frame.parent !== contents.mainFrame) return;
+    if (!frame || !isDirectChild(frame)) return;
     const token = embedFrameTokens.get(frame.frameTreeNodeId);
     if (!token) return;
     event.preventDefault();
@@ -1643,15 +1670,17 @@ if (mcpMode) {
       !isMainFrame && !!url && embedFrameUrl(url, appOriginNow());
     session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) => {
       if (permission === "fullscreen") return callback(frameMayFullscreen(details.requestingUrl, details.isMainFrame));
-      callback(permission === "clipboard-sanitized-write" && details.isMainFrame);
+      // The app's main frame keeps its clipboard permissions (Paste reads, the
+      // Copy buttons write); frames get none.
+      callback(details.isMainFrame && (permission === "clipboard-sanitized-write" || permission === "clipboard-read"));
     });
-    // Some APIs check first (`navigator.permissions.query`); Electron's default
-    // would grant those, so answer them with the same rule.
+    // Some APIs check first (`navigator.permissions.query`). The app's main
+    // frame keeps Electron's previous answers (Paste's clipboard.read among
+    // them); only frames are restricted, as §2.4.4 requires.
     session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
-      if (permission === "fullscreen") {
-        return frameMayFullscreen(details.requestingUrl ?? requestingOrigin, details.isMainFrame);
-      }
-      return permission === "clipboard-sanitized-write" && details.isMainFrame;
+      if (details.isMainFrame) return true;
+      if (permission === "fullscreen") return frameMayFullscreen(details.requestingUrl ?? requestingOrigin, false);
+      return false;
     });
     // Tests only: never fetch a real dictionary (an unreachable URL; Chromium just keeps the list).
     if (process.env.GUMPLY_SPELLCHECK_DICTIONARY_URL) {

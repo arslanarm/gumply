@@ -306,7 +306,7 @@ function parseAttributes(text: string, from: number, to: number): RawAttribute[]
 interface ScannedWebEmbed {
   /** The line without its trailing newline. */
   line: string;
-  /** The trailing newline as read (`"\n"` or `""`). */
+  /** The trailing newline as read (`"\r\n"`, `"\n"` or `""`). */
   newline: string;
   attrs: RawAttribute[];
   /** The index of the opening tag's closing `>`. */

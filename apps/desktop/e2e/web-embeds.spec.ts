@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,7 @@ import { startWebEmbedFixtures, type WebEmbedFixtures } from './support/web-embe
  * with the attributes the editor will use, and stub the page bridge.
  */
 const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
+const fixtureCert = join(dirname(fileURLToPath(import.meta.url)), 'support', 'web-embed-cert.pem');
 const port = Number(process.env.GUMPLY_DESKTOP_PORT ?? 11020);
 
 test.skip(
@@ -69,6 +71,7 @@ async function launch(): Promise<Page> {
       GUMPLY_SPELLCHECK_DICTIONARY_URL: 'http://127.0.0.1:9/',
       GUMPLY_WEB_EMBED_TEST: '1',
       GUMPLY_WEB_EMBED_RESOLVER: 'MAP nx.gumply.test ~NOTFOUND, MAP *.gumply.test 127.0.0.1',
+      GUMPLY_WEB_EMBED_CERT: fixtureCert,
       GUMPLY_WEB_EMBED_PORT: String(fixtures.port),
     },
   });
@@ -157,6 +160,38 @@ async function recordMainFailures(): Promise<void> {
 const mainFailures = (): Promise<MainFailure[]> =>
   app!.evaluate(() => (globalThis as unknown as { __failures: MainFailure[] }).__failures);
 
+interface NetRecord {
+  url: string;
+  method: string;
+  statusCode: number;
+}
+
+/** Record the app origin's completed requests, as the network stack saw them. */
+async function recordAppRequests(origin: string): Promise<void> {
+  await app!.evaluate(({ session }, filter) => {
+    const g = globalThis as unknown as { __net: NetRecord[] };
+    g.__net = [];
+    session.defaultSession.webRequest.onCompleted({ urls: [filter] }, (details) => {
+      g.__net.push({ url: details.url, method: details.method, statusCode: details.statusCode });
+    });
+  }, `${origin}/*`);
+}
+
+const netRecords = (): Promise<NetRecord[]> =>
+  app!.evaluate(() => (globalThis as unknown as { __net: NetRecord[] }).__net);
+
+/** A port with nothing listening (connection refused = -102). */
+function closedPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const port = (server.address() as import('node:net').AddressInfo).port;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
 test('1. the framed site can never reach the vault API or the app', async () => {
   const page = await launch();
   const origin = await appOrigin();
@@ -164,20 +199,32 @@ test('1. the framed site can never reach the vault API or the app', async () => 
   await mount(page, 'gumply-embed-1', `https://ok.gumply.test:${fixtures.port}/?app=${encodeURIComponent(origin)}`);
   const frame = await waitForFrame(page, 'gumply-embed-1');
 
+  await recordAppRequests(origin);
   const result = await frame.evaluate(async (appOrigin) => {
     const out: Record<string, string> = {};
     try {
-      const res = await fetch(appOrigin + '/api/pages');
+      const res = await fetch(appOrigin + '/api/pages?probe=embed-get', { mode: 'cors' });
       out.get = 'read:' + (await res.text()).length;
     } catch (error) {
       out.get = 'blocked:' + (error as Error).name;
     }
+    // A no-cors POST is sent even cross-origin; it carries a real create body.
     try {
-      const res = await fetch(appOrigin + '/api/pages', { method: 'POST', body: '{}' });
-      out.post = 'status:' + res.status;
+      await fetch(appOrigin + '/api/pages?probe=embed-post', {
+        method: 'POST',
+        mode: 'no-cors',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify({ title: 'pwned' }),
+      });
+      out.post = 'sent';
     } catch (error) {
       out.post = 'blocked:' + (error as Error).name;
     }
+    await new Promise<void>((done) => {
+      const img = new Image();
+      img.onload = img.onerror = () => done();
+      img.src = appOrigin + '/api/files/attachments/probe.png';
+    });
     try {
       out.parentDocument = parent.document.title;
     } catch (error) {
@@ -192,11 +239,29 @@ test('1. the framed site can never reach the vault API or the app', async () => 
   }, origin);
 
   expect(result.get).toContain('blocked');
-  expect(result.post).toContain('blocked');
   expect(result.parentDocument).toContain('blocked');
   expect(result.parentStorage).toContain('blocked');
 
-  // Nothing was created: the app's own list is unchanged.
+  // The network stack's own record, not the page's view: whatever reached the
+  // server from the embed was a 403 (a request the browser refused never
+  // arrives, which is also fine). The no-cors POST must be refused too.
+  // The network stack's own record, not the page's view: the no-cors POST is
+  // sent and the server refuses it with 403. The cors GET and the <img> may be
+  // refused before they leave the browser; if they did go, they are 403 too.
+  await expect
+    .poll(
+      async () =>
+        (await netRecords()).some(
+          (r) => r.url.includes('probe=embed-post') && r.method === 'POST' && r.statusCode === 403,
+        ),
+      { timeout: 10_000 },
+    )
+    .toBe(true);
+  for (const record of (await netRecords()).filter(
+    (r) => r.url.includes('probe=embed-get') || r.url.includes('probe=embed-post') || r.url.includes('/api/files/attachments/probe.png'),
+  )) {
+    expect(record.statusCode, `${record.method} ${record.url}`).toBe(403);
+  }
   const titles = (await page.evaluate(async () => (await (await fetch('/api/pages')).json()) as Array<{ title: string }>)).map((p) => p.title);
   expect(titles).not.toContain('pwned');
 });
@@ -215,9 +280,11 @@ test('2. the embed frame cannot navigate the app or leave to a scheme', async ()
     }, target);
     await page.waitForTimeout(400);
     expect(page.url()).toBe(before);
-    // The frame is not showing the app; a scheme Chromium itself refuses may
-    // show its error page, which is fine.
-    expect(frame.url()).not.toBe(`${origin}/`);
+    // Re-fetch the frame by name: a cross-origin navigation makes the old
+    // handle's URL stale. Not showing the app is what matters; a scheme
+    // Chromium itself refuses may show its error page, which is fine.
+    const current = page.frame({ name: 'gumply-embed-1' })!;
+    expect(current.url()).not.toBe(`${origin}/`);
   }
   expect(await openExternalCalls()).toEqual([]);
 });
@@ -241,10 +308,14 @@ test('3. nested frames: srcdoc works, the app origin is blocked, a child XFO kee
 
   await recordMainFailures();
   await mount(page, 'gumply-embed-3', `https://ok.gumply.test:${fixtures.port}/nested-xfo`);
-  await page.waitForTimeout(1500);
-  // The child's XFO failure reaches `did-fail-load` but its parent is not the
-  // main frame, so the embed is not flipped: the bridge itself is never called.
-  expect((await mainFailures()).some((f) => f.code === -27 && !f.parentIsMain)).toBe(true);
+  // Wait for the child's own XFO failure first; a slow child must not let the
+  // "bridge stayed empty" assertion pass by accident.
+  await expect
+    .poll(async () => (await mainFailures()).some((f) => f.code === -27 && !f.parentIsMain), { timeout: 15_000 })
+    .toBe(true);
+  // Its parent is not the main frame, so the embed is not flipped: the bridge
+  // itself is never called.
+  await page.waitForTimeout(300);
   expect(await events(page)).toEqual([]);
   expect(page.frame({ name: 'gumply-embed-3' })?.url()).toContain('nested-xfo');
 });
@@ -274,11 +345,10 @@ test('5. popups and target=_blank do nothing, from the embed and from a nested f
   await mount(page, 'gumply-embed-2', `https://ok.gumply.test:${fixtures.port}/nested-popup?app=${encodeURIComponent(origin)}`);
   await page.waitForTimeout(1500);
   const child = page.frames().find((f) => f.url().startsWith(`https://ok.gumply.test:${fixtures.port}/?app=`));
-  if (child) {
-    for (const id of ['#popup-files', '#popup-page', '#blank']) {
-      await child.locator(id).click();
-      await page.waitForTimeout(200);
-    }
+  expect(child, 'nested popup child frame').toBeTruthy();
+  for (const id of ['#popup-files', '#popup-page', '#blank']) {
+    await child!.locator(id).click();
+    await page.waitForTimeout(200);
   }
 
   expect(await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(windowsBefore);
@@ -353,6 +423,14 @@ test('10. an unresolvable host shows the failed card and never queries real DNS'
     .poll(async () => (await events(page)).filter((e) => e.type === 'failed' && e.token === 'gumply-embed-1'), { timeout: 15_000 })
     .toEqual([{ type: 'failed', token: 'gumply-embed-1', kind: 'network' }]);
   expect((await mainFailures()).some((f) => f.code === -105 && f.parentIsMain)).toBe(true);
+
+  // Nothing listening on this port: connection refused (-102) is `network` too.
+  const refusedPort = await closedPort();
+  await mount(page, 'gumply-embed-2', `https://ok.gumply.test:${refusedPort}/`);
+  await expect
+    .poll(async () => (await events(page)).filter((e) => e.type === 'failed' && e.token === 'gumply-embed-2'), { timeout: 15_000 })
+    .toEqual([{ type: 'failed', token: 'gumply-embed-2', kind: 'network' }]);
+  expect((await mainFailures()).some((f) => f.code === -102 && f.parentIsMain)).toBe(true);
 });
 
 test('11. Esc leaves a focused embed frame', async () => {
@@ -384,4 +462,28 @@ test('11. Esc leaves a focused embed frame', async () => {
     wc.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
   });
   await expect.poll(async () => (await events(page)).some((e) => e.type === 'leave' && e.token === 'gumply-embed-2')).toBe(true);
+});
+
+test('S5. the app main frame keeps clipboard Paste, Copy link and Copy image', async () => {
+  const page = await launch();
+  // The main frame keeps the clipboard-write answer (Copy link, Copy image).
+  await page.evaluate(async () => {
+    await navigator.clipboard.writeText('WRITTEN-BY-THE-APP');
+    const canvas = document.createElement('canvas');
+    canvas.width = 4;
+    canvas.height = 4;
+    canvas.getContext('2d')!.fillRect(0, 0, 4, 4);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob! })]);
+  });
+
+  // Context-menu Paste uses navigator.clipboard.readText and must still insert.
+  await app!.evaluate(({ clipboard }) => clipboard.writeText('PASTED-FROM-MENU'));
+  const editor = page.getByTestId('editor-content');
+  await editor.getByText('Gumply is a quiet place', { exact: false }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await editor.click({ button: 'right' });
+  await page.getByTestId('context-paste').click();
+  await expect(editor.getByText('PASTED-FROM-MENU')).toBeVisible();
 });

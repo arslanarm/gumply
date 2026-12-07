@@ -70,6 +70,48 @@ export function embedFrameUrl(target: string, appOrigin: string): boolean {
 }
 
 /**
+ * A direct child of the app's main frame is an embed frame only when the name
+ * we set at creation is `gumply-embed-<n>` (spec/web-embeds §2.4.1). Any other
+ * direct child (e.g. the print srcdoc frame) is the app's own frame.
+ */
+export const EMBED_FRAME_NAME = /^gumply-embed-\d+$/;
+
+/** Whether this frame name is one of our embed tokens. */
+export function isEmbedFrameName(name: string): boolean {
+  return EMBED_FRAME_NAME.test(name);
+}
+
+/**
+ * A direct child that is not an embed: the app's own frames (the print
+ * preview's srcdoc). They may only be `about:blank`/`about:srcdoc`, never the app or a
+ * site.
+ */
+export function appFrameUrl(target: string, appOrigin: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(target);
+  } catch {
+    return false;
+  }
+  if (appOrigin && url.origin === appOrigin) return false;
+  return url.protocol === "about:" && (url.href === "about:blank" || url.href === "about:srcdoc");
+}
+
+/**
+ * A subframe load failure as the page's card kind (spec/web-embeds §2.6):
+ * `refused` for XFO/frame-ancestors, `network` for name/connection/certificate
+ * failures (and the 30 s timeout, which the page handles), null when ignored.
+ * ERR_ABORTED is our own reloads and the user's navigations, so it never flips
+ * a card.
+ */
+export function webEmbedFailureKind(code: number): "refused" | "network" | null {
+  if (code === -27 || code === -30) return "refused"; // ERR_BLOCKED_BY_RESPONSE, ERR_BLOCKED_BY_CSP
+  if ([-105, -106, -102, -101, -118, -7, -21].includes(code)) return "network"; // name/connection/network
+  if (code <= -200 && code >= -219) return "network"; // certificate errors
+  return null; // including -3 ERR_ABORTED
+}
+
+/**
  * A nested frame (the framed site's own players, editors, captchas) may also
  * use `about:blank`, `about:srcdoc`, `data:`, and a `blob:` whose inner origin
  * passes `webEmbedUrl` (spec/web-embeds §2.4.1). Everything else is refused:

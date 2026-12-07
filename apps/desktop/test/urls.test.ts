@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyNavigation, embedFrameUrl, nestedFrameUrl, newWindowUrl, userGuideUrl, vaultFileAction } from "../src/urls";
+import { appFrameUrl, classifyNavigation, embedFrameUrl, isEmbedFrameName, nestedFrameUrl, newWindowUrl, userGuideUrl, vaultFileAction, webEmbedFailureKind } from "../src/urls";
 
 const origin = "http://127.0.0.1:43123";
 
@@ -33,6 +33,31 @@ describe("desktop navigation policy (D26)", () => {
     for (const bad of ["/api/files/..%2Fsecret", "/api/files/a%2F..%2F..%2Fb", "/api/files/.gumply/x", "/api/files/%2Fetc%2Fpasswd", "/api/files/", "/api/files/%E0%A4%A"]) {
       expect(classifyNavigation(`${origin}${bad}`, origin), bad).toEqual({ kind: "ignore" });
     }
+  });
+});
+
+describe("web embed frame kinds (spec/web-embeds §2.4.1)", () => {
+  it("recognises only our own embed token names", () => {
+    expect(isEmbedFrameName("gumply-embed-1")).toBe(true);
+    expect(isEmbedFrameName("gumply-embed-42")).toBe(true);
+    for (const name of ["", "gumply-embed-", "gumply-embed-x", "x-gumply-embed-1", "gumply-embed-1-x", "embed-1"]) {
+      expect(isEmbedFrameName(name), name).toBe(false);
+    }
+  });
+
+  it("lets the app's own direct frames use only about:blank and about:srcdoc", () => {
+    expect(appFrameUrl("about:blank", origin)).toBe(true);
+    expect(appFrameUrl("about:srcdoc", origin)).toBe(true);
+    for (const url of [`${origin}/`, "https://example.com/", "data:text/html,x", "http://127.0.0.1/", "about:other", "file:///etc/passwd"]) {
+      expect(appFrameUrl(url, origin), url).toBe(false);
+    }
+  });
+
+  it("maps subframe failure codes to the card kind", () => {
+    expect(webEmbedFailureKind(-27)).toBe("refused");
+    expect(webEmbedFailureKind(-30)).toBe("refused");
+    for (const code of [-105, -102, -201]) expect(webEmbedFailureKind(code), String(code)).toBe("network");
+    for (const code of [-3, -20]) expect(webEmbedFailureKind(code), String(code)).toBeNull();
   });
 });
 
