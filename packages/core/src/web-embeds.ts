@@ -318,10 +318,10 @@ interface ScannedWebEmbed {
 
 /** The exact-form check of §1.1, with positions for the writers. */
 function scanWebEmbed(source: string): ScannedWebEmbed | null {
-  const newline = source.endsWith("\n") ? "\n" : "";
-  const line = newline ? source.slice(0, -1) : source;
-  // §1.1: the element is on one line. A newline or carriage return inside it
-  // (beyond the one trailing newline) means it isn't the exact form.
+  // Keep a CRLF file's own line ending (format §2.3); anything else that is
+  // still a CR or LF means the element spans more than one line.
+  const newline = source.endsWith("\r\n") ? "\r\n" : source.endsWith("\n") ? "\n" : "";
+  const line = newline ? source.slice(0, -newline.length) : source;
   if (/[\r\n]/.test(line)) return null;
 
   let start = 0;

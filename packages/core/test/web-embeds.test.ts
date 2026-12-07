@@ -234,6 +234,16 @@ describe("readWebEmbed: the exact line form (§1.1)", () => {
     expect(readWebEmbed('<iframe\nsrc="https://example.com"></iframe>')).toBeNull();
     expect(readWebEmbed('<iframe src="https://example.com"\n></iframe>')).toBeNull();
     expect(readWebEmbed('<iframe src="https://example.com"></iframe>\n\n')).toBeNull();
+    expect(readWebEmbed('<iframe src="https://example.com"></iframe>\r')).toBeNull();
+    expect(readWebEmbed('<iframe\r\nsrc="https://example.com"></iframe>')).toBeNull();
+  });
+
+  it("reads a CRLF line and keeps its line ending", () => {
+    const source = '<iframe src="https://example.com" height="400"></iframe>\r\n';
+    const embed = readWebEmbed(source);
+    expect(embed?.source).toBe(source);
+    expect(embed?.src).toBe("https://example.com");
+    expect(embed?.height).toBe(400);
   });
 
   it("handles a > inside an attribute value", () => {
@@ -300,6 +310,16 @@ describe("writers (§1.1)", () => {
     );
     expect(resizeWebEmbed(`<iframe src="https://example.com"></iframe>\n`, 480)).toBe(
       `<iframe src="https://example.com" height="480"></iframe>\n`,
+    );
+  });
+
+  it("keeps a CRLF line ending on resize and src edits", () => {
+    const source = '<iframe src="https://a.com" height="400"></iframe>\r\n';
+    expect(resizeWebEmbed(source, 600)).toBe(
+      '<iframe src="https://a.com" height="600"></iframe>\r\n',
+    );
+    expect(setWebEmbedSrc(source, "https://b.com")).toBe(
+      '<iframe src="https://b.com/" height="400"></iframe>\r\n',
     );
   });
 
