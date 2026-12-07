@@ -118,6 +118,25 @@ export {
 } from "./links.js";
 
 export { parseEmbeds } from "./embeds.js";
+export {
+  allowsWebEmbed,
+  clampWebEmbedHeight,
+  decodeHtmlEntities,
+  formatWebEmbed,
+  isLocalHostname,
+  readWebEmbed,
+  resizeWebEmbed,
+  setWebEmbedSrc,
+  webEmbedUrl,
+  webPageUrl,
+  WEB_EMBED_DEFAULT_HEIGHT,
+  WEB_EMBED_MAX_HEIGHT,
+  WEB_EMBED_MIN_HEIGHT,
+  WEB_PAGE_KEY,
+  type WebEmbed,
+  type WebEmbedAddress,
+  type WebEmbedRefusal,
+} from "./web-embeds.js";
 export { expandGraphLinks, indexGraphLinks, type IndexedGraphData } from "./graph-links.js";
 export { linkSnippet, markdownLinks, plainText, type MarkdownLink } from "./plain-text.js";
 export { findFolded, findFoldedRanges, foldAccents, startsAtWord, type FoldedRange } from "./search-fold.js";
