@@ -242,9 +242,6 @@ test('1. the framed site can never reach the vault API or the app', async () => 
   expect(result.parentDocument).toContain('blocked');
   expect(result.parentStorage).toContain('blocked');
 
-  // The network stack's own record, not the page's view: whatever reached the
-  // server from the embed was a 403 (a request the browser refused never
-  // arrives, which is also fine). The no-cors POST must be refused too.
   // The network stack's own record, not the page's view: the no-cors POST is
   // sent and the server refuses it with 403. The cors GET and the <img> may be
   // refused before they leave the browser; if they did go, they are 403 too.

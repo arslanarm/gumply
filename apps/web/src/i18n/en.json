@@ -395,7 +395,43 @@
     "noMatch": "No templates match “{{query}}”",
     "loadFailed": "Couldn't load the templates."
   },
+  "webEmbed": {
+    "urlPlaceholder": "Paste a link to a web page (https://…)",
+    "pasteLink": "Link",
+    "pasteEmbed": "Embed",
+    "turnInto": "Web page",
+    "turnIntoLink": "Turn into link",
+    "title": "Web page: {host}",
+    "reload": "Reload",
+    "openInBrowser": "Open in browser",
+    "editLink": "Edit link",
+    "copyLink": "Copy link",
+    "refused": "This site can't be shown inside Gumply.",
+    "refusedWhy": "The site doesn't allow it.",
+    "httpsOnly": "Only https:// addresses can be shown inside Gumply.",
+    "localRefused": "Local addresses can't be shown inside Gumply.",
+    "failed": "This page didn't load.",
+    "failedWhy": "Check your internet connection.",
+    "retry": "Try again",
+    "resize": "Change the web page's height",
+    "leaveHintEsc": "Press Esc to leave the web page",
+    "leaveHintTab": "Press Tab to leave the web page"
+  },
+  "webPage": {
+    "new": "New website page",
+    "urlPrompt": "Website address (https://…)",
+    "show": "Show a website on this page",
+    "showNormal": "Show as a normal page",
+    "modeWebsite": "Website",
+    "modeNotes": "Notes",
+    "property": "Website"
+  },
   "slash": {
+    "webPage": {
+      "title": "Web page",
+      "hint": "Show a website inside this page",
+      "keywords": "embed iframe web page"
+    },
     "heading1": {
       "title": "Heading 1",
       "hint": "Big section heading",
@@ -1022,6 +1058,8 @@
     "openLogs": "Open logs"
   },
   "settings": {
+    "webEmbeds": "Show web pages inside notes",
+    "webEmbedsHint": "When off, embedded web pages show as links and nothing is loaded.",
     "theme": {
       "label": "Theme: {{name}}",
       "system": "System",
