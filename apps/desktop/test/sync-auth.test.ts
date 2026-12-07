@@ -1,0 +1,375 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  SyncAuth,
+  assertCallbackState,
+  assertIdTokenNonce,
+  buildAuthorizeUrl,
+  codeChallengeS256,
+  createPkce,
+  discover,
+  sameSecret,
+  startLoopback,
+  type StoredSession,
+  type TokenStore,
+} from "../src/sync-auth.js";
+import { SafeStorageTokenStore, type SafeStorageLike } from "../src/sync-token-store.js";
+
+const SESSION: StoredSession = {
+  issuer: "https://auth.example",
+  clientId: "gumply-desktop",
+  accountId: "account-ada",
+  accessToken: "access-token-value-that-must-not-be-plain",
+  refreshToken: "refresh-token-value",
+  idToken: "id-token-value",
+  expiresAt: 1_900_000_000_000,
+};
+
+function fakeSafeStorage(available = true, backend = "gnome_libsecret"): SafeStorageLike {
+  return {
+    isEncryptionAvailable: () => available,
+    getSelectedStorageBackend: () => backend,
+    encryptString: (text) => Buffer.from(`sealed:${text}`, "utf8"),
+    decryptString: (buffer) => {
+      const text = buffer.toString("utf8");
+      if (!text.startsWith("sealed:")) throw new Error("bad ciphertext");
+      return text.slice("sealed:".length);
+    },
+  };
+}
+
+describe("PKCE", () => {
+  it("matches the RFC 7636 S256 example", () => {
+    expect(codeChallengeS256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")).toBe(
+      "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    );
+  });
+
+  it("generates a 43-character verifier and its matching challenge", () => {
+    const pkce = createPkce();
+    expect(pkce.verifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(pkce.challenge).toBe(codeChallengeS256(pkce.verifier));
+    expect(createPkce().verifier).not.toBe(pkce.verifier);
+  });
+});
+
+describe("state and nonce", () => {
+  it("refuses a state mismatch", () => {
+    expect(() => assertCallbackState("expected", "other")).toThrow(/state_mismatch/);
+    expect(() => assertCallbackState("expected", undefined)).toThrow(/state_mismatch/);
+    expect(() => assertCallbackState("expected", "expected")).not.toThrow();
+    expect(sameSecret("a", "a")).toBe(true);
+    expect(sameSecret("a", "b")).toBe(false);
+  });
+
+  it("refuses a nonce mismatch", () => {
+    expect(() => assertIdTokenNonce("nonce-1", "nonce-2")).toThrow(/nonce_mismatch/);
+    expect(() => assertIdTokenNonce("nonce-1", undefined)).toThrow(/nonce_mismatch/);
+    expect(() => assertIdTokenNonce("nonce-1", "nonce-1")).not.toThrow();
+  });
+
+  it("builds an authorize URL with PKCE, state, nonce and the loopback redirect", () => {
+    const url = new URL(
+      buildAuthorizeUrl("https://auth.example/authorize", {
+        clientId: "gumply-desktop",
+        redirectUri: "http://127.0.0.1:49152/callback",
+        scopes: ["openid", "offline_access"],
+        state: "the-state",
+        nonce: "the-nonce",
+        codeChallenge: "the-challenge",
+      }),
+    );
+    expect(url.origin + url.pathname).toBe("https://auth.example/authorize");
+    expect(url.searchParams.get("response_type")).toBe("code");
+    expect(url.searchParams.get("client_id")).toBe("gumply-desktop");
+    expect(url.searchParams.get("redirect_uri")).toBe("http://127.0.0.1:49152/callback");
+    expect(url.searchParams.get("scope")).toBe("openid offline_access");
+    expect(url.searchParams.get("prompt")).toBe("consent");
+    expect(url.searchParams.get("state")).toBe("the-state");
+    expect(url.searchParams.get("nonce")).toBe("the-nonce");
+    expect(url.searchParams.get("code_challenge")).toBe("the-challenge");
+    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+  });
+});
+
+describe("loopback listener", () => {
+  it("takes one callback on 127.0.0.1 and closes", async () => {
+    const loopback = await startLoopback();
+    try {
+      expect(loopback.redirectUri).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+      const response = await fetch(`${loopback.redirectUri}?code=abc&state=xyz`);
+      expect(response.status).toBe(200);
+      await expect(loopback.waitForCallback()).resolves.toEqual({ code: "abc", state: "xyz", error: undefined });
+    } finally {
+      await loopback.close();
+    }
+  });
+
+  it("reports an authorization error from the callback", async () => {
+    const loopback = await startLoopback();
+    try {
+      await fetch(`${loopback.redirectUri}?error=access_denied&state=xyz`);
+      await expect(loopback.waitForCallback()).resolves.toMatchObject({ error: "access_denied", state: "xyz" });
+    } finally {
+      await loopback.close();
+    }
+  });
+
+  it("answers 400 to a wrong state and keeps waiting for the real callback", async () => {
+    const loopback = await startLoopback("/callback", "expected-state");
+    try {
+      const waiting = loopback.waitForCallback();
+      const stray = await fetch(`${loopback.redirectUri}?code=stray&state=wrong`);
+      expect(stray.status).toBe(400);
+      const real = await fetch(`${loopback.redirectUri}?code=real&state=expected-state`);
+      expect(real.status).toBe(200);
+      await expect(waiting).resolves.toMatchObject({ code: "real", state: "expected-state" });
+    } finally {
+      await loopback.close();
+    }
+  });
+});
+
+describe("issuer validation", () => {
+  const ISSUER = "https://auth.example";
+  function discovery(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      issuer: ISSUER,
+      authorization_endpoint: `${ISSUER}/authorize`,
+      token_endpoint: `${ISSUER}/token`,
+      jwks_uri: `${ISSUER}/jwks`,
+      ...overrides,
+    };
+  }
+  function discoveryFetch(body: unknown): typeof fetch {
+    return (async () => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+  }
+
+  it("refuses a non-loopback http issuer", () => {
+    expect(
+      () =>
+        new SyncAuth({
+          issuer: "http://auth.example",
+          clientId: "c",
+          openExternal: () => undefined,
+          store: { load: async () => null, save: async () => undefined, clear: async () => undefined },
+        }),
+    ).toThrow(/insecure_issuer/);
+  });
+
+  it("compares the issuer exactly, not with a stripped trailing slash", async () => {
+    await expect(discover(ISSUER, discoveryFetch(discovery({ issuer: `${ISSUER}/` })))).rejects.toThrow(/issuer_mismatch/);
+  });
+
+  it("refuses a plain-http endpoint on a non-loopback host", async () => {
+    await expect(
+      discover(ISSUER, discoveryFetch(discovery({ token_endpoint: "http://evil.example/token" }))),
+    ).rejects.toThrow(/bad_discovery/);
+  });
+
+  it("allows http for a loopback issuer", async () => {
+    const loopback = "http://127.0.0.1:9";
+    const body = {
+      issuer: loopback,
+      authorization_endpoint: `${loopback}/authorize`,
+      token_endpoint: `${loopback}/token`,
+      jwks_uri: `${loopback}/jwks`,
+    };
+    await expect(discover(loopback, discoveryFetch(body))).resolves.toMatchObject({ tokenEndpoint: `${loopback}/token` });
+  });
+});
+
+describe("session refresh", () => {
+  const ISSUER = "https://auth.example";
+  const NOW = 1_700_000_000_000;
+  const EXPIRED: StoredSession = { ...SESSION, issuer: ISSUER, expiresAt: NOW - 1_000, refreshToken: "refresh-1" };
+
+  function discoveryFetch(token: () => Promise<Response> | Response): typeof fetch {
+    return (async (input: unknown) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : (input as { url: string }).url;
+      if (url.endsWith("/.well-known/openid-configuration")) {
+        return new Response(
+          JSON.stringify({
+            issuer: ISSUER,
+            authorization_endpoint: `${ISSUER}/authorize`,
+            token_endpoint: `${ISSUER}/token`,
+            jwks_uri: `${ISSUER}/jwks`,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return token();
+    }) as unknown as typeof fetch;
+  }
+
+  function authWith(store: TokenStore, doFetch: typeof fetch): SyncAuth {
+    return new SyncAuth({
+      issuer: ISSUER,
+      clientId: "gumply-desktop",
+      openExternal: () => undefined,
+      store,
+      fetch: doFetch,
+      now: () => NOW,
+      callbackTimeoutMs: 1_000,
+    });
+  }
+
+  function memoryStore(session: StoredSession): { store: TokenStore; get: () => StoredSession | null } {
+    let current: StoredSession | null = session;
+    return {
+      store: {
+        load: async () => current,
+        save: async (next) => {
+          current = next;
+        },
+        clear: async () => {
+          current = null;
+        },
+      },
+      get: () => current,
+    };
+  }
+
+  it("keeps the session when the network is down (never signs out offline)", async () => {
+    const { store, get } = memoryStore(EXPIRED);
+    const auth = authWith(store, discoveryFetch(() => {
+      throw new TypeError("fetch failed");
+    }));
+    await expect(auth.status()).resolves.toEqual({ signedIn: true, accountId: "account-ada" });
+    await expect(auth.getAccessToken()).resolves.toBeNull();
+    expect(get()).not.toBeNull();
+  });
+
+  it("keeps the session on a 5xx refresh", async () => {
+    const { store, get } = memoryStore(EXPIRED);
+    const auth = authWith(store, discoveryFetch(() => new Response("{}", { status: 503 })));
+    await expect(auth.status()).resolves.toEqual({ signedIn: true, accountId: "account-ada" });
+    await expect(auth.getAccessToken()).resolves.toBeNull();
+    expect(get()).not.toBeNull();
+  });
+
+  it("clears the session on invalid_grant", async () => {
+    const { store, get } = memoryStore(EXPIRED);
+    const auth = authWith(
+      store,
+      discoveryFetch(
+        () =>
+          new Response(JSON.stringify({ error: "invalid_grant" }), {
+            status: 400,
+            headers: { "content-type": "application/json" },
+          }),
+      ),
+    );
+    await expect(auth.status()).resolves.toEqual({ signedIn: false });
+    expect(get()).toBeNull();
+  });
+
+  it("clears the session on a 401 refresh", async () => {
+    const { store, get } = memoryStore(EXPIRED);
+    const auth = authWith(store, discoveryFetch(() => new Response("{}", { status: 401 })));
+    await expect(auth.status()).resolves.toEqual({ signedIn: false });
+    expect(get()).toBeNull();
+  });
+
+  it("accepts a refresh response without an id_token", async () => {
+    const { store, get } = memoryStore(EXPIRED);
+    const auth = authWith(
+      store,
+      discoveryFetch(
+        () =>
+          new Response(JSON.stringify({ access_token: "new-token", token_type: "Bearer", expires_in: 3600 }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+      ),
+    );
+    await expect(auth.getAccessToken()).resolves.toBe("new-token");
+    await expect(auth.status()).resolves.toEqual({ signedIn: true, accountId: "account-ada" });
+    expect(get()?.accessToken).toBe("new-token");
+  });
+
+  it("shares one refresh between concurrent callers", async () => {
+    let calls = 0;
+    const { store } = memoryStore(EXPIRED);
+    const auth = authWith(
+      store,
+      discoveryFetch(async () => {
+        calls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return new Response(JSON.stringify({ access_token: "shared-token", token_type: "Bearer", expires_in: 3600 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+    const [a, b] = await Promise.all([auth.getAccessToken(), auth.getAccessToken()]);
+    expect([a, b]).toEqual(["shared-token", "shared-token"]);
+    expect(calls).toBe(1);
+  });
+});
+
+describe("SafeStorageTokenStore", () => {
+  it("round-trips a session and never writes a token in clear", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-sync-token-"));
+    try {
+      const file = join(dir, "sync-session.json");
+      const store = new SafeStorageTokenStore(file, fakeSafeStorage());
+
+      await store.save(SESSION);
+      expect(await store.load()).toEqual(SESSION);
+
+      const raw = await readFile(file, "utf8");
+      expect(raw).not.toContain(SESSION.accessToken);
+      expect(raw).not.toContain(SESSION.refreshToken);
+
+      await store.clear();
+      expect(await store.load()).toBeNull();
+      await expect(store.clear()).resolves.toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("treats an undecryptable file as no session", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-sync-token-"));
+    try {
+      const file = join(dir, "sync-session.json");
+      const store = new SafeStorageTokenStore(file, fakeSafeStorage());
+      await store.save(SESSION);
+
+      const broken = new SafeStorageTokenStore(file, {
+        ...fakeSafeStorage(),
+        decryptString: () => {
+          throw new Error("wrong key");
+        },
+      });
+      await expect(broken.load()).resolves.toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to save when the OS store is unavailable", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-sync-token-"));
+    try {
+      const store = new SafeStorageTokenStore(join(dir, "sync-session.json"), fakeSafeStorage(false));
+      await expect(store.save(SESSION)).rejects.toThrow(/unavailable/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses Linux's basic_text fallback unless plain text is explicitly allowed", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-sync-token-"));
+    try {
+      const file = join(dir, "sync-session.json");
+      const backend = fakeSafeStorage(true, "basic_text");
+      await expect(new SafeStorageTokenStore(file, backend).save(SESSION)).rejects.toThrow(/storage_unavailable/);
+      await expect(new SafeStorageTokenStore(file, backend, () => undefined, { allowPlainText: true }).save(SESSION)).resolves.toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
