@@ -461,7 +461,7 @@ test('11. Esc leaves a focused embed frame', async () => {
   await expect.poll(async () => (await events(page)).some((e) => e.type === 'leave' && e.token === 'gumply-embed-2')).toBe(true);
 });
 
-test('S5. the app main frame keeps native Paste, Copy link and Copy image', async () => {
+test('S5. the app main frame keeps Copy link and Copy image; context-menu Paste stays blocked', async () => {
   const page = await launch();
 
   // Copy link / Copy image: the web context menu writes through
@@ -476,13 +476,17 @@ test('S5. the app main frame keeps native Paste, Copy link and Copy image', asyn
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob! })]);
   });
 
-  // Paste: the native path (the application menu's role), which does not use
-  // navigator.clipboard and must behave as on 05d6b78f.
-  await page.evaluate(() => navigator.clipboard.writeText('PASTED-NATIVE'));
+  // Context-menu Paste reads through navigator.clipboard, which the app's
+  // request handler denies: it shows the pasteBlocked notice and inserts
+  // nothing (the 1.0 behaviour confirmed for #vwvxk35x; the native Edit →
+  // Paste path is separate).
+  await page.evaluate(() => navigator.clipboard.writeText('PASTED-FROM-MENU'));
   const editor = page.getByTestId('editor-content');
   await editor.getByText('Gumply is a quiet place', { exact: false }).click();
   await page.keyboard.press('End');
   await page.keyboard.press('Enter');
-  await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.paste());
-  await expect(editor.getByText('PASTED-NATIVE')).toBeVisible();
+  await editor.click({ button: 'right' });
+  await page.getByTestId('context-paste').click();
+  await expect(page.getByRole('alert').filter({ hasText: 'blocked reading the clipboard' })).toBeVisible();
+  await expect(editor.getByText('PASTED-FROM-MENU')).toHaveCount(0);
 });
