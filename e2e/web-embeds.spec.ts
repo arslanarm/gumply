@@ -1,5 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type { Browser } from '@playwright/test';
 import { expect, test } from './fixtures';
 import { E2E_VAULT } from './support/env';
 import { expectPageTitle } from './support/ui';
@@ -98,4 +100,57 @@ test('a pasted URL stays a link and offers Embed; Embed replaces it', async ({ p
   const text = await fs.readFile(path.join(E2E_VAULT, 'Paste.md'), 'utf8');
   expect(text).toContain(`<iframe src="${URL}" width="100%" height="400"></iframe>`);
   expect(text).not.toContain('](https://web-embed.invalid/page)');
+});
+
+
+test('search finds the embed by its URL', async ({ page, vault }) => {
+  await vault.seed([{ title: 'Linkable', content: `<iframe src="${URL}/deep/page"></iframe>\n` }]);
+  await page.goto('/');
+  const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
+  await page.keyboard.press(`${MOD}+k`);
+  const input = page.getByTestId('quick-switcher-input');
+  await expect(input).toBeFocused();
+  await page.keyboard.type('web-embed.invalid');
+  const row = page.getByTestId('search-result-Linkable');
+  await expect(row).toBeVisible();
+});
+
+test('Tab leaves the embed frame', async ({ page, vault }) => {
+  await vault.seed([{ title: 'Tabs', content: `<iframe src="${URL}"></iframe>\n` }]);
+  await page.goto('/#/Tabs');
+  await expectPageTitle(page, 'Tabs');
+  const frame = page.getByTestId('web-embed').locator('iframe');
+  await frame.focus();
+  await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe('IFRAME');
+  await page.keyboard.press('Tab');
+  await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).not.toBe('IFRAME');
+});
+
+async function openOffline(browser: Browser, file: string) {
+  const context = await browser.newContext({ offline: true });
+  await context.route(/^(?!file:)/, (route) => route.abort());
+  const viewer = await context.newPage();
+  await viewer.goto(pathToFileURL(file).href);
+  return { context, viewer };
+}
+
+test('the HTML export has the link card and no iframe', async ({ page, browser, vault }) => {
+  await vault.seed([{ title: 'Export site', content: `<iframe src="${URL}"></iframe>\n` }]);
+  await page.goto('/#/Export%20site');
+  await expectPageTitle(page, 'Export site');
+  await page.getByTestId('page-menu-button-Export site').click();
+  await page.getByTestId('export-html-Export site').click();
+  await expect(page.getByTestId('export-dialog')).toBeVisible();
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('export-confirm').click()]);
+  const target = test.info().outputPath('Export site.html');
+  await download.saveAs(target);
+  const { context, viewer } = await openOffline(browser, target);
+  try {
+    const card = viewer.locator('.export-body .web-embed, .web-embed').first();
+    await expect(card).toBeVisible();
+    await expect(card.locator('a')).toHaveAttribute('href', URL);
+    await expect(viewer.locator('iframe')).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
 });
