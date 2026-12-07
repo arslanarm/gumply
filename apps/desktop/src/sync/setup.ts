@@ -396,6 +396,15 @@ export class SyncSetup {
     await this.client.putDeviceWrapping(material.deviceId, toBase64(wrapped));
   }
 
+  /** C5: transport details for the relay event subscription. */
+  linkConnection(): { baseUrl: () => string; getAccessToken: () => Promise<string | null>; getDeviceSession: () => Promise<string> } {
+    return {
+      baseUrl: () => this.options.baseUrl(),
+      getAccessToken: () => this.options.auth.getAccessToken(),
+      getDeviceSession: () => this.getDeviceSession(false),
+    };
+  }
+
   private getDeviceSession(force: boolean): Promise<string> {
     this.sessionInFlight ??= this.openSession(force).finally(() => {
       this.sessionInFlight = null;
