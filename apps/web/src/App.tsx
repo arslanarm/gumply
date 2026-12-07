@@ -118,6 +118,7 @@ import { pageLeaveTracker } from "./lib/page-leave.js";
 import { McpSettingsDialog } from "./components/McpSettingsDialog.js";
 import { UpdateNotice, updateNoticeKey } from "./components/UpdateNotice.js";
 import { UpdatesDialog, useDesktopUpdates } from "./components/UpdatesDialog.js";
+import { SyncDialog, useDesktopSync } from "./components/SyncDialog.js";
 import { NotionImportDialog } from "./components/NotionImportDialog.js";
 
 type ListStatus = "loading" | "ready" | "error";
@@ -261,6 +262,7 @@ export function App() {
   /** A3: Settings → AI apps (MCP). */
   const [mcpOpen, setMcpOpen] = useState(false);
   const [updatesOpen, setUpdatesOpen] = useState(false);
+  const [syncOpen, setSyncOpen] = useState(false);
   /** B4: "Import from Notion…" is open, importing into this page or folder by default (null: the top level). */
   const [notionImport, setNotionImport] = useState<{ target: PageMeta | null } | null>(null);
   /** G2: the page "Export as PDF…" was picked for. */
@@ -349,6 +351,8 @@ export function App() {
   const [desktop, setDesktop] = useState(false);
   // spec/auto-update: the desktop app's update state (null in the browser).
   const [updates, setUpdates] = useDesktopUpdates(desktop);
+  // C3 (dev flag): first-device setup and Settings → Devices.
+  const [sync, setSync] = useDesktopSync(desktop);
   /** The update notice's "Later": hides that `version:status` until the next start. */
   const [hiddenUpdate, setHiddenUpdate] = useState<string | null>(null);
   const [lastPageId, setLastPageId] = useState<PageId | null>(null);
@@ -3025,6 +3029,14 @@ export function App() {
           onOpenMcp={() => setMcpOpen(true)}
           onOpenHistory={() => setHistorySettingsOpen(true)}
           {...(updates ? { onOpenUpdates: () => setUpdatesOpen(true) } : {})}
+          {...(sync
+            ? {
+                onOpenSync: () => {
+                  setSyncOpen(true);
+                  void api.desktopSync().then(setSync, () => setSyncOpen(false));
+                },
+              }
+            : {})}
           startupPage={{
             title: startupPageId ? (pages.find((item) => item.id === startupPageId)?.title ?? null) : null,
             // #chbpc9yb: chosen, but no longer in the vault (deleted, or renamed where we couldn't follow).
@@ -3693,6 +3705,8 @@ export function App() {
       ) : null}
 
       {updatesOpen && updates ? <UpdatesDialog state={updates} onChange={setUpdates} onClose={() => setUpdatesOpen(false)} /> : null}
+
+      {syncOpen && sync ? <SyncDialog state={sync} onChange={setSync} onClose={() => setSyncOpen(false)} /> : null}
 
       {shortcutsOpen ? <ShortcutsDialog onClose={() => setShortcutsOpen(false)} /> : null}
 

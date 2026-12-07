@@ -1092,6 +1092,36 @@
       "pendingRunning": "Update ready, will install when Gumply and AI apps using it are closed.",
       "privacy": "Checks ask GitHub for the latest release. GitHub sees your IP address; nothing else is sent."
     },
+    "sync": {
+      "open": "Sync…",
+      "title": "Sync",
+      "signedOut": "Not signed in.",
+      "signIn": "Sign in",
+      "signingIn": "Waiting for the browser…",
+      "needsSetup": "This device isn't set up for sync yet.",
+      "setUp": "Set up this device",
+      "settingUp": "Setting up…",
+      "needsRecovery": "This account is already set up on another device. Add this device with the recovery key.",
+      "account": "Account",
+      "signOut": "Sign out",
+      "error": "Something went wrong. Try again.",
+      "recovery": {
+        "title": "Your recovery key",
+        "warning": "If you lose every device and this recovery key, nobody — including us — can decrypt the data on the server. The vault folders on your disks are unaffected.",
+        "instruction": "Write these 12 words down or keep them in your password manager. They are shown only once.",
+        "qrAlt": "QR code of the 12 recovery words",
+        "confirmHint": "Type word #{{a}} and word #{{b}} to confirm.",
+        "confirm": "Confirm",
+        "mismatch": "Those words don't match. Check them and try again."
+      },
+      "devices": {
+        "title": "Devices",
+        "thisDevice": "This device",
+        "revoke": "Revoke",
+        "revoking": "Revoking…",
+        "empty": "No devices."
+      }
+    },
     "appearance": "Appearance",
     "font": {
       "title": "Font",
@@ -2270,6 +2300,7 @@
       "aiApps": "AI apps…",
       "versionHistory": "Version history settings…",
       "updates": "Check for updates…",
+      "sync": "Sync…",
       "open": "Open Settings"
     },
     "board": {

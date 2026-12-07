@@ -453,7 +453,6 @@ async function openVault(path: string): Promise<void> {
     throw error;
   });
   launchPhase("server-started");
-  syncBaseUrl = server.url;
   logLine(`server listening on 127.0.0.1:${new URL(server.url).port}`);
   persist(withOpenedVault(settings, target));
   buildMenu();
@@ -765,13 +764,17 @@ function navigationScheme(target: string): string {
  * desktop e2e (the renderer has no preload and cannot reach it).
  */
 let desktopSync: SyncSetup | null = null;
-let syncBaseUrl = "";
 
 function setUpSyncAuth(): void {
   if (!isDev || process.env.GUMPLY_SYNC_DEV !== "1") return;
   const issuer = process.env.GUMPLY_SYNC_ISSUER;
   if (!issuer) {
     logLine("sync-auth: disabled (GUMPLY_SYNC_ISSUER is unset)");
+    return;
+  }
+  const apiUrl = process.env.GUMPLY_SYNC_API_URL;
+  if (!apiUrl) {
+    logLine("sync-auth: disabled (GUMPLY_SYNC_API_URL is unset)");
     return;
   }
   const clientId = process.env.GUMPLY_SYNC_CLIENT_ID ?? "gumply-desktop";
@@ -802,7 +805,7 @@ function setUpSyncAuth(): void {
     auth,
     keys,
     deviceName,
-    baseUrl: () => syncBaseUrl,
+    baseUrl: () => apiUrl,
     log: (code) => logLine(`sync-setup: ${code}`),
   });
   (globalThis as { __gumplySync?: unknown }).__gumplySync = {
