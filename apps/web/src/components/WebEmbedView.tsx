@@ -12,6 +12,7 @@ import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useT } from "../i18n/index.js";
 import { resizedWebEmbed, type WebEmbedAttrs } from "../editor/web-embed/markdown.js";
+import { useWebEmbedsShown } from "../lib/web-embeds.js";
 
 type Failure = "refused" | "network";
 
@@ -55,6 +56,7 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
   const refused = address instanceof URL ? null : address.refused;
   const host = hostOf(src);
   const readOnly = !editor.isEditable;
+  const webShown = useWebEmbedsShown();
 
   const attrs = (): WebEmbedAttrs => ({
     src,
@@ -161,6 +163,14 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
         <div className="web-embed-card web-embed-link">
           <a href={src} target="_blank" rel="noreferrer">{host}</a>
           <span className="web-embed-url">{src}</span>
+        </div>
+      ) : !webShown ? (
+        <div className="web-embed-card web-embed-link" data-testid="web-embed-off">
+          <span>{host}</span>
+          <span className="web-embed-url">{src}</span>
+          <div className="web-embed-card-buttons">
+            <button type="button" onClick={openInBrowser}>{t("webEmbed.openInBrowser")}</button>
+          </div>
         </div>
       ) : (
         <>

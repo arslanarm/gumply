@@ -26,6 +26,7 @@ function blockRule(state: any, startLine: number, _endLine: number, silent: bool
   token.meta = attrs;
   token.map = [startLine, startLine + 1];
   token.block = true;
+  state.line = startLine + 1;
   return true;
 }
 

@@ -39,3 +39,25 @@ test('/web asks for a URL and inserts the canonical iframe line', async ({ page,
   const text = await fs.readFile(path.join(E2E_VAULT, 'Sites.md'), 'utf8');
   expect(text).toContain(`<iframe src="${URL}" width="100%" height="400"></iframe>`);
 });
+
+test('the per-device switch shows a link card and loads no frame', async ({ page, vault }) => {
+  await vault.seed([{ title: 'Off', content: `<iframe src="${URL}" width="100%" height="400"></iframe>\n` }]);
+  await page.addInitScript(() => localStorage.setItem("gumply:webEmbeds", "off"));
+  await page.goto('/#/Off');
+  await expectPageTitle(page, 'Off');
+  await expect(page.getByTestId('web-embed-off')).toBeVisible();
+  await expect(page.locator('iframe[name^="gumply-embed-"]')).toHaveCount(0);
+});
+
+test('the resize handle rewrites only the height', async ({ page, vault }) => {
+  await vault.seed([{ title: 'Tall', content: '<iframe src="https://web-embed.invalid/x" width="100%" height="400" sandbox="allow-popups"></iframe>\n' }]);
+  await page.goto('/#/Tall');
+  await expectPageTitle(page, 'Tall');
+  const handle = page.locator('.web-embed-resize');
+  await expect(handle).toBeVisible();
+  await handle.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 15_000 });
+  const text = await fs.readFile(path.join(E2E_VAULT, 'Tall.md'), 'utf8');
+  expect(text).toContain('<iframe src="https://web-embed.invalid/x" width="100%" height="440" sandbox="allow-popups"></iframe>');
+});
