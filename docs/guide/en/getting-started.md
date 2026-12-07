@@ -10,10 +10,58 @@ Download the installer for your system from the [releases page](https://github.c
 
 ### Linux
 
-- **The `.deb`** (Ubuntu, Debian): install it with `sudo apt install ./Gumply-<version>-amd64.deb`. Gumply then appears in your applications.
+- **The `.deb`** (Ubuntu, Debian): install it with `sudo apt install ./Gumply-<version>-amd64.deb`. Gumply then appears in your applications. Remove it with `sudo apt remove gumply`.
 - **The AppImage** runs without installing. Make it executable (`chmod +x Gumply-<version>-x86_64.AppImage`) and open it. It needs FUSE 3 (`fusermount`), which Ubuntu 22.04 and later already have.
 
 On Ubuntu 23.10 and later, the `.deb` keeps the browser sandbox that protects the app; the AppImage starts without it. Choose the `.deb` if that matters to you.
+
+#### The AppImage as an app
+
+The AppImage can also get a name, an icon and a menu entry, so it opens like an installed app.
+
+1. Move it to `~/Applications` and keep the file name free of the version. Gumply's self-update replaces that file in place; a versioned file would be replaced by a new file under the new name and the old one removed, so shortcuts and AI-app settings that point at `$APPIMAGE` would break.
+
+   ```bash
+   mkdir -p ~/Applications
+   mv Gumply-<version>-x86_64.AppImage ~/Applications/Gumply.AppImage
+   chmod +x ~/Applications/Gumply.AppImage
+   ```
+
+2. On Arch, install FUSE 3 first (Ubuntu 22.04 and later already have it):
+
+   ```bash
+   sudo pacman -S --needed fuse3
+   ```
+
+3. Put the icon where the desktop looks for it:
+
+   ```bash
+   mkdir -p ~/.local/share/icons/hicolor/1024x1024/apps
+   cd ~/Applications
+   ./Gumply.AppImage --appimage-extract usr/share/icons/hicolor/1024x1024/apps/gumply.png
+   mv squashfs-root/usr/share/icons/hicolor/1024x1024/apps/gumply.png ~/.local/share/icons/hicolor/1024x1024/apps/
+   rm -rf squashfs-root
+   ```
+
+4. Create `~/.local/share/applications/gumply.desktop` (replace `/home/<you>` with your home folder):
+
+   ```ini
+   [Desktop Entry]
+   Name=Gumply
+   Exec=/home/<you>/Applications/Gumply.AppImage %U
+   Icon=gumply
+   Type=Application
+   Categories=Office;
+   StartupWMClass=gumply
+   ```
+
+5. To start it from a terminal, symlink it into a folder on your `PATH`:
+
+   ```bash
+   ln -s ~/Applications/Gumply.AppImage ~/.local/bin/gumply
+   ```
+
+To uninstall, delete `~/Applications/Gumply.AppImage`, the icon, the `.desktop` file and the symlink. `Gear Lever` and `AppImageLauncher` do these steps for you.
 
 ### Windows
 
