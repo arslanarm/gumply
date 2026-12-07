@@ -75,17 +75,23 @@ async function launch(name: string, vault: string): Promise<{ app: ElectronAppli
   return { app, page, userData };
 }
 
-function configParam(role: 'A' | 'B', resume?: string): string {
+function configParam(role: 'A' | 'B', resume?: string, relayUrl = `ws://127.0.0.1:${relay.port}`): string {
   return Buffer.from(
-    JSON.stringify({ relay: `ws://127.0.0.1:${relay.port}`, key: keyB64, epoch: 1, vaultId: 'spike', fileId: 'Page', role, resume }),
+    JSON.stringify({ relay: relayUrl, key: keyB64, epoch: 1, vaultId: 'spike', fileId: 'Page', role, resume }),
   ).toString('base64');
 }
 
-async function openPage(page: Page, role: 'A' | 'B', resume?: string): Promise<void> {
+async function openPage(
+  page: Page,
+  role: 'A' | 'B',
+  resume?: string,
+  options: { relayUrl?: string; waitConnected?: boolean } = {},
+): Promise<void> {
   const origin = new URL(page.url()).origin;
-  await page.goto(`${origin}/?syncSpike=${encodeURIComponent(configParam(role, resume))}#/Page`);
+  await page.goto(`${origin}/?syncSpike=${encodeURIComponent(configParam(role, resume, options.relayUrl))}#/Page`);
   await expect(page.getByTestId('editor-content')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('editor-content')).toContainText('Base paragraph one.');
+  if (options.waitConnected === false) return;
   await expect
     .poll(() => page.evaluate(() => (window as unknown as { __syncSpike?: { connected(): boolean } }).__syncSpike?.connected() ?? false), {
       timeout: 20_000,
@@ -217,11 +223,21 @@ test('crash resume: kill one instance by PID, restart it, and no text is lost', 
   persist.stop();
   const resume = readFileSync(persist.file).toString('base64');
   expect(readFileSync(join(vaultB, 'Page.md'), 'utf8')).not.toContain('B-unsaved');
+  // The crashed device's own disk state carries the unsaved edit.
+  expect(hasText(readFileSync(persist.file), 'B-unsaved')).toBe(true);
 
   // Kill B hard (no quit flush), then restart it with the persisted state.
   b.app.process().kill('SIGKILL');
   await b.app.waitForEvent('close', { timeout: 20_000 }).catch(() => undefined);
   launched.splice(launched.indexOf(b.app), 1);
+
+  // No peer, no relay: the resumed state alone must show the unsaved text.
+  const offline = await launch('b-offline', vaultB);
+  await openPage(offline.page, 'B', resume, { relayUrl: 'ws://127.0.0.1:9', waitConnected: false });
+  await expect(offline.page.getByTestId('editor-content')).toContainText('B-unsaved', { timeout: 20_000 });
+  await expect(offline.page.getByTestId('editor-content')).toContainText('B-edit', { timeout: 20_000 });
+  await offline.app.close().catch(() => undefined);
+  launched.splice(launched.indexOf(offline.app), 1);
 
   // Should B: A edits while B is dead; the rejoin handshake must deliver it.
   await a.page.getByTestId('editor-content').locator('p', { hasText: 'Base paragraph two.' }).first().click();
