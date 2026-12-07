@@ -40,6 +40,8 @@ import { setBoardEmbedActions, setWhiteboardCreator, type WhiteboardRequest } fr
 import { setPageTemplateHandler, type PageTemplateRequest } from "../editor/page-template.js";
 import { BoardEmbed, boardEmbedAttrs } from "../editor/board-embed/node.js";
 import { WebEmbed } from "../editor/web-embed/node.js";
+import { setWebEmbedUrlPrompt } from "../editor/web-embed/url-prompt.js";
+import { WebEmbedUrlDialog } from "./WebEmbedUrlDialog.js";
 import { BaseEmbed } from "../editor/base-embed/node.js";
 import { setDatabaseCreator } from "../editor/base-embed/actions.js";
 import { linkTargetFor } from "@gumply/core";
@@ -318,6 +320,7 @@ export function Editor({
   const linkMenuRef = useRef<LinkMenuState | null>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [webEmbedPrompt, setWebEmbedPrompt] = useState<((url: string) => void) | null>(null);
   const pickerKind = useRef<"image" | "file">("file");
   const uploadRef = useRef<(files: File[], pos: number) => void>(() => {});
   const editorRef = useRef<TipTapEditor | null>(null);
@@ -519,6 +522,12 @@ export function Editor({
       input.accept = kind === "image" ? "image/*" : "";
       input.click();
     });
+  }, []);
+
+  // `/web` asks for a URL with a one-line dialog (spec/web-embeds §3.1).
+  useEffect(() => {
+    setWebEmbedUrlPrompt((onUrl) => setWebEmbedPrompt(() => onUrl));
+    return () => setWebEmbedUrlPrompt(null);
   }, []);
 
   const refreshAttachments = useCallback(async () => {
@@ -1435,6 +1444,15 @@ export function Editor({
             const next = { ...current, index };
             linkMenuRef.current = next;
             setLinkMenu(next);
+          }}
+        />
+      ) : null}
+      {webEmbedPrompt ? (
+        <WebEmbedUrlDialog
+          onDone={(url) => {
+            const callback = webEmbedPrompt;
+            setWebEmbedPrompt(null);
+            if (url) callback?.(url);
           }}
         />
       ) : null}
