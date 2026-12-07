@@ -167,7 +167,7 @@ test("a frame that never loads shows the failed card", async ({ page, vault }) =
   await page.addInitScript(() => {
     (window as unknown as { __gumplyWebEmbedLoadTimeout?: number }).__gumplyWebEmbedLoadTimeout = 600;
   });
-  await page.route('**://timeout.web-embed.invalid/**', (route) => route.abort());
+  await page.route('**://timeout.web-embed.invalid/**', () => new Promise(() => undefined));
   await vault.seed([{ title: 'Slow', content: '<iframe src="https://timeout.web-embed.invalid/page"></iframe>\n' }]);
   await page.goto('/#/Slow');
   await expectPageTitle(page, 'Slow');
@@ -195,9 +195,9 @@ test('offline retries a failed embed once; a loaded frame is not remounted', asy
   const failing = 'https://failing.web-embed.invalid/x';
   await page.route('**://working.web-embed.invalid/**', (route) => route.fulfill({ contentType: 'text/html', body: '<p>ok</p>' }));
   let fails = 0;
-  await page.route('**://failing.web-embed.invalid/**', (route) => {
+  await page.route('**://failing.web-embed.invalid/**', () => {
     fails += 1;
-    return route.abort();
+    return new Promise(() => undefined);
   });
   await page.addInitScript(() => {
     (window as unknown as { __gumplyWebEmbedLoadTimeout?: number }).__gumplyWebEmbedLoadTimeout = 400;
