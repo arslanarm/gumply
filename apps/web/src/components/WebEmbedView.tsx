@@ -11,6 +11,7 @@ import { webEmbedUrl, type WebEmbedRefusal } from "@gumply/core";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useT } from "../i18n/index.js";
+import { useNearViewport } from "./BoardEmbedView.js";
 import { isDesktopApp } from "../lib/desktop-app.js";
 import { reLinkedWebEmbed, resizedWebEmbed, type WebEmbedAttrs } from "../editor/web-embed/markdown.js";
 import { useWebEmbedsShown } from "../lib/web-embeds.js";
@@ -63,11 +64,21 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
   const [draftSrc, setDraftSrc] = useState("");
   const [online, setOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine));
   const [dragging, setDragging] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const drag = useRef<{ startY: number; startHeight: number } | null>(null);
   const loadTimer = useRef<number | null>(null);
   const hintTimer = useRef<number | null>(null);
+  const failureRef = useRef<Failure | null>(null);
+  const offlineRef = useRef(!online);
+  const loadedOrRef = useRef(loaded);
+  loadedOrRef.current = loaded;
+  failureRef.current = failure;
+  const nearViewport = useNearViewport(wrapperRef);
+  const nearRef = useRef(nearViewport);
+  nearRef.current = nearViewport;
 
   const src = String(node.attrs.src ?? "");
   const height = Number(node.attrs.height ?? 400);
@@ -112,14 +123,23 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
     };
   }, [token, editor, getPos]);
 
-  // Offline is a failed card (§3.4); on the window's `online`, retry once.
+  // Offline is a failed card when no frame has loaded (§3.4). On the window's
+  // `online`, only an embed whose card was showing (offline or network) and
+  // that is near the viewport retries, once; a working frame is untouched.
   useEffect(() => {
     const up = () => {
+      const retry = offlineRef.current ? !loadedOrRef.current : failureRef.current === "network";
+      offlineRef.current = false;
       setOnline(true);
-      setFailure((current) => (current === "network" ? null : current));
+      if (!retry || !nearRef.current) return;
+      setFailure(null);
+      setLoaded(false);
       setReloadKey((value) => value + 1);
     };
-    const down = () => setOnline(false);
+    const down = () => {
+      offlineRef.current = true;
+      setOnline(false);
+    };
     window.addEventListener("online", up);
     window.addEventListener("offline", down);
     return () => {
@@ -128,11 +148,18 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
     };
   }, []);
 
+  // A new address starts from a clean card and a fresh load.
+  useEffect(() => {
+    setFailure(null);
+    setLoaded(false);
+    setEditError(null);
+  }, [src]);
+
   // A frame that never fires `load` (refused framing, a hang) shows the
   // "didn't load" card (§2.6/§3.4). The e2e shortens it with a test hook.
-  const frameWillShow = !readOnly && webShown && !refused && online;
+  const frameWillShow = !readOnly && webShown && !refused && (online || loaded);
   useEffect(() => {
-    if (!frameWillShow || failure) return;
+    if (!frameWillShow || failure || loaded) return;
     if (loadTimer.current) window.clearTimeout(loadTimer.current);
     const timeout = Number((window as unknown as { __gumplyWebEmbedLoadTimeout?: number }).__gumplyWebEmbedLoadTimeout ?? 30_000);
     loadTimer.current = window.setTimeout(() => {
@@ -145,9 +172,10 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
         loadTimer.current = null;
       }
     };
-  }, [frameWillShow, failure, reloadKey]);
+  }, [frameWillShow, failure, loaded, reloadKey]);
 
   const onFrameLoad = () => {
+    setLoaded(true);
     if (loadTimer.current) {
       window.clearTimeout(loadTimer.current);
       loadTimer.current = null;
@@ -195,11 +223,15 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
 
   const startEdit = () => {
     setDraftSrc(src);
+    setEditError(null);
     setEditing(true);
   };
   const commitEdit = () => {
     const address = webEmbedUrl(draftSrc.trim());
-    if (!(address instanceof URL)) return;
+    if (!(address instanceof URL)) {
+      setEditError(refusalText(t, address.refused));
+      return;
+    }
     const linked = reLinkedWebEmbed(attrs(), address.href);
     updateAttributes({ src: linked.src, source: linked.source });
     setEditing(false);
@@ -207,13 +239,14 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
   const turnIntoLink = () => {
     const position = getPos();
     if (typeof position !== "number") return;
+    const href = safeHref(src);
     editor
       .chain()
       .focus()
       .deleteRange({ from: position, to: position + node.nodeSize })
       .insertContentAt(position, {
         type: "paragraph",
-        content: [{ type: "text", text: src, marks: [{ type: "link", attrs: { href: src } }] }],
+        content: [{ type: "text", text: src, ...(href ? { marks: [{ type: "link", attrs: { href } }] } : {}) }],
       })
       .run();
   };
@@ -290,6 +323,7 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
             ) : (
               <span className="web-embed-host" title={src}>{host}</span>
             )}
+            {editing && editError ? <span className="web-embed-edit-error" role="alert">{editError}</span> : null}
             {hintVisible ? <span className="web-embed-hint">{t(isDesktopApp() ? "webEmbed.leaveHintEsc" : "webEmbed.leaveHintTab")}</span> : null}
             <span className="web-embed-actions">
               <button type="button" onClick={() => setReloadKey((value) => value + 1)} aria-label={t("webEmbed.reload")} title={t("webEmbed.reload")}>↻</button>
@@ -304,7 +338,7 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
             card(refusalText(t, refused), host)
           ) : failure === "refused" ? (
             card(t("webEmbed.refused"), t("webEmbed.refusedWhy"))
-          ) : !online || failure === "network" ? (
+          ) : (!online && !loaded) || failure === "network" ? (
             card(t("webEmbed.failed"), t("webEmbed.failedWhy"), true)
           ) : (
             <iframe
