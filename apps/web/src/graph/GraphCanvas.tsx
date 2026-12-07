@@ -38,6 +38,7 @@ import { emojiNodeSize, emojiSprite, normaliseIcon } from "./emoji-sprites.js";
 import { boundaryForce, DRIFT_MAX_NODES, driftForce, engineTicks, forcesToken, forceStrengths, LAYOUT_SETTINGS, layoutInputFor, STREAM_MAX_NODES } from "./layout-forces.js";
 import { ghostStrokeWidth, linkWidthFor, restingLinkWidth } from "./link-width.js";
 import { buildLinkIndex, GHOST_LINK_DASH, linkColorFor, linkDashFor, linkLayerData, linkLayerKey, linkLayerStyle, linksWithin, paintRestingLinks, visibleGraphRect, type LayerLink, type LinkIndex } from "./link-layer.js";
+import { drawnRadius, hasOutline, showsIcon } from "./node-size.js";
 import { startLayout } from "./layout-client.js";
 import type { GraphPins } from "./graph-pins.js";
 import { GraphNodeMenu } from "./GraphNodeMenu.js";
@@ -160,7 +161,7 @@ const MATCH_LABELS = 30;
 /** ... nor further out (very large vaults still show every node). */
 const MIN_FIT_ZOOM = 0.06;
 /** Labels fade in between these zoom levels (Q1b: labels scale with zoom). */
-const LABEL_FADE_START = 0.8;
+const LABEL_FADE_START = 0.8; // #t38fvsrw: node-size.ts's DOT_SHRINK_ZOOM is the same zoom
 const LABEL_FADE_END = 1.1;
 const LABEL_FONT_PX = 11;
 const LABEL_FONT_FAMILY = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
@@ -1099,7 +1100,8 @@ export function GraphCanvas({
             id: node.id,
             x: point.x,
             y: point.y,
-            r: nodeStylesRef.current.get(node.id)?.radius ?? 0,
+            // #t38fvsrw: the radius as drawn at this zoom.
+            r: drawnRadius(nodeStylesRef.current.get(node.id)?.radius ?? 0, graph.zoom()),
             board: nodeStylesRef.current.get(node.id)?.board ?? false,
           };
         });
@@ -1123,6 +1125,8 @@ export function GraphCanvas({
     (ctx: CanvasRenderingContext2D, scale: number): void => {
       const k = Math.max(scale, 0.05);
       const styles = nodeStylesRef.current;
+      // #t38fvsrw: far out (a spread graph at fit), dots shrink with the zoom so they don't pile up.
+      const sized = (radius: number) => drawnRadius(radius, k);
       const transform = ctx.getTransform();
       const dpr = transform.a / k || 1;
       const bounds = visibleBounds(transform, ctx.canvas.width, ctx.canvas.height, 80 * dpr);
@@ -1155,7 +1159,7 @@ export function GraphCanvas({
           hoveredId !== null && highlightId !== hoveredId && !neighbours.has(highlightId as string);
         ctx.globalAlpha = dimmed ? 0.18 : 1;
         ctx.beginPath();
-        ctx.arc(highlighted.x, highlighted.y, (highlightStyle.radius + 6) / k, 0, Math.PI * 2);
+        ctx.arc(highlighted.x, highlighted.y, (sized(highlightStyle.radius) + 6) / k, 0, Math.PI * 2);
         ctx.fillStyle = linkPaint.halo;
         ctx.fill();
       }
@@ -1174,8 +1178,10 @@ export function GraphCanvas({
         for (const [node, style] of items) {
           const x = node.x as number;
           const y = node.y as number;
-          const r = style.radius / k;
-          if (style.emoji) {
+          const drawn = sized(style.radius);
+          const r = drawn / k;
+          // Far out, an icon too small to read is drawn as a plain dot in the page's colour.
+          if (style.emoji && showsIcon(drawn)) {
             emojis.push([x, y, r, style.emoji, style.board]);
             continue;
           }
@@ -1193,13 +1199,16 @@ export function GraphCanvas({
           if (style.board) {
             // A rounded square around the dot's circle: boards read apart at a glance.
             path.roundRect(x - r, y - r, r * 2, r * 2, r * 0.3);
-            outlines.roundRect(x - r, y - r, r * 2, r * 2, r * 0.3);
+            if (hasOutline(drawn)) outlines.roundRect(x - r, y - r, r * 2, r * 2, r * 0.3);
             continue;
           }
           path.moveTo(x + r, y);
           path.arc(x, y, r, 0, Math.PI * 2);
-          outlines.moveTo(x + r, y);
-          outlines.arc(x, y, r, 0, Math.PI * 2);
+          // A tiny dot has no outline (a ring in the panel's colour would cover most of it).
+          if (hasOutline(drawn)) {
+            outlines.moveTo(x + r, y);
+            outlines.arc(x, y, r, 0, Math.PI * 2);
+          }
           if (isTagNodeId(node.id)) {
             let ring = rings.get(style.fill);
             if (!ring) {
@@ -1216,6 +1225,8 @@ export function GraphCanvas({
           ctx.fill(path);
         }
         if (fills.size > 0) {
+          // #t38fvsrw: the outline keeps its width when dots shrink, for the look: thinned under a pixel it reads
+          // as a smudge. Dots under 3 px skip it altogether (hasOutline), which is also the cheapest to draw.
           ctx.lineWidth = 1.2 / k;
           ctx.strokeStyle = colors.panel;
           ctx.stroke(outlines);
@@ -1279,7 +1290,7 @@ export function GraphCanvas({
       for (const [node, style] of brightPass) {
         if (node.id !== highlightId && node.id !== hoveredId) continue;
         ctx.beginPath();
-        ctx.arc(node.x as number, node.y as number, (style.radius + 3) / k, 0, Math.PI * 2);
+        ctx.arc(node.x as number, node.y as number, (sized(style.radius) + 3) / k, 0, Math.PI * 2);
         ctx.stroke();
       }
       // #5n2p7phw: the keyboard's node gets a dashed ring outside the hover ring, so focus reads apart from hover.
@@ -1289,7 +1300,7 @@ export function GraphCanvas({
         if (focused?.x !== undefined && focused.y !== undefined && style) {
           ctx.setLineDash([3 / k, 2 / k]);
           ctx.beginPath();
-          ctx.arc(focused.x, focused.y, (style.radius + 6) / k, 0, Math.PI * 2);
+          ctx.arc(focused.x, focused.y, (sized(style.radius) + 6) / k, 0, Math.PI * 2);
           ctx.stroke();
           ctx.setLineDash([]);
         }
@@ -1304,7 +1315,7 @@ export function GraphCanvas({
           for (const [node, style] of pass) {
             if (!pinnedIds.has(node.id)) continue;
             // Out on the diagonal, past the tag ring (+3 px), so the mark reads as its own shape.
-            const offset = (style.radius * 0.71 + 4) / k;
+            const offset = (sized(style.radius) * 0.71 + 4) / k;
             const cx = (node.x as number) + offset;
             const cy = (node.y as number) - offset;
             marks.moveTo(cx + PIN_MARK_PX / k, cy);
@@ -1341,7 +1352,7 @@ export function GraphCanvas({
           if (alpha <= 0.02) continue;
           ctx.globalAlpha = alpha;
           const x = node.x as number;
-          const y = (node.y as number) + (style.radius + LABEL_GAP_PX) / k;
+          const y = (node.y as number) + (sized(style.radius) + LABEL_GAP_PX) / k;
           ctx.strokeText(style.label, x, y);
           ctx.fillStyle = style.ghost ? colors.muted : colors.text;
           ctx.fillText(style.label, x, y);
@@ -1413,8 +1424,10 @@ export function GraphCanvas({
       if (!graph) return null;
       const g = graph.screen2GraphCoords(point.x, point.y);
       const styles = nodeStylesRef.current;
-      return pickNode(nodesRef.current as PositionedNode[], g.x, g.y, graph.zoom(), (node) =>
-        styles.get(node.id)?.radius ?? 0,
+      const zoom = graph.zoom();
+      // #t38fvsrw: hit-test the dot as drawn (pickNode keeps a minimum hit area for small dots).
+      return pickNode(nodesRef.current as PositionedNode[], g.x, g.y, zoom, (node) =>
+        drawnRadius(styles.get(node.id)?.radius ?? 0, zoom),
       );
     };
 

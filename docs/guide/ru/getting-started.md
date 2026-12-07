@@ -10,10 +10,58 @@ Gumply — приложение для Linux, Windows и macOS. Его можн�
 
 ### Linux
 
-- **Пакет `.deb`** (Ubuntu, Debian): установите его командой `sudo apt install ./Gumply-<версия>-amd64.deb`. После этого Gumply появится среди приложений.
+- **Пакет `.deb`** (Ubuntu, Debian): установите его командой `sudo apt install ./Gumply-<версия>-amd64.deb`. После этого Gumply появится среди приложений. Удалить его можно командой `sudo apt remove gumply`.
 - **AppImage** работает без установки. Сделайте файл исполняемым (`chmod +x Gumply-<версия>-x86_64.AppImage`) и откройте его. Нужен FUSE 3 (`fusermount`) — в Ubuntu 22.04 и новее он уже есть.
 
 В Ubuntu 23.10 и новее пакет `.deb` сохраняет песочницу браузера, которая защищает приложение, а AppImage запускается без неё. Если это важно, выберите `.deb`.
+
+#### AppImage как приложение
+
+AppImage можно дать имя, иконку и пункт меню — тогда он запускается как установленное приложение.
+
+1. Перенесите файл в `~/Applications`, и пусть в имени не будет версии. Самообновление Gumply заменяет этот файл на месте; файл с версией в имени заменился бы новым файлом с новым именем, а старый был бы удалён, и ярлыки и настройки AI-приложений, которые указывают на `$APPIMAGE`, сломались бы.
+
+   ```bash
+   mkdir -p ~/Applications
+   mv Gumply-<версия>-x86_64.AppImage ~/Applications/Gumply.AppImage
+   chmod +x ~/Applications/Gumply.AppImage
+   ```
+
+2. В Arch сначала установите FUSE 3 (в Ubuntu 22.04 и новее он уже есть):
+
+   ```bash
+   sudo pacman -S --needed fuse3
+   ```
+
+3. Положите иконку туда, где её ищет рабочий стол:
+
+   ```bash
+   mkdir -p ~/.local/share/icons/hicolor/1024x1024/apps
+   cd ~/Applications
+   ./Gumply.AppImage --appimage-extract usr/share/icons/hicolor/1024x1024/apps/gumply.png
+   mv squashfs-root/usr/share/icons/hicolor/1024x1024/apps/gumply.png ~/.local/share/icons/hicolor/1024x1024/apps/
+   rm -rf squashfs-root
+   ```
+
+4. Создайте файл `~/.local/share/applications/gumply.desktop` (замените `/home/<you>` на свою домашнюю папку):
+
+   ```ini
+   [Desktop Entry]
+   Name=Gumply
+   Exec=/home/<you>/Applications/Gumply.AppImage %U
+   Icon=gumply
+   Type=Application
+   Categories=Office;
+   StartupWMClass=gumply
+   ```
+
+5. Чтобы запускать из терминала, создайте символическую ссылку в папке из `PATH`:
+
+   ```bash
+   ln -s ~/Applications/Gumply.AppImage ~/.local/bin/gumply
+   ```
+
+Чтобы удалить, удалите `~/Applications/Gumply.AppImage`, иконку, файл `.desktop` и символическую ссылку. `Gear Lever` и `AppImageLauncher` делают эти шаги за вас.
 
 ### Windows
 
