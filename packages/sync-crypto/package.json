@@ -1,0 +1,25 @@
+{
+  "name": "@gumply/sync-crypto",
+  "version": "1.0.0-rc.12",
+  "private": true,
+  "description": "End-to-end encryption primitives for Gumply Sync: frames, X25519 vault-key wrapping and the 12-word recovery key.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "dev": "tsc -b --watch --preserveWatchOutput",
+    "typecheck": "tsc -b --pretty false",
+    "clean": "rm -rf dist"
+  }
+}

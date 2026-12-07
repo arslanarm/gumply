@@ -14,3 +14,6 @@ playwright-report/
 playwright/.cache/
 apps/desktop/release/
 apps/desktop/update-test/
+
+# Gumply Sync staging: secrets generated on the host
+deploy/sync/garage/garage.toml
