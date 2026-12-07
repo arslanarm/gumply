@@ -1670,9 +1670,10 @@ if (mcpMode) {
       !isMainFrame && !!url && embedFrameUrl(url, appOriginNow());
     session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) => {
       if (permission === "fullscreen") return callback(frameMayFullscreen(details.requestingUrl, details.isMainFrame));
-      // The app's main frame keeps its clipboard permissions (Paste reads, the
-      // Copy buttons write); frames get none.
-      callback(details.isMainFrame && (permission === "clipboard-sanitized-write" || permission === "clipboard-read"));
+      // Exactly as before, narrowed to the app's main frame: clipboard writes
+      // (the Copy buttons), nothing for frames. Native menu Paste does not use
+      // this handler.
+      callback(permission === "clipboard-sanitized-write" && details.isMainFrame);
     });
     // Some APIs check first (`navigator.permissions.query`). The app's main
     // frame keeps Electron's previous answers (Paste's clipboard.read among

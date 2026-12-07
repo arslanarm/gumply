@@ -464,9 +464,11 @@ test('11. Esc leaves a focused embed frame', async () => {
   await expect.poll(async () => (await events(page)).some((e) => e.type === 'leave' && e.token === 'gumply-embed-2')).toBe(true);
 });
 
-test('S5. the app main frame keeps clipboard Paste, Copy link and Copy image', async () => {
+test('S5. the app main frame keeps native Paste, Copy link and Copy image', async () => {
   const page = await launch();
-  // The main frame keeps the clipboard-write answer (Copy link, Copy image).
+
+  // Copy link / Copy image: the web context menu writes through
+  // navigator.clipboard (clipboard-sanitized-write, main frame only).
   await page.evaluate(async () => {
     await navigator.clipboard.writeText('WRITTEN-BY-THE-APP');
     const canvas = document.createElement('canvas');
@@ -477,13 +479,13 @@ test('S5. the app main frame keeps clipboard Paste, Copy link and Copy image', a
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob! })]);
   });
 
-  // Context-menu Paste uses navigator.clipboard.readText and must still insert.
-  await app!.evaluate(({ clipboard }) => clipboard.writeText('PASTED-FROM-MENU'));
+  // Paste: the native path (the application menu's role), which does not use
+  // navigator.clipboard and must behave as on 05d6b78f.
+  await page.evaluate(() => navigator.clipboard.writeText('PASTED-NATIVE'));
   const editor = page.getByTestId('editor-content');
   await editor.getByText('Gumply is a quiet place', { exact: false }).click();
   await page.keyboard.press('End');
   await page.keyboard.press('Enter');
-  await editor.click({ button: 'right' });
-  await page.getByTestId('context-paste').click();
-  await expect(editor.getByText('PASTED-FROM-MENU')).toBeVisible();
+  await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.paste());
+  await expect(editor.getByText('PASTED-NATIVE')).toBeVisible();
 });
