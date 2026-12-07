@@ -24,26 +24,30 @@ const SERVER_PUBLIC = fromHex("7cb8356674c657b256228526c974191d144e9eafa4c42a69b
 const NONCE = new Uint8Array(ESTABLISH_NONCE_BYTES).map((_, i) => i);
 const ACCOUNT_ID = "account-ada";
 const DEVICE_ID = "11111111-1111-4111-8111-111111111111";
-const VECTOR_PROOF =
-  "a792929dd090f3d47ca871e1cbd682f0c96fc99adc690e6f929a597f0553161b";
+const CHALLENGE_ID = "challenge-1";
+const VECTOR_PROOF = "06c2b605ec9150c53c8c40345355040732bddd3681baeb2f821cea65f52d2131";
 
 async function fixedProof(): Promise<Uint8Array> {
   return computeEstablishmentProof({
     accountPrivateKey: await importAccountPrivateKey(ACCOUNT_PKCS8),
+    accountPublicKey: ACCOUNT_PUBLIC,
     serverPublicKey: SERVER_PUBLIC,
     accountId: ACCOUNT_ID,
     deviceId: DEVICE_ID,
     nonce: NONCE,
+    challengeId: CHALLENGE_ID,
   });
 }
 
 async function verify(overrides: Partial<Parameters<typeof verifyEstablishmentProof>[0]> = {}): Promise<boolean> {
   return verifyEstablishmentProof({
     serverPrivateKey: await importAccountPrivateKey(SERVER_PKCS8),
+    serverPublicKey: SERVER_PUBLIC,
     accountPublicKey: ACCOUNT_PUBLIC,
     accountId: ACCOUNT_ID,
     deviceId: DEVICE_ID,
     nonce: NONCE,
+    challengeId: CHALLENGE_ID,
     proof: await fixedProof(),
     ...overrides,
   });
@@ -66,18 +70,22 @@ describe("device establishment proof", () => {
 
     const proof = await computeEstablishmentProof({
       accountPrivateKey: pair.privateKey,
+      accountPublicKey: publicKey,
       serverPublicKey: challenge.serverPublicKey,
       accountId: ACCOUNT_ID,
       deviceId: DEVICE_ID,
       nonce: challenge.nonce,
+      challengeId: "challenge-2",
     });
     expect(
       await verifyEstablishmentProof({
         serverPrivateKey: challenge.serverPrivateKey,
+        serverPublicKey: challenge.serverPublicKey,
         accountPublicKey: publicKey,
         accountId: ACCOUNT_ID,
         deviceId: DEVICE_ID,
         nonce: challenge.nonce,
+        challengeId: "challenge-2",
         proof,
       }),
     ).toBe(true);
@@ -87,26 +95,37 @@ describe("device establishment proof", () => {
     const stranger = await generateAccountKeyPair();
     const proof = await computeEstablishmentProof({
       accountPrivateKey: stranger.privateKey,
+      accountPublicKey: ACCOUNT_PUBLIC,
       serverPublicKey: SERVER_PUBLIC,
       accountId: ACCOUNT_ID,
       deviceId: DEVICE_ID,
       nonce: NONCE,
+      challengeId: CHALLENGE_ID,
     });
     expect(await verify({ proof })).toBe(false);
   });
 
-  it("binds account, device and nonce", async () => {
+  it("binds account, device, challenge, keys and nonce", async () => {
     const proof = await fixedProof();
     expect(await verify({ proof, accountId: "account-other" })).toBe(false);
     expect(await verify({ proof, deviceId: "22222222-2222-4222-8222-222222222222" })).toBe(false);
+    expect(await verify({ proof, challengeId: "challenge-other" })).toBe(false);
+    expect(await verify({ proof, accountPublicKey: SERVER_PUBLIC })).toBe(false);
+    expect(await verify({ proof, serverPublicKey: ACCOUNT_PUBLIC })).toBe(false);
     const nonce = NONCE.slice();
     nonce[0]! ^= 1;
     expect(await verify({ proof, nonce })).toBe(false);
 
     expect(
-      toHex(establishmentInfo({ accountId: ACCOUNT_ID, deviceId: DEVICE_ID, nonce: NONCE })),
+      toHex(establishmentInfo({ accountId: ACCOUNT_ID, deviceId: DEVICE_ID, nonce: NONCE, challengeId: CHALLENGE_ID }, ACCOUNT_PUBLIC, SERVER_PUBLIC)),
     ).not.toBe(
-      toHex(establishmentInfo({ accountId: ACCOUNT_ID, deviceId: "22222222-2222-4222-8222-222222222222", nonce: NONCE })),
+      toHex(
+        establishmentInfo(
+          { accountId: ACCOUNT_ID, deviceId: "22222222-2222-4222-8222-222222222222", nonce: NONCE, challengeId: CHALLENGE_ID },
+          ACCOUNT_PUBLIC,
+          SERVER_PUBLIC,
+        ),
+      ),
     );
   });
 
@@ -120,31 +139,49 @@ describe("device establishment proof", () => {
 
   it("validates its inputs", async () => {
     const pair = await generateAccountKeyPair();
+    const publicKey = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
     await expect(
       computeEstablishmentProof({
         accountPrivateKey: pair.privateKey,
+        accountPublicKey: publicKey,
         serverPublicKey: new Uint8Array(31),
         accountId: ACCOUNT_ID,
         deviceId: DEVICE_ID,
         nonce: NONCE,
+        challengeId: CHALLENGE_ID,
       }),
     ).rejects.toThrow(/server public key/);
     await expect(
       computeEstablishmentProof({
         accountPrivateKey: pair.privateKey,
+        accountPublicKey: publicKey,
         serverPublicKey: SERVER_PUBLIC,
         accountId: "",
         deviceId: DEVICE_ID,
         nonce: NONCE,
+        challengeId: CHALLENGE_ID,
       }),
     ).rejects.toThrow(/accountId/);
     await expect(
       computeEstablishmentProof({
         accountPrivateKey: pair.privateKey,
+        accountPublicKey: publicKey,
+        serverPublicKey: SERVER_PUBLIC,
+        accountId: ACCOUNT_ID,
+        deviceId: DEVICE_ID,
+        nonce: NONCE,
+        challengeId: "",
+      }),
+    ).rejects.toThrow(/challengeId/);
+    await expect(
+      computeEstablishmentProof({
+        accountPrivateKey: pair.privateKey,
+        accountPublicKey: publicKey,
         serverPublicKey: SERVER_PUBLIC,
         accountId: ACCOUNT_ID,
         deviceId: DEVICE_ID,
         nonce: new Uint8Array(31),
+        challengeId: CHALLENGE_ID,
       }),
     ).rejects.toThrow(/nonce/);
   });
