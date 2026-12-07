@@ -73,6 +73,8 @@ import { Carousel, Gallery } from "../editor/image-blocks/nodes.js";
 import { lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.js";
 import { MarkdownBlockSource, registerBlockSources, restoreSliceEscapes, stampBlockSources, stripBlockSourceMarkers } from "../editor/raw-markdown/block-source.js";
 import { MarkdownSourceCarry } from "../editor/raw-markdown/source-carry.js";
+import { syncSpikeConfig } from "../sync-spike/config.js";
+import { createSyncSpikeExtension } from "../sync-spike/extension.js";
 import { applyMergedRenameLinks, type RenameMergeIo } from "../editor/rename-merge-apply.js";
 import { mergeRenameLinks } from "@gumply/core";
 import {
@@ -244,6 +246,8 @@ interface MarkdownStorage {
     serializer?: { serialize(doc: import("@tiptap/pm/model").Node): string };
   };
 }
+
+const syncSpike = syncSpikeConfig();
 
 function readMarkdown(editor: TipTapEditor): string {
   const storage = editor.storage as unknown as MarkdownStorage;
@@ -911,6 +915,7 @@ export function Editor({
       MarkdownBlockJoins,
       MarkdownBlockSource,
       MarkdownSourceCarry,
+      ...(syncSpike ? [createSyncSpikeExtension(syncSpike)] : []),
       MarkdownBlockquote,
       EmptyLineParagraph,
       MarkdownText,
