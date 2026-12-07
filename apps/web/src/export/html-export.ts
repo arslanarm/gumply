@@ -25,6 +25,7 @@ import {
   parseEmbedPart,
   resolveAttachmentHref,
   resolveWikilink,
+  webPageUrl,
   type BaseViewResult,
   type Page,
   type PageMeta,
@@ -381,7 +382,7 @@ async function coverHtml(context: Context, page: Page): Promise<string> {
 
 /** Shown properties: everything the page header lists (not the cover and background, which show as such). */
 function propertiesHtml(context: Context, properties: readonly Property[] | undefined): string {
-  const shown = (properties ?? []).filter((property) => !["cover", "banner", "background", "cover-position", "banner_y", "banner_icon"].includes(property.key));
+  const shown = (properties ?? []).filter((property) => !["cover", "banner", "background", "cover-position", "banner_y", "banner_icon", "gumply-web"].includes(property.key));
   if (!shown.length) return "";
   const value = (property: Property) => {
     if (typeof property.value === "boolean") return property.value ? "☑" : "☐";
@@ -412,6 +413,12 @@ export async function buildPageHtml(page: Page, source: ExportSource, requested:
       ? ` class="export has-tint${keepPrint}" style="--page-tint-rgb: ${tintRgb}"`
       : ' class="export"';
   const icon = page.icon ? `<span class="export-icon">${escapeHtml(page.icon)}</span>` : "";
+  // §3.6: a website page exports as its title, a link card for `gumply-web`,
+  // then its notes. Never an iframe.
+  const website = webPageUrl(Object.fromEntries((page.properties ?? []).map((property) => [property.key, property.value])));
+  const websiteCard = website
+    ? `<p class="web-embed">🌐 <a href="${escapeHtml(website.href)}">${escapeHtml(website.hostname)}</a></p>`
+    : "";
   return [
     "<!doctype html>",
     `<html lang="${escapeHtml(source.language)}" data-theme="${options.theme}">`,
@@ -427,6 +434,7 @@ export async function buildPageHtml(page: Page, source: ExportSource, requested:
     cover,
     `<main class="export-page${cover ? " has-cover" : ""}">`,
     `<header>${icon}<h1 class="export-title">${escapeHtml(page.title)}</h1></header>`,
+    websiteCard,
     propertiesHtml(context, page.properties),
     `<article class="export-body">${body}</article>`,
     `<footer class="export-footer">${escapeHtml(source.t("export.exportedFrom"))}</footer>`,
