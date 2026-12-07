@@ -19,22 +19,31 @@
 import { Extension } from "@tiptap/core";
 import { Fragment, Slice, type Node as PMNode } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
-import {
-  BLOCK_SOURCE_ATTR,
-  BLOCK_SOURCE_HASH_ATTR,
-  BLOCK_SOURCE_TEXT_ATTR,
-  blockSourcesForGeneration,
-  type ParsedBlockSource,
-} from "./markdown-plugin.js";
+import { BLOCK_SOURCE_ATTR, blockSourcesForGeneration, type ParsedBlockSource } from "./markdown-plugin.js";
 
 const blockSources = new WeakMap<PMNode, string>();
 
-/** A short, deterministic fingerprint of a node's content and attrs (source attrs excluded). */
+/** The node's own carry attrs, never part of its content fingerprint. */
+const OWN_SOURCE_KEYS = new Set(["blockSource", "blockSourceHash", "blockSourceId", "source", "sourceHash"]);
+
+/**
+ * A short, deterministic fingerprint of a node's content and attrs.
+ *
+ * Only the node's **own** source attrs are excluded. `content.toJSON()` and the marks are
+ * included unfiltered: raw inline nodes (`rawInline`), colour marks and table cells keep editable
+ * content in an attribute named `source`, so filtering by key at every depth would miss an edit
+ * inside them and let a stale block source overwrite it.
+ */
 export function nodeFingerprint(node: PMNode): string {
-  const json = JSON.stringify(node.toJSON(), (key, value) => {
-    if (key === "blockSource" || key === "blockSourceHash" || key === "blockSourceId") return undefined;
-    if (key === "source" || key === "sourceHash") return undefined;
-    return value;
+  const ownAttrs: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node.attrs)) {
+    if (!OWN_SOURCE_KEYS.has(key)) ownAttrs[key] = value;
+  }
+  const json = JSON.stringify({
+    type: node.type.name,
+    attrs: ownAttrs,
+    content: node.content.toJSON(),
+    marks: node.marks.map((mark) => ({ type: mark.type.name, attrs: mark.attrs })),
   });
   // Two FNV-1a passes with different seeds: 16 hex chars, enough to catch an edit.
   let a = 0x811c9dc5;
@@ -75,13 +84,15 @@ export const MarkdownBlockSource = Extension.create({
           blockSource: {
             default: null,
             keepOnSplit: false,
-            parseHTML: (element: HTMLElement) => element.getAttribute(BLOCK_SOURCE_TEXT_ATTR),
+            // Never from HTML: stampBlockSources sets it after the parse. A pasted element must not
+            // smuggle hidden bytes in (the hash is not a secret).
+            parseHTML: () => null,
             renderHTML: () => ({}),
           },
           blockSourceHash: {
             default: null,
             keepOnSplit: false,
-            parseHTML: (element: HTMLElement) => element.getAttribute(BLOCK_SOURCE_HASH_ATTR),
+            parseHTML: () => null,
             renderHTML: () => ({}),
           },
         },
@@ -274,26 +285,43 @@ export function stampBlockSources(tr: Transaction): boolean {
   return targets.length > 0;
 }
 
+/** The new-document ranges a transaction changed (S1: clear only what changed). */
+export function changedRanges(tr: Transaction): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  tr.mapping.maps.forEach((map) => {
+    map.forEach((_oldStart, _oldEnd, newStart, newEnd) => ranges.push([newStart, newEnd]));
+  });
+  return ranges;
+}
+
 /**
  * Sync spike: drop a carried source whose fingerprint no longer matches the block (an edited block).
  * The source is already ignored by `keptBlockSource`; clearing it keeps the CRDT from carrying
  * stale bytes. Returns whether anything was cleared.
+ *
+ * S1: only blocks inside the transaction's changed ranges are visited, so a keystroke costs
+ * O(changed blocks), not O(page).
  */
 export function clearStaleBlockSources(tr: Transaction): boolean {
-  const stale: number[] = [];
-  tr.doc.descendants((node, pos) => {
-    if (node.type.name !== "paragraph" && node.type.name !== "heading") return true;
-    if (typeof node.attrs.blockSource === "string" && node.attrs.blockSourceHash !== nodeFingerprint(node)) {
-      stale.push(pos);
-    }
-    return true;
-  });
+  const stale = new Set<number>();
+  for (const [from, to] of changedRanges(tr)) {
+    const start = Math.max(0, from);
+    const end = Math.min(tr.doc.content.size, to);
+    if (end <= start) continue;
+    tr.doc.nodesBetween(start, end, (node, pos) => {
+      if (node.type.name !== "paragraph" && node.type.name !== "heading") return true;
+      if (typeof node.attrs.blockSource === "string" && node.attrs.blockSourceHash !== nodeFingerprint(node)) {
+        stale.add(pos);
+      }
+      return true;
+    });
+  }
   for (const pos of stale) {
     const node = tr.doc.nodeAt(pos);
     if (!node) continue;
     tr.setNodeMarkup(pos, undefined, { ...node.attrs, blockSource: null, blockSourceHash: null });
   }
-  return stale.length > 0;
+  return stale.size > 0;
 }
 
 /**

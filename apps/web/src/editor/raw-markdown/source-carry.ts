@@ -16,7 +16,8 @@ export const MarkdownSourceCarry = Extension.create({
   name: "markdownSourceCarry",
   appendTransaction(transactions: readonly Transaction[], _oldState: EditorState, newState: EditorState) {
     if (!transactions.some((tr) => tr.docChanged)) return null;
-    const tr = newState.tr;
+    // S2: attribute clears are bookkeeping, not user edits; keep them out of undo.
+    const tr = newState.tr.setMeta("addToHistory", false);
     const blocks = clearStaleBlockSources(tr);
     const tables = clearStaleTableSources(tr);
     return blocks || tables ? tr : null;

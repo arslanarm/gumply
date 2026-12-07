@@ -20,8 +20,7 @@ import type { Editor } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { TextSelection, type Transaction } from "@tiptap/pm/state";
 import { TableMap, addRow, findTable } from "@tiptap/pm/tables";
-import { nodeFingerprint } from "../raw-markdown/block-source.js";
-import { TABLE_SOURCE_ATTR, TABLE_SOURCE_HASH_ATTR } from "../raw-markdown/markdown-plugin.js";
+import { changedRanges, nodeFingerprint } from "../raw-markdown/block-source.js";
 
 export type Align = "left" | "center" | "right" | null;
 
@@ -128,18 +127,23 @@ export function stampTableSources(tr: Transaction): boolean {
 
 /** Sync spike: drop carried table sources whose fingerprint no longer matches (an edited table). */
 export function clearStaleTableSources(tr: Transaction): boolean {
-  const stale: number[] = [];
-  tr.doc.descendants((node, pos) => {
-    if (node.type.name !== "table") return true;
-    if (typeof node.attrs.source === "string" && node.attrs.sourceHash !== nodeFingerprint(node)) stale.push(pos);
-    return false;
-  });
+  const stale = new Set<number>();
+  for (const [from, to] of changedRanges(tr)) {
+    const start = Math.max(0, from);
+    const end = Math.min(tr.doc.content.size, to);
+    if (end <= start) continue;
+    tr.doc.nodesBetween(start, end, (node, pos) => {
+      if (node.type.name !== "table") return true;
+      if (typeof node.attrs.source === "string" && node.attrs.sourceHash !== nodeFingerprint(node)) stale.add(pos);
+      return false;
+    });
+  }
   for (const pos of stale) {
     const node = tr.doc.nodeAt(pos);
     if (!node) continue;
     tr.setNodeMarkup(pos, undefined, { ...node.attrs, source: null, sourceHash: null });
   }
-  return stale.length > 0;
+  return stale.size > 0;
 }
 
 /** Remember the Markdown source of each table in a freshly loaded doc (document order). */
@@ -356,12 +360,14 @@ export const GumplyTable = Table.extend({
       // `sourceHash` is checked before the source is trusted, so an edited table never writes it.
       source: {
         default: null,
-        parseHTML: (element: HTMLElement) => element.getAttribute(TABLE_SOURCE_ATTR),
+        // Never from HTML: stampTableSources sets it after the parse (pasted tables are not
+        // stripped, so a data attribute here would smuggle hidden bytes).
+        parseHTML: () => null,
         renderHTML: () => ({}),
       },
       sourceHash: {
         default: null,
-        parseHTML: (element: HTMLElement) => element.getAttribute(TABLE_SOURCE_HASH_ATTR),
+        parseHTML: () => null,
         renderHTML: () => ({}),
       },
     };

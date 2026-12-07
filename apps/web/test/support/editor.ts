@@ -79,6 +79,16 @@ export function setupDom(): void {
   define("DocumentFragment", dom.window.DocumentFragment);
   define("XMLSerializer", dom.window.XMLSerializer);
   define("Range", dom.window.Range);
+  // jsdom has no ClipboardEvent; ProseMirror's pasteHTML constructs one.
+  class ClipboardEventShim extends dom.window.Event {
+    clipboardData: unknown;
+    constructor(type: string, init?: { clipboardData?: unknown }) {
+      super(type, init as EventInit);
+      this.clipboardData = init?.clipboardData ?? null;
+    }
+  }
+  define("ClipboardEvent", ClipboardEventShim);
+  define("DataTransfer", dom.window.DataTransfer);
 }
 
 function extensions() {
