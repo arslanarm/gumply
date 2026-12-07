@@ -181,6 +181,12 @@ describe("web embeds in previews and exports (§3.4/§3.6)", () => {
     expect(html).not.toContain('class="web-embed"');
   });
 
+  it("never makes a javascript: iframe src a link", () => {
+    const html = renderEmbeddedMarkdown('<iframe src="javascript:alert(1)"></iframe>');
+    expect(html).not.toContain("<a ");
+    expect(html).toContain("javascript:alert(1)");
+  });
+
   it("leaves any other iframe line as text", () => {
     const html = renderEmbeddedMarkdown('> <iframe src="https://example.com"></iframe>');
     expect(html).not.toContain('class="web-embed"');

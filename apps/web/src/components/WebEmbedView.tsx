@@ -32,9 +32,23 @@ function hostOf(src: string): string {
   }
 }
 
-function refusalText(t: (key: "webEmbed.localRefused" | "webEmbed.httpsOnly") => string, refused: WebEmbedRefusal): string {
+/** A link a card or the toolbar may open: `http(s)` only, never `javascript:` et al. */
+function safeHref(src: string): string | null {
+  try {
+    const url = new URL(src);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function refusalText(
+  t: (key: "webEmbed.localRefused" | "webEmbed.httpsOnly" | "webEmbed.refused") => string,
+  refused: WebEmbedRefusal,
+): string {
   if (refused === "local") return t("webEmbed.localRefused");
-  return t("webEmbed.httpsOnly");
+  if (refused === "https") return t("webEmbed.httpsOnly");
+  return t("webEmbed.refused");
 }
 
 export function WebEmbedView({ node, editor, updateAttributes, getPos, selected }: NodeViewProps) {
@@ -174,8 +188,8 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
   };
 
   const openInBrowser = () => {
-    if (refused) return;
-    window.open(src, "_blank", "noopener,noreferrer");
+    const href = safeHref(src);
+    if (href) window.open(href, "_blank", "noopener,noreferrer");
   };
   const copyLink = () => void navigator.clipboard?.writeText(src).catch(() => undefined);
   const remove = () => {
@@ -194,7 +208,7 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
             {t("webEmbed.retry")}
           </button>
         ) : null}
-        {!refused || src.startsWith("http") ? (
+        {safeHref(src) ? (
           <button type="button" onClick={openInBrowser}>{t("webEmbed.openInBrowser")}</button>
         ) : null}
       </div>
@@ -205,7 +219,11 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
     <NodeViewWrapper className={`web-embed${selected ? " is-selected" : ""}`} data-testid="web-embed" ref={wrapperRef}>
       {readOnly ? (
         <div className="web-embed-card web-embed-link">
-          <a href={src} target="_blank" rel="noreferrer">{host}</a>
+          {safeHref(src) ? (
+            <a href={safeHref(src)!} target="_blank" rel="noreferrer">{host}</a>
+          ) : (
+            <span>{host}</span>
+          )}
           <span className="web-embed-url">{src}</span>
         </div>
       ) : !webShown ? (

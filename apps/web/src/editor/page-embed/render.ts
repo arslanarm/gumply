@@ -129,7 +129,18 @@ function webEmbedCardRule(state: Any, startLine: number, endLine: number, silent
   const host = address instanceof URL ? address.hostname : embed.src;
   const token = state.push("html_block", "", 0);
   token.map = [startLine, startLine + 1];
-  token.content = `<p class="web-embed">🌐 <a href="${escapeHtml(embed.src)}">${escapeHtml(host)}</a></p>\n`;
+  // Only http(s) becomes a link; a `javascript:` src stays text (html: false
+  // does not cover our own raw html_block, so this check is ours).
+  let href: string | null = null;
+  try {
+    const parsed = new URL(embed.src);
+    href = parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : null;
+  } catch {
+    href = null;
+  }
+  token.content = href
+    ? `<p class="web-embed">🌐 <a href="${escapeHtml(href)}">${escapeHtml(host)}</a></p>\n`
+    : `<p class="web-embed">🌐 ${escapeHtml(embed.src)}</p>\n`;
   state.line = startLine + 1;
   return true;
 }
