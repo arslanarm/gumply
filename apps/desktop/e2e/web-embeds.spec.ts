@@ -461,7 +461,7 @@ test('11. Esc leaves a focused embed frame', async () => {
   await expect.poll(async () => (await events(page)).some((e) => e.type === 'leave' && e.token === 'gumply-embed-2')).toBe(true);
 });
 
-test('S5. the app main frame keeps Copy link and Copy image; context-menu Paste stays blocked', async () => {
+test('S5. the app main frame keeps Copy link, Copy image and context-menu Paste', async () => {
   const page = await launch();
 
   // Copy link / Copy image: the web context menu writes through
@@ -476,10 +476,8 @@ test('S5. the app main frame keeps Copy link and Copy image; context-menu Paste 
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob! })]);
   });
 
-  // Context-menu Paste reads through navigator.clipboard, which the app's
-  // request handler denies: it shows the pasteBlocked notice and inserts
-  // nothing (the 1.0 behaviour confirmed for #vwvxk35x; the native Edit →
-  // Paste path is separate).
+  // 1.0.1's #vwvxk35x allows clipboard reads for the app's own main frame, so
+  // the context-menu Paste (navigator.clipboard.readText) inserts again.
   await page.evaluate(() => navigator.clipboard.writeText('PASTED-FROM-MENU'));
   const editor = page.getByTestId('editor-content');
   await editor.getByText('Gumply is a quiet place', { exact: false }).click();
@@ -487,8 +485,7 @@ test('S5. the app main frame keeps Copy link and Copy image; context-menu Paste 
   await page.keyboard.press('Enter');
   await editor.click({ button: 'right' });
   await page.getByTestId('context-paste').click();
-  await expect(page.getByRole('alert').filter({ hasText: 'blocked reading the clipboard' })).toBeVisible();
-  await expect(editor.getByText('PASTED-FROM-MENU')).toHaveCount(0);
+  await expect(editor.getByText('PASTED-FROM-MENU')).toBeVisible();
 });
 
 test('S6. an embed frame cannot read the clipboard (#vwvxk35x)', async () => {
