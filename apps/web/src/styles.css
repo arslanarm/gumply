@@ -8593,3 +8593,118 @@ div.history-error > p {
   font-weight: 600;
   color: var(--muted);
 }
+
+/* Web embed (format v1.7, spec/web-embeds §3): toolbar, frame, resize, cards. */
+.web-embed {
+  position: relative;
+  margin: 0.75em 0 1em;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-canvas, var(--panel));
+  overflow: hidden;
+}
+
+.web-embed.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.web-embed-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  font-size: 0.82rem;
+}
+
+.web-embed-host {
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.web-embed-hint {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.web-embed-actions {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.web-embed-actions button {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 0.95rem;
+  line-height: 1;
+}
+
+.web-embed-actions button:hover {
+  background: var(--hover, color-mix(in srgb, var(--text) 8%, transparent));
+  color: var(--text);
+}
+
+.web-embed > iframe {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: #fff;
+}
+
+.web-embed-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px;
+  color: var(--text);
+  font-size: 0.9rem;
+}
+
+.web-embed-card span {
+  color: var(--muted);
+  font-size: 0.82rem;
+  word-break: break-all;
+}
+
+.web-embed-card-buttons {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.web-embed-card-buttons button {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 0.82rem;
+}
+
+.web-embed-link a {
+  color: var(--link, var(--accent));
+}
+
+.web-embed-resize {
+  height: 8px;
+  cursor: ns-resize;
+  background: transparent;
+}
+
+.web-embed-resize:hover,
+.web-embed-resize:focus-visible {
+  background: var(--accent-soft);
+  outline: none;
+}

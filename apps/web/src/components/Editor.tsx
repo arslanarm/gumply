@@ -39,6 +39,7 @@ import { setEmojiPickerOpener } from "../editor/emoji/store.js";
 import { setBoardEmbedActions, setWhiteboardCreator, type WhiteboardRequest } from "../editor/whiteboard-link.js";
 import { setPageTemplateHandler, type PageTemplateRequest } from "../editor/page-template.js";
 import { BoardEmbed, boardEmbedAttrs } from "../editor/board-embed/node.js";
+import { WebEmbed } from "../editor/web-embed/node.js";
 import { BaseEmbed } from "../editor/base-embed/node.js";
 import { setDatabaseCreator } from "../editor/base-embed/actions.js";
 import { linkTargetFor } from "@gumply/core";
@@ -944,6 +945,7 @@ export function Editor({
       }),
       ImageBlock,
       BoardEmbed,
+      WebEmbed,
       BaseEmbed,
       PageEmbed,
       TagChips,
