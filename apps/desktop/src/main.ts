@@ -825,7 +825,16 @@ function setUpSyncAuth(): void {
 function setUpSyncBridge(): void {
   if (!isDev || process.env.GUMPLY_SYNC_DEV !== "1") return;
   const publish = (state: SyncState): void => {
-    if (mainWindow && !mainWindow.isDestroyed()) publishSyncState(mainWindow, state);
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    // Never push to a window that navigated away from the app origin.
+    const origin = server ? new URL(server.url).origin : null;
+    try {
+      if (origin && new URL(mainWindow.webContents.getURL()).origin === origin) {
+        publishSyncState(mainWindow, state);
+      }
+    } catch {
+      // A destroyed or about:blank frame gets nothing.
+    }
   };
   const linkHandlers = desktopSync
     ? createLinkHandlers({
