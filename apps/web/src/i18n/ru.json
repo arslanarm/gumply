@@ -862,7 +862,8 @@
       "columns": "Колонки",
       "gallery": "Галерея",
       "carousel": "Карусель",
-      "images": "Изображения"
+      "images": "Изображения",
+      "webPage": "Веб-страница"
     },
     "turnIntoHeading": "Превратить в",
     "turnIntoLabel": "Превратить в: {{block}}",

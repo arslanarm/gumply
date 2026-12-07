@@ -16,6 +16,7 @@ import {
 import { t } from "../i18n/index.js";
 import { turnIntoColumns } from "./columns/commands.js";
 import { turnIntoImageBlock, type ImageTurnKind } from "./image-blocks/commands.js";
+import { webEmbedUrl } from "@gumply/core";
 
 export type TurnIntoKind =
   | "text"
@@ -30,11 +31,12 @@ export type TurnIntoKind =
   | "toggle"
   | "code"
   | "columns"
+  | "webPage"
   | ImageTurnKind;
 
 /** "Turn into" choices, in menu order (block menu, selection toolbar, context menu). */
 export const TURN_INTO: ReadonlyArray<{ readonly kind: TurnIntoKind; readonly label: string }> = (
-  ["text", "h1", "h2", "h3", "bullet", "ordered", "todo", "quote", "callout", "toggle", "code", "columns", "gallery", "carousel", "images"] as const
+  ["text", "h1", "h2", "h3", "bullet", "ordered", "todo", "quote", "callout", "toggle", "code", "columns", "gallery", "carousel", "images", "webPage"] as const
 ).map((kind) => ({
   kind,
   // A getter: the label follows the interface language (#7h5utv23).
@@ -95,6 +97,20 @@ export function turnInto(editor: Editor, block: BlockRef, kind: TurnIntoKind): b
     if (!tr) return false;
     editor.view.dispatch(tr);
     editor.view.focus();
+    return true;
+  }
+
+  // format v1.7: a paragraph holding only a bare https link becomes an embed.
+  if (kind === "webPage") {
+    if (block.node.type.name !== "paragraph") return false;
+    const address = webEmbedUrl(block.node.textContent.trim());
+    if (!(address instanceof URL)) return false;
+    editor
+      .chain()
+      .focus()
+      .deleteRange({ from: block.from, to: block.to })
+      .insertContentAt(block.from, { type: "webEmbed", attrs: { src: address.href, height: 400, source: null } })
+      .run();
     return true;
   }
 

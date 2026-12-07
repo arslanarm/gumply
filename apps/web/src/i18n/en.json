@@ -840,7 +840,8 @@
       "columns": "Columns",
       "gallery": "Gallery",
       "carousel": "Carousel",
-      "images": "Images"
+      "images": "Images",
+      "webPage": "Web page"
     },
     "turnIntoHeading": "Turn into",
     "turnIntoLabel": "Turn into: {{block}}",
