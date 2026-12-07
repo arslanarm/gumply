@@ -93,7 +93,12 @@ export interface LinkPayloadParams {
 }
 
 const payloadAad = (rid: string, accountId: string, deviceId: string) =>
-  concatBytes([lengthPrefixed(rid), lengthPrefixed(accountId), lengthPrefixed(deviceId)]);
+  concatBytes([
+    lengthPrefixed(`${LINK_VERSION}/payload`),
+    lengthPrefixed(rid),
+    lengthPrefixed(accountId),
+    lengthPrefixed(deviceId),
+  ]);
 
 /** ct = [nonce:12][AES-GCM(account private key)+tag]; AAD binds rid, account and device. */
 export async function sealLinkPayload(params: LinkPayloadParams): Promise<Uint8Array> {

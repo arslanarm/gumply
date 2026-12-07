@@ -142,6 +142,23 @@ describe("new-device link state machine", () => {
     expect(state.calls).toContain("done");
   });
 
+  it("refuses a recovered key whose public half is not the local account key", async () => {
+    const { transport, state } = fakeNewTransport();
+    const result = await runNewDeviceLink({
+      transport,
+      accountId: "account-ada",
+      deviceId: "device-c",
+      accountPublicKey: new Uint8Array(32).fill(9),
+      proveAndWrap: async () => {
+        state.calls.push("prove");
+      },
+      sleep: async () => undefined,
+    });
+    expect(result).toEqual({ ok: false, failure: "key_mismatch" });
+    expect(state.calls).not.toContain("prove");
+    expect(state.calls).toContain("cancel:cancelled");
+  });
+
   it("aborts on a bad commitment without sending a nonce", async () => {
     const { transport, state } = fakeNewTransport();
     transport.start = async (pkN) => {

@@ -4,6 +4,7 @@
  * only public state (phase, code, device name) is ever emitted to the UI.
  */
 import {
+  accountPublicKeyFromPrivateKey,
   constantTimeEqual,
   linkCommitment,
   linkCode,
@@ -185,6 +186,10 @@ export async function runNewDeviceLink(deps: NewDeviceDeps): Promise<LinkResult>
       ct: fromB64(withPayload.ct),
     });
     state("payload");
+    // The payload is encrypted to the ephemeral ECDH key, not to the account key:
+    // pin it by checking the recovered key's public half against the local account key.
+    const recoveredPublic = await accountPublicKeyFromPrivateKey(accountPrivatePkcs8);
+    if (!constantTimeEqual(recoveredPublic, deps.accountPublicKey)) return fail(deps, rid, "key_mismatch");
     await deps.proveAndWrap(accountPrivatePkcs8);
     await deps.transport.done(rid);
     state("linked");

@@ -24,6 +24,7 @@ export {
   importAccountPublicKey,
   exportAccountPrivateKey,
   importAccountPrivateKey,
+  accountPublicKeyFromPrivateKey,
   wrapVaultKey,
   unwrapVaultKey,
   assertAccountBinding,
