@@ -117,8 +117,10 @@ function nestedEmbedRule(state: Any, startLine: number, _endLine: number, silent
  * A web embed in a preview, the HTML export and print (§3.4/§3.6): a link
  * card, never a frame. The site is never fetched.
  */
-function webEmbedCardRule(state: Any, startLine: number, _endLine: number, silent: boolean): boolean {
+function webEmbedCardRule(state: Any, startLine: number, endLine: number, silent: boolean): boolean {
   if (state.sCount[startLine] - state.blkIndent >= 4) return false;
+  // A following text line belongs to the same type-6 html_block; not ours.
+  if (startLine + 1 < endLine && !state.isEmpty(startLine + 1)) return false;
   const line = state.src.slice(state.bMarks[startLine] + state.tShift[startLine], state.eMarks[startLine]);
   const embed = readWebEmbed(line, state.parentType);
   if (!embed) return false;

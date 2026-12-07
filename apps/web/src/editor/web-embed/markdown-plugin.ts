@@ -14,9 +14,12 @@ function escapeHtml(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-function blockRule(state: any, startLine: number, _endLine: number, silent: boolean): boolean {
+function blockRule(state: any, startLine: number, endLine: number, silent: boolean): boolean {
   // Indented 4+ is a code block.
   if (state.sCount[startLine] - state.blkIndent >= 4) return false;
+  // `iframe` is a type-6 HTML block name: the next line belongs to the same
+  // html_block up to a blank line. Only an element alone on its line is ours.
+  if (startLine + 1 < endLine && !state.isEmpty(startLine + 1)) return false;
   const start = state.bMarks[startLine] + state.tShift[startLine];
   const end = state.eMarks[startLine];
   const attrs = webEmbedFromMarkdown(state.src.slice(start, end), state.parentType);
