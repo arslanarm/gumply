@@ -113,6 +113,13 @@ test('search finds the embed by its URL', async ({ page, vault }) => {
   await page.keyboard.type('web-embed.invalid');
   const row = page.getByTestId('search-result-Linkable');
   await expect(row).toBeVisible();
+  // §3.7: only the URL is indexed, not the tag or attribute names.
+  await input.fill('');
+  await page.keyboard.type('sandbox');
+  await expect(page.getByTestId('search-result-Linkable')).toHaveCount(0);
+  await input.fill('');
+  await page.keyboard.type('iframe');
+  await expect(page.getByTestId('search-result-Linkable')).toHaveCount(0);
 });
 
 test('Tab leaves the embed frame', async ({ page, vault }) => {
@@ -153,4 +160,32 @@ test('the HTML export has the link card and no iframe', async ({ page, browser, 
   } finally {
     await context.close();
   }
+});
+
+
+test("a frame that never loads shows the failed card", async ({ page, vault }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __gumplyWebEmbedLoadTimeout?: number }).__gumplyWebEmbedLoadTimeout = 600;
+  });
+  await page.route('**://timeout.web-embed.invalid/**', (route) => route.abort());
+  await vault.seed([{ title: 'Slow', content: '<iframe src="https://timeout.web-embed.invalid/page"></iframe>\n' }]);
+  await page.goto('/#/Slow');
+  await expectPageTitle(page, 'Slow');
+  await expect(page.getByTestId('web-embed-card')).toContainText("This page didn't load", { timeout: 10_000 });
+});
+
+test('dragging the bottom edge sets the height', async ({ page, vault }) => {
+  await vault.seed([{ title: 'Drag', content: `<iframe src="${URL}" width="100%" height="400"></iframe>\n` }]);
+  await page.goto('/#/Drag');
+  await expectPageTitle(page, 'Drag');
+  const handle = page.locator('.web-embed-resize');
+  const box = (await handle.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 80, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 15_000 });
+  const text = await fs.readFile(path.join(E2E_VAULT, 'Drag.md'), 'utf8');
+  expect(text).toMatch(/<iframe src="https:\/\/web-embed\.invalid\/page" width="100%" height="[45]\d\d"><\/iframe>/);
+  expect(text).not.toContain('height="400"');
 });
