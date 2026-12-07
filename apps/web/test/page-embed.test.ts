@@ -167,3 +167,17 @@ describe("page previews show columns (spec/columns)", () => {
     expect(block).toContain("the secret words");
   });
 });
+
+
+describe("web embeds in previews and exports (§3.4/§3.6)", () => {
+  it("renders a link card with the host, never an iframe", () => {
+    const html = renderEmbeddedMarkdown('<iframe src="https://example.com/page?q=1"></iframe>');
+    expect(html).toContain('<p class="web-embed">🌐 <a href="https://example.com/page?q=1">example.com</a></p>');
+    expect(html).not.toContain("<iframe");
+  });
+
+  it("leaves any other iframe line as text", () => {
+    const html = renderEmbeddedMarkdown('> <iframe src="https://example.com"></iframe>');
+    expect(html).not.toContain('class="web-embed"');
+  });
+});

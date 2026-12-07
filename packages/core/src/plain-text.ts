@@ -14,6 +14,7 @@
  *   breaks.
  */
 import { WIKILINK_INNER, WIKILINK_PART, WIKILINK_TARGET } from "./wikilink-syntax.js";
+import { readWebEmbed } from "./web-embeds.js";
 
 const WIKILINK = new RegExp(String.raw`\[\[(${WIKILINK_TARGET}*)(#${WIKILINK_PART}*)?(?:\|(${WIKILINK_INNER}*))?\]\]`, "g");
 const EMBED = new RegExp(String.raw`!\[\[(${WIKILINK_PART}*)(?:\|${WIKILINK_INNER}*)?\]\]`, "g");
@@ -156,6 +157,12 @@ export function markdownLinks(markdown: string): MarkdownLink[] {
   }
   for (const match of text.matchAll(ALIASED)) {
     links.push({ target: `${match[1]}${match[2] ?? ""}`, text: match[3]!.trim() });
+  }
+  // A web embed's address is searchable like a Markdown link's URL (§3.7),
+  // but only the URL: not the `<iframe` tag or its attribute names.
+  for (const line of text.split(/\r?\n/)) {
+    const embed = readWebEmbed(line);
+    if (embed) links.push({ target: embed.src, text: "" });
   }
   return links;
 }

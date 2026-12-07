@@ -12,7 +12,7 @@
  * A page preview inside the preview becomes a placeholder the view fills in
  * (up to a depth); a board embed becomes a link card (never a live board).
  */
-import { hasAttachmentExtension, isBoardTarget, WIKILINK_INNER, WIKILINK_PART, WIKILINK_TARGET } from "@gumply/core";
+import { hasAttachmentExtension, isBoardTarget, readWebEmbed, webEmbedUrl, WIKILINK_INNER, WIKILINK_PART, WIKILINK_TARGET } from "@gumply/core";
 import MarkdownIt from "markdown-it";
 import { calloutStyle, defaultCalloutTitle } from "../callout/types.js";
 import { parseColorTag } from "../color.js";
@@ -109,6 +109,25 @@ function nestedEmbedRule(state: Any, startLine: number, _endLine: number, silent
     const view = board![2]?.trim() ? ` data-view="${escapeHtml(board![2].trim())}"` : "";
     token.content = `<div class="page-embed-board-card"${view}><span class="page-embed-board-icon" aria-hidden="true"></span><wiki-link data-wikilink-title="${escapeHtml(target)}" data-wikilink-alias="${escapeHtml(name)}">${escapeHtml(name)}</wiki-link></div>\n`;
   }
+  state.line = startLine + 1;
+  return true;
+}
+
+/**
+ * A web embed in a preview, the HTML export and print (§3.4/§3.6): a link
+ * card, never a frame. The site is never fetched.
+ */
+function webEmbedCardRule(state: Any, startLine: number, _endLine: number, silent: boolean): boolean {
+  if (state.sCount[startLine] - state.blkIndent >= 4) return false;
+  const line = state.src.slice(state.bMarks[startLine] + state.tShift[startLine], state.eMarks[startLine]);
+  const embed = readWebEmbed(line, state.parentType);
+  if (!embed) return false;
+  if (silent) return true;
+  const address = webEmbedUrl(embed.src);
+  const host = address instanceof URL ? address.hostname : embed.src;
+  const token = state.push("html_block", "", 0);
+  token.map = [startLine, startLine + 1];
+  token.content = `<p class="web-embed">🌐 <a href="${escapeHtml(embed.src)}">${escapeHtml(host)}</a></p>\n`;
   state.line = startLine + 1;
   return true;
 }
@@ -332,6 +351,7 @@ function createRenderer(): Any {
   imageAltMarkdownPlugin(md as Any);
   md.block.ruler.before("blockquote", "callout", calloutRule(md), { alt: ["paragraph", "reference", "blockquote", "list"] });
   md.block.ruler.before("paragraph", "nested_embed", nestedEmbedRule);
+  md.block.ruler.before("html_block", "web_embed_card", webEmbedCardRule);
   md.core.ruler.push("task_list", taskListRule);
   md.core.ruler.push("text_decorations", textDecorations);
   // F1: math placeholders, typeset by the view (hydrateMath) with the editor's own detection rules.
