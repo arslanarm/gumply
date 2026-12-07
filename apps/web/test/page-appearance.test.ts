@@ -17,6 +17,7 @@ import {
   saveStartupPage,
   startupTarget,
   takeLandingPageRequest,
+  takeLandingQueryRequest,
 } from "../src/lib/page-appearance";
 
 /** v0.9 F (#if236h9k): page font and width, and startup, per device (`gumply:*`). */
@@ -110,6 +111,16 @@ describe("the one-shot landing request (#e6zd94ma)", () => {
   it("does nothing without storage", () => {
     expect(() => requestLandingPageNextStart(null)).not.toThrow();
     expect(takeLandingPageRequest(null)).toBe(false);
+  });
+
+  it("also comes from the desktop's `?landing=1`, which is then stripped (#efti9z82)", () => {
+    // The crash page reloads `/?landing=1#/`; the query is a one-shot request.
+    expect(takeLandingQueryRequest("?landing=1")).toEqual({ requested: true, search: "" });
+    expect(takeLandingQueryRequest("?landing=1&x=2")).toEqual({ requested: true, search: "?x=2" });
+    // Anything else is left exactly as it was.
+    expect(takeLandingQueryRequest("")).toEqual({ requested: false, search: "" });
+    expect(takeLandingQueryRequest("?landing=0")).toEqual({ requested: false, search: "?landing=0" });
+    expect(takeLandingQueryRequest("?other=1")).toEqual({ requested: false, search: "?other=1" });
   });
 });
 

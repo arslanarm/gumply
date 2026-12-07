@@ -2,6 +2,20 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.0.1: right-click Paste works again (2026-12-07)
+
+A small fix release for the desktop app.
+
+**Fixed**
+- **Paste** in the right-click menu works again in the desktop app. In 1.0.0 it did nothing, because the app refused the page's request to read the clipboard; it's now allowed for the app's own pages only, never for web pages framed inside a note.
+- **Reload** on the "something went wrong" page always opens the start page, even when you've chosen a different page to open at startup, so a page that keeps crashing can't trap the window. Later reloads behave as usual.
+
+**Updating**
+- The app offers 1.0.1 by itself. Your notes and settings don't change; the file format is still v1.6.
+
+**Quality**
+- Typecheck clean; 3,039 unit tests, 49 desktop tests (12 skipped) and all 1,274 end-to-end tests pass.
+
 ## 1.0.0: Gumply 1.0 (2026-12-07)
 
 The first stable release of Gumply: notes, boards and databases in plain files you own, readable by Obsidian and any text editor. The code is the same as 1.0.0-rc.12, after twelve test versions. This entry sums up what's new since 0.10.0; the rc entries below have the details.
