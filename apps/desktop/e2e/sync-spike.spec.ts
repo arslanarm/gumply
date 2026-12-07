@@ -209,20 +209,32 @@ test('crash resume: kill one instance by PID, restart it, and no text is lost', 
   await expect(a.page.getByTestId('editor-content')).toContainText('B-edit', { timeout: 20_000 });
   await saved(b.page);
 
+  // Should A: a B-only edit that autosave has NOT written to Page.md before the kill.
   const persist = persistState(b.page, b.userData);
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await b.page.keyboard.type(' B-unsaved');
+  expect(await b.page.getByTestId('save-status').getAttribute('data-state')).not.toBe('saved');
+  await new Promise((resolve) => setTimeout(resolve, 350));
   persist.stop();
   const resume = readFileSync(persist.file).toString('base64');
+  expect(readFileSync(join(vaultB, 'Page.md'), 'utf8')).not.toContain('B-unsaved');
 
   // Kill B hard (no quit flush), then restart it with the persisted state.
   b.app.process().kill('SIGKILL');
   await b.app.waitForEvent('close', { timeout: 20_000 }).catch(() => undefined);
   launched.splice(launched.indexOf(b.app), 1);
 
+  // Should B: A edits while B is dead; the rejoin handshake must deliver it.
+  await a.page.getByTestId('editor-content').locator('p', { hasText: 'Base paragraph two.' }).first().click();
+  await a.page.keyboard.press('End');
+  await a.page.keyboard.type(' A-while-dead');
+  await expect(a.page.getByTestId('editor-content')).toContainText('A-while-dead', { timeout: 10_000 });
+
   const b2 = await launch('b', vaultB);
   await openPage(b2.page, 'B', resume);
   await expect(b2.page.getByTestId('editor-content')).toContainText('A-edit', { timeout: 20_000 });
   await expect(b2.page.getByTestId('editor-content')).toContainText('B-edit', { timeout: 20_000 });
+  await expect(b2.page.getByTestId('editor-content')).toContainText('B-unsaved', { timeout: 20_000 });
+  await expect(b2.page.getByTestId('editor-content')).toContainText('A-while-dead', { timeout: 20_000 });
 
   await b2.page.getByTestId('editor-content').locator('p', { hasText: 'Base paragraph one.' }).first().click();
   await b2.page.keyboard.press('End');
@@ -233,4 +245,6 @@ test('crash resume: kill one instance by PID, restart it, and no text is lost', 
   await expect.poll(() => readFileSync(join(vaultA, 'Page.md'), 'utf8')).toBe(readFileSync(join(vaultB, 'Page.md'), 'utf8'));
   expect(readFileSync(join(vaultB, 'Page.md'), 'utf8')).toContain('A-edit');
   expect(readFileSync(join(vaultB, 'Page.md'), 'utf8')).toContain('B-back');
+  expect(readFileSync(join(vaultB, 'Page.md'), 'utf8')).toContain('B-unsaved');
+  expect(readFileSync(join(vaultB, 'Page.md'), 'utf8')).toContain('A-while-dead');
 });

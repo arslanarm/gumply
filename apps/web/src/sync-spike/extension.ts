@@ -36,10 +36,20 @@ export function createSyncSpikeExtension(config: SyncSpikeConfig): Extension {
   let key: CryptoKey | null = null;
   let socket: WebSocket | null = null;
 
-  const send = async (update: Uint8Array) => {
+  /** Encrypted payload: [kind:1][body]. kind 0 = a Y update, kind 1 = a state-vector request. */
+  const sendPayload = async (kind: number, body: Uint8Array) => {
     if (!key || !socket || socket.readyState !== WebSocket.OPEN) return;
-    const frame = await encryptUpdate(key, config.epoch, config.vaultId, config.fileId, update);
+    const payload = new Uint8Array(body.length + 1);
+    payload[0] = kind;
+    payload.set(body, 1);
+    const frame = await encryptUpdate(key, config.epoch, config.vaultId, config.fileId, payload);
     socket.send(frame);
+  };
+  const send = (update: Uint8Array) => sendPayload(0, update);
+
+  /** Ask every peer for what this device is missing (state vector, then the missing update). */
+  const requestMissing = () => {
+    if (doc) void sendPayload(1, Y.encodeStateVector(doc));
   };
 
   /** Create the session document, then bind the editor to it (plugin init renders Y into PM). */
@@ -51,6 +61,7 @@ export function createSyncSpikeExtension(config: SyncSpikeConfig): Extension {
     });
     Y.applyUpdate(doc, initial, REMOTE);
     editor.registerPlugin(ySyncPlugin(doc.getXmlFragment("prosemirror")));
+    requestMissing();
   };
 
   const connect = (editor: Editor) => {
@@ -65,20 +76,31 @@ export function createSyncSpikeExtension(config: SyncSpikeConfig): Extension {
         void (async () => {
           try {
             const frame = new Uint8Array(event.data as ArrayBuffer);
-            const update = await decryptUpdate(key!, config.epoch, config.vaultId, config.fileId, frame);
-            if (!doc) {
-              if (config.role === "B") bind(editor, update);
+            const payload = await decryptUpdate(key!, config.epoch, config.vaultId, config.fileId, frame);
+            const kind = payload[0];
+            const body = payload.subarray(1);
+            if (kind === 1) {
+              // A peer asked for what it lacks: send it the delta from its state vector.
+              if (doc) {
+                const missing = Y.encodeStateAsUpdate(doc, body);
+                if (missing.length > 2) void send(missing);
+              }
               return;
             }
-            Y.applyUpdate(doc, update, REMOTE);
+            if (!doc) {
+              if (config.role === "B") bind(editor, body);
+              return;
+            }
+            Y.applyUpdate(doc, body, REMOTE);
           } catch {
             // A frame this device cannot decrypt is ignored (wrong key/epoch).
           }
         })();
       };
       socket.onopen = () => {
-        // The opener seeds; a resumed device also pushes its state so a peer catches up.
+        // The opener seeds; a resumed device also pushes its state, then asks for what it missed.
         if ((config.role === "A" || config.resume) && doc) void send(Y.encodeStateAsUpdate(doc));
+        requestMissing();
       };
     })();
   };
