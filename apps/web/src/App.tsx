@@ -250,6 +250,7 @@ export function App() {
   const [webMode, setWebMode] = useWebPageMode(page?.id ?? "");
   const websiteAddress = webPageAddress(page);
   const [websitePrompt, setWebsitePrompt] = useState(false);
+  const [newWebsiteParent, setNewWebsiteParent] = useState<{ parentId: PageId | null } | null>(null);
   // The open board's document as loaded (BoardView starts from it).
   const [boardDoc, setBoardDoc] = useState<BoardDocument | null>(null);
   // D34: the open database view's file as loaded (BaseView starts from it).
@@ -1490,6 +1491,24 @@ export function App() {
       if (window.innerWidth <= 900) setSidebarOpen(false);
       try {
         const created = await api.createPage({ title: t("defaults.untitledPage"), parentId });
+        await loadPages();
+        navigate(created.id);
+      } catch (error) {
+        setActionError(errorMessage(error));
+      }
+    },
+    [loadPages, navigate],
+  );
+
+  /** §3.5: a new website page — ask for the URL, title it after the host. */
+  const handleCreateWebsite = useCallback(
+    async (parentId: PageId | null, url: string) => {
+      setActionError(null);
+      if (window.innerWidth <= 900) setSidebarOpen(false);
+      try {
+        const address = new URL(url);
+        const created = await api.createPage({ title: address.hostname, parentId });
+        await api.updatePage(created.id, { properties: { set: { "gumply-web": address.href } } });
         await loadPages();
         navigate(created.id);
       } catch (error) {
@@ -2904,6 +2923,7 @@ export function App() {
     "new.page": () => void handleCreate(null),
     "new.board": () => setGalleryParent({ parentId: null }),
     "new.database": () => void handleCreateDatabase(null),
+    "new.website": () => setNewWebsiteParent({ parentId: null }),
     "new.base": () => void handleCreateBase(null),
     "new.page-from-template": () => setTemplatePicker({ mode: "new", parentId: null }),
     "new.board-from-template": () => setGalleryParent({ parentId: null }),
@@ -3076,6 +3096,7 @@ export function App() {
           onConflicts={closingSidebar(navigateConflicts)}
           onOpen={handleOpen}
           onCreate={(parentId) => void handleCreate(parentId)}
+          onCreateWebsite={(parentId) => setNewWebsiteParent({ parentId })}
           onRename={handleRename}
           onDelete={(id, source) => requestDelete(id, source ?? "sidebar")}
           onMove={(id, parentId) => void handleMove(id, parentId)}
@@ -3726,6 +3747,15 @@ export function App() {
           onIndexChange={(index) => setImageViewer((current) => (current ? { ...current, index } : current))}
           onClose={() => setImageViewer(null)}
           onGoToPage={goToImageViewerPage}
+        />
+      ) : null}
+      {newWebsiteParent ? (
+        <WebEmbedUrlDialog
+          onDone={(url) => {
+            const parentId = newWebsiteParent.parentId;
+            setNewWebsiteParent(null);
+            if (url) void handleCreateWebsite(parentId, url);
+          }}
         />
       ) : null}
     </div>

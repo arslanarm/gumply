@@ -257,3 +257,27 @@ test('an off-screen lazy embed is not failed before it loads', async ({ page, va
   await page.waitForTimeout(800);
   await expect(page.getByTestId('web-embed-card')).toHaveCount(0);
 });
+
+test('New website page creates gumply-web and the switch shows the notes', async ({ page, vault }) => {
+  await page.goto('/');
+  await page.getByTestId('new-website-button').click();
+  const dialog = page.getByTestId('web-embed-url-dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.locator('input').fill('https://site.web-embed.invalid/page');
+  await dialog.locator('input').press('Enter');
+
+  await expect(page.getByTestId('website-page')).toBeVisible();
+  const file = path.join(E2E_VAULT, 'site.web-embed.invalid.md');
+  await expect.poll(async () => fs.readFile(file, 'utf8').catch(() => '')).toContain('gumply-web: site.web-embed.invalid/page');
+
+  await page.getByTestId('website-page').getByRole('button', { name: 'Notes' }).click();
+  const editor = page.getByTestId('editor-content');
+  await expect(editor).toBeVisible();
+  await editor.click();
+  await page.keyboard.type('Notes about the site.');
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 15_000 });
+  const saved = await fs.readFile(file, 'utf8');
+  expect(saved).toContain('gumply-web: https://site.web-embed.invalid/page');
+  expect(saved).toContain('Notes about the site.');
+  void vault;
+});

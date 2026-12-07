@@ -2287,7 +2287,8 @@
       "board": "New whiteboard…",
       "base": "New view of pages…",
       "database": "New database"
-    },
+    ,
+      "website": "New website page"},
     "view": {
       "localGraph": "Show local graph",
       "graph": "Open graph view",
