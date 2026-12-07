@@ -54,6 +54,22 @@ export {
   type UnwrapPrivateKeyParams,
 } from "./recovery.js";
 
+export {
+  ESTABLISH_CONTEXT,
+  ESTABLISH_RESPONSE_CONTEXT,
+  ESTABLISH_NONCE_BYTES,
+  ESTABLISH_PROOF_BYTES,
+  ESTABLISH_PUBLIC_KEY_BYTES,
+  generateEstablishChallenge,
+  establishmentInfo,
+  computeEstablishmentProof,
+  verifyEstablishmentProof,
+  type EstablishChallenge,
+  type EstablishBinding,
+  type ComputeEstablishmentProofParams,
+  type VerifyEstablishmentProofParams,
+} from "./establish.js";
+
 export { BIP39_ENGLISH_WORDS } from "./wordlist.js";
 export { detectX25519, assertX25519 } from "./platform.js";
 export {

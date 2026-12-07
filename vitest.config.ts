@@ -10,6 +10,11 @@ export default defineConfig({
         find: "@gumply/core",
         replacement: fileURLToPath(new URL("./packages/core/src/index.ts", import.meta.url)),
       },
+      // Tests run against workspace sources; the packages' `dist` may not exist.
+      {
+        find: "@gumply/sync-crypto",
+        replacement: fileURLToPath(new URL("./packages/sync-crypto/src/index.ts", import.meta.url)),
+      },
       // The markdown-it the editor ships (see apps/web/markdown-it-path.ts).
       markdownItAlias,
     ],
