@@ -22,6 +22,14 @@ function base64Bytes(value: string): Uint8Array {
   return bytes;
 }
 
+function bytesBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
 export function createSyncSpikeExtension(config: SyncSpikeConfig): Extension {
   let doc: Y.Doc | null = null;
   let key: CryptoKey | null = null;
@@ -70,17 +78,24 @@ export function createSyncSpikeExtension(config: SyncSpikeConfig): Extension {
   return Extension.create({
     name: "syncSpike",
     addProseMirrorPlugins() {
-      if (config.role !== "A") return [];
+      // Role A opens the session; a device resuming after a crash already has its state.
+      if (config.role !== "A" && !config.resume) return [];
       doc = new Y.Doc();
       doc.on("update", (update: Uint8Array, origin: unknown) => {
         if (origin !== REMOTE) void send(update);
       });
+      if (config.resume) Y.applyUpdate(doc, base64Bytes(config.resume), REMOTE);
       return [ySyncPlugin(doc.getXmlFragment("prosemirror"))];
     },
     onCreate() {
+      // The test harness polls this to persist `<userData>/sync/…/*.ydoc` (no preload in the window).
+      (window as unknown as Record<string, unknown>).__syncSpike = {
+        stateBase64: () => (doc ? bytesBase64(Y.encodeStateAsUpdate(doc)) : ""),
+      };
       connect(this.editor);
     },
     onDestroy() {
+      delete (window as unknown as Record<string, unknown>).__syncSpike;
       socket?.close();
       socket = null;
       doc?.destroy();

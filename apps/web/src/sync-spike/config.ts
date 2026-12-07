@@ -11,6 +11,8 @@ export interface SyncSpikeConfig {
   vaultId: string;
   fileId: string;
   role: "A" | "B";
+  /** Crash resume: a base64 Yjs state update loaded before the session binds. */
+  resume?: string;
 }
 
 export function syncSpikeConfig(): SyncSpikeConfig | null {
@@ -35,6 +37,7 @@ export function syncSpikeConfig(): SyncSpikeConfig | null {
       vaultId: value.vaultId,
       fileId: value.fileId,
       role: value.role,
+      resume: typeof value.resume === "string" ? value.resume : undefined,
     };
   } catch {
     return null;

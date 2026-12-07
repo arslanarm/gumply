@@ -57,7 +57,7 @@ function isolatedEnv(userData: string): Record<string, string> {
   return { ...base, ...dirs, GUMPLY_DESKTOP_USER_DATA: userData };
 }
 
-async function launch(name: string, vault: string): Promise<{ app: ElectronApplication; page: Page }> {
+async function launch(name: string, vault: string): Promise<{ app: ElectronApplication; page: Page; userData: string }> {
   const userData = join(scratch, name, 'user-data');
   mkdirSync(userData, { recursive: true });
   const app = await electron.launch({
@@ -71,20 +71,36 @@ async function launch(name: string, vault: string): Promise<{ app: ElectronAppli
   });
   launched.push(app);
   const page = await app.firstWindow({ timeout: 60_000 });
-  return { app, page };
+  return { app, page, userData };
 }
 
-function configParam(role: 'A' | 'B'): string {
+function configParam(role: 'A' | 'B', resume?: string): string {
   return Buffer.from(
-    JSON.stringify({ relay: `ws://127.0.0.1:${relay.port}`, key: keyB64, epoch: 1, vaultId: 'spike', fileId: 'Page', role }),
+    JSON.stringify({ relay: `ws://127.0.0.1:${relay.port}`, key: keyB64, epoch: 1, vaultId: 'spike', fileId: 'Page', role, resume }),
   ).toString('base64');
 }
 
-async function openPage(page: Page, role: 'A' | 'B'): Promise<void> {
+async function openPage(page: Page, role: 'A' | 'B', resume?: string): Promise<void> {
   const origin = new URL(page.url()).origin;
-  await page.goto(`${origin}/?syncSpike=${encodeURIComponent(configParam(role))}#/Page`);
+  await page.goto(`${origin}/?syncSpike=${encodeURIComponent(configParam(role, resume))}#/Page`);
   await expect(page.getByTestId('editor-content')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('editor-content')).toContainText('Base paragraph one.');
+}
+
+/** Persist the renderer's Yjs state into `<userData>/sync/<vault>/live/Page.ydoc`. */
+function persistState(page: Page, userData: string): { stop: () => void; file: string } {
+  const dir = join(userData, 'sync', 'spike', 'live');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, 'Page.ydoc');
+  const timer = setInterval(() => {
+    void page
+      .evaluate(() => (window as unknown as { __syncSpike?: { stateBase64(): string } }).__syncSpike?.stateBase64() ?? '')
+      .then((b64) => {
+        if (b64) writeFileSync(file, Buffer.from(b64, 'base64'));
+      })
+      .catch(() => undefined);
+  }, 100);
+  return { stop: () => clearInterval(timer), file };
 }
 
 async function saved(page: Page): Promise<void> {
@@ -157,4 +173,56 @@ test('two Electron instances edit one page live and their .md files end identica
   const bytes = Uint8Array.from(captured);
   expect(relay.captured.length).toBeGreaterThan(0);
   for (const secret of ['A-edit', 'B-edit', 'Base paragraph']) expect(hasText(bytes, secret)).toBe(false);
+});
+
+test('crash resume: kill one instance by PID, restart it, and no text is lost', async () => {
+  test.setTimeout(240_000);
+  const vaultA = join(scratch, 'vault-a');
+  const vaultB = join(scratch, 'vault-b');
+  for (const vault of [vaultA, vaultB]) {
+    mkdirSync(vault, { recursive: true });
+    writeFileSync(join(vault, 'Page.md'), `${PAGE}\n`);
+  }
+
+  const a = await launch('a', vaultA);
+  await openPage(a.page, 'A');
+  const b = await launch('b', vaultB);
+  await openPage(b.page, 'B');
+  await expect(b.page.getByTestId('editor-content')).toContainText('Base paragraph two.');
+
+  await a.page.getByTestId('editor-content').getByText('Base paragraph two.', { exact: true }).click();
+  await a.page.keyboard.press('End');
+  await a.page.keyboard.type(' A-edit');
+  await expect(b.page.getByTestId('editor-content')).toContainText('A-edit', { timeout: 20_000 });
+
+  await b.page.getByTestId('editor-content').getByText('Base paragraph one.', { exact: true }).click();
+  await b.page.keyboard.press('End');
+  await b.page.keyboard.type(' B-edit');
+  await expect(a.page.getByTestId('editor-content')).toContainText('B-edit', { timeout: 20_000 });
+  await saved(b.page);
+
+  const persist = persistState(b.page, b.userData);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  persist.stop();
+  const resume = readFileSync(persist.file).toString('base64');
+
+  // Kill B hard (no quit flush), then restart it with the persisted state.
+  b.app.process().kill('SIGKILL');
+  await b.app.waitForEvent('close', { timeout: 20_000 }).catch(() => undefined);
+  launched.splice(launched.indexOf(b.app), 1);
+
+  const b2 = await launch('b', vaultB);
+  await openPage(b2.page, 'B', resume);
+  await expect(b2.page.getByTestId('editor-content')).toContainText('A-edit', { timeout: 20_000 });
+  await expect(b2.page.getByTestId('editor-content')).toContainText('B-edit', { timeout: 20_000 });
+
+  await b2.page.getByTestId('editor-content').getByText('Base paragraph one.', { exact: true }).click();
+  await b2.page.keyboard.press('End');
+  await b2.page.keyboard.type(' B-back');
+  await expect(a.page.getByTestId('editor-content')).toContainText('B-back', { timeout: 20_000 });
+  await saved(b2.page);
+
+  await expect.poll(() => readFileSync(join(vaultA, 'Page.md'), 'utf8')).toBe(readFileSync(join(vaultB, 'Page.md'), 'utf8'));
+  expect(readFileSync(join(vaultB, 'Page.md'), 'utf8')).toContain('A-edit');
+  expect(readFileSync(join(vaultB, 'Page.md'), 'utf8')).toContain('B-back');
 });
