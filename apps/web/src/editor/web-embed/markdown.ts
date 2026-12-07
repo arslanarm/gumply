@@ -19,6 +19,17 @@ import {
 
 export { WEB_EMBED_DEFAULT_HEIGHT };
 
+/**
+ * A `data-source` from HTML may only be trusted when it reads back as one
+ * embed whose `src` is the element's `data-src`. Otherwise a pasted element
+ * could show one site and save different bytes.
+ */
+export function trustedWebEmbedSource(source: string | null, src: string): string | null {
+  if (!source) return null;
+  const embed = readWebEmbed(source);
+  return embed && embed.src === src ? source : null;
+}
+
 export interface WebEmbedAttrs {
   /** The entity-decoded `src` as read. */
   src: string;

@@ -6,9 +6,10 @@
  * (D37); a new embed or an edit writes the canonical form via core's writers.
  */
 import { Node, mergeAttributes } from "@tiptap/core";
+import { clampWebEmbedHeight } from "@gumply/core";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 import { WebEmbedView } from "../../components/WebEmbedView.js";
-import { webEmbedMarkdown, type WebEmbedAttrs } from "./markdown.js";
+import { trustedWebEmbedSource, webEmbedMarkdown, type WebEmbedAttrs } from "./markdown.js";
 import { webEmbedMarkdownPlugin } from "./markdown-plugin.js";
 
 export const WebEmbed = Node.create({
@@ -27,13 +28,14 @@ export const WebEmbed = Node.create({
       },
       height: {
         default: 400,
-        parseHTML: (element: HTMLElement) => Number(element.getAttribute("data-height")) || 400,
+        parseHTML: (element: HTMLElement) => clampWebEmbedHeight(Number(element.getAttribute("data-height"))),
         renderHTML: (attributes: Record<string, unknown>) => ({ "data-height": attributes.height }),
       },
       /** The exact line as read; empty for a new embed. */
       source: {
         default: null,
-        parseHTML: (element: HTMLElement) => element.getAttribute("data-source"),
+        parseHTML: (element: HTMLElement) =>
+          trustedWebEmbedSource(element.getAttribute("data-source"), element.getAttribute("data-src") ?? ""),
         renderHTML: (attributes: Record<string, unknown>) =>
           attributes.source ? { "data-source": attributes.source } : {},
       },

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  trustedWebEmbedSource,
   reLinkedWebEmbed,
   resizedWebEmbed,
   webEmbedFromMarkdown,
@@ -60,5 +61,16 @@ describe("web embed block markdown (format v1.7, D51)", () => {
     expect(webEmbedRefusal("https://localhost")).toBe("local");
     expect(webEmbedRefusal("https://user@example.com")).toBe("credentials");
     expect(webEmbedRefusal("nope")).toBe("invalid");
+  });
+});
+
+describe("trustedWebEmbedSource (M3)", () => {
+  it("keeps a source only when it reads back as the same single-line embed", () => {
+    const line = '<iframe src="https://example.com"></iframe>';
+    expect(trustedWebEmbedSource(line, "https://example.com")).toBe(line);
+    expect(trustedWebEmbedSource(line, "https://other.example")).toBeNull();
+    expect(trustedWebEmbedSource(`<iframe src="https://example.com"></iframe>\ntext`, "https://example.com")).toBeNull();
+    expect(trustedWebEmbedSource("<iframe srcdoc=\"x\"></iframe>", "https://example.com")).toBeNull();
+    expect(trustedWebEmbedSource(null, "https://example.com")).toBeNull();
   });
 });
