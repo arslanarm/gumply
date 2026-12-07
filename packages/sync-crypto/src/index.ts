@@ -70,6 +70,19 @@ export {
   type VerifyEstablishmentProofParams,
 } from "./establish.js";
 
+export {
+  linkCommitment,
+  linkTranscript,
+  linkCode,
+  linkSharedKey,
+  sealLinkPayload,
+  openLinkPayload,
+  type LinkCommitmentParams,
+  type LinkTranscriptParams,
+  type LinkKeyParams,
+  type LinkPayloadParams,
+} from "./device-link.js";
+
 export { BIP39_ENGLISH_WORDS } from "./wordlist.js";
 export { detectX25519, assertX25519 } from "./platform.js";
 export {
