@@ -119,13 +119,22 @@ describe("seeding on the first GET /pages", () => {
   it("no-cors GETs, navigations and cross-site requests never seed nor take the Welcome signal (@opus-hunter's P3)", async () => {
     const { app, dir, store } = await createTestServer();
     store.armDemo(() => undefined);
-    const headers = [
+    // spec/web-embeds §2.5.4: a framed site's same-site/cross-site requests are
+    // refused outright, so none of them can even reach the seeding route.
+    const refused = [
       { "Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "no-cors" }, // <img src> from another port
-      { "Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate" }, // typed into the address bar
       { "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors" },
+      { "Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "cors" },
+    ];
+    for (const extra of refused) {
+      const response = await app.request("/api/pages", { headers: { ...extra, "Accept-Language": "en" } });
+      expect(response.status).toBe(403);
+    }
+    // Pass the site rule, but a navigation or an unknown mode never seeds.
+    const headers = [
+      { "Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate" }, // typed into the address bar
       // Allow-list: a mode or site this server doesn't know never seeds.
       { "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "some-future-mode" },
-      { "Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "cors" },
     ];
     for (const extra of headers) {
       const response = await app.request("/api/pages", { headers: { ...extra, "Accept-Language": "en" } });

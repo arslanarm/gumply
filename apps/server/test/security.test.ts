@@ -90,6 +90,44 @@ describe("local-only API (#rv57cvhm)", () => {
     expect(store.get(page.id).content).toBe("from script");
   });
 
+  it("refuses cross-site and same-site requests (spec/web-embeds §2.5.4)", async () => {
+    const { app, store, page } = await server();
+    // A framed site's no-cors GET, a write, and any other /api path.
+    for (const fetchSite of ["cross-site", "same-site", "Cross-Site", " Same-Site "]) {
+      const get = await app.request("http://localhost/api/files/attachments/x.png", {
+        headers: { Host: "localhost:8787", "Sec-Fetch-Site": fetchSite },
+      });
+      expect(get.status, fetchSite).toBe(403);
+      const put = await app.request(`http://localhost/api/pages/${page.id}`, {
+        method: "PUT",
+        headers: {
+          Host: "localhost:8787",
+          "Sec-Fetch-Site": fetchSite,
+          Origin: "https://evil.example",
+          "Content-Type": "application/json",
+        },
+        body: json({ content: "pwned" }),
+      });
+      expect(put.status, fetchSite).toBe(403);
+    }
+    // The app's own requests pass: same-origin, none, or no header (scripts).
+    for (const fetchSite of ["same-origin", "none", undefined]) {
+      const headers: Record<string, string> = {
+        Host: "localhost:5173",
+        Origin: "http://localhost:5173",
+        "Content-Type": "application/json",
+      };
+      if (fetchSite) headers["Sec-Fetch-Site"] = fetchSite;
+      const response = await app.request(`http://localhost/api/pages/${page.id}`, {
+        method: "PUT",
+        headers,
+        body: json({ content: fetchSite ?? "missing" }),
+      });
+      expect(response.status, fetchSite ?? "missing").toBe(200);
+    }
+    expect(store.get(page.id).content).toBe("missing");
+  });
+
   it("accepts the web app on any local port through its proxy (same Origin and Host, #kmff9wkt)", async () => {
     const { app, store, page } = await server();
     const put = (origin: string, host: string) =>
