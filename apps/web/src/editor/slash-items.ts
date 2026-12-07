@@ -12,6 +12,7 @@ import { requestEmbedPicker, requestPagePreviewPicker } from "./wikilink/suggest
 import { requestPageTemplate } from "./page-template.js";
 import { insertColumns } from "./columns/commands.js";
 import { insertEmptyImageBlock } from "./image-blocks/commands.js";
+import { requestWebEmbedUrl } from "./web-embed/url-prompt.js";
 
 /** F2: what /mermaid starts with: small, and shows how arrows and labels work. */
 const MERMAID_STARTER = "flowchart LR\n  A[Idea] --> B{Worth it?}\n  B -- yes --> C[Do it]\n  B -- no --> D[Park it]";
@@ -588,6 +589,28 @@ export const SLASH_ITEMS: SlashItem[] = [
     },
     run: (editor, range) =>
       editor.chain().focus().deleteRange(range).setHorizontalRule().run(),
+  },
+  {
+    key: "web-page",
+    get title() {
+      return t("slash.webPage.title");
+    },
+    get hint() {
+      return t("slash.webPage.hint");
+    },
+    get keywords() {
+      return withLocalKeywords(["web", "embed", "iframe", "site", "url"], t("slash.webPage.keywords"));
+    },
+    run: (editor, range) => {
+      requestWebEmbedUrl((url) => {
+        editor
+          .chain()
+          .focus()
+          .deleteRange(range)
+          .insertContentAt(range.from, { type: "webEmbed", attrs: { src: url, height: 400, source: null } })
+          .run();
+      });
+    },
   },
 ];
 

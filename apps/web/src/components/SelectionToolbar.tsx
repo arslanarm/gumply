@@ -13,7 +13,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Keyboar
 import { t } from "../i18n/index.js";
 import { blockAt } from "../lib/blocks.js";
 import { buildLinkSuggestions, type LinkSuggestion } from "../lib/wikilinks.js";
-import { TURN_INTO, turnInto } from "../editor/block-editing.js";
+import { canTurnIntoWebPage, TURN_INTO, turnInto } from "../editor/block-editing.js";
 import {
   canFormat,
   canHighlight,
@@ -342,7 +342,12 @@ export function SelectionToolbar({ editor }: SelectionToolbarProps) {
       )}
       {mode === "turn" ? (
         <div className="selection-turn-list" role="menu" data-testid="selection-turn-menu">
-          {TURN_INTO.map((item) => (
+          {TURN_INTO.map((item) => {
+            if (item.kind === "webPage") {
+              const block = blockAt(editor.state.doc, editor.state.selection.from);
+              if (!block || !canTurnIntoWebPage(block.node)) return null;
+            }
+            return (
             <button
               key={item.kind}
               type="button"
@@ -356,7 +361,8 @@ export function SelectionToolbar({ editor }: SelectionToolbarProps) {
             >
               {item.label}
             </button>
-          ))}
+            );
+          })}
         </div>
       ) : null}
       {mode === "color" ? (

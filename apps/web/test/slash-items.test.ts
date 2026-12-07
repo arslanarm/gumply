@@ -41,6 +41,7 @@ describe("filterSlashItems", () => {
       "database",
       "embed-database",
       "divider",
+      "web-page",
     ]);
   });
 
@@ -100,12 +101,12 @@ describe("filterSlashItems", () => {
     expect(filterSlashItems(SLASH_ITEMS, " b")).toEqual([]);
     expect(filterSlashItems(SLASH_ITEMS, " or this")).toEqual([]);
     // A trailing space is still a query being typed.
-    expect(keys(filterSlashItems(SLASH_ITEMS, "page "))).toEqual(["page-preview", "page-template"]);
+    expect(keys(filterSlashItems(SLASH_ITEMS, "page "))).toEqual(["page-preview", "page-template", "web-page"]);
   });
 
   it("ranks a name that starts with the query above one that only contains it (#vcbjketm)", () => {
     // "Page preview" starts with "page"; "Insert page template…" only contains it.
-    expect(keys(filterSlashItems(SLASH_ITEMS, "page"))).toEqual(["page-preview", "page-template"]);
+    expect(keys(filterSlashItems(SLASH_ITEMS, "page"))).toEqual(["page-preview", "page-template", "web-page"]);
     // Ties keep the menu order.
     expect(keys(filterSlashItems(SLASH_ITEMS, "board"))).toEqual([
       "board-template",

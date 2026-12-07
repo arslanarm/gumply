@@ -12,7 +12,7 @@ import {
   moveBlockConverting,
   type BlockRef,
 } from "../lib/blocks.js";
-import { insertBlockBelow, TURN_INTO, turnInto } from "../editor/block-editing.js";
+import { canTurnIntoWebPage, insertBlockBelow, TURN_INTO, turnInto } from "../editor/block-editing.js";
 import { canTurnIntoImageBlock } from "../editor/image-blocks/commands.js";
 import { setCalloutFold } from "../editor/callout/callout.js";
 import { dropBeside } from "../editor/columns/commands.js";
@@ -676,6 +676,8 @@ export function BlockGutter({ editor }: BlockGutterProps) {
           <div className="block-menu-separator" />
           <p className="block-menu-heading">{t("blocks.turnIntoHeading")}</p>
           {TURN_INTO.map((item) => {
+            // Turn into → Web page only for a single bare https link paragraph.
+            if (item.kind === "webPage" && (!menu.block || !canTurnIntoWebPage(menu.block.node))) return null;
             // Image-block targets need an image (or an existing gallery/carousel) to act on.
             const imageTarget = item.kind === "gallery" || item.kind === "carousel" || item.kind === "images";
             const disabled = imageTarget && menu.block ? !canTurnIntoImageBlock(editor.state, menu.block, item.kind) : false;

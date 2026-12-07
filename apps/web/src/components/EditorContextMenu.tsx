@@ -21,7 +21,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { blockAt, deleteBlock, duplicateBlock } from "../lib/blocks.js";
 import { copyBlockLink } from "../editor/page-embed/block-ids.js";
 import { t } from "../i18n/index.js";
-import { TURN_INTO, turnInto } from "../editor/block-editing.js";
+import { canTurnIntoWebPage, TURN_INTO, turnInto } from "../editor/block-editing.js";
 import { canFormat, markActions, openLinkField, removeLink, toggleMark } from "../editor/formatting.js";
 import { getWikiLinkEnvironment } from "../editor/wikilink/link-store.js";
 import { currentModifierLabel, withModifier } from "../lib/shortcuts.js";
@@ -527,7 +527,12 @@ export function EditorContextMenu({ editor, onNotice }: EditorContextMenuProps) 
       ) : null}
       {submenu === "turn-into" ? (
         <div className="context-submenu" role="menu" aria-label={t("blocks.turnIntoHeading")} data-testid="context-turn-menu">
-          {TURN_INTO.map((item) => (
+          {TURN_INTO.map((item) => {
+            if (item.kind === "webPage") {
+              const block = blockAt(editor.state.doc, editor.state.selection.from);
+              if (!block || !canTurnIntoWebPage(block.node)) return null;
+            }
+            return (
             <button
               key={item.kind}
               type="button"
@@ -549,7 +554,8 @@ export function EditorContextMenu({ editor, onNotice }: EditorContextMenuProps) 
             >
               <span className="context-item-label">{item.label}</span>
             </button>
-          ))}
+            );
+          })}
         </div>
       ) : null}
     </div>
