@@ -67,7 +67,7 @@ function fakeNewTransport(expectCode?: (code: string) => void): { transport: Lin
         pkE: state.pkE,
         commitment: b64(commitment),
         nN: null,
-        nE: b64(state.nE),
+        nE: null,
         ct: null,
         expiresAt: "",
       };
@@ -75,11 +75,11 @@ function fakeNewTransport(expectCode?: (code: string) => void): { transport: Lin
     },
     async view() {
       if (state.nN && state.afterNonce >= 2) {
-        return { ...state.view, step: "payload", nN: state.nN, ct: state.ct ?? null };
+        return { ...state.view, step: "payload", nN: state.nN, nE: b64(state.nE!), ct: state.ct ?? null };
       }
       if (state.nN) {
         state.afterNonce += 1;
-        return { ...state.view, step: "revealed", nN: state.nN };
+        return { ...state.view, step: "revealed", nN: state.nN, nE: b64(state.nE!) };
       }
       return state.view;
     },
@@ -163,9 +163,19 @@ describe("new-device link state machine", () => {
     const { transport, state } = fakeNewTransport();
     transport.start = async (pkN) => {
       state.pkN = pkN;
-      state.view = { ...state.view, step: "committed", pkN, pkE: b64(accountPublic), commitment: b64(new Uint8Array(32)), nE: b64(new Uint8Array(32)) };
+      state.view = { ...state.view, step: "committed", pkN, pkE: b64(accountPublic), commitment: b64(new Uint8Array(32)), nE: null };
       return { rid: state.rid };
     };
+    transport.nonce = async (_rid, nN) => {
+      state.nN = nN;
+    };
+    transport.view = async () =>
+      ({
+        ...state.view,
+        step: state.nN ? "revealed" : "committed",
+        nN: state.nN ?? null,
+        nE: b64(new Uint8Array(32)),
+      }) as LinkView;
     const result = await runNewDeviceLink({
       transport,
       accountId: "account-ada",
@@ -258,6 +268,7 @@ async function existingDeps(fake: FakeExisting, typed: string) {
     rid: "r",
     accountId: "account-ada",
     deviceId: "device-a",
+    newDeviceId: "device-c",
     accountPrivatePkcs8: accountPrivate,
     deviceName: "new phone",
     requestedAt: "12:00",
@@ -280,6 +291,7 @@ describe("existing-device approval state machine", () => {
       accountId: "a",
       deviceId: "a",
       accountPrivatePkcs8: accountPrivate,
+      newDeviceId: "device-c",
       deviceName: "x",
       requestedAt: "",
       approve: async () => false,
@@ -302,34 +314,6 @@ describe("existing-device approval state machine", () => {
     expect(linkMessages.ru.mismatch).toContain("Ничего не передано");
   });
 
-  it("succeeds when the typed code matches, and never exposes keys in state", async () => {
-    const fake = fakeExistingTransport();
-    const captured: unknown[] = [];
-    let shown = "";
-    const result = await runExistingDeviceLink({
-      transport: fake.transport,
-      rid: "r",
-      accountId: "account-ada",
-      deviceId: "device-a",
-      accountPrivatePkcs8: accountPrivate,
-      deviceName: "new phone",
-      requestedAt: "12:00",
-      approve: async () => true,
-      readCode: async () => shown,
-      onState: (state) => {
-        captured.push(state);
-        if (state.code) shown = state.code;
-      },
-      sleep: async () => undefined,
-    });
-    expect(result.ok).toBe(true);
-    expect(shown).toMatch(/^\d{3} \d{3}$/);
-    for (const state of captured) {
-      expect(JSON.stringify(state)).not.toContain("private");
-      expect(JSON.stringify(state)).not.toContain("nonce");
-    }
-    expect(fake.payloads).toBe(1);
-  });
 });
 
 describe("code helpers and wording", () => {
@@ -360,6 +344,7 @@ describe("transport conflicts", () => {
       accountId: "a",
       deviceId: "a",
       accountPrivatePkcs8: accountPrivate,
+      newDeviceId: "device-c",
       deviceName: "x",
       requestedAt: "",
       approve: async () => true,

@@ -839,7 +839,7 @@ function setUpSyncBridge(): void {
     linkEvents = startLinkEvents({
       ...connection,
       onEvent: (event) => {
-        if (event.rid) {
+        if (event.rid && event.step === "started" && !event.outcome) {
           linkHandlers.incoming({ rid: event.rid, deviceName: "A new device", requestedAt: new Date().toISOString() });
         }
       },
@@ -857,8 +857,8 @@ function setUpSyncBridge(): void {
             "link.approve": () => linkHandlers.approve(),
             "link.reject": () => linkHandlers.reject(),
             "link.typeCode": (args) => {
-              linkHandlers.typeCode(String((args as { code?: unknown }).code ?? ""));
-              return { ok: true };
+              const accepted = linkHandlers.typeCode(String((args as { code?: unknown }).code ?? ""));
+              return accepted ? { ok: true } : { error: "not_ready" };
             },
             "link.cancel": () => linkHandlers.cancel(),
           }

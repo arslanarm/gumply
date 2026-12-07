@@ -39,7 +39,7 @@ export interface LinkHandlers {
   incoming(request: LinkIncoming): void;
   approve(): Promise<LinkResult>;
   reject(): Promise<LinkResult>;
-  typeCode(code: string): void;
+  typeCode(code: string): boolean;
   cancel(): Promise<LinkResult>;
 }
 
@@ -51,12 +51,19 @@ export function createLinkHandlers(options: {
   const { ports, onState } = options;
   let incoming: LinkIncoming | null = null;
   let resolveCode: ((code: string) => void) | null = null;
+  let rejectCode: ((error: unknown) => void) | null = null;
   let cancelled = false;
 
   const readCode = () =>
-    new Promise<string>((resolve) => {
+    new Promise<string>((resolve, reject) => {
       resolveCode = resolve;
+      rejectCode = reject;
     });
+  const settleCancelled = () => {
+    rejectCode?.(Object.assign(new Error("cancelled"), { linkFailure: "cancelled" }));
+    resolveCode = null;
+    rejectCode = null;
+  };
 
   return {
     async start() {
@@ -109,9 +116,12 @@ export function createLinkHandlers(options: {
       if (!keys.deviceId || !keys.accountPrivateKeyPkcs8 || !keys.established) {
         return { ok: false, failure: "request_failed" };
       }
+      const view = await ports.api.getLink(request.rid);
+      if (!view.newDeviceId) return { ok: false, failure: "request_failed" };
       return runExistingDeviceLink({
         transport: transport(ports),
         rid: request.rid,
+        newDeviceId: view.newDeviceId,
         accountId: keys.accountId ?? "",
         deviceId: keys.deviceId,
         accountPrivatePkcs8: keys.accountPrivateKeyPkcs8,
@@ -127,14 +137,17 @@ export function createLinkHandlers(options: {
     async reject() {
       cancelled = true;
       if (incoming) await ports.api.cancelLink(incoming.rid, "cancelled").catch(() => undefined);
-      resolveCode?.("000000");
+      settleCancelled();
       onState({ phase: "failed", failure: "cancelled", deviceName: incoming?.deviceName });
       return { ok: false, failure: "cancelled" };
     },
 
     typeCode(code) {
-      resolveCode?.(code);
+      if (!resolveCode) return false;
+      resolveCode(code);
       resolveCode = null;
+      rejectCode = null;
+      return true;
     },
 
     async cancel() {
