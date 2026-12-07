@@ -189,3 +189,50 @@ test('dragging the bottom edge sets the height', async ({ page, vault }) => {
   expect(text).toMatch(/<iframe src="https:\/\/web-embed\.invalid\/page" width="100%" height="[45]\d\d"><\/iframe>/);
   expect(text).not.toContain('height="400"');
 });
+
+test('offline retries a failed embed once; a loaded frame is not remounted', async ({ page, vault }) => {
+  const working = 'https://working.web-embed.invalid/x';
+  const failing = 'https://failing.web-embed.invalid/x';
+  await page.route('**://working.web-embed.invalid/**', (route) => route.fulfill({ contentType: 'text/html', body: '<p>ok</p>' }));
+  let fails = 0;
+  await page.route('**://failing.web-embed.invalid/**', (route) => {
+    fails += 1;
+    return route.abort();
+  });
+  await page.addInitScript(() => {
+    (window as unknown as { __gumplyWebEmbedLoadTimeout?: number }).__gumplyWebEmbedLoadTimeout = 400;
+  });
+  await vault.seed([{ title: 'Mixed', content: `<iframe src="${working}"></iframe>\n\n<iframe src="${failing}"></iframe>\n` }]);
+  await page.goto('/#/Mixed');
+  await expectPageTitle(page, 'Mixed');
+  // The working frame loaded; the failing one shows the card after the short timeout.
+  await expect(page.getByTestId('web-embed-card')).toBeVisible({ timeout: 5000 });
+  await page.evaluate(() => {
+    (document.querySelector('iframe[name^="gumply-embed-"]') as unknown as { __marker: string }).__marker = 'keep';
+  });
+
+  await page.context().setOffline(true);
+  const before = fails;
+  await page.context().setOffline(false);
+  await expect.poll(() => fails, { timeout: 5000 }).toBe(before + 1);
+  await page.waitForTimeout(1200);
+  expect(fails).toBe(before + 1);
+  expect(await page.evaluate(() => (document.querySelector('iframe[name^="gumply-embed-"]') as unknown as { __marker?: string })?.__marker)).toBe('keep');
+});
+
+test('an iframe followed directly by text stays one raw block and round-trips', async ({ page, vault }) => {
+  const content = `<iframe src="${URL}"></iframe>\ntext stays\n\nAnother paragraph.\n`;
+  await vault.seed([{ title: 'Adjacent', content }]);
+  await page.goto('/#/Adjacent');
+  await expectPageTitle(page, 'Adjacent');
+  // Not an embed: the two lines are one type-6 HTML block.
+  await expect(page.getByTestId('web-embed')).toHaveCount(0);
+  const editor = page.getByTestId('editor-content');
+  await editor.getByText('Another paragraph').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' edited');
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 15_000 });
+  const saved = await fs.readFile(path.join(E2E_VAULT, 'Adjacent.md'), 'utf8');
+  expect(saved).toContain(`<iframe src="${URL}"></iframe>\ntext stays\n`);
+  expect(saved).not.toContain(`</iframe>\n\ntext stays`);
+});
