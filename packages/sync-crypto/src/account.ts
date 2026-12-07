@@ -14,7 +14,7 @@
  * re-target it to another vault, epoch or member.
  */
 
-import { assertBytes, bs, concatBytes, lengthPrefixed, textEncoder, u32be } from "./bytes.js";
+import { assertBytes, bs, concatBytes, constantTimeEqual, lengthPrefixed, textEncoder, u32be } from "./bytes.js";
 import { randomBytes, subtle } from "./env.js";
 
 const WRAP_VERSION = 1;
@@ -30,6 +30,21 @@ export interface AccountKeyPair {
 
 /** A member's public key, either raw 32 bytes or an imported `CryptoKey`. */
 export type AccountPublicKey = Uint8Array | CryptoKey;
+
+/** The account a wrapped private key belongs to, bound into its AAD and HKDF. */
+export interface AccountBinding {
+  /** The identity server's stable account id (`sub`). */
+  accountId: string;
+  /** The account's X25519 public key, raw 32 bytes. */
+  accountPublicKey: Uint8Array;
+}
+
+export function assertAccountBinding(account: AccountBinding): void {
+  if (typeof account.accountId !== "string" || account.accountId.length === 0) {
+    throw new Error("accountId must be a non-empty string");
+  }
+  assertBytes(account.accountPublicKey, PUBLIC_KEY_BYTES, "account public key");
+}
 
 export async function generateAccountKeyPair(): Promise<AccountKeyPair> {
   const pair = (await subtle().generateKey({ name: "X25519" }, true, ["deriveBits"])) as CryptoKeyPair;
@@ -52,19 +67,27 @@ export async function exportAccountPrivateKey(pair: AccountKeyPair): Promise<Uin
   return new Uint8Array(await subtle().exportKey("pkcs8", pair.privateKey));
 }
 
-export async function importAccountPrivateKey(pkcs8: Uint8Array): Promise<CryptoKey> {
+/** Import PKCS#8 bytes. Non-extractable unless the caller needs the bytes back (setup, linking). */
+export async function importAccountPrivateKey(pkcs8: Uint8Array, extractable = false): Promise<CryptoKey> {
   if (!(pkcs8 instanceof Uint8Array) || pkcs8.length === 0) {
     throw new Error("account private key must be non-empty PKCS#8 bytes");
   }
-  return subtle().importKey("pkcs8", bs(pkcs8), { name: "X25519" }, true, ["deriveBits"]);
+  return subtle().importKey("pkcs8", bs(pkcs8), { name: "X25519" }, extractable, ["deriveBits"]);
 }
 
-async function asPublicKey(value: AccountPublicKey): Promise<{ key: CryptoKey; raw: Uint8Array }> {
+async function publicKeyBytes(value: AccountPublicKey): Promise<Uint8Array> {
   if (value instanceof Uint8Array) {
-    return { key: await importAccountPublicKey(value), raw: value };
+    assertBytes(value, PUBLIC_KEY_BYTES, "account public key");
+    return value;
   }
   const raw = new Uint8Array(await subtle().exportKey("raw", value));
   assertBytes(raw, PUBLIC_KEY_BYTES, "account public key");
+  return raw;
+}
+
+async function asPublicKey(value: AccountPublicKey): Promise<{ key: CryptoKey; raw: Uint8Array }> {
+  const raw = await publicKeyBytes(value);
+  if (value instanceof Uint8Array) return { key: await importAccountPublicKey(raw), raw };
   return { key: value, raw };
 }
 
@@ -150,13 +173,22 @@ export interface UnwrapVaultKeyParams {
   wrapped: Uint8Array;
   /** The recipient's account key pair (the member the key was wrapped to). */
   recipient: AccountKeyPair;
+  /**
+   * The sender we trust for this vault: in phases 0–4 the account's own public
+   * key, held locally since setup (never one downloaded on first use).
+   *
+   * TODO(sharing §9): phase 5 must take this from a verified member set
+   * (device approval or a signed fingerprint), never a bare directory lookup.
+   * Do not weaken this by passing the key found inside `wrapped`.
+   */
+  trustedSenderPublicKey: AccountPublicKey;
   vaultId: string;
   epoch: number;
 }
 
 /** Unwrap a vault key addressed to `recipient`, returning the raw 32-byte key. */
 export async function unwrapVaultKey(params: UnwrapVaultKeyParams): Promise<Uint8Array> {
-  const { wrapped, recipient, vaultId, epoch } = params;
+  const { wrapped, recipient, trustedSenderPublicKey, vaultId, epoch } = params;
   assertVaultContext(vaultId, epoch);
   if (!(wrapped instanceof Uint8Array) || wrapped.length !== 1 + PUBLIC_KEY_BYTES + 12 + VAULT_KEY_BYTES + 16) {
     throw new Error("invalid wrapped vault key length");
@@ -164,6 +196,10 @@ export async function unwrapVaultKey(params: UnwrapVaultKeyParams): Promise<Uint
   if (wrapped[0] !== WRAP_VERSION) throw new Error(`unsupported wrapping version: ${String(wrapped[0])}`);
 
   const senderPublicKey = wrapped.slice(1, 1 + PUBLIC_KEY_BYTES);
+  const trustedSender = await publicKeyBytes(trustedSenderPublicKey);
+  if (!constantTimeEqual(senderPublicKey, trustedSender)) {
+    throw new Error("wrapped vault key came from an untrusted sender");
+  }
   const nonce = wrapped.slice(1 + PUBLIC_KEY_BYTES, 1 + PUBLIC_KEY_BYTES + 12);
   const cipher = wrapped.slice(1 + PUBLIC_KEY_BYTES + 12);
 

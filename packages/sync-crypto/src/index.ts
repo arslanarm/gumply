@@ -15,7 +15,6 @@ export {
   exportVaultKey,
   generateVaultKeyBytes,
   type FrameContext,
-  type EncryptFrameOptions,
 } from "./frames.js";
 
 export {
@@ -27,8 +26,10 @@ export {
   importAccountPrivateKey,
   wrapVaultKey,
   unwrapVaultKey,
+  assertAccountBinding,
   type AccountKeyPair,
   type AccountPublicKey,
+  type AccountBinding,
   type WrapVaultKeyParams,
   type UnwrapVaultKeyParams,
 } from "./account.js";
@@ -45,7 +46,12 @@ export {
   recoveryAesKeyFromWords,
   wrapAccountPrivateKey,
   unwrapAccountPrivateKey,
+  wrapPrivateKey,
+  unwrapPrivateKey,
   generateRecoveryKey,
+  type PrivateKeyWrapPurpose,
+  type WrapPrivateKeyParams,
+  type UnwrapPrivateKeyParams,
 } from "./recovery.js";
 
 export { BIP39_ENGLISH_WORDS } from "./wordlist.js";

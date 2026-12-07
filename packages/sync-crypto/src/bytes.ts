@@ -58,6 +58,12 @@ export function fromBase64(value: string): Uint8Array {
   return out;
 }
 
+/** Decode the unpadded base64url a JWK uses (e.g. an X25519 public `x`). */
+export function fromBase64Url(value: string): Uint8Array {
+  const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
+  return fromBase64(base64 + "=".repeat((4 - (base64.length % 4)) % 4));
+}
+
 /** Compare two byte arrays without an early exit on the first differing byte. */
 export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;

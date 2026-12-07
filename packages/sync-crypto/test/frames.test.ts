@@ -7,10 +7,12 @@ import {
   generateVaultKeyBytes,
   FRAME_HEADER_BYTES,
   MAX_KEY_EPOCH,
+  exportVaultKey,
   toHex,
   fromHex,
   type FrameContext,
 } from "../src/index.js";
+import { encryptFrameWithNonceForTest } from "../src/frames.js";
 
 const KEY_BYTES = new Uint8Array(32).map((_, i) => i);
 const NONCE = new Uint8Array(12).map((_, i) => 0xa0 + i);
@@ -40,7 +42,7 @@ describe("encrypted frames", () => {
   });
 
   it("encrypts the fixed vector byte for byte", async () => {
-    const frame = await encryptFrame(await fixedKey(), 3, CONTEXT, PLAINTEXT, { nonce: NONCE });
+    const frame = await encryptFrameWithNonceForTest(await fixedKey(), 3, CONTEXT, PLAINTEXT, NONCE);
     expect(toHex(frame)).toBe(FIXED_FRAME_HEX);
   });
 
@@ -109,7 +111,14 @@ describe("encrypted frames", () => {
       await expect(encryptFrame(key, epoch, CONTEXT, PLAINTEXT)).rejects.toThrow(/epoch/);
     }
     await expect(encryptFrame(key, 1, { ...CONTEXT, vaultId: "" }, PLAINTEXT)).rejects.toThrow(/vaultId/);
-    await expect(encryptFrame(key, 1, CONTEXT, PLAINTEXT, { nonce: new Uint8Array(11) })).rejects.toThrow(/nonce/);
+  });
+
+  it("imports vault keys non-extractable by default", async () => {
+    const raw = generateVaultKeyBytes();
+    const locked = await importVaultKey(raw);
+    await expect(exportVaultKey(locked)).rejects.toThrow();
+    const open = await importVaultKey(raw, true);
+    expect(Array.from(await exportVaultKey(open))).toEqual(Array.from(raw));
   });
 
   it("rejects a non-32-byte vault key", async () => {

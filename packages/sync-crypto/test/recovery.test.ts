@@ -3,18 +3,23 @@ import {
   BIP39_ENGLISH_WORDS,
   RECOVERY_WORD_COUNT,
   deriveRecoveryAesKey,
+  exportAccountPrivateKey,
+  exportAccountPublicKey,
   fromHex,
   generateAccountKeyPair,
   generateRecoveryEntropy,
   generateRecoveryKey,
-  exportAccountPrivateKey,
   importAccountPrivateKey,
   recoveryAesKeyFromWords,
   recoveryEntropyToWords,
   recoveryWordsToEntropy,
   splitRecoveryWords,
   unwrapAccountPrivateKey,
+  unwrapPrivateKey,
   wrapAccountPrivateKey,
+  wrapPrivateKey,
+  type AccountBinding,
+  type AccountKeyPair,
 } from "../src/index.js";
 
 // The published BIP39 English test vectors for 128-bit entropy.
@@ -36,6 +41,10 @@ const VECTORS: Array<[string, string]> = [
     "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong",
   ],
 ];
+
+async function accountOf(pair: AccountKeyPair, accountId = "acct-1"): Promise<AccountBinding> {
+  return { accountId, accountPublicKey: await exportAccountPublicKey(pair) };
+}
 
 describe("BIP39 recovery key", () => {
   it("has the full 2048-word English list with no duplicates", () => {
@@ -90,12 +99,14 @@ describe("recovery wrapping of the account private key", () => {
   }
 
   it("wraps and unwraps the account private key", async () => {
+    const pair = await generateAccountKeyPair();
+    const account = await accountOf(pair);
     const entropy = generateRecoveryEntropy();
-    const aesKey = await deriveRecoveryAesKey(entropy);
-    const pkcs8 = await privateKey();
+    const aesKey = await deriveRecoveryAesKey(entropy, account);
+    const pkcs8 = await exportAccountPrivateKey(pair);
 
-    const wrapped = await wrapAccountPrivateKey(aesKey, pkcs8);
-    const got = await unwrapAccountPrivateKey(aesKey, wrapped);
+    const wrapped = await wrapAccountPrivateKey(aesKey, pkcs8, account);
+    const got = await unwrapAccountPrivateKey(aesKey, wrapped, account);
     expect(Array.from(got)).toEqual(Array.from(pkcs8));
 
     // The recovered bytes are a usable X25519 private key.
@@ -103,35 +114,108 @@ describe("recovery wrapping of the account private key", () => {
   });
 
   it("reproduces the same AES key from the same 12 words", async () => {
-    const { words } = await generateRecoveryKey();
-    const a = await recoveryAesKeyFromWords(words);
-    const b = await recoveryAesKeyFromWords(words.join(" ").toUpperCase());
-    const pkcs8 = await privateKey();
-    const wrapped = await wrapAccountPrivateKey(a, pkcs8);
-    expect(Array.from(await unwrapAccountPrivateKey(b, wrapped))).toEqual(Array.from(pkcs8));
+    const pair = await generateAccountKeyPair();
+    const account = await accountOf(pair);
+    const { words } = await generateRecoveryKey(account);
+    const a = await recoveryAesKeyFromWords(words, account);
+    const b = await recoveryAesKeyFromWords(words.join(" ").toUpperCase(), account);
+    const pkcs8 = await exportAccountPrivateKey(pair);
+    const wrapped = await wrapAccountPrivateKey(a, pkcs8, account);
+    expect(Array.from(await unwrapAccountPrivateKey(b, wrapped, account))).toEqual(Array.from(pkcs8));
+  });
+
+  it("refuses a wrapping moved to another account", async () => {
+    const owner = await generateAccountKeyPair();
+    const other = await generateAccountKeyPair();
+    const ownerAccount = await accountOf(owner, "acct-owner");
+    const otherAccount = await accountOf(other, "acct-other");
+    const { words } = await generateRecoveryKey(ownerAccount);
+    const ownerKey = await recoveryAesKeyFromWords(words, ownerAccount);
+    const wrapped = await wrapAccountPrivateKey(ownerKey, await exportAccountPrivateKey(owner), ownerAccount);
+
+    // Different account id and public key: the HKDF info and AAD both differ.
+    const otherKey = await recoveryAesKeyFromWords(words, otherAccount);
+    await expect(unwrapAccountPrivateKey(otherKey, wrapped, otherAccount)).rejects.toThrow();
+    // Even the same public key under another id is refused.
+    const renamedKey = await recoveryAesKeyFromWords(words, { ...ownerAccount, accountId: "renamed" });
+    await expect(unwrapAccountPrivateKey(renamedKey, wrapped, { ...ownerAccount, accountId: "renamed" })).rejects.toThrow();
+  });
+
+  it("refuses a wrapping whose private key is not the account's", async () => {
+    const accountPair = await generateAccountKeyPair();
+    const account = await accountOf(accountPair);
+    const stranger = await generateAccountKeyPair();
+    const aesKey = await deriveRecoveryAesKey(generateRecoveryEntropy(), account);
+
+    const wrapped = await wrapAccountPrivateKey(aesKey, await exportAccountPrivateKey(stranger), account);
+    await expect(unwrapAccountPrivateKey(aesKey, wrapped, account)).rejects.toThrow(/does not match the account/);
+  });
+
+  it("keeps recovery and device wrappings apart", async () => {
+    const pair = await generateAccountKeyPair();
+    const account = await accountOf(pair);
+    const aesKey = await deriveRecoveryAesKey(generateRecoveryEntropy(), account);
+    const pkcs8 = await exportAccountPrivateKey(pair);
+
+    const recovery = await wrapPrivateKey({
+      wrappingKey: aesKey,
+      privateKeyPkcs8: pkcs8,
+      purpose: { kind: "recovery" },
+      account,
+    });
+    const device = await wrapPrivateKey({
+      wrappingKey: aesKey,
+      privateKeyPkcs8: pkcs8,
+      purpose: { kind: "device", deviceId: "device-1" },
+      account,
+    });
+
+    await expect(
+      unwrapPrivateKey({ wrappingKey: aesKey, wrapped: recovery, purpose: { kind: "device", deviceId: "device-1" }, account }),
+    ).rejects.toThrow();
+    await expect(
+      unwrapPrivateKey({ wrappingKey: aesKey, wrapped: device, purpose: { kind: "recovery" }, account }),
+    ).rejects.toThrow();
+    // The same purpose still unwraps.
+    expect(
+      Array.from(await unwrapPrivateKey({ wrappingKey: aesKey, wrapped: device, purpose: { kind: "device", deviceId: "device-1" }, account })),
+    ).toEqual(Array.from(pkcs8));
   });
 
   it("refuses the wrong recovery phrase and a tampered wrapping", async () => {
-    const { aesKey, words } = await generateRecoveryKey();
-    const pkcs8 = await privateKey();
-    const wrapped = await wrapAccountPrivateKey(aesKey, pkcs8);
+    const pair = await generateAccountKeyPair();
+    const account = await accountOf(pair);
+    const { aesKey, words } = await generateRecoveryKey(account);
+    const pkcs8 = await exportAccountPrivateKey(pair);
+    const wrapped = await wrapAccountPrivateKey(aesKey, pkcs8, account);
 
-    const other = await generateRecoveryKey();
+    const other = await generateRecoveryKey(account);
     expect(other.words.join(" ")).not.toBe(words.join(" "));
-    await expect(unwrapAccountPrivateKey(other.aesKey, wrapped)).rejects.toThrow();
+    await expect(unwrapAccountPrivateKey(other.aesKey, wrapped, account)).rejects.toThrow();
 
     const tampered = wrapped.slice();
     tampered[tampered.length - 1]! ^= 0x01;
-    await expect(unwrapAccountPrivateKey(aesKey, tampered)).rejects.toThrow();
-    await expect(unwrapAccountPrivateKey(aesKey, wrapped.slice(0, 10))).rejects.toThrow(/wrapped/);
+    await expect(unwrapAccountPrivateKey(aesKey, tampered, account)).rejects.toThrow();
+    await expect(unwrapAccountPrivateKey(aesKey, wrapped.slice(0, 10), account)).rejects.toThrow(/wrapped/);
   });
 
   it("generates a 12-word phrase usable for the whole flow", async () => {
-    const { words, aesKey } = await generateRecoveryKey();
+    const pair = await generateAccountKeyPair();
+    const account = await accountOf(pair);
+    const { words, aesKey } = await generateRecoveryKey(account);
     expect(words).toHaveLength(RECOVERY_WORD_COUNT);
-    const pkcs8 = await privateKey();
-    const wrapped = await wrapAccountPrivateKey(aesKey, pkcs8);
-    const recovered = await unwrapAccountPrivateKey(await recoveryAesKeyFromWords(words), wrapped);
+    const pkcs8 = await exportAccountPrivateKey(pair);
+    const wrapped = await wrapAccountPrivateKey(aesKey, pkcs8, account);
+    const recovered = await unwrapAccountPrivateKey(await recoveryAesKeyFromWords(words, account), wrapped, account);
     expect(Array.from(recovered)).toEqual(Array.from(pkcs8));
+  });
+
+  it("imports private keys non-extractable by default", async () => {
+    const pkcs8 = await privateKey();
+    const locked = await importAccountPrivateKey(pkcs8);
+    const { subtle } = globalThis.crypto;
+    await expect(subtle.exportKey("pkcs8", locked)).rejects.toThrow();
+    const open = await importAccountPrivateKey(pkcs8, true);
+    await expect(subtle.exportKey("pkcs8", open)).resolves.toBeDefined();
   });
 });

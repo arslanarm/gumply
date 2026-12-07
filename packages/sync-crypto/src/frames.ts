@@ -9,6 +9,10 @@
  * vault id, the object id and the object version, so the server cannot move a
  * frame between files, vaults, versions or key epochs. A fresh random 12-byte
  * nonce is used per frame (AES-GCM needs uniqueness, not secrecy, of the nonce).
+ *
+ * With random 96-bit nonces, NIST SP 800-38D caps one AES key at 2^32 frames.
+ * That is far beyond two accounts, but phase 3 must count frames per key
+ * server-side, alert at 2^31 and rotate the vault key epoch before the cap.
  */
 
 import {
@@ -40,11 +44,6 @@ export interface FrameContext {
   objectId: string;
   /** The object version this ciphertext is for (manifest version, content hash, …). */
   version: string;
-}
-
-export interface EncryptFrameOptions {
-  /** Test-vector hook only; production callers must leave this unset. */
-  nonce?: Uint8Array;
 }
 
 function assertEpoch(epoch: number): void {
@@ -96,13 +95,24 @@ export async function encryptFrame(
   epoch: number,
   context: FrameContext,
   plaintext: Uint8Array,
-  options: EncryptFrameOptions = {},
+): Promise<Uint8Array> {
+  return encryptFrameWithNonceForTest(key, epoch, context, plaintext, randomBytes(NONCE_BYTES));
+}
+
+/**
+ * Fixed-nonce hook for the test vector only. Deliberately not exported from
+ * `index.ts`: a production caller that reuses a GCM nonce breaks the key.
+ */
+export async function encryptFrameWithNonceForTest(
+  key: CryptoKey,
+  epoch: number,
+  context: FrameContext,
+  plaintext: Uint8Array,
+  nonce: Uint8Array,
 ): Promise<Uint8Array> {
   assertEpoch(epoch);
   assertContext(context);
   if (!(plaintext instanceof Uint8Array)) throw new Error("plaintext must be a Uint8Array");
-
-  const nonce = options.nonce ? options.nonce.slice() : randomBytes(NONCE_BYTES);
   assertBytes(nonce, NONCE_BYTES, "nonce");
 
   const cipher = new Uint8Array(
@@ -152,10 +162,10 @@ export async function decryptFrame(
   );
 }
 
-/** Import a raw 32-byte AES-256-GCM key. */
-export async function importVaultKey(raw: Uint8Array): Promise<CryptoKey> {
+/** Import a raw 32-byte AES-256-GCM key. Non-extractable unless the caller needs the bytes back. */
+export async function importVaultKey(raw: Uint8Array, extractable = false): Promise<CryptoKey> {
   assertBytes(raw, 32, "vault key");
-  return subtle().importKey("raw", bs(raw), { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
+  return subtle().importKey("raw", bs(raw), { name: "AES-GCM", length: 256 }, extractable, ["encrypt", "decrypt"]);
 }
 
 /** Generate a fresh random 256-bit vault key as raw bytes. */
