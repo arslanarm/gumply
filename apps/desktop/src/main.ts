@@ -778,10 +778,6 @@ function setUpSyncAuth(): void {
     return;
   }
   const apiUrl = process.env.GUMPLY_SYNC_API_URL;
-  if (!apiUrl) {
-    logLine("sync-auth: disabled (GUMPLY_SYNC_API_URL is unset)");
-    return;
-  }
   const clientId = process.env.GUMPLY_SYNC_CLIENT_ID ?? "gumply-desktop";
   // Dev/e2e without a keyring: Chromium's basic_text store is the only backend
   // left. Real builds never reach this branch (they are packaged, so isDev is false).
@@ -789,9 +785,11 @@ function setUpSyncAuth(): void {
     safeStorage.setUsePlainTextEncryption(true);
   }
   const allowPlainText = process.env.GUMPLY_SYNC_PASSWORD_STORE === "basic";
+  const resource = process.env.GUMPLY_SYNC_RESOURCE;
   const auth = new SyncAuth({
     issuer,
     clientId,
+    ...(resource ? { resource } : {}),
     openExternal: (url) => shell.openExternal(url),
     store: new SafeStorageTokenStore(join(app.getPath("userData"), "sync-session.json"), safeStorage, logLine, {
       // The plain-text fallback is reachable only through the dev/test env.
@@ -805,14 +803,18 @@ function setUpSyncAuth(): void {
     (code) => logLine(`sync-keys: ${code}`),
     { allowPlainText, platform: process.platform },
   );
-  const deviceName = hostname().trim().slice(0, 100) || "This device";
-  desktopSync = new SyncSetup({
-    auth,
-    keys,
-    deviceName,
-    baseUrl: () => apiUrl,
-    log: (code) => logLine(`sync-setup: ${code}`),
-  });
+  if (apiUrl) {
+    const deviceName = hostname().trim().slice(0, 100) || "This device";
+    desktopSync = new SyncSetup({
+      auth,
+      keys,
+      deviceName,
+      baseUrl: () => apiUrl,
+      log: (code) => logLine(`sync-setup: ${code}`),
+    });
+  } else {
+    logLine("sync-setup: disabled (GUMPLY_SYNC_API_URL is unset)");
+  }
   (globalThis as { __gumplySync?: unknown }).__gumplySync = {
     signIn: () => auth.signIn(),
     signOut: () => auth.signOut(),

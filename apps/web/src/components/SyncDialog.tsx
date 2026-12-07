@@ -85,8 +85,8 @@ export function SyncDialog({
   }, [onClose]);
 
   const loadDevices = useCallback(() => {
-    syncCommand<{ devices: SyncDevice[] }>("sync.listDevices").then(
-      ({ devices: list }) => setDevices(list),
+    syncCommand<SyncDevice[]>("sync.listDevices").then(
+      (list) => setDevices(list),
       () => setDevices(null),
     );
   }, []);

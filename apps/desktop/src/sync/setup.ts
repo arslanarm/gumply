@@ -152,8 +152,10 @@ export class SyncSetup {
 
   async state(): Promise<SyncState> {
     const status = await this.options.auth.status();
-    const accountId = status.signedIn && status.accountId ? status.accountId : null;
-    const material = accountId ? await this.materialFor(accountId) : null;
+    // The material stores the server account id; the C2 status carries the
+    // OIDC subject, which is a different value. Prefer the material's id.
+    const material = await this.options.keys.load();
+    const accountId = material?.accountId ?? (status.signedIn ? status.accountId ?? null : null);
     return this.stateOf(material, accountId, status.signedIn);
   }
 

@@ -54,6 +54,8 @@ export interface SyncAuthOptions {
   clientId: string;
   /** Defaults to `openid offline_access` so a refresh token is issued. */
   scopes?: string[];
+  /** RFC 8707 resource indicator: the sync API audience (optional). */
+  resource?: string;
   /** Opens a URL in the system browser. */
   openExternal(url: string): void | Promise<void>;
   store: TokenStore;
@@ -115,6 +117,7 @@ export interface AuthorizeUrlParams {
   state: string;
   nonce: string;
   codeChallenge: string;
+  resource?: string;
 }
 
 /** Build the authorize URL; `authorization_endpoint` comes from discovery. */
@@ -130,6 +133,7 @@ export function buildAuthorizeUrl(authorizationEndpoint: string, params: Authori
   url.searchParams.set("nonce", params.nonce);
   url.searchParams.set("code_challenge", params.codeChallenge);
   url.searchParams.set("code_challenge_method", "S256");
+  if (params.resource) url.searchParams.set("resource", params.resource);
   return url.toString();
 }
 
@@ -367,6 +371,7 @@ export class SyncAuth {
   private readonly issuer: string;
   private readonly clientId: string;
   private readonly scopes: string[];
+  private readonly resource: string | undefined;
   private readonly openExternal: (url: string) => void | Promise<void>;
   private readonly store: TokenStore;
   private readonly doFetch: FetchLike;
@@ -382,6 +387,7 @@ export class SyncAuth {
     this.issuer = options.issuer;
     this.clientId = options.clientId;
     this.scopes = options.scopes ?? ["openid", "offline_access"];
+    this.resource = options.resource;
     this.openExternal = options.openExternal;
     this.store = options.store;
     this.doFetch = options.fetch ?? fetch;
@@ -411,6 +417,7 @@ export class SyncAuth {
           state,
           nonce,
           codeChallenge: pkce.challenge,
+          ...(this.resource ? { resource: this.resource } : {}),
         });
         await this.openExternal(authorizeUrl);
 
@@ -426,6 +433,7 @@ export class SyncAuth {
           redirect_uri: loopback.redirectUri,
           client_id: this.clientId,
           code_verifier: pkce.verifier,
+          ...(this.resource ? { resource: this.resource } : {}),
         });
         if (status !== 200) throw new SyncAuthError("token_exchange_failed");
         const tokens = readTokens(body, true);

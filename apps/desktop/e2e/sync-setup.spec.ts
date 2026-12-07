@@ -124,6 +124,7 @@ async function launch(): Promise<{ app: ElectronApplication; window: Page }> {
       GUMPLY_SYNC_ISSUER: issuer!.issuer,
       GUMPLY_SYNC_CLIENT_ID: DESKTOP_CLIENT_ID,
       GUMPLY_SYNC_API_URL: syncApiUrl,
+      GUMPLY_SYNC_RESOURCE: "https://sync-api.test",
       GUMPLY_SYNC_PASSWORD_STORE: "basic",
     },
   });
