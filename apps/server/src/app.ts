@@ -5,7 +5,6 @@ import { parseUiStateChange, type UiStateStore } from "./ui-state.js";
 import { createApiRoutes } from "./routes.js";
 import { mcpSettingsRoutes } from "./mcp-settings.js";
 import { desktopUpdatesRoutes, type DesktopUpdates } from "./desktop-updates.js";
-import { desktopSyncRoutes, type DesktopSync } from "./desktop-sync.js";
 import { localOnly, type SecurityOptions } from "./security.js";
 import { serveWebApp } from "./static.js";
 import type { VaultStore } from "./vault-store.js";
@@ -29,8 +28,6 @@ export interface AppOptions {
   mcpCommand?: McpLaunchCommand;
   /** Desktop only (spec/auto-update): serve `/api/desktop/updates` from this controller. */
   updates?: DesktopUpdates;
-  /** Desktop only (C3, dev flag): serve `/api/desktop/sync` from this controller. */
-  desktopSync?: DesktopSync;
 }
 
 /**
@@ -72,7 +69,6 @@ export function createApp(options: AppOptions): Hono {
 
   // spec/auto-update: Settings → Updates and the update notice (desktop app only).
   if (options.updates) app.route("/api/desktop/updates", desktopUpdatesRoutes(options.updates));
-  if (options.desktopSync) app.route("/api/desktop/sync", desktopSyncRoutes(options.desktopSync));
 
   // A3 (spec/api-mcp-settings): Settings → MCP.
   app.route("/api/mcp", mcpSettingsRoutes(options.vaultPath, options.mcpCommand));

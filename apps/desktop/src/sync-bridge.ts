@@ -33,8 +33,9 @@ export function installSyncBridge(options: SyncBridgeOptions): void {
     if (!handler) return { error: "not_ready" };
     try {
       return { ok: true, result: await handler(parsed.args as Record<string, unknown>) };
-    } catch {
-      return { error: "failed" };
+    } catch (error) {
+      const code = (error as { code?: unknown } | undefined)?.code;
+      return { error: typeof code === "string" ? code : "failed" };
     }
   });
 }

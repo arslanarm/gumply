@@ -421,32 +421,6 @@ function attachmentSaved(attachment: Attachment): Attachment {
   return attachment;
 }
 
-export type DesktopSyncPhase = "signed-out" | "needs-setup" | "awaiting-recovery-confirm" | "ready" | "needs-recovery";
-
-export interface DesktopSyncState {
-  phase: DesktopSyncPhase;
-  accountId?: string;
-  deviceId?: string;
-  deviceName?: string;
-}
-
-export interface DesktopSyncRecovery {
-  words: string[];
-  confirmIndices: number[];
-}
-
-export interface DesktopSyncDevice {
-  id: string;
-  name: string;
-  current: boolean;
-  createdAt: string;
-}
-
-export interface DesktopSyncSetup {
-  state: DesktopSyncState;
-  recovery?: DesktopSyncRecovery;
-}
-
 export const api = {
   /** App name, version, vault folder and (v1.9) whether it is the desktop app. */
   health: (): Promise<HealthResponse> => request("/health"),
@@ -542,17 +516,6 @@ export const api = {
     request("/desktop/updates/settings", { method: "PUT", body: JSON.stringify({ mode }) }),
   /** "Restart now": the app quits through its normal path (save flush), installs, starts again. */
   restartForUpdate: (): Promise<{ ok: true }> => request("/desktop/updates/restart", { method: "POST", body: "{}" }),
-
-  /** C3 (dev flag): first-device setup and Settings → Devices (404 without the desktop controller). */
-  desktopSync: (): Promise<DesktopSyncState> => request("/desktop/sync"),
-  desktopSyncSignIn: (): Promise<DesktopSyncState> => request("/desktop/sync/sign-in", { method: "POST", body: "{}" }),
-  desktopSyncSignOut: (): Promise<DesktopSyncState> => request("/desktop/sync/sign-out", { method: "POST", body: "{}" }),
-  desktopSyncSetup: (): Promise<DesktopSyncSetup> => request("/desktop/sync/setup", { method: "POST", body: "{}" }),
-  desktopSyncConfirmRecovery: (words: string[]): Promise<DesktopSyncState> =>
-    request("/desktop/sync/recovery/confirm", { method: "POST", body: JSON.stringify({ words }) }),
-  desktopSyncDevices: (): Promise<{ devices: DesktopSyncDevice[] }> => request("/desktop/sync/devices"),
-  desktopSyncRevoke: (deviceId: string): Promise<{ ok: true }> =>
-    request(`/desktop/sync/devices/${encodeURIComponent(deviceId)}/revoke`, { method: "POST", body: "{}" }),
 
   /** A3 (spec/api-mcp-settings): Settings → MCP. */
   mcpSettings: (): Promise<McpSettingsResponse> => request("/mcp/settings"),

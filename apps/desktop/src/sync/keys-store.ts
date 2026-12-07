@@ -20,10 +20,10 @@ export interface SyncKeyMaterial {
   accountId: string;
   deviceId: string;
   deviceName: string;
-  /** Base64 raw 32-byte X25519 public key (also the trusted sender for unwraps). */
-  accountPublicKey: string;
-  /** Base64 PKCS#8; sensitive. */
-  accountPrivatePkcs8: string;
+  /** Base64 raw 32-byte X25519 public key (also the trusted sender for unwraps); absent before linking. */
+  accountPublicKey?: string;
+  /** Base64 PKCS#8; sensitive; absent before linking. */
+  accountPrivatePkcs8?: string;
   /** Base64 raw 32-byte X25519 device public key. */
   devicePublicKey: string;
   /** Base64 PKCS#8; sensitive. */
@@ -45,8 +45,6 @@ function isMaterial(value: unknown): value is SyncKeyMaterial {
     "accountId",
     "deviceId",
     "deviceName",
-    "accountPublicKey",
-    "accountPrivatePkcs8",
     "devicePublicKey",
     "devicePrivatePkcs8",
     "deviceAuthPublicKey",
@@ -54,6 +52,9 @@ function isMaterial(value: unknown): value is SyncKeyMaterial {
   ];
   if (m.version !== 1 || typeof m.setupConfirmed !== "boolean") return false;
   if (!strings.every((key) => typeof m[key] === "string" && (m[key] as string).length > 0)) return false;
+  for (const key of ["accountPublicKey", "accountPrivatePkcs8"] as const) {
+    if (m[key] !== undefined && (typeof m[key] !== "string" || (m[key] as string).length === 0)) return false;
+  }
   const session = m.session;
   if (session !== undefined) {
     if (!session || typeof session !== "object") return false;

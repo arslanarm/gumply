@@ -11,6 +11,18 @@ describe("sync bridge command allowlist", () => {
       command: "link.typeCode",
       args: { code: "123456" },
     });
+    for (const name of ["sync.state", "sync.signIn", "sync.signOut", "sync.setup", "sync.listDevices", "sync.ensureDevice"] as const) {
+      expect(validateSyncCommand(name, undefined)).toEqual({ command: name, args: {} });
+    }
+    expect(validateSyncCommand("sync.confirmWords", { words: [" abandon ", "ability"] })).toEqual({
+      command: "sync.confirmWords",
+      args: { words: ["abandon", "ability"] },
+    });
+    const deviceId = "11111111-1111-4111-8111-111111111111";
+    expect(validateSyncCommand("sync.revokeDevice", { deviceId })).toEqual({
+      command: "sync.revokeDevice",
+      args: { deviceId },
+    });
   });
 
   it("rejects unknown commands, extra arguments and malformed codes", () => {
@@ -21,6 +33,12 @@ describe("sync bridge command allowlist", () => {
     expect(() => validateSyncCommand("link.typeCode", { code: "abcdef" })).toThrow();
     expect(() => validateSyncCommand("link.typeCode", { code: "123456", extra: 1 })).toThrow();
     expect(() => validateSyncCommand(42, {})).toThrow();
+    expect(() => validateSyncCommand("sync.confirmWords", { words: ["one"] })).toThrow();
+    expect(() => validateSyncCommand("sync.confirmWords", { words: ["one", 2] })).toThrow();
+    expect(() => validateSyncCommand("sync.confirmWords", { words: ["a", "b"], extra: 1 })).toThrow();
+    expect(() => validateSyncCommand("sync.revokeDevice", { deviceId: "../x" })).toThrow();
+    expect(() => validateSyncCommand("sync.revokeDevice", {})).toThrow();
+    expect(() => validateSyncCommand("sync.listDevices", { x: 1 })).toThrow();
   });
 });
 

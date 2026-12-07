@@ -148,6 +148,54 @@ export class SyncApiClient {
     return this.request(`/api/devices/${deviceId}/wrapping`, { session: true });
   }
 
+  startLink(pkN: Uint8Array): Promise<{ rid: string }> {
+    return this.request("/api/link", { method: "POST", session: true, body: { pkN: Buffer.from(pkN).toString("base64") } });
+  }
+
+  getLink(rid: string): Promise<unknown> {
+    return this.request(`/api/link/${encodeURIComponent(rid)}`, { session: true });
+  }
+
+  commitLink(rid: string, pkE: Uint8Array, commitment: Uint8Array): Promise<{ ok: true }> {
+    return this.request(`/api/link/${encodeURIComponent(rid)}/commit`, {
+      method: "POST",
+      session: true,
+      body: { pkE: Buffer.from(pkE).toString("base64"), C: Buffer.from(commitment).toString("base64") },
+    });
+  }
+
+  nonceLink(rid: string, nN: Uint8Array): Promise<{ ok: true }> {
+    return this.request(`/api/link/${encodeURIComponent(rid)}/nonce`, {
+      method: "POST",
+      session: true,
+      body: { nN: Buffer.from(nN).toString("base64") },
+    });
+  }
+
+  revealLink(rid: string, nE: Uint8Array): Promise<{ ok: true }> {
+    return this.request(`/api/link/${encodeURIComponent(rid)}/reveal`, {
+      method: "POST",
+      session: true,
+      body: { nE: Buffer.from(nE).toString("base64") },
+    });
+  }
+
+  payloadLink(rid: string, ct: Uint8Array): Promise<{ ok: true }> {
+    return this.request(`/api/link/${encodeURIComponent(rid)}/payload`, {
+      method: "POST",
+      session: true,
+      body: { ct: Buffer.from(ct).toString("base64") },
+    });
+  }
+
+  doneLink(rid: string): Promise<{ ok: true }> {
+    return this.request(`/api/link/${encodeURIComponent(rid)}/done`, { method: "POST", session: true });
+  }
+
+  cancelLink(rid: string, reason: "mismatch" | "cancelled"): Promise<{ ok: true }> {
+    return this.request(`/api/link/${encodeURIComponent(rid)}/cancel`, { method: "POST", session: true, body: { reason } });
+  }
+
   listDevices(): Promise<{ devices: SyncDevice[] }> {
     return this.request("/api/devices", { session: true });
   }

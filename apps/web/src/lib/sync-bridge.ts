@@ -1,0 +1,59 @@
+/**
+ * The dev-only sync bridge (C3/C5): `window.gumplySync` is injected by a
+ * contextBridge preload only when sync dev mode is on. The renderer gets
+ * public state and a fixed command allowlist; never keys or tokens.
+ */
+export type SyncPhase = "signed-out" | "needs-setup" | "awaiting-recovery-confirm" | "ready" | "needs-recovery";
+
+export interface SyncState {
+  phase: SyncPhase;
+  accountId?: string;
+  deviceId?: string;
+  deviceName?: string;
+}
+
+export interface SyncRecovery {
+  words: string[];
+  confirmIndices: number[];
+}
+
+export interface SyncDevice {
+  id: string;
+  name: string;
+  current: boolean;
+  createdAt: string;
+}
+
+export interface SyncSetupResult {
+  state: SyncState;
+  recovery?: SyncRecovery;
+}
+
+interface BridgeResponse {
+  ok?: boolean;
+  result?: unknown;
+  error?: string;
+}
+
+export interface SyncBridge {
+  onState(callback: (state: SyncState) => void): () => void;
+  command(name: string, args?: unknown): Promise<BridgeResponse>;
+}
+
+declare global {
+  interface Window {
+    gumplySync?: SyncBridge;
+  }
+}
+
+export function syncBridge(): SyncBridge | null {
+  return typeof window === "undefined" ? null : (window.gumplySync ?? null);
+}
+
+export async function syncCommand<T>(name: string, args?: unknown): Promise<T> {
+  const bridge = syncBridge();
+  if (!bridge) throw new Error("sync_bridge_unavailable");
+  const response = await bridge.command(name, args);
+  if (!response.ok) throw Object.assign(new Error(response.error ?? "sync_command_failed"), { code: response.error });
+  return response.result as T;
+}

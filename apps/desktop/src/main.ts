@@ -42,10 +42,12 @@ import { clearStalePendingUpdate, installKind, listWindowsProcesses, REQUEST_HEA
 import { UPDATE_PUBLIC_KEYS } from "./update-keys.js";
 import { HttpStatusError, installerName, makeVerifier, publicKeyEntry, readCapped, SIGNED_FILE_TIMEOUT_MS } from "./update-signature.js";
 import { SyncAuth } from "./sync-auth.js";
-import { installSyncBridge } from "./sync-bridge.js";
+import { installSyncBridge, publishSyncState } from "./sync-bridge.js";
 import { SafeStorageTokenStore } from "./sync-token-store.js";
 import { SyncKeysStore } from "./sync/keys-store.js";
 import { SyncSetup } from "./sync/setup.js";
+import { createC3Handlers } from "./sync/bridge-handlers.js";
+import type { SyncState } from "./sync/types.js";
 
 /**
  * Launch phases with the process's age in ms (#tcw8r7vc), kept for the
@@ -435,7 +437,6 @@ async function openVault(path: string): Promise<void> {
     uiState: uiStateStore,
     // spec/auto-update: Settings → Updates and the notice (only when this install can update or be told).
     ...(updates ? { updates: updatesForServer(updates) } : {}),
-    ...(desktopSync ? { desktopSync } : {}),
     // A3: Settings → MCP shows AI apps how to start this app's --mcp mode.
     mcpCommand: mcpLaunchCommand({
       execPath: process.execPath,
@@ -820,9 +821,12 @@ function setUpSyncAuth(): void {
 /** C5: the dev-only sync bridge. Handlers are filled by C5/C3; the core is always safe. */
 function setUpSyncBridge(): void {
   if (!isDev || process.env.GUMPLY_SYNC_DEV !== "1") return;
+  const publish = (state: SyncState): void => {
+    if (mainWindow && !mainWindow.isDestroyed()) publishSyncState(mainWindow, state);
+  };
   installSyncBridge({
     appOrigin: () => (server ? new URL(server.url).origin : null),
-    handlers: {},
+    handlers: desktopSync ? createC3Handlers({ setup: desktopSync, publish }) : {},
     log: (code) => logLine(code),
   });
   logLine("sync-bridge: enabled");

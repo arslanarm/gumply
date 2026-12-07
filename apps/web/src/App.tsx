@@ -352,7 +352,7 @@ export function App() {
   // spec/auto-update: the desktop app's update state (null in the browser).
   const [updates, setUpdates] = useDesktopUpdates(desktop);
   // C3 (dev flag): first-device setup and Settings → Devices.
-  const [sync, setSync] = useDesktopSync(desktop);
+  const [sync, setSync, refreshSync] = useDesktopSync(desktop);
   /** The update notice's "Later": hides that `version:status` until the next start. */
   const [hiddenUpdate, setHiddenUpdate] = useState<string | null>(null);
   const [lastPageId, setLastPageId] = useState<PageId | null>(null);
@@ -3033,7 +3033,7 @@ export function App() {
             ? {
                 onOpenSync: () => {
                   setSyncOpen(true);
-                  void api.desktopSync().then(setSync, () => setSyncOpen(false));
+                  refreshSync();
                 },
               }
             : {})}

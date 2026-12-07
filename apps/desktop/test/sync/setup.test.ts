@@ -143,7 +143,7 @@ describe("first-device setup", () => {
       expect(material).not.toBeNull();
       const account: AccountBinding = {
         accountId: h.accountId,
-        accountPublicKey: fromBase64(material!.accountPublicKey),
+        accountPublicKey: fromBase64(material!.accountPublicKey!),
       };
       const recoveryBlob = await h.db.query<{ wrapped_key: Buffer }>(
         "select wrapped_key from account_keys where account_id = $1 and kind = 'recovery'",
@@ -156,7 +156,7 @@ describe("first-device setup", () => {
         new Uint8Array(recoveryBlob.rows[0]!.wrapped_key),
         account,
       );
-      expect(Buffer.from(recovered).toString("base64")).toBe(material!.accountPrivatePkcs8);
+      expect(Buffer.from(recovered).toString("base64")).toBe(material!.accountPrivatePkcs8!);
 
       // Restart: keys load from the envelope and the device is still established.
       const restartedStore = new SyncKeysStore(

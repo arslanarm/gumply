@@ -6,18 +6,33 @@
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { api, type DesktopSyncDevice, type DesktopSyncRecovery, type DesktopSyncState } from "../api/client.js";
+import {
+  syncBridge,
+  syncCommand,
+  type SyncDevice,
+  type SyncRecovery,
+  type SyncSetupResult,
+  type SyncState,
+} from "../lib/sync-bridge.js";
 import { useT } from "../i18n/index.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
 
-/** null in the browser and in non-dev desktop runs (no route). */
-export function useDesktopSync(desktop: boolean): [DesktopSyncState | null, (state: DesktopSyncState) => void] {
-  const [state, setState] = useState<DesktopSyncState | null>(null);
+/** null in the browser and in non-dev desktop runs (no bridge). */
+export function useDesktopSync(desktop: boolean): [SyncState | null, (state: SyncState) => void, () => void] {
+  const [state, setState] = useState<SyncState | null>(null);
+  const refresh = useCallback(() => {
+    syncCommand<SyncState>("sync.state").then(setState, () => undefined);
+  }, []);
   useEffect(() => {
     if (!desktop) return;
+    const bridge = syncBridge();
+    if (!bridge) return;
     let live = true;
-    api.desktopSync().then(
+    const off = bridge.onState((next) => {
+      if (live && next && typeof next === "object") setState(next);
+    });
+    syncCommand<SyncState>("sync.state").then(
       (next) => {
         if (live) setState(next);
       },
@@ -25,9 +40,10 @@ export function useDesktopSync(desktop: boolean): [DesktopSyncState | null, (sta
     );
     return () => {
       live = false;
+      off();
     };
   }, [desktop]);
-  return [state, setState];
+  return [state, setState, refresh];
 }
 
 export function SyncDialog({
@@ -35,8 +51,8 @@ export function SyncDialog({
   onChange,
   onClose,
 }: {
-  state: DesktopSyncState;
-  onChange: (state: DesktopSyncState) => void;
+  state: SyncState;
+  onChange: (state: SyncState) => void;
   onClose: () => void;
 }) {
   const modalRef = useRef<HTMLDivElement | null>(null);
@@ -46,10 +62,10 @@ export function SyncDialog({
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [recovery, setRecovery] = useState<DesktopSyncRecovery | null>(null);
+  const [recovery, setRecovery] = useState<SyncRecovery | null>(null);
   const [qr, setQr] = useState<string | null>(null);
   const [confirmWords, setConfirmWords] = useState<string[]>(["", ""]);
-  const [devices, setDevices] = useState<DesktopSyncDevice[] | null>(null);
+  const [devices, setDevices] = useState<SyncDevice[] | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
 
   useEffect(() => {
@@ -65,7 +81,7 @@ export function SyncDialog({
   }, [onClose]);
 
   const loadDevices = useCallback(() => {
-    api.desktopSyncDevices().then(
+    syncCommand<{ devices: SyncDevice[] }>("sync.listDevices").then(
       ({ devices: list }) => setDevices(list),
       () => setDevices(null),
     );
@@ -92,7 +108,7 @@ export function SyncDialog({
     };
   }, [recovery]);
 
-  const run = async (work: () => Promise<DesktopSyncState>) => {
+  const run = async (work: () => Promise<SyncState>) => {
     setBusy(true);
     setError(null);
     try {
@@ -109,7 +125,7 @@ export function SyncDialog({
     setBusy(true);
     setError(null);
     try {
-      const result = await api.desktopSyncSetup();
+      const result = await syncCommand<SyncSetupResult>("sync.setup");
       onChange(result.state);
       if (result.recovery) {
         setRecovery(result.recovery);
@@ -127,7 +143,7 @@ export function SyncDialog({
     setBusy(true);
     setError(null);
     try {
-      const next = await api.desktopSyncConfirmRecovery(confirmWords);
+      const next = await syncCommand<SyncState>("sync.confirmWords", { words: confirmWords });
       setRecovery(null);
       onChange(next);
     } catch {
@@ -141,7 +157,7 @@ export function SyncDialog({
     setRevoking(deviceId);
     setError(null);
     try {
-      await api.desktopSyncRevoke(deviceId);
+      await syncCommand("sync.revokeDevice", { deviceId });
       loadDevices();
     } catch {
       setError(t("settings.sync.error"));
@@ -181,7 +197,7 @@ export function SyncDialog({
               className="button-primary"
               data-testid="sync-sign-in"
               disabled={busy}
-              onClick={() => void run(() => api.desktopSyncSignIn())}
+              onClick={() => void run(() => syncCommand<SyncState>("sync.signIn"))}
             >
               {busy ? t("settings.sync.signingIn") : t("settings.sync.signIn")}
             </button>
@@ -289,7 +305,7 @@ export function SyncDialog({
               className="button-secondary"
               data-testid="sync-sign-out"
               disabled={busy}
-              onClick={() => void run(() => api.desktopSyncSignOut())}
+              onClick={() => void run(() => syncCommand<SyncState>("sync.signOut"))}
             >
               {t("settings.sync.signOut")}
             </button>

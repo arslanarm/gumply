@@ -25,8 +25,8 @@ import {
   wrapPrivateKey,
   type AccountBinding,
 } from "@gumply/sync-crypto";
-import type { DesktopSync, SetupResult, SyncDeviceView, SyncRecovery, SyncState } from "../../../server/src/desktop-sync.js";
-import { SyncRequestError } from "../../../server/src/desktop-sync.js";
+import type { SetupResult, SyncDeviceView, SyncRecovery, SyncState } from "./types.js";
+import { SyncRequestError } from "./types.js";
 import type { SyncStatus } from "../sync-auth.js";
 import { SyncApiClient, deviceSessionMessage, type SyncDevice } from "./client.js";
 import type { SyncKeyMaterial } from "./keys-store.js";
@@ -98,14 +98,16 @@ async function deviceWrapKey(devicePrivatePkcs8: Uint8Array, accountId: string, 
   );
 }
 
-export class SyncSetup implements DesktopSync {
-  private readonly client: SyncApiClient;
+export class SyncSetup {
+  readonly client: SyncApiClient;
+  readonly keys: SyncKeysStore;
   private readonly now: () => number;
   private readonly log: (code: string) => void;
   private pending: PendingRecovery | null = null;
   private sessionInFlight: Promise<string> | null = null;
 
   constructor(private readonly options: SyncSetupOptions) {
+    this.keys = options.keys;
     this.now = options.now ?? Date.now;
     this.log = options.log ?? (() => undefined);
     this.client = new SyncApiClient({
@@ -176,6 +178,64 @@ export class SyncSetup implements DesktopSync {
     return { phase: "signed-out" };
   }
 
+  /** Bridge helper: register this device for the link flow (server account id resolved). */
+  async ensureDeviceForAccount(): Promise<SyncState> {
+    const { accountId } = await this.signedIn();
+    await this.ensureDevice(accountId);
+    return this.state();
+  }
+
+  /** A device-only material for the link flow: register the device before any account key exists. */
+  async ensureDevice(accountId: string, deviceName = this.options.deviceName): Promise<SyncKeyMaterial> {
+    const existing = await this.options.keys.load();
+    if (existing && existing.accountId === accountId && existing.deviceId) return existing;
+    if (existing && existing.accountId !== accountId) await this.options.keys.clear();
+    const device = await generateAccountKeyPair();
+    const auth = await generateEd25519();
+    let material: SyncKeyMaterial = {
+      version: 1,
+      accountId,
+      deviceId: "",
+      deviceName,
+      devicePublicKey: toBase64(await exportAccountPublicKey(device)),
+      devicePrivatePkcs8: toBase64(await exportAccountPrivateKey(device)),
+      deviceAuthPublicKey: toBase64(auth.publicKey),
+      deviceAuthPrivatePkcs8: toBase64(auth.privatePkcs8),
+      setupConfirmed: false,
+    };
+    const registered = await this.client.registerDevice(
+      material.deviceName,
+      material.devicePublicKey,
+      material.deviceAuthPublicKey,
+    );
+    material = { ...material, deviceId: registered.id, deviceName: registered.name };
+    await this.options.keys.save(material);
+    return material;
+  }
+
+  /**
+   * After a link, store the received account key, prove possession and upload
+   * this device's wrapping. The account public key comes from the server.
+   */
+  async storeLinkedKeys(accountPrivatePkcs8: Uint8Array): Promise<void> {
+    const { accountId } = await this.signedIn();
+    let material = await this.materialFor(accountId);
+    if (!material) throw new SyncRequestError(409, "needs_setup");
+    const serverKey = await this.client.getAccountPublic();
+    if (!serverKey.publicKey) throw new SyncRequestError(409, "needs_recovery");
+    material = {
+      ...material,
+      accountPublicKey: serverKey.publicKey,
+      accountPrivatePkcs8: toBase64(accountPrivatePkcs8),
+    };
+    await this.options.keys.save(material);
+    await this.getDeviceSession(true);
+    await this.establish(material);
+    await this.putDeviceWrapping(material);
+    material = { ...material, setupConfirmed: true };
+    await this.options.keys.save(material);
+  }
+
   private async createMaterial(accountId: string): Promise<SyncKeyMaterial> {
     const account = await generateAccountKeyPair();
     const device = await generateAccountKeyPair();
@@ -215,11 +275,12 @@ export class SyncSetup implements DesktopSync {
       await this.options.keys.save(material);
     }
 
+    const accountKeys = this.requireAccountKeys(material);
     await this.getDeviceSession(true);
     const serverKey = await this.client.getAccountPublic();
     if (!serverKey.publicKey) {
-      await this.client.putAccountPublic(material.accountPublicKey);
-    } else if (serverKey.publicKey !== material.accountPublicKey) {
+      await this.client.putAccountPublic(accountKeys.publicKey);
+    } else if (serverKey.publicKey !== accountKeys.publicKey) {
       throw new SyncRequestError(409, "account_key_mismatch");
     }
 
@@ -234,11 +295,11 @@ export class SyncSetup implements DesktopSync {
       return { state: this.stateOf(material, accountId, true) };
     }
 
-    const binding: AccountBinding = { accountId, accountPublicKey: fromBase64(material.accountPublicKey) };
+    const binding: AccountBinding = { accountId, accountPublicKey: fromBase64(accountKeys.publicKey) };
     const recoveryKey = await generateRecoveryKey(binding);
     const wrapped = await wrapAccountPrivateKey(
       recoveryKey.aesKey,
-      fromBase64(material.accountPrivatePkcs8),
+      fromBase64(accountKeys.privatePkcs8),
       binding,
     );
     const indices = pickConfirmIndices();
@@ -293,11 +354,19 @@ export class SyncSetup implements DesktopSync {
     this.log("device_revoked");
   }
 
+  private requireAccountKeys(material: SyncKeyMaterial): { publicKey: string; privatePkcs8: string } {
+    if (!material.accountPublicKey || !material.accountPrivatePkcs8) {
+      throw new SyncRequestError(409, "needs_setup");
+    }
+    return { publicKey: material.accountPublicKey, privatePkcs8: material.accountPrivatePkcs8 };
+  }
+
   private async establish(material: SyncKeyMaterial): Promise<void> {
+    const accountKeys = this.requireAccountKeys(material);
     const challenge = await this.client.establishChallenge(material.deviceId);
     const proof = await computeEstablishmentProof({
-      accountPrivateKey: await importAccountPrivateKey(fromBase64(material.accountPrivatePkcs8)),
-      accountPublicKey: fromBase64(material.accountPublicKey),
+      accountPrivateKey: await importAccountPrivateKey(fromBase64(accountKeys.privatePkcs8)),
+      accountPublicKey: fromBase64(accountKeys.publicKey),
       serverPublicKey: fromBase64(challenge.serverEphemeralPub),
       accountId: material.accountId,
       deviceId: material.deviceId,
@@ -308,9 +377,10 @@ export class SyncSetup implements DesktopSync {
   }
 
   private async putDeviceWrapping(material: SyncKeyMaterial): Promise<void> {
+    const accountKeys = this.requireAccountKeys(material);
     const binding: AccountBinding = {
       accountId: material.accountId,
-      accountPublicKey: fromBase64(material.accountPublicKey),
+      accountPublicKey: fromBase64(accountKeys.publicKey),
     };
     const wrappingKey = await deviceWrapKey(
       fromBase64(material.devicePrivatePkcs8),
@@ -319,7 +389,7 @@ export class SyncSetup implements DesktopSync {
     );
     const wrapped = await wrapPrivateKey({
       wrappingKey,
-      privateKeyPkcs8: fromBase64(material.accountPrivatePkcs8),
+      privateKeyPkcs8: fromBase64(accountKeys.privatePkcs8),
       purpose: { kind: "device", deviceId: material.deviceId },
       account: binding,
     });
