@@ -132,6 +132,8 @@ async function abort(deps: CommonDeps, rid: string | null, reason: "mismatch" | 
 
 export interface NewDeviceDeps extends CommonDeps {
   accountPublicKey: Uint8Array;
+  /** Called with the request id as soon as the server creates it. */
+  onStarted?: (rid: string) => void;
   /** Proves the account key and uploads this device's wrapping. */
   proveAndWrap(accountPrivatePkcs8: Uint8Array): Promise<void>;
 }
@@ -145,6 +147,7 @@ export async function runNewDeviceLink(deps: NewDeviceDeps): Promise<LinkResult>
     state("starting");
     const pair = await ephemeral();
     rid = (await deps.transport.start(b64(pair.publicKey))).rid;
+    deps.onStarted?.(rid);
 
     state("waiting");
     const committed = await waitFor({ ...deps, rid }, (view) => view.step === "committed");

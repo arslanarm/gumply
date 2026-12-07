@@ -53,6 +53,7 @@ export function createLinkHandlers(options: {
   let resolveCode: ((code: string) => void) | null = null;
   let rejectCode: ((error: unknown) => void) | null = null;
   let cancelled = false;
+  const ownRequests = new Set<string>();
 
   const readCode = () =>
     new Promise<string>((resolve, reject) => {
@@ -73,6 +74,7 @@ export function createLinkHandlers(options: {
       if (!accountPublicKey) return { ok: false, failure: "request_failed" };
       return runNewDeviceLink({
         transport: transport(ports),
+        onStarted: (rid) => ownRequests.add(rid),
         accountId: keys.accountId ?? "",
         deviceId: keys.deviceId,
         accountPublicKey,
@@ -105,6 +107,7 @@ export function createLinkHandlers(options: {
     },
 
     incoming(request) {
+      if (ownRequests.has(request.rid)) return;
       incoming = request;
       onState({ phase: "commit", deviceName: request.deviceName });
     },
