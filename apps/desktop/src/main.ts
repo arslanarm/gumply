@@ -34,7 +34,7 @@ import { isAppDownload, isPrintDownload, pdfName, suggestedName } from "./downlo
 import { describeFlushes, flushAllSaved, flushSaved, NO_ANSWER, unsavedWindowNames, type WindowFlush } from "./flush-report.js";
 import { desktopT, resolveDesktopLanguage } from "./i18n.js";
 import { spellcheckLanguages } from "./spellcheck.js";
-import { classifyNavigation, userGuideUrl, vaultFileAction, newWindowUrl } from "./urls.js";
+import { classifyNavigation, embedFrameUrl, nestedFrameUrl, userGuideUrl, vaultFileAction, newWindowUrl } from "./urls.js";
 import { LogFile, redactForLog } from "./log-file.js";
 import { exitMcp, hasFusermount, MCP_MODE_USAGE, mcpLaunchCommand, mcpModeArgs, mcpTracer, userNamespacesWork, type McpModeArgs } from "./mcp-mode.js";
 import { runMcp } from "../../mcp/src/run.js";
@@ -705,6 +705,12 @@ function initialBounds(): Partial<WindowState> {
   return saved;
 }
 
+/** The scheme of a navigation target, for the web-embed log line (never the URL itself). */
+function navigationScheme(target: string): string {
+  const colon = target.indexOf(":");
+  return colon > 0 ? target.slice(0, colon).toLowerCase() : "none";
+}
+
 function createWindow({ main }: { main: boolean }): BrowserWindow {
   // Only the main window opens where it was; another opens at the default size, placed by the system.
   const bounds = main ? initialBounds() : {};
@@ -884,11 +890,50 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
     else if (action.kind === "trash-reveal" && vaultPath) revealTrashed(action.trashId);
     return false;
   };
+  // spec/web-embeds §2.4.1: the app window's direct iframe children are embed
+  // frames; anything deeper is the framed site's own frame. The token map is
+  // filled at `frame-created`, before the site's document runs, and keyed by the
+  // stable `frameTreeNodeId` so a later `window.name` change doesn't matter.
+  const embedFrameTokens = new Map<number, string>();
+  const isEmbedFrame = (frame: Electron.WebFrameMain) => frame.parent === contents.mainFrame;
+  contents.on("frame-created", (_event, { frame }) => {
+    if (!frame || !isEmbedFrame(frame)) return;
+    embedFrameTokens.set(frame.frameTreeNodeId, frame.name);
+    // Drop entries for frames that are gone (WebFrameMain has no destroyed event).
+    const live = new Set(contents.mainFrame.framesInSubtree.map((child) => child.frameTreeNodeId));
+    for (const id of embedFrameTokens.keys()) if (!live.has(id)) embedFrameTokens.delete(id);
+  });
+
+  contents.on("will-frame-navigate", (details) => {
+    // The main frame keeps its existing `will-navigate` handling; this event
+    // also fires for it, so only the subframes are guarded here.
+    if (details.isMainFrame || details.isSameDocument) return;
+    if (!details.frame) return;
+    const embed = isEmbedFrame(details.frame);
+    const allowed = embed ? embedFrameUrl(details.url, appOrigin()) : nestedFrameUrl(details.url, appOrigin());
+    if (!allowed) {
+      details.preventDefault();
+      logLine(`web-embed blocked-navigation depth=${embed ? "embed" : "nested"} scheme=${navigationScheme(details.url)}`);
+    }
+  });
   contents.on("will-navigate", (event, url) => {
     if (!handle(url)) event.preventDefault();
   });
-  contents.on("will-redirect", (event, url) => {
-    if (!handle(url)) event.preventDefault();
+  contents.on("will-redirect", (details) => {
+    // A subframe redirect must never reach `classifyNavigation`/`openExternal`:
+    // an ordinary https → https redirect inside the embed would otherwise be
+    // cancelled and opened in the system browser (spec/web-embeds §2.0, §2.4.1).
+    if (!details.isMainFrame) {
+      if (details.isSameDocument || !details.frame) return;
+      const embed = isEmbedFrame(details.frame);
+      const allowed = embed ? embedFrameUrl(details.url, appOrigin()) : nestedFrameUrl(details.url, appOrigin());
+      if (!allowed) {
+        details.preventDefault();
+        logLine(`web-embed blocked-navigation depth=${embed ? "embed" : "nested"} scheme=${navigationScheme(details.url)}`);
+      }
+      return;
+    }
+    if (!handle(details.url)) details.preventDefault();
   });
   contents.setWindowOpenHandler(({ url }) => {
     // #bc9kq334: the logs bridge never opens a window.
@@ -1525,10 +1570,24 @@ if (mcpMode) {
 
   app.whenReady().then(async () => {
     launchPhase("app-ready");
-    // Only clipboard writes (Copy buttons) are allowed; no camera, location…
-    session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) =>
-      callback(permission === "clipboard-sanitized-write"),
-    );
+    // spec/web-embeds §2.4.4: the app's main frame keeps clipboard writes
+    // (Copy buttons); an embed frame gets only fullscreen, and only when its
+    // address passes `webEmbedUrl`. No camera, microphone, location…
+    const appOriginNow = () => (server ? new URL(server.url).origin : "");
+    const frameMayFullscreen = (url: string | undefined, isMainFrame: boolean) =>
+      !isMainFrame && !!url && embedFrameUrl(url, appOriginNow());
+    session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) => {
+      if (permission === "fullscreen") return callback(frameMayFullscreen(details.requestingUrl, details.isMainFrame));
+      callback(permission === "clipboard-sanitized-write" && details.isMainFrame);
+    });
+    // Some APIs check first (`navigator.permissions.query`); Electron's default
+    // would grant those, so answer them with the same rule.
+    session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
+      if (permission === "fullscreen") {
+        return frameMayFullscreen(details.requestingUrl ?? requestingOrigin, details.isMainFrame);
+      }
+      return permission === "clipboard-sanitized-write" && details.isMainFrame;
+    });
     // Tests only: never fetch a real dictionary (an unreachable URL; Chromium just keeps the list).
     if (process.env.GUMPLY_SPELLCHECK_DICTIONARY_URL) {
       session.defaultSession.setSpellCheckerDictionaryDownloadURL(process.env.GUMPLY_SPELLCHECK_DICTIONARY_URL);
