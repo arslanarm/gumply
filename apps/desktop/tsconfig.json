@@ -4,8 +4,21 @@
     "noEmit": true,
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "types": ["node"],
-    "paths": { "@gumply/core": ["../../packages/core/src/index.ts"] }
+    "types": [
+      "node"
+    ],
+    "paths": {
+      "@gumply/core": [
+        "../../packages/core/src/index.ts"
+      ]
+    },
+    "lib": [
+      "ES2022",
+      "DOM"
+    ]
   },
-  "include": ["src", "test"]
+  "include": [
+    "src",
+    "test"
+  ]
 }

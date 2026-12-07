@@ -12,7 +12,7 @@
  */
 import { appendFileSync, createReadStream, createWriteStream, existsSync, fstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { homedir, tmpdir } from "node:os";
+import { homedir, hostname, tmpdir } from "node:os";
 import { randomBytes, X509Certificate } from "node:crypto";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -43,6 +43,8 @@ import { UPDATE_PUBLIC_KEYS } from "./update-keys.js";
 import { HttpStatusError, installerName, makeVerifier, publicKeyEntry, readCapped, SIGNED_FILE_TIMEOUT_MS } from "./update-signature.js";
 import { SyncAuth } from "./sync-auth.js";
 import { SafeStorageTokenStore } from "./sync-token-store.js";
+import { SyncKeysStore } from "./sync/keys-store.js";
+import { SyncSetup } from "./sync/setup.js";
 
 /**
  * Launch phases with the process's age in ms (#tcw8r7vc), kept for the
@@ -432,6 +434,7 @@ async function openVault(path: string): Promise<void> {
     uiState: uiStateStore,
     // spec/auto-update: Settings → Updates and the notice (only when this install can update or be told).
     ...(updates ? { updates: updatesForServer(updates) } : {}),
+    ...(desktopSync ? { desktopSync } : {}),
     // A3: Settings → MCP shows AI apps how to start this app's --mcp mode.
     mcpCommand: mcpLaunchCommand({
       execPath: process.execPath,
@@ -450,6 +453,7 @@ async function openVault(path: string): Promise<void> {
     throw error;
   });
   launchPhase("server-started");
+  syncBaseUrl = server.url;
   logLine(`server listening on 127.0.0.1:${new URL(server.url).port}`);
   persist(withOpenedVault(settings, target));
   buildMenu();
@@ -760,6 +764,9 @@ function navigationScheme(target: string): string {
  * flag and an issuer are set, and the main-process global is only for the
  * desktop e2e (the renderer has no preload and cannot reach it).
  */
+let desktopSync: SyncSetup | null = null;
+let syncBaseUrl = "";
+
 function setUpSyncAuth(): void {
   if (!isDev || process.env.GUMPLY_SYNC_DEV !== "1") return;
   const issuer = process.env.GUMPLY_SYNC_ISSUER;
@@ -773,15 +780,30 @@ function setUpSyncAuth(): void {
   if (process.env.GUMPLY_SYNC_PASSWORD_STORE === "basic") {
     safeStorage.setUsePlainTextEncryption(true);
   }
+  const allowPlainText = process.env.GUMPLY_SYNC_PASSWORD_STORE === "basic";
   const auth = new SyncAuth({
     issuer,
     clientId,
     openExternal: (url) => shell.openExternal(url),
     store: new SafeStorageTokenStore(join(app.getPath("userData"), "sync-session.json"), safeStorage, logLine, {
       // The plain-text fallback is reachable only through the dev/test env.
-      allowPlainText: process.env.GUMPLY_SYNC_PASSWORD_STORE === "basic",
+      allowPlainText,
     }),
     log: (code) => logLine(`sync-auth: ${code}`),
+  });
+  const keys = new SyncKeysStore(
+    join(app.getPath("userData"), "sync-keys.json"),
+    safeStorage,
+    (code) => logLine(`sync-keys: ${code}`),
+    { allowPlainText, platform: process.platform },
+  );
+  const deviceName = hostname().trim().slice(0, 100) || "This device";
+  desktopSync = new SyncSetup({
+    auth,
+    keys,
+    deviceName,
+    baseUrl: () => syncBaseUrl,
+    log: (code) => logLine(`sync-setup: ${code}`),
   });
   (globalThis as { __gumplySync?: unknown }).__gumplySync = {
     signIn: () => auth.signIn(),

@@ -8,6 +8,7 @@ import type { AddressInfo } from "node:net";
 import { serve, type ServerType } from "@hono/node-server";
 import { createApp } from "./app.js";
 import type { DesktopUpdates } from "./desktop-updates.js";
+import type { DesktopSync } from "./desktop-sync.js";
 import type { UiStateStore } from "./ui-state.js";
 import type { McpLaunchCommand } from "@gumply/core";
 import { logUnhandledRejections } from "./last-resort.js";
@@ -41,6 +42,8 @@ export interface StartOptions {
   mcpCommand?: McpLaunchCommand;
   /** Desktop only (spec/auto-update): the update controller behind `/api/desktop/updates`. */
   updates?: DesktopUpdates;
+  /** Desktop only (C3, dev flag): first-device setup and Settings → Devices. */
+  desktopSync?: DesktopSync;
   log?: (message: string) => void;
   /** Tests: how long close() waits for the history flush (default {@link HISTORY_FLUSH_TIMEOUT_MS}). */
   historyFlushTimeoutMs?: number;
@@ -115,6 +118,7 @@ export async function startGumplyServer(options: StartOptions): Promise<RunningS
     ...(options.uiState ? { uiState: options.uiState } : {}),
     ...(options.mcpCommand ? { mcpCommand: options.mcpCommand } : {}),
     ...(options.updates ? { updates: options.updates } : {}),
+    ...(options.desktopSync ? { desktopSync: options.desktopSync } : {}),
     ...(options.printToken ? { printToken: options.printToken } : {}),
   });
 

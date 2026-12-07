@@ -1,0 +1,126 @@
+/**
+ * This device's sync key material, encrypted by Electron `safeStorage`
+ * (OS keychain). Nothing here is ever written in clear; the account private
+ * key and both device private keys live only inside the sealed envelope.
+ */
+
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import type { SafeStorageLike } from "../sync-token-store.js";
+
+export interface DeviceSession {
+  token: string;
+  /** Unix ms. */
+  expiresAt: number;
+}
+
+export interface SyncKeyMaterial {
+  version: 1;
+  accountId: string;
+  deviceId: string;
+  deviceName: string;
+  /** Base64 raw 32-byte X25519 public key (also the trusted sender for unwraps). */
+  accountPublicKey: string;
+  /** Base64 PKCS#8; sensitive. */
+  accountPrivatePkcs8: string;
+  /** Base64 raw 32-byte X25519 device public key. */
+  devicePublicKey: string;
+  /** Base64 PKCS#8; sensitive. */
+  devicePrivatePkcs8: string;
+  /** Base64 raw 32-byte Ed25519 device auth public key. */
+  deviceAuthPublicKey: string;
+  /** Base64 PKCS#8; sensitive. */
+  deviceAuthPrivatePkcs8: string;
+  setupConfirmed: boolean;
+  session?: DeviceSession;
+}
+
+const ENVELOPE_VERSION = 1;
+
+function isMaterial(value: unknown): value is SyncKeyMaterial {
+  if (!value || typeof value !== "object") return false;
+  const m = value as Record<string, unknown>;
+  const strings = [
+    "accountId",
+    "deviceId",
+    "deviceName",
+    "accountPublicKey",
+    "accountPrivatePkcs8",
+    "devicePublicKey",
+    "devicePrivatePkcs8",
+    "deviceAuthPublicKey",
+    "deviceAuthPrivatePkcs8",
+  ];
+  if (m.version !== 1 || typeof m.setupConfirmed !== "boolean") return false;
+  if (!strings.every((key) => typeof m[key] === "string" && (m[key] as string).length > 0)) return false;
+  const session = m.session;
+  if (session !== undefined) {
+    if (!session || typeof session !== "object") return false;
+    const s = session as Record<string, unknown>;
+    if (typeof s.token !== "string" || typeof s.expiresAt !== "number" || !Number.isFinite(s.expiresAt)) return false;
+  }
+  return true;
+}
+
+export class SyncKeysStore {
+  constructor(
+    private readonly filePath: string,
+    private readonly safeStorage: SafeStorageLike,
+    private readonly log: (code: string) => void = () => undefined,
+    private readonly options: { allowPlainText?: boolean; platform?: NodeJS.Platform } = {},
+  ) {}
+
+  async load(): Promise<SyncKeyMaterial | null> {
+    let raw: string;
+    try {
+      raw = await readFile(this.filePath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      this.log("keys_read_failed");
+      return null;
+    }
+    try {
+      const envelope = JSON.parse(raw) as { version?: unknown; data?: unknown };
+      if (envelope.version !== ENVELOPE_VERSION || typeof envelope.data !== "string") return null;
+      const plaintext = this.safeStorage.decryptString(Buffer.from(envelope.data, "base64"));
+      const material = JSON.parse(plaintext) as unknown;
+      if (!isMaterial(material)) {
+        this.log("keys_unreadable");
+        return null;
+      }
+      return material;
+    } catch {
+      this.log("keys_undecryptable");
+      return null;
+    }
+  }
+
+  async save(material: SyncKeyMaterial): Promise<void> {
+    if (!this.safeStorage.isEncryptionAvailable()) throw new Error("storage_unavailable: encryption is unavailable");
+    if ((this.options.platform ?? process.platform) === "linux") {
+      const backend = this.safeStorage.getSelectedStorageBackend?.();
+      if (!this.options.allowPlainText && (backend === "basic_text" || backend === "unknown")) {
+        throw new Error("storage_unavailable: no OS keyring (safeStorage fell back to basic_text)");
+      }
+    }
+    const data = this.safeStorage.encryptString(JSON.stringify(material)).toString("base64");
+    await mkdir(dirname(this.filePath), { recursive: true });
+    const temp = `${this.filePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+    try {
+      await writeFile(temp, JSON.stringify({ version: ENVELOPE_VERSION, data }), { mode: 0o600 });
+      await rename(temp, this.filePath);
+    } catch (error) {
+      await unlink(temp).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async clear(): Promise<void> {
+    try {
+      await unlink(this.filePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+}
