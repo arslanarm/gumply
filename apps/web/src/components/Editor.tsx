@@ -44,8 +44,7 @@ import { setWebEmbedUrlPrompt } from "../editor/web-embed/url-prompt.js";
 import { WebEmbedUrlDialog } from "./WebEmbedUrlDialog.js";
 import { BaseEmbed } from "../editor/base-embed/node.js";
 import { setDatabaseCreator } from "../editor/base-embed/actions.js";
-import {
-  webEmbedUrl, linkTargetFor } from "@gumply/core";
+import { linkTargetFor, webEmbedUrl } from "@gumply/core";
 import { PageEmbed } from "../editor/page-embed/node.js";
 import { BlockIdChips } from "../editor/page-embed/block-ids.js";
 import { clearSearchReveal, revealSearchMatch, SearchReveal, SEARCH_REVEAL_MS } from "../editor/search-reveal.js";

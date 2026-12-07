@@ -236,3 +236,24 @@ test('an iframe followed directly by text stays one raw block and round-trips', 
   expect(saved).toContain(`<iframe src="${URL}"></iframe>\ntext stays\n`);
   expect(saved).not.toContain(`</iframe>\n\ntext stays`);
 });
+
+test('an off-screen lazy embed is not failed before it loads', async ({ page, vault }) => {
+  const long = Array.from({ length: 150 }, (_, index) => `Paragraph ${index}.`).join('\n\n');
+  await page.route('**://lazy.web-embed.invalid/**', (route) => route.fulfill({ contentType: 'text/html', body: '<p>ok</p>' }));
+  await page.addInitScript(() => {
+    (window as unknown as { __gumplyWebEmbedLoadTimeout?: number }).__gumplyWebEmbedLoadTimeout = 400;
+  });
+  await vault.seed([{ title: 'Lazy', content: `${long}\n\n<iframe src="https://lazy.web-embed.invalid/x"></iframe>\n` }]);
+  await page.goto('/#/Lazy');
+  await expectPageTitle(page, 'Lazy');
+
+  // Far below the fold: no load, and no "didn't load" card either.
+  await page.waitForTimeout(1200);
+  await expect(page.getByTestId('web-embed-card')).toHaveCount(0);
+
+  const embed = page.getByTestId('web-embed');
+  await embed.scrollIntoViewIfNeeded();
+  await expect(embed.locator('iframe')).toBeVisible();
+  await page.waitForTimeout(800);
+  await expect(page.getByTestId('web-embed-card')).toHaveCount(0);
+});

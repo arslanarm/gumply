@@ -157,7 +157,7 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
 
   // A frame that never fires `load` (refused framing, a hang) shows the
   // "didn't load" card (§2.6/§3.4). The e2e shortens it with a test hook.
-  const frameWillShow = !readOnly && webShown && !refused && (online || loaded);
+  const frameWillShow = !readOnly && webShown && !refused && (online || loaded) && nearViewport;
   useEffect(() => {
     if (!frameWillShow || failure || loaded) return;
     if (loadTimer.current) window.clearTimeout(loadTimer.current);
@@ -172,7 +172,7 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
         loadTimer.current = null;
       }
     };
-  }, [frameWillShow, failure, loaded, reloadKey]);
+  }, [frameWillShow, failure, loaded, reloadKey, nearViewport]);
 
   const onFrameLoad = () => {
     setLoaded(true);
