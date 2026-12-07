@@ -42,6 +42,7 @@ import { clearStalePendingUpdate, installKind, listWindowsProcesses, REQUEST_HEA
 import { UPDATE_PUBLIC_KEYS } from "./update-keys.js";
 import { HttpStatusError, installerName, makeVerifier, publicKeyEntry, readCapped, SIGNED_FILE_TIMEOUT_MS } from "./update-signature.js";
 import { SyncAuth } from "./sync-auth.js";
+import { installSyncBridge } from "./sync-bridge.js";
 import { SafeStorageTokenStore } from "./sync-token-store.js";
 import { SyncKeysStore } from "./sync/keys-store.js";
 import { SyncSetup } from "./sync/setup.js";
@@ -816,6 +817,17 @@ function setUpSyncAuth(): void {
   logLine("sync-auth: dev sign-in enabled");
 }
 
+/** C5: the dev-only sync bridge. Handlers are filled by C5/C3; the core is always safe. */
+function setUpSyncBridge(): void {
+  if (!isDev || process.env.GUMPLY_SYNC_DEV !== "1") return;
+  installSyncBridge({
+    appOrigin: () => (server ? new URL(server.url).origin : null),
+    handlers: {},
+    log: (code) => logLine(code),
+  });
+  logLine("sync-bridge: enabled");
+}
+
 function createWindow({ main }: { main: boolean }): BrowserWindow {
   // Only the main window opens where it was; another opens at the default size, placed by the system.
   const bounds = main ? initialBounds() : {};
@@ -836,6 +848,9 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
       webSecurity: true,
       spellcheck: true,
       devTools: isDev,
+      ...(isDev && process.env.GUMPLY_SYNC_DEV === "1"
+        ? { preload: join(here, "preload-sync.cjs") }
+        : {}),
     },
   });
   windows.add(window);
@@ -1798,6 +1813,7 @@ if (mcpMode) {
 
     settings = loadSettings(app.getPath("userData"));
     setUpSyncAuth();
+    setUpSyncBridge();
     buildMenu();
     // Before the vault opens, so its server serves /api/desktop/updates.
     await setUpUpdates().catch((error: unknown) => console.error("[gumply] updates unavailable:", error));

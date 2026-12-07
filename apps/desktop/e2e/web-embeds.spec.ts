@@ -242,9 +242,6 @@ test('1. the framed site can never reach the vault API or the app', async () => 
   expect(result.parentDocument).toContain('blocked');
   expect(result.parentStorage).toContain('blocked');
 
-  // The network stack's own record, not the page's view: whatever reached the
-  // server from the embed was a 403 (a request the browser refused never
-  // arrives, which is also fine). The no-cors POST must be refused too.
   // The network stack's own record, not the page's view: the no-cors POST is
   // sent and the server refuses it with 403. The cors GET and the <img> may be
   // refused before they leave the browser; if they did go, they are 403 too.
@@ -464,7 +461,7 @@ test('11. Esc leaves a focused embed frame', async () => {
   await expect.poll(async () => (await events(page)).some((e) => e.type === 'leave' && e.token === 'gumply-embed-2')).toBe(true);
 });
 
-test('S5. the app main frame keeps native Paste, Copy link and Copy image', async () => {
+test('S5. the app main frame keeps Copy link, Copy image and context-menu Paste', async () => {
   const page = await launch();
 
   // Copy link / Copy image: the web context menu writes through
@@ -479,15 +476,16 @@ test('S5. the app main frame keeps native Paste, Copy link and Copy image', asyn
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob! })]);
   });
 
-  // Paste: the native path (the application menu's role), which does not use
-  // navigator.clipboard and must behave as on 05d6b78f.
-  await page.evaluate(() => navigator.clipboard.writeText('PASTED-NATIVE'));
+  // 1.0.1's #vwvxk35x allows clipboard reads for the app's own main frame, so
+  // the context-menu Paste (navigator.clipboard.readText) inserts again.
+  await page.evaluate(() => navigator.clipboard.writeText('PASTED-FROM-MENU'));
   const editor = page.getByTestId('editor-content');
   await editor.getByText('Gumply is a quiet place', { exact: false }).click();
   await page.keyboard.press('End');
   await page.keyboard.press('Enter');
-  await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.paste());
-  await expect(editor.getByText('PASTED-NATIVE')).toBeVisible();
+  await editor.click({ button: 'right' });
+  await page.getByTestId('context-paste').click();
+  await expect(editor.getByText('PASTED-FROM-MENU')).toBeVisible();
 });
 
 test('S6. an embed frame cannot read the clipboard (#vwvxk35x)', async () => {

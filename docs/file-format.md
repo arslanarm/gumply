@@ -39,6 +39,7 @@ Your notes are plain files in a folder you choose (your *vault*). You can read a
   - `cover-position:` is 0–100;
   - `background:` is a colour name (gray, red, orange, yellow, green, cyan, blue, purple, pink), a preset gradient `gradient:<name>` (sunrise, ocean, forest, dusk, peach, slate, aurora, meadow), or a custom gradient `gradient:<angle>,#rrggbb,#rrggbb[,#rrggbb]` (2–3 stops, angle 0–360). The reader accepts any-case `#rgb`/`#rrggbb` stops; Gumply writes lowercase `#rrggbb`. A gradient is drawn as a soft wash over the page. An unknown value means no background and is never rewritten (format v1.5, D50).
   - The Banners plugin's `banner`, `banner_y` and `banner_icon` are read and never changed.
+- **`gumply-web:`** (v1.7) makes the page a *website page*: an `https://` address on a public host, shown instead of the page body. Obsidian and older Gumply versions show it as an ordinary property. Any other value is a normal property.
 
 **Text in a page.** Gumply reads and writes standard Markdown plus these forms. A block you didn't change is written back exactly as it was.
 
@@ -57,6 +58,7 @@ Your notes are plain files in a folder you choose (your *vault*). You can read a
 | Highlight | `==text==` |
 | Spoiler | `\|\|hidden text\|\|` (an inline pair of pipes around the words; a literal pair in plain text stays text; inside a table cell Gumply writes the pipes escaped) |
 | Columns | `:::: {.columns}`, then each column as `::: {.column}` … `:::`, then `::::` |
+| Web page | `<iframe src="https://example.com" width="100%" height="400"></iframe>` — one line, at the page's top level or directly in a column |
 | Gallery block | `> [!gallery] Title` and one ordinary image line (`> ![[pic.png]]` or `> ![Caption](attachments/pic.png)`) per image |
 | Carousel block | `> [!carousel] Title` with the same image lines |
 | Math | `$x^2$` inline, or a `$$` … `$$` block |
@@ -66,6 +68,8 @@ Your notes are plain files in a folder you choose (your *vault*). You can read a
 | Empty lines | each empty line you leave is one extra blank line; `&nbsp;` only where Markdown can't hold a blank line (the very top, between two lists) |
 
 A coloured link keeps its link: a Markdown link's colour goes inside its text (`[<span style="color: var(--color-red);">label</span>](Note.md)`), a wiki link's colour around it (`<span style="color: var(--color-red);">[[Page]]</span>`). Images, math and file cards don't take colour. A span that wraps other formatting (a file from another app) is kept as written.
+
+**Web pages** (v1.7) are a raw `<iframe>` line. Only that exact form counts: one element on one line, with a quoted `src`, no `srcdoc`, at the top level of the page or directly inside a column. Gumply shows the site inside the page; the line's other attributes (`sandbox`, `allow`, `name`…) are kept and ignored, because Gumply applies its own. It shows only `https://` addresses on public hosts, and offers "Open in browser" when a site refuses to be framed or the address isn't allowed. A new embed is written as `<iframe src="URL" width="100%" height="400"></iframe>`; resizing rewrites only its `height`; an embed you don't touch keeps its bytes. Anything else (a nested line, a `srcdoc`, two elements) stays a raw HTML block, exactly as written. Older Gumply versions and GitHub show the raw line or nothing; Obsidian shows the frame.
 
 **Gallery and carousel blocks** are exactly that form: a callout whose type is `gallery` or `carousel` (lower case, no `-`/`+`), at the top level of the page or directly inside a column, with nothing in the body but blank lines and ordinary image lines. Anything else — a paragraph, a table, a nested callout, a capitalised type — stays a normal callout, exactly as written. Other apps show the same bytes as a callout holding the images, so every image still appears; Gumply itself keeps the block's text unchanged until you edit it.
 
@@ -148,6 +152,7 @@ This page describes **version 1**.
 
 - **No silent conversions.** Gumply never rewrites your existing files into a new form on its own, when it opens a vault or when it saves.
 - **Additions** (a new optional key, file or syntax that older Gumply versions keep as they are) can come in any release. This page gets a new minor version.
+- **v1.7 (additive):** web embeds (a raw `<iframe>` line) and website pages (`gumply-web:`). Older Gumply versions show the line as a raw HTML block and the key as a property, and keep both byte for byte.
 - **v1.5 (additive, in progress — not yet released; lands with rc.3+):** inline spoilers `||text||` and block spoilers as a `> [!spoiler]-` callout. Older Gumply shows the pipe pair and reads the callout as a callout; the bytes are kept.
 - **A change older versions would misread** only comes in a major release. It comes with a note in the release notes, and with an optional conversion you run yourself. That conversion shows what it will change first, and keeps every changed file's old version in history.
 - **Gumply is tolerant when reading.** Keys, files and fields it doesn't know are left as they are, never dropped.

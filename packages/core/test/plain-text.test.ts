@@ -51,6 +51,16 @@ describe("plainText (#6zifz7da)", () => {
   });
 });
 
+describe("markdownLinks: web embeds (§3.7)", () => {
+  it("keeps an embed's URL searchable, not its tag or attributes", () => {
+    const md = '<iframe src="https://example.com/page?q=1" width="100%" height="400"></iframe>';
+    expect(markdownLinks(md)).toEqual([{ target: "https://example.com/page?q=1", text: "" }]);
+    // Not the exact form: no link target.
+    expect(markdownLinks('> <iframe src="https://example.com"></iframe>')).toEqual([]);
+    expect(markdownLinks('```\n<iframe src="https://example.com"></iframe>\n```')).toEqual([]);
+  });
+});
+
 describe("markdownLinks (#6zifz7da review)", () => {
   it("lists the targets plainText hides, with their visible text", () => {
     const md = [

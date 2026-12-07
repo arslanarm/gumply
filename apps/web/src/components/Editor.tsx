@@ -39,9 +39,12 @@ import { setEmojiPickerOpener } from "../editor/emoji/store.js";
 import { setBoardEmbedActions, setWhiteboardCreator, type WhiteboardRequest } from "../editor/whiteboard-link.js";
 import { setPageTemplateHandler, type PageTemplateRequest } from "../editor/page-template.js";
 import { BoardEmbed, boardEmbedAttrs } from "../editor/board-embed/node.js";
+import { WebEmbed } from "../editor/web-embed/node.js";
+import { setWebEmbedUrlPrompt } from "../editor/web-embed/url-prompt.js";
+import { WebEmbedUrlDialog } from "./WebEmbedUrlDialog.js";
 import { BaseEmbed } from "../editor/base-embed/node.js";
 import { setDatabaseCreator } from "../editor/base-embed/actions.js";
-import { linkTargetFor } from "@gumply/core";
+import { linkTargetFor, webEmbedUrl } from "@gumply/core";
 import { PageEmbed } from "../editor/page-embed/node.js";
 import { BlockIdChips } from "../editor/page-embed/block-ids.js";
 import { clearSearchReveal, revealSearchMatch, SearchReveal, SEARCH_REVEAL_MS } from "../editor/search-reveal.js";
@@ -317,6 +320,8 @@ export function Editor({
   const linkMenuRef = useRef<LinkMenuState | null>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [webEmbedPrompt, setWebEmbedPrompt] = useState<((url: string) => void) | null>(null);
+  const [pasteChip, setPasteChip] = useState<{ left: number; top: number; url: string; from: number; to: number } | null>(null);
   const pickerKind = useRef<"image" | "file">("file");
   const uploadRef = useRef<(files: File[], pos: number) => void>(() => {});
   const editorRef = useRef<TipTapEditor | null>(null);
@@ -519,6 +524,30 @@ export function Editor({
       input.click();
     });
   }, []);
+
+  // `/web` asks for a URL with a one-line dialog (spec/web-embeds §3.1).
+  useEffect(() => {
+    setWebEmbedUrlPrompt((onUrl) => setWebEmbedPrompt(() => onUrl));
+    return () => setWebEmbedUrlPrompt(null);
+  }, []);
+
+  // The paste chip goes away on the next keystroke or click elsewhere.
+  useEffect(() => {
+    if (!pasteChip) return;
+    const dismiss = (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.(".web-embed-paste-chip")) return;
+      setPasteChip(null);
+    };
+    document.addEventListener("keydown", dismiss, true);
+    document.addEventListener("mousedown", dismiss, true);
+    document.addEventListener("scroll", dismiss, true);
+    return () => {
+      document.removeEventListener("keydown", dismiss, true);
+      document.removeEventListener("mousedown", dismiss, true);
+      document.removeEventListener("scroll", dismiss, true);
+    };
+  }, [pasteChip]);
 
   const refreshAttachments = useCallback(async () => {
     try {
@@ -944,6 +973,7 @@ export function Editor({
       }),
       ImageBlock,
       BoardEmbed,
+      WebEmbed,
       BaseEmbed,
       PageEmbed,
       TagChips,
@@ -993,9 +1023,30 @@ export function Editor({
         }),
       handlePaste: (view, event) => {
         const files = Array.from(event.clipboardData?.files ?? []);
+        // §3.1: a bare https URL pasted onto an empty top-level line (or an
+        // empty line directly in a column) stays a link, with a Link/Embed chip.
+        const pasted = event.clipboardData?.getData("text/plain")?.trim() ?? "";
+        const instance = editorRef.current;
+        if (files.length === 0 && instance && /^https:\/\/\S+$/i.test(pasted) && webEmbedUrl(pasted) instanceof URL && instance.state.selection.empty) {
+          const { $from } = instance.state.selection;
+          const parent = $from.parent;
+          const inColumn = $from.depth === 3 && $from.node(2).type.name === "column";
+          if (parent.type.name === "paragraph" && parent.content.size === 0 && ($from.depth === 1 || inColumn)) {
+            event.preventDefault();
+            const from = $from.pos;
+            instance
+              .chain()
+              .focus()
+              .insertContent({ type: "text", text: pasted, marks: [{ type: "link", attrs: { href: pasted } }] })
+              .run();
+            const to = instance.state.selection.from;
+            const coords = instance.view.coordsAtPos(to);
+            setPasteChip({ left: coords.left, top: coords.bottom + 6, url: pasted, from, to });
+            return true;
+          }
+        }
         // A GFM cell holds one line: multi-line text pasted into a table
         // cell is joined with spaces instead of splitting the table (#7witbbun).
-        const instance = editorRef.current;
         if (files.length === 0 && instance?.isActive("table")) {
           const text = event.clipboardData?.getData("text/plain") ?? "";
           if (/\n/.test(text.trim())) {
@@ -1433,6 +1484,44 @@ export function Editor({
             const next = { ...current, index };
             linkMenuRef.current = next;
             setLinkMenu(next);
+          }}
+        />
+      ) : null}
+      {pasteChip ? (
+        <div
+          className="web-embed-paste-chip"
+          style={{ position: "fixed", left: pasteChip.left, top: pasteChip.top }}
+          data-testid="web-embed-paste-chip"
+        >
+          <button type="button" data-testid="web-embed-paste-link" onClick={() => setPasteChip(null)}>
+            {t("webEmbed.pasteLink")}
+          </button>
+          <button
+            type="button"
+            data-testid="web-embed-paste-embed"
+            onClick={() => {
+              const chip = pasteChip;
+              const current = editorRef.current;
+              setPasteChip(null);
+              if (!chip || !current) return;
+              current
+                .chain()
+                .focus()
+                .deleteRange({ from: chip.from, to: chip.to })
+                .insertContentAt(chip.from, { type: "webEmbed", attrs: { src: chip.url, height: 400, source: null } })
+                .run();
+            }}
+          >
+            {t("webEmbed.pasteEmbed")}
+          </button>
+        </div>
+      ) : null}
+      {webEmbedPrompt ? (
+        <WebEmbedUrlDialog
+          onDone={(url) => {
+            const callback = webEmbedPrompt;
+            setWebEmbedPrompt(null);
+            if (url) callback?.(url);
           }}
         />
       ) : null}

@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent }
 import { LANGUAGES, useLanguage, useT, type LanguagePreference } from "../i18n/index.js";
 import { chooseLanguage, languagePreference } from "../i18n/preference.js";
 import { browserStorage, chooseTheme, loadThemePreference, themeName, type ThemePreference } from "../lib/theme.js";
+import { setWebEmbedsShown, webEmbedsShown } from "../lib/web-embeds.js";
 import { chooseLinkColor, loadLinkColor, type LinkColor } from "../lib/link-color.js";
 import { COLOR_NAMES } from "../editor/color.js";
 import {
@@ -60,6 +61,7 @@ export function SettingsMenu({
   const [font, setFont] = useState<PageFont>(loadPageFont);
   const [width, setWidth] = useState<PageWidth>(loadPageWidth);
   const [linkColor, setLinkColor] = useState<LinkColor>(loadLinkColor);
+  const [webEmbeds, setWebEmbeds] = useState(webEmbedsShown);
   const [startup, setStartup] = useState<StartupMode>(loadStartupMode);
   const ref = useRef<HTMLDivElement>(null);
   const firstRef = useRef<HTMLSelectElement>(null);
@@ -200,6 +202,24 @@ export function SettingsMenu({
       </div>
     </div>
   );
+  const webEmbedsRow = (
+    <div className="settings-row">
+      <label className="settings-label" htmlFor="settings-web-embeds">{t("settings.webEmbeds")}</label>
+      <span className="settings-control">
+        <input
+          id="settings-web-embeds"
+          type="checkbox"
+          checked={webEmbeds}
+          data-testid="settings-web-embeds"
+          onChange={(event) => {
+            setWebEmbeds(event.target.checked);
+            setWebEmbedsShown(event.target.checked);
+          }}
+        />
+        <span className="settings-hint">{t("settings.webEmbedsHint")}</span>
+      </span>
+    </div>
+  );
   const fontRow = (
     <div className="settings-row">
       <span className="settings-label" id="settings-font-label">
@@ -335,6 +355,7 @@ export function SettingsMenu({
           <p className="settings-section-title">{t("settings.appearance")}</p>
           {themeRow}
           {linkColorRow}
+          {webEmbedsRow}
           {fontRow}
           {widthRow}
           {onOpenMcp ? (
