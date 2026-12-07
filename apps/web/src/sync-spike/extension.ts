@@ -3,13 +3,14 @@
  * relay opaque, AES-256-GCM encrypted updates over a WebSocket.
  *
  * Roles: A opens first and seeds the session with its full state; B joins from
- * that seed (its own parsed document is replaced by the session document). The
- * production session-start diff (§3.2.1) is modelled in the spike's session
+ * that seed (its own parsed document is replaced by the session document). A
+ * device resuming after a crash already has a persisted state and binds at once.
+ * The production session-start diff (§3.2.1) is modelled in the spike's session
  * tests, not here.
  */
 import { Extension, type Editor } from "@tiptap/core";
 import * as Y from "yjs";
-import { ySyncPlugin } from "y-prosemirror";
+import { prosemirrorToYDoc, ySyncPlugin } from "y-prosemirror";
 import { decryptUpdate, encryptUpdate } from "./crypto.js";
 import type { SyncSpikeConfig } from "./config.js";
 
@@ -41,7 +42,9 @@ export function createSyncSpikeExtension(config: SyncSpikeConfig): Extension {
     socket.send(frame);
   };
 
+  /** Create the session document, then bind the editor to it (plugin init renders Y into PM). */
   const bind = (editor: Editor, initial: Uint8Array) => {
+    if (doc) return;
     doc = new Y.Doc();
     doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin !== REMOTE) void send(update);
@@ -52,8 +55,12 @@ export function createSyncSpikeExtension(config: SyncSpikeConfig): Extension {
 
   const connect = (editor: Editor) => {
     void (async () => {
-      key = await crypto.subtle.importKey("raw", base64Bytes(config.key) as BufferSource, "AES-GCM", false, ["encrypt", "decrypt"]);
+      key = await crypto.subtle.importKey("raw", base64Bytes(config.key) as BufferSource, "AES-GCM", false, [
+        "encrypt",
+        "decrypt",
+      ]);
       socket = new WebSocket(config.relay);
+      socket.binaryType = "arraybuffer";
       socket.onmessage = (event) => {
         void (async () => {
           try {
@@ -77,22 +84,19 @@ export function createSyncSpikeExtension(config: SyncSpikeConfig): Extension {
 
   return Extension.create({
     name: "syncSpike",
-    addProseMirrorPlugins() {
-      // Role A opens the session; a device resuming after a crash already has its state.
-      if (config.role !== "A" && !config.resume) return [];
-      doc = new Y.Doc();
-      doc.on("update", (update: Uint8Array, origin: unknown) => {
-        if (origin !== REMOTE) void send(update);
-      });
-      if (config.resume) Y.applyUpdate(doc, base64Bytes(config.resume), REMOTE);
-      return [ySyncPlugin(doc.getXmlFragment("prosemirror"))];
-    },
     onCreate() {
-      // The test harness polls this to persist `<userData>/sync/…/*.ydoc` (no preload in the window).
+      const editor = this.editor;
+      // Test bridge: persist `<userData>/sync/…/*.ydoc` without a preload in the window.
       (window as unknown as Record<string, unknown>).__syncSpike = {
         stateBase64: () => (doc ? bytesBase64(Y.encodeStateAsUpdate(doc)) : ""),
       };
-      connect(this.editor);
+      if (config.role === "A" || config.resume) {
+        const base = prosemirrorToYDoc(editor.state.doc, "prosemirror");
+        const initial = Y.encodeStateAsUpdate(base);
+        base.destroy();
+        bind(editor, config.resume ? base64Bytes(config.resume) : initial);
+      }
+      connect(editor);
     },
     onDestroy() {
       delete (window as unknown as Record<string, unknown>).__syncSpike;

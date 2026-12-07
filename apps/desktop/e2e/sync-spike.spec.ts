@@ -67,6 +67,7 @@ async function launch(name: string, vault: string): Promise<{ app: ElectronAppli
       GUMPLY_DESKTOP_VAULT: vault,
       GUMPLY_DESKTOP_PORT: '0',
       GUMPLY_SPELLCHECK_DICTIONARY_URL: 'http://127.0.0.1:9/',
+      GUMPLY_SYNC_SPIKE: '1',
     },
   });
   launched.push(app);
@@ -149,6 +150,7 @@ test('two Electron instances edit one page live and their .md files end identica
   await a.page.getByTestId('editor-content').getByText('Base paragraph two.', { exact: true }).click();
   await a.page.keyboard.press('End');
   await a.page.keyboard.type(' A-edit');
+  await expect(a.page.getByTestId('editor-content')).toContainText('A-edit', { timeout: 10_000 });
   await expect(b.page.getByTestId('editor-content')).toContainText('A-edit', { timeout: 20_000 });
 
   // B edits, A sees it live.
@@ -193,6 +195,7 @@ test('crash resume: kill one instance by PID, restart it, and no text is lost', 
   await a.page.getByTestId('editor-content').getByText('Base paragraph two.', { exact: true }).click();
   await a.page.keyboard.press('End');
   await a.page.keyboard.type(' A-edit');
+  await expect(a.page.getByTestId('editor-content')).toContainText('A-edit', { timeout: 10_000 });
   await expect(b.page.getByTestId('editor-content')).toContainText('A-edit', { timeout: 20_000 });
 
   await b.page.getByTestId('editor-content').getByText('Base paragraph one.', { exact: true }).click();
@@ -216,7 +219,7 @@ test('crash resume: kill one instance by PID, restart it, and no text is lost', 
   await expect(b2.page.getByTestId('editor-content')).toContainText('A-edit', { timeout: 20_000 });
   await expect(b2.page.getByTestId('editor-content')).toContainText('B-edit', { timeout: 20_000 });
 
-  await b2.page.getByTestId('editor-content').getByText('Base paragraph one.', { exact: true }).click();
+  await b2.page.getByTestId('editor-content').locator('p', { hasText: 'Base paragraph one.' }).first().click();
   await b2.page.keyboard.press('End');
   await b2.page.keyboard.type(' B-back');
   await expect(a.page.getByTestId('editor-content')).toContainText('B-back', { timeout: 20_000 });

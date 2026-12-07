@@ -46,6 +46,9 @@ export function inlineScriptHashes(html: string): string[] {
  * web images allowed (pasted/remote images render directly, #9zqypgmh).
  */
 export function appContentSecurityPolicy(scriptHashes: readonly string[]): string {
+  // Sync spike (park/sync-spike): the dev-only relay is a loopback WebSocket on another port.
+  // Production keeps `connect-src 'self'`.
+  const connectSrc = process.env.GUMPLY_SYNC_SPIKE === "1" ? "connect-src 'self' ws://127.0.0.1:*" : "connect-src 'self'";
   return [
     "default-src 'self'",
     `script-src 'self' ${scriptHashes.join(" ")}`.trim(),
@@ -54,7 +57,7 @@ export function appContentSecurityPolicy(scriptHashes: readonly string[]): strin
     "img-src 'self' data: blob: https: http:",
     "media-src 'self' blob:",
     "font-src 'self' data:",
-    "connect-src 'self'",
+    connectSrc,
     "worker-src 'self' blob:",
     "object-src 'none'",
     // Web embeds (spec/web-embeds §2.2): only https in a frame. `frame-src`

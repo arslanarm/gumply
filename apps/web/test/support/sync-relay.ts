@@ -19,6 +19,8 @@ export interface Relay {
 export async function startRelay(): Promise<Relay> {
   const captured: Uint8Array[] = [];
   const sockets: WebSocket[] = [];
+  // The first frame is the opener's full state; hand it to later joiners.
+  let seed: Uint8Array | null = null;
   const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await new Promise<void>((resolve, reject) => {
     wss.once("listening", resolve);
@@ -27,8 +29,10 @@ export async function startRelay(): Promise<Relay> {
 
   wss.on("connection", (socket) => {
     sockets.push(socket);
+    if (seed) socket.send(seed);
     socket.on("message", (data: Buffer) => {
       const frame = new Uint8Array(data);
+      if (!seed) seed = frame;
       captured.push(frame);
       for (const peer of sockets) {
         if (peer !== socket && peer.readyState === peer.OPEN) peer.send(data);
