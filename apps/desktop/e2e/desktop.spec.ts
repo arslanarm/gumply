@@ -1117,6 +1117,22 @@ const pageText = (app: ElectronApplication): Promise<string> =>
     })
     .catch(() => '');
 
+/** The open page's title ('' while the window is crashing or reloading). */
+const pageTitleText = (app: ElectronApplication): Promise<string> =>
+  app
+    .evaluate(async ({ BrowserWindow }) => {
+      try {
+        return String(
+          await BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript(
+            'document.querySelector("[data-testid=\\"page-title\\"]")?.textContent ?? ""',
+          ),
+        );
+      } catch {
+        return '';
+      }
+    })
+    .catch(() => '');
+
 test('a crashed page reloads once and works; two crashes within a minute show the crash page (#bc9kq334)', async () => {
   const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' });
   try {
@@ -1147,7 +1163,9 @@ test('a crashed page reloads once and works; two crashes within a minute show th
 
 test('crash-page Reload opens the start even with a chosen startup page (#efti9z82)', async () => {
   mkdirSync(vault, { recursive: true });
-  writeFileSync(join(vault, 'Welcome.md'), '# Welcome\n\nWelcome page.\n');
+  // No page titled Welcome: that would be announced as the new-vault landing
+  // page and win over the chosen startup page, hiding the bug this covers.
+  writeFileSync(join(vault, 'Home.md'), '# Home\n\nHome page.\n');
   writeFileSync(join(vault, 'Sketch.md'), '# Sketch\n\nSketched.\n');
   mkdirSync(userData, { recursive: true });
   writeFileSync(
@@ -1169,16 +1187,17 @@ test('crash-page Reload opens the start even with a chosen startup page (#efti9z
     await expectPageTitle(window, 'Sketch');
     // Crash 1 reloads the current page; crash 2 within the minute shows the crash page.
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.forcefullyCrashRenderer());
-    await expectPageTitle(window, 'Sketch');
+    await expect.poll(() => pageTitleText(app), { timeout: 30_000 }).toBe('Sketch');
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.forcefullyCrashRenderer());
     await expect.poll(() => pageText(app), { timeout: 30_000 }).toContain('Gumply ran into a problem');
-    // Reload must land on the start (Welcome), not reopen the chosen Sketch.
+    // Reload must land on the start (Home), not reopen the chosen Sketch.
     await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript('document.querySelector(\'a[href$="/reload"]\').click()'),
     );
-    await expectPageTitle(window, 'Welcome');
+    await expect.poll(() => pageTitleText(app), { timeout: 30_000 }).toBe('Home');
     // The one-shot `?landing=1` is cleaned from the address.
-    expect(new URL(window.url()).searchParams.has('landing')).toBe(false);
+    const url = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.getURL());
+    expect(new URL(url).searchParams.has('landing')).toBe(false);
   } finally {
     await app.close();
   }
