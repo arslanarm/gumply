@@ -1300,7 +1300,7 @@ export function GraphCanvas({
         if (focused?.x !== undefined && focused.y !== undefined && style) {
           ctx.setLineDash([3 / k, 2 / k]);
           ctx.beginPath();
-          ctx.arc(focused.x, focused.y, (style.radius + 6) / k, 0, Math.PI * 2);
+          ctx.arc(focused.x, focused.y, (sized(style.radius) + 6) / k, 0, Math.PI * 2);
           ctx.stroke();
           ctx.setLineDash([]);
         }
@@ -1315,7 +1315,7 @@ export function GraphCanvas({
           for (const [node, style] of pass) {
             if (!pinnedIds.has(node.id)) continue;
             // Out on the diagonal, past the tag ring (+3 px), so the mark reads as its own shape.
-            const offset = (style.radius * 0.71 + 4) / k;
+            const offset = (sized(style.radius) * 0.71 + 4) / k;
             const cx = (node.x as number) + offset;
             const cy = (node.y as number) - offset;
             marks.moveTo(cx + PIN_MARK_PX / k, cy);
