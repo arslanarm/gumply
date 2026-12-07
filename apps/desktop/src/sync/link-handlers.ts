@@ -1,0 +1,147 @@
+/**
+ * Main-process link command handlers. They adapt SyncApi/SyncKeyStore to the
+ * client state machines and expose only public state. No keys cross this module.
+ */
+import {
+  computeEstablishmentProof,
+  constantTimeEqual,
+  accountPublicKeyFromPrivateKey,
+} from "@gumply/sync-crypto";
+import {
+  runExistingDeviceLink,
+  runNewDeviceLink,
+  type DeviceLinkPublicState,
+  type LinkResult,
+  type LinkTransport,
+  type LinkView,
+} from "./device-link.js";
+import type { LinkIncoming, SyncLinkPorts } from "./ports.js";
+
+const b64 = (value: Uint8Array) => Buffer.from(value).toString("base64");
+const fromB64 = (value: string) => new Uint8Array(Buffer.from(value, "base64"));
+
+function transport(ports: SyncLinkPorts): LinkTransport {
+  const { api } = ports;
+  return {
+    start: async (pkN) => api.startLink(fromB64(pkN)),
+    view: (rid) => api.getLink(rid),
+    commit: (rid, pkE, commitment) => api.commitLink(rid, fromB64(pkE), fromB64(commitment)),
+    nonce: (rid, nN) => api.nonceLink(rid, fromB64(nN)),
+    reveal: (rid, nE) => api.revealLink(rid, fromB64(nE)),
+    payload: (rid, ct) => api.payloadLink(rid, fromB64(ct)),
+    done: (rid) => api.doneLink(rid),
+    cancel: (rid, reason) => api.cancelLink(rid, reason),
+  };
+}
+
+export interface LinkHandlers {
+  start(): Promise<LinkResult>;
+  incoming(request: LinkIncoming): void;
+  approve(): Promise<LinkResult>;
+  reject(): Promise<LinkResult>;
+  typeCode(code: string): void;
+  cancel(): Promise<LinkResult>;
+}
+
+export function createLinkHandlers(options: {
+  ports: SyncLinkPorts;
+  onState: (state: DeviceLinkPublicState) => void;
+  sleep?: (ms: number) => Promise<void>;
+}): LinkHandlers {
+  const { ports, onState } = options;
+  let incoming: LinkIncoming | null = null;
+  let resolveCode: ((code: string) => void) | null = null;
+  let cancelled = false;
+
+  const readCode = () =>
+    new Promise<string>((resolve) => {
+      resolveCode = resolve;
+    });
+
+  return {
+    async start() {
+      const keys = await ports.keys.get();
+      if (!keys.deviceId) return { ok: false, failure: "request_failed" };
+      const accountPublicKey = await ports.api.getAccountPublicKey();
+      if (!accountPublicKey) return { ok: false, failure: "request_failed" };
+      return runNewDeviceLink({
+        transport: transport(ports),
+        accountId: keys.accountId ?? "",
+        deviceId: keys.deviceId,
+        accountPublicKey,
+        sleep: options.sleep,
+        onState,
+        async proveAndWrap(pkcs8) {
+          if (!constantTimeEqual(await accountPublicKeyFromPrivateKey(pkcs8), accountPublicKey)) {
+            throw new Error("key mismatch");
+          }
+          const challenge = await ports.api.establishChallenge(keys.deviceId!);
+          const response = await computeEstablishmentProof({
+            accountPrivateKey: await crypto.subtle.importKey(
+              "pkcs8",
+              pkcs8 as unknown as ArrayBuffer,
+              { name: "X25519" },
+              false,
+              ["deriveBits"],
+            ),
+            accountPublicKey,
+            serverPublicKey: fromB64(challenge.serverEphemeralPub),
+            accountId: keys.accountId ?? "",
+            deviceId: keys.deviceId!,
+            nonce: fromB64(challenge.nonce),
+            challengeId: challenge.challengeId,
+          });
+          await ports.api.establishProof(keys.deviceId!, challenge.challengeId, response);
+          await ports.keys.storeLinkedKeys(pkcs8);
+        },
+      });
+    },
+
+    incoming(request) {
+      incoming = request;
+    },
+
+    async approve() {
+      if (!incoming) return { ok: false, failure: "request_failed" };
+      const request = incoming;
+      const keys = await ports.keys.get();
+      if (!keys.deviceId || !keys.accountPrivateKeyPkcs8 || !keys.established) {
+        return { ok: false, failure: "request_failed" };
+      }
+      return runExistingDeviceLink({
+        transport: transport(ports),
+        rid: request.rid,
+        accountId: keys.accountId ?? "",
+        deviceId: keys.deviceId,
+        accountPrivatePkcs8: keys.accountPrivateKeyPkcs8,
+        deviceName: request.deviceName,
+        requestedAt: request.requestedAt,
+        approve: async () => !cancelled,
+        readCode,
+        sleep: options.sleep,
+        onState,
+      });
+    },
+
+    async reject() {
+      cancelled = true;
+      if (incoming) await ports.api.cancelLink(incoming.rid, "cancelled").catch(() => undefined);
+      resolveCode?.("000000");
+      onState({ phase: "failed", failure: "cancelled", deviceName: incoming?.deviceName });
+      return { ok: false, failure: "cancelled" };
+    },
+
+    typeCode(code) {
+      resolveCode?.(code);
+      resolveCode = null;
+    },
+
+    async cancel() {
+      cancelled = true;
+      if (incoming) await ports.api.cancelLink(incoming.rid, "cancelled").catch(() => undefined);
+      resolveCode?.("000000");
+      onState({ phase: "failed", failure: "cancelled" });
+      return { ok: false, failure: "cancelled" };
+    },
+  };
+}

@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import { createLinkHandlers } from "../../src/sync/link-handlers.js";
+import type { SyncApi, SyncKeyStore } from "../../src/sync/ports.js";
+import type { LinkView } from "../../src/sync/device-link.js";
+
+const b64 = (value: Uint8Array) => Buffer.from(value).toString("base64");
+const accountPublic = new Uint8Array(Buffer.from("c3Ip8hg49zLK8syffBFrJE1+l0lNAXINwWLbK8iKglk=", "base64"));
+const accountPrivate = new Uint8Array(Buffer.from("MC4CAQAwBQYDK2VuBCIEIOjZ4r+IelKCfOTkpEZyo9hTJ2poscAlFgNdSOKxAMpR", "base64"));
+
+function fakePorts() {
+  const calls: string[] = [];
+  const nN = b64(new Uint8Array(32).fill(7));
+  let committed = false;
+  let revealed = false;
+  const view = (): LinkView =>
+    revealed
+      ? { step: "payload", pkN: b64(new Uint8Array(32).fill(1)), pkE: null, commitment: null, nN, nE: null, ct: "AAAA", expiresAt: "" }
+      : committed
+        ? { step: "nonce", pkN: b64(new Uint8Array(32).fill(1)), pkE: null, commitment: null, nN, nE: null, ct: null, expiresAt: "" }
+        : { step: "started", pkN: b64(new Uint8Array(32).fill(1)), pkE: null, commitment: null, nN: null, nE: null, ct: null, expiresAt: "" };
+  const api: SyncApi = {
+    getAccountPublicKey: async () => accountPublic,
+    startLink: async () => ({ rid: "r" }),
+    getLink: async () => view(),
+    commitLink: async () => {
+      calls.push("commit");
+      committed = true;
+    },
+    nonceLink: async () => undefined,
+    revealLink: async () => {
+      calls.push("reveal");
+      revealed = true;
+    },
+    payloadLink: async () => {
+      calls.push("payload");
+    },
+    doneLink: async () => undefined,
+    cancelLink: async (_rid, reason) => {
+      calls.push(`cancel:${reason}`);
+    },
+    establishChallenge: async () => ({ challengeId: "c", serverEphemeralPub: "", nonce: "" }),
+    establishProof: async () => undefined,
+  };
+  const keys: SyncKeyStore = {
+    get: async () => ({
+      accountId: "account-ada",
+      deviceId: "device-a",
+      accountPublicKey: accountPublic,
+      accountPrivateKeyPkcs8: accountPrivate,
+      established: true,
+    }),
+    storeLinkedKeys: async () => undefined,
+  };
+  return { ports: { api, keys }, calls };
+}
+
+describe("link command handlers", () => {
+  it("rejects an incoming request before commit and cancels it on the server", async () => {
+    const { ports, calls } = fakePorts();
+    const handlers = createLinkHandlers({ ports, onState: () => undefined });
+    handlers.incoming({ rid: "r", deviceName: "new", requestedAt: "12:00" });
+    await expect(handlers.reject()).resolves.toEqual({ ok: false, failure: "cancelled" });
+    expect(calls).toEqual(["cancel:cancelled"]);
+  });
+
+  it("cancels with mismatch when the typed code is wrong", async () => {
+    const { ports, calls } = fakePorts();
+    const states: string[] = [];
+    const handlers = createLinkHandlers({
+      ports,
+      onState: (state) => {
+        if (state.code) states.push(state.code);
+      },
+      sleep: async () => undefined,
+    });
+    handlers.incoming({ rid: "r", deviceName: "new", requestedAt: "12:00" });
+    const running = handlers.approve();
+    const deadline = Date.now() + 2000;
+    while (states.length === 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+    handlers.typeCode("999999");
+    const result = await running;
+    expect(result).toEqual({ ok: false, failure: "mismatch" });
+    expect(calls).toContain("cancel:mismatch");
+    expect(calls).not.toContain("payload");
+    expect(states[0]).toMatch(/^\d{3} \d{3}$/);
+  });
+});
