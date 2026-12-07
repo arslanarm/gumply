@@ -65,12 +65,14 @@ function parseIPv4(host: string): number[] | null {
 
 function isLocalIPv4(octets: readonly number[]): boolean {
   const [a = -1, b = -1, c = -1, d = -1] = octets;
-  if (a === 0 && b === 0 && c === 0 && d === 0) return true; // unspecified
+  if (a === 0) return true; // 0.0.0.0/8 ("this network", incl. unspecified)
   if (a === 127) return true; // loopback
   if (a === 10) return true; // private
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 shared (CGNAT, tailnets)
   if (a === 172 && b >= 16 && b <= 31) return true; // private
   if (a === 192 && b === 168) return true; // private
   if (a === 169 && b === 254) return true; // link-local
+  if (a === 255 && b === 255 && c === 255 && d === 255) return true; // limited broadcast
   return false;
 }
 
@@ -105,17 +107,27 @@ function parseIPv6(host: string): number[] | null {
 }
 
 function isLocalIPv6(hextets: readonly number[]): boolean {
+  const zero = (from: number, to: number) => hextets.slice(from, to).every((hextet) => hextet === 0);
+  const v4 = (high: number, low: number) => [high >> 8, high & 0xff, low >> 8, low & 0xff];
+  const first = hextets[0]!;
+
   if (hextets.every((hextet) => hextet === 0)) return true; // ::
   if (hextets[7] === 1 && hextets.slice(0, 7).every((hextet) => hextet === 0)) return true; // ::1
-  const first = hextets[0]!;
   if ((first & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
   if ((first & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((first & 0xffc0) === 0xfec0) return true; // fec0::/10 deprecated site-local
+  if (hextets[0] === 0x64 && hextets[1] === 0xff9b && hextets[2] === 1) return true; // 64:ff9b:1::/48 local-use NAT64
 
-  // ::ffff:a.b.c.d (IPv4-mapped) is judged as the IPv4 address it carries.
-  if (hextets.slice(0, 5).every((hextet) => hextet === 0) && hextets[5] === 0xffff) {
-    const v4 = [hextets[6]! >> 8, hextets[6]! & 0xff, hextets[7]! >> 8, hextets[7]! & 0xff];
-    return isLocalIPv4(v4);
+  // IPv6 forms that carry an IPv4 address are judged by that address: ::/96
+  // (IPv4-compatible), ::ffff:a.b.c.d (mapped), ::ffff:0:a.b.c.d (SIIT),
+  // 64:ff9b::/96 (NAT64) and 2002::/16 (6to4).
+  if (zero(0, 6)) return isLocalIPv4(v4(hextets[6]!, hextets[7]!));
+  if (zero(0, 5) && hextets[5] === 0xffff) return isLocalIPv4(v4(hextets[6]!, hextets[7]!));
+  if (zero(0, 4) && hextets[4] === 0xffff && hextets[5] === 0) return isLocalIPv4(v4(hextets[6]!, hextets[7]!));
+  if (hextets[0] === 0x64 && hextets[1] === 0xff9b && zero(2, 6)) {
+    return isLocalIPv4(v4(hextets[6]!, hextets[7]!));
   }
+  if (first === 0x2002) return isLocalIPv4(v4(hextets[1]!, hextets[2]!));
   return false;
 }
 
@@ -129,7 +141,7 @@ export function isLocalHostname(hostname: string): boolean {
   let host = hostname.toLowerCase();
   if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
   // A trailing dot is the same DNS name (`localhost.` resolves to localhost).
-  if (host.endsWith(".")) host = host.slice(0, -1);
+  while (host.endsWith(".")) host = host.slice(0, -1);
 
   if (host === "localhost" || host.endsWith(".localhost")) return true;
   if (host.endsWith(".local") || host.endsWith(".internal")) return true;
@@ -169,7 +181,13 @@ const NAMED_ENTITIES: Record<string, string> = {
   nbsp: "\u00a0",
 };
 
-/** Decode the HTML entities an `src` attribute may hold. Unknown ones stay as written. */
+/**
+ * Decode the HTML entities an `src` attribute may hold. Unknown ones stay as
+ * written. Only the six common named entities and semicolon-terminated forms
+ * are known; a semicolon-less `&amp` may read differently from Obsidian. That
+ * is safe here because the decoded value is what `webEmbedUrl` validates and
+ * uses.
+ */
 export function decodeHtmlEntities(text: string): string {
   return text.replace(/&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([a-zA-Z][a-zA-Z0-9]*));/g, (whole, decimal, hex, name) => {
     if (decimal !== undefined) {
@@ -184,9 +202,20 @@ export function decodeHtmlEntities(text: string): string {
   });
 }
 
+/**
+ * Percent-encode C0 controls and DEL so a value can never add a line to the
+ * file (which would end the html_block, §1.1) or break the attribute.
+ */
+function sanitizeAttributeValue(value: string): string {
+  return value.replace(
+    /[\u0000-\u001f\u007f]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`,
+  );
+}
+
 /** Escape a value for a quoted attribute: `&` always, then the quote in use. */
 function escapeAttribute(value: string, quote: '"' | "'" = '"'): string {
-  const escaped = value.replace(/&/g, "&amp;");
+  const escaped = sanitizeAttributeValue(value).replace(/&/g, "&amp;");
   return quote === '"' ? escaped.replace(/"/g, "&quot;") : escaped.replace(/'/g, "&#39;");
 }
 
@@ -194,9 +223,14 @@ interface RawAttribute {
   name: string;
   value: string | null;
   quote: '"' | "'" | null;
+  /** The attribute's name and where it ends, so a bare attribute can be completed in place. */
+  start: number;
+  nameEnd: number;
   /** Where the value sits in the source, quotes excluded; null for a bare attribute. */
   valueStart: number | null;
   valueEnd: number | null;
+  /** Where the attribute (name or value) ends in the source. */
+  end: number;
 }
 
 /** The end of an opening tag: the first `>` outside a quoted attribute value. */
@@ -225,19 +259,25 @@ function parseAttributes(text: string, from: number, to: number): RawAttribute[]
     while (index < to && isSpace(text.charAt(index))) index += 1;
     if (index >= to) break;
 
-    const nameStart = index;
+    const start = index;
     while (index < to && !isSpace(text.charAt(index)) && !"=/>".includes(text.charAt(index))) index += 1;
-    const name = text.slice(nameStart, index);
+    const nameEnd = index;
+    const name = text.slice(start, nameEnd);
     if (name.length === 0) return null;
-    while (index < to && isSpace(text.charAt(index))) index += 1;
+
+    // Look ahead past spaces without consuming them, so a bare attribute's end
+    // stays at its name (the spaces belong to the next token).
+    let cursor = index;
+    while (cursor < to && isSpace(text.charAt(cursor))) cursor += 1;
 
     let value: string | null = null;
     let quote: '"' | "'" | null = null;
     let valueStart: number | null = null;
     let valueEnd: number | null = null;
+    let end = nameEnd;
 
-    if (text.charAt(index) === "=") {
-      index += 1;
+    if (text.charAt(cursor) === "=") {
+      index = cursor + 1;
       while (index < to && isSpace(text.charAt(index))) index += 1;
       const mark = text.charAt(index);
       if (mark === '"' || mark === "'") {
@@ -255,9 +295,10 @@ function parseAttributes(text: string, from: number, to: number): RawAttribute[]
         valueEnd = index;
         value = text.slice(valueStart, valueEnd);
       }
+      end = index;
     }
 
-    attributes.push({ name: name.toLowerCase(), value, quote, valueStart, valueEnd });
+    attributes.push({ name: name.toLowerCase(), value, quote, start, nameEnd, valueStart, valueEnd, end });
   }
   return attributes;
 }
@@ -279,6 +320,9 @@ interface ScannedWebEmbed {
 function scanWebEmbed(source: string): ScannedWebEmbed | null {
   const newline = source.endsWith("\n") ? "\n" : "";
   const line = newline ? source.slice(0, -1) : source;
+  // §1.1: the element is on one line. A newline or carriage return inside it
+  // (beyond the one trailing newline) means it isn't the exact form.
+  if (/[\r\n]/.test(line)) return null;
 
   let start = 0;
   while (start < line.length && /\s/.test(line.charAt(start))) start += 1;
@@ -356,9 +400,20 @@ export function readWebEmbed(source: string, parentType = "root"): WebEmbed | nu
   };
 }
 
+/**
+ * The value to write for `src`: the URL parser's `href` when `webEmbedUrl`
+ * accepts it (it strips tabs/newlines and percent-encodes the rest), else the
+ * raw value with every C0 control and DEL percent-encoded. Either way a writer
+ * can never add a line to the file.
+ */
+function writableSrc(src: string): string {
+  const address = webEmbedUrl(src);
+  return address instanceof URL ? address.href : sanitizeAttributeValue(src);
+}
+
 /** The canonical line for a new embed (§1.1), with the URL attribute-escaped. */
 export function formatWebEmbed(src: string, height: number = WEB_EMBED_DEFAULT_HEIGHT): string {
-  return `<iframe src="${escapeAttribute(src)}" width="100%" height="${clampWebEmbedHeight(height)}"></iframe>`;
+  return `<iframe src="${escapeAttribute(writableSrc(src))}" width="100%" height="${clampWebEmbedHeight(height)}"></iframe>`;
 }
 
 /**
@@ -375,6 +430,10 @@ export function resizeWebEmbed(source: string, height: number): string {
   if (attr && attr.valueStart !== null && attr.valueEnd !== null) {
     return `${scan.line.slice(0, attr.valueStart)}${value}${scan.line.slice(attr.valueEnd)}${scan.newline}`;
   }
+  if (attr) {
+    // A bare `height`: complete it in place instead of adding a second one.
+    return `${scan.line.slice(0, attr.nameEnd)}="${value}"${scan.line.slice(attr.end)}${scan.newline}`;
+  }
   return `${scan.line.slice(0, scan.tagEnd)} height="${value}"${scan.line.slice(scan.tagEnd)}${scan.newline}`;
 }
 
@@ -388,7 +447,7 @@ export function setWebEmbedSrc(source: string, src: string): string {
   if (!scan || !scan.src || scan.src.quote === null || scan.src.valueStart === null || scan.src.valueEnd === null) {
     return source;
   }
-  const value = escapeAttribute(src, scan.src.quote);
+  const value = escapeAttribute(writableSrc(src), scan.src.quote);
   return `${scan.line.slice(0, scan.src.valueStart)}${value}${scan.line.slice(scan.src.valueEnd)}${scan.newline}`;
 }
 

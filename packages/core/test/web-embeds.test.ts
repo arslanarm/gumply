@@ -35,6 +35,11 @@ describe("webEmbedUrl (§2.3)", () => {
     expect(url("https://192.169.0.1/").href).toBe("https://192.169.0.1/");
     expect(url("https://[2001:db8::1]/").href).toBe("https://[2001:db8::1]/");
     expect(url("https://[::ffff:8.8.8.8]/").href).toBe("https://[::ffff:808:808]/");
+    expect(url("https://100.128.0.1/").href).toBe("https://100.128.0.1/");
+    // IPv6 forms carrying a public IPv4 stay public.
+    expect(url("https://[::8.8.8.8]/").href).toBe("https://[::808:808]/");
+    expect(url("https://[64:ff9b::8.8.8.8]/").href).toBe("https://[64:ff9b::808:808]/");
+    expect(url("https://[2002:808:808::]/").href).toBe("https://[2002:808:808::]/");
   });
 
   it("refuses anything that isn't https", () => {
@@ -50,8 +55,10 @@ describe("webEmbedUrl (§2.3)", () => {
       "localhost",
       "LOCALHOST",
       "localhost.",
+      "localhost..",
       "app.localhost",
       "router.local",
+      "router.local..",
       "printer.internal",
     ]) {
       expect(refused(webEmbedUrl(`https://${host}/`))).toBe("local");
@@ -77,6 +84,11 @@ describe("webEmbedUrl (§2.3)", () => {
       "192.168.255.255",
       "169.254.1.1",
       "0.0.0.0",
+      "0.1.2.3",
+      "0.255.255.255",
+      "100.64.0.1",
+      "100.127.255.255",
+      "255.255.255.255",
     ]) {
       expect(refused(webEmbedUrl(`https://${host}/`))).toBe("local");
     }
@@ -93,6 +105,14 @@ describe("webEmbedUrl (§2.3)", () => {
       "[fd12:3456::1]",
       "[fe80::1]",
       "[febf::1]",
+      "[fec0::1]",
+      // IPv6 forms that carry a local IPv4.
+      "[::127.0.0.1]",
+      "[::ffff:0:7f00:1]",
+      "[64:ff9b::7f00:1]",
+      "[64:ff9b::a00:1]",
+      "[64:ff9b:1::1]",
+      "[2002:7f00:1::]",
     ]) {
       expect(refused(webEmbedUrl(`https://${host}/`))).toBe("local");
     }
@@ -210,6 +230,12 @@ describe("readWebEmbed: the exact line form (§1.1)", () => {
     expect(readWebEmbed('<iframe src="https://example.com" />')).toBeNull();
   });
 
+  it("refuses an element spread over more than one line", () => {
+    expect(readWebEmbed('<iframe\nsrc="https://example.com"></iframe>')).toBeNull();
+    expect(readWebEmbed('<iframe src="https://example.com"\n></iframe>')).toBeNull();
+    expect(readWebEmbed('<iframe src="https://example.com"></iframe>\n\n')).toBeNull();
+  });
+
   it("handles a > inside an attribute value", () => {
     expect(readWebEmbed('<iframe title="a > b" src="https://example.com"></iframe>')?.src).toBe(
       "https://example.com",
@@ -254,7 +280,7 @@ describe("writers (§1.1)", () => {
       '<iframe src="https://example.com/?a=1&amp;b=2" width="100%" height="500"></iframe>',
     );
     expect(formatWebEmbed('https://example.com/"quote"', 5000)).toBe(
-      '<iframe src="https://example.com/&quot;quote&quot;" width="100%" height="1200"></iframe>',
+      '<iframe src="https://example.com/%22quote%22" width="100%" height="1200"></iframe>',
     );
   });
 
@@ -283,6 +309,28 @@ describe("writers (§1.1)", () => {
     );
   });
 
+  it("completes a bare height in place instead of adding a second one", () => {
+    const source = '<iframe src="https://a.com" height></iframe>';
+    const once = resizeWebEmbed(source, 700);
+    expect(once).toBe('<iframe src="https://a.com" height="700"></iframe>');
+    expect(readWebEmbed(once)?.height).toBe(700);
+    expect(resizeWebEmbed(once, 800)).toBe('<iframe src="https://a.com" height="800"></iframe>');
+  });
+
+  it("never writes a value that adds a line to the file", () => {
+    const injected = "https://b.com/\n\n# injected";
+    const formatted = formatWebEmbed(injected, 400);
+    expect(formatted).not.toContain("\n");
+    expect(readWebEmbed(formatted)).not.toBeNull();
+
+    const edited = setWebEmbedSrc('<iframe src="https://a.com" height="400"></iframe>', injected);
+    expect(edited).not.toContain("\n");
+    const embed = readWebEmbed(edited);
+    expect(embed).not.toBeNull();
+    expect(embed?.src).toBe(new URL(injected).href);
+    expect(embed?.url?.hostname).toBe("b.com");
+  });
+
   it("edits only the src value, keeping the quoting and other bytes", () => {
     expect(
       setWebEmbedSrc(
@@ -291,7 +339,7 @@ describe("writers (§1.1)", () => {
       ),
     ).toBe('<iframe src=\'https://new.example/a&amp;b\' width="100%" height="400"></iframe>\n');
     expect(setWebEmbedSrc('<iframe src="https://old.example"></iframe>', 'https://new.example/"x"')).toBe(
-      '<iframe src="https://new.example/&quot;x&quot;"></iframe>',
+      '<iframe src="https://new.example/%22x%22"></iframe>',
     );
   });
 
