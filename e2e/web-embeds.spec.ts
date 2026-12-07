@@ -1,0 +1,41 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { expect, test } from './fixtures';
+import { E2E_VAULT } from './support/env';
+import { expectPageTitle } from './support/ui';
+
+/**
+ * Web embeds in the browser (format v1.7, D51, spec/web-embeds §3.1/§3.2).
+ * `.invalid` is a reserved name, so the frame never reaches the internet.
+ */
+const URL = 'https://web-embed.invalid/page';
+
+test('/web asks for a URL and inserts the canonical iframe line', async ({ page, vault }) => {
+  await vault.seed([{ title: 'Sites', content: 'A page about sites.\n' }]);
+  await page.goto('/#/Sites');
+  await expectPageTitle(page, 'Sites');
+
+  const editor = page.getByTestId('editor-content');
+  await editor.getByText('A page about sites').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('/web');
+  await page.getByTestId('slash-menu-item-web-page').click();
+
+  const dialog = page.getByTestId('web-embed-url-dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.locator('input').fill(URL);
+  await dialog.locator('input').press('Enter');
+
+  const embed = page.getByTestId('web-embed');
+  await expect(embed).toBeVisible();
+  const frame = embed.locator('iframe');
+  await expect(frame).toHaveAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+  await expect(frame).toHaveAttribute('allow', 'fullscreen');
+  await expect(frame).toHaveAttribute('referrerpolicy', 'strict-origin');
+  await expect(frame).toHaveAttribute('src', URL);
+
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 15_000 });
+  const text = await fs.readFile(path.join(E2E_VAULT, 'Sites.md'), 'utf8');
+  expect(text).toContain(`<iframe src="${URL}" width="100%" height="400"></iframe>`);
+});
