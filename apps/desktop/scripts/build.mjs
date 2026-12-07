@@ -52,5 +52,16 @@ await build({
   banner: { js: "import { createRequire as __gumplyRequire } from 'node:module'; const require = __gumplyRequire(import.meta.url);" },
   logLevel: "warning",
 });
+// Dev-only sync bridge preload (C5/C3). Context-isolated and sandboxed.
+await build({
+  entryPoints: [join(desktop, "src/preload-sync.ts")],
+  outfile: join(dist, "preload-sync.cjs"),
+  bundle: true,
+  platform: "node",
+  format: "cjs",
+  target: "node22",
+  external: ["electron"],
+  logLevel: "warning",
+});
 cpSync(join(repo, "apps/web/dist"), join(dist, "web"), { recursive: true });
-console.log("[desktop] built dist/main.mjs and dist/web");
+console.log("[desktop] built dist/main.mjs, dist/preload-sync.cjs and dist/web");
