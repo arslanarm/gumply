@@ -11,7 +11,7 @@ import { webEmbedUrl, type WebEmbedRefusal } from "@gumply/core";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useT } from "../i18n/index.js";
-import { resizedWebEmbed, type WebEmbedAttrs } from "../editor/web-embed/markdown.js";
+import { reLinkedWebEmbed, resizedWebEmbed, type WebEmbedAttrs } from "../editor/web-embed/markdown.js";
 import { useWebEmbedsShown } from "../lib/web-embeds.js";
 
 type Failure = "refused" | "network";
@@ -44,6 +44,8 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
   const [failure, setFailure] = useState<Failure | null>(null);
   const [draftHeight, setDraftHeight] = useState<number | null>(null);
   const [hintVisible, setHintVisible] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draftSrc, setDraftSrc] = useState("");
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const drag = useRef<{ startY: number; startHeight: number } | null>(null);
@@ -129,6 +131,31 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
     resize(height + (event.key === "ArrowUp" ? -40 : 40));
   };
 
+  const startEdit = () => {
+    setDraftSrc(src);
+    setEditing(true);
+  };
+  const commitEdit = () => {
+    const address = webEmbedUrl(draftSrc.trim());
+    if (!(address instanceof URL)) return;
+    const linked = reLinkedWebEmbed(attrs(), address.href);
+    updateAttributes({ src: linked.src, source: linked.source });
+    setEditing(false);
+  };
+  const turnIntoLink = () => {
+    const position = getPos();
+    if (typeof position !== "number") return;
+    editor
+      .chain()
+      .focus()
+      .deleteRange({ from: position, to: position + node.nodeSize })
+      .insertContentAt(position, {
+        type: "paragraph",
+        content: [{ type: "text", text: src, marks: [{ type: "link", attrs: { href: src } }] }],
+      })
+      .run();
+  };
+
   const openInBrowser = () => {
     if (refused) return;
     window.open(src, "_blank", "noopener,noreferrer");
@@ -175,12 +202,35 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
       ) : (
         <>
           <div className="web-embed-toolbar">
-            <span className="web-embed-host" title={src}>{host}</span>
+            {editing ? (
+              <input
+                className="web-embed-src-input"
+                value={draftSrc}
+                autoFocus
+                data-testid="web-embed-src-input"
+                onChange={(event) => setDraftSrc(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    commitEdit();
+                  }
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setEditing(false);
+                  }
+                }}
+                onBlur={() => setEditing(false)}
+              />
+            ) : (
+              <span className="web-embed-host" title={src}>{host}</span>
+            )}
             {hintVisible ? <span className="web-embed-hint">{t("webEmbed.leaveHintEsc")}</span> : null}
             <span className="web-embed-actions">
               <button type="button" onClick={() => setReloadKey((value) => value + 1)} aria-label={t("webEmbed.reload")} title={t("webEmbed.reload")}>↻</button>
               <button type="button" onClick={openInBrowser} aria-label={t("webEmbed.openInBrowser")} title={t("webEmbed.openInBrowser")}>↗</button>
               <button type="button" onClick={copyLink} aria-label={t("webEmbed.copyLink")} title={t("webEmbed.copyLink")}>⧉</button>
+              <button type="button" onClick={startEdit} aria-label={t("webEmbed.editLink")} title={t("webEmbed.editLink")} data-testid="web-embed-edit-link">✎</button>
+              <button type="button" onClick={turnIntoLink} aria-label={t("webEmbed.turnIntoLink")} title={t("webEmbed.turnIntoLink")} data-testid="web-embed-turn-into-link">↗︎</button>
               <button type="button" onClick={remove} aria-label={t("common.delete")} title={t("common.delete")}>✕</button>
             </span>
           </div>
