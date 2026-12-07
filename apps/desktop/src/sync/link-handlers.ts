@@ -36,7 +36,9 @@ function transport(ports: SyncLinkPorts): LinkTransport {
 
 export interface LinkHandlers {
   start(): Promise<LinkResult>;
-  incoming(request: LinkIncoming): void;
+  incoming(request: LinkIncoming): Promise<boolean>;
+  /** A terminal relay event ends the E flow (linked/cancelled/mismatch/expired). */
+  terminal(outcome: string): void;
   approve(): Promise<LinkResult>;
   reject(): Promise<LinkResult>;
   typeCode(code: string): boolean;
@@ -106,10 +108,19 @@ export function createLinkHandlers(options: {
       });
     },
 
-    incoming(request) {
-      if (ownRequests.has(request.rid)) return;
+    async incoming(request) {
+      if (ownRequests.has(request.rid)) return false;
+      const keys = await ports.keys.get();
+      if (!keys.established) return false;
       incoming = request;
       onState({ phase: "commit", deviceName: request.deviceName });
+      return true;
+    },
+
+    terminal(outcome) {
+      settleCancelled();
+      if (outcome === "linked") onState({ phase: "linked" });
+      else onState({ phase: "failed", failure: outcome === "mismatch" ? "mismatch" : "cancelled" });
     },
 
     async approve() {

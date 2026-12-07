@@ -58,7 +58,7 @@ describe("link command handlers", () => {
   it("rejects an incoming request before commit and cancels it on the server", async () => {
     const { ports, calls } = fakePorts();
     const handlers = createLinkHandlers({ ports, onState: () => undefined });
-    handlers.incoming({ rid: "r", deviceName: "new", requestedAt: "12:00" });
+    await handlers.incoming({ rid: "r", deviceName: "new", requestedAt: "12:00" });
     await expect(handlers.reject()).resolves.toEqual({ ok: false, failure: "cancelled" });
     expect(calls).toEqual(["cancel:cancelled"]);
   });
@@ -75,7 +75,7 @@ describe("link command handlers", () => {
       },
       sleep: async () => undefined,
     });
-    handlers.incoming({ rid: "r", deviceName: "new", requestedAt: "12:00" });
+    await handlers.incoming({ rid: "r", deviceName: "new", requestedAt: "12:00" });
     const running = handlers.approve();
     const deadline = Date.now() + 2000;
     while (!phases.includes("code") && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));

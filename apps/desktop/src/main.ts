@@ -839,8 +839,16 @@ function setUpSyncBridge(): void {
     linkEvents = startLinkEvents({
       ...connection,
       onEvent: (event) => {
-        if (event.rid && event.step === "started" && !event.outcome) {
-          linkHandlers.incoming({ rid: event.rid, deviceName: "A new device", requestedAt: new Date().toISOString() });
+        if (event.outcome) {
+          linkHandlers.terminal(event.outcome);
+          return;
+        }
+        if (event.rid && event.step === "started") {
+          void linkHandlers.incoming({
+            rid: event.rid,
+            deviceName: "A new device",
+            requestedAt: new Date().toISOString(),
+          });
         }
       },
       log: (code) => logLine(code),
