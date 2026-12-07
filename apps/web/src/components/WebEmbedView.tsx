@@ -64,6 +64,7 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const drag = useRef<{ startY: number; startHeight: number } | null>(null);
+  const loadTimer = useRef<number | null>(null);
   const hintTimer = useRef<number | null>(null);
 
   const src = String(node.attrs.src ?? "");
@@ -124,6 +125,32 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
       window.removeEventListener("offline", down);
     };
   }, []);
+
+  // A frame that never fires `load` (refused framing, a hang) shows the
+  // "didn't load" card (§2.6/§3.4). The e2e shortens it with a test hook.
+  const frameWillShow = !readOnly && webShown && !refused && online;
+  useEffect(() => {
+    if (!frameWillShow || failure) return;
+    if (loadTimer.current) window.clearTimeout(loadTimer.current);
+    const timeout = Number((window as unknown as { __gumplyWebEmbedLoadTimeout?: number }).__gumplyWebEmbedLoadTimeout ?? 30_000);
+    loadTimer.current = window.setTimeout(() => {
+      loadTimer.current = null;
+      setFailure("network");
+    }, timeout);
+    return () => {
+      if (loadTimer.current) {
+        window.clearTimeout(loadTimer.current);
+        loadTimer.current = null;
+      }
+    };
+  }, [frameWillShow, failure, reloadKey]);
+
+  const onFrameLoad = () => {
+    if (loadTimer.current) {
+      window.clearTimeout(loadTimer.current);
+      loadTimer.current = null;
+    }
+  };
 
   // Focus moved into the frame: offer the way back out (Esc / Tab).
   useEffect(() => {
@@ -279,6 +306,7 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
             <iframe
               key={reloadKey}
               ref={frameRef}
+              onLoad={onFrameLoad}
               name={token}
               src={src}
               title={t("webEmbed.title").replace("{host}", host)}
