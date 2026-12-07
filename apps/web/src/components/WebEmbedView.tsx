@@ -11,6 +11,7 @@ import { webEmbedUrl, type WebEmbedRefusal } from "@gumply/core";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useT } from "../i18n/index.js";
+import { isDesktopApp } from "../lib/desktop-app.js";
 import { reLinkedWebEmbed, resizedWebEmbed, type WebEmbedAttrs } from "../editor/web-embed/markdown.js";
 import { useWebEmbedsShown } from "../lib/web-embeds.js";
 
@@ -61,6 +62,7 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
   const [editing, setEditing] = useState(false);
   const [draftSrc, setDraftSrc] = useState("");
   const [online, setOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine));
+  const [dragging, setDragging] = useState(false);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const drag = useRef<{ startY: number; startHeight: number } | null>(null);
@@ -170,6 +172,7 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();
     drag.current = { startY: event.clientY, startHeight: shownHeight };
+    setDragging(true);
     event.currentTarget.setPointerCapture(event.pointerId);
   };
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -180,6 +183,7 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
     if (!drag.current) return;
     event.currentTarget.releasePointerCapture(event.pointerId);
     drag.current = null;
+    setDragging(false);
     if (draftHeight !== null) resize(draftHeight);
     setDraftHeight(null);
   };
@@ -286,7 +290,7 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
             ) : (
               <span className="web-embed-host" title={src}>{host}</span>
             )}
-            {hintVisible ? <span className="web-embed-hint">{t("webEmbed.leaveHintEsc")}</span> : null}
+            {hintVisible ? <span className="web-embed-hint">{t(isDesktopApp() ? "webEmbed.leaveHintEsc" : "webEmbed.leaveHintTab")}</span> : null}
             <span className="web-embed-actions">
               <button type="button" onClick={() => setReloadKey((value) => value + 1)} aria-label={t("webEmbed.reload")} title={t("webEmbed.reload")}>↻</button>
               <button type="button" onClick={openInBrowser} aria-label={t("webEmbed.openInBrowser")} title={t("webEmbed.openInBrowser")}>↗</button>
@@ -317,6 +321,7 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
               style={{ height: `${shownHeight}px` }}
             />
           )}
+          {dragging ? <div className="web-embed-drag-cover" aria-hidden="true" /> : null}
           <div
             className="web-embed-resize"
             role="separator"

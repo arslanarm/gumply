@@ -8733,3 +8733,11 @@ div.history-error > p {
 .web-embed-paste-chip button:hover {
   background: var(--hover, color-mix(in srgb, var(--text) 8%, transparent));
 }
+
+/* While dragging the height, a cover keeps the pointer off the cross-process frame. */
+.web-embed-drag-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  cursor: ns-resize;
+}

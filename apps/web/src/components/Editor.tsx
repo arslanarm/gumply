@@ -44,7 +44,8 @@ import { setWebEmbedUrlPrompt } from "../editor/web-embed/url-prompt.js";
 import { WebEmbedUrlDialog } from "./WebEmbedUrlDialog.js";
 import { BaseEmbed } from "../editor/base-embed/node.js";
 import { setDatabaseCreator } from "../editor/base-embed/actions.js";
-import { linkTargetFor } from "@gumply/core";
+import {
+  webEmbedUrl, linkTargetFor } from "@gumply/core";
 import { PageEmbed } from "../editor/page-embed/node.js";
 import { BlockIdChips } from "../editor/page-embed/block-ids.js";
 import { clearSearchReveal, revealSearchMatch, SearchReveal, SEARCH_REVEAL_MS } from "../editor/search-reveal.js";
@@ -541,9 +542,11 @@ export function Editor({
     };
     document.addEventListener("keydown", dismiss, true);
     document.addEventListener("mousedown", dismiss, true);
+    document.addEventListener("scroll", dismiss, true);
     return () => {
       document.removeEventListener("keydown", dismiss, true);
       document.removeEventListener("mousedown", dismiss, true);
+      document.removeEventListener("scroll", dismiss, true);
     };
   }, [pasteChip]);
 
@@ -1025,7 +1028,7 @@ export function Editor({
         // empty line directly in a column) stays a link, with a Link/Embed chip.
         const pasted = event.clipboardData?.getData("text/plain")?.trim() ?? "";
         const instance = editorRef.current;
-        if (files.length === 0 && instance && /^https:\/\/\S+$/i.test(pasted) && instance.state.selection.empty) {
+        if (files.length === 0 && instance && /^https:\/\/\S+$/i.test(pasted) && webEmbedUrl(pasted) instanceof URL && instance.state.selection.empty) {
           const { $from } = instance.state.selection;
           const parent = $from.parent;
           const inColumn = $from.depth === 3 && $from.node(2).type.name === "column";
