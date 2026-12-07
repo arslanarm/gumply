@@ -72,3 +72,30 @@ test("a file's own iframe attributes are replaced by ours", async ({ page, vault
   await expect(frame).toHaveAttribute('name', /^gumply-embed-\d+$/);
   await expect(frame).not.toHaveAttribute('width', '50');
 });
+
+test('a pasted URL stays a link and offers Embed; Embed replaces it', async ({ page, vault }) => {
+  await vault.seed([{ title: 'Paste', content: 'A page about pasting.\n' }]);
+  await page.goto('/#/Paste');
+  await expectPageTitle(page, 'Paste');
+  const editor = page.getByTestId('editor-content');
+  await editor.getByText('A page about pasting').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+
+  await page.getByTestId('editor-content').evaluate((_element, url) => {
+    const data = new DataTransfer();
+    data.setData('text/plain', url);
+    document.activeElement!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  }, URL);
+
+  const chip = page.getByTestId('web-embed-paste-chip');
+  await expect(chip).toBeVisible();
+  // It is still a link until Embed is chosen.
+  await expect(editor.locator('a', { hasText: URL })).toHaveCount(1);
+  await chip.getByTestId('web-embed-paste-embed').click();
+  await expect(page.getByTestId('web-embed')).toBeVisible();
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 15_000 });
+  const text = await fs.readFile(path.join(E2E_VAULT, 'Paste.md'), 'utf8');
+  expect(text).toContain(`<iframe src="${URL}" width="100%" height="400"></iframe>`);
+  expect(text).not.toContain('](https://web-embed.invalid/page)');
+});

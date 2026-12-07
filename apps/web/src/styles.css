@@ -8708,3 +8708,28 @@ div.history-error > p {
   background: var(--accent-soft);
   outline: none;
 }
+
+.web-embed-paste-chip {
+  z-index: 50;
+  display: inline-flex;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 12%);
+}
+
+.web-embed-paste-chip button {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 0.82rem;
+}
+
+.web-embed-paste-chip button:hover {
+  background: var(--hover, color-mix(in srgb, var(--text) 8%, transparent));
+}
