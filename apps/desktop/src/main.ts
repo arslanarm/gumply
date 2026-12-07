@@ -849,7 +849,7 @@ function setUpSyncBridge(): void {
       ...connection,
       onEvent: (event) => {
         if (event.outcome) {
-          linkHandlers.terminal(event.outcome);
+          linkHandlers.terminal(event.outcome, event.rid);
           return;
         }
         if (event.rid && event.step === "started") {
