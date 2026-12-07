@@ -115,10 +115,16 @@ export class SyncSetup implements DesktopSync {
     });
   }
 
+  /**
+   * The server account id, not the OIDC subject: server-side bindings and the
+   * device session message use this id, and so must every client-side wrap.
+   */
   private async signedIn(): Promise<{ accountId: string }> {
     const status = await this.options.auth.status();
     if (!status.signedIn || !status.accountId) throw new SyncRequestError(401, "not_signed_in");
-    return { accountId: status.accountId };
+    const { accountId } = await this.client.me();
+    if (!accountId) throw new SyncRequestError(401, "not_signed_in");
+    return { accountId };
   }
 
   private async materialFor(accountId: string): Promise<SyncKeyMaterial | null> {
@@ -147,8 +153,15 @@ export class SyncSetup implements DesktopSync {
   async signIn(): Promise<SyncState> {
     const status = await this.options.auth.signIn();
     if (status.accountId) {
+      // Compare against the server account id (the OIDC subject differs).
+      let serverAccountId: string | null = null;
+      try {
+        serverAccountId = (await this.client.me()).accountId;
+      } catch {
+        serverAccountId = null;
+      }
       const material = await this.options.keys.load();
-      if (material && material.accountId !== status.accountId) {
+      if (material && serverAccountId && material.accountId !== serverAccountId) {
         // A different account: its keys do not apply here.
         await this.options.keys.clear();
         this.pending = null;

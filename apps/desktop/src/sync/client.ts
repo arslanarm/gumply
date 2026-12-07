@@ -89,6 +89,11 @@ export class SyncApiClient {
     return body as T;
   }
 
+  /** The server's stable account id (not the OIDC subject); used in all bindings. */
+  me(): Promise<{ accountId: string }> {
+    return this.request("/api/me");
+  }
+
   registerDevice(name: string, publicKey: string, authPublicKey: string): Promise<SyncDevice> {
     return this.request<SyncDevice>("/api/devices", {
       method: "POST",

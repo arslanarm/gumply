@@ -241,7 +241,7 @@ test("sets up the first device, shows the words once, lists and revokes a device
   const material = JSON.parse(
     await first.app.evaluate(({ safeStorage }, data) => safeStorage.decryptString(Buffer.from(data, "base64")), envelope.data),
   ) as { accountId: string; deviceId: string; accountPublicKey: string; accountPrivatePkcs8: string };
-  expect(material.accountId).toBe("account-ada");
+  expect(material.accountId).toBe(accountId);
   expect(material.deviceId).toBeTruthy();
   expect(material.accountPublicKey).toBeTruthy();
   expect(material.accountPrivatePkcs8).toBeTruthy();
