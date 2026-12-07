@@ -16,7 +16,7 @@ import { homedir, tmpdir } from "node:os";
 import { randomBytes, X509Certificate } from "node:crypto";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { app, BrowserWindow, dialog, Menu, nativeTheme, net, screen, session, shell, webFrameMain, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, dialog, Menu, nativeTheme, net, safeStorage, screen, session, shell, webFrameMain, type MenuItemConstructorOptions } from "electron";
 import { startGumplyServer, type RunningServer } from "../../server/src/start.js";
 import { instanceIdIn } from "../../server/src/instance-id.js";
 import { logUnhandledRejections } from "../../server/src/last-resort.js";
@@ -41,6 +41,8 @@ import { runMcp } from "../../mcp/src/run.js";
 import { clearStalePendingUpdate, installKind, listWindowsProcesses, REQUEST_HEADERS, RELEASES_URL, UpdateController, updaterCacheBase, type UpdaterLike } from "./updates.js";
 import { UPDATE_PUBLIC_KEYS } from "./update-keys.js";
 import { HttpStatusError, installerName, makeVerifier, publicKeyEntry, readCapped, SIGNED_FILE_TIMEOUT_MS } from "./update-signature.js";
+import { SyncAuth } from "./sync-auth.js";
+import { SafeStorageTokenStore } from "./sync-token-store.js";
 
 /**
  * Launch phases with the process's age in ms (#tcw8r7vc), kept for the
@@ -98,6 +100,14 @@ const here = dirname(fileURLToPath(import.meta.url));
 /** The built web app, copied next to this bundle by scripts/build.mjs. */
 const WEB_ROOT = join(here, "web");
 const isDev = !app.isPackaged;
+/**
+ * Sync sign-in (C2) is a dev-only feature until phase 4. Tests that run without
+ * a keyring ask for Chromium's `basic_text` store; every real build keeps the OS
+ * keychain. The flag is checked again where the auth object is created.
+ */
+if (isDev && process.env.GUMPLY_SYNC_DEV === "1" && process.env.GUMPLY_SYNC_PASSWORD_STORE === "basic") {
+  app.commandLine.appendSwitch("password-store", "basic");
+}
 
 /**
  * THIRD_PARTY_NOTICES (#mbim529b): shipped next to the app as a .txt (opens
@@ -743,6 +753,42 @@ function initialBounds(): Partial<WindowState> {
 function navigationScheme(target: string): string {
   const colon = target.indexOf(":");
   return colon > 0 ? target.slice(0, colon).toLowerCase() : "none";
+}
+
+/**
+ * C2: the dev-only Gumply Sync sign-in. Nothing is created unless both the dev
+ * flag and an issuer are set, and the main-process global is only for the
+ * desktop e2e (the renderer has no preload and cannot reach it).
+ */
+let syncAuth: SyncAuth | null = null;
+
+function setUpSyncAuth(): void {
+  if (!isDev || process.env.GUMPLY_SYNC_DEV !== "1") return;
+  const issuer = process.env.GUMPLY_SYNC_ISSUER;
+  if (!issuer) {
+    logLine("sync-auth: disabled (GUMPLY_SYNC_ISSUER is unset)");
+    return;
+  }
+  const clientId = process.env.GUMPLY_SYNC_CLIENT_ID ?? "gumply-desktop";
+  // Dev/e2e without a keyring: Chromium's basic_text store is the only backend
+  // left. Real builds never reach this branch (they are packaged, so isDev is false).
+  if (process.env.GUMPLY_SYNC_PASSWORD_STORE === "basic") {
+    safeStorage.setUsePlainTextEncryption(true);
+  }
+  const auth = new SyncAuth({
+    issuer,
+    clientId,
+    openExternal: (url) => shell.openExternal(url),
+    store: new SafeStorageTokenStore(join(app.getPath("userData"), "sync-session.json"), safeStorage, logLine),
+    log: (code) => logLine(`sync-auth: ${code}`),
+  });
+  syncAuth = auth;
+  (globalThis as { __gumplySync?: unknown }).__gumplySync = {
+    signIn: () => auth.signIn(),
+    signOut: () => auth.signOut(),
+    status: () => auth.status(),
+  };
+  logLine("sync-auth: dev sign-in enabled");
 }
 
 function createWindow({ main }: { main: boolean }): BrowserWindow {
@@ -1726,6 +1772,7 @@ if (mcpMode) {
     });
 
     settings = loadSettings(app.getPath("userData"));
+    setUpSyncAuth();
     buildMenu();
     // Before the vault opens, so its server serves /api/desktop/updates.
     await setUpUpdates().catch((error: unknown) => console.error("[gumply] updates unavailable:", error));
