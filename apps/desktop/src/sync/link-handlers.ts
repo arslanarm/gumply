@@ -112,8 +112,17 @@ export function createLinkHandlers(options: {
       if (ownRequests.has(request.rid)) return false;
       const keys = await ports.keys.get();
       if (!keys.established) return false;
-      incoming = request;
-      onState({ phase: "commit", deviceName: request.deviceName });
+      let deviceName = request.deviceName;
+      try {
+        const view = await ports.api.getLink(request.rid);
+        if (view.newDeviceId && ports.api.deviceName) {
+          deviceName = (await ports.api.deviceName(view.newDeviceId)) ?? deviceName;
+        }
+      } catch {
+        // Keep the caller's placeholder if the request vanished.
+      }
+      incoming = { ...request, deviceName };
+      onState({ phase: "commit", deviceName });
       return true;
     },
 

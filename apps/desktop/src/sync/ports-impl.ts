@@ -37,6 +37,10 @@ export function createSyncPorts(setup: SyncSetup): SyncLinkPorts {
       const result = await setup.client.getAccountPublic();
       return result.publicKey ? fromBase64(result.publicKey) : null;
     },
+    async deviceName(deviceId) {
+      const { devices } = await setup.client.listDevices();
+      return devices.find((device) => device.id === deviceId)?.name ?? null;
+    },
     startLink: (pkN) => setup.client.startLink(pkN),
     getLink: (rid) => setup.client.getLink(rid) as Promise<LinkView>,
     commitLink: (rid, pkE, commitment) => setup.client.commitLink(rid, pkE, commitment).then(() => undefined),

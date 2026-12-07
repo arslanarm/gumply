@@ -30,6 +30,8 @@ export interface LinkIncoming {
 export interface SyncApi {
   /** Account public key from S6 (set once, public). */
   getAccountPublicKey(): Promise<Uint8Array | null>;
+  /** Display name of a device of this account, for the approval prompt. */
+  deviceName?(deviceId: string): Promise<string | null>;
   startLink(pkN: Uint8Array): Promise<{ rid: string }>;
   getLink(rid: string): Promise<LinkView>;
   commitLink(rid: string, pkE: Uint8Array, commitment: Uint8Array): Promise<void>;
