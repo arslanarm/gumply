@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyNavigation, newWindowUrl, userGuideUrl, vaultFileAction } from "../src/urls";
+import { classifyNavigation, embedFrameUrl, nestedFrameUrl, newWindowUrl, userGuideUrl, vaultFileAction } from "../src/urls";
 
 const origin = "http://127.0.0.1:43123";
 
@@ -32,6 +32,48 @@ describe("desktop navigation policy (D26)", () => {
     expect(classifyNavigation(`${origin}/api/files/a/../../b`, origin)).toEqual({ kind: "app" });
     for (const bad of ["/api/files/..%2Fsecret", "/api/files/a%2F..%2F..%2Fb", "/api/files/.gumply/x", "/api/files/%2Fetc%2Fpasswd", "/api/files/", "/api/files/%E0%A4%A"]) {
       expect(classifyNavigation(`${origin}${bad}`, origin), bad).toEqual({ kind: "ignore" });
+    }
+  });
+});
+
+describe("web embed frames (spec/web-embeds §2.4.1)", () => {
+  it("lets the embed frame load only a webEmbedUrl address", () => {
+    expect(embedFrameUrl("https://example.com/page", origin)).toBe(true);
+    for (const url of [`${origin}/`, "http://example.com/", "file:///etc/passwd", "javascript:alert(1)", "data:text/html,x", "about:blank", "obsidian://open", "https://localhost/", "https://127.0.0.1/"]) {
+      expect(embedFrameUrl(url, origin), url).toBe(false);
+    }
+  });
+
+  it("lets a nested frame use about/data/blob as well", () => {
+    for (const url of [
+      "https://example.com/player",
+      "about:blank",
+      "about:srcdoc",
+      "data:text/html,<b>x</b>",
+      "blob:https://example.com/0b1c",
+    ]) {
+      expect(nestedFrameUrl(url, origin), url).toBe(true);
+    }
+  });
+
+  it("blocks the app, local hosts, http and other schemes even when nested", () => {
+    for (const url of [
+      `${origin}/api/files/attachments/x.pdf`,
+      `${origin}/#/Page`,
+      `blob:${origin}/0b1c`,
+      "about:other",
+      "http://example.com/",
+      "http://ok.gumply.test/",
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "zoommtg://zoom.us/join",
+      "https://localhost/x",
+      "blob:https://127.0.0.1:8443/x",
+      "blob:http://example.com/x",
+      "blob:null/x",
+      "not a url",
+    ]) {
+      expect(nestedFrameUrl(url, origin), url).toBe(false);
     }
   });
 });

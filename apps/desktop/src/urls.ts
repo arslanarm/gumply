@@ -11,6 +11,8 @@
  * - Everything else (`file:`, `javascript:`, `data:`, custom schemes) is
  *   ignored.
  */
+import { webEmbedUrl } from "@gumply/core";
+
 export type NavigationAction =
   | { kind: "app" }
   | { kind: "external"; url: string }
@@ -49,6 +51,47 @@ export function classifyNavigation(target: string, appOrigin: string): Navigatio
     return { kind: "external", url: url.toString() };
   }
   return { kind: "ignore" };
+}
+
+/**
+ * The embed frame itself may navigate only where `webEmbedUrl` allows
+ * (spec/web-embeds §2.4.1): `https:` on a public host, no credentials, never
+ * the app's origin.
+ */
+export function embedFrameUrl(target: string, appOrigin: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(target);
+  } catch {
+    return false;
+  }
+  if (appOrigin && url.origin === appOrigin) return false;
+  return webEmbedUrl(target) instanceof URL;
+}
+
+/**
+ * A nested frame (the framed site's own players, editors, captchas) may also
+ * use `about:blank`, `about:srcdoc`, `data:`, and a `blob:` whose inner origin
+ * passes `webEmbedUrl` (spec/web-embeds §2.4.1). Everything else is refused:
+ * the app's origin, loopback/private hosts, `http:`, `file:`, `javascript:`
+ * and any custom protocol.
+ */
+export function nestedFrameUrl(target: string, appOrigin: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(target);
+  } catch {
+    return false;
+  }
+  if (appOrigin && url.origin === appOrigin) return false;
+  if (url.protocol === "about:") return url.href === "about:blank" || url.href === "about:srcdoc";
+  if (url.protocol === "data:") return true;
+  if (url.protocol === "blob:") {
+    // `URL.origin` of `blob:https://host/id` is the inner origin.
+    if (!url.origin || url.origin === "null" || (appOrigin && url.origin === appOrigin)) return false;
+    return webEmbedUrl(url.origin) instanceof URL;
+  }
+  return webEmbedUrl(target) instanceof URL;
 }
 
 /**

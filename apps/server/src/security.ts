@@ -105,6 +105,15 @@ export function localOnly(options: SecurityOptions): MiddlewareHandler {
       }
     }
 
+    // spec/web-embeds §2.5.4: a framed site's requests are cross-site or
+    // same-site. The app's own requests are same-origin (or have no header, for
+    // scripts and tests). Refusing both closes no-cors GETs from another origin
+    // (`<img src=…/api/files/…>`), which could probe the vault.
+    const fetchSite = c.req.header("sec-fetch-site")?.trim().toLowerCase();
+    if (fetchSite === "cross-site" || fetchSite === "same-site") {
+      return c.json(refuse("Requests from other websites are not allowed."), 403);
+    }
+
     // #93yv3ban: the first GET /api/pages seeds the demo, so it is a write too.
     if (UNSAFE_METHODS.has(c.req.method) || (c.req.method === "GET" && c.req.path === "/api/pages")) {
       const origin = c.req.header("origin");

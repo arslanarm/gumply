@@ -34,6 +34,12 @@ describe("serving the built web app (desktop, D26)", () => {
     expect(csp).toContain(`script-src 'self' 'sha256-${hash}'`);
     expect(csp).toContain("object-src 'none'");
     expect(csp).toContain("connect-src 'self'");
+    // Web embeds (spec/web-embeds §2.2): frames may load https (and the
+    // nested data:/blob: frames real sites create), never the app itself.
+    expect(csp).toContain("frame-src https: data: blob:");
+    expect(csp).not.toContain("frame-src 'none'");
+    expect(csp).not.toContain("frame-src 'self'");
+    expect(csp).toContain("frame-ancestors 'none'");
   });
 
   it("starts on a random port, serves the app and the API on one origin", async () => {
