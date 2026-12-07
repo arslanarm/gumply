@@ -195,11 +195,11 @@ function PropertyRow(props: PropertyRowProps) {
             data-testid={`property-key-${property.key}`}
             aria-haspopup="menu"
             aria-expanded={props.menuOpen}
-            aria-label={t("properties.keyMenu", { name: property.key })}
+            aria-label={t("properties.keyMenu", { name: property.key === "gumply-web" ? t("webPage.property") : property.key })}
             onClick={props.onOpenMenu}
           >
             <PropertyTypeIcon type={property.type} />
-            <span className="property-key-name">{property.key}</span>
+            <span className="property-key-name">{property.key === "gumply-web" ? t("webPage.property") : property.key}</span>
           </button>
         )}
         {props.menuOpen ? (

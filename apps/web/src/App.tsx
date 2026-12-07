@@ -3347,7 +3347,7 @@ export function App() {
                             setCoverPickerSignal((value) => value + 1);
                           }
                     }
-                    background={look.background}
+                    background={websiteAddress && webMode === "website" ? undefined : look.background}
                     onSetBackground={(background) => {
                       setBackgroundPreview(undefined);
                       void handlePropertiesChange(
