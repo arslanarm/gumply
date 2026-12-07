@@ -2,6 +2,29 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.0.0: Gumply 1.0 (2026-12-07)
+
+The first stable release of Gumply: notes, boards and databases in plain files you own, readable by Obsidian and any text editor. The code is the same as 1.0.0-rc.12, after twelve test versions. This entry sums up what's new since 0.10.0; the rc entries below have the details.
+
+**New in 1.0**
+- **Draw on your notes:** a pen, an eraser and shapes (rectangle, ellipse, diamond, triangle, star, line, arrow) over the text. Drawings stay on their words as the text changes, are kept beside the note so the Markdown is untouched, and have their own History.
+- **Images:** a vault-wide **Gallery**, an image viewer, and **gallery** and **carousel** blocks (`/gallery`, `/carousel`) filled from your vault, from your computer or by drag and drop.
+- **Spoilers** (`||hidden||` and `/spoiler`), **page backgrounds** (palette colours, gradients, your own gradient), and **any colour** for text and backgrounds.
+- **Graph:** Unpin all, and a **Weightless** mode where the groups float freely.
+- **Whiteboards:** more shapes, and pen colours and widths that are remembered.
+- **Tables** that work like a spreadsheet, a better **Calendar** view, and cleaner **paste from Google Docs**.
+
+**Safer**
+- Untouched text keeps its exact spelling, and a page with unsaved changes is never deleted.
+- Renames and moves always take a page's folder along, restoring from Trash brings History back, and every delete is noted in a small log in the vault's `.gumply` folder.
+- The desktop app recovers from a crashed or frozen window, never hangs on quit or reinstall, and keeps a log for problem reports (**Help → Open Logs Folder**).
+
+**Updating**
+- Gumply 1.0.0 is offered by the app's automatic update, including to test versions. Your notes and settings don't change; the file format is v1.6 (see `docs/file-format.md`).
+
+**Quality**
+- Typecheck clean; 3,034 unit tests, 47 desktop tests (12 skipped) and all 1,274 end-to-end tests pass.
+
 ## 1.0.0-rc.12: recovering from a frozen window, a log file (2026-12-05)
 
 The twelfth release candidate for Gumply 1.0.
