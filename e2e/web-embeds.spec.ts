@@ -61,3 +61,14 @@ test('the resize handle rewrites only the height', async ({ page, vault }) => {
   const text = await fs.readFile(path.join(E2E_VAULT, 'Tall.md'), 'utf8');
   expect(text).toContain('<iframe src="https://web-embed.invalid/x" width="100%" height="440" sandbox="allow-popups"></iframe>');
 });
+
+test("a file's own iframe attributes are replaced by ours", async ({ page, vault }) => {
+  await vault.seed([{ title: 'Unsafe', content: `<iframe src="${URL}" sandbox="allow-popups allow-top-navigation" allow="camera" name="x" width="50"></iframe>\n` }]);
+  await page.goto('/#/Unsafe');
+  await expectPageTitle(page, 'Unsafe');
+  const frame = page.getByTestId('web-embed').locator('iframe');
+  await expect(frame).toHaveAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+  await expect(frame).toHaveAttribute('allow', 'fullscreen');
+  await expect(frame).toHaveAttribute('name', /^gumply-embed-\d+$/);
+  await expect(frame).not.toHaveAttribute('width', '50');
+});
