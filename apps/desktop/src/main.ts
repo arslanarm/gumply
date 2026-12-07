@@ -49,6 +49,7 @@ import { SyncSetup } from "./sync/setup.js";
 import { createC3Handlers } from "./sync/bridge-handlers.js";
 import { createLinkHandlers } from "./sync/link-handlers.js";
 import { createSyncPorts } from "./sync/ports-impl.js";
+import { startLinkEvents } from "./sync/link-events.js";
 import type { SyncState } from "./sync/types.js";
 
 /**
@@ -832,6 +833,20 @@ function setUpSyncBridge(): void {
         onState: (state) => publish({ kind: "link", ...state } as unknown as SyncState),
       })
     : null;
+  let linkEvents: { stop(): void } | null = null;
+  if (desktopSync && linkHandlers) {
+    const connection = desktopSync.linkConnection();
+    linkEvents = startLinkEvents({
+      ...connection,
+      onEvent: (event) => {
+        if (event.rid) {
+          linkHandlers.incoming({ rid: event.rid, deviceName: "A new device", requestedAt: new Date().toISOString() });
+        }
+      },
+      log: (code) => logLine(code),
+    });
+  }
+  app.once("will-quit", () => linkEvents?.stop());
   installSyncBridge({
     appOrigin: () => (server ? new URL(server.url).origin : null),
     handlers: {

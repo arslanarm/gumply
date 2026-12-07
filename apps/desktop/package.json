@@ -23,6 +23,7 @@
   },
   "devDependencies": {
     "@electron/fuses": "^1.8.0",
+    "@types/ws": "^8.18.2",
     "electron": "45.4.1",
     "electron-builder": "^26.18.0",
     "electron-updater": "6.8.11",
@@ -125,5 +126,8 @@
       "identity": null,
       "hardenedRuntime": false
     }
+  },
+  "dependencies": {
+    "ws": "^8.23.1"
   }
 }

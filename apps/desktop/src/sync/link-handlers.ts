@@ -99,6 +99,7 @@ export function createLinkHandlers(options: {
 
     incoming(request) {
       incoming = request;
+      onState({ phase: "commit", deviceName: request.deviceName });
     },
 
     async approve() {
