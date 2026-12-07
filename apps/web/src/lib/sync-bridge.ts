@@ -4,12 +4,18 @@
  * public state and a fixed command allowlist; never keys or tokens.
  */
 export type SyncPhase = "signed-out" | "needs-setup" | "awaiting-recovery-confirm" | "ready" | "needs-recovery";
+export type LinkPhase = "starting" | "waiting" | "commit" | "code" | "payload" | "linked" | "failed";
 
 export interface SyncState {
-  phase: SyncPhase;
+  /** Link states share the channel but carry `kind: "link"`. */
+  kind?: "link";
+  phase: SyncPhase | LinkPhase;
   accountId?: string;
   deviceId?: string;
   deviceName?: string;
+  /** Six display digits or a link failure code; never secrets. */
+  code?: string;
+  failure?: string;
 }
 
 export interface SyncRecovery {

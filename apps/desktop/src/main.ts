@@ -47,6 +47,8 @@ import { SafeStorageTokenStore } from "./sync-token-store.js";
 import { SyncKeysStore } from "./sync/keys-store.js";
 import { SyncSetup } from "./sync/setup.js";
 import { createC3Handlers } from "./sync/bridge-handlers.js";
+import { createLinkHandlers } from "./sync/link-handlers.js";
+import { createSyncPorts } from "./sync/ports-impl.js";
 import type { SyncState } from "./sync/types.js";
 
 /**
@@ -824,9 +826,29 @@ function setUpSyncBridge(): void {
   const publish = (state: SyncState): void => {
     if (mainWindow && !mainWindow.isDestroyed()) publishSyncState(mainWindow, state);
   };
+  const linkHandlers = desktopSync
+    ? createLinkHandlers({
+        ports: createSyncPorts(desktopSync),
+        onState: (state) => publish({ kind: "link", ...state } as unknown as SyncState),
+      })
+    : null;
   installSyncBridge({
     appOrigin: () => (server ? new URL(server.url).origin : null),
-    handlers: desktopSync ? createC3Handlers({ setup: desktopSync, publish }) : {},
+    handlers: {
+      ...(desktopSync ? createC3Handlers({ setup: desktopSync, publish }) : {}),
+      ...(linkHandlers
+        ? {
+            "link.start": () => linkHandlers.start(),
+            "link.approve": () => linkHandlers.approve(),
+            "link.reject": () => linkHandlers.reject(),
+            "link.typeCode": (args) => {
+              linkHandlers.typeCode(String((args as { code?: unknown }).code ?? ""));
+              return { ok: true };
+            },
+            "link.cancel": () => linkHandlers.cancel(),
+          }
+        : {}),
+    },
     log: (code) => logLine(code),
   });
   logLine("sync-bridge: enabled");

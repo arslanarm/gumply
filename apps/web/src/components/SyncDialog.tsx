@@ -30,7 +30,8 @@ export function useDesktopSync(desktop: boolean): [SyncState | null, (state: Syn
     if (!bridge) return;
     let live = true;
     const off = bridge.onState((next) => {
-      if (live && next && typeof next === "object") setState(next);
+      // Link states are consumed by the device-link screen, not this dialog.
+      if (live && next && typeof next === "object" && next.kind !== "link") setState(next);
     });
     syncCommand<SyncState>("sync.state").then(
       (next) => {
