@@ -152,6 +152,91 @@ describe("E10b: first device and linking", () => {
     })).rejects.toThrow("folder_sync_syncthing");
   });
 
+  it("refuses a folder that is already bound", async () => {
+    const a = await vault("A", { "Plan.md": "one\n" });
+    await addBinding(join(dir, "A", "appdata"), { localFolder: a.root, vaultId: "v", accountId, bindingId: "b", pending: false });
+    await expect(startFirstDevice({
+      syncDir: join(dir, "A", "appdata"), root: a.root, remote: remote(), store: a.store, accountId,
+      account: await generateAccountKeyPair(), author: { account: accountId, device: deviceId, deviceName: "A" },
+    })).rejects.toThrow("folder_already_linked");
+  });
+
+  it("reuses the pending vault id after a failed wrapping", async () => {
+    const a = await vault("A", { "Plan.md": "one\n" });
+    const account = await generateAccountKeyPair();
+    const base = remote();
+    let creates = 0;
+    let wraps = 0;
+    const flaky = {
+      ...base,
+      createVault: async () => {
+        creates += 1;
+        return base.createVault!();
+      },
+      putWrapping: async (...args: Parameters<NonNullable<typeof base.putWrapping>>) => {
+        wraps += 1;
+        if (wraps === 1) throw new Error("wrap failed");
+        return base.putWrapping!(...args);
+      },
+    };
+    await expect(startFirstDevice({
+      syncDir: join(dir, "A", "appdata"), root: a.root, remote: flaky, store: a.store, accountId, account,
+      author: { account: accountId, device: deviceId, deviceName: "A" },
+    })).rejects.toThrow("wrap failed");
+    await startFirstDevice({
+      syncDir: join(dir, "A", "appdata"), root: a.root, remote: flaky, store: a.store, accountId, account,
+      author: { account: accountId, device: deviceId, deviceName: "A" },
+    });
+    expect(creates).toBe(1);
+  });
+
+  it("resumes a link whose upload failed after the local phase", async () => {
+    const account = await generateAccountKeyPair();
+    const a = await vault("A", { "p0.md": "same\n", "p1.md": "remote\n" });
+    const first = await startFirstDevice({
+      syncDir: join(dir, "A", "appdata"), root: a.root, remote: remote(), store: a.store, accountId, account,
+      author: { account: accountId, device: deviceId, deviceName: "A" },
+    });
+    const b = await vault("B", { "p0.md": "same\n", "p1.md": "local\n" });
+    const binding = { localFolder: b.root, vaultId: first.binding.vaultId, accountId, bindingId: "b-binding" };
+    await addBinding(join(dir, "B", "appdata"), binding);
+    const base = remote();
+    let fail = true;
+    const flaky = {
+      ...base,
+      postCommit: async (...args: Parameters<NonNullable<typeof base.postCommit>>) => {
+        if (fail) {
+          fail = false;
+          throw new Error("upload failed");
+        }
+        return base.postCommit(...args);
+      },
+    };
+    const params = {
+      syncDir: join(dir, "B", "appdata"), root: b.root, bindingId: binding.bindingId, remote: flaky, store: b.store,
+      vaultId: first.binding.vaultId, accountId, vaultKey: first.vaultKey,
+      keysByEpoch: new Map([[first.epoch, first.vaultKey]]), epoch: first.epoch,
+      author: { account: accountId, device: deviceId, deviceName: "B" },
+    };
+    const { execute } = await previewLink(params);
+    await expect(execute()).rejects.toThrow("upload failed");
+    const resumes = new VaultSync({
+      root: b.root,
+      bindingDir: join(dir, "B", "appdata", binding.bindingId),
+      vaultId: first.binding.vaultId,
+      remote: remote(),
+      store: b.store,
+      vaultKey: first.vaultKey,
+      keysByEpoch: new Map([[first.epoch, first.vaultKey]]),
+      epoch: first.epoch,
+      author: { account: accountId, device: deviceId, deviceName: "B" },
+    });
+    await resumes.run();
+    const names = await readdir(b.root);
+    expect(names.filter((name) => name.includes("Gumply sync conflict"))).toHaveLength(1);
+    expect(names).toContain("p1.md");
+  });
+
   it("links a mixed folder without overwriting and converges both ways", async () => {
     const account = await generateAccountKeyPair();
     const a = await vault("A", { "p0.md": "same\n", "p1.md": "remote\n", "p2.md": "download\n" });
@@ -189,7 +274,9 @@ describe("E10b: first device and linking", () => {
     });
     await aSync.run();
     const aNames = await readdir(a.root);
-    expect(aNames.some((name) => name.includes("Gumply sync conflict"))).toBe(true);
+    const aCopy = aNames.find((name) => name.includes("Gumply sync conflict"));
+    expect(aCopy).toBeTruthy();
+    expect(await readFile(join(a.root, aCopy!), "utf8")).toBe("remote\n");
     expect(aNames).toContain("extra.md");
   });
 });

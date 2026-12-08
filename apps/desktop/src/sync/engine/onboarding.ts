@@ -3,7 +3,7 @@
  * upload and linking an existing folder. Engine-only; the UI calls these.
  */
 import { randomBytes } from "node:crypto";
-import { mkdir, open, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import {
   exportAccountPublicKey,
@@ -12,7 +12,7 @@ import {
   wrapVaultKey,
   type AccountKeyPair,
 } from "@gumply/sync-crypto";
-import { EngineError, type Change, type CommitPlaintext, type Manifest, type ManifestEntry } from "./types.js";
+import { EngineError, manifestPath, type Change, type CommitPlaintext, type Manifest, type ManifestEntry } from "./types.js";
 import { fetchRemoteManifest, VaultSync, type LoopParams } from "./loop.js";
 import { scanVault, type ScannedFile } from "./scan.js";
 import { detectFolderSync, type FolderSyncDetection } from "./folder-sync.js";
@@ -30,6 +30,8 @@ export interface Binding {
   vaultId: string;
   accountId: string;
   bindingId: string;
+  /** Created but the first upload/link has not finished (resume on retry). */
+  pending?: boolean;
 }
 
 export interface BindingsFile {
@@ -38,6 +40,24 @@ export interface BindingsFile {
 }
 
 const bindingsPath = (syncDir: string) => join(syncDir, "vaults.json");
+const pendingVaultPath = (syncDir: string) => join(syncDir, "pending-vault.json");
+
+async function readPendingVault(syncDir: string): Promise<string | null> {
+  try {
+    const raw = JSON.parse(await readFile(pendingVaultPath(syncDir), "utf8")) as { vaultId?: unknown };
+    return typeof raw.vaultId === "string" ? raw.vaultId : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writePendingVault(syncDir: string, vaultId: string): Promise<void> {
+  await fsyncWrite(pendingVaultPath(syncDir), JSON.stringify({ vaultId }));
+}
+
+async function clearPendingVault(syncDir: string): Promise<void> {
+  await unlink(pendingVaultPath(syncDir)).catch(() => undefined);
+}
 
 async function fsyncWrite(file: string, text: string): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
@@ -111,14 +131,20 @@ export interface FirstDeviceResult {
   binding: Binding;
   vaultKey: Uint8Array;
   epoch: number;
+  /** A tripped brake: the caller must review it; nothing can be assumed applied. */
+  pending?: unknown;
 }
 
 /** Pre-check, create the server vault + epoch-1 wrapping, then upload everything as intent initial. */
 export async function startFirstDevice(params: FirstDeviceParams): Promise<FirstDeviceResult> {
   folderSyncRefusal(await detectFolderSync(params.root), params.confirmNotSynced === true);
+  const { bindings } = await loadBindings(params.syncDir);
+  const existing = bindings.find((binding) => binding.localFolder === resolve(params.root));
+  if (existing && !existing.pending) throw new EngineError("folder_already_linked");
   const remote = params.remote;
-  const vaultId = params.vaultId ?? (remote.createVault ? await remote.createVault() : null);
+  const vaultId = params.vaultId ?? existing?.vaultId ?? (await readPendingVault(params.syncDir)) ?? (remote.createVault ? await remote.createVault() : null);
   if (!vaultId) throw new EngineError("no_vault_create");
+  if (!params.vaultId && !existing) await writePendingVault(params.syncDir, vaultId);
   const vaultKey = params.vaultKey ?? generateVaultKeyBytes();
   const epoch = params.epoch ?? 1;
   if (!remote.putWrapping) throw new EngineError("no_wrapping");
@@ -126,15 +152,14 @@ export async function startFirstDevice(params: FirstDeviceParams): Promise<First
   const wrapped = await wrapVaultKey({ vaultKey, sender: params.account, recipientPublicKey: publicKey, vaultId, epoch });
   await remote.putWrapping(vaultId, epoch, wrapped);
 
-  const { bindings } = await loadBindings(params.syncDir);
-  const existing = bindings.find((binding) => binding.localFolder === resolve(params.root));
   const binding: Binding = existing ?? {
     localFolder: resolve(params.root),
     vaultId,
     accountId: params.accountId,
     bindingId: bindingIdFor(bindings),
+    pending: true,
   };
-  await addBinding(params.syncDir, binding);
+  await addBinding(params.syncDir, { ...binding, pending: true });
   const bindingDir = join(params.syncDir, binding.bindingId);
   const loop = new VaultSync({
     root: params.root,
@@ -149,8 +174,10 @@ export async function startFirstDevice(params: FirstDeviceParams): Promise<First
     ...(params.now ? { now: params.now } : {}),
   });
   const outcome = await loop.run();
-  if (outcome.pending) await loop.continuePending();
-  return { binding, vaultKey, epoch };
+  if (outcome.pending) return { binding: { ...binding, pending: true }, vaultKey, epoch, pending: outcome.pending };
+  await addBinding(params.syncDir, { ...binding, pending: false });
+  await clearPendingVault(params.syncDir);
+  return { binding: { ...binding, pending: false }, vaultKey, epoch };
 }
 
 export interface LinkPreview {
@@ -205,8 +232,13 @@ export async function previewLink(params: LinkParams): Promise<{ preview: LinkPr
     ...(params.now ? { now: params.now() } : {}),
     localFolders: scan.folders,
   });
-  const binding = (await loadBindings(params.syncDir)).bindings.find((item) => item.bindingId === params.bindingId);
-  if (!binding) throw new EngineError("no_binding");
+  const binding = (await loadBindings(params.syncDir)).bindings.find((item) => item.bindingId === params.bindingId) ?? {
+    localFolder: resolve(params.root),
+    vaultId: params.vaultId,
+    accountId: params.accountId,
+    bindingId: params.bindingId,
+    pending: true,
+  };
   return {
     preview: { plan, summary: summaryOf(plan.summary), binding, manifest: remote.manifest, head: remote.head },
     execute: () => executeLink(params, plan, remote.manifest, remote.head, scan.files),
@@ -214,6 +246,8 @@ export async function previewLink(params: LinkParams): Promise<{ preview: LinkPr
 }
 
 const b64url = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
+
+const foldPath = (path: string) => path.normalize("NFC").toLowerCase();
 
 async function executeLink(
   params: LinkParams,
@@ -223,11 +257,18 @@ async function executeLink(
   scanned: readonly ScannedFile[],
 ): Promise<void> {
   const bindingDir = join(params.syncDir, params.bindingId);
+  await addBinding(params.syncDir, {
+    localFolder: resolve(params.root),
+    vaultId: params.vaultId,
+    accountId: params.accountId,
+    bindingId: params.bindingId,
+    pending: true,
+  });
   const port = createVaultStoreSyncPort(params.store);
   const byPath = new Map(scanned.map((file) => [file.path, file]));
   let index = emptyIndex();
   const folders = new Set<string>();
-  const uploads: Array<{ change: Extract<Change, { op: "put" }>; bytes: Uint8Array }> = [];
+  const uploads: Array<{ change: Extract<Change, { op: "put" }>; bytes: Uint8Array; localPath: string }> = [];
   const changes: Change[] = [];
   const now = params.now ?? (() => new Date());
 
@@ -255,36 +296,44 @@ async function executeLink(
         blobId: action.remote.blobId,
         epoch: action.remote.epoch,
       });
-      const parent = dirname(action.path);
-      if (action.remote.kind === "page" && parent !== ".") folders.add(parent);
     } else if (action.action === "upload") {
       const file = byPath.get(action.localPath);
       if (!file) continue;
-      if (action.localPath !== action.path) await port.move(action.localPath, action.path, "rename");
-      const fileId = b64url(randomBytes(16));
+      // §6.3: only a conflict-copy rename changes the folded name; an NFC/NFD
+      // spelling difference is not a rename.
+      const renamed = foldPath(action.localPath) !== foldPath(action.path);
+      if (renamed) await port.move(action.localPath, action.path, "rename");
       const bytes = file.bytes ?? new Uint8Array(await readFile(join(params.root, file.path)));
-      uploads.push({ change: await putChange(params, fileId, action.path, file.kind, bytes), bytes });
-      changes.push(uploads.at(-1)!.change);
+      const fileId = b64url(randomBytes(16));
+      const path = manifestPath(action.path);
+      const change = await putChange(params, fileId, path, file.kind, bytes, null);
+      uploads.push({ change, bytes, localPath: renamed ? path : action.localPath });
+      changes.push(change);
     } else if (action.action === "conflict-copy") {
-      const bytes = await download(params, action.remote);
-      await port.writeConflictCopy(action.copyPath, bytes);
-      changes.push({ op: "move", fileId: action.remote.fileId, path: action.copyPath });
+      // L becomes a new version of the remote id at R's path; R's old bytes
+      // become a new id at copyPath. No device's id is moved.
+      const remoteBytes = await download(params, action.remote);
+      const local = byPath.get(action.localPath);
+      if (!local) continue;
+      const localBytes = local.bytes ?? new Uint8Array(await readFile(join(params.root, local.path)));
+      const path = manifestPath(action.path);
+      const localChange = await putChange(params, action.remote.fileId, path, action.remote.kind, localBytes, action.remote.hash);
+      uploads.push({ change: localChange, bytes: localBytes, localPath: action.localPath });
+      changes.push(localChange);
+      await port.writeConflictCopy(action.copyPath, remoteBytes);
+      const copyId = b64url(randomBytes(16));
+      const copyChange = await putChange(params, copyId, manifestPath(action.copyPath), action.remote.kind, remoteBytes, null);
+      uploads.push({ change: copyChange, bytes: remoteBytes, localPath: action.copyPath });
+      changes.push(copyChange);
       index = upsertRow(index, {
         fileId: action.remote.fileId,
-        path: action.copyPath,
-        localPath: action.copyPath,
+        path,
+        localPath: action.localPath,
         kind: action.remote.kind,
         base: action.remote.hash,
         blobId: action.remote.blobId,
         epoch: action.remote.epoch,
       });
-      const local = byPath.get(action.localPath);
-      if (local) {
-        const fileId = b64url(randomBytes(16));
-        const bytes = local.bytes ?? new Uint8Array(await readFile(join(params.root, local.path)));
-        uploads.push({ change: await putChange(params, fileId, action.localPath, local.kind, bytes), bytes });
-        changes.push(uploads.at(-1)!.change);
-      }
     } else if (action.action === "upload-dir" || action.action === "download-dir") {
       await port.mkdir(action.path);
       folders.add(action.path);
@@ -292,8 +341,14 @@ async function executeLink(
     }
   }
 
+  // §9/M3: the binding and index exist before the upload, so a crash leaves a
+  // resumable ordinary E7 round, not a second link.
+  index = { ...index, folders: [...folders].sort() };
+  if (head) index = setHead(index, head);
+  await saveIndex(join(bindingDir, "index.json"), index);
+
   const outboxFile = join(bindingDir, "outbox", "pending.json");
-  const existingPaths = new Map([...manifest.files.values()].map((entry) => [entry.path, entry.fileId]));
+  const existingPaths = new Map([...manifest.files.values()].map((entry) => [foldPath(entry.path), entry.fileId]));
   const result = changes.length
     ? await uploadRound({
         remote: params.remote,
@@ -319,15 +374,12 @@ async function executeLink(
     index = upsertRow(index, {
       fileId: item.change.fileId,
       path: item.change.path,
-      localPath: item.change.path,
+      localPath: item.localPath,
       kind: item.change.kind,
       base: item.change.hash,
       blobId: item.change.blobId,
       epoch: item.change.epoch,
     });
-  }
-  for (const change of changes) {
-    if (change.op === "dir") folders.add(change.path);
   }
   index = { ...index, folders: [...folders].sort() };
   if (result && result.commits > 0 && result.prev !== null) index = setHead(index, { seq: result.seq - 1, frameHash: result.prev });
@@ -337,6 +389,7 @@ async function executeLink(
     vaultId: params.vaultId,
     accountId: params.accountId,
     bindingId: params.bindingId,
+    pending: false,
   });
 }
 
@@ -352,6 +405,7 @@ async function putChange(
   path: string,
   kind: ScannedFile["kind"],
   bytes: Uint8Array,
+  base: string | null,
 ): Promise<Extract<Change, { op: "put" }>> {
   const hash = (await import("node:crypto")).createHash("sha256").update(bytes).digest("hex");
   return {
@@ -363,7 +417,7 @@ async function putChange(
     size: bytes.length,
     blobId: await computeBlobId(params.vaultKey, params.vaultId, bytes),
     epoch: params.epoch,
-    base: null,
+    base,
   };
 }
 
