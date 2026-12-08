@@ -33,7 +33,7 @@ export function DeviceLinkDialog({
     if (!bridge) return;
     let live = true;
     const off = bridge.onState((next) => {
-      if (live && isLinkState(next)) setState(next);
+      if (live && isLinkState(next as never)) setState(next as never);
     });
     return () => {
       live = false;

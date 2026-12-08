@@ -6,6 +6,17 @@
 export type SyncPhase = "signed-out" | "needs-setup" | "awaiting-recovery-confirm" | "ready" | "needs-recovery";
 export type LinkPhase = "starting" | "waiting" | "commit" | "code" | "payload" | "linked" | "failed";
 
+export interface SyncVaultState {
+  kind: "vault";
+  bindingId?: string;
+  vaultId?: string;
+  state: "off" | "pending" | "syncing" | "idle" | "paused" | "brake" | "offline" | "error";
+  lastSyncedAt?: string;
+  error?: string;
+}
+
+export type SyncEvent = SyncState | SyncVaultState;
+
 export interface SyncState {
   /** Link states share the channel but carry `kind: "link"`. */
   kind?: "link";
@@ -42,7 +53,7 @@ interface BridgeResponse {
 }
 
 export interface SyncBridge {
-  onState(callback: (state: SyncState) => void): () => void;
+  onState(callback: (state: SyncEvent) => void): () => void;
   command(name: string, args?: unknown): Promise<BridgeResponse>;
 }
 

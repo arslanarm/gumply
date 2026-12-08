@@ -48,6 +48,7 @@ import { SyncKeysStore } from "./sync/keys-store.js";
 import { SyncSetup } from "./sync/setup.js";
 import { createEngineHost, type SyncEngineHost } from "./sync/engine-host.js";
 import { VaultStore } from "../../server/src/vault-store.js";
+import { closeAfterSettle } from "./sync/quit.js";
 import { createC3Handlers } from "./sync/bridge-handlers.js";
 import { createLinkHandlers } from "./sync/link-handlers.js";
 import { createSyncPorts } from "./sync/ports-impl.js";
@@ -831,11 +832,10 @@ function startSyncHost(publish: (state: SyncState) => void): void {
   if (!desktopSync || !vaultPath) return;
   const setup = desktopSync;
   const root = vaultPath;
-  const store = new VaultStore(root);
+  const store = server?.store ?? new VaultStore(root);
   void (async () => {
     const material = await setup.keys.load();
     if (!material) return;
-    let binding;
     const host = createEngineHost({
       setup,
       keys: setup.keys,
@@ -843,11 +843,11 @@ function startSyncHost(publish: (state: SyncState) => void): void {
       author: { account: material.accountId, device: material.deviceId, deviceName: material.deviceName },
       accountId: material.accountId,
       syncDir: join(app.getPath("userData"), "sync"),
-      isOpen: (folder) => folder === root,
+      isOpen: (folder) => folder === vaultPath,
       onState: (state) => publish({ kind: "vault", ...state } as unknown as SyncState),
     });
     syncHost = host;
-    binding = await host.bindingFor(root);
+    const binding = await host.bindingFor(root);
     if (!binding || binding.accountId !== material.accountId) return;
     await host.run(binding);
   })().catch((error: unknown) => logLine(`sync-host: ${errorTag(error)}`));
@@ -908,7 +908,7 @@ function setUpSyncBridge(): void {
   installSyncBridge({
     appOrigin: () => (server ? new URL(server.url).origin : null),
     handlers: {
-      ...(desktopSync ? createC3Handlers({ setup: desktopSync, publish, ...(syncHost ? { host: syncHost } : {}), currentRoot: () => vaultPath }) : {}),
+      ...(desktopSync ? createC3Handlers({ setup: desktopSync, publish, host: () => syncHost, currentRoot: () => vaultPath }) : {}),
       ...(linkHandlers
         ? {
             "link.start": () => linkHandlers.start(),
@@ -1941,8 +1941,11 @@ if (mcpMode) {
     closing = true;
     void (async () => {
       // Save the last edits while the server still runs (#3t6v62cb).
-      await closeSyncHost();
-      const outcome = await settleBeforeExit("quit");
+      const outcome = await closeAfterSettle(
+        () => settleBeforeExit("quit"),
+        closeSyncHost,
+        (code) => logLine(code),
+      );
       if (outcome === "cancel") {
         closing = false;
         restartAfterQuit = false;

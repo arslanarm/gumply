@@ -297,11 +297,20 @@ describe("W1: engine host", () => {
   });
 
   it("publishes only public state, never key or token bytes", async () => {
+    const key = new Uint8Array(32).fill(0x5a);
     const seen: string[] = [];
-    const { host: engine } = host({ onState: (state: unknown) => seen.push(JSON.stringify(state)) });
+    const { host: engine } = host({
+      keys: { vaultKeysFor: async () => new Map([[1, key]]), setVaultKey: async () => undefined },
+      onState: (state: unknown) => seen.push(JSON.stringify(state)),
+    });
     await engine.run(binding);
     expect(seen.length).toBeGreaterThan(0);
+    const keyHex = Buffer.from(key).toString("hex");
+    const keyB64 = Buffer.from(key).toString("base64");
     for (const event of seen) {
+      expect(event).not.toContain(keyHex);
+      expect(event).not.toContain(keyB64);
+      expect(event).not.toContain("test-access-token");
       expect(event).not.toMatch(/vaultKey|accessToken|devicePrivate|pkcs8|wrapped/i);
     }
   });

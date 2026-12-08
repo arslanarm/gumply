@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isTrustedSyncSender, validateSyncCommand } from "../src/sync-bridge-core.js";
+import { createC3Handlers } from "../src/sync/bridge-handlers.js";
 
 describe("sync bridge command allowlist", () => {
   it("accepts the link commands and normalises the code", () => {
@@ -39,6 +40,27 @@ describe("sync bridge command allowlist", () => {
     expect(() => validateSyncCommand("sync.revokeDevice", { deviceId: "../x" })).toThrow();
     expect(() => validateSyncCommand("sync.revokeDevice", {})).toThrow();
     expect(() => validateSyncCommand("sync.listDevices", { x: 1 })).toThrow();
+  });
+});
+
+describe("C3 handlers resolve the host per call", () => {
+  it("works when the host appears after the handlers are built", async () => {
+    let host: any = null;
+    const calls: string[] = [];
+    const handlers = createC3Handlers({
+      setup: {} as never,
+      publish: () => undefined,
+      host: () => host,
+      currentRoot: () => "/vault",
+    });
+    host = {
+      bindingFor: async (root: string) => ({ localFolder: root, vaultId: "v", accountId: "a", bindingId: "b" }),
+      state: () => ({ vaultId: "v", state: "idle" }),
+      stop: async () => { calls.push("stop"); },
+    };
+    expect(await handlers["sync.brake.review"]!({})).toEqual({ vaultId: "v", state: "idle" });
+    expect(await handlers["sync.brake.stop"]!({})).toEqual({ ok: true });
+    expect(calls).toEqual(["stop"]);
   });
 });
 
