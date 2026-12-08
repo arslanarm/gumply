@@ -12,6 +12,7 @@ import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useT } from "../i18n/index.js";
 import { useNearViewport } from "./BoardEmbedView.js";
+import { EMBED_FRAME_ALLOW, EMBED_FRAME_REFERRER, EMBED_FRAME_SANDBOX, hostOf, nextEmbedToken, refusalKey, safeHref } from "../editor/web-embed/frame.js";
 import { isDesktopApp } from "../lib/desktop-app.js";
 import { reLinkedWebEmbed, resizedWebEmbed, type WebEmbedAttrs } from "../editor/web-embed/markdown.js";
 import { useWebEmbedsShown } from "../lib/web-embeds.js";
@@ -24,38 +25,17 @@ interface EmbedHandle {
 }
 
 const handles = new Map<string, EmbedHandle>();
-let counter = 0;
-
-function hostOf(src: string): string {
-  try {
-    return new URL(src).hostname;
-  } catch {
-    return src;
-  }
-}
-
-/** A link a card or the toolbar may open: `http(s)` only, never `javascript:` et al. */
-function safeHref(src: string): string | null {
-  try {
-    const url = new URL(src);
-    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
-  } catch {
-    return null;
-  }
-}
 
 function refusalText(
   t: (key: "webEmbed.localRefused" | "webEmbed.httpsOnly" | "webEmbed.refused") => string,
   refused: WebEmbedRefusal,
 ): string {
-  if (refused === "local") return t("webEmbed.localRefused");
-  if (refused === "https") return t("webEmbed.httpsOnly");
-  return t("webEmbed.refused");
+  return t(refusalKey(refused));
 }
 
 export function WebEmbedView({ node, editor, updateAttributes, getPos, selected }: NodeViewProps) {
   const t = useT();
-  const [token] = useState(() => `gumply-embed-${(counter += 1)}`);
+  const [token] = useState(nextEmbedToken);
   const [reloadKey, setReloadKey] = useState(0);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [draftHeight, setDraftHeight] = useState<number | null>(null);
@@ -348,9 +328,9 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
               name={token}
               src={src}
               title={t("webEmbed.title").replace("{host}", host)}
-              sandbox="allow-scripts allow-same-origin allow-forms"
-              allow="fullscreen"
-              referrerPolicy="strict-origin"
+              sandbox={EMBED_FRAME_SANDBOX}
+              allow={EMBED_FRAME_ALLOW}
+              referrerPolicy={EMBED_FRAME_REFERRER}
               loading="lazy"
               style={{ height: `${shownHeight}px` }}
             />

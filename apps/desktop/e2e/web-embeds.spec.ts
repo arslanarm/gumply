@@ -517,26 +517,73 @@ test('S6. an embed frame cannot read the clipboard (#vwvxk35x)', async () => {
 });
 
 
-test('10. a website page fills the area; the switch survives a relaunch; the file is unchanged', async () => {
+test('13. a website page: fills the area, cards, Esc, switch-off, relaunch, bytes', async () => {
   mkdirSync(vault, { recursive: true });
-  const file = join(vault, 'Site.md');
-  writeFileSync(file, '---\ngumply-web: https://site.web-embed.invalid/page\n---\nNotes body.\n');
+  const site = join(vault, 'Site.md');
+  const blocked = join(vault, 'Blocked.md');
+  writeFileSync(site, `---\ngumply-web: https://ok.gumply.test:${fixtures.port}/\n---\nNotes body.\n`);
+  writeFileSync(blocked, `---\ngumply-web: https://xfo.gumply.test:${fixtures.port}/\n---\nBlocked body.\n`);
 
   const page = await launch();
   await page.getByTestId('page-item-Site').click();
   const website = page.getByTestId('website-page');
   await expect(website).toBeVisible();
-  await expect(website.locator('iframe')).toHaveAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+  const frame = website.locator('iframe');
+  await expect(frame).toHaveAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+  await expect(frame).toHaveAttribute('name', /^gumply-embed-\d+$/);
+  await expect(page.frameLocator('.website-page iframe').locator('h1')).toHaveText('ok.gumply.test');
 
-  await website.getByRole('button', { name: 'Notes' }).click();
+  // It fills the page area (roughly the pane below the bar).
+  const pane = (await page.getByTestId('editor').boundingBox())!;
+  const box = (await frame.boundingBox())!;
+  expect(box.width).toBeGreaterThan(pane.width - 120);
+  expect(box.height).toBeGreaterThan(200);
+
+  const before = readFileSync(site, 'utf8');
+
+  // Esc from inside the frame leaves it: focus is back in the page's bar.
+  await page.frameLocator('.website-page iframe').locator('h1').click();
+  await app!.evaluate(({ BrowserWindow }) => {
+    const wc = BrowserWindow.getAllWindows()[0]!.webContents;
+    wc.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    wc.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+  });
+  await expect.poll(() => page.evaluate(() => document.activeElement?.closest('.website-page-bar') !== null)).toBe(true);
+
+  // Refused framing shows the card.
+  await page.getByTestId('page-item-Blocked').click();
+  await expect(page.getByTestId('website-page-card')).toContainText("can't be shown");
+
+  // With the embeds switch off, the fixture server gets no request.
+  await page.getByTestId('page-item-Site').click();
+  const requestsBefore = fixtures.requests;
+  await page.evaluate(() => {
+    localStorage.setItem('gumply:webEmbeds', 'off');
+    window.dispatchEvent(new Event('gumply:web-embeds'));
+  });
+  await page.getByTestId('page-item-Blocked').click();
+  await page.getByTestId('page-item-Site').click();
+  await expect(page.getByTestId('website-page-card')).toBeVisible();
+  await page.waitForTimeout(700);
+  expect(fixtures.requests).toBe(requestsBefore);
+
+  await page.evaluate(() => {
+    localStorage.setItem('gumply:webEmbeds', 'on');
+    window.dispatchEvent(new Event('gumply:web-embeds'));
+  });
+  await expect(page.frameLocator('.website-page iframe').locator('h1')).toHaveText('ok.gumply.test');
+
+  // Website -> Notes; the file's bytes are unchanged by the switch.
+  await page.getByTestId('website-page-mode-notes').click();
   await expect(page.getByTestId('editor-content')).toBeVisible();
-  const before = readFileSync(file, 'utf8');
+  expect(readFileSync(site, 'utf8')).toBe(before);
 
+  // The switch survives a relaunch.
   await app!.close();
   app = null;
   const again = await launch();
   await again.getByTestId('page-item-Site').click();
   await expect(again.getByTestId('editor-content')).toBeVisible();
   await expect(again.getByTestId('website-page')).toHaveCount(0);
-  expect(readFileSync(file, 'utf8')).toBe(before);
+  expect(readFileSync(site, 'utf8')).toBe(before);
 });

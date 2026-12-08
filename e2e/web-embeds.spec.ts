@@ -283,3 +283,51 @@ test('New website page creates gumply-web and the switch shows the notes', async
   expect(saved).toContain('Notes about the site.');
   void vault;
 });
+
+test('Show a website adds one gumply-web line and Show as normal restores the bytes', async ({ page, vault }) => {
+  void vault;
+  const original = '---\n# keep this comment\nstatus: Planning\n---\nBody text.\n';
+  const file = path.join(E2E_VAULT, 'Host.md');
+  await fs.writeFile(file, original);
+  await page.goto('/#/Host');
+  await expectPageTitle(page, 'Host');
+
+  await page.getByTestId('page-more-button').click();
+  await page.getByTestId('page-show-website').click();
+  const dialog = page.getByTestId('web-embed-url-dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.locator('input').fill('https://site.web-embed.invalid/x');
+  await dialog.locator('input').press('Enter');
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 15_000 });
+  const added = await fs.readFile(file, 'utf8');
+  expect(added).toBe(original.replace('---\n', '---\ngumply-web: https://site.web-embed.invalid/x\n'));
+
+  await page.getByTestId('page-more-button').click();
+  await page.getByTestId('page-show-normal').click();
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 15_000 });
+  expect(await fs.readFile(file, 'utf8')).toBe(original);
+});
+
+test('a website page exports the title, a link card and the notes, with no iframe', async ({ page, browser, vault }) => {
+  const content = '---\ngumply-web: https://site.web-embed.invalid/x\n---\nNotes for the export.\n';
+  await vault.seed([{ title: 'Export site', content }]);
+  await page.goto('/#/Export%20site');
+  await expectPageTitle(page, 'Export site');
+  await page.getByTestId('page-menu-button-Export site').click();
+  await page.getByTestId('export-html-Export site').click();
+  await expect(page.getByTestId('export-dialog')).toBeVisible();
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('export-confirm').click()]);
+  const target = test.info().outputPath('Export site page.html');
+  await download.saveAs(target);
+  const { context, viewer } = await openOffline(browser, target);
+  try {
+    await expect(viewer.locator('.export-title')).toHaveText('Export site');
+    const card = viewer.locator('.web-embed').first();
+    await expect(card).toContainText('site.web-embed.invalid');
+    await expect(card.locator('a')).toHaveAttribute('href', 'https://site.web-embed.invalid/x');
+    await expect(viewer.locator('.export-body')).toContainText('Notes for the export.');
+    await expect(viewer.locator('iframe')).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});

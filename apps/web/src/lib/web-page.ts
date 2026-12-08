@@ -37,7 +37,10 @@ export function setWebPageMode(pageId: string, mode: WebPageMode): void {
   window.dispatchEvent(new Event(EVENT));
 }
 
-/** The per-page Website | Notes switch (UI state, never in the vault). */
+/**
+ * The per-page Website | Notes switch (UI state, never in the vault).
+ * Accepted: the key is the page id, so a rename/move starts again at Website.
+ */
 export function useWebPageMode(pageId: string): [WebPageMode, (mode: WebPageMode) => void] {
   const [mode, setMode] = useState<WebPageMode>(() => webPageMode(pageId));
   useEffect(() => {
