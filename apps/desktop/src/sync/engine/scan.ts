@@ -20,6 +20,8 @@ export interface ScannedFile {
   scanAt: number;
   /** Absent when the hash was reused from the index (bytes were not read). */
   bytes?: Uint8Array;
+  /** A read disagreed with the scan hash: skip this file for the round. */
+  stale?: boolean;
 }
 
 export interface ScanCacheEntry {
@@ -75,7 +77,7 @@ export async function scanVault(
   root: string,
   cache: ReadonlyMap<string, ScanCacheEntry> = new Map(),
   now = Date.now(),
-  readBytes: (path: string) => Promise<Buffer> = readFile,
+  readBytes: (path: string) => Promise<Uint8Array> = readFile,
 ): Promise<ScanResult> {
   const files: ScannedFile[] = [];
   const folders = new Set<string>();

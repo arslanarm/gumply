@@ -164,6 +164,21 @@ describe("E7 sync loop against the real sync-api", () => {
     expect(outcome.uploaded).toBe(1);
   });
 
+  it("reads each changed file once; a different second read never reaches the commit", async () => {
+    const fs = await import("node:fs/promises");
+    let reads = 0;
+    const a = await device("A", { "Plan.md": "one\n" }, undefined, {
+      readFile: async (path: string) => {
+        reads += 1;
+        if (reads > 1) return new Uint8Array(Buffer.from("different\n"));
+        return new Uint8Array(await fs.readFile(path));
+      },
+    });
+    const outcome = await a.sync.run();
+    expect(outcome.uploaded).toBe(1);
+    expect(reads).toBe(1);
+  });
+
   it("keeps sync state out of the vault", async () => {
     const a = await device("A", { "Plan.md": "one\n" });
     await a.sync.run();
@@ -476,6 +491,21 @@ describe("E7 empty folders", () => {
     if (pending.pending) await a.sync.continuePending();
     await b.sync.run();
     await expect((await import("node:fs/promises")).stat(join(b.root, "Empty"))).rejects.toThrow();
+  });
+
+  it("removes the empty source folder after A deletes a folder with files", async () => {
+    const files: Record<string, string> = {};
+    for (const name of ["a", "b", "c"]) files[`Projects/${name}.md`] = `${name}\n`;
+    const a = await device("A", files);
+    const b = await device("B", files);
+    await a.sync.run();
+    await b.sync.run();
+    await (await import("node:fs/promises")).rm(join(a.root, "Projects"), { recursive: true });
+    await a.sync.run();
+    await b.sync.run();
+    for (const device of [a, b]) {
+      await expect((await import("node:fs/promises")).stat(join(device.root, "Projects"))).rejects.toThrow();
+    }
   });
 
   it("B keeps an empty folder that became non-empty when A deletes it", async () => {

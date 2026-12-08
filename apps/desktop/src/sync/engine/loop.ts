@@ -53,6 +53,8 @@ export interface LoopParams {
   log?: (event: string) => void;
   snapshotEveryCommits?: number;
   snapshotEveryBytes?: number;
+  /** Test seam (and an OS-specific reader): path → exact bytes. */
+  readFile?: (path: string) => Promise<Uint8Array>;
 }
 
 export interface RoundOutcome {
@@ -135,18 +137,29 @@ function sha(bytes: Uint8Array): string {
 }
 
 async function isGumplyLocal(params: LoopParams, file: ScannedFile, action: "replace" | "move"): Promise<boolean> {
-  const bytes = await bytesOf(params.root, file);
+  const bytes = await bytesOf(params, file);
   return bytes !== null && params.store.isGumplysBytes(file.path, params.store.contentHash(bytes), action);
 }
 
-async function bytesOf(root: string, file: ScannedFile): Promise<Uint8Array | null> {
+/** Read a scanned file at most once per round; a hash mismatch marks it stale. */
+export async function readScannedBytes(
+  root: string,
+  file: ScannedFile,
+  read: (path: string) => Promise<Uint8Array> = (path) => readFile(path).then((bytes) => new Uint8Array(bytes)),
+): Promise<Uint8Array | null> {
   if (file.bytes) return file.bytes;
-  const bytes = new Uint8Array(await readFile(join(root, file.path)));
-  // The file changed after the scan: skip it this round, never put a hash
-  // that does not match the bytes.
-  if (sha(bytes) !== file.hash) return null;
+  if (file.stale) return null;
+  const bytes = await read(join(root, file.path));
+  if (sha(bytes) !== file.hash) {
+    file.stale = true;
+    return null;
+  }
   file.bytes = bytes;
   return bytes;
+}
+
+async function bytesOf(params: LoopParams, file: ScannedFile): Promise<Uint8Array | null> {
+  return readScannedBytes(params.root, file, params.readFile);
 }
 
 async function readBlob(remote: Remote, vaultId: string, entry: ManifestEntry, keys: ReadonlyMap<number, Uint8Array>): Promise<Uint8Array> {
@@ -335,7 +348,7 @@ export class VaultSync {
         cache.set(row.localPath, { size: row.scanSize, mtimeMs: row.scanMtimeMs, ctimeMs: row.scanCtimeMs, ino: row.scanIno, hash: row.scanHash, scanAt: row.scanAt });
       }
     }
-    const scan = await scanVault(params.root, cache);
+    const scan = await scanVault(params.root, cache, Date.now(), params.readFile);
     const scanned = scan.files;
     const scannedByPath = new Map(scanned.map((file) => [file.path, file]));
     const used = new Set<string>();
@@ -502,6 +515,7 @@ export class VaultSync {
     const baseCache = new BaseCache(join(params.bindingDir, "base"));
     const outgoing: Array<{ change: Change; bytes?: Uint8Array; base: string | null; row?: IndexRow; file?: ScannedFile; byGumply: boolean }> = [];
     const notes: SyncNote[] = [];
+    const moveSourceFolders = new Set<string>();
     const conflictCopies: string[] = [];
     const backups: string[] = [];
     const mergedById = new Map<string, Uint8Array>();
@@ -515,7 +529,7 @@ export class VaultSync {
       let localBytes = local?.file.bytes;
       const bytesNow = async (): Promise<Uint8Array | undefined> => {
         if (!local) return undefined;
-        if (!localBytes) localBytes = (await bytesOf(params.root, local.file)) ?? undefined;
+        if (!localBytes) localBytes = (await bytesOf(params, local.file)) ?? undefined;
         return localBytes;
       };
       const remote = manifest.files.get(id);
@@ -536,6 +550,10 @@ export class VaultSync {
               mergedById.set(id, result.bytes);
             }
           }
+        }
+        if ((action.action === "apply-move" || action.action === "apply-delete") && local) {
+          const parent = local.file.path.includes("/") ? local.file.path.slice(0, local.file.path.lastIndexOf("/")) : "";
+          if (parent) moveSourceFolders.add(parent);
         }
         const result = await applyDecision(port, action, {
           fileId: id,
@@ -576,12 +594,12 @@ export class VaultSync {
           outgoing.push({ change: await putChange(params, file, id, remote.hash), bytes: merged, base: remote.hash, row, file, byGumply: true });
         }
         if (localFile && remote && ((action.action === "conflict-copy") || (action.action === "merge" && merged === undefined && ["page", "board", "base", "file"].includes(remote.kind)))) {
-          const bytes = await bytesOf(params.root, localFile);
+          const bytes = await bytesOf(params, localFile);
           if (bytes === null) continue;
           outgoing.push({ change: await putChange(params, localFile, id, remote.hash), bytes, base: remote.hash, row, file: localFile, byGumply: true });
         }
         if (action.action === "keep-local-new-id" && localFile) {
-          const bytes = await bytesOf(params.root, localFile);
+          const bytes = await bytesOf(params, localFile);
           if (bytes === null) continue;
           outgoing.push({ change: await putChange(params, localFile, newFileId(), null), bytes, base: null, file: localFile, byGumply: true });
         }
@@ -595,7 +613,7 @@ export class VaultSync {
         if (uploadAction.action === "upload-move") {
           outgoing.push({ change: { op: "move", fileId: id, path: uploadAction.path }, base, row, file, byGumply: true });
         } else {
-          const bytes = await bytesOf(params.root, file);
+          const bytes = await bytesOf(params, file);
           if (bytes === null) continue;
           outgoing.push({ change: await putChange(params, file, id, base), bytes, base, row, file, byGumply: await isGumplyLocal(params, file, "replace") });
         }
@@ -614,6 +632,23 @@ export class VaultSync {
 
     // §7.4: the file and History first, then the index; save the applies
     // before the upload so a failed POST cannot repeat a conflict copy.
+    // An incoming move/delete can leave its source folder empty; remove it
+    // unless it was an explicit empty folder or created this round.
+    for (const folder of [...moveSourceFolders].sort((a, b) => b.length - a.length)) {
+      let current: string = folder;
+      while (current) {
+        if (baseFolders.has(current) || mkdirs.includes(current)) break;
+        try {
+          await port.rmdir(current);
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code !== "ENOTEMPTY" && code !== "ENOENT") throw error;
+          break;
+        }
+        current = current.includes("/") ? current.slice(0, current.lastIndexOf("/")) : "";
+      }
+    }
+
     index = withScan(index, scanned);
     await saveIndex(indexFile(params.bindingDir), index);
 
@@ -637,7 +672,7 @@ export class VaultSync {
           readBlob: async (change) => {
             const item = outgoing.find((entry) => "fileId" in entry.change && entry.change.fileId === change.fileId);
             if (!item?.file) throw new EngineError("missing_local_bytes");
-            const bytes = await bytesOf(params.root, item.file);
+            const bytes = await bytesOf(params, item.file);
             if (bytes === null) throw new EngineError("scan_changed");
             return bytes;
           },
@@ -728,7 +763,7 @@ function localFileNeedsUpload(actions: ReturnType<typeof decide>): boolean {
 }
 
 async function putChange(params: LoopParams, file: ScannedFile, fileId: string, base: string | null): Promise<Extract<Change, { op: "put" }>> {
-  const bytes = await bytesOf(params.root, file);
+  const bytes = await bytesOf(params, file);
   if (bytes === null) throw new EngineError("scan_changed");
   return {
     op: "put",
