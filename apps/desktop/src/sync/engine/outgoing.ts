@@ -46,6 +46,8 @@ export interface UploadRoundResult {
   tooLarge: string[];
   /** Local file moves the caller must perform before/after the POST. */
   renamed: Rename[];
+  /** A crash-left commit was accepted; E7 must re-pull and re-decide. */
+  drained?: boolean;
 }
 
 function codeOf(error: unknown): string | null {
@@ -85,7 +87,9 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
           await sleep(Math.min(5_000, 100 * 2 ** attempt));
           continue;
         }
-        if (status === 409 && code === "stale") {
+        if (status === 409 && (code === "stale" || code === "missing_blob")) {
+          // A missing blob means this pending frame can never be accepted (its
+          // blob was GC'd or the epoch moved); drop it and let the round re-decide.
           await clearOutbox(params.outboxFile);
           return "stale";
         }
@@ -108,10 +112,15 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
   if (pending) {
     const frame = new Uint8Array(Buffer.from(pending.frame, "base64"));
     const outcome = await sendEntry(pending, frame);
-    if (outcome === "accepted") {
+    if (outcome === "accepted" && pending.seq >= params.seq) {
+      // The caller's manifest did not include this commit: adopt it, then make
+      // E7 re-pull and re-decide instead of building against a stale base.
       seq = pending.seq + 1;
       prev = await frameHash(frame);
+      return { seq, prev, commits: 0, uploadedBlobs: 0, tooLarge, renamed: [], drained: true };
     }
+    // An older pending entry that is accepted now means the caller is ahead;
+    // keep its seq/prev and never rewind them.
   }
 
   const named = resolveNameClashes(params.changes, params.existingPaths, params.author.deviceName, now());
@@ -206,7 +215,10 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
           for (const change of parts[index]!.changes) {
             if (change.op !== "put" || !entry.blobIds.includes(change.blobId)) continue;
             const bytes = await params.readBlob(change);
-            if (change.epoch !== params.epoch) throw new EngineError("stale_epoch");
+            if (change.epoch !== params.epoch) {
+              await clearOutbox(params.outboxFile);
+              throw new EngineError("stale_epoch");
+            }
             const container = await encryptBlob({
               vaultKey: params.vaultKey,
               epoch: change.epoch,

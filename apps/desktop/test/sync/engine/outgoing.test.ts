@@ -3,13 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { computeBlobId, decryptCommit } from "@gumply/sync-crypto";
+import { computeBlobId, decryptCommit, encryptCommit, frameHash } from "@gumply/sync-crypto";
 import type { SyncDatabase } from "../../../../sync-api/src/database.js";
 import { migrate } from "../../../../sync-api/src/migrate.js";
 import { startSyncApi, type RunningSyncApi } from "../../../../sync-api/src/start.js";
 import { asSqlDatabase } from "../../../../sync-api/test/support/pglite.js";
 import { SyncApiError } from "../../../src/sync/client.js";
 import { buildCommit, addsBlobs } from "../../../src/sync/engine/commit.js";
+import { loadOutbox, newClientCommitId, saveOutbox } from "../../../src/sync/engine/outbox.js";
 import { conflictCopyName, resolveNameClashes } from "../../../src/sync/engine/names.js";
 import { maybeWriteSnapshot, uploadRound } from "../../../src/sync/engine/outgoing.js";
 import { createHttpRemote } from "../../../src/sync/engine/remote.js";
@@ -234,7 +235,17 @@ describe("outgoing commits against the real API", () => {
       changes: [changeB],
       readBlob: async () => secondBytes,
     });
-    expect(second.commits).toBe(1);
+    expect(second.commits).toBe(0);
+    expect(second.drained).toBe(true);
+    const third = await uploadRound({
+      ...common,
+      remote: remote(),
+      seq: second.seq,
+      prev: second.prev,
+      changes: [changeB],
+      readBlob: async () => secondBytes,
+    });
+    expect(third.commits).toBe(1);
     const rows = await db.query<{ seq: string; epoch: number; frame: Buffer }>(
       "select seq, epoch, frame from vault_commits where vault_id = $1 order by seq",
       [vaultId],
@@ -284,6 +295,183 @@ describe("outgoing commits against the real API", () => {
     } as never);
     const commit = JSON.parse(Buffer.from(plaintext).toString("utf8")) as { changes: Array<{ path: string }> };
     expect(commit.changes[0]!.path).toBe(renamedTo);
+  });
+
+  it("does not rewind seq/prev when a pending entry is older than the caller", async () => {
+    const bytes = new TextEncoder().encode("A1");
+    const first = await uploadRound({
+      remote: remote(),
+      vaultId,
+      epoch: 1,
+      vaultKey,
+      seq: 1,
+      prev: null,
+      author,
+      intent: { kind: "initial" },
+      changes: [await putChange("f1", "a1.txt", bytes)],
+      outboxFile: outbox,
+      readBlob: async () => bytes,
+      existingPaths: new Map(),
+    });
+    const manual = async (seq: number, prev: string | null, fileId: string, path: string) => {
+      const plaintext = new TextEncoder().encode(
+        JSON.stringify(
+          buildCommit({
+            seq,
+            prev,
+            author,
+            at: new Date().toISOString(),
+            intent: { kind: "edit" },
+            changes: [
+              { op: "put", fileId, path, kind: "file", hash: "0".repeat(64), size: 1, blobId: "bMANUAL".padEnd(44, "a"), epoch: 1, base: null },
+            ],
+          }),
+        ),
+      );
+      const frame = await encryptCommit({ vaultKey, epoch: 1, vaultId, seq, plaintext });
+      return { frame, hash: await frameHash(frame), plaintext };
+    };
+    const second = await manual(2, first.prev, "f2", "manual.txt");
+    const acceptedTwo = newClientCommitId();
+    await saveOutbox(outbox, {
+      seq: 2,
+      epoch: 1,
+      clientCommitId: acceptedTwo,
+      plaintext: Buffer.from(second.plaintext).toString("base64"),
+      frame: Buffer.from(second.frame).toString("base64"),
+      blobIds: [],
+    });
+    await remote().postCommit(vaultId, {
+      seq: 2,
+      epoch: 1,
+      clientCommitId: acceptedTwo,
+      addsBlobs: [],
+      frame: second.frame,
+    });
+    // This outbox entry is not what the server stored under that id, so save
+    // the accepted id separately by re-reading the row is unnecessary: the
+    // drain in the call below uses the saved id and gets the first result.
+    const third = await manual(3, second.hash, "f3", "third.txt");
+    await remote().postCommit(vaultId, { seq: 3, epoch: 1, clientCommitId: "accepted-three", addsBlobs: [], frame: third.frame });
+
+    const bBytes = new TextEncoder().encode("B");
+    const result = await uploadRound({
+      remote: remote(),
+      vaultId,
+      epoch: 1,
+      vaultKey,
+      seq: 4,
+      prev: third.hash,
+      author,
+      intent: { kind: "edit" },
+      changes: [await putChange("f4", "b.txt", bBytes)],
+      outboxFile: outbox,
+      readBlob: async () => bBytes,
+      existingPaths: new Map(),
+    });
+    expect(result.commits).toBe(1);
+    expect(result.seq).toBe(5);
+    const row = await db.query<{ frame: Buffer; epoch: number }>("select frame, epoch from vault_commits where vault_id = $1 and seq = 4", [vaultId]);
+    const plaintext = await decryptCommit({ vaultKey, epoch: row.rows[0]!.epoch, vaultId, seq: 4, frame: row.rows[0]!.frame } as never);
+    const commit = JSON.parse(Buffer.from(plaintext).toString("utf8")) as { prev: string };
+    expect(commit.prev).toBe(third.hash);
+  });
+
+  it("clears a pending outbox whose blob is gone and commits the new round", async () => {
+    const ghost = new TextEncoder().encode(
+      JSON.stringify(
+        buildCommit({
+          seq: 1,
+          prev: null,
+          author,
+          at: new Date().toISOString(),
+          intent: { kind: "edit" },
+          changes: [
+            { op: "put", fileId: "ghost", path: "ghost.txt", kind: "file", hash: "0".repeat(64), size: 1, blobId: "bGHOST".padEnd(44, "a"), epoch: 1, base: null },
+          ],
+        }),
+      ),
+    );
+    const ghostFrame = await encryptCommit({ vaultKey, epoch: 1, vaultId, seq: 1, plaintext: ghost });
+    await saveOutbox(outbox, {
+      seq: 1,
+      epoch: 1,
+      clientCommitId: newClientCommitId(),
+      plaintext: Buffer.from(ghost).toString("base64"),
+      frame: Buffer.from(ghostFrame).toString("base64"),
+      blobIds: ["bGHOST".padEnd(44, "a")],
+    });
+    const bytes = new TextEncoder().encode("real");
+    const result = await uploadRound({
+      remote: remote(),
+      vaultId,
+      epoch: 1,
+      vaultKey,
+      seq: 1,
+      prev: null,
+      author,
+      intent: { kind: "initial" },
+      changes: [await putChange("f1", "real.txt", bytes)],
+      outboxFile: outbox,
+      readBlob: async () => bytes,
+      existingPaths: new Map(),
+    });
+    expect(result.commits).toBe(1);
+    expect(await loadOutbox(outbox)).toBeNull();
+    const rows = await db.query<{ count: string }>("select count(*)::text as count from vault_commits where vault_id = $1", [vaultId]);
+    expect(rows.rows[0]!.count).toBe("1");
+  });
+
+  it("re-uploads an old-epoch blob under the current epoch with a new id", async () => {
+    const bytes = new TextEncoder().encode("epoch");
+    const oldKey = new Uint8Array(32).fill(9);
+    const newKey = vaultKey;
+    const oldBlobId = await computeBlobId(oldKey, vaultId, bytes);
+    const newBlobId = await computeBlobId(newKey, vaultId, bytes);
+    expect(newBlobId).not.toBe(oldBlobId);
+    await db.query("update vaults set current_key_epoch = 2 where id = $1", [vaultId]);
+    const result = await uploadRound({
+      remote: remote(),
+      vaultId,
+      epoch: 2,
+      vaultKey: newKey,
+      seq: 1,
+      prev: null,
+      author,
+      intent: { kind: "initial" },
+      changes: [
+        { op: "put", fileId: "f1", path: "epoch.txt", kind: "file", hash: "0".repeat(64), size: bytes.length, blobId: oldBlobId, epoch: 1, base: null },
+      ],
+      outboxFile: outbox,
+      readBlob: async () => bytes,
+      existingPaths: new Map(),
+    });
+    expect(result.commits).toBe(1);
+    const row = await db.query<{ adds_blobs: string[] }>("select adds_blobs from vault_commits where vault_id = $1", [vaultId]);
+    expect(row.rows[0]!.adds_blobs).toEqual([newBlobId]);
+  });
+
+  it("logs and skips a corrupt outbox, then commits the round", async () => {
+    await import("node:fs/promises").then(({ writeFile }) => writeFile(outbox, "not json"));
+    const logs: string[] = [];
+    const bytes = new TextEncoder().encode("after corrupt");
+    const result = await uploadRound({
+      remote: remote(),
+      vaultId,
+      epoch: 1,
+      vaultKey,
+      seq: 1,
+      prev: null,
+      author,
+      intent: { kind: "initial" },
+      changes: [await putChange("f1", "ok.txt", bytes)],
+      outboxFile: outbox,
+      readBlob: async () => bytes,
+      existingPaths: new Map(),
+      log: (event) => logs.push(event),
+    });
+    expect(logs).toEqual(["outbox_unreadable"]);
+    expect(result.commits).toBe(1);
   });
 
   it("refuses a stale base and a stale epoch", async () => {
