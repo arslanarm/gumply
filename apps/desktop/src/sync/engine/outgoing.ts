@@ -38,6 +38,7 @@ export interface UploadRoundParams {
   log?: (event: string) => void;
   /** W-8: stop between upload commits; the outbox keeps the next one. */
   shouldStop?: () => boolean;
+  onProgress?: (done: number, total: number) => void;
 }
 
 export interface UploadRoundResult {
@@ -215,6 +216,7 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
           frame,
         });
         committedParts += 1;
+        params.onProgress?.(committedParts, parts.length);
         break;
       } catch (error) {
         const code = codeOf(error);

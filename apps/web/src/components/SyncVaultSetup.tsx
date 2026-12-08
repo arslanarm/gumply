@@ -3,9 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import { syncBridge, syncCommand } from "../lib/sync-bridge.js";
 import { startupVaultPath } from "../lib/ui-state.js";
 import { useT } from "../i18n/index.js";
-import { canChoose } from "../lib/sync-vault-flow.js";
+import { canChoose, createVaultFlow } from "../lib/sync-vault-flow.js";
 
-interface Detection { tool: string; level: "block" | "warn"; at: string }
+interface Detection { tool: string; level: "block" | "warn"; at?: string }
 interface VaultFact { vaultId: string; readable: boolean; deviceName?: string; createdAt?: string; fileCount?: number }
 interface Preview { previewId: string; summary: string; files?: string[] }
 
@@ -22,11 +22,13 @@ export function SyncVaultSetup() {
   const [showFiles, setShowFiles] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const confirming = useRef(false);
+  const selectedVault = useRef<string | null>(null);
+  const flow = useRef(createVaultFlow((command, args) => syncCommand(command, args), root));
   useEffect(() => {
     const bridge = syncBridge();
     if (!bridge) return;
     return bridge.onState((next) => {
-      if (next.kind === "vault" && "progress" in next && next.progress) {
+      if (next.kind === "vault" && "vaultId" in next && next.vaultId === selectedVault.current && "progress" in next && next.progress) {
         setProgress(next.progress as { done: number; total: number });
       }
     });
@@ -40,7 +42,7 @@ export function SyncVaultSetup() {
   const detect = async () => {
     setError(null);
     try {
-      const found = await syncCommand<Detection | null>("sync.vault.detect", { root });
+      const found = await flow.current.detect();
       setDetection(found ?? "none");
       if (!found) setChoice("choose");
     } catch (failure) {
@@ -52,7 +54,8 @@ export function SyncVaultSetup() {
     setPending(true);
     setError(null);
     try {
-      await syncCommand("sync.vault.turnOn", { root, confirmNotSynced: notSynced });
+      const created = await flow.current.turnOn(notSynced) as { binding?: { vaultId?: string } };
+      selectedVault.current = created.binding?.vaultId ?? null;
       setChoice("new");
     } catch (failure) {
       const code = (failure as { code?: string }).code;
@@ -72,7 +75,7 @@ export function SyncVaultSetup() {
     setChoice("link");
     setError(null);
     try {
-      const list = await syncCommand<VaultFact[]>("sync.vault.list");
+      const list = await flow.current.list();
       setVaults(list);
     } catch (failure) {
       fail(failure);
@@ -80,9 +83,10 @@ export function SyncVaultSetup() {
   };
 
   const openPreview = async (vaultId: string) => {
+    selectedVault.current = vaultId;
     setError(null);
     try {
-      setPreview(await syncCommand<Preview>("sync.vault.previewLink", { root, vaultId, confirmNotSynced: notSynced }));
+      setPreview(await flow.current.preview(vaultId, notSynced));
     } catch (failure) {
       fail(failure);
     }
@@ -94,7 +98,7 @@ export function SyncVaultSetup() {
     setPending(true);
     setError(null);
     try {
-      await syncCommand("sync.vault.confirmLink", { previewId: preview.previewId });
+      await flow.current.confirm();
       setPreview(null);
     } catch (failure) {
       fail(failure);
@@ -181,7 +185,7 @@ export function SyncVaultSetup() {
           <button type="button" className="button-primary" data-testid="sync-vault-continue" disabled={pending} onClick={() => void confirm()}>
             {t("settings.sync.vault.continue")}
           </button>
-          <button type="button" className="button-secondary" data-testid="sync-vault-cancel" onClick={() => setPreview(null)}>
+          <button type="button" className="button-secondary" data-testid="sync-vault-cancel" onClick={() => { flow.current.cancel(); setPreview(null); }}>
             {t("settings.sync.vault.cancel")}
           </button>
         </div>

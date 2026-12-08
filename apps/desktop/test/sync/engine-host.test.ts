@@ -220,6 +220,33 @@ describe("W1: engine host", () => {
     expect(engine.state("v")?.error).toBe("not_allowlisted");
   });
 
+  it("publishes increasing upload progress up to the total", async () => {
+    const seen: Array<{ done: number; total: number }> = [];
+    const { host: engine } = host({
+      runRound: async (params: { onProgress?: (done: number, total: number) => void }) => {
+        params.onProgress?.(1, 3);
+        params.onProgress?.(2, 3);
+        params.onProgress?.(3, 3);
+        return outcome();
+      },
+    });
+    const all: Array<{ done: number; total: number }> = [];
+    const original = engine;
+    void seen; void original;
+    const engine2 = host({
+      onState: (state: { progress?: { done: number; total: number } }) => { if (state.progress) all.push(state.progress); },
+      runRound: async (params: { onProgress?: (done: number, total: number) => void }) => {
+        params.onProgress?.(1, 3);
+        params.onProgress?.(2, 3);
+        params.onProgress?.(3, 3);
+        return outcome();
+      },
+    });
+    await engine2.host.run(binding);
+    expect(all.map((item) => item.done)).toEqual([1, 2, 3]);
+    expect(all.at(-1)).toEqual({ done: 3, total: 3 });
+  });
+
   it("stopForAuth publishes signed_out and stops the vault", async () => {
     let rounds = 0;
     const { host: engine, states } = host({ runRound: async () => { rounds += 1; return outcome(); } });

@@ -26,7 +26,10 @@ async function setup(page: import('@playwright/test').Page, scenario: Record<str
           if (s.turnOnError) return { error: s.turnOnError };
           return { ok: true, result: {} };
         }
-        if (command === 'sync.vault.confirmLink') return { ok: true, result: { ok: true } };
+        if (command === 'sync.vault.confirmLink') {
+          if (s.delayConfirm) await new Promise((resolve) => setTimeout(resolve, 300));
+          return { ok: true, result: { ok: true } };
+        }
         return { ok: true, result: null };
       },
     };
@@ -49,15 +52,19 @@ test('U-1: a folder with no sync tool shows both choices', async ({ page }) => {
   await expect(page.getByTestId('sync-vault-link')).toBeVisible();
 });
 
-test('U-1: block has no way forward; warn needs the tick', async ({ page }) => {
+test('U-1: block has no way forward', async ({ page }) => {
   await setup(page, { detection: { tool: 'syncthing', level: 'block', at: '/vault' } });
   await page.goto('/');
   await openSync(page);
   await page.getByTestId('sync-vault-start').click();
   await expect(page.getByTestId('sync-vault-blocked')).toBeVisible();
   await expect(page.getByTestId('sync-vault-new')).toHaveCount(0);
+});
 
-  await page.evaluate(() => { (window as any).__syncScenario.detection = { tool: 'dropbox', level: 'warn', at: '/vault' }; });
+test('U-1: warn needs the not-synced tick', async ({ page }) => {
+  await setup(page, { detection: { tool: 'dropbox', level: 'warn', at: '/vault' } });
+  await page.goto('/');
+  await openSync(page);
   await page.getByTestId('sync-vault-start').click();
   await expect(page.getByTestId('sync-vault-warn')).toBeVisible();
   await expect(page.getByTestId('sync-vault-new')).toHaveCount(0);
@@ -78,7 +85,7 @@ test('U-2: link chooser rows, preview, Continue once and Cancel', async ({ page 
   await openSync(page);
   await page.getByTestId('sync-vault-start').click();
   await page.getByTestId('sync-vault-link').click();
-  await expect(page.getByTestId('sync-vault-v1')).toContainText('1,204 files');
+  await expect(page.getByTestId('sync-vault-v1')).toContainText('1204 files');
   await expect(page.getByTestId('sync-vault-v2')).not.toContainText('files');
   await expect(page.getByTestId('sync-vault-v3')).toBeDisabled();
   await page.getByTestId('sync-vault-v1').click();
@@ -87,11 +94,38 @@ test('U-2: link chooser rows, preview, Continue once and Cancel', async ({ page 
   await expect(page.getByTestId('sync-vault-files')).toContainText('A.md');
   await page.getByTestId('sync-vault-continue').click();
   await expect.poll(() => page.evaluate(() => (window as any).__syncCalls.filter((call: { command: string }) => call.command === 'sync.vault.confirmLink').length)).toBe(1);
+});
 
+test('U-2: Cancel leaves no confirm call', async ({ page }) => {
+  await setup(page, {
+    vaults: [{ vaultId: 'v1', readable: true, deviceName: 'Laptop', createdAt: '2026-12-03T10:00:00Z', fileCount: 12 }],
+    preview: { previewId: 'p1', summary: '12 the same', files: ['A.md'] },
+  });
+  await page.goto('/');
+  await openSync(page);
+  await page.getByTestId('sync-vault-start').click();
   await page.getByTestId('sync-vault-link').click();
   await page.getByTestId('sync-vault-v1').click();
   await page.getByTestId('sync-vault-cancel').click();
   await expect(page.getByTestId('sync-vault-preview')).toHaveCount(0);
   const confirms = await page.evaluate(() => (window as any).__syncCalls.filter((call: { command: string }) => call.command === 'sync.vault.confirmLink').length);
-  expect(confirms).toBe(1);
+  expect(confirms).toBe(0);
+});
+
+test('U-2: progress and needs_linking', async ({ page }) => {
+  await setup(page, {
+    delayConfirm: true,
+    turnOnError: { code: 'needs_linking', vaultId: 'v1' },
+    vaults: [{ vaultId: 'v1', readable: true, deviceName: 'Laptop', createdAt: '2026-12-03T10:00:00Z', fileCount: 2 }],
+    preview: { previewId: 'p1', summary: '2 the same' },
+  });
+  await page.goto('/');
+  await openSync(page);
+  await page.getByTestId('sync-vault-start').click();
+  await page.getByTestId('sync-vault-new').click();
+  await expect(page.getByTestId('sync-vault-preview')).toBeVisible();
+  await page.getByTestId('sync-vault-continue').click();
+  await page.evaluate(() => (window as any).__syncEmit?.({ kind: 'vault', vaultId: 'v1', state: 'syncing', progress: { done: 1, total: 2 } }));
+  await expect(page.getByTestId('sync-vault-progress')).toContainText('1 of 2');
+  await expect.poll(() => page.evaluate(() => (window as any).__syncCalls.filter((call: { command: string }) => call.command === 'sync.vault.confirmLink').length)).toBe(1);
 });

@@ -59,6 +59,8 @@ export interface LoopParams {
   shouldStop?: () => boolean;
   /** Test seam: shrink the commit split. */
   maxCommitBytes?: number;
+  /** U1: upload commit parts done / total. */
+  onProgress?: (done: number, total: number) => void;
   /** When set, a successful round clears this binding's pending flag. */
   syncDir?: string;
   bindingId?: string;
@@ -846,6 +848,7 @@ export class VaultSync {
           log: params.log,
           ...(params.shouldStop ? { shouldStop: params.shouldStop } : {}),
           ...(params.maxCommitBytes ? { maxCommitBytes: params.maxCommitBytes } : {}),
+          ...(params.onProgress ? { onProgress: params.onProgress } : {}),
         })
       : { seq: pulled.head?.seq ?? 0, prev: pulled.head?.frameHash ?? null, commits: 0, uploadedBlobs: 0, tooLarge: [] as string[], renamed: [], plaintextBytes: 0, committedChanges: [] as Change[] };
 

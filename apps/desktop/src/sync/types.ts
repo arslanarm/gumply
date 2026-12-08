@@ -45,6 +45,7 @@ export interface SyncVaultState {
   state: "off" | "pending" | "syncing" | "idle" | "paused" | "brake" | "offline" | "error";
   lastSyncedAt?: string;
   error?: string;
+  progress?: { done: number; total: number };
 }
 
 export interface SyncLinkState {

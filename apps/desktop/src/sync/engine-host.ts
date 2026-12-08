@@ -30,6 +30,7 @@ export interface HostState {
   conflictCopies?: string[];
   backups?: string[];
   tooLarge?: string[];
+  progress?: { done: number; total: number };
 }
 
 export interface EngineHostDeps {
@@ -147,6 +148,7 @@ export class SyncEngineHost {
       epoch,
       author: this.deps.author,
       shouldStop: () => this.locks.get(binding.vaultId)?.stopped === "closed",
+      onProgress: (done, total) => this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "syncing", progress: { done, total } }),
       ...(this.deps.now ? { now: this.deps.now } : {}),
     };
   }
