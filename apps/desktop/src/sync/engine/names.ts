@@ -57,10 +57,11 @@ export function resolveNameClashes(
     if (clash) {
       let candidate = conflictCopyName(original, deviceName, now, usedNames);
       while (used.has(fold(candidate))) {
-        usedNames.push(candidate);
+        // conflictCopyName compares base names; never push the folder with it.
+        usedNames.push(candidate.slice(candidate.lastIndexOf("/") + 1));
         candidate = conflictCopyName(original, deviceName, now, usedNames);
       }
-      usedNames.push(candidate);
+      usedNames.push(candidate.slice(candidate.lastIndexOf("/") + 1));
       path = candidate;
       if (ownId) renamed.push({ fileId: ownId, from: original, to: path });
     }
