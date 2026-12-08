@@ -15,7 +15,7 @@ import {
   openBlob,
 } from "@gumply/sync-crypto";
 import { EngineError, type Change, type CommitIntent, type CommitPlaintext, type FileKind, type Manifest, type ManifestEntry, type StoredHead } from "./types.js";
-import { decide, type BaseVersion, type LocalVersion } from "./decide.js";
+import { decide, isTrashPath, type BaseVersion, type LocalVersion } from "./decide.js";
 import { applyDecision, type ApplyResult, type SyncNote, type SyncVaultPort } from "./apply.js";
 import { createVaultStoreSyncPort } from "./vault-store-port.js";
 import { assessRound, pendingState, resume, stopRound, type BrakeRound, type BrakeState, type OutgoingChange, type PendingBrakeRound } from "./brake.js";
@@ -284,6 +284,11 @@ function manifestBase(index: LocalIndexData): Manifest {
     });
   }
   return { files, folders: new Set(index.folders ?? []) };
+}
+
+/** The note is for a delete that was undone, not a page still in Trash. */
+export function cameBackApplies(oldPath: string | undefined, remotePath: string): boolean {
+  return oldPath !== undefined && isTrashPath(oldPath) && !isTrashPath(remotePath);
 }
 
 /** Optional `revives` on a put: old commits have none; a bad one is malformed. */
@@ -618,11 +623,11 @@ export class VaultSync {
           const revived = revives.get(id);
           if (revived) {
             const oldRow = rowById.get(revived.oldId);
-            if (oldRow?.path.startsWith(".trash/")) {
-              notes.push({ kind: "came-back", fileId: id, path: remote.path, device: revived.device });
+            if (cameBackApplies(oldRow?.path, remote.path)) {
+              notes.push({ kind: "came-back", fileId: id, path: result.wrote ?? remote.path, device: revived.device });
               // A phantom trash row (the file never landed locally, e.g. an
               // outside delete) would otherwise re-upload a remove next round.
-              const present = scanned.some((file) => file.path === oldRow.localPath || file.path === oldRow.path);
+              const present = scanned.some((file) => file.path === oldRow!.localPath || file.path === oldRow!.path);
               if (!present) index = removeRow(index, revived.oldId);
             }
           }

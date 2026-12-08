@@ -10,7 +10,7 @@ import { migrate } from "../../../../sync-api/src/migrate.js";
 import { startSyncApi, type RunningSyncApi } from "../../../../sync-api/src/start.js";
 import { asSqlDatabase } from "../../../../sync-api/test/support/pglite.js";
 import { createHttpRemote, type Remote } from "../../../src/sync/engine/remote.js";
-import { assertCommitRevives, VaultSync } from "../../../src/sync/engine/loop.js";
+import { assertCommitRevives, cameBackApplies, VaultSync } from "../../../src/sync/engine/loop.js";
 
 let raw: PGlite;
 let db: ReturnType<typeof asSqlDatabase>;
@@ -291,6 +291,13 @@ describe("E7 two-device outcomes", () => {
     const c = await device("C", {});
     const cOut = await c.sync.run();
     expect(cOut.notes.some((note) => note.kind === "came-back")).toBe(false);
+  });
+
+  it("shows the note only when the revived put lands outside Trash", () => {
+    expect(cameBackApplies(".trash/abc/Plan.md", "Plan.md")).toBe(true);
+    expect(cameBackApplies(".trash/abc/Plan.md", ".trash/abc/Plan.md")).toBe(false);
+    expect(cameBackApplies("Plan.md", "Plan.md")).toBe(false);
+    expect(cameBackApplies(undefined, "Plan.md")).toBe(false);
   });
 
   it("accepts old commits without revives and refuses a malformed one", () => {
