@@ -776,6 +776,18 @@ export function PageHeader({
               : { display: "none" }
           }
         >
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-danger"
+            data-testid="delete-page-button-page"
+            onClick={() => {
+              setMoreOpen(false);
+              onDelete();
+            }}
+          >
+            {t("page.deletePage")}
+          </button>
           {website === false && onShowWebsite ? (
             <button
               type="button"
@@ -802,18 +814,6 @@ export function PageHeader({
               {t("webPage.showNormal")}
             </button>
           ) : null}
-          <button
-            type="button"
-            role="menuitem"
-            className="menu-danger"
-            data-testid="delete-page-button-page"
-            onClick={() => {
-              setMoreOpen(false);
-              onDelete();
-            }}
-          >
-            {t("page.deletePage")}
-          </button>
         </div>,
         document.body,
       )}
