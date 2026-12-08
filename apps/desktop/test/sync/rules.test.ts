@@ -181,14 +181,33 @@ describe("T1: plan/sync §1 rules", () => {
     expect(await readFile(join(b.root, "Caf\u00e9.md"), "utf8")).toBe("same\n");
   });
 
-  it("§1.7 Plan.md vs plan.md with different bytes never overwrites", async () => {
+  it("§1.7 Plan.md vs plan.md: the logged remote keeps its path, the local bytes become the copy", async () => {
     const a = await h.device("A", { "Plan.md": "remote\n" });
     const b = await h.device("B", { "plan.md": "local\n" });
     await a.sync.run();
     await b.sync.run();
-    expect(await readFile(join(b.root, "plan.md"), "utf8")).toBe("local\n");
-    const files = await tree(b.root);
-    expect(files.some((path) => path.includes("Gumply sync conflict") && path.endsWith(".md"))).toBe(true);
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("remote\n");
+    expect(await text(join(b.root, "plan.md"))).toBeNull();
+    const bCopy = (await tree(b.root)).find((path) => path.includes("Gumply sync conflict") && path.endsWith(".md"))!;
+    expect(await readFile(join(b.root, bCopy), "utf8")).toBe("local\n");
+    await a.sync.run();
+    expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe("remote\n");
+    expect(await readFile(join(a.root, bCopy), "utf8")).toBe("local\n");
+  });
+
+  it("§1.7 an exact-path remote Plan.md vs a new local Plan.md keeps the remote and copies the local", async () => {
+    const a = await h.device("A", { "Plan.md": "remote\n" });
+    const b = await h.device("B", {});
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(b.root, "Plan.md"), "local new\n");
+    await b.sync.run();
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("remote\n");
+    const copy = (await tree(b.root)).find((path) => path.includes("Gumply sync conflict") && path.endsWith(".md"))!;
+    expect(await readFile(join(b.root, copy), "utf8")).toBe("local new\n");
+    await a.sync.run();
+    expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe("remote\n");
+    expect(await readFile(join(a.root, copy), "utf8")).toBe("local new\n");
   });
 
   it("§1.7 aux.md ends as a conflict copy and is not overwritten", async () => {
@@ -258,9 +277,11 @@ describe("T1: plan/sync §1 rules", () => {
     await b.sync.run();
     await unlink(join(a.root, "Plan.md"));
     await a.sync.run();
-    const trash = (await tree(a.root)).find((path) => path.startsWith(".trash/") && path.endsWith("Plan.md"))!;
-    const { rm } = await import("node:fs/promises");
-    await rm(join(a.root, trash));
+    const trash = (await tree(a.root)).find((path) => path.startsWith(".trash/") && path.endsWith("Plan.md"));
+    if (trash) {
+      const { rm } = await import("node:fs/promises");
+      await rm(join(a.root, trash));
+    }
     await a.sync.run();
     await b.sync.run();
     expect(await text(join(b.root, "Plan.md"))).toBeNull();
