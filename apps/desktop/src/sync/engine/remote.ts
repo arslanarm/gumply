@@ -10,7 +10,13 @@ export interface CommitUpload {
 }
 
 export interface Remote {
+  /** Create a fresh server vault owned by the signed-in account. */
+  createVault?(): Promise<string>;
+  putWrapping?(vaultId: string, epoch: number, blob: Uint8Array): Promise<void>;
+  getWrapping?(vaultId: string, epoch: number): Promise<Uint8Array | null>;
   headBlob(vaultId: string, blobId: string): Promise<boolean>;
+  /** The container and the epoch header (§3.1); absent on write-only fakes. */
+  getBlob?(vaultId: string, blobId: string): Promise<{ container: Uint8Array; epoch: number }>;
   putBlob(vaultId: string, blobId: string, epoch: number, container: Uint8Array): Promise<void>;
   postCommit(vaultId: string, input: CommitUpload): Promise<{ seq: number }>;
   listCommits(vaultId: string, after: number, limit: number): Promise<{ commits: Array<{ seq: number; frame: string }>; head: number }>;
@@ -49,11 +55,42 @@ export function createHttpRemote(deps: SyncApiDeps): Remote {
   };
 
   return {
+    async createVault() {
+      const response = await request("/api/vaults", { method: "POST" });
+      const body = (await response.json().catch(() => null)) as { id?: string; error?: string } | null;
+      if (!response.ok || typeof body?.id !== "string") throw new SyncApiError(response.status, body?.error ?? "request_failed");
+      return body.id;
+    },
+
+    async putWrapping(vaultId, epoch, blob) {
+      const response = await request(`/api/vaults/${vaultId}/wrappings/${epoch}`, {
+        method: "PUT",
+        body: { blob: b64(blob) },
+      });
+      if (!response.ok) throw new SyncApiError(response.status, (await response.json().catch(() => null) as { error?: string } | null)?.error ?? "request_failed");
+    },
+
+    async getWrapping(vaultId, epoch) {
+      const response = await request(`/api/vaults/${vaultId}/wrappings/${epoch}`);
+      if (response.status === 404) return null;
+      if (!response.ok) throw new SyncApiError(response.status, (await response.json().catch(() => null) as { error?: string } | null)?.error ?? "request_failed");
+      const body = (await response.json()) as { blob: string | null };
+      return body.blob === null ? null : new Uint8Array(Buffer.from(body.blob, "base64"));
+    },
+
     async headBlob(vaultId, blobId) {
       const response = await request(`/api/vaults/${vaultId}/blobs/${blobId}`, { method: "HEAD" });
       if (response.status === 404) return false;
       if (!response.ok) throw new SyncApiError(response.status, "request_failed");
       return true;
+    },
+
+    async getBlob(vaultId, blobId) {
+      const response = await request(`/api/vaults/${vaultId}/blobs/${blobId}`, { method: "GET" });
+      if (!response.ok) throw new SyncApiError(response.status, (await response.json().catch(() => null) as { error?: string } | null)?.error ?? "request_failed");
+      const epoch = Number(response.headers.get("x-gumply-epoch"));
+      if (!Number.isSafeInteger(epoch) || epoch < 1) throw new SyncApiError(500, "bad_response");
+      return { container: new Uint8Array(await response.arrayBuffer()), epoch };
     },
 
     async putBlob(vaultId, blobId, epoch, container) {

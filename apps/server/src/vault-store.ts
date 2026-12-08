@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants, existsSync, readdirSync, statSync, watch, type FSWatcher } from "node:fs";
-import { access, copyFile, link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { access, copyFile, link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, rmdir, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import {
   MAX_PASTE_OPTIONS,
@@ -8040,6 +8040,26 @@ export class VaultStore {
     return this.enqueue(() => this.syncTrashNow(input));
   }
 
+  syncMkdir(relPath: string): Promise<void> {
+    return this.enqueue(async () => {
+      const dir = resolve(this.root, relPath);
+      if (!dir.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
+      this.markOwnWrite(dir);
+      await mkdir(dir, { recursive: true });
+      await this.refreshFromDisk({ kind: "paths", paths: new Set([dir]) });
+    });
+  }
+
+  syncRmdir(relPath: string): Promise<void> {
+    return this.enqueue(async () => {
+      const dir = resolve(this.root, relPath);
+      if (!dir.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
+      this.markOwnWrite(dir);
+      await rmdir(dir);
+      await this.refreshFromDisk({ kind: "paths", paths: new Set([dir]) });
+    });
+  }
+
   syncRemove(relPath: string): Promise<void> {
     return this.enqueue(() => this.syncRemoveNow(relPath));
   }
@@ -8048,7 +8068,7 @@ export class VaultStore {
     return this.enqueue(() => this.syncWriteConflictCopyNow(relPath, bytes));
   }
 
-  syncWriteConflictBackup(path: string, kind: string, bytes: Uint8Array, now = new Date()): Promise<void> {
+  syncWriteConflictBackup(path: string, kind: string, bytes: Uint8Array, now = new Date()): Promise<string> {
     return this.enqueue(() => this.syncWriteConflictBackupNow(path, kind, bytes, now));
   }
 
@@ -8201,7 +8221,7 @@ export class VaultStore {
   }
 
   /** `.gumply/conflicts/` with the store's existing naming (#reynggre). */
-  private async syncWriteConflictBackupNow(relPath: string, kind: string, bytes: Uint8Array, now = new Date()): Promise<void> {
+  private async syncWriteConflictBackupNow(relPath: string, kind: string, bytes: Uint8Array, now = new Date()): Promise<string> {
     const pageKind: PageKind = kind === "board" ? "whiteboard" : kind === "base" ? "base" : "page";
     const dir = join(this.root, ".gumply", "conflicts");
     await mkdir(dir, { recursive: true });
@@ -8214,6 +8234,7 @@ export class VaultStore {
     for (let attempt = 2; existsSync(file); attempt += 1) file = join(dir, `${stem}-${attempt}${extension}`);
     await writeAtomic(file, Buffer.from(bytes));
     this.markOwnWrite(file);
+    return relative(this.root, file).split(sep).join("/");
   }
 
   // --- version history (spec/version-history, D41) -----------------------

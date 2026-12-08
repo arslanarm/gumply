@@ -1,0 +1,562 @@
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PGlite } from "@electric-sql/pglite";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readHistory, historyDir } from "../../../../server/src/history.js";
+import { VaultStore } from "../../../../server/src/vault-store.js";
+import type { SyncDatabase } from "../../../../sync-api/src/database.js";
+import { migrate } from "../../../../sync-api/src/migrate.js";
+import { startSyncApi, type RunningSyncApi } from "../../../../sync-api/src/start.js";
+import { asSqlDatabase } from "../../../../sync-api/test/support/pglite.js";
+import { createHttpRemote, type Remote } from "../../../src/sync/engine/remote.js";
+import { VaultSync } from "../../../src/sync/engine/loop.js";
+
+let raw: PGlite;
+let db: ReturnType<typeof asSqlDatabase>;
+let running: RunningSyncApi | null = null;
+let vaultId = "";
+let dir = "";
+const accountId = "00000000-0000-4000-8000-000000000001";
+const deviceId = "00000000-0000-4000-8000-000000000002";
+const vaultKey = new Uint8Array(32).map((_, index) => index + 1);
+
+beforeEach(async () => {
+  raw = new PGlite();
+  db = asSqlDatabase(raw);
+  await migrate(db);
+  await db.query("insert into accounts (id, oidc_issuer, oidc_subject) values ($1, 'https://issuer.test', 'ada')", [accountId]);
+  const vault = await db.query<{ id: string }>("insert into vaults default values returning id");
+  vaultId = vault.rows[0]!.id;
+  await db.query("insert into vault_members (vault_id, account_id, role) values ($1, $2, 'owner')", [vaultId, accountId]);
+  dir = await mkdtemp(join(tmpdir(), "gumply-loop-"));
+  running = await startSyncApi({
+    config: {
+      env: "test",
+      host: "127.0.0.1",
+      port: 0,
+      databaseUrl: null,
+      logLevel: "error",
+      oidc: null,
+      blobs: { kind: "fs", dir: join(dir, "blobs") },
+    },
+    gcIntervalMs: 60_000,
+    database: { ...db, close: async () => undefined } as unknown as SyncDatabase,
+    deps: {
+      checkDatabase: async () => true,
+      auth: {
+        logger: undefined as never,
+        verify: async () => ({ issuer: "https://issuer.test", subject: "ada" }),
+        resolveAccount: async () => ({ id: accountId }),
+      },
+      isAllowlisted: async () => true,
+      deviceSession: async (c: any, next: any) => {
+        c.set("deviceId", deviceId);
+        await next();
+      },
+    },
+  });
+});
+
+afterEach(async () => {
+  await running?.close();
+  running = null;
+  await raw.close();
+  await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+const remote = () =>
+  createHttpRemote({
+    baseUrl: () => `http://127.0.0.1:${running!.port}`,
+    getAccessToken: async () => "token",
+    getDeviceSession: async () => "session",
+  });
+
+interface Device {
+  root: string;
+  binding: string;
+  store: VaultStore;
+  remote: Remote;
+  sync: VaultSync;
+  restart(overrides?: Record<string, unknown>): VaultSync;
+}
+
+async function device(name: string, files: Record<string, string> = {}, wrapRemote?: (base: Remote) => Remote, overrides: Record<string, unknown> = {}): Promise<Device> {
+  const root = join(dir, name, "vault");
+  await mkdir(root, { recursive: true });
+  for (const [path, text] of Object.entries(files)) {
+    const full = join(root, path);
+    await mkdir(join(full, ".."), { recursive: true });
+    await writeFile(full, text);
+  }
+  const store = new VaultStore(root);
+  await store.init();
+  const binding = join(dir, name, "appdata");
+  const transport = wrapRemote ? wrapRemote(remote()) : remote();
+  const params = {
+    root,
+    bindingDir: binding,
+    vaultId,
+    remote: transport,
+    store,
+    vaultKey,
+    keysByEpoch: new Map([[1, vaultKey]]),
+    epoch: 1,
+    author: { account: accountId, device: deviceId, deviceName: name },
+    now: () => new Date("2026-12-08T04:30:05Z"),
+    ...overrides,
+  };
+  return { root, binding, store, remote: transport, sync: new VaultSync(params), restart: (overrides = {}) => new VaultSync({ ...params, ...overrides }) };
+}
+
+describe("E7 sync loop against the real sync-api", () => {
+  it("uploads an initial page and delivers a later edit with before-sync/sync History", async () => {
+    const a = await device("A", { "Plan.md": "one\n" });
+    const b = await device("B", { "Plan.md": "one\n" });
+    await a.sync.run();
+    await b.sync.run();
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("one\n");
+
+    await writeFile(join(a.root, "Plan.md"), "two\n");
+    await a.sync.run();
+    await b.sync.run();
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("two\n");
+    const { entries } = await readHistory(historyDir(b.root, "Plan"));
+    expect(entries.some((entry) => entry.reason === "before-sync")).toBe(true);
+    expect(entries.some((entry) => entry.reason === "sync")).toBe(true);
+  });
+
+  it("serializes concurrent triggers into one round at a time", async () => {
+    const a = await device("A", { "Plan.md": "one\n" });
+    const [first, second] = await Promise.all([a.sync.run(), a.sync.run()]);
+    expect(first.uploaded + second.uploaded).toBe(1);
+    const head = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { head: { seq: number } };
+    expect(head.head.seq).toBe(1);
+  });
+
+  it("records no base when the commit fails; the next round re-decides the same change", async () => {
+    let fail = true;
+    const a = await device("A", { "Plan.md": "one\n" }, (base) => ({
+      ...base,
+      postCommit: async (...args) => {
+        if (fail) throw new Error("boom");
+        return base.postCommit(...args);
+      },
+    }));
+    await expect(a.sync.run()).rejects.toThrow("boom");
+    const index = await readFile(join(dir, "A", "appdata", "index.json"), "utf8").catch(() => null);
+    expect(index === null || (JSON.parse(index) as { rows: unknown[] }).rows.length === 0).toBe(true);
+    fail = false;
+    await a.sync.run();
+    const saved = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: unknown[]; head: { seq: number } };
+    expect(saved.rows).toHaveLength(1);
+    expect(saved.head.seq).toBe(1);
+  });
+
+  it("lists an over-cap file as tooLarge and still syncs the rest", async () => {
+    const a = await device("A", { "Plan.md": "one\n" });
+    const { writeFile: write, truncate } = await import("node:fs/promises");
+    const { MAX_SYNC_BYTES } = await import("../../../src/sync/engine/scan.js");
+    await write(join(a.root, "big.bin"), "");
+    await truncate(join(a.root, "big.bin"), MAX_SYNC_BYTES + 1);
+    const outcome = await a.sync.run();
+    expect(outcome.tooLarge).toEqual(["big.bin"]);
+    expect(outcome.uploaded).toBe(1);
+  });
+
+  it("reads each changed file once; a different second read never reaches the commit", async () => {
+    const fs = await import("node:fs/promises");
+    let reads = 0;
+    const a = await device("A", { "Plan.md": "one\n" }, undefined, {
+      readFile: async (path: string) => {
+        reads += 1;
+        if (reads > 1) return new Uint8Array(Buffer.from("different\n"));
+        return new Uint8Array(await fs.readFile(path));
+      },
+    });
+    const outcome = await a.sync.run();
+    expect(outcome.uploaded).toBe(1);
+    expect(reads).toBe(1);
+  });
+
+  it("skips a file when the reused scan hash disagrees with the round's first read", async () => {
+    const fs = await import("node:fs/promises");
+    const { createHash } = await import("node:crypto");
+    const a = await device("A", { "Plan.md": "one\n" });
+    const b = await device("B", { "Plan.md": "one\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(a.root, "Plan.md"), "two\n");
+    await a.sync.run();
+    await writeFile(join(b.root, "Plan.md"), "mine\n");
+    // Make the index look like the last scan saw "mine", with matching stat.
+    const indexFile = join(dir, "B", "appdata", "index.json");
+    const index = JSON.parse(await fs.readFile(indexFile, "utf8")) as { rows: Array<Record<string, unknown>> };
+    const info = await fs.lstat(join(b.root, "Plan.md"));
+    const row = index.rows.find((item) => item.path === "Plan.md")!;
+    Object.assign(row, {
+      scanSize: info.size,
+      scanMtimeMs: info.mtimeMs,
+      scanCtimeMs: info.ctimeMs,
+      scanIno: info.ino,
+      scanHash: createHash("sha256").update("mine\n").digest("hex"),
+      scanAt: Date.now() - 10_000,
+    });
+    await fs.writeFile(indexFile, JSON.stringify(index));
+
+    const stubbed = b.restart({
+      readFile: async () => new Uint8Array(Buffer.from("other\n")),
+    });
+    const skipped = await stubbed.run();
+    expect(skipped.uploaded).toBe(0);
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("mine\n");
+    const names = await fs.readdir(b.root);
+    expect(names.some((name) => name.includes("Gumply sync conflict"))).toBe(false);
+
+    const next = await b.restart({ readFile: undefined }).run();
+    expect(next.uploaded + next.applied).toBeGreaterThan(0);
+  });
+
+  it("keeps sync state out of the vault", async () => {
+    const a = await device("A", { "Plan.md": "one\n" });
+    await a.sync.run();
+    const walk = async (at: string, prefix = ""): Promise<string[]> => {
+      const out: string[] = [];
+      for (const entry of await (await import("node:fs/promises")).readdir(at, { withFileTypes: true })) {
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        out.push(rel);
+        if (entry.isDirectory()) out.push(...(await walk(join(at, entry.name), rel)));
+      }
+      return out;
+    };
+    const tree = await walk(a.root);
+    expect(tree.filter((path) => path.includes("sync") || path.includes("index.json") || path.includes("outbox") || path.includes("state.json"))).toEqual([]);
+    expect(tree).toContain("Plan.md");
+  });
+});
+
+describe("E7 two-device outcomes", () => {
+  it("merges edits to different lines from both devices", async () => {
+    const base = "one\ntwo\nthree\nfour\nfive\n";
+    const a = await device("A", { "Plan.md": base });
+    const b = await device("B", { "Plan.md": base });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(a.root, "Plan.md"), "ONE\ntwo\nthree\nfour\nfive\n");
+    await writeFile(join(b.root, "Plan.md"), "one\ntwo\nTHREE\nfour\nfive\n");
+    await a.sync.run();
+    await b.sync.run();
+    await a.sync.run();
+    await b.sync.run();
+    const aText = await readFile(join(a.root, "Plan.md"), "utf8");
+    const bText = await readFile(join(b.root, "Plan.md"), "utf8");
+    expect(aText).toContain("ONE");
+    expect(bText).toContain("THREE");
+    expect(aText).toContain("THREE");
+    expect(bText).toContain("ONE");
+  });
+
+  it("makes a conflict copy when both edit the same line", async () => {
+    const a = await device("A", { "Plan.md": "same\n" });
+    const b = await device("B", { "Plan.md": "same\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(a.root, "Plan.md"), "from A\n");
+    await writeFile(join(b.root, "Plan.md"), "from B\n");
+    await a.sync.run();
+    const outcome = await b.sync.run();
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("from B\n");
+    const names = await (await import("node:fs/promises")).readdir(b.root);
+    expect(names.some((name) => name.includes("Gumply sync conflict"))).toBe(true);
+    expect(outcome.conflictCopies.some((path) => path.includes("Gumply sync conflict"))).toBe(true);
+  });
+
+  it("keeps B's edit and returns the came-back note when A deleted the page", async () => {
+    const a = await device("A", { "Plan.md": "base\n" });
+    const b = await device("B", { "Plan.md": "base\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(b.root, "Plan.md"), "edited on B\n");
+    await (await import("node:fs/promises")).rm(join(a.root, "Plan.md"));
+    await a.sync.run();
+    const outcome = await b.sync.run();
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("edited on B\n");
+    expect(outcome.notes.some((note) => note.kind === "came-back")).toBe(true);
+  });
+
+  it("a failed upload after a conflict copy does not write a second copy", async () => {
+    let fail = false;
+    const a = await device("A", { "Plan.md": "same\n" });
+    const b = await device("B", { "Plan.md": "same\n" }, (base) => ({
+      ...base,
+      postCommit: async (...args) => {
+        if (fail) throw new Error("offline");
+        return base.postCommit(...args);
+      },
+    }));
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(a.root, "Plan.md"), "from A\n");
+    await writeFile(join(b.root, "Plan.md"), "from B\n");
+    await a.sync.run();
+    fail = true;
+    await expect(b.sync.run()).rejects.toThrow("offline");
+    const copies = async () => (await (await import("node:fs/promises")).readdir(b.root)).filter((name) => name.includes("Gumply sync conflict"));
+    expect(await copies()).toHaveLength(1);
+    fail = false;
+    await b.sync.run();
+    expect(await copies()).toHaveLength(1);
+  });
+
+  it("at the snapshot threshold, the snapshot seq is the head and holds the new file", async () => {
+    const a = await device("A", { "Plan.md": "one\n" }, undefined, { snapshotEveryCommits: 1, snapshotEveryBytes: 0 });
+    await a.sync.run();
+    const latest = await a.remote.latestSnapshot(vaultId);
+    expect(latest?.seq).toBe(1);
+    const { decryptSnapshot } = await import("@gumply/sync-crypto");
+    const { decodeSnapshot } = await import("../../../src/sync/engine/manifest.js");
+    const plain = await decryptSnapshot({
+      vaultKey,
+      vaultId,
+      epoch: 1,
+      seq: 1,
+      container: new Uint8Array(Buffer.from(latest!.container, "base64")),
+    });
+    expect(decodeSnapshot(plain).files.some((file) => file.path === "Plan.md")).toBe(true);
+  });
+
+  it("a snapshot folds only committed changes (over-cap file excluded)", async () => {
+    const a = await device("A", { "Plan.md": "one\n" }, undefined, { snapshotEveryCommits: 1, snapshotEveryBytes: 0 });
+    const { writeFile: write, truncate } = await import("node:fs/promises");
+    const { MAX_SYNC_BYTES } = await import("../../../src/sync/engine/scan.js");
+    await write(join(a.root, "big.bin"), "");
+    await truncate(join(a.root, "big.bin"), MAX_SYNC_BYTES + 1);
+    const outcome = await a.sync.run();
+    expect(outcome.uploaded).toBe(1);
+    const latest = await a.remote.latestSnapshot(vaultId);
+    const { decryptSnapshot } = await import("@gumply/sync-crypto");
+    const { decodeSnapshot } = await import("../../../src/sync/engine/manifest.js");
+    const plain = await decryptSnapshot({
+      vaultKey,
+      vaultId,
+      epoch: 1,
+      seq: latest!.seq,
+      container: new Uint8Array(Buffer.from(latest!.container, "base64")),
+    });
+    const files = decodeSnapshot(plain).files;
+    expect(files.map((file) => file.path)).toEqual(["Plan.md"]);
+    const live = await db.query<{ live_blobs: string[] }>("select live_blobs from vault_snapshots where seq = $1", [latest!.seq]);
+    expect(live.rows[0]!.live_blobs).toEqual([files[0]!.blobId]);
+  });
+
+  it("delivers A's rename to B", async () => {
+    const a = await device("A", { "P.md": "same\n" });
+    const b = await device("B", { "P.md": "same\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await a.store.syncMove("P.md", "Q.md", "rename");
+    await a.sync.run();
+    await b.sync.run();
+    expect(await readFile(join(b.root, "Q.md"), "utf8")).toBe("same\n");
+  });
+
+  it("B's brake trips on 60 deletes and Continue re-trips when 40 more arrive", async () => {
+    const files = Object.fromEntries(Array.from({ length: 100 }, (_, index) => [`p${index}.md`, `page ${index}\n`]));
+    const a = await device("A", files);
+    const b = await device("B", files);
+    const aInitial = await a.sync.run();
+    if (aInitial.pending) await a.sync.continuePending();
+    const first = await b.sync.run();
+    if (first.pending) await b.sync.continuePending();
+    for (let index = 0; index < 60; index += 1) await (await import("node:fs/promises")).rm(join(a.root, `p${index}.md`));
+    const aDelete = await a.sync.run();
+    if (aDelete.pending) await a.sync.continuePending();
+    const tripped = await b.sync.run();
+    expect((tripped.pending as { items: unknown[] } | undefined)?.items).toHaveLength(60);
+    expect(await readFile(join(b.root, "p0.md"), "utf8")).toBe("page 0\n");
+    // 40 more deletes arrive before Continue: the new round is not approved.
+    for (let index = 60; index < 100; index += 1) await (await import("node:fs/promises")).rm(join(a.root, `p${index}.md`));
+    const aMore = await a.sync.run();
+    if (aMore.pending) await a.sync.continuePending();
+    const restarted = b.restart();
+    const reTripped = await restarted.continuePending();
+    expect(((reTripped.pending as { items: unknown[] } | undefined)?.items.length ?? 0)).toBeGreaterThanOrEqual(100);
+    expect(await readFile(join(b.root, "p0.md"), "utf8")).toBe("page 0\n");
+    expect(await readFile(join(b.root, "p0.md"), "utf8")).toBe("page 0\n");
+  });
+});
+
+describe("E7 triggers", () => {
+  it("debounces WS/watch events and serializes them through one loop", async () => {
+    const { VaultTriggers } = await import("../../../src/sync/engine/loop.js");
+    let runs = 0;
+    let active = 0;
+    let maxActive = 0;
+    const triggers = new VaultTriggers(
+      {
+        run: async () => {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          runs += 1;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          active -= 1;
+          return {} as never;
+        },
+      },
+      { debounceMs: 5 },
+    );
+    triggers.notify("ws");
+    triggers.notify("watch");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    triggers.notify("start");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    triggers.stop();
+    expect(runs).toBe(2);
+    expect(maxActive).toBe(1);
+  });
+});
+
+describe("E7 long absence", () => {
+  it("records L=R, fast-forwards L=B, and makes a conflict copy for L≠B from a snapshot", async () => {
+    const { computeBlobId, encryptBlob, encryptSnapshot } = await import("@gumply/sync-crypto");
+    const { snapshotOf, encodeSnapshot } = await import("../../../src/sync/engine/manifest.js");
+    const { emptyIndex, saveIndex, upsertRow } = await import("../../../src/sync/engine/local-index.js");
+    const { createHash } = await import("node:crypto");
+    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+
+    const root = join(dir, "L", "vault");
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, "Same.md"), "same\n");
+    await writeFile(join(root, "Clean.md"), "old\n");
+    await writeFile(join(root, "Edited.md"), "mine\n");
+    const store = new VaultStore(root);
+    await store.init();
+
+    const blob = async (blobIdFor: string, text: string) => {
+      const bytes = new TextEncoder().encode(text);
+      const blobId = await computeBlobId(vaultKey, vaultId, bytes);
+      const container = await encryptBlob({ vaultKey, epoch: 1, vaultId, blobId, plaintext: bytes });
+      return { blobId, container };
+    };
+    const same = await blob("same", "same\n");
+    const clean = await blob("clean", "new\n");
+    const edited = await blob("edited", "remote\n");
+    const entries = [
+      { fileId: "Same", path: "Same.md", kind: "page" as const, hash: hash("same\n"), size: 5, blobId: same.blobId, epoch: 1 },
+      { fileId: "Clean", path: "Clean.md", kind: "page" as const, hash: hash("new\n"), size: 4, blobId: clean.blobId, epoch: 1 },
+      { fileId: "Edited", path: "Edited.md", kind: "page" as const, hash: hash("remote\n"), size: 7, blobId: edited.blobId, epoch: 1 },
+    ];
+    const document = snapshotOf({ files: new Map(entries.map((entry) => [entry.fileId, entry])), folders: new Set() }, 10, "previous-frame");
+    const container = await encryptSnapshot({ vaultKey, epoch: 1, vaultId, seq: 10, plaintext: encodeSnapshot(document) });
+    let index = emptyIndex();
+    for (const entry of [entries[0]!, entries[1]!, entries[2]!]) {
+      const base = entry.fileId === "Same" ? hash("same\n") : entry.fileId === "Clean" ? hash("old\n") : hash("old\n");
+      index = upsertRow(index, { fileId: entry.fileId, path: entry.path, localPath: entry.path, kind: "page", base, blobId: "b".padEnd(44, "a"), epoch: 1 });
+    }
+    await saveIndex(join(dir, "L", "appdata", "index.json"), index);
+
+    const blobs = new Map([same, clean, edited].map((item) => [item.blobId, item.container]));
+    let firstList = true;
+    const fake: Remote = {
+      headBlob: async () => true,
+      putBlob: async () => undefined,
+      postCommit: async () => ({ seq: 0 }),
+      listCommits: async () => {
+        if (firstList) {
+          firstList = false;
+          const { SyncApiError } = await import("../../../src/sync/client.js");
+          throw new SyncApiError(410, "pruned");
+        }
+        return { commits: [], head: 10 };
+      },
+      putSnapshot: async () => undefined,
+      latestSnapshot: async () => ({ seq: 10, epoch: 1, container: Buffer.from(container).toString("base64") }),
+      getBlob: async (_vault, blobId) => ({ container: blobs.get(blobId)!, epoch: 1 }),
+    };
+    const sync = new VaultSync({
+      root,
+      bindingDir: join(dir, "L", "appdata"),
+      vaultId,
+      remote: fake,
+      store,
+      vaultKey,
+      keysByEpoch: new Map([[1, vaultKey]]),
+      epoch: 1,
+      author: { account: accountId, device: deviceId, deviceName: "L" },
+      now: () => new Date("2026-12-08T04:30:05Z"),
+    });
+    const outcome = await sync.run();
+    expect(outcome.longAbsent).toBe(true);
+    expect(await readFile(join(root, "Same.md"), "utf8")).toBe("same\n");
+    expect(await readFile(join(root, "Clean.md"), "utf8")).toBe("new\n");
+    expect(await readFile(join(root, "Edited.md"), "utf8")).toBe("mine\n");
+    const names = await (await import("node:fs/promises")).readdir(root);
+    expect(names.some((name) => name.includes("Gumply sync conflict"))).toBe(true);
+    const { entries: versions } = await readHistory(historyDir(root, "Clean"));
+    expect(versions.some((entry) => entry.reason === "before-sync")).toBe(true);
+  });
+});
+
+describe("E7 name clashes", () => {
+  it("two devices creating the same path get two file ids and one conflict copy", async () => {
+    const a = await device("A", { "Plan.md": "from A\n" });
+    const b = await device("B", { "Plan.md": "from B\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await a.sync.run();
+    for (const device of [a, b]) {
+      expect(await readFile(join(device.root, "Plan.md"), "utf8")).toBe("from A\n");
+      const names = await (await import("node:fs/promises")).readdir(device.root);
+      const copies = names.filter((name) => name.includes("Gumply sync conflict"));
+      expect(copies).toHaveLength(1);
+      expect(await readFile(join(device.root, copies[0]!), "utf8")).toBe("from B\n");
+      const index = JSON.parse(await readFile(join(device.binding, "index.json"), "utf8")) as { rows: unknown[] };
+      expect(index.rows).toHaveLength(2);
+    }
+  });
+});
+
+describe("E7 empty folders", () => {
+  it("an empty folder on A appears on B, and deleting it removes it on B", async () => {
+    const a = await device("A", {});
+    const b = await device("B", {});
+    await (await import("node:fs/promises")).mkdir(join(a.root, "Empty"));
+    await a.sync.run();
+    await b.sync.run();
+    expect(await (await import("node:fs/promises")).stat(join(b.root, "Empty"))).toBeTruthy();
+    await (await import("node:fs/promises")).rm(join(a.root, "Empty"), { recursive: true });
+    const pending = await a.sync.run();
+    if (pending.pending) await a.sync.continuePending();
+    await b.sync.run();
+    await expect((await import("node:fs/promises")).stat(join(b.root, "Empty"))).rejects.toThrow();
+  });
+
+  it("removes the empty source folder after A deletes a folder with files", async () => {
+    const files: Record<string, string> = {};
+    for (const name of ["a", "b", "c"]) files[`Projects/${name}.md`] = `${name}\n`;
+    const a = await device("A", files);
+    const b = await device("B", files);
+    await a.sync.run();
+    await b.sync.run();
+    await (await import("node:fs/promises")).rm(join(a.root, "Projects"), { recursive: true });
+    await a.sync.run();
+    await b.sync.run();
+    for (const device of [a, b]) {
+      await expect((await import("node:fs/promises")).stat(join(device.root, "Projects"))).rejects.toThrow();
+    }
+  });
+
+  it("B keeps an empty folder that became non-empty when A deletes it", async () => {
+    const a = await device("A", {});
+    const b = await device("B", {});
+    await (await import("node:fs/promises")).mkdir(join(a.root, "Empty"));
+    await a.sync.run();
+    await b.sync.run();
+    await (await import("node:fs/promises")).writeFile(join(b.root, "Empty/keep.md"), "kept\n");
+    await (await import("node:fs/promises")).rm(join(a.root, "Empty"), { recursive: true });
+    const pending = await a.sync.run();
+    if (pending.pending) await a.sync.continuePending();
+    await b.sync.run();
+    expect(await readFile(join(b.root, "Empty/keep.md"), "utf8")).toBe("kept\n");
+  });
+});

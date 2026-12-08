@@ -47,10 +47,12 @@ export interface SyncVaultPort {
   /** A delete into `.trash/`: the Trash entry, History `trash`, and the delete log. */
   trash(request: TrashRequest): Promise<void>;
   remove(path: string): Promise<void>;
+  mkdir(path: string): Promise<void>;
+  rmdir(path: string): Promise<void>;
   /** Write a conflict copy's bytes; it gets no History. */
   writeConflictCopy(path: string, bytes: Uint8Array): Promise<void>;
   /** `.gumply/conflicts/` with the store's existing naming, from the file's path. */
-  writeConflictBackup(path: string, kind: FileKind, bytes: Uint8Array, now: Date): Promise<void>;
+  writeConflictBackup(path: string, kind: FileKind, bytes: Uint8Array, now: Date): Promise<string>;
 }
 
 export interface ApplyInput {
@@ -82,7 +84,7 @@ export interface ApplyResult {
   wrote?: string;
   trash?: string;
   conflictCopy?: string;
-  backup?: boolean;
+  backup?: string;
   note?: SyncNote;
 }
 
@@ -165,10 +167,9 @@ export async function applyDecision(
       // §7.3's failure outcome: settings, ink and obsidian keep L's bytes in
       // .gumply/conflicts/ and take R; page, board and base get a copy of R.
       if (decision.remote.kind === "settings" || decision.remote.kind === "ink" || decision.remote.kind === "obsidian") {
-        if (input.local && input.localBytes) {
-          await vault.writeConflictBackup(decision.remote.path, decision.remote.kind, input.localBytes, now);
-        }
-        return writeIncoming(vault, decision.remote.path, bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
+        const backup = input.local && input.localBytes ? await vault.writeConflictBackup(decision.remote.path, decision.remote.kind, input.localBytes, now) : undefined;
+        const written = await writeIncoming(vault, decision.remote.path, bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
+        return backup ? { ...written, backup } : written;
       }
       return conflictCopy(vault, input.local?.path ?? decision.remote.path, bytesOf(input.remoteBytes), device, now);
     }
@@ -180,10 +181,9 @@ export async function applyDecision(
     }
 
     case "remote-wins-keep-local": {
-      if (input.local && input.localBytes) {
-        await vault.writeConflictBackup(decision.remote.path, decision.remote.kind, input.localBytes, now);
-      }
-      return writeIncoming(vault, decision.remote.path, bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
+      const backup = input.local && input.localBytes ? await vault.writeConflictBackup(decision.remote.path, decision.remote.kind, input.localBytes, now) : undefined;
+      const written = await writeIncoming(vault, decision.remote.path, bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
+      return backup ? { ...written, backup } : written;
     }
 
     case "apply-move": {

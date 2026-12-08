@@ -36,6 +36,7 @@ class FakeVault implements SyncVaultPort {
   moves: Array<{ from: string; to: string; event: string }> = [];
   trashes: Array<{ from: string; to: string; fileId: string; source: string }> = [];
   removed: string[] = [];
+  dirs = new Set<string>();
   copies: Array<{ path: string; bytes: Uint8Array }> = [];
   backups: Array<{ path: string; kind: FileKind; bytes: Uint8Array }> = [];
 
@@ -76,13 +77,22 @@ class FakeVault implements SyncVaultPort {
     this.files.delete(path);
   }
 
+  async mkdir(path: string): Promise<void> {
+    this.dirs.add(path);
+  }
+
+  async rmdir(path: string): Promise<void> {
+    this.dirs.delete(path);
+  }
+
   async writeConflictCopy(path: string, bytes: Uint8Array): Promise<void> {
     this.copies.push({ path, bytes });
     this.files.set(path, bytes);
   }
 
-  async writeConflictBackup(path: string, kind: FileKind, bytes: Uint8Array): Promise<void> {
+  async writeConflictBackup(path: string, kind: FileKind, bytes: Uint8Array): Promise<string> {
     this.backups.push({ path, kind, bytes });
+    return `.gumply/conflicts/${path}`;
   }
 }
 
@@ -211,6 +221,7 @@ describe("apply: conflict copies and backups", () => {
       );
       expect(result.recordBase).toBe(true);
       expect(vault.backups[0]).toMatchObject({ path, kind });
+      expect(result.backup).toBeTruthy();
       expect(text(vault.backups[0]!.bytes)).toBe("local");
       expect(text(vault.files.get(path)!)).toBe("remote");
     }

@@ -48,6 +48,10 @@ export interface UploadRoundResult {
   renamed: Rename[];
   /** A crash-left commit was accepted; E7 must re-pull and re-decide. */
   drained?: boolean;
+  /** Plaintext bytes of the commits this call built (snapshot threshold). */
+  plaintextBytes: number;
+  /** The changes actually sealed, in commit order (over-cap/re-epoched puts excluded/rewritten). */
+  committedChanges: Change[];
 }
 
 function codeOf(error: unknown): string | null {
@@ -64,6 +68,8 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
   const retries = params.retries ?? 3;
   const now = params.now ?? (() => new Date());
   const tooLarge: string[] = [];
+  let plaintextBytes = 0;
+  const committedChanges: Change[] = [];
   let seq = params.seq;
   let prev = params.prev;
 
@@ -117,7 +123,7 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
       // E7 re-pull and re-decide instead of building against a stale base.
       seq = pending.seq + 1;
       prev = await frameHash(frame);
-      return { seq, prev, commits: 0, uploadedBlobs: 0, tooLarge, renamed: [], drained: true };
+      return { seq, prev, commits: 0, uploadedBlobs: 0, tooLarge, renamed: [], drained: true, plaintextBytes, committedChanges };
     }
     // An older pending entry that is accepted now means the caller is ahead;
     // keep its seq/prev and never rewind them.
@@ -157,7 +163,7 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
     changes.push(await uploadOne(change, bytes));
   }
   if (changes.length === 0) {
-    return { seq, prev, commits: 0, uploadedBlobs: 0, tooLarge, renamed: named.renamed };
+    return { seq, prev, commits: 0, uploadedBlobs: 0, tooLarge, renamed: named.renamed, plaintextBytes, committedChanges };
   }
 
   const parts = splitCommitChanges(changes, maxCommitBytes);
@@ -246,11 +252,13 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
       }
     }
     await clearOutbox(params.outboxFile);
+    committedChanges.push(...parts[index]!.changes);
     prev = await frameHash(frame);
     seq += 1;
     uploadedBlobs += entry.blobIds.length;
+    plaintextBytes += plaintext.length;
   }
-  return { seq, prev, commits: parts.length, uploadedBlobs, tooLarge, renamed: named.renamed };
+  return { seq, prev, commits: parts.length, uploadedBlobs, tooLarge, renamed: named.renamed, plaintextBytes, committedChanges };
 }
 
 export interface SnapshotParamsIn {

@@ -9,6 +9,8 @@ export function createVaultStoreSyncPort(store: VaultStore): SyncVaultPort {
     move: (from, to, event) => store.syncMove(from, to, event),
     trash: (request) => store.syncTrash(request),
     remove: (path) => store.syncRemove(path),
+    mkdir: (path) => store.syncMkdir(path),
+    rmdir: (path) => store.syncRmdir(path),
     writeConflictCopy: (path, bytes) => store.syncWriteConflictCopy(path, bytes),
     writeConflictBackup: (path, kind, bytes, now) => store.syncWriteConflictBackup(path, kind, bytes, now),
   };
