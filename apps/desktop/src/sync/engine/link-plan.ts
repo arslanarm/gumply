@@ -79,7 +79,7 @@ export function planLink(input: {
       // Local-only: the first uploads at its name; duplicates become copies.
       locals.forEach((file, index) => {
         const path = index === 0 ? manifestPath(file.path) : copyName(file.path);
-        actions.push({ action: "upload", path, localPath: manifestPath(file.path), localHash: file.hash });
+        actions.push({ action: "upload", path, localPath: file.path, localHash: file.hash });
         summary.upload += 1;
       });
       continue;
@@ -108,7 +108,7 @@ export function planLink(input: {
     // Extra local ids upload under conflict names; extra remote ids download as copies.
     locals.forEach((file) => {
       if (file === primary) return;
-      actions.push({ action: "upload", path: copyName(file.path), localPath: manifestPath(file.path), localHash: file.hash });
+      actions.push({ action: "upload", path: copyName(file.path), localPath: file.path, localHash: file.hash });
       summary.upload += 1;
     });
     remotes.forEach((entry) => {

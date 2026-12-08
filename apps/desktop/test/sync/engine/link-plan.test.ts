@@ -125,6 +125,18 @@ describe("linking plan", () => {
     );
   });
 
+  it("keeps the observed NFD spelling in an upload's localPath", () => {
+    const plan = planLink({
+      local: new Map([["Café.md", "h1"]]),
+      remote: manifest([]),
+      deviceName: "Laptop",
+      now,
+    });
+    expect(plan.actions).toEqual([
+      { action: "upload", path: "Café.md", localPath: "Café.md", localHash: "h1" },
+    ]);
+  });
+
   it("links an empty folder with no copies", () => {
     const plan = planLink({ local: new Map(), remote: emptyManifest(), deviceName: "Laptop", now });
     expect(plan.actions).toEqual([]);
