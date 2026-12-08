@@ -75,7 +75,22 @@ describe("W1: engine host", () => {
     expect(order).toEqual(["onboard", "set-key"]);
   });
 
-  it("reports no_vault_key and 401 as error/offline states", async () => {
+  it("waits for the running round on close", async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const { host: engine } = host({ runRound: async () => { await blocked; return outcome(); } });
+    const run = engine.run(binding);
+    await Promise.resolve();
+    let closed = false;
+    const close = engine.close(binding).then(() => { closed = true; });
+    await Promise.resolve();
+    expect(closed).toBe(false);
+    release();
+    await Promise.all([run, close]);
+    expect(closed).toBe(true);
+  });
+
+  it("reports no_vault_key and 401/403 as refused states", async () => {
     const noKey = host({ keys: { vaultKeysFor: async () => new Map(), setVaultKey: async () => undefined } });
     await noKey.host.run(binding);
     expect(noKey.host.state("v")?.error).toBe("no_vault_key");
@@ -83,5 +98,9 @@ describe("W1: engine host", () => {
     await unauthorized.host.run(binding);
     expect(unauthorized.host.state("v")?.state).toBe("error");
     expect(unauthorized.host.state("v")?.error).toBe("signed_out");
+    const forbidden = host({ runRound: async () => { throw Object.assign(new Error("x"), { status: 403, code: "not_allowlisted" }); } });
+    await forbidden.host.run(binding);
+    expect(forbidden.host.state("v")?.error).toBe("not_allowlisted");
+    expect(forbidden.host.state("v")?.state).toBe("error");
   });
 });
