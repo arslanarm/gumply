@@ -29,7 +29,7 @@ import { SyncKeysStore } from "../../src/sync/keys-store.js";
 import { SyncSetup, type SyncAuthLike } from "../../src/sync/setup.js";
 import { SyncApiClient } from "../../src/sync/client.js";
 import { createEngineHost } from "../../src/sync/engine-host.js";
-import { saveBindings } from "../../src/sync/engine/onboarding.js";
+import { loadBindings, saveBindings } from "../../src/sync/engine/onboarding.js";
 import { VaultStore } from "../../../server/src/vault-store.js";
 
 const logger = createLogger({ level: "error", sink: () => undefined });
@@ -146,6 +146,38 @@ describe("first-device setup", () => {
       const material = await h.store.load();
       expect(material?.setupConfirmed).toBe(true);
       expect(material!.vaultKeys!["vault-race"]).toBeDefined();
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("turnOn stores the vault key before it resolves", { timeout: 30_000 }, async () => {
+    const h = await harness();
+    const vaultDir = join(h.dir, "new-vault");
+    const store = new VaultStore(vaultDir);
+    try {
+      await h.setup.setup();
+      const material = (await h.store.load())!;
+      const account = await h.setup.accountKeyPair();
+      const engine = createEngineHost({
+        setup: h.setup,
+        keys: h.store,
+        storeFor: () => store,
+        author: { account: material.accountId, device: material.deviceId, deviceName: material.deviceName },
+        accountId: material.accountId,
+        account,
+        syncDir: join(h.dir, "sync"),
+      });
+      const result = await engine.turnOnFolder(vaultDir);
+      const keys = await h.store.vaultKeysFor(result.binding.vaultId);
+      expect(keys.get(result.epoch)).toEqual(result.vaultKey);
+      expect((await h.store.load())?.vaultKeys![result.binding.vaultId]).toBeDefined();
+
+      const secondDir = join(h.dir, "second-vault");
+      const preview = await engine.previewLinkFolder({ root: secondDir, vaultId: result.binding.vaultId, bindingId: "b2" });
+      expect(preview.summary).toContain("Linking:");
+      await preview.execute();
+      expect((await loadBindings(join(h.dir, "sync"))).bindings.some((binding) => binding.bindingId === "b2")).toBe(true);
     } finally {
       await h.close();
     }
