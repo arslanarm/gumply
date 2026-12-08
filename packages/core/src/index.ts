@@ -6,6 +6,7 @@ export const CORE_VERSION = "1.1.0-rc.1";
 export type {
   ApiError,
   ConflictAttachment,
+  ConflictBackup,
   ConflictCopy,
   ConflictDiff,
   ConflictKeep,
@@ -388,10 +389,13 @@ export {
   type PageLook,
 } from "./page-look.js";
 export {
+  conflictBackupOf,
   conflictCopyOf,
   possibleCopyOf,
   sharedRatio,
   POSSIBLE_COPY_MIN_SHARED,
+  type ConflictBackupKind,
+  type ConflictBackupName,
   type ConflictCopyName,
   type ConflictTool,
   type PossibleCopyName,

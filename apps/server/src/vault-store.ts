@@ -132,6 +132,7 @@ import {
   type TrashedDocument,
   type TrashedPage,
   type TrashItem,
+  conflictBackupOf,
   conflictCopyOf,
   possibleCopyOf,
   sharedRatio,
@@ -8602,7 +8603,24 @@ export class VaultStore {
           ...(name.at ? { at: name.at } : {}),
         });
       }
-      return { copies: copies.sort((a, b) => a.copyId.localeCompare(b.copyId)), attachments, possible: await this.possibleCopiesNow() };
+      // `.gumply/conflicts/` backups: settings, ink, or a file sync replaced.
+      const backups: import("@gumply/core").ConflictBackup[] = [];
+      const backupDir = join(this.root, ".gumply", "conflicts");
+      try {
+        for (const name of await readdir(backupDir)) {
+          const parsed = conflictBackupOf(name);
+          if (!parsed) continue;
+          backups.push({ path: `.gumply/conflicts/${name}`, kind: parsed.kind, ...(parsed.at ? { at: parsed.at } : {}) });
+        }
+      } catch {
+        // No backups folder yet.
+      }
+      return {
+        copies: copies.sort((a, b) => a.copyId.localeCompare(b.copyId)),
+        attachments,
+        possible: await this.possibleCopiesNow(),
+        backups: backups.sort((a, b) => a.path.localeCompare(b.path)),
+      };
     });
   }
 
