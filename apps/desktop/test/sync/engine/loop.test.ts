@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
@@ -314,6 +314,34 @@ describe("E7 two-device outcomes", () => {
     expect(() => assertCommitRevives({ ...base, changes: [{ ...put, revives: "f1" }] })).toThrow();
     expect(() => assertCommitRevives({ ...base, changes: [{ ...put, revives: 1 as never }] })).toThrow();
     expect(() => assertCommitRevives({ ...base, changes: [{ op: "remove", fileId: "f1" }] })).not.toThrow();
+  });
+
+  it("a failed first Trash upload retries as one move, not a second entry", async () => {
+    let fail = false;
+    const a = await device("A", { "Plan.md": "x\n" }, (base) => ({
+      ...base,
+      postCommit: async (...args) => {
+        if (fail) throw new Error("offline");
+        return base.postCommit(...args);
+      },
+    }));
+    const b = await device("B", { "Plan.md": "x\n" });
+    await a.sync.run();
+    await b.sync.run();
+    fail = true;
+    await (await import("node:fs/promises")).rm(join(a.root, "Plan.md"));
+    await expect(a.sync.run()).rejects.toThrow("offline");
+    fail = false;
+    await a.sync.run();
+    await b.sync.run();
+    const index = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as {
+      rows: Array<{ path: string }>;
+    };
+    const trashed = index.rows.filter((row) => !row.path.endsWith("meta.json"));
+    expect(trashed).toHaveLength(1);
+    expect(trashed[0]!.path.startsWith(".trash/")).toBe(true);
+    expect(await readdir(join(a.root, ".trash"))).toHaveLength(1);
+    expect(await readdir(join(b.root, ".trash"))).toHaveLength(1);
   });
 
   it("a failed upload after a conflict copy does not write a second copy", async () => {
