@@ -1206,13 +1206,19 @@
         "progress": "Загружено {{done}} из {{total}} файлов"
       },
       "brake": {
-        "title": "Sync хочет изменить страниц: {{count}}",
+        "title": "Gumply Sync хочет изменить страницы: {{count}}",
         "group": "{{action}}: файлов — {{count}}",
         "review": "Просмотреть",
         "continue": "Продолжить",
         "stop": "Остановить",
-        "paused": "Sync приостановлен для этого vault.",
-        "resume": "Возобновить"
+        "paused": "Sync приостановлен для этого хранилища.",
+        "resume": "Возобновить",
+        "action": {
+          "replace": "Заменить",
+          "delete": "Удалить",
+          "move": "Переместить",
+          "remove": "Убрать"
+        }
       }
     },
     "appearance": "Внешний вид",

@@ -123,6 +123,7 @@ import { UpdateNotice, updateNoticeKey } from "./components/UpdateNotice.js";
 import { UpdatesDialog, useDesktopUpdates } from "./components/UpdatesDialog.js";
 import { SyncDialog, useDesktopSync } from "./components/SyncDialog.js";
 import { DeviceLinkDialog } from "./components/DeviceLinkDialog.js";
+import { SyncBrake } from "./components/SyncBrake.js";
 import { syncBridge } from "./lib/sync-bridge.js";
 import { NotionImportDialog } from "./components/NotionImportDialog.js";
 
@@ -3783,6 +3784,7 @@ export function App() {
       ) : null}
 
       {deviceLinkMode ? <DeviceLinkDialog mode={deviceLinkMode} onClose={() => setDeviceLinkMode(null)} /> : null}
+      <SyncBrake />
 
       {shortcutsOpen ? <ShortcutsDialog onClose={() => setShortcutsOpen(false)} /> : null}
 

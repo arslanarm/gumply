@@ -19,7 +19,6 @@ import { useT } from "../i18n/index.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
 import { SyncVaultSetup } from "./SyncVaultSetup.js";
-import { SyncBrake } from "./SyncBrake.js";
 
 /** null in the browser and in non-dev desktop runs (no bridge). */
 export function useDesktopSync(desktop: boolean): [SyncState | null, (state: SyncState) => void, () => void] {
@@ -190,7 +189,6 @@ export function SyncDialog({
             <Icon name="x" size={16} />
           </button>
         </div>
-        <SyncBrake />
         {error ? (
           <p className="mcp-error" role="alert" data-testid="sync-error">
             {error}

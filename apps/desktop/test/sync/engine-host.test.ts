@@ -247,6 +247,13 @@ describe("W1: engine host", () => {
     expect(all.at(-1)).toEqual({ done: 3, total: 3 });
   });
 
+  it("resume runs a round", async () => {
+    let rounds = 0;
+    const { host: engine } = host({ runRound: async () => { rounds += 1; return outcome(); }, syncFor: () => ({ run: async () => outcome(), stop: async () => undefined, resume: async () => undefined, continuePending: async () => outcome() }) });
+    await engine.resume(binding);
+    expect(rounds).toBe(1);
+  });
+
   it("stopForAuth publishes signed_out and stops the vault", async () => {
     let rounds = 0;
     const { host: engine, states } = host({ runRound: async () => { rounds += 1; return outcome(); } });

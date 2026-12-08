@@ -27,13 +27,11 @@ async function setup(page: import('@playwright/test').Page) {
   });
   await page.route('**/api/health', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ desktop: true, vaultPath: '/vault' }) }));
   await page.goto('/');
-  await page.getByTestId('settings-button').click();
-  await page.getByTestId('settings-sync').click();
-  await expect(page.getByTestId('sync-dialog')).toBeVisible();
 }
 
 test('U-3: Review, Continue with a changed round, Stop, Resume', async ({ page }) => {
   await setup(page);
+  await page.waitForFunction(() => Boolean((window as any).__emitBrake));
   await page.evaluate(() => (window as any).__emitBrake({ kind: 'vault', vaultId: 'v', state: 'brake' }));
   await expect(page.getByTestId('sync-brake')).toBeVisible();
   await expect(page.getByTestId('sync-brake-move')).toContainText('A.md');

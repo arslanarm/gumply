@@ -1190,7 +1190,13 @@
         "continue": "Continue",
         "stop": "Stop",
         "paused": "Sync is paused for this vault.",
-        "resume": "Resume"
+        "resume": "Resume",
+        "action": {
+          "replace": "Replace",
+          "delete": "Delete",
+          "move": "Move",
+          "remove": "Remove"
+        }
       }
     },
     "appearance": "Appearance",
