@@ -50,6 +50,10 @@ describe("folder-sync detection", () => {
     expect(await detectFolderSync(await folder("Yandex.Disk", "vault"))).toBe("yandex");
   });
 
+  it("does not treat an ordinary name like 'OneDrive notes' as a sync root", async () => {
+    expect(await detectFolderSync(await folder("OneDrive notes", "vault"))).toBeNull();
+  });
+
   it("returns null for an ordinary folder", async () => {
     expect(await detectFolderSync(await folder("notes", "vault"))).toBeNull();
   });

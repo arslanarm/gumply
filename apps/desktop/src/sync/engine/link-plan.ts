@@ -27,8 +27,9 @@ export function planLink(input: {
   taken?: readonly string[];
 }): LinkPlan {
   const now = input.now ?? new Date();
-  const local = new Map<string, { path: string; hash: string }>();
-  for (const [path, hash] of input.local) local.set(fold(path), { path, hash });
+  // Keep every local spelling: two locals that fold to one key must both
+  // survive; the second is uploaded (and renamed by E6), never dropped.
+  const local = [...input.local].map(([path, hash]) => ({ key: fold(path), path, hash }));
   const remote = new Map<string, ManifestEntry>();
   for (const entry of input.remote.files.values()) remote.set(fold(entry.path), entry);
 
@@ -36,13 +37,15 @@ export function planLink(input: {
   const summary = { same: 0, download: 0, upload: 0, differ: 0 };
   const taken = [...(input.taken ?? [])];
 
-  for (const [key, localFile] of local) {
-    const entry = remote.get(key);
-    if (!entry) {
+  const matched = new Set<string>();
+  for (const localFile of local) {
+    const entry = remote.get(localFile.key);
+    if (!entry || matched.has(localFile.key)) {
       actions.push({ action: "upload", path: manifestPath(localFile.path), localHash: localFile.hash });
       summary.upload += 1;
       continue;
     }
+    matched.add(localFile.key);
     if (entry.hash === localFile.hash) {
       actions.push({ action: "adopt", path: entry.path, localPath: localFile.path, fileId: entry.fileId });
       summary.same += 1;
@@ -61,7 +64,7 @@ export function planLink(input: {
   }
 
   for (const [key, entry] of remote) {
-    if (local.has(key)) continue;
+    if (matched.has(key)) continue;
     actions.push({ action: "download", path: entry.path, remote: entry });
     summary.download += 1;
   }

@@ -72,6 +72,26 @@ describe("linking plan", () => {
     expect(plan.summary).toEqual({ same: 0, download: 0, upload: 0, differ: 1 });
   });
 
+  it("keeps both local files when two fold to one remote path", () => {
+    const plan = planLink({
+      local: new Map([
+        ["Plan.md", "h1"],
+        ["plan.md", "h2"],
+      ]),
+      remote: manifest([entry("f1", "plan.md", "h1")]),
+      deviceName: "Laptop",
+      now,
+    });
+    expect(plan.actions).toHaveLength(2);
+    expect(plan.actions).toEqual(
+      expect.arrayContaining([
+        { action: "adopt", path: "plan.md", localPath: "Plan.md", fileId: "f1" },
+        { action: "upload", path: "plan.md", localHash: "h2" },
+      ]),
+    );
+    expect(plan.summary.upload).toBe(1);
+  });
+
   it("links an empty folder with no copies", () => {
     const plan = planLink({ local: new Map(), remote: emptyManifest(), deviceName: "Laptop", now });
     expect(plan.actions).toEqual([]);

@@ -41,7 +41,7 @@ export async function detectFolderSync(root: string, env: NodeJS.ProcessEnv = pr
   if (
     normalize(normalized)
       .split(/[\\/]+/)
-      .some((part) => part.toLowerCase().startsWith("onedrive"))
+      .some((part) => /^onedrive(?:$| - )/i.test(part))
   ) {
     return "onedrive";
   }
