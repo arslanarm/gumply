@@ -81,6 +81,7 @@ export function parseIndex(raw: unknown): LocalIndexData {
       base: row.base,
       blobId: row.blobId,
       epoch: row.epoch,
+      ...(row.phantom ? { phantom: true } : {}),
       ...(row.scanSize !== undefined ? { scanSize: row.scanSize } : {}),
       ...(row.scanMtimeMs !== undefined ? { scanMtimeMs: row.scanMtimeMs } : {}),
       ...(row.scanCtimeMs !== undefined ? { scanCtimeMs: row.scanCtimeMs } : {}),

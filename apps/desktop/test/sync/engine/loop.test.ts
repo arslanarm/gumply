@@ -316,6 +316,42 @@ describe("E7 two-device outcomes", () => {
     expect(() => assertCommitRevives({ ...base, changes: [{ op: "remove", fileId: "f1" }] })).not.toThrow();
   });
 
+
+  it("a phantom Trash row survives offline rounds and recovers online", { timeout: 60_000 }, async () => {
+    let blobFail = false;
+    const a = await device("A", { "pic.bin": "\u0001\u0002bytes" }, (base) => ({
+      ...base,
+      getBlob: async (...args: any[]) => {
+        if (blobFail) throw new Error("offline blob");
+        return (base as any).getBlob(...args);
+      },
+    }) as Remote);
+    const b = await device("B");
+    await a.sync.run();
+    await b.sync.run();
+    const rows = async () => (JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: any[] }).rows;
+    blobFail = true;
+    await rm(join(a.root, "pic.bin"));
+    await a.sync.run();
+    expect((await rows())[0].phantom).toBe(true);
+    await b.sync.run();
+    const second = await a.sync.run();
+    expect(second.uploaded).toBe(0);
+    expect((await rows())[0].phantom).toBe(true);
+    const trashB = async () => readdir(join(b.root, ".trash"), { recursive: true });
+    expect((await trashB()).some((name) => name.endsWith("pic.bin"))).toBe(true);
+    const bAfter = await b.sync.run();
+    expect(bAfter.uploaded).toBe(0);
+    expect((await trashB()).some((name) => name.endsWith("pic.bin"))).toBe(true);
+    blobFail = false;
+    const third = await a.sync.run();
+    expect(third.uploaded).toBe(0);
+    expect((await rows())[0].phantom).toBe(false);
+    const [entry] = (await readdir(join(a.root, ".trash"), { recursive: true })).filter((name) => name.endsWith("pic.bin"));
+    expect(entry).toBeDefined();
+    expect(await readFile(join(a.root, ".trash", entry!), "utf8")).toContain("bytes");
+  });
+
   it("a failed first Trash upload retries as one move, not a second entry", async () => {
     let fail = false;
     const a = await device("A", { "Plan.md": "x\n" }, (base) => ({
