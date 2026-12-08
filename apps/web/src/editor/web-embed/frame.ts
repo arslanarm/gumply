@@ -36,3 +36,40 @@ export function refusalKey(refused: string): "webEmbed.localRefused" | "webEmbed
   if (refused === "https") return "webEmbed.httpsOnly";
   return "webEmbed.refused";
 }
+
+
+/** A failure kind the card shows (§3.4). */
+export type EmbedFailure = "refused" | "network";
+
+/** What a mounted view offers the main-process bridge. */
+export interface EmbedHandle {
+  fail(kind: EmbedFailure): void;
+  leave(): void;
+}
+
+interface EmbedBridgeTarget {
+  __gumplyWebEmbedFailed?: (token: string, kind: EmbedFailure) => void;
+  __gumplyLeaveWebEmbed?: (token: string) => void;
+}
+
+/** One registry for every mounted embed (page block and website page). */
+const handles = new Map<string, EmbedHandle>();
+const bridged = new WeakSet<object>();
+
+/**
+ * Register a view's token; returns the unregister. Both views share this map,
+ * so the globals dispatch to the right view even if both are mounted.
+ */
+export function registerEmbedHandle(token: string, handle: EmbedHandle, target?: EmbedBridgeTarget): () => void {
+  handles.set(token, handle);
+  const win =
+    target ?? (typeof window === "undefined" ? undefined : (window as unknown as EmbedBridgeTarget));
+  if (win && !bridged.has(win as object)) {
+    bridged.add(win as object);
+    win.__gumplyWebEmbedFailed = (id, kind) => handles.get(id)?.fail(kind);
+    win.__gumplyLeaveWebEmbed = (id) => handles.get(id)?.leave();
+  }
+  return () => {
+    handles.delete(token);
+  };
+}

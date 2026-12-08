@@ -17,17 +17,10 @@ import {
   hostOf,
   nextEmbedToken,
   refusalKey,
+  registerEmbedHandle,
   safeHref,
+  type EmbedFailure,
 } from "../editor/web-embed/frame.js";
-
-type Failure = "refused" | "network";
-
-interface EmbedHandle {
-  fail(kind: Failure): void;
-  leave(): void;
-}
-
-const handles = new Map<string, EmbedHandle>();
 
 export function WebsitePageView({
   src,
@@ -41,7 +34,7 @@ export function WebsitePageView({
   const t = useT();
   const [token] = useState(nextEmbedToken);
   const [reloadKey, setReloadKey] = useState(0);
-  const [failure, setFailure] = useState<Failure | null>(null);
+  const [failure, setFailure] = useState<EmbedFailure | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [online, setOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine));
   const [hintVisible, setHintVisible] = useState(false);
@@ -50,7 +43,7 @@ export function WebsitePageView({
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const hintTimer = useRef<number | null>(null);
   const loadTimer = useRef<number | null>(null);
-  const failureRef = useRef<Failure | null>(null);
+  const failureRef = useRef<EmbedFailure | null>(null);
   const loadedRef = useRef(false);
   const offlineRef = useRef(!online);
   failureRef.current = failure;
@@ -66,28 +59,16 @@ export function WebsitePageView({
   const href = safeHref(src);
 
   // The main-process bridge finds this frame by its token (§2.6, §3.3).
-  useEffect(() => {
-    const handle: EmbedHandle = {
-      fail: (kind) => setFailure(kind),
-      leave: () => {
-        barRef.current?.querySelector<HTMLElement>("button")?.focus();
-      },
-    };
-    handles.set(token, handle);
-    const w = window as unknown as {
-      __gumplyWebEmbedFailed?: (token: string, kind: Failure) => void;
-      __gumplyLeaveWebEmbed?: (token: string) => void;
-    };
-    w.__gumplyWebEmbedFailed = (id, kind) => handles.get(id)?.fail(kind);
-    w.__gumplyLeaveWebEmbed = (id) => handles.get(id)?.leave();
-    return () => {
-      handles.delete(token);
-      if (handles.size === 0) {
-        delete w.__gumplyWebEmbedFailed;
-        delete w.__gumplyLeaveWebEmbed;
-      }
-    };
-  }, [token]);
+  useEffect(
+    () =>
+      registerEmbedHandle(token, {
+        fail: (kind) => setFailure(kind),
+        leave: () => {
+          barRef.current?.querySelector<HTMLElement>("button")?.focus();
+        },
+      }),
+    [token],
+  );
 
   useEffect(() => {
     setFailure(null);
@@ -172,7 +153,7 @@ export function WebsitePageView({
       <div className="website-page-bar" ref={barRef}>
         <span className="website-page-host" title={src}>{host}</span>
         {hintVisible ? <span className="web-embed-hint">{t(isDesktopApp() ? "webEmbed.leaveHintEsc" : "webEmbed.leaveHintTab")}</span> : null}
-        <button type="button" onClick={() => setReloadKey((value) => value + 1)}>{t("webEmbed.reload")}</button>
+        <button type="button" onClick={() => { setFailure(null); setLoaded(false); setReloadKey((value) => value + 1); }}>{t("webEmbed.reload")}</button>
         <button type="button" disabled={!href} onClick={open}>{t("webEmbed.openInBrowser")}</button>
         <span className="website-page-switch" role="group" aria-label={t("webPage.modeWebsite")}>
           <button type="button" data-testid="website-page-mode-website" aria-pressed={mode === "website"} onClick={() => onMode("website")}>{t("webPage.modeWebsite")}</button>

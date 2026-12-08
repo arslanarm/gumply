@@ -286,7 +286,7 @@ test('New website page creates gumply-web and the switch shows the notes', async
 
 test('Show a website adds one gumply-web line and Show as normal restores the bytes', async ({ page, vault }) => {
   void vault;
-  const original = '---\n# keep this comment\nstatus: Planning\n---\nBody text.\n';
+  const original = '---\n# keep this comment\nzz-custom: 1\n---\nBody text.\n';
   const file = path.join(E2E_VAULT, 'Host.md');
   await fs.writeFile(file, original);
   await page.goto('/#/Host');

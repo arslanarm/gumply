@@ -2518,6 +2518,7 @@ export function App() {
       try {
         const moved = await api.movePage(id, parentId);
         await loadPages();
+        moveWebPageMode(id, moved.id);
         followMovedPage(id, moved.id);
         if (focusAfter) focusPageRow(moved.id);
         // Dropping onto the current parent is a no-op: don't claim it moved.
@@ -2529,6 +2530,7 @@ export function App() {
               try {
                 const restored = await api.movePage(moved.id, previousParent);
                 await loadPages();
+                moveWebPageMode(moved.id, restored.id);
                 followMovedPage(moved.id, restored.id);
               } catch (error) {
                 setActionError(errorMessage(error));

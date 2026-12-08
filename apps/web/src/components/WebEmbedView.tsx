@@ -12,19 +12,12 @@ import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useT } from "../i18n/index.js";
 import { useNearViewport } from "./BoardEmbedView.js";
-import { EMBED_FRAME_ALLOW, EMBED_FRAME_REFERRER, EMBED_FRAME_SANDBOX, hostOf, nextEmbedToken, refusalKey, safeHref } from "../editor/web-embed/frame.js";
+import { EMBED_FRAME_ALLOW, EMBED_FRAME_REFERRER, EMBED_FRAME_SANDBOX, hostOf, nextEmbedToken, refusalKey, registerEmbedHandle, safeHref } from "../editor/web-embed/frame.js";
 import { isDesktopApp } from "../lib/desktop-app.js";
 import { reLinkedWebEmbed, resizedWebEmbed, type WebEmbedAttrs } from "../editor/web-embed/markdown.js";
 import { useWebEmbedsShown } from "../lib/web-embeds.js";
 
-type Failure = "refused" | "network";
-
-interface EmbedHandle {
-  fail(kind: Failure): void;
-  leave(): void;
-}
-
-const handles = new Map<string, EmbedHandle>();
+import type { EmbedFailure } from "../editor/web-embed/frame.js";
 
 function refusalText(
   t: (key: "webEmbed.localRefused" | "webEmbed.httpsOnly" | "webEmbed.refused") => string,
@@ -37,7 +30,7 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
   const t = useT();
   const [token] = useState(nextEmbedToken);
   const [reloadKey, setReloadKey] = useState(0);
-  const [failure, setFailure] = useState<Failure | null>(null);
+  const [failure, setFailure] = useState<EmbedFailure | null>(null);
   const [draftHeight, setDraftHeight] = useState<number | null>(null);
   const [hintVisible, setHintVisible] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -51,7 +44,7 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
   const drag = useRef<{ startY: number; startHeight: number } | null>(null);
   const loadTimer = useRef<number | null>(null);
   const hintTimer = useRef<number | null>(null);
-  const failureRef = useRef<Failure | null>(null);
+  const failureRef = useRef<EmbedFailure | null>(null);
   const offlineRef = useRef(!online);
   const loadedOrRef = useRef(loaded);
   loadedOrRef.current = loaded;
@@ -81,27 +74,18 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
   };
 
   // The main process's bridge: find this block by token (§2.6, §3.3).
-  useEffect(() => {
-    const handle: EmbedHandle = {
-      fail: (kind) => setFailure(kind),
-      leave: () => {
-        const position = getPos();
-        if (typeof position === "number") editor.commands.setNodeSelection(position);
-        editor.commands.focus();
-      },
-    };
-    handles.set(token, handle);
-    const w = window as unknown as { __gumplyWebEmbedFailed?: (token: string, kind: Failure) => void; __gumplyLeaveWebEmbed?: (token: string) => void };
-    w.__gumplyWebEmbedFailed = (id, kind) => handles.get(id)?.fail(kind);
-    w.__gumplyLeaveWebEmbed = (id) => handles.get(id)?.leave();
-    return () => {
-      handles.delete(token);
-      if (handles.size === 0) {
-        delete w.__gumplyWebEmbedFailed;
-        delete w.__gumplyLeaveWebEmbed;
-      }
-    };
-  }, [token, editor, getPos]);
+  useEffect(
+    () =>
+      registerEmbedHandle(token, {
+        fail: (kind) => setFailure(kind),
+        leave: () => {
+          const position = getPos();
+          if (typeof position === "number") editor.commands.setNodeSelection(position);
+          editor.commands.focus();
+        },
+      }),
+    [token, editor, getPos],
+  );
 
   // Offline is a failed card when no frame has loaded (§3.4). On the window's
   // `online`, only an embed whose card was showing (offline or network) and
@@ -306,7 +290,7 @@ export function WebEmbedView({ node, editor, updateAttributes, getPos, selected 
             {editing && editError ? <span className="web-embed-edit-error" role="alert">{editError}</span> : null}
             {hintVisible ? <span className="web-embed-hint">{t(isDesktopApp() ? "webEmbed.leaveHintEsc" : "webEmbed.leaveHintTab")}</span> : null}
             <span className="web-embed-actions">
-              <button type="button" onClick={() => setReloadKey((value) => value + 1)} aria-label={t("webEmbed.reload")} title={t("webEmbed.reload")}>↻</button>
+              <button type="button" onClick={() => { setFailure(null); setLoaded(false); setReloadKey((value) => value + 1); }} aria-label={t("webEmbed.reload")} title={t("webEmbed.reload")}>↻</button>
               <button type="button" onClick={openInBrowser} aria-label={t("webEmbed.openInBrowser")} title={t("webEmbed.openInBrowser")}>↗</button>
               <button type="button" onClick={copyLink} aria-label={t("webEmbed.copyLink")} title={t("webEmbed.copyLink")}>⧉</button>
               <button type="button" onClick={startEdit} aria-label={t("webEmbed.editLink")} title={t("webEmbed.editLink")} data-testid="web-embed-edit-link">✎</button>
