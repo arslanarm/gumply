@@ -110,7 +110,29 @@ export class SyncKeysStore {
     }
   }
 
+  private chain: Promise<unknown> = Promise.resolve();
+
+  private exclusive<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.chain.then(run);
+    this.chain = next.catch(() => undefined);
+    return next;
+  }
+
+  /** One writer at a time: load, change, save. All writes must use this. */
+  async update(change: (material: SyncKeyMaterial) => SyncKeyMaterial | null | Promise<SyncKeyMaterial | null>): Promise<void> {
+    await this.exclusive(async () => {
+      const material = await this.load();
+      if (!material) throw new Error("keys_missing");
+      const next = await change(material);
+      if (next) await this.saveNow(next);
+    });
+  }
+
   async save(material: SyncKeyMaterial): Promise<void> {
+    await this.exclusive(() => this.saveNow(material));
+  }
+
+  private async saveNow(material: SyncKeyMaterial): Promise<void> {
     if (!this.safeStorage.isEncryptionAvailable()) throw new Error("storage_unavailable: encryption is unavailable");
     if ((this.options.platform ?? process.platform) === "linux") {
       const backend = this.safeStorage.getSelectedStorageBackend?.();
@@ -150,18 +172,19 @@ export class SyncKeysStore {
 
   /** Save a key; an existing different key for the same vault/epoch is refused. */
   async setVaultKey(vaultId: string, epoch: number, key: Uint8Array): Promise<void> {
-    const material = await this.load();
-    if (!material) throw new Error("keys_missing");
-    const existing = material.vaultKeys?.[vaultId]?.[String(epoch)];
-    if (existing !== undefined) {
-      if (existing !== Buffer.from(key).toString("base64")) throw new Error("vault_key_conflict");
-      return;
-    }
-    const vaultKeys = { ...(material.vaultKeys ?? {}) };
-    const epochs = { ...(vaultKeys[vaultId] ?? {}) };
-    epochs[String(epoch)] = Buffer.from(key).toString("base64");
-    vaultKeys[vaultId] = epochs;
-    await this.save({ ...material, vaultKeys });
+    if (key.length !== 32) throw new Error("bad_vault_key");
+    await this.update((material) => {
+      const existing = material.vaultKeys?.[vaultId]?.[String(epoch)];
+      if (existing !== undefined) {
+        if (existing !== Buffer.from(key).toString("base64")) throw new Error("vault_key_conflict");
+        return null;
+      }
+      const vaultKeys = { ...(material.vaultKeys ?? {}) };
+      const epochs = { ...(vaultKeys[vaultId] ?? {}) };
+      epochs[String(epoch)] = Buffer.from(key).toString("base64");
+      vaultKeys[vaultId] = epochs;
+      return { ...material, vaultKeys };
+    });
   }
 
   async clear(): Promise<void> {

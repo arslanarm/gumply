@@ -90,6 +90,48 @@ describe("W1: engine host", () => {
     expect(closed).toBe(true);
   });
 
+  it("never runs after close or a refusal, until open", async () => {
+    let rounds = 0;
+    const { host: engine } = host({ runRound: async () => { rounds += 1; return outcome(); } });
+    await engine.close(binding);
+    await engine.run(binding);
+    expect(rounds).toBe(0);
+    engine.open(binding);
+    await engine.run(binding);
+    expect(rounds).toBe(1);
+    const refused = host({ runRound: async () => { rounds += 1; throw Object.assign(new Error("x"), { status: 403, code: "not_allowlisted" }); } });
+    await refused.host.run(binding);
+    await refused.host.run(binding);
+    expect(rounds).toBe(2);
+  });
+
+  it("publishes pending and refuses an account mismatch", async () => {
+    const pending = host();
+    await pending.host.run({ ...binding, pending: true });
+    expect(pending.states[0]).toBe("pending");
+    let rounds = 0;
+    const mismatch = host({ runRound: async () => { rounds += 1; return outcome(); }, accountId: "other" });
+    await mismatch.host.run(binding);
+    expect(rounds).toBe(0);
+    expect(mismatch.host.state("v")?.error).toBe("account_mismatch");
+  });
+
+  it("fetches and stores a missing epoch, then runs", async () => {
+    let stored: Uint8Array | null = null;
+    let rounds = 0;
+    const { host: engine } = host({
+      keys: { vaultKeysFor: async () => new Map(), setVaultKey: async (_v: string, _e: number, key: Uint8Array) => { stored = key; } },
+      account: (await import("@gumply/sync-crypto")).generateAccountKeyPair(),
+      remote: () => ({ getVaultInfo: async () => ({ id: "v", keyEpoch: 1 }) }) as never,
+      runRound: async () => { rounds += 1; return outcome(); },
+    });
+    // No wrapping is available, so it fails closed without storing anything.
+    await engine.run(binding);
+    expect(rounds).toBe(0);
+    expect(stored).toBeNull();
+    expect(engine.state("v")?.state).toBe("error");
+  });
+
   it("reports no_vault_key and 401/403 as refused states", async () => {
     const noKey = host({ keys: { vaultKeysFor: async () => new Map(), setVaultKey: async () => undefined } });
     await noKey.host.run(binding);

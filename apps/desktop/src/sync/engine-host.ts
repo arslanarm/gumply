@@ -3,8 +3,11 @@
  * time per vault, with a run-again latch, built from the signed-in session,
  * the keys store and the open VaultStore. No UI.
  */
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import { exportAccountPublicKey, unwrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
 import type { Binding } from "./engine/onboarding.js";
-import { loadBindings, startFirstDevice, type FirstDeviceParams, type FirstDeviceResult } from "./engine/onboarding.js";
+import { loadBindings, saveBindings, startFirstDevice, type FirstDeviceParams, type FirstDeviceResult } from "./engine/onboarding.js";
 import { VaultSync, type LoopParams, type RoundOutcome } from "./engine/loop.js";
 import type { Remote } from "./engine/remote.js";
 import type { CommitPlaintext } from "./engine/types.js";
@@ -32,6 +35,8 @@ export interface EngineHostDeps {
   storeFor: (root: string) => Promise<VaultStore> | VaultStore;
   author: CommitPlaintext["author"];
   accountId: string;
+  /** Needed to unwrap a missing epoch from the server (W1/M2). */
+  account?: AccountKeyPair;
   /** Only vaults open in a window run. */
   isOpen?: (root: string) => boolean;
   now?: () => Date;
@@ -45,7 +50,7 @@ export interface EngineHostDeps {
 interface Lock {
   running: Promise<void> | null;
   again: boolean;
-  closed: boolean;
+  stopped?: "closed" | "signed_out" | "refused";
 }
 
 export class SyncEngineHost {
@@ -66,7 +71,7 @@ export class SyncEngineHost {
   private lock(vaultId: string): Lock {
     let lock = this.locks.get(vaultId);
     if (!lock) {
-      lock = { running: null, again: false, closed: false };
+      lock = { running: null, again: false };
       this.locks.set(vaultId, lock);
     }
     return lock;
@@ -75,6 +80,7 @@ export class SyncEngineHost {
   /** Start one round; a trigger while a round runs asks for exactly one more. */
   run(binding: Binding): Promise<void> {
     const lock = this.lock(binding.vaultId);
+    if (lock.stopped) return Promise.resolve();
     if (this.deps.isOpen && !this.deps.isOpen(binding.localFolder)) return Promise.resolve();
     if (lock.running) {
       lock.again = true;
@@ -91,32 +97,56 @@ export class SyncEngineHost {
     do {
       lock.again = false;
       await this.round(binding);
-    } while (lock.again && !lock.closed);
+    } while (lock.again && !lock.stopped);
+  }
+
+  private async paramsFor(binding: Binding): Promise<LoopParams> {
+    if (binding.accountId !== this.deps.accountId) throw new Error("account_mismatch");
+    const remote = this.deps.remote();
+    const keysByEpoch = await this.deps.keys.vaultKeysFor(binding.vaultId);
+    const info = remote.getVaultInfo ? await remote.getVaultInfo(binding.vaultId) : null;
+    const epoch = info?.keyEpoch ?? (keysByEpoch.size > 0 ? Math.max(...keysByEpoch.keys()) : 0);
+    if (!epoch) throw new Error("no_vault_key");
+    if (!keysByEpoch.has(epoch)) {
+      if (!this.deps.account || !remote.getWrapping) throw new Error("no_vault_key");
+      const wrapped = await remote.getWrapping(binding.vaultId, epoch);
+      if (!wrapped) throw new Error("no_vault_key");
+      const key = await unwrapVaultKey({
+        wrapped,
+        recipient: this.deps.account,
+        trustedSenderPublicKey: await exportAccountPublicKey(this.deps.account),
+        vaultId: binding.vaultId,
+        epoch,
+      });
+      await this.deps.keys.setVaultKey(binding.vaultId, epoch, key);
+      keysByEpoch.set(epoch, key);
+    }
+    const root = binding.localFolder;
+    return {
+      root,
+      bindingDir: join(this.deps.syncDir, binding.bindingId),
+      syncDir: this.deps.syncDir,
+      bindingId: binding.bindingId,
+      vaultId: binding.vaultId,
+      remote,
+      store: await this.deps.storeFor(root),
+      vaultKey: keysByEpoch.get(epoch)!,
+      keysByEpoch,
+      epoch,
+      author: this.deps.author,
+      ...(this.deps.now ? { now: this.deps.now } : {}),
+    };
   }
 
   private async round(binding: Binding): Promise<void> {
-    const base: HostState = { bindingId: binding.bindingId, vaultId: binding.vaultId, state: "syncing" };
+    const base: HostState = {
+      bindingId: binding.bindingId,
+      vaultId: binding.vaultId,
+      state: binding.pending ? "pending" : "syncing",
+    };
     this.publish(base);
     try {
-      const keysByEpoch = await this.deps.keys.vaultKeysFor(binding.vaultId);
-      if (keysByEpoch.size === 0) throw new Error("no_vault_key");
-      const epoch = Math.max(...keysByEpoch.keys());
-      const root = binding.localFolder;
-      const store = await this.deps.storeFor(root);
-      const params: LoopParams = {
-        root,
-        bindingDir: `${this.deps.syncDir}/${binding.bindingId}`,
-        syncDir: this.deps.syncDir,
-        bindingId: binding.bindingId,
-        vaultId: binding.vaultId,
-        remote: this.deps.remote(),
-        store,
-        vaultKey: keysByEpoch.get(epoch)!,
-        keysByEpoch,
-        epoch,
-        author: this.deps.author,
-        ...(this.deps.now ? { now: this.deps.now } : {}),
-      };
+      const params = await this.paramsFor(binding);
       const outcome = this.deps.runRound ? await this.deps.runRound(params) : await new VaultSync(params).run();
       this.publish({
         bindingId: binding.bindingId,
@@ -130,24 +160,57 @@ export class SyncEngineHost {
       });
     } catch (error) {
       const status = error instanceof Error && "status" in error ? ((error as { status?: number }).status ?? 0) : 0;
-      const code = error instanceof Error && "code" in error ? String((error as { code?: unknown }).code) : "";
-      const state: HostStateName = status === 401 || status === 403 ? "error" : status >= 500 || status === 0 ? "offline" : "error";
-      const message = status === 401 ? "signed_out" : status === 403 ? code || "forbidden" : code || (error as Error).message;
-      this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state, error: message });
-      if (status === 401 || status === 403) lockStop(this.lock(binding.vaultId));
+      const rawCode = error instanceof Error && "code" in error ? String((error as { code?: unknown }).code) : "";
+      const message0 = error instanceof Error ? error.message : "";
+      const code = /^[a-z0-9_]+$/i.test(rawCode) ? rawCode : /^[a-z0-9_]+$/i.test(message0) ? message0 : "internal";
+      const network = status === 0 && error instanceof TypeError;
+      const state: HostStateName = status === 401 || status === 403 ? "error" : status >= 500 || network ? "offline" : "error";
+      this.publish({
+        bindingId: binding.bindingId,
+        vaultId: binding.vaultId,
+        state,
+        error: status === 401 ? "signed_out" : status === 403 ? code : status >= 500 || network ? "offline" : code,
+      });
+      if (status === 401) this.lock(binding.vaultId).stopped = "signed_out";
+      else if (status === 403) this.lock(binding.vaultId).stopped = "refused";
     }
+  }
+
+  async continueBrake(binding: Binding): Promise<void> {
+    await new VaultSync(await this.paramsFor(binding)).continuePending();
+  }
+
+  async stop(binding: Binding): Promise<void> {
+    await new VaultSync(await this.paramsFor(binding)).stop();
+    this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "paused" });
+  }
+
+  async resume(binding: Binding): Promise<void> {
+    await new VaultSync(await this.paramsFor(binding)).resume();
+    this.lock(binding.vaultId).stopped = undefined;
+    await this.run(binding);
+  }
+
+  /** Remove the local binding only; the vault and the server copy stay. */
+  async turnOff(binding: Binding): Promise<void> {
+    this.lock(binding.vaultId).stopped = "closed";
+    await this.locks.get(binding.vaultId)?.running?.catch(() => undefined);
+    const { bindings } = await loadBindings(this.deps.syncDir);
+    await saveBindings(this.deps.syncDir, bindings.filter((item) => item.bindingId !== binding.bindingId));
+    await rm(join(this.deps.syncDir, binding.bindingId), { recursive: true, force: true });
+    this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "off" });
   }
 
   /** Stop the host for a vault; waits for the running round (outbox stays). */
   async close(binding: Binding): Promise<void> {
     const lock = this.lock(binding.vaultId);
-    lock.closed = true;
+    lock.stopped = "closed";
     await lock.running?.catch(() => undefined);
   }
 
-  /** Reopen a vault after close. */
+  /** Reopen a vault after close, sign-in or Resume. */
   open(binding: Binding): void {
-    this.lock(binding.vaultId).closed = false;
+    this.lock(binding.vaultId).stopped = undefined;
   }
 
   /** First device: save the returned vault key before reporting success. */
@@ -161,8 +224,4 @@ export class SyncEngineHost {
   async bindingFor(root: string): Promise<Binding | undefined> {
     return (await loadBindings(this.deps.syncDir)).bindings.find((binding) => binding.localFolder === root);
   }
-}
-
-function lockStop(lock: Lock): void {
-  lock.again = false;
 }

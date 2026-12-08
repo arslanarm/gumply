@@ -449,11 +449,10 @@ export class SyncSetup {
       deviceSessionMessage(challenge.challenge, material.accountId, material.deviceId),
     );
     const session = await this.client.openSession(material.deviceId, challenge.challenge, toBase64(signature));
-    const latest = (await this.options.keys.load()) ?? material;
-    await this.options.keys.save({
+    await this.options.keys.update((latest) => ({
       ...latest,
       session: { token: session.token, expiresAt: Date.parse(session.expiresAt) },
-    });
+    }));
     return session.token;
   }
 }

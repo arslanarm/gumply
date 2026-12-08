@@ -12,6 +12,10 @@ export interface CommitUpload {
 export interface Remote {
   /** Create a fresh server vault owned by the signed-in account. */
   createVault?(): Promise<string>;
+  /** The account's server vault ids (W-11). */
+  listVaults?(): Promise<string[]>;
+  /** The vault's current key epoch (W1's key loader). */
+  getVaultInfo?(vaultId: string): Promise<{ id: string; keyEpoch: number } | null>;
   putWrapping?(vaultId: string, epoch: number, blob: Uint8Array): Promise<void>;
   getWrapping?(vaultId: string, epoch: number): Promise<Uint8Array | null>;
   headBlob(vaultId: string, blobId: string): Promise<boolean>;
@@ -60,6 +64,16 @@ export function createHttpRemote(deps: SyncApiDeps): Remote {
       const body = (await response.json().catch(() => null)) as { id?: string; error?: string } | null;
       if (!response.ok || typeof body?.id !== "string") throw new SyncApiError(response.status, body?.error ?? "request_failed");
       return body.id;
+    },
+
+    async getVaultInfo(vaultId) {
+      const response = await request(`/api/vaults/${vaultId}`);
+      if (response.status === 404) return null;
+      const body = (await response.json().catch(() => null)) as { id?: unknown; keyEpoch?: unknown; error?: string } | null;
+      if (!response.ok || typeof body?.id !== "string" || typeof body.keyEpoch !== "number") {
+        throw new SyncApiError(response.status, body?.error ?? "request_failed");
+      }
+      return { id: body.id, keyEpoch: body.keyEpoch };
     },
 
     async putWrapping(vaultId, epoch, blob) {
