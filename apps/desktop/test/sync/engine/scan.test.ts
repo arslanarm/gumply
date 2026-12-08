@@ -41,12 +41,20 @@ describe("scanVault (§6.1)", () => {
   });
 });
 
+describe("scan empty folders", () => {
+  it("counts a folder holding only unsynced dot files as empty", async () => {
+    const root = await vault({ "Notes/.DS_Store": "junk", "Temp/.~gumply-1.tmp": "junk", "Real/Plan.md": "x" });
+    const scan = await scanVault(root);
+    expect([...scan.folders].sort()).toEqual(["Notes", "Temp"]);
+  });
+});
+
 describe("scan hash reuse", () => {
   it("reuses the hash when size and mtime are unchanged and the mtime is not racy", async () => {
     const root = await vault({ "Plan.md": "same\n" });
     const info = await (await import("node:fs/promises")).lstat(join(root, "Plan.md"));
     let reads = 0;
-    const cache = new Map([["Plan.md", { size: info.size, mtimeMs: info.mtimeMs, hash: "cached", scanAt: info.mtimeMs - 10_000 }]]);
+    const cache = new Map([["Plan.md", { size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino, hash: "cached", scanAt: info.mtimeMs - 10_000 }]]);
     const scan = await scanVault(root, cache, info.mtimeMs, async () => {
       reads += 1;
       return Buffer.from("same\n");
@@ -62,7 +70,7 @@ describe("scan hash reuse", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     await writeFile(join(root, "Plan.md"), "bbbb");
     let reads = 0;
-    const cache = new Map([["Plan.md", { size: old.size, mtimeMs: old.mtimeMs, hash: "cached", scanAt: old.mtimeMs - 10_000 }]]);
+    const cache = new Map([["Plan.md", { size: old.size, mtimeMs: old.mtimeMs, ctimeMs: old.ctimeMs, ino: old.ino, hash: "cached", scanAt: old.mtimeMs - 10_000 }]]);
     const scan = await scanVault(root, cache, Date.now(), async () => {
       reads += 1;
       return Buffer.from("bbbb");
@@ -76,7 +84,7 @@ describe("scan hash reuse", () => {
     const root = await vault({ "Plan.md": "same\n" });
     const info = await (await import("node:fs/promises")).lstat(join(root, "Plan.md"));
     let reads = 0;
-    const cache = new Map([["Plan.md", { size: info.size, mtimeMs: info.mtimeMs, hash: "cached", scanAt: info.mtimeMs }]]);
+    const cache = new Map([["Plan.md", { size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino, hash: "cached", scanAt: info.mtimeMs }]]);
     await scanVault(root, cache, info.mtimeMs, async () => {
       reads += 1;
       return Buffer.from("same\n");
@@ -84,3 +92,20 @@ describe("scan hash reuse", () => {
     expect(reads).toBe(1);
   });
 });
+
+  it("re-hashes a same-size file whose mtime was preserved but ctime changed", async () => {
+    const root = await vault({ "Plan.md": "aaaa" });
+    const fs = await import("node:fs/promises");
+    const old = await fs.lstat(join(root, "Plan.md"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await writeFile(join(root, "Plan.md"), "bbbb");
+    await fs.utimes(join(root, "Plan.md"), old.atime, old.mtime);
+    let reads = 0;
+    const cache = new Map([["Plan.md", { size: old.size, mtimeMs: old.mtimeMs, ctimeMs: old.ctimeMs, ino: old.ino, hash: "cached", scanAt: old.mtimeMs - 10_000 }]]);
+    const scan = await scanVault(root, cache, Date.now(), async () => {
+      reads += 1;
+      return Buffer.from("bbbb");
+    });
+    expect(reads).toBe(1);
+    expect(scan.files[0]!.hash).not.toBe("cached");
+  });

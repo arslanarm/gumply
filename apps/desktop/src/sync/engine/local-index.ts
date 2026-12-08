@@ -19,6 +19,8 @@ export interface IndexRow {
   /** Last scan: size, mtime and hash, so an unchanged file need not be re-read. */
   scanSize?: number;
   scanMtimeMs?: number;
+  scanCtimeMs?: number;
+  scanIno?: number;
   scanHash?: string;
   /** When those bytes were hashed (for the racy-stat window). */
   scanAt?: number;
@@ -49,6 +51,8 @@ function validRow(value: unknown): value is IndexRow {
     Number.isSafeInteger(row.epoch) &&
     (row.scanSize === undefined || Number.isFinite(row.scanSize)) &&
     (row.scanMtimeMs === undefined || Number.isFinite(row.scanMtimeMs)) &&
+    (row.scanCtimeMs === undefined || Number.isFinite(row.scanCtimeMs)) &&
+    (row.scanIno === undefined || Number.isFinite(row.scanIno)) &&
     (row.scanHash === undefined || typeof row.scanHash === "string") &&
     (row.scanAt === undefined || Number.isFinite(row.scanAt))
   );
@@ -77,6 +81,8 @@ export function parseIndex(raw: unknown): LocalIndexData {
       epoch: row.epoch,
       ...(row.scanSize !== undefined ? { scanSize: row.scanSize } : {}),
       ...(row.scanMtimeMs !== undefined ? { scanMtimeMs: row.scanMtimeMs } : {}),
+      ...(row.scanCtimeMs !== undefined ? { scanCtimeMs: row.scanCtimeMs } : {}),
+      ...(row.scanIno !== undefined ? { scanIno: row.scanIno } : {}),
       ...(row.scanHash !== undefined ? { scanHash: row.scanHash } : {}),
       ...(row.scanAt !== undefined ? { scanAt: row.scanAt } : {}),
     };

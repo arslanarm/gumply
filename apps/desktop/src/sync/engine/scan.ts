@@ -14,6 +14,8 @@ export interface ScannedFile {
   hash: string;
   size: number;
   mtimeMs: number;
+  ctimeMs: number;
+  ino: number;
   /** When the hash was made (for the racy-stat window). */
   scanAt: number;
   /** Absent when the hash was reused from the index (bytes were not read). */
@@ -23,6 +25,8 @@ export interface ScannedFile {
 export interface ScanCacheEntry {
   size: number;
   mtimeMs: number;
+  ctimeMs: number;
+  ino: number;
   hash: string;
   scanAt: number;
 }
@@ -84,7 +88,13 @@ export async function scanVault(
       return;
     }
     const relDir = prefix;
-    if (relDir && entries.length === 0 && allowed(relDir) && !relDir.startsWith(".gumply") && !relDir.startsWith(".obsidian") && !relDir.startsWith(".trash")) {
+    const hasSynced = entries.some((entry) => {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) return false;
+      if (!allowed(rel)) return false;
+      return entry.isDirectory() || entry.isFile();
+    });
+    if (relDir && !hasSynced && allowed(relDir) && !relDir.startsWith(".gumply") && !relDir.startsWith(".obsidian") && !relDir.startsWith(".trash")) {
       folders.add(relDir);
     }
     for (const entry of entries) {
@@ -104,9 +114,16 @@ export async function scanVault(
         continue;
       }
       const last = cache.get(rel);
-      const reusable = last !== undefined && last.size === info.size && last.mtimeMs === info.mtimeMs && Math.abs(info.mtimeMs - last.scanAt) > 2000;
+      const reusable =
+        last !== undefined &&
+        last.size === info.size &&
+        last.mtimeMs === info.mtimeMs &&
+        last.ctimeMs === info.ctimeMs &&
+        last.ino === info.ino &&
+        Math.abs(info.mtimeMs - last.scanAt) > 2000 &&
+        Math.abs(info.ctimeMs - last.scanAt) > 2000;
       if (reusable) {
-        files.push({ path: rel, kind: kindOf(rel), hash: last.hash, size: info.size, mtimeMs: info.mtimeMs, scanAt: last.scanAt });
+        files.push({ path: rel, kind: kindOf(rel), hash: last.hash, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino, scanAt: last.scanAt });
         continue;
       }
       const bytes = new Uint8Array(await readBytes(full));
@@ -116,6 +133,8 @@ export async function scanVault(
         hash: createHash("sha256").update(bytes).digest("hex"),
         size: bytes.length,
         mtimeMs: info.mtimeMs,
+        ctimeMs: info.ctimeMs,
+        ino: info.ino,
         scanAt: now,
         bytes,
       });
