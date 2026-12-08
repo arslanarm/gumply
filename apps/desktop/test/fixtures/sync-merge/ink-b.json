@@ -1,0 +1,9 @@
+{
+  "version": 2,
+  "strokes": [
+    { "id": "s1", "width": 2, "color": "1", "points": [[0, 0], [1, 1]] },
+    { "id": "s2", "width": 4, "points": [[2, 2], [4, 4]] },
+    { "id": "s3", "width": 1, "points": [[5, 5]] }
+  ],
+  "future": { "keep": false }
+}

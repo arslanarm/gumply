@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "renames": [
+    {
+      "oldId": "a",
+      "newId": "b",
+      "oldTitle": "Old",
+      "newTitle": "New",
+      "instance": "device-a",
+      "startedAt": "2026-01-01T00:00:00.000Z"
+    }
+  ]
+}
