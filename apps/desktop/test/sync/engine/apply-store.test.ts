@@ -245,6 +245,15 @@ describe("apply against a real VaultStore", () => {
     expect(entries.some((entry) => entry.reason === "trash")).toBe(true);
   });
 
+  it("a page written by trashWrite restores with its page id and History", async () => {
+    const { dir, store } = await vaultWith({});
+    await store.syncTrashWrite({ to: ".trash/t9/Page.md", bytes: B("page\n"), fileId: "sync-id", client: "Laptop" });
+    const { entries } = await readHistory(historyDir(dir, "Page"));
+    expect(entries.some((entry) => entry.reason === "trash")).toBe(true);
+    await store.restore("t9");
+    expect(await readFile(join(dir, "Page.md"), "utf8")).toBe("page\n");
+  });
+
   it("trashWrite puts bytes into a new Trash entry through the real store", async () => {
     const { dir, store } = await vaultWith({});
     await store.syncTrashWrite({

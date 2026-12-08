@@ -352,6 +352,45 @@ describe("E7 two-device outcomes", () => {
     expect(await readFile(join(a.root, ".trash", entry!), "utf8")).toContain("bytes");
   });
 
+  it("B can restore an outside-deleted page from its Trash meta", { timeout: 60_000 }, async () => {
+    const a = await device("A", { "Plan.md": "restore me\n" });
+    const b = await device("B", { "Plan.md": "restore me\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await rm(join(a.root, "Plan.md"));
+    await a.sync.run();
+    await b.sync.run();
+    const trashId = (await readdir(join(b.root, ".trash")))[0]!;
+    expect(await readFile(join(b.root, ".trash", trashId, "meta.json"), "utf8")).toContain("Plan.md");
+    await b.store.restore(trashId);
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("restore me\n");
+  });
+
+  it("a phantom outside delete still carries meta so B can restore", { timeout: 60_000 }, async () => {
+    let blobFail = false;
+    const a = await device("A", { "pic.bin": "restore me" }, (base) => ({
+      ...base,
+      getBlob: async (...args: any[]) => {
+        if (blobFail) throw new Error("offline blob");
+        return (base as any).getBlob(...args);
+      },
+    }) as Remote);
+    const b = await device("B", { "pic.bin": "restore me" });
+    await a.sync.run();
+    await b.sync.run();
+    blobFail = true;
+    await rm(join(a.root, "pic.bin"));
+    await a.sync.run();
+    await b.sync.run();
+    const trashId = (await readdir(join(b.root, ".trash")))[0]!;
+    await b.store.restore(trashId);
+    await b.sync.run();
+    blobFail = false;
+    await a.sync.run();
+    const rows = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: any[] };
+    expect(rows.rows[0].phantom).toBeFalsy();
+  });
+
   it("a failed first Trash upload retries as one move, not a second entry", async () => {
     let fail = false;
     const a = await device("A", { "Plan.md": "x\n" }, (base) => ({

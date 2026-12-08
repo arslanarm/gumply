@@ -749,6 +749,19 @@ export class VaultSync {
           }
           if (bytes) {
             await port.trashWrite({ to: trashPath, bytes, fileId: id, client: params.author.deviceName });
+          } else {
+            const metaPath = `${trashPath.slice(0, trashPath.lastIndexOf("/"))}/meta.json`;
+            const pageId = action.base.path.endsWith(".md") ? action.base.path.slice(0, -3) : action.base.path;
+            const metaBytes = new TextEncoder().encode(
+              JSON.stringify({
+                id: pageId,
+                trashId: trashPath.split("/")[1],
+                deleted: [pageId],
+                deletedAt: new Date().toISOString(),
+                file: action.base.path,
+              }),
+            );
+            await port.write({ path: metaPath, bytes: metaBytes, kind: "file", history: "none", client: params.author.deviceName });
           }
           if (row) {
             index = upsertRow(index, {
