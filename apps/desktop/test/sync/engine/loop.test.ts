@@ -399,6 +399,24 @@ describe("E7 two-device outcomes", () => {
     expect(trashB.filter((name) => name.endsWith("Plan.md"))).toHaveLength(1);
     const pic = trashB.find((name) => name.endsWith("pic.bin"))!;
     expect(await readFile(join(b.root, ".trash", pic), "utf8")).toBe("attachment");
+    const plan = trashB.find((name) => name.endsWith("Plan.md"))!;
+    expect(await readFile(join(b.root, ".trash", plan), "utf8")).toBe("page");
+    const { decryptCommit, frameEpoch } = await import("@gumply/sync-crypto");
+    const listed = await remote().listCommits(vaultId, 0, 500);
+    const moves: string[] = [];
+    const puts: string[] = [];
+    for (const item of listed.commits) {
+      const frame = new Uint8Array(Buffer.from(item.frame, "base64"));
+      const plain = await decryptCommit({ vaultKey, vaultId, epoch: frameEpoch(frame), seq: item.seq, frame, plaintext: new Uint8Array() });
+      const commit = JSON.parse(Buffer.from(plain).toString("utf8")) as { changes: Array<{ op: string; path?: string }> };
+      for (const change of commit.changes) {
+        if (change.op === "move" && change.path?.startsWith(".trash/")) moves.push(change.path);
+        if (change.op === "put" && change.path?.startsWith(".trash/")) puts.push(change.path);
+      }
+    }
+    expect(moves.filter((path) => path.endsWith("pic.bin"))).toHaveLength(1);
+    expect(moves.filter((path) => path.endsWith("Plan.md"))).toHaveLength(1);
+    expect(puts).toHaveLength(2);
   });
 
   it("W-8: a stop before a phantom delete still reaches the server next round", { timeout: 60_000 }, async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VaultStore } from "../../../server/src/vault-store.js";
@@ -93,6 +93,20 @@ describe("W2 watcher trigger", () => {
     } finally {
       off();
       store.stopWatching();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("syncRemoveTrash refuses paths outside .trash", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-w2c-trash-"));
+    const store = new VaultStore(dir);
+    try {
+      await store.init();
+      await writeFile(join(dir, "Plan.md"), "keep me");
+      await expect(store.syncRemoveTrash(".trash/../Plan.md")).rejects.toBeTruthy();
+      await expect(store.syncRemoveTrash("/tmp/Plan.md")).rejects.toBeTruthy();
+      expect(await readFile(join(dir, "Plan.md"), "utf8")).toBe("keep me");
+    } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });
