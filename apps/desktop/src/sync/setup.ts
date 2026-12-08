@@ -90,7 +90,7 @@ async function signEd25519(privatePkcs8: Uint8Array, message: Uint8Array): Promi
  * store 32 random bytes for it; a device stored before this field existed
  * falls back to the high-entropy X25519 PKCS#8 bytes as HKDF input.
  */
-export async function deviceWrapKey(material: Pick<SyncKeyMaterial, "accountId" | "deviceId" | "devicePrivatePkcs8" | "deviceWrapSecret">): Promise<CryptoKey> {
+export async function deriveDeviceWrapKey(material: SyncKeyMaterial): Promise<CryptoKey> {
   const ikmBytes = fromBase64(material.deviceWrapSecret ?? material.devicePrivatePkcs8);
   const ikm = await crypto.subtle.importKey("raw", buf(ikmBytes), "HKDF", false, ["deriveKey"]);
   const info = textEncoder.encode(`gumply-sync/device-wrap/v1\n${material.accountId}\n${material.deviceId}`);
@@ -110,7 +110,6 @@ export class SyncSetup {
   private readonly log: (code: string) => void;
   private pending: PendingRecovery | null = null;
   private sessionInFlight: Promise<string> | null = null;
-  private serverAccountId: string | null = null;
 
   constructor(private readonly options: SyncSetupOptions) {
     this.keys = options.keys;
@@ -132,7 +131,6 @@ export class SyncSetup {
     if (!status.signedIn || !status.accountId) throw new SyncRequestError(401, "not_signed_in");
     const { accountId } = await this.client.me();
     if (!accountId) throw new SyncRequestError(401, "not_signed_in");
-    this.serverAccountId = accountId;
     return { accountId };
   }
 
@@ -154,18 +152,24 @@ export class SyncSetup {
 
   async state(): Promise<SyncState> {
     const status = await this.options.auth.status();
-    const material = await this.options.keys.load();
-    if (status.signedIn && this.serverAccountId === null) {
-      try {
-        this.serverAccountId = (await this.client.me()).accountId;
-      } catch {
-        // Offline and no id known yet: never present stored material as ready
-        // for a possibly different signed-in account.
-        return this.stateOf(null, material?.accountId ?? null, true);
-      }
+    if (!status.signedIn) return this.stateOf(null, null, false);
+    // "ready" must be backed by the server's account id; never fall back to
+    // the OIDC subject, and never trust stored material if me() is unavailable.
+    let serverAccountId: string | null = null;
+    try {
+      serverAccountId = (await this.client.me()).accountId;
+    } catch {
+      serverAccountId = null;
     }
-    const accountId = this.serverAccountId ?? (status.signedIn ? status.accountId ?? null : null);
-    return this.stateOf(material, accountId, status.signedIn);
+    const material = await this.options.keys.load();
+    if (!material || !serverAccountId || material.accountId !== serverAccountId) {
+      return {
+        phase: "needs-setup",
+        ...(material?.deviceId ? { deviceId: material.deviceId } : {}),
+        ...(material?.deviceName ? { deviceName: material.deviceName } : {}),
+      };
+    }
+    return this.stateOf(material, serverAccountId, true);
   }
 
   async signIn(): Promise<SyncState> {
@@ -407,7 +411,7 @@ export class SyncSetup {
       accountId: material.accountId,
       accountPublicKey: fromBase64(accountKeys.publicKey),
     };
-    const wrappingKey = await deviceWrapKey(material);
+    const wrappingKey = await deriveDeviceWrapKey(material);
     const wrapped = await wrapPrivateKey({
       wrappingKey,
       privateKeyPkcs8: fromBase64(accountKeys.privatePkcs8),

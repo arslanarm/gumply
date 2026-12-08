@@ -176,7 +176,7 @@ describe("first-device setup", () => {
         deviceName: "Test laptop",
         baseUrl: () => h.baseUrl,
       });
-      await expect(restarted.state()).resolves.toMatchObject({ phase: "ready", deviceId: material!.deviceId });
+      await expect(restarted.state()).resolves.toMatchObject({ phase: "ready", accountId: h.accountId, deviceId: material!.deviceId });
       const devices = await restarted.devices();
       expect(devices).toHaveLength(1);
       expect(devices[0]).toMatchObject({ id: material!.deviceId, current: true });
