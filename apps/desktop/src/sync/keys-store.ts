@@ -34,6 +34,8 @@ export interface SyncKeyMaterial {
   deviceAuthPublicKey: string;
   /** Base64 PKCS#8; sensitive. */
   deviceAuthPrivatePkcs8: string;
+  /** Per vault, per epoch: base64 raw 32-byte vault keys. Sealed like the rest. */
+  vaultKeys?: Record<string, Record<string, string>>;
   setupConfirmed: boolean;
   session?: DeviceSession;
 }
@@ -56,6 +58,15 @@ function isMaterial(value: unknown): value is SyncKeyMaterial {
   if (!strings.every((key) => typeof m[key] === "string" && (m[key] as string).length > 0)) return false;
   for (const key of ["accountPublicKey", "accountPrivatePkcs8", "deviceWrapSecret"] as const) {
     if (m[key] !== undefined && (typeof m[key] !== "string" || (m[key] as string).length === 0)) return false;
+  }
+  if (m.vaultKeys !== undefined) {
+    if (!m.vaultKeys || typeof m.vaultKeys !== "object" || Array.isArray(m.vaultKeys)) return false;
+    for (const epochs of Object.values(m.vaultKeys as Record<string, unknown>)) {
+      if (!epochs || typeof epochs !== "object" || Array.isArray(epochs)) return false;
+      for (const value of Object.values(epochs as Record<string, unknown>)) {
+        if (typeof value !== "string" || value.length === 0) return false;
+      }
+    }
   }
   const session = m.session;
   if (session !== undefined) {
@@ -117,6 +128,40 @@ export class SyncKeysStore {
       await unlink(temp).catch(() => undefined);
       throw error;
     }
+  }
+
+  /** The stored vault key for one epoch, or null. */
+  async getVaultKey(vaultId: string, epoch: number): Promise<Uint8Array | null> {
+    const material = await this.load();
+    const encoded = material?.vaultKeys?.[vaultId]?.[String(epoch)];
+    return encoded ? new Uint8Array(Buffer.from(encoded, "base64")) : null;
+  }
+
+  /** Every stored epoch key for a vault. */
+  async vaultKeysFor(vaultId: string): Promise<Map<number, Uint8Array>> {
+    const material = await this.load();
+    const out = new Map<number, Uint8Array>();
+    for (const [epoch, encoded] of Object.entries(material?.vaultKeys?.[vaultId] ?? {})) {
+      const value = Number(epoch);
+      if (Number.isSafeInteger(value) && value >= 1) out.set(value, new Uint8Array(Buffer.from(encoded, "base64")));
+    }
+    return out;
+  }
+
+  /** Save a key; an existing different key for the same vault/epoch is refused. */
+  async setVaultKey(vaultId: string, epoch: number, key: Uint8Array): Promise<void> {
+    const material = await this.load();
+    if (!material) throw new Error("keys_missing");
+    const existing = material.vaultKeys?.[vaultId]?.[String(epoch)];
+    if (existing !== undefined) {
+      if (existing !== Buffer.from(key).toString("base64")) throw new Error("vault_key_conflict");
+      return;
+    }
+    const vaultKeys = { ...(material.vaultKeys ?? {}) };
+    const epochs = { ...(vaultKeys[vaultId] ?? {}) };
+    epochs[String(epoch)] = Buffer.from(key).toString("base64");
+    vaultKeys[vaultId] = epochs;
+    await this.save({ ...material, vaultKeys });
   }
 
   async clear(): Promise<void> {

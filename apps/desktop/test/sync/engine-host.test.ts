@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import { SyncEngineHost } from "../../src/sync/engine-host.js";
+import type { Binding } from "../../src/sync/engine/onboarding.js";
+import type { RoundOutcome } from "../../src/sync/engine/loop.js";
+
+const binding: Binding = { localFolder: "/vault", vaultId: "v", accountId: "a", bindingId: "b" };
+const outcome = (overrides: Partial<RoundOutcome> = {}): RoundOutcome => ({
+  applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], uploaded: 0, seq: 0, longAbsent: false, paused: false, drained: false,
+  ...overrides,
+});
+
+function host(overrides: Record<string, unknown> = {}) {
+  const calls: string[] = [];
+  const states: string[] = [];
+  return {
+    calls,
+    states,
+    host: new SyncEngineHost({
+      syncDir: "/appdata",
+      keys: {
+        vaultKeysFor: async () => new Map([[1, new Uint8Array(32).fill(1)]]),
+        setVaultKey: async () => { calls.push("set-key"); },
+      },
+      remote: () => ({}) as never,
+      storeFor: () => ({}) as never,
+      author: { account: "a", device: "d", deviceName: "D" },
+      accountId: "a",
+      isOpen: () => true,
+      onState: (state) => states.push(state.state),
+      runRound: async () => outcome(),
+      ...overrides,
+    }),
+  };
+}
+
+describe("W1: engine host", () => {
+  it("runs one round at a time and a trigger during it asks for one more", async () => {
+    let active = 0;
+    let maxActive = 0;
+    let rounds = 0;
+    let release!: () => void;
+    const first = new Promise<void>((resolve) => { release = resolve; });
+    const { host: engine } = host({
+      runRound: async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        rounds += 1;
+        if (rounds === 1) await first;
+        active -= 1;
+        return outcome();
+      },
+    });
+    const a = engine.run(binding);
+    await Promise.resolve();
+    const b = engine.run(binding);
+    release();
+    await Promise.all([a, b]);
+    expect(rounds).toBe(2);
+    expect(maxActive).toBe(1);
+  });
+
+  it("saves the first-device key before turnOn resolves and never replaces it", async () => {
+    const order: string[] = [];
+    const { host: engine } = host({
+      onboard: async () => {
+        order.push("onboard");
+        return { binding, vaultKey: new Uint8Array(32).fill(2), epoch: 1 };
+      },
+      keys: {
+        vaultKeysFor: async () => new Map(),
+        setVaultKey: async () => { order.push("set-key"); },
+      },
+    });
+    await engine.turnOn({} as never);
+    expect(order).toEqual(["onboard", "set-key"]);
+  });
+
+  it("reports no_vault_key and 401 as error/offline states", async () => {
+    const noKey = host({ keys: { vaultKeysFor: async () => new Map(), setVaultKey: async () => undefined } });
+    await noKey.host.run(binding);
+    expect(noKey.host.state("v")?.error).toBe("no_vault_key");
+    const unauthorized = host({ runRound: async () => { throw Object.assign(new Error("x"), { status: 401 }); } });
+    await unauthorized.host.run(binding);
+    expect(unauthorized.host.state("v")?.state).toBe("error");
+    expect(unauthorized.host.state("v")?.error).toBe("signed_out");
+  });
+});
