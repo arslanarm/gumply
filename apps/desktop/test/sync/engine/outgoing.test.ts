@@ -572,6 +572,61 @@ describe("outgoing commits against the real API", () => {
     }
   });
 
+  it("A-7 page edits commit before a large attachment upload starts", { timeout: 180_000 }, async () => {
+    const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const root = await mkdtemp(join(tmpdir(), "gumply-a7-"));
+    const path = join(root, "big.bin");
+    const size = 9 * 1024 * 1024;
+    await writeFile(path, Buffer.alloc(size, 5));
+    const pageBytes = new TextEncoder().encode("page\n");
+    const largeId = await computeBlobId(vaultKey, vaultId, new Uint8Array(Buffer.alloc(size, 5)));
+    const pageId = await computeBlobId(vaultKey, vaultId, pageBytes);
+    const events: string[] = [];
+    let seq = 0;
+    const fake = {
+      headBlob: async () => false,
+      putBlob: async () => { events.push("small-blob"); },
+      putBlobStream: async (_v: string, _b: string, _e: number, body: any) => {
+        events.push("large-stream");
+        for await (const _chunk of body) { /* consume */ }
+      },
+      postCommit: async (_v: string, input: any) => {
+        events.push(`commit-${input.seq}`);
+        seq = input.seq;
+        return { seq: input.seq };
+      },
+      listCommits: async () => ({ commits: [], head: seq }),
+      putSnapshot: async () => undefined,
+      latestSnapshot: async () => null,
+    };
+    try {
+      await uploadRound({
+        remote: fake as never,
+        vaultId,
+        epoch: 1,
+        vaultKey,
+        seq: 1,
+        prev: null,
+        author,
+        intent: { kind: "edit" },
+        changes: [
+          { op: "put", fileId: "page", path: "Plan.md", kind: "page", hash: "0".repeat(64), size: pageBytes.length, blobId: pageId, epoch: 1, base: null },
+          { op: "put", fileId: "big", path: "big.bin", kind: "file", hash: "0".repeat(64), size, blobId: largeId, epoch: 1, base: null },
+        ],
+        outboxFile: join(root, "outbox.json"),
+        readBlob: async () => pageBytes,
+        blobFile: (change) => (change.fileId === "big" ? { path, size } : null),
+        existingPaths: new Map(),
+      });
+      console.log("A7EVENTS", JSON.stringify(events));
+      expect(events.indexOf("commit-1")).toBeLessThan(events.indexOf("large-stream"));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("A-3 a file rewritten between the two passes aborts with no commit", { timeout: 120_000 }, async () => {
     const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");

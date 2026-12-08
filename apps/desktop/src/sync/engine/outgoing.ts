@@ -141,6 +141,24 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
     // keep its seq/prev and never rewind them.
   }
 
+  const large = params.changes.filter((change) => change.op === "put" && change.size > STREAM_BLOB_BYTES);
+  const small = params.changes.filter((change) => change.op !== "put" || change.size <= STREAM_BLOB_BYTES);
+  if (large.length > 0 && small.length > 0) {
+    const first = await uploadRound({ ...params, changes: small });
+    const second = await uploadRound({ ...params, changes: large, seq: first.seq, prev: first.prev });
+    return {
+      seq: second.seq,
+      prev: second.prev,
+      commits: first.commits + second.commits,
+      uploadedBlobs: first.uploadedBlobs + second.uploadedBlobs,
+      tooLarge: [...first.tooLarge, ...second.tooLarge],
+      renamed: [...first.renamed, ...second.renamed],
+      plaintextBytes: first.plaintextBytes + second.plaintextBytes,
+      committedChanges: [...first.committedChanges, ...second.committedChanges],
+      drained: first.drained || second.drained ? true : undefined,
+    };
+  }
+
   const named = resolveNameClashes(params.changes, params.existingPaths, params.author.deviceName, now());
   const changes: Change[] = [];
 
