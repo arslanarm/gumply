@@ -270,6 +270,7 @@ describe("T1: plan/sync §1 rules", () => {
     await b.sync.run();
     await unlink(join(a.root, "Plan.md"));
     await a.sync.run();
+    await b.sync.run();
     await a.store.emptyTrash();
     await a.sync.run();
     await b.sync.run();
