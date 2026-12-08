@@ -41,7 +41,7 @@ const FIXED_COMMIT =
   "0100000005a0a1a2a3a4a5a6a7a8a9aaab9d3a0a0f7ffa2e9d1217e2a52540aeab1cc07532f1df2302fb6b55a445f0287ceff5dd860d0cf6e8faec9f3dc3f48eda";
 const FIXED_COMMIT_HASH = "7Ufx_NOs5SZXHFreHAzAOrhUcp4hth3p2a_PzIhQuwU";
 const FIXED_SNAPSHOT =
-  "0100000005000000290100000005b0b1b2b3b4b5b6b7b8b9babbea3b3bdb9fa5d42be44442aa54a1db122310e69637b068f0000000290100000005c0c1c2c3c4c5c6c7c8c9cacb20384b061e16e23bb3deee8eeabfaf583d08902473f11136000000290100000005d0d1d2d3d4d5d6d7d8d9dadb54d3c61d18cb98d5553eceead7e8b04df8bdeef48e89cd6e000000290100000005e0e1e2e3e4e5e6e7e8e9eaeb14aba7f79ae0e9431b409c95e8b80ad015558b0120597d2f000000250100000005f0f1f2f3f4f5f6f7f8f9fafb1c6828730d26b40e76c0fafa0d20ef2450a3a2cd";
+  "0100000005000000290100000005b0b1b2b3b4b5b6b7b8b9babbea3b3bdb9fa5d42b40b3599190953e01fc0105b5b3bad18c000000290100000005c0c1c2c3c4c5c6c7c8c9cacb20384b061e16e23bade07e353386256b1f5eef3491427b54000000290100000005d0d1d2d3d4d5d6d7d8d9dadb54d3c61d18cb98d5465ac2d129c68b1fdd2335b1c7f0d22f000000290100000005e0e1e2e3e4e5e6e7e8e9eaeb14aba7f79ae0e943b2ed1b2e0b9b5ea2cd8ccc770f99b170000000250100000005f0f1f2f3f4f5f6f7f8f9fafb1c68287304f78135c6c1a36a272f7cca4e4e57ca";
 const FIXED_BLOB =
   "0100000004000000290100000005101112131415161718191a1b1f92f77469aa52c611976c7e932f35a3fc1ecfef8e7d506e000000290100000005202122232425262728292a2bbc51d5500af7682e5e749d2b4f9bf2400e39774807c356ee000000290100000005303132333435363738393a3bc75d54e08f063266a568db5099a328a0e1fb351a65951ea7000000290100000005404142434445464748494a4b8699d8464548e87128305677bf805d2a898bf6ada5b41fad";
 const FIXED_CONTENT_HASH = "cca6f0e4da945007cafa6e339a9ae74d7b0a7d9d09bfddb3e786e00a62aae137";
@@ -135,6 +135,31 @@ describe("snapshot containers", () => {
     await expect(
       decryptSnapshot({ key: await key(), epoch: EPOCH + 1, vaultId: VAULT, seq: SEQ, container: fixed }),
     ).rejects.toThrow();
+  });
+
+  it("refuses a dropped, reordered or swapped snapshot chunk", async () => {
+    const fixed = fromHex(FIXED_SNAPSHOT);
+    const params = { key: await key(), epoch: EPOCH, vaultId: VAULT, seq: SEQ };
+
+    const dropped = tamperContainer(fixed, (frames) => frames.slice(0, -1));
+    await expect(decryptSnapshot({ ...params, container: dropped })).rejects.toThrow();
+
+    const reordered = tamperContainer(fixed, (frames) => [frames[1]!, frames[0]!, ...frames.slice(2)]);
+    await expect(decryptSnapshot({ ...params, container: reordered })).rejects.toThrow();
+
+    const other = await encryptSnapshot({
+      key: await key(),
+      epoch: EPOCH,
+      vaultId: VAULT,
+      seq: SEQ + 1,
+      plaintext: new TextEncoder().encode("another snapshot of similar size"),
+      chunkBytes: 8,
+    });
+    const swapped = tamperContainer(fixed, (frames) => {
+      const foreign = parseContainer(other, EPOCH).frames;
+      return [foreign[0]!, ...frames.slice(1)];
+    });
+    await expect(decryptSnapshot({ ...params, container: swapped })).rejects.toThrow();
   });
 
   it("round-trips a fresh snapshot and an empty one", async () => {
@@ -255,11 +280,38 @@ describe("keyed blob ids and hashes", () => {
     expect(await computeBlobId(KEY_RAW, VAULT, BLOB_PLAINTEXT)).toBe(BLOB_ID);
     expect(await computeBlobId(KEY_RAW, VAULT, BLOB_PLAINTEXT)).toBe(BLOB_ID);
     expect(await computeBlobId(KEY_RAW, "other-vault", BLOB_PLAINTEXT)).toBe(BLOB_ID_OTHER_VAULT);
-    await expect(assertBlobId(BLOB_ID, KEY_RAW, VAULT, BLOB_PLAINTEXT)).resolves.toBeUndefined();
-    await expect(assertBlobId(BLOB_ID, KEY_RAW, "other-vault", BLOB_PLAINTEXT)).rejects.toThrow(/blob_id_mismatch/);
-    await expect(assertBlobId(BLOB_ID, KEY_RAW, VAULT, new TextEncoder().encode("tampered"))).rejects.toThrow(
+    await expect(assertBlobId(BLOB_ID, KEY_RAW, VAULT, BLOB_PLAINTEXT, EPOCH)).resolves.toBeUndefined();
+    await expect(assertBlobId(BLOB_ID, KEY_RAW, "other-vault", BLOB_PLAINTEXT, EPOCH)).rejects.toThrow(/blob_id_mismatch/);
+    await expect(assertBlobId(BLOB_ID, KEY_RAW, VAULT, new TextEncoder().encode("tampered"), EPOCH)).rejects.toThrow(
       /blob_id_mismatch/,
     );
+  });
+
+  it("verifies an old-epoch blob with its old key after rotation", async () => {
+    const oldKey = new Uint8Array(32).fill(7);
+    const newKey = new Uint8Array(32).fill(8);
+    const oldId = await computeBlobId(oldKey, VAULT, BLOB_PLAINTEXT);
+    const container = await encryptBlob({
+      key: await importVaultKey(oldKey),
+      epoch: 1,
+      vaultId: VAULT,
+      blobId: oldId,
+      plaintext: BLOB_PLAINTEXT,
+    });
+
+    // After rotation to epoch 2, the old epoch's key still verifies and decrypts.
+    await expect(assertBlobId(oldId, oldKey, VAULT, BLOB_PLAINTEXT, 1)).resolves.toBeUndefined();
+    await expect(
+      decryptBlob({ key: await importVaultKey(oldKey), epoch: 1, vaultId: VAULT, blobId: oldId, container }),
+    ).resolves.toEqual(BLOB_PLAINTEXT);
+
+    // The new epoch's key/id never accepts the old object.
+    const newId = await computeBlobId(newKey, VAULT, BLOB_PLAINTEXT);
+    expect(newId).not.toBe(oldId);
+    await expect(assertBlobId(oldId, newKey, VAULT, BLOB_PLAINTEXT, 2)).rejects.toThrow(/blob_id_mismatch/);
+    await expect(
+      decryptBlob({ key: await importVaultKey(newKey), epoch: 2, vaultId: VAULT, blobId: oldId, container }),
+    ).rejects.toThrow();
   });
 
   it("hashes content as History does", async () => {

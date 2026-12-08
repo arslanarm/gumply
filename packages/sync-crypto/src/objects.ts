@@ -170,10 +170,19 @@ export interface SnapshotParams {
   chunkBytes?: number;
 }
 
-function snapshotContext(vaultId: string, seq: number): { vaultId: string; objectId: string; version: string } {
+function snapshotContext(
+  vaultId: string,
+  seq: number,
+  index = 0,
+  count = 1,
+): { vaultId: string; objectId: string; version: string } {
   assertVault(vaultId);
   assertSeq(seq);
-  return { vaultId, objectId: SNAPSHOT_OBJECT, version: String(seq) };
+  return {
+    vaultId,
+    objectId: SNAPSHOT_OBJECT,
+    version: count === 1 ? String(seq) : `${seq}#${index}/${count}`,
+  };
 }
 
 async function encryptFrames(
@@ -212,8 +221,9 @@ async function decryptFrames(
 
 export async function encryptSnapshot(params: SnapshotParams): Promise<Uint8Array> {
   const chunks = splitChunks(params.plaintext, params.chunkBytes);
-  const context = snapshotContext(params.vaultId, params.seq);
-  return encryptFrames(chunks, params.key, params.epoch, () => context);
+  return encryptFrames(chunks, params.key, params.epoch, (index, count) =>
+    snapshotContext(params.vaultId, params.seq, index, count),
+  );
 }
 
 export async function encryptSnapshotWithNoncesForTest(
@@ -222,13 +232,19 @@ export async function encryptSnapshotWithNoncesForTest(
 ): Promise<Uint8Array> {
   const chunks = splitChunks(params.plaintext, params.chunkBytes);
   if (nonces.length !== chunks.length) throw new SyncObjectError("bad_test_nonces");
-  const context = snapshotContext(params.vaultId, params.seq);
-  return encryptFrames(chunks, params.key, params.epoch, () => context, nonces);
+  return encryptFrames(
+    chunks,
+    params.key,
+    params.epoch,
+    (index, count) => snapshotContext(params.vaultId, params.seq, index, count),
+    nonces,
+  );
 }
 
 export async function decryptSnapshot(params: SnapshotParams & { container: Uint8Array }): Promise<Uint8Array> {
-  const context = snapshotContext(params.vaultId, params.seq);
-  return decryptFrames(params.container, params.key, params.epoch, () => context);
+  return decryptFrames(params.container, params.key, params.epoch, (index, count) =>
+    snapshotContext(params.vaultId, params.seq, index, count),
+  );
 }
 
 // --- blobs ---------------------------------------------------------------
@@ -318,7 +334,12 @@ export async function assertBlobId(
   vaultKey: Uint8Array,
   vaultId: string,
   plaintext: Uint8Array,
+  epoch: number,
 ): Promise<void> {
+  // The epoch is explicit so the caller must pass that epoch's vault key; a
+  // wrong pairing is a wiring bug, and the HMAC catches a wrong key/plaintext.
+  if (!Number.isSafeInteger(epoch) || epoch < 1) throw new SyncObjectError("bad_epoch");
+  assertBytes(vaultKey, 32, "vault key");
   const actual = await computeBlobId(vaultKey, vaultId, plaintext);
   if (actual !== expected) throw new SyncObjectError("blob_id_mismatch");
 }
