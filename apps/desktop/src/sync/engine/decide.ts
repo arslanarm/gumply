@@ -31,7 +31,8 @@ export type Decision =
   | { action: "apply-delete"; remote: ManifestEntry | null }
   | { action: "keep-local-new-id"; local: LocalVersion }
   | { action: "download"; remote: ManifestEntry }
-  | { action: "move-to-remote"; remote: ManifestEntry };
+  | { action: "move-to-remote"; remote: ManifestEntry }
+  | { action: "upload-remove"; fileId: string };
 
 export interface DecideInput {
   fileId: string;
@@ -54,7 +55,11 @@ export function decide(input: DecideInput): Decision[] {
   if (!input.fileId) throw new EngineError("bad_file_id");
   const { base: b, local: l, remote: r } = input;
 
-  if (!l && !r) return [];
+  if (!l && !r) {
+    // Emptying the trash / Delete forever locally must spread as a remove.
+    if (b && isTrashPath(b.path)) return [{ action: "upload-remove", fileId: input.fileId }];
+    return [];
+  }
 
   // A file never synced before has no base: upload/download, never the
   // edit-beats-delete note.
@@ -72,19 +77,21 @@ export function decide(input: DecideInput): Decision[] {
   const localMoved = l ? l.path !== b.path : false;
   const remoteMoved = r ? r.path !== b.path : false;
 
-  // R absent means a remove (gone for good), not a move into trash.
+  // R absent means a remove (gone for good). The local copy survives unless
+  // it is itself inside Trash; the vault must never lose its only live copy.
   if (!r && l) {
-    if (localEdited) return [{ action: "keep-local-new-id", local: l }];
-    // A delete beats a rename-only change: no text is lost.
-    return [{ action: "apply-delete", remote: null }];
+    if (isTrashPath(l.path) && !localEdited) return [{ action: "apply-delete", remote: null }];
+    return [{ action: "keep-local-new-id", local: l }];
   }
 
-  // Local absent.
+  // Local absent: a local permanent delete inside Trash spreads as a remove.
   if (!l && r) {
+    if (b && isTrashPath(b.path)) return [{ action: "upload-remove", fileId: input.fileId }];
     if (isTrashPath(r.path)) return [{ action: "apply-delete", remote: r }];
-    if (remoteMoved) return [{ action: "apply-move", remote: r }];
-    if (!remoteEdited) return [{ action: "upload-delete", base: b }];
-    return [{ action: "restore-remote", remote: r }];
+    // A remote edit beats the local delete, even if it also renamed.
+    if (remoteEdited) return [{ action: "restore-remote", remote: r }];
+    // Delete beats a rename-only remote change.
+    return [{ action: "upload-delete", base: b }];
   }
 
   if (!l || !r) return [];
@@ -93,8 +100,10 @@ export function decide(input: DecideInput): Decision[] {
   if (isTrashPath(r.path) && !isTrashPath(b.path)) {
     return localEdited ? [{ action: "keep-local-new-id", local: l }] : [{ action: "apply-move", remote: r }];
   }
-  // A local delete into trash is uploaded as a move.
+  // A local delete into trash is uploaded as a move, unless the other side
+  // edited the file: an edit beats that delete.
   if (isTrashPath(l.path) && !isTrashPath(b.path) && !localEdited) {
+    if (remoteEdited) return [{ action: "restore-remote", remote: r }];
     return [{ action: "upload-move", base: b, path: l.path }];
   }
 
@@ -116,7 +125,13 @@ export function decide(input: DecideInput): Decision[] {
   }
 
   if (remoteEdited) {
-    // A remote edit plus a local rename: the remote bytes land at its path.
+    // A remote edit plus a local rename: apply the bytes and keep the rename.
+    if (localMoved && !remoteMoved) {
+      return [
+        { action: "fast-forward", remote: r },
+        { action: "upload-move", base: { hash: r.hash, path: r.path }, path: l.path },
+      ];
+    }
     return [{ action: "fast-forward", remote: r }];
   }
 

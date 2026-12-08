@@ -94,9 +94,16 @@ export function manifestPath(path: string): string {
   return path.normalize("NFC");
 }
 
-/** The local-disk spelling of a manifest path (macOS stores NFD). */
+/**
+ * The observed local-disk spelling. Linux/Windows are usually NFC and macOS
+ * NFD; store it exactly as seen so E5 never writes a duplicate name.
+ */
 export function localPath(path: string): string {
-  return manifestPath(path).normalize("NFD");
+  if (typeof path !== "string" || path.length === 0) throw new EngineError("bad_path");
+  if (path.startsWith("/") || path.includes("\\") || path.split("/").some((part) => part === "" || part === "." || part === "..")) {
+    throw new EngineError("bad_path");
+  }
+  return path;
 }
 
 export function emptyManifest(): Manifest {

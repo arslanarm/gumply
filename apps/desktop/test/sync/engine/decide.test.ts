@@ -115,14 +115,56 @@ describe("per-file decisions", () => {
     expect(decide({ fileId: "f1", base: base("b"), local: null, remote: remote("b") })).toEqual([
       { action: "upload-delete", base: base("b") },
     ]);
-    // A remote remove vs a local rename-only: the delete wins (new §7.1 rule).
+    // A remote permanent remove keeps a live local copy (must 4).
     expect(decide({ fileId: "f1", base: base("b"), local: local("b", "Renamed.md"), remote: null })).toEqual([
-      { action: "apply-delete", remote: null },
+      { action: "keep-local-new-id", local: local("b", "Renamed.md") },
     ]);
     // A remote edit beats a local delete.
     expect(decide({ fileId: "f1", base: base("b"), local: null, remote: remote("r") })).toEqual([
       { action: "restore-remote", remote: remote("r") },
     ]);
+  });
+
+  it("combines a remote edit with a local rename", () => {
+    expect(decide({ fileId: "f1", base: base("b"), local: local("b", "L.md"), remote: remote("r") })).toEqual([
+      { action: "fast-forward", remote: remote("r") },
+      { action: "upload-move", base: { hash: "r", path: "A.md" }, path: "L.md" },
+    ]);
+  });
+
+  it("a remote edit beats a local trash move", () => {
+    expect(
+      decide({ fileId: "f1", base: base("b"), local: local("b", ".trash/t/A.md"), remote: remote("r") }),
+    ).toEqual([{ action: "restore-remote", remote: remote("r") }]);
+  });
+
+  it("handles a local delete with a remote edit or rename", () => {
+    // Remote edit (and rename) beats the local delete.
+    expect(decide({ fileId: "f1", base: base("b"), local: null, remote: remote("r", "B.md") })).toEqual([
+      { action: "restore-remote", remote: remote("r", "B.md") },
+    ]);
+    // Rename only: the delete wins.
+    expect(decide({ fileId: "f1", base: base("b"), local: null, remote: remote("b", "B.md") })).toEqual([
+      { action: "upload-delete", base: base("b") },
+    ]);
+  });
+
+  it("handles permanent deletes on both sides", () => {
+    // R absent, L restored out of Trash: the live local copy survives.
+    expect(
+      decide({ fileId: "f1", base: base("b", ".trash/t/A.md"), local: local("b", "A.md"), remote: null }),
+    ).toEqual([{ action: "keep-local-new-id", local: local("b", "A.md") }]);
+    // R absent, L still in Trash and unedited: apply the permanent delete.
+    expect(
+      decide({ fileId: "f1", base: base("b", ".trash/t/A.md"), local: local("b", ".trash/t/A.md"), remote: null }),
+    ).toEqual([{ action: "apply-delete", remote: null }]);
+    // Local permanent delete (L absent, B in Trash) spreads as a remove.
+    expect(
+      decide({ fileId: "f1", base: base("b", ".trash/t/A.md"), local: null, remote: null }),
+    ).toEqual([{ action: "upload-remove", fileId: "f1" }]);
+    expect(
+      decide({ fileId: "f1", base: base("b", ".trash/t/A.md"), local: null, remote: remote("b", ".trash/t/A.md") }),
+    ).toEqual([{ action: "upload-remove", fileId: "f1" }]);
   });
 
   it("decides same-path new file ids by hash", () => {

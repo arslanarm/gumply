@@ -6,7 +6,7 @@ import { EngineError, localPath, manifestPath, type FileKind, type StoredHead } 
 
 export interface IndexRow {
   fileId: string;
-  /** Manifest path (NFC). */
+  /** B's base path (manifest spelling, NFC). */
   path: string;
   /** Local-disk spelling (NFD). */
   localPath: string;

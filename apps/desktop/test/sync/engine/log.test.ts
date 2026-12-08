@@ -22,5 +22,7 @@ describe("log verification", () => {
     expect(() => verifyHead(6, stored)).not.toThrow();
     expect(() => verifySnapshot(4, stored)).toThrow(/log_fork/);
     expect(() => verifySnapshot(5, stored)).not.toThrow();
+    expect(() => verifySnapshot(5, stored, "other-log")).toThrow(/log_fork/);
+    expect(() => verifySnapshot(5, stored, "hash5")).not.toThrow();
   });
 });

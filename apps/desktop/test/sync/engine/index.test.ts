@@ -31,6 +31,20 @@ describe("local index and base cache", () => {
       expect(await loadIndex(file)).toEqual(loaded);
       await utimes(file, new Date(Date.now() - 86_400_000), new Date(Date.now() - 86_400_000));
       expect(await loadIndex(file)).toEqual(loaded);
+
+      // On Linux/Windows an NFC local name must stay NFC (no duplicate file).
+      let nfc = upsertRow(emptyIndex(), {
+        fileId: "f2",
+        path: "Café.md",
+        localPath: "Café.md",
+        kind: "page",
+        base: "h2",
+        blobId: "b2",
+        epoch: 1,
+      });
+      nfc = setHead(nfc, { seq: 1, frameHash: "hash1" });
+      await saveIndex(file, nfc);
+      expect((await loadIndex(file)).rows[0]?.localPath).toBe("Café.md");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
