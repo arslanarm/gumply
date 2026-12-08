@@ -84,9 +84,13 @@ export function decide(input: DecideInput): Decision[] {
     return [{ action: "keep-local-new-id", local: l }];
   }
 
-  // Local absent: a local permanent delete inside Trash spreads as a remove.
+  // Local absent: a remote restore (or edit) beats a local permanent delete;
+  // otherwise a local permanent delete inside Trash spreads as a remove.
   if (!l && r) {
-    if (b && isTrashPath(b.path)) return [{ action: "upload-remove", fileId: input.fileId }];
+    if (b && isTrashPath(b.path)) {
+      if (!isTrashPath(r.path) || remoteEdited) return [{ action: "restore-remote", remote: r }];
+      return [{ action: "upload-remove", fileId: input.fileId }];
+    }
     if (isTrashPath(r.path)) return [{ action: "apply-delete", remote: r }];
     // A remote edit beats the local delete, even if it also renamed.
     if (remoteEdited) return [{ action: "restore-remote", remote: r }];

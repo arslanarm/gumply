@@ -165,6 +165,13 @@ describe("per-file decisions", () => {
     expect(
       decide({ fileId: "f1", base: base("b", ".trash/t/A.md"), local: null, remote: remote("b", ".trash/t/A.md") }),
     ).toEqual([{ action: "upload-remove", fileId: "f1" }]);
+    // A remote restore (or edit) beats a local permanent delete.
+    expect(
+      decide({ fileId: "f1", base: base("b", ".trash/t/A.md"), local: null, remote: remote("b", "A.md") }),
+    ).toEqual([{ action: "restore-remote", remote: remote("b", "A.md") }]);
+    expect(
+      decide({ fileId: "f1", base: base("b", ".trash/t/A.md"), local: null, remote: remote("r", ".trash/t/A.md") }),
+    ).toEqual([{ action: "restore-remote", remote: remote("r", ".trash/t/A.md") }]);
   });
 
   it("decides same-path new file ids by hash", () => {
