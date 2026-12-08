@@ -32,6 +32,8 @@ export type Change =
       blobId: string;
       epoch: number;
       base: string | null;
+      /** New-id put only: the file id whose Trash delete this put undoes. */
+      revives?: string;
     }
   | { op: "move"; fileId: string; path: string }
   | { op: "remove"; fileId: string }

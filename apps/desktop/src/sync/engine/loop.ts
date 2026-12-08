@@ -15,7 +15,7 @@ import {
   openBlob,
 } from "@gumply/sync-crypto";
 import { EngineError, type Change, type CommitIntent, type CommitPlaintext, type FileKind, type Manifest, type ManifestEntry, type StoredHead } from "./types.js";
-import { decide, type BaseVersion, type LocalVersion } from "./decide.js";
+import { decide, isTrashPath, type BaseVersion, type LocalVersion } from "./decide.js";
 import { applyDecision, type ApplyResult, type SyncNote, type SyncVaultPort } from "./apply.js";
 import { createVaultStoreSyncPort } from "./vault-store-port.js";
 import { assessRound, pendingState, resume, stopRound, type BrakeRound, type BrakeState, type OutgoingChange, type PendingBrakeRound } from "./brake.js";
@@ -217,6 +217,7 @@ async function pull(params: LoopParams, index: LocalIndexData, state: SyncState)
         const plaintext = await decryptCommit({ vaultKey, vaultId: params.vaultId, epoch, seq: item.seq, frame, plaintext: new Uint8Array() });
         const commit = JSON.parse(Buffer.from(plaintext).toString("utf8")) as CommitPlaintext;
         if (commit.v !== 1) throw new EngineError("bad_commit");
+        assertCommitRevives(commit);
         await verifyCommit({ seq: item.seq, prev: commit.prev, stored: head });
         commits.push(commit);
         head = { seq: item.seq, frameHash: await frameHash(frame) };
@@ -258,6 +259,7 @@ async function pull(params: LoopParams, index: LocalIndexData, state: SyncState)
         const plain = await decryptCommit({ vaultKey: key, vaultId: params.vaultId, epoch, seq: item.seq, frame, plaintext: new Uint8Array() });
         const commit = JSON.parse(Buffer.from(plain).toString("utf8")) as CommitPlaintext;
         if (commit.v !== 1) throw new EngineError("bad_commit");
+        assertCommitRevives(commit);
         if (head) await verifyCommit({ seq: item.seq, prev: commit.prev, stored: head });
         commits.push(commit);
         head = { seq: item.seq, frameHash: await frameHash(frame) };
@@ -286,6 +288,19 @@ function manifestBase(index: LocalIndexData): Manifest {
     });
   }
   return { files, folders: new Set(index.folders ?? []) };
+}
+
+/** The note is for a delete that was undone, not a page still in Trash. */
+export function cameBackApplies(oldPath: string | undefined, remotePath: string): boolean {
+  return oldPath !== undefined && isTrashPath(oldPath) && !isTrashPath(remotePath);
+}
+
+/** Optional `revives` on a put: old commits have none; a bad one is malformed. */
+export function assertCommitRevives(commit: CommitPlaintext): void {
+  for (const change of commit.changes) {
+    if (change.op !== "put" || change.revives === undefined) continue;
+    if (typeof change.revives !== "string" || change.revives === change.fileId) throw new EngineError("bad_commit");
+  }
 }
 
 /** Trigger sources: app start, WS, local watcher (debounced) and a poll fallback. */
@@ -374,6 +389,14 @@ export class VaultSync {
     const pulled = await pull(params, index, state);
     if (pulled.head) index = setHead(index, pulled.head);
     const manifest = pulled.manifest;
+    const revives = new Map<string, { oldId: string; device: string }>();
+    for (const commit of pulled.commits) {
+      for (const change of commit.changes) {
+        if (change.op === "put" && typeof change.revives === "string") {
+          revives.set(change.fileId, { oldId: change.revives, device: commit.author.deviceName });
+        }
+      }
+    }
     const cache = new Map<string, ScanCacheEntry>();
     for (const row of index.rows) {
       if (row.scanHash !== undefined && row.scanMtimeMs !== undefined && row.scanCtimeMs !== undefined && row.scanIno !== undefined && row.scanSize !== undefined && row.scanAt !== undefined) {
@@ -545,6 +568,24 @@ export class VaultSync {
     }
 
     const baseCache = new BaseCache(join(params.bindingDir, "base"));
+    const recoverBytes = async (row: IndexRow | undefined): Promise<Uint8Array | null> => {
+      let bytes = row?.base ? await baseCache.get(row.base) : null;
+      if (!bytes && row?.blobId && params.remote.getBlob) {
+        try {
+          const blob = await params.remote.getBlob(params.vaultId, row.blobId);
+          bytes = await openBlob({
+            keysByEpoch: params.keysByEpoch,
+            epoch: blob.epoch,
+            vaultId: params.vaultId,
+            blobId: row.blobId,
+            container: blob.container,
+          });
+        } catch {
+          bytes = null;
+        }
+      }
+      return bytes;
+    };
     const outgoing: Array<{ change: Change; bytes?: Uint8Array; base: string | null; row?: IndexRow; file?: ScannedFile; byGumply: boolean }> = [];
     const notes: SyncNote[] = [];
     const moveSourceFolders = new Set<string>();
@@ -600,17 +641,38 @@ export class VaultSync {
         });
         if (result.recordBase || result.wrote || result.trash || result.conflictCopy) applied += 1;
         if (result.note) notes.push(result.note);
+        if (action.action === "download" && remote) {
+          const revived = revives.get(id);
+          if (revived) {
+            const oldRow = rowById.get(revived.oldId);
+            if (cameBackApplies(oldRow?.path, remote.path)) {
+              notes.push({ kind: "came-back", fileId: id, path: result.wrote ?? remote.path, device: revived.device });
+              // A phantom trash row (the file never landed locally, e.g. an
+              // outside delete) would otherwise re-upload a remove next round.
+              const present = scanned.some((file) => file.path === oldRow!.localPath || file.path === oldRow!.path);
+              if (!present) index = removeRow(index, revived.oldId);
+            }
+          }
+        }
         if (result.conflictCopy) conflictCopies.push(result.conflictCopy);
         if (result.backup) backups.push(result.backup);
         if (remote && (result.recordBase || result.wrote || result.trash || result.conflictCopy)) {
+          // An applied move (including into Trash) changes the index path to the
+          // committed path; the hash stays the same, so a later remove still
+          // matches B and takes apply-delete.
+          const nextLocalPath = result.wrote ?? result.trash ?? local?.file.path ?? remote.path;
           index = upsertRow(index, {
             fileId: id,
             path: remote.path,
-            localPath: result.wrote ?? local?.file.path ?? remote.path,
+            localPath: nextLocalPath,
             kind: remote.kind,
             base: mergedBytes ? row?.base ?? remote.hash : remote.hash,
             blobId: remote.blobId,
             epoch: remote.epoch,
+            phantom:
+              result.wrote || result.trash
+                ? false
+                : (index.rows.find((entry) => entry.fileId === id)?.phantom ?? false),
           });
           if (remoteBytes) await baseCache.put(remote.kind, remoteBytes).catch(() => undefined);
         }
@@ -633,7 +695,8 @@ export class VaultSync {
         if (action.action === "keep-local-new-id" && localFile) {
           const bytes = await bytesOf(params, localFile);
           if (bytes === null) continue;
-          outgoing.push({ change: await putChange(params, localFile, newFileId(), null), bytes, base: null, file: localFile, byGumply: true });
+          const change = await putChange(params, localFile, newFileId(), null);
+          outgoing.push({ change: { ...change, revives: id }, bytes, base: null, file: localFile, byGumply: true });
         }
       }
       if (!local || !localFileNeedsUpload(actions)) continue;
@@ -654,10 +717,75 @@ export class VaultSync {
     // upload-delete / upload-remove local decisions.
     for (const [id, actions] of decisions) {
       for (const action of actions) {
-        if (action.action === "upload-remove") outgoing.push({ change: { op: "remove", fileId: id }, base: rowById.get(id)?.base ?? null, byGumply: true });
+        if (action.action === "upload-remove") {
+          const row = rowById.get(id);
+          if (row?.phantom && isTrashPath(row.localPath)) {
+            // Retry the byte recovery on later rounds; clear the flag once it
+            // works, so going offline does not leave a permanent hole.
+            const bytes = await recoverBytes(row);
+            if (bytes) {
+              await port.trashWrite({ to: row.localPath, bytes, fileId: id, client: params.author.deviceName });
+              index = upsertRow(index, { ...row, phantom: false });
+            }
+            continue;
+          }
+          // Only a row explicitly marked phantom is skipped; real Empty Trash
+          // removes must propagate.
+          if (!row || !row.phantom) {
+            outgoing.push({ change: { op: "remove", fileId: id }, base: row?.base ?? null, byGumply: true });
+          }
+        }
         if (action.action === "upload-delete") {
-          const path = `.trash/${randomBytes(16).toString("hex")}/${action.base.path}`;
-          outgoing.push({ change: { op: "move", fileId: id, path }, base: action.base.hash, byGumply: true });
+          const trashPath = `.trash/${randomBytes(16).toString("hex")}/${action.base.path}`;
+          const row = rowById.get(id);
+          // §6.4: the author downloads the last synced version into its Trash.
+          // Base cache first (text kinds), then the still-live server blob.
+          const bytes = await recoverBytes(row);
+          if (bytes) {
+            await port.trashWrite({ to: trashPath, bytes, fileId: id, client: params.author.deviceName });
+          } else {
+            const metaPath = `${trashPath.slice(0, trashPath.lastIndexOf("/"))}/meta.json`;
+            const pageId = action.base.path.endsWith(".md") ? action.base.path.slice(0, -3) : action.base.path;
+            const metaBytes = new TextEncoder().encode(
+              JSON.stringify({
+                id: pageId,
+                trashId: trashPath.split("/")[1],
+                deleted: [pageId],
+                deletedAt: new Date().toISOString(),
+                file: action.base.path,
+              }),
+            );
+            await port.write({ path: metaPath, bytes: metaBytes, kind: "file", history: "none", client: params.author.deviceName });
+          }
+          if (row) {
+            index = upsertRow(index, {
+              ...row,
+              localPath: trashPath,
+              ...(bytes ? { phantom: false } : { phantom: true }),
+            });
+          }
+          outgoing.push({ change: { op: "move", fileId: id, path: trashPath }, base: action.base.hash, byGumply: true });
+          const metaPath = `${trashPath.slice(0, trashPath.lastIndexOf("/"))}/meta.json`;
+          const metaBytes = await readFile(join(params.root, metaPath)).catch(() => null);
+          if (metaBytes) {
+            const bytesMeta = new Uint8Array(metaBytes);
+            outgoing.push({
+              change: {
+                op: "put",
+                fileId: newFileId(),
+                path: metaPath,
+                kind: "file",
+                hash: sha(bytesMeta),
+                size: bytesMeta.length,
+                blobId: await computeBlobId(params.vaultKey, params.vaultId, bytesMeta),
+                epoch: params.epoch,
+                base: null,
+              },
+              bytes: bytesMeta,
+              base: null,
+              byGumply: true,
+            });
+          }
         }
       }
     }
@@ -703,6 +831,7 @@ export class VaultSync {
           outboxFile: outboxFile(params.bindingDir),
           readBlob: async (change) => {
             const item = outgoing.find((entry) => "fileId" in entry.change && entry.change.fileId === change.fileId);
+            if (item?.bytes) return item.bytes;
             if (!item?.file) throw new EngineError("missing_local_bytes");
             const bytes = await bytesOf(params, item.file);
             if (bytes === null) throw new EngineError("scan_changed");
@@ -724,8 +853,16 @@ export class VaultSync {
     for (const item of outgoing) {
       if (item.change.op === "move") {
         if (result.stopped && !committedIds.has(item.change.fileId)) continue;
-        const row = rowById.get(item.change.fileId);
-        if (row) index = upsertRow(index, { ...row, path: item.change.path, localPath: item.change.path });
+        const moveId = item.change.fileId;
+        const row = rowById.get(moveId);
+        if (row) {
+          index = upsertRow(index, {
+            ...row,
+            path: item.change.path,
+            localPath: item.change.path,
+            phantom: index.rows.find((entry) => entry.fileId === moveId)?.phantom ?? false,
+          });
+        }
         continue;
       }
       if (item.change.op !== "put" || result.tooLarge.includes(item.change.path)) continue;

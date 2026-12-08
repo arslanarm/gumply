@@ -40,6 +40,9 @@ import { TrashedPageView } from "./components/TrashedPageView.js";
 import { TrashView } from "./components/TrashView.js";
 import { Editor, type EditorControls } from "./components/Editor.js";
 import { PageHeader } from "./components/PageHeader.js";
+import { WebsitePageView } from "./components/WebsitePageView.js";
+import { WebEmbedUrlDialog } from "./components/WebEmbedUrlDialog.js";
+import { moveWebPageMode, useWebPageMode, webPageAddress } from "./lib/web-page.js";
 import { Icon, type IconName } from "./components/Icon.js";
 import { QuickSwitcher } from "./components/QuickSwitcher.js";
 import { framesOutline } from "./outline/headings.js";
@@ -247,6 +250,10 @@ export function App() {
     [pages, selectedId],
   );
   const [page, setPage] = useState<Page | null>(null);
+  const [webMode, setWebMode] = useWebPageMode(page?.id ?? "");
+  const websiteAddress = webPageAddress(page);
+  const [websitePrompt, setWebsitePrompt] = useState(false);
+  const [newWebsiteParent, setNewWebsiteParent] = useState<{ parentId: PageId | null } | null>(null);
   // The open board's document as loaded (BoardView starts from it).
   const [boardDoc, setBoardDoc] = useState<BoardDocument | null>(null);
   // D34: the open database view's file as loaded (BaseView starts from it).
@@ -1511,6 +1518,26 @@ export function App() {
     [loadPages, navigate],
   );
 
+  /** §3.5: a new website page — ask for the URL, title it after the host. */
+  const handleCreateWebsite = useCallback(
+    async (parentId: PageId | null, url: string) => {
+      setActionError(null);
+      if (window.innerWidth <= 900) setSidebarOpen(false);
+      try {
+        const address = new URL(url);
+        const created = await api.createPage({ title: address.hostname, parentId });
+        await api.updatePage(created.id, { properties: { set: { "gumply-web": address.href } } });
+        await loadPages();
+        setAutoFocusTitle(true);
+        setEditTitleId(created.id);
+        navigate(created.id);
+      } catch (error) {
+        setActionError(errorMessage(error));
+      }
+    },
+    [loadPages, navigate],
+  );
+
   /**
    * spec/whiteboard §4: + → New whiteboard, ⋯ → Add whiteboard inside, Cmd+K.
    * New whiteboard and Add whiteboard inside open the template gallery first.
@@ -2113,6 +2140,8 @@ export function App() {
         if (!appliedOwnInPlace && (open === id || open === updated.id) && (updated.rewrittenPages?.includes(updated.id) ?? false)) {
           reloadAfterOwnRewrite(updated.id);
         }
+        // The per-page Website | Notes switch follows the page's new id.
+        moveWebPageMode(id, updated.id);
         // #78iuh2u8: the sidebar's rename keeps focus on the row, whose id follows the title (D20).
         return updated.id;
       } catch (error) {
@@ -2489,6 +2518,7 @@ export function App() {
       try {
         const moved = await api.movePage(id, parentId);
         await loadPages();
+        moveWebPageMode(id, moved.id);
         followMovedPage(id, moved.id);
         if (focusAfter) focusPageRow(moved.id);
         // Dropping onto the current parent is a no-op: don't claim it moved.
@@ -2500,6 +2530,7 @@ export function App() {
               try {
                 const restored = await api.movePage(moved.id, previousParent);
                 await loadPages();
+                moveWebPageMode(moved.id, restored.id);
                 followMovedPage(moved.id, restored.id);
               } catch (error) {
                 setActionError(errorMessage(error));
@@ -2916,6 +2947,7 @@ export function App() {
     "new.page": () => void handleCreate(null),
     "new.board": () => setGalleryParent({ parentId: null }),
     "new.database": () => void handleCreateDatabase(null),
+    "new.website": () => setNewWebsiteParent({ parentId: null }),
     "new.base": () => void handleCreateBase(null),
     "new.page-from-template": () => setTemplatePicker({ mode: "new", parentId: null }),
     "new.board-from-template": () => setGalleryParent({ parentId: null }),
@@ -3096,6 +3128,7 @@ export function App() {
           onConflicts={closingSidebar(navigateConflicts)}
           onOpen={handleOpen}
           onCreate={(parentId) => void handleCreate(parentId)}
+          onCreateWebsite={(parentId) => setNewWebsiteParent({ parentId })}
           onRename={handleRename}
           onDelete={(id, source) => requestDelete(id, source ?? "sidebar")}
           onMove={(id, parentId) => void handleMove(id, parentId)}
@@ -3347,15 +3380,17 @@ export function App() {
                 </div>
               ) : showingPage ? (
                 <>
+                  {!(websiteAddress && webMode === "website") ? (
                   <PageCover
-                    key={sessionKeyOf(page.id)}
-                    look={look}
-                    pageId={page.id}
-                    fileLinks={page.fileLinks}
-                    pickerSignal={coverPickerSignal}
-                    pickerAnchor={coverPickerAnchor}
-                    onChange={handlePropertiesChange}
-                  />
+                      key={sessionKeyOf(page.id)}
+                      look={look}
+                      pageId={page.id}
+                      fileLinks={page.fileLinks}
+                      pickerSignal={coverPickerSignal}
+                      pickerAnchor={coverPickerAnchor}
+                      onChange={handlePropertiesChange}
+                    />
+                  ) : null}
                   <PageHeader
                     page={page}
                     fallbackIcon={look.bannerIcon}
@@ -3367,7 +3402,7 @@ export function App() {
                             setCoverPickerSignal((value) => value + 1);
                           }
                     }
-                    background={look.background}
+                    background={websiteAddress && webMode === "website" ? undefined : look.background}
                     onSetBackground={(background) => {
                       setBackgroundPreview(undefined);
                       void handlePropertiesChange(
@@ -3383,6 +3418,9 @@ export function App() {
                     onRename={(title) => handleRename(page.id, title).then(() => undefined)}
                     onSetIcon={handleSetIcon}
                     onDelete={() => requestDelete(page.id, "header/menu")}
+                    website={websiteAddress !== null}
+                    onShowWebsite={() => setWebsitePrompt(true)}
+                    onShowNormal={() => void handlePropertiesChange({ remove: ["gumply-web"] })}
                     onStartBody={handleStartBody}
                     // A duplicate opens with its title selected (#ux5cukze).
                     editTitleOnOpen={editTitleId === page.id ? true : undefined}
@@ -3399,35 +3437,47 @@ export function App() {
                     onChange={handlePropertiesChange}
                     onSetType={handleSetPropertyType}
                   />
+                  {websitePrompt ? (
+                    <WebEmbedUrlDialog
+                      onDone={(url) => {
+                        setWebsitePrompt(false);
+                        if (url) void handlePropertiesChange({ set: { "gumply-web": url } });
+                      }}
+                    />
+                  ) : null}
+                  {websiteAddress && webMode === "website" ? (
+                    <WebsitePageView src={websiteAddress.href} mode={webMode} onMode={setWebMode} />
+                  ) : (
                   <Editor
-                    key={`${sessionKeyOf(page.id)}:${editorRevision}`}
-                    page={page}
-                    pages={documentPages}
-                    onSaveState={setSaveState}
-                    onSaveError={handleSaveError}
-                    onSaved={handlePageSaved}
-                    waitForRename={waitForRename}
-                    onRenameRewroteOwn={reloadAfterOwnRewrite}
-                    onConflictBackup={handleConflictBackup}
-                    onReady={handleEditorReady}
-                    onOpenLink={handleOpenLink}
-                    onOpenImage={openPageImage}
-                    onCreateLink={createLinkedPage}
-                    headingToReveal={
-                      pendingHeading && pendingHeading.pageId === page.id
-                        ? pendingHeading.heading
-                        : null
-                    }
-                    onHeadingResult={handleHeadingResult}
-                    revealText={pendingReveal && pendingReveal.pageId === page.id ? pendingReveal.query : null}
-                    revealToken={pendingReveal?.token}
-                    onAttachmentError={setActionError}
-                    onExitTop={handleExitTop}
-                    onCreateBoard={createBoardForLink}
-                    onCreateBase={createBaseInPage}
-                    onOpenTag={openTagSearch}
-                    onInsertTemplate={insertTemplate}
-                  />
+                      key={`${sessionKeyOf(page.id)}:${editorRevision}`}
+                      page={page}
+                      pages={documentPages}
+                      onSaveState={setSaveState}
+                      onSaveError={handleSaveError}
+                      onSaved={handlePageSaved}
+                      waitForRename={waitForRename}
+                      onRenameRewroteOwn={reloadAfterOwnRewrite}
+                      onConflictBackup={handleConflictBackup}
+                      onReady={handleEditorReady}
+                      onOpenLink={handleOpenLink}
+                      onOpenImage={openPageImage}
+                      onCreateLink={createLinkedPage}
+                      headingToReveal={
+                        pendingHeading && pendingHeading.pageId === page.id
+                          ? pendingHeading.heading
+                          : null
+                      }
+                      onHeadingResult={handleHeadingResult}
+                      revealText={pendingReveal && pendingReveal.pageId === page.id ? pendingReveal.query : null}
+                      revealToken={pendingReveal?.token}
+                      onAttachmentError={setActionError}
+                      onExitTop={handleExitTop}
+                      onCreateBoard={createBoardForLink}
+                      onCreateBase={createBaseInPage}
+                      onOpenTag={openTagSearch}
+                      onInsertTemplate={insertTemplate}
+                    />
+                  )}
                   <BacklinksPanel
                     items={backlinks}
                     loading={backlinksLoading}
@@ -3743,6 +3793,15 @@ export function App() {
           onIndexChange={(index) => setImageViewer((current) => (current ? { ...current, index } : current))}
           onClose={() => setImageViewer(null)}
           onGoToPage={goToImageViewerPage}
+        />
+      ) : null}
+      {newWebsiteParent ? (
+        <WebEmbedUrlDialog
+          onDone={(url) => {
+            const parentId = newWebsiteParent.parentId;
+            setNewWebsiteParent(null);
+            if (url) void handleCreateWebsite(parentId, url);
+          }}
         />
       ) : null}
     </div>

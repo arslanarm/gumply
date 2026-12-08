@@ -65,6 +65,11 @@ class FakeVault implements SyncVaultPort {
     if (bytes) this.files.set(to, bytes);
   }
 
+  async trashWrite(request: { to: string; bytes: Uint8Array; fileId: string; client: string }): Promise<void> {
+    this.files.set(request.to, request.bytes);
+    this.trashes.push({ from: "", to: request.to, fileId: request.fileId, source: "sync" });
+  }
+
   async trash(request: { from: string; to: string; fileId: string; source: string }): Promise<void> {
     this.trashes.push({ from: request.from, to: request.to, fileId: request.fileId, source: request.source });
     const bytes = this.files.get(request.from);
@@ -278,7 +283,7 @@ describe("apply: moves, Trash and notes", () => {
     expect(text(vault.files.get("Plan.md")!)).toBe("page\n");
   });
 
-  it("keep-local-new-id notes a came-back only when L was edited", async () => {
+  it("keep-local-new-id leaves no note on the keeper", async () => {
     const vault = new FakeVault();
     const old = B("old\n");
     const edited = B("edited\n");
@@ -294,7 +299,7 @@ describe("apply: moves, Trash and notes", () => {
       { action: "keep-local-new-id", local: local("Plan.md", edited) },
       input({ local: local("Plan.md", edited), base }),
     );
-    expect(changed.note).toMatchObject({ kind: "came-back", path: "Plan.md", device: "Laptop" });
+    expect(changed.note).toBeUndefined();
   });
 });
 

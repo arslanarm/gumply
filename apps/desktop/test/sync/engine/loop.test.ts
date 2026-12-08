@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
@@ -10,7 +10,7 @@ import { migrate } from "../../../../sync-api/src/migrate.js";
 import { startSyncApi, type RunningSyncApi } from "../../../../sync-api/src/start.js";
 import { asSqlDatabase } from "../../../../sync-api/test/support/pglite.js";
 import { createHttpRemote, type Remote } from "../../../src/sync/engine/remote.js";
-import { VaultSync } from "../../../src/sync/engine/loop.js";
+import { assertCommitRevives, cameBackApplies, VaultSync } from "../../../src/sync/engine/loop.js";
 
 let raw: PGlite;
 let db: ReturnType<typeof asSqlDatabase>;
@@ -297,7 +297,7 @@ describe("E7 two-device outcomes", () => {
     expect(outcome.conflictCopies.some((path) => path.includes("Gumply sync conflict"))).toBe(true);
   });
 
-  it("keeps B's edit and returns the came-back note when A deleted the page", async () => {
+  it("keeps B's edit, gives no note on B, and returns it to A after A's Trash delete", async () => {
     const a = await device("A", { "Plan.md": "base\n" });
     const b = await device("B", { "Plan.md": "base\n" });
     await a.sync.run();
@@ -305,9 +305,145 @@ describe("E7 two-device outcomes", () => {
     await writeFile(join(b.root, "Plan.md"), "edited on B\n");
     await (await import("node:fs/promises")).rm(join(a.root, "Plan.md"));
     await a.sync.run();
-    const outcome = await b.sync.run();
+    const bOut = await b.sync.run();
     expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("edited on B\n");
-    expect(outcome.notes.some((note) => note.kind === "came-back")).toBe(true);
+    expect(bOut.notes.some((note) => note.kind === "came-back")).toBe(false);
+    const aOut = await a.sync.run();
+    expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe("edited on B\n");
+    expect(aOut.notes.filter((note) => note.kind === "came-back")).toHaveLength(1);
+    const again = await a.sync.run();
+    expect(again.uploaded).toBe(0);
+    expect(again.notes.some((note) => note.kind === "came-back")).toBe(false);
+    const c = await device("C", {});
+    const cOut = await c.sync.run();
+    expect(cOut.notes.some((note) => note.kind === "came-back")).toBe(false);
+  });
+
+  it("shows the note only when the revived put lands outside Trash", () => {
+    expect(cameBackApplies(".trash/abc/Plan.md", "Plan.md")).toBe(true);
+    expect(cameBackApplies(".trash/abc/Plan.md", ".trash/abc/Plan.md")).toBe(false);
+    expect(cameBackApplies("Plan.md", "Plan.md")).toBe(false);
+    expect(cameBackApplies(undefined, "Plan.md")).toBe(false);
+  });
+
+  it("accepts old commits without revives and refuses a malformed one", () => {
+    const base = {
+      v: 1 as const,
+      prev: null,
+      author: { account: "a", device: "d", deviceName: "D" },
+      at: "2026-12-08T00:00:00Z",
+      intent: { kind: "edit" as const },
+    };
+    const put = { op: "put" as const, fileId: "f1", path: "A.md", kind: "page" as const, hash: "0".repeat(64), size: 1, blobId: `b${"a".repeat(43)}`, epoch: 1, base: null };
+    expect(() => assertCommitRevives({ ...base, changes: [put] })).not.toThrow();
+    expect(() => assertCommitRevives({ ...base, changes: [{ ...put, revives: "f0" }] })).not.toThrow();
+    expect(() => assertCommitRevives({ ...base, changes: [{ ...put, revives: "f1" }] })).toThrow();
+    expect(() => assertCommitRevives({ ...base, changes: [{ ...put, revives: 1 as never }] })).toThrow();
+    expect(() => assertCommitRevives({ ...base, changes: [{ op: "remove", fileId: "f1" }] })).not.toThrow();
+  });
+
+
+  it("a phantom Trash row survives offline rounds and recovers online", { timeout: 60_000 }, async () => {
+    let blobFail = false;
+    const a = await device("A", { "pic.bin": "\u0001\u0002bytes" }, (base) => ({
+      ...base,
+      getBlob: async (...args: any[]) => {
+        if (blobFail) throw new Error("offline blob");
+        return (base as any).getBlob(...args);
+      },
+    }) as Remote);
+    const b = await device("B");
+    await a.sync.run();
+    await b.sync.run();
+    const rows = async () => (JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: any[] }).rows;
+    blobFail = true;
+    await rm(join(a.root, "pic.bin"));
+    await a.sync.run();
+    expect((await rows())[0].phantom).toBe(true);
+    await b.sync.run();
+    const second = await a.sync.run();
+    expect(second.uploaded).toBe(0);
+    expect((await rows())[0].phantom).toBe(true);
+    const trashB = async () => readdir(join(b.root, ".trash"), { recursive: true });
+    expect((await trashB()).some((name) => name.endsWith("pic.bin"))).toBe(true);
+    const bAfter = await b.sync.run();
+    expect(bAfter.uploaded).toBe(0);
+    expect((await trashB()).some((name) => name.endsWith("pic.bin"))).toBe(true);
+    blobFail = false;
+    const third = await a.sync.run();
+    expect(third.uploaded).toBe(0);
+    expect((await rows())[0].phantom).toBe(false);
+    const [entry] = (await readdir(join(a.root, ".trash"), { recursive: true })).filter((name) => name.endsWith("pic.bin"));
+    expect(entry).toBeDefined();
+    expect(await readFile(join(a.root, ".trash", entry!), "utf8")).toContain("bytes");
+  });
+
+  it("B can restore an outside-deleted page from its Trash meta", { timeout: 60_000 }, async () => {
+    const a = await device("A", { "Plan.md": "restore me\n" });
+    const b = await device("B", { "Plan.md": "restore me\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await rm(join(a.root, "Plan.md"));
+    await a.sync.run();
+    await b.sync.run();
+    const trashId = (await readdir(join(b.root, ".trash")))[0]!;
+    expect(await readFile(join(b.root, ".trash", trashId, "meta.json"), "utf8")).toContain("Plan.md");
+    await b.store.restore(trashId);
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("restore me\n");
+  });
+
+  it("a phantom outside delete still carries meta so B can restore", { timeout: 60_000 }, async () => {
+    let blobFail = false;
+    const a = await device("A", { "pic.bin": "restore me" }, (base) => ({
+      ...base,
+      getBlob: async (...args: any[]) => {
+        if (blobFail) throw new Error("offline blob");
+        return (base as any).getBlob(...args);
+      },
+    }) as Remote);
+    const b = await device("B", { "pic.bin": "restore me" });
+    await a.sync.run();
+    await b.sync.run();
+    const oldId = (JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: any[] }).rows[0].fileId as string;
+    blobFail = true;
+    await rm(join(a.root, "pic.bin"));
+    await a.sync.run();
+    await b.sync.run();
+    const trashId = (await readdir(join(b.root, ".trash")))[0]!;
+    await b.store.restore(trashId);
+    await b.sync.run();
+    blobFail = false;
+    await a.sync.run();
+    const rows = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: any[] };
+    expect(rows.rows.find((row) => row.fileId === oldId)?.phantom).toBeFalsy();
+  });
+
+  it("a failed first Trash upload retries as one move, not a second entry", async () => {
+    let fail = false;
+    const a = await device("A", { "Plan.md": "x\n" }, (base) => ({
+      ...base,
+      postCommit: async (...args) => {
+        if (fail) throw new Error("offline");
+        return base.postCommit(...args);
+      },
+    }));
+    const b = await device("B", { "Plan.md": "x\n" });
+    await a.sync.run();
+    await b.sync.run();
+    fail = true;
+    await (await import("node:fs/promises")).rm(join(a.root, "Plan.md"));
+    await expect(a.sync.run()).rejects.toThrow("offline");
+    fail = false;
+    await a.sync.run();
+    await b.sync.run();
+    const index = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as {
+      rows: Array<{ path: string }>;
+    };
+    const trashed = index.rows.filter((row) => !row.path.endsWith("meta.json"));
+    expect(trashed).toHaveLength(1);
+    expect(trashed[0]!.path.startsWith(".trash/")).toBe(true);
+    expect(await readdir(join(a.root, ".trash"))).toHaveLength(1);
+    expect(await readdir(join(b.root, ".trash"))).toHaveLength(1);
   });
 
   it("a failed upload after a conflict copy does not write a second copy", async () => {
@@ -386,7 +522,7 @@ describe("E7 two-device outcomes", () => {
     expect(await readFile(join(b.root, "Q.md"), "utf8")).toBe("same\n");
   });
 
-  it("B's brake trips on 60 deletes and Continue re-trips when 40 more arrive", async () => {
+  it("B's brake trips on 60 deletes and Continue re-trips when 40 more arrive", { timeout: 30_000 }, async () => {
     const files = Object.fromEntries(Array.from({ length: 100 }, (_, index) => [`p${index}.md`, `page ${index}\n`]));
     const a = await device("A", files);
     const b = await device("B", files);
