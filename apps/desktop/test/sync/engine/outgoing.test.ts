@@ -247,7 +247,7 @@ describe("outgoing commits against the real API", () => {
         epoch: row.epoch,
         vaultId,
         seq: Number(row.seq),
-        frame: row.frame,
+        frame: new Uint8Array(row.frame),
       });
       const commit = JSON.parse(Buffer.from(plaintext).toString("utf8")) as { changes: Array<{ path?: string }> };
       paths.push(...commit.changes.map((change) => change.path ?? ""));
@@ -280,7 +280,7 @@ describe("outgoing commits against the real API", () => {
       epoch: row.rows[0]!.epoch,
       vaultId,
       seq: Number(row.rows[0]!.seq),
-      frame: row.rows[0]!.frame,
+      frame: new Uint8Array(row.rows[0]!.frame),
     });
     const commit = JSON.parse(Buffer.from(plaintext).toString("utf8")) as { changes: Array<{ path: string }> };
     expect(commit.changes[0]!.path).toBe(renamedTo);
