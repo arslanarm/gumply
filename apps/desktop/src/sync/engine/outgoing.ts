@@ -36,6 +36,8 @@ export interface UploadRoundParams {
   sleep?: (ms: number) => Promise<void>;
   retries?: number;
   log?: (event: string) => void;
+  /** W-8: stop between upload commits; the outbox keeps the next one. */
+  shouldStop?: () => boolean;
 }
 
 export interface UploadRoundResult {
@@ -168,7 +170,9 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
 
   const parts = splitCommitChanges(changes, maxCommitBytes);
   let uploadedBlobs = 0;
+  let committedParts = 0;
   for (let index = 0; index < parts.length; index += 1) {
+    if (params.shouldStop?.()) break;
     const intent: CommitIntent = { ...params.intent };
     if (parts.length > 1) intent.part = [index + 1, parts.length];
     const commit = buildCommit({
@@ -207,6 +211,7 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
           addsBlobs: entry.blobIds,
           frame,
         });
+        committedParts += 1;
         break;
       } catch (error) {
         const code = codeOf(error);
@@ -258,7 +263,7 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
     uploadedBlobs += entry.blobIds.length;
     plaintextBytes += plaintext.length;
   }
-  return { seq, prev, commits: parts.length, uploadedBlobs, tooLarge, renamed: named.renamed, plaintextBytes, committedChanges };
+  return { seq, prev, commits: committedParts, uploadedBlobs, tooLarge, renamed: named.renamed, plaintextBytes, committedChanges };
 }
 
 export interface SnapshotParamsIn {

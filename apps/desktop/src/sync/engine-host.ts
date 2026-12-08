@@ -145,6 +145,7 @@ export class SyncEngineHost {
       keysByEpoch,
       epoch,
       author: this.deps.author,
+      shouldStop: () => this.locks.get(binding.vaultId)?.stopped === "closed",
       ...(this.deps.now ? { now: this.deps.now } : {}),
     };
   }
@@ -255,7 +256,8 @@ export class SyncEngineHost {
 
   /** Reopen a vault after close, sign-in or Resume. */
   open(binding: Binding): void {
-    this.lock(binding.vaultId).stopped = undefined;
+    const lock = this.lock(binding.vaultId);
+    if (lock.stopped === "closed") lock.stopped = undefined;
   }
 
   /** W3c: folder-sync detection for the current vault. */

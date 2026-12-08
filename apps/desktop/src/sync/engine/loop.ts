@@ -55,6 +55,8 @@ export interface LoopParams {
   snapshotEveryBytes?: number;
   /** Test seam (and an OS-specific reader): path → exact bytes. */
   readFile?: (path: string) => Promise<Uint8Array>;
+  /** W-8: a safe point between upload commits (vault close). */
+  shouldStop?: () => boolean;
   /** When set, a successful round clears this binding's pending flag. */
   syncDir?: string;
   bindingId?: string;
@@ -707,6 +709,7 @@ export class VaultSync {
           existingPaths,
           now,
           log: params.log,
+          ...(params.shouldStop ? { shouldStop: params.shouldStop } : {}),
         })
       : { seq: pulled.head?.seq ?? 0, prev: pulled.head?.frameHash ?? null, commits: 0, uploadedBlobs: 0, tooLarge: [] as string[], renamed: [], plaintextBytes: 0, committedChanges: [] as Change[] };
 

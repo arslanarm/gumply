@@ -205,6 +205,21 @@ describe("W1: engine host", () => {
     expect(rounds).toBe(2);
   });
 
+  it("open does not clear a 403 refusal", async () => {
+    let rounds = 0;
+    const { host: engine } = host({
+      runRound: async () => {
+        rounds += 1;
+        throw Object.assign(new Error("not_allowlisted"), { status: 403, code: "not_allowlisted" });
+      },
+    });
+    await engine.run(binding);
+    engine.open(binding);
+    await engine.run(binding);
+    expect(rounds).toBe(1);
+    expect(engine.state("v")?.error).toBe("not_allowlisted");
+  });
+
   it("publishes pending and refuses an account mismatch", async () => {
     const pending = host();
     await pending.host.run({ ...binding, pending: true });

@@ -47,9 +47,15 @@ export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: Sync
       const { previewId } = args as { previewId: string };
       const preview = previews.get(previewId);
       if (!preview || preview.root !== deps.currentRoot?.()) throw Object.assign(new Error("preview_expired"), { code: "preview_expired" });
+      const host = hostOrThrow();
       previews.delete(previewId);
       clearTimeout(preview.timer);
       await preview.execute();
+      const binding = await host.bindingFor(preview.root).catch(() => undefined);
+      if (binding) {
+        host.open(binding);
+        await host.run(binding);
+      }
       return { ok: true };
     },
     "sync.state": () => deps.setup.state(),
