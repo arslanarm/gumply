@@ -46,6 +46,8 @@ export interface SyncVaultPort {
   move(from: string, to: string, event: "rename" | "move"): Promise<void>;
   /** A delete into `.trash/`: the Trash entry, History `trash`, and the delete log. */
   trash(request: TrashRequest): Promise<void>;
+  /** Write bytes into a new Trash entry (E7e outside deletes). */
+  trashWrite(request: { to: string; bytes: Uint8Array; fileId: string; client: string }): Promise<void>;
   remove(path: string): Promise<void>;
   mkdir(path: string): Promise<void>;
   rmdir(path: string): Promise<void>;

@@ -52,6 +52,19 @@ describe("T1: plan/sync §1 rules", () => {
     expect(await readFile(join(b.root, bTrash), "utf8")).toBe("outside\n");
   });
 
+  it("§6.4 an outside-deleted attachment is written into the author's Trash", async () => {
+    const a = await h.device("A", { "pic.bin": "bytes\n" });
+    const b = await h.device("B", { "pic.bin": "bytes\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await unlink(join(a.root, "pic.bin"));
+    await a.sync.run();
+    await b.sync.run();
+    const trash = (await tree(a.root)).find((path) => path.startsWith(".trash/") && path.endsWith("pic.bin"))!;
+    expect(await readFile(join(a.root, trash), "utf8")).toBe("bytes\n");
+    expect((await a.sync.run()).uploaded).toBe(0);
+  });
+
   it("§1.1 a remote delete lands in .trash/ and logs source sync", async () => {
     const a = await h.device("A", { "Plan.md": "gone\n" });
     const b = await h.device("B", { "Plan.md": "gone\n" });
@@ -333,13 +346,14 @@ describe("T1: plan/sync §1 rules", () => {
     const b = await h.device("B", { "Plan.md": "x\n" });
     await a.sync.run();
     await b.sync.run();
-    await unlink(join(a.root, "Plan.md"));
+    await a.store.remove("Plan", { source: "sidebar" });
     await a.sync.run();
     await b.sync.run();
     await a.store.emptyTrash();
     await a.sync.run();
     await b.sync.run();
     expect(await text(join(b.root, "Plan.md"))).toBeNull();
+    expect((await tree(b.root)).some((path) => path.startsWith(".trash/") && path.endsWith("Plan.md"))).toBe(false);
   });
 
   it("§1.3 delete vs rename-only goes to Trash under the original path", async () => {

@@ -565,6 +565,7 @@ export class VaultSync {
 
     const baseCache = new BaseCache(join(params.bindingDir, "base"));
     const outgoing: Array<{ change: Change; bytes?: Uint8Array; base: string | null; row?: IndexRow; file?: ScannedFile; byGumply: boolean }> = [];
+    const phantomIds = new Set<string>();
     const notes: SyncNote[] = [];
     const moveSourceFolders = new Set<string>();
     const conflictCopies: string[] = [];
@@ -693,28 +694,62 @@ export class VaultSync {
       for (const action of actions) {
         if (action.action === "upload-remove") {
           const row = rowById.get(id);
-          // A phantom Trash row (an outside delete whose bytes never landed
-          // locally) must not become a permanent remove; keep it so a revived
-          // id can still show the came-back note.
-          const onDisk = row ? scanned.some((file) => file.path === row.localPath || file.path === row.path) : false;
-          if (!row || !isTrashPath(row.path) || onDisk) {
+          if (row?.phantom && isTrashPath(row.path)) {
+            // Retry the byte recovery on later rounds; clear the flag once it
+            // works, so going offline does not leave a permanent hole.
+            let bytes = row.base ? await baseCache.get(row.base) : null;
+            if (!bytes && row.blobId && params.remote.getBlob) {
+              try {
+                const blob = await params.remote.getBlob(params.vaultId, row.blobId);
+                bytes = await openBlob({
+                  keysByEpoch: params.keysByEpoch,
+                  epoch: blob.epoch,
+                  vaultId: params.vaultId,
+                  blobId: row.blobId,
+                  container: blob.container,
+                });
+              } catch {
+                bytes = null;
+              }
+            }
+            if (bytes) {
+              await port.trashWrite({ to: row.path, bytes, fileId: id, client: params.author.deviceName });
+              index = upsertRow(index, { ...row, phantom: false });
+            }
+            continue;
+          }
+          // Only a row explicitly marked phantom is skipped; real Empty Trash
+          // removes must propagate.
+          if (!row || !row.phantom) {
             outgoing.push({ change: { op: "remove", fileId: id }, base: row?.base ?? null, byGumply: true });
           }
         }
         if (action.action === "upload-delete") {
           const trashPath = `.trash/${randomBytes(16).toString("hex")}/${action.base.path}`;
-          // §6.4: an outside delete downloads the last synced version into the
-          // author's own Trash entry too. Recreate the bytes at the old path,
-          // then hand them to the store's Trash (meta.json, History, delete log).
           const row = rowById.get(id);
-          const baseBytes = row?.base ? await baseCache.get(row.base) : null;
-          if (baseBytes) {
-            const live = join(params.root, action.base.path);
-            await mkdir(join(live, ".."), { recursive: true });
-            await writeFile(live, baseBytes);
-            await port.trash({ from: action.base.path, to: trashPath, fileId: id, client: params.author.deviceName, source: "sync" });
+          // §6.4: the author downloads the last synced version into its Trash.
+          // Base cache first (text kinds), then the still-live server blob.
+          let bytes = row?.base ? await baseCache.get(row.base) : null;
+          if (!bytes && row?.blobId && params.remote.getBlob) {
+            try {
+              const blob = await params.remote.getBlob(params.vaultId, row.blobId);
+              bytes = await openBlob({
+                keysByEpoch: params.keysByEpoch,
+                epoch: blob.epoch,
+                vaultId: params.vaultId,
+                blobId: row.blobId,
+                container: blob.container,
+              });
+            } catch {
+              bytes = null;
+            }
+          }
+          if (bytes) {
+            await port.trashWrite({ to: trashPath, bytes, fileId: id, client: params.author.deviceName });
             const parent = action.base.path.includes("/") ? action.base.path.slice(0, action.base.path.lastIndexOf("/")) : "";
             if (parent) await port.rmdir(parent).catch(() => undefined);
+          } else {
+            phantomIds.add(id);
           }
           outgoing.push({ change: { op: "move", fileId: id, path: trashPath }, base: action.base.hash, byGumply: true });
         }
@@ -779,7 +814,14 @@ export class VaultSync {
     for (const item of outgoing) {
       if (item.change.op === "move") {
         const row = rowById.get(item.change.fileId);
-        if (row) index = upsertRow(index, { ...row, path: item.change.path, localPath: item.change.path });
+        if (row) {
+          index = upsertRow(index, {
+            ...row,
+            path: item.change.path,
+            localPath: item.change.path,
+            ...(phantomIds.has(item.change.fileId) ? { phantom: true } : { phantom: false }),
+          });
+        }
         continue;
       }
       if (item.change.op !== "put" || result.tooLarge.includes(item.change.path)) continue;

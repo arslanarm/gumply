@@ -8040,6 +8040,24 @@ export class VaultStore {
     return this.enqueue(() => this.syncTrashNow(input));
   }
 
+  /** Write bytes into a Trash entry without a source file (E7e outside deletes). */
+  syncTrashWrite(input: { to: string; bytes: Uint8Array; fileId: string; client: string }): Promise<void> {
+    return this.enqueue(() => this.syncTrashWriteNow(input));
+  }
+
+  private async syncTrashWriteNow(input: { to: string; bytes: Uint8Array; fileId: string; client: string }): Promise<void> {
+    const trash = input.to.match(/^\.trash\/([^/]+)\/(.+)$/);
+    if (!trash) throw badRequest("Not a Trash path");
+    const original = trash[2]!;
+    const from = resolve(this.root, original);
+    if (!from.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
+    await mkdir(dirname(from), { recursive: true });
+    await writeAtomic(from, Buffer.from(input.bytes));
+    this.markOwnWrite(from);
+    await this.refreshFromDisk({ kind: "paths", paths: new Set([from]) });
+    await this.syncTrashNow({ from: original, to: input.to, fileId: input.fileId, client: input.client });
+  }
+
   syncMkdir(relPath: string): Promise<void> {
     return this.enqueue(async () => {
       const dir = resolve(this.root, relPath);

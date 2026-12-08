@@ -231,4 +231,16 @@ describe("apply against a real VaultStore", () => {
     const allowed = new Set([".gumply", ".gumply/history"]);
     expect(paths.filter((path) => !allowed.has(path) && !path.startsWith(".gumply/history/") && !path.startsWith(".trash/")).sort()).toEqual(["Plan.md"]);
   });
+
+  it("trashWrite puts bytes into a new Trash entry through the real store", async () => {
+    const { dir, store } = await vaultWith({});
+    await store.syncTrashWrite({
+      to: ".trash/t1/Folder/pic.bin",
+      bytes: B("attachment\n"),
+      fileId: "pic",
+      client: "Laptop",
+    });
+    expect(await readFile(join(dir, ".trash/t1/Folder/pic.bin"), "utf8")).toBe("attachment\n");
+    expect(await readFile(join(dir, "Folder/pic.bin"), "utf8").catch(() => null)).toBeNull();
+  });
 });

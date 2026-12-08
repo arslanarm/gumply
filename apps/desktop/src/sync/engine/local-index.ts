@@ -16,6 +16,8 @@ export interface IndexRow {
   blobId: string;
   /** Blob's vault-key epoch. */
   epoch: number;
+  /** A Trash row whose bytes could not be recreated yet (E7e). */
+  phantom?: boolean;
   /** Last scan: size, mtime and hash, so an unchanged file need not be re-read. */
   scanSize?: number;
   scanMtimeMs?: number;

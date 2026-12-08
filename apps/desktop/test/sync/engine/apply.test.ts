@@ -65,6 +65,11 @@ class FakeVault implements SyncVaultPort {
     if (bytes) this.files.set(to, bytes);
   }
 
+  async trashWrite(request: { to: string; bytes: Uint8Array; fileId: string; client: string }): Promise<void> {
+    this.files.set(request.to, request.bytes);
+    this.trashes.push({ from: "", to: request.to, fileId: request.fileId, source: "sync" });
+  }
+
   async trash(request: { from: string; to: string; fileId: string; source: string }): Promise<void> {
     this.trashes.push({ from: request.from, to: request.to, fileId: request.fileId, source: request.source });
     const bytes = this.files.get(request.from);
