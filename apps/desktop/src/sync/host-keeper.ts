@@ -17,6 +17,8 @@ export function createHostKeeper<T>(deps: {
   let inFlight: Promise<void> | null = null;
   const keeper = {
     ensure(accountId: string, hasAccount: boolean): Promise<void> {
+      // One ensure at a time; a later caller with another account is folded in,
+      // which is safe because sign-out awaits the in-flight ensure first.
       if (inFlight) return inFlight;
       inFlight = (async () => {
         const current = deps.current();
