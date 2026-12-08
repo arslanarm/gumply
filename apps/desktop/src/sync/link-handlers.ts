@@ -94,6 +94,7 @@ export function createLinkHandlers(options: {
 
   return {
     async start() {
+      cancelled = false;
       let keys = await ports.keys.get();
       if (!keys.deviceId && ports.keys.ensureDevice) {
         await ports.keys.ensureDevice();
@@ -138,6 +139,7 @@ export function createLinkHandlers(options: {
 
     async incoming(request) {
       if (ownRequests.has(request.rid)) return false;
+      cancelled = false;
       const keys = await ports.keys.get();
       if (!keys.established) return false;
       let deviceName = request.deviceName;

@@ -81,6 +81,26 @@ describe("link command handlers", () => {
     expect(calls).toEqual(["cancel:cancelled"]);
   });
 
+  it("rejecting one request does not poison the next approval", async () => {
+    const { ports, calls } = fakePorts();
+    const phases: string[] = [];
+    const handlers = createLinkHandlers({
+      ports,
+      onState: (state) => phases.push(state.phase),
+      sleep: async () => undefined,
+    });
+    await handlers.incoming({ rid: "r1", deviceName: "new", requestedAt: "12:00" });
+    await handlers.reject();
+    await handlers.incoming({ rid: "r2", deviceName: "new", requestedAt: "12:01" });
+    const result = handlers.approve();
+    const deadline = Date.now() + 2000;
+    while (!phases.includes("code") && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(phases).toContain("code");
+    handlers.typeCode("000000");
+    await result;
+    expect(calls.filter((call) => call === "commit")).toHaveLength(1);
+  });
+
   it("terminal events only close the request this device is handling", async () => {
     const { ports } = fakePorts();
     const phases: string[] = [];

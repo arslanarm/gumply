@@ -109,7 +109,6 @@ export function DeviceLinkDialog({
               <button
                 type="button"
                 className="button-primary"
-               
                 data-testid="device-link-approve"
                 onClick={() => run("link.approve")}
               >

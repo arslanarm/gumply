@@ -43,6 +43,9 @@ export function startLinkEvents(deps: LinkEventDeps): { stop(): void } {
       socket = new WebSocket(url, {
         headers: { authorization: `Bearer ${token}`, "x-gumply-device-session": session },
       });
+      socket.on("open", () => {
+        retryDelay = deps.retryMs ?? 500;
+      });
       socket.on("message", (data) => {
         try {
           const event = JSON.parse(String(data)) as LinkEvent;
