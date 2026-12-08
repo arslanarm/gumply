@@ -1,3 +1,5 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { mergePage } from "../../../src/sync/engine/merge-page.js";
 
@@ -76,6 +78,40 @@ describe("page merge properties", () => {
     expect(out.endsWith("\r\n")).toBe(true);
   });
 
+  it("refuses a page too large for the quadratic diff, quickly", () => {
+    const lines = Array.from({ length: 20_000 }, (_, index) => `line ${index}`);
+    const base = `${lines.join("\n")}\n`;
+    const local = `${["line 0 edited", ...lines.slice(1)].join("\n")}\n`;
+    const remote = `${[...lines.slice(0, -1), "last edited"].join("\n")}\n`;
+    const started = performance.now();
+    const result = mergePage(B(base), B(local), B(remote));
+    expect(result).toEqual({ ok: false });
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it("refuses invalid UTF-8 instead of writing U+FFFD", () => {
+    const base = "one\ntwo\nthree\n";
+    const local = new Uint8Array([...B("ONE\ntwo\nthree\n"), 0xff]);
+    const remote = B("one\ntwo\nTHREE\n");
+    expect(mergePage(B(base), local, remote)).toEqual({ ok: false });
+  });
+
+  it("treats touching hunks as a conflict", () => {
+    const base = "a\nb\n";
+    const local = "a\nX\nb\n"; // insert after a
+    const remote = "A\nb\n"; // replace a
+    expect(mergePage(B(base), B(local), B(remote))).toEqual({ ok: false });
+  });
+
+  it("merges a CRLF device with an LF device editing other lines", () => {
+    const base = "one\r\ntwo\r\nthree\r\n";
+    const local = "ONE\r\ntwo\r\nthree\r\n";
+    const remote = "one\ntwo\nTHREE\n";
+    const result = mergePage(B(base), B(local), B(remote));
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(text(result.bytes)).toBe("ONE\r\ntwo\r\nTHREE\r\n");
+  });
+
   it("keeps Cyrillic and emoji byte-exact when the other side edits elsewhere", () => {
     const base = "Привет 👋\nsecond\n";
     const local = "Привет 👋 изменено\nsecond\n";
@@ -83,5 +119,24 @@ describe("page merge properties", () => {
     const result = mergePage(B(base), B(local), B(remote));
     expect(result.ok).toBe(true);
     if (result.ok) expect(text(result.bytes)).toBe("Привет 👋 изменено\nSECOND\n");
+  });
+
+  it("keeps the bit-for-bit properties on the real format fixture corpus", () => {
+    const dir = join(process.cwd(), "packages/core/test/fixtures/notion/databases.expected/Notion import/Private & Shared/Projects/People");
+    const notes = readdirSync(dir)
+      .filter((name) => name.endsWith(".md"))
+      .slice(0, 6)
+      .map((name) => readFileSync(join(dir, name), "utf8"));
+    expect(notes.length).toBeGreaterThan(0);
+    for (const base of notes) {
+      for (const other of notes) {
+        const a = mergePage(B(base), B(base), B(other));
+        expect(a.ok).toBe(true);
+        if (a.ok) expect(text(a.bytes)).toBe(other);
+        const b = mergePage(B(base), B(other), B(base));
+        expect(b.ok).toBe(true);
+        if (b.ok) expect(text(b.bytes)).toBe(other);
+      }
+    }
   });
 });

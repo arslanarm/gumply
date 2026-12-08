@@ -13,7 +13,7 @@ import {
 export type MergeResult = { ok: true; bytes: Uint8Array } | { ok: false };
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: true });
 
 function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
@@ -32,11 +32,17 @@ interface Hunk {
   lines: string[];
 }
 
-/** LCS-based diff: hunks replacing base[start,end) with target lines. */
-export function diffHunks(base: readonly string[], target: readonly string[]): Hunk[] {
+/**
+ * The LCS table is quadratic; cap it and fail closed (a conflict copy, never
+ * a wrong merge) for pages whose edit problem is too large.
+ */
+export const MAX_DIFF_CELLS = 4_000_000;
+
+/** LCS-based diff: hunks replacing base[start,end) with target lines; null when too large. */
+export function diffHunks(base: readonly string[], target: readonly string[]): Hunk[] | null {
   const n = base.length;
   const m = target.length;
-  // DP table of LCS lengths; small pages only (E3 input).
+  if ((n + 1) * (m + 1) > MAX_DIFF_CELLS) return null;
   const table: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
   for (let i = n - 1; i >= 0; i -= 1) {
     for (let j = m - 1; j >= 0; j -= 1) {
@@ -74,15 +80,22 @@ function sameLines(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((line, index) => line === b[index]);
 }
 
-function overlaps(a: Hunk, b: Hunk): boolean {
-  if (a.start === a.end && b.start === b.end) return a.start === b.start;
-  return a.start < b.end && b.start < a.end;
+/** Overlap, or an insertion touching another hunk's range, conflicts. */
+function hunksConflict(a: Hunk, b: Hunk): boolean {
+  const aInsert = a.start === a.end;
+  const bInsert = b.start === b.end;
+  if (a.start < b.end && b.start < a.end) return true;
+  if (aInsert && bInsert) return a.start === b.start;
+  if (aInsert) return a.start >= b.start && a.start <= b.end;
+  if (bInsert) return b.start >= a.start && b.start <= a.end;
+  return false;
 }
 
 /** Apply both sides' hunks to base; `null` on an overlapping conflicting edit. */
 export function diff3Lines(base: readonly string[], local: readonly string[], remote: readonly string[]): string[] | null {
   const localHunks = diffHunks(base, local);
   const remoteHunks = diffHunks(base, remote);
+  if (localHunks === null || remoteHunks === null) return null;
   const merged: Hunk[] = [];
   let li = 0;
   let ri = 0;
@@ -99,36 +112,28 @@ export function diff3Lines(base: readonly string[], local: readonly string[], re
       ri += 1;
       continue;
     }
-    // Same start: identical edits collapse; overlapping different edits conflict.
-    if (
-      nextLocal.end === nextRemote.end &&
-      nextLocal.start === nextLocal.end &&
-      nextRemote.start === nextRemote.end &&
-      sameLines(nextLocal.lines, nextRemote.lines)
-    ) {
+    // Same range and same bytes collapse; anything touching or overlapping
+    // conflicts, as diff3 does (a wrong silent merge is worse).
+    if (nextLocal.start === nextRemote.start && nextLocal.end === nextRemote.end && sameLines(nextLocal.lines, nextRemote.lines)) {
       merged.push(nextLocal);
       li += 1;
       ri += 1;
       continue;
     }
-    if (overlaps(nextLocal, nextRemote)) {
-      if (nextLocal.start === nextRemote.start && nextLocal.end === nextRemote.end && sameLines(nextLocal.lines, nextRemote.lines)) {
-        merged.push(nextLocal);
-        li += 1;
-        ri += 1;
-        continue;
-      }
-      return null;
-    }
+    if (!(nextLocal.end < nextRemote.start || nextRemote.end < nextLocal.start)) return null;
     merged.push(nextLocal, nextRemote);
     li += 1;
     ri += 1;
   }
 
+  const sorted = merged.sort((a, b) => a.start - b.start || a.end - b.end);
+  // Adjacent replacements are fine; an insertion touching a range conflicts.
+  for (let index = 1; index < sorted.length; index += 1) {
+    if (hunksConflict(sorted[index - 1]!, sorted[index]!)) return null;
+  }
   const out: string[] = [];
   let cursor = 0;
-  for (const hunk of merged.sort((a, b) => a.start - b.start || a.end - b.end)) {
-    if (hunk.start < cursor) return null;
+  for (const hunk of sorted) {
     out.push(...base.slice(cursor, hunk.start), ...hunk.lines);
     cursor = hunk.end;
   }
@@ -180,9 +185,17 @@ export function mergePage(base: Uint8Array, local: Uint8Array, remote: Uint8Arra
   if (equalBytes(local, base)) return { ok: true, bytes: remote.slice() };
   if (equalBytes(remote, base)) return { ok: true, bytes: local.slice() };
 
-  const baseText = decoder.decode(base);
-  const localText = decoder.decode(local);
-  const remoteText = decoder.decode(remote);
+  let baseText: string;
+  let localText: string;
+  let remoteText: string;
+  try {
+    baseText = decoder.decode(base);
+    localText = decoder.decode(local);
+    remoteText = decoder.decode(remote);
+  } catch {
+    // Invalid UTF-8 must never be rewritten as U+FFFD.
+    return { ok: false };
+  }
 
   const baseNote = parseFrontmatter(baseText);
   const localNote = parseFrontmatter(localText);
