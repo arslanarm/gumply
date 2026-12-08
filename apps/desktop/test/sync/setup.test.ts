@@ -200,6 +200,35 @@ describe("first-device setup", () => {
     }
   });
 
+  it("never reports ready from stored material when the account id cannot be fetched", async () => {
+    const store = {
+      load: async () =>
+        ({
+          accountId: "server-account-a",
+          deviceId: "device-a",
+          deviceName: "Old laptop",
+          setupConfirmed: true,
+        }) as never,
+      save: async () => undefined,
+      clear: async () => undefined,
+      get: async () => null,
+    };
+    const auth: SyncAuthLike = {
+      signIn: async () => ({ signedIn: true, accountId: "subject-a" }),
+      signOut: async () => undefined,
+      status: async () => ({ signedIn: true, accountId: "subject-a" }),
+      getAccessToken: async () => "token",
+    };
+    const setup = new SyncSetup({
+      auth,
+      keys: store as never,
+      deviceName: "Test laptop",
+      baseUrl: () => "http://127.0.0.1:1",
+    });
+    await expect(setup.state()).resolves.toMatchObject({ phase: "needs-setup" });
+    expect(await setup.state()).not.toHaveProperty("accountId");
+  });
+
   it("refuses first-device setup when the account key already exists on the server", { timeout: 30_000 }, async () => {
     const h = await harness();
     try {
