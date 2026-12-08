@@ -64,6 +64,8 @@ export interface UploadRoundResult {
   committedChanges: Change[];
   /** W-8: shouldStop fired between parts. */
   stopped?: boolean;
+  /** Files that changed while being read; they wait for the next round. */
+  changed: string[];
 }
 
 function codeOf(error: unknown): string | null {
@@ -80,6 +82,7 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
   const retries = params.retries ?? 3;
   const now = params.now ?? (() => new Date());
   const tooLarge: string[] = [];
+  const changed: string[] = [];
   let plaintextBytes = 0;
   const committedChanges: Change[] = [];
   let seq = params.seq;
@@ -135,7 +138,7 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
       // E7 re-pull and re-decide instead of building against a stale base.
       seq = pending.seq + 1;
       prev = await frameHash(frame);
-      return { seq, prev, commits: 0, uploadedBlobs: 0, tooLarge, renamed: [], drained: true, plaintextBytes, committedChanges };
+      return { seq, prev, commits: 0, uploadedBlobs: 0, tooLarge, renamed: [], drained: true, plaintextBytes, committedChanges, changed: [] };
     }
     // An older pending entry that is accepted now means the caller is ahead;
     // keep its seq/prev and never rewind them.
@@ -165,6 +168,7 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
       renamed: [...first.renamed, ...second.renamed],
       plaintextBytes: first.plaintextBytes + second.plaintextBytes,
       committedChanges: [...first.committedChanges, ...second.committedChanges],
+      changed: [...first.changed, ...second.changed],
       drained: first.drained || second.drained ? true : undefined,
     };
   }
@@ -232,7 +236,15 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
       })(),
     );
     const length = 5 + count * 4 + file.size + count * FRAME_OVERHEAD;
-    await params.remote.putBlobStream(params.vaultId, change.blobId, change.epoch, container, length);
+    try {
+      await params.remote.putBlobStream(params.vaultId, change.blobId, change.epoch, container, length);
+    } catch (error) {
+      const cause = (error as { cause?: unknown }).cause;
+      if ((error as Error)?.message === "scan_changed" || (cause as Error)?.message === "scan_changed") {
+        throw new EngineError("scan_changed");
+      }
+      throw error;
+    }
     return change;
   };
 
@@ -259,19 +271,36 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
       changes.push(change);
       continue;
     }
-    const file = change.size > STREAM_BLOB_BYTES ? params.blobFile?.(change) ?? null : null;
+    const file = change.size > STREAM_BLOB_BYTES && change.epoch === params.epoch ? params.blobFile?.(change) ?? null : null;
     if (file && params.remote.putBlobStream) {
       if (await params.remote.headBlob(params.vaultId, change.blobId)) {
         changes.push(change);
         progress(change);
         continue;
       }
-      const uploaded = await uploadStreamed(change, file);
-      changes.push(uploaded);
-      progress(uploaded);
+      try {
+        const uploaded = await uploadStreamed(change, file);
+        changes.push(uploaded);
+        progress(uploaded);
+      } catch (error) {
+        if (codeOf(error) === "scan_changed" || (error as Error)?.message === "scan_changed") {
+          changed.push(change.path);
+          continue;
+        }
+        throw error;
+      }
       continue;
     }
-    const bytes = await params.readBlob(change);
+    let bytes: Uint8Array;
+    try {
+      bytes = await params.readBlob(change);
+    } catch (error) {
+      if (codeOf(error) === "scan_changed" || (error as Error)?.message === "scan_changed") {
+        changed.push(change.path);
+        continue;
+      }
+      throw error;
+    }
     if (bytes.length > maxBlobBytes) {
       tooLarge.push(change.path);
       continue;
@@ -283,7 +312,7 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
     }
   }
   if (changes.length === 0) {
-    return { seq, prev, commits: 0, uploadedBlobs: 0, tooLarge, renamed: named.renamed, plaintextBytes, committedChanges };
+    return { seq, prev, commits: 0, uploadedBlobs: 0, tooLarge, renamed: named.renamed, plaintextBytes, committedChanges, changed };
   }
 
   const parts = splitCommitChanges(changes, maxCommitBytes);
@@ -383,7 +412,7 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
     uploadedBlobs += entry.blobIds.length;
     plaintextBytes += plaintext.length;
   }
-  return { seq, prev, commits: committedParts, uploadedBlobs, tooLarge, renamed: named.renamed, plaintextBytes, committedChanges, ...(stopped ? { stopped: true } : {}) };
+  return { seq, prev, commits: committedParts, uploadedBlobs, tooLarge, renamed: named.renamed, plaintextBytes, committedChanges, changed, ...(stopped ? { stopped: true } : {}) };
 }
 
 export interface SnapshotParamsIn {

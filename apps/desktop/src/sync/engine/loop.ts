@@ -72,6 +72,7 @@ export interface RoundOutcome {
   conflictCopies: string[];
   backups: string[];
   tooLarge: string[];
+  changed: string[];
   uploaded: number;
   seq: number;
   longAbsent: boolean;
@@ -378,8 +379,8 @@ export class VaultSync {
 
   private async round(): Promise<RoundOutcome> {
     const state = await loadState(this.params.bindingDir);
-    if (state.status === "paused") return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], uploaded: 0, seq: (await loadIndex(indexFile(this.params.bindingDir))).head?.seq ?? 0, longAbsent: false, paused: true, drained: false };
-    if (state.status === "pending") return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], uploaded: 0, seq: (await loadIndex(indexFile(this.params.bindingDir))).head?.seq ?? 0, longAbsent: false, pending: state.pending, paused: false, drained: false };
+    if (state.status === "paused") return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], uploaded: 0, seq: (await loadIndex(indexFile(this.params.bindingDir))).head?.seq ?? 0, longAbsent: false, paused: true, drained: false, changed: [] };
+    if (state.status === "pending") return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], uploaded: 0, seq: (await loadIndex(indexFile(this.params.bindingDir))).head?.seq ?? 0, longAbsent: false, pending: state.pending, paused: false, drained: false, changed: [] };
     return this.execute();
   }
 
@@ -514,7 +515,7 @@ export class VaultSync {
       if (unreviewed) {
         state = { ...state, ...(pendingState(brakeRound, assessment) as SyncState) };
         await saveState(params.bindingDir, state);
-        return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: scan.tooLarge, uploaded: 0, seq: pulled.head?.seq ?? 0, longAbsent: pulled.longAbsent, pending: (state as { pending?: never }).pending, paused: false, drained: false };
+        return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: scan.tooLarge, uploaded: 0, seq: pulled.head?.seq ?? 0, longAbsent: pulled.longAbsent, pending: (state as { pending?: never }).pending, paused: false, drained: false, changed: [] };
       }
     }
 
@@ -854,7 +855,7 @@ export class VaultSync {
           ...(params.maxCommitBytes ? { maxCommitBytes: params.maxCommitBytes } : {}),
           ...(params.onProgress ? { onProgress: params.onProgress } : {}),
         })
-      : { seq: pulled.head?.seq ?? 0, prev: pulled.head?.frameHash ?? null, commits: 0, uploadedBlobs: 0, tooLarge: [] as string[], renamed: [], plaintextBytes: 0, committedChanges: [] as Change[] };
+      : { seq: pulled.head?.seq ?? 0, prev: pulled.head?.frameHash ?? null, commits: 0, uploadedBlobs: 0, tooLarge: [] as string[], renamed: [], plaintextBytes: 0, committedChanges: [] as Change[], changed: [] as string[] };
 
     if (result.drained) return this.execute();
 
@@ -940,7 +941,7 @@ export class VaultSync {
     if (pulled.longAbsent) state.longAbsent = true;
     await saveState(params.bindingDir, state);
     if (!result.stopped) await clearBindingPending(params);
-    return { applied, notes, conflictCopies, backups, tooLarge: [...new Set([...scan.tooLarge, ...result.tooLarge])], uploaded: result.commits, seq: result.seq, longAbsent: pulled.longAbsent, paused: false, drained: false, ...(result.stopped ? { stopped: true } : {}) };
+    return { applied, notes, conflictCopies, backups, tooLarge: [...new Set([...scan.tooLarge, ...result.tooLarge])], uploaded: result.commits, seq: result.seq, longAbsent: pulled.longAbsent, paused: false, drained: false, changed: result.changed, ...(result.stopped ? { stopped: true } : {}) };
   }
 }
 
