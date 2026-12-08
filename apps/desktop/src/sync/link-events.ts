@@ -21,6 +21,8 @@ export function startLinkEvents(deps: LinkEventDeps): { stop(): void } {
   let stopped = false;
   let socket: WebSocket | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
+  let retryDelay = deps.retryMs ?? 500;
+  const MAX_RETRY_MS = 30_000;
 
   const timeout = <T>(promise: Promise<T>, ms = 3_000): Promise<T> =>
     Promise.race([
@@ -66,8 +68,13 @@ export function startLinkEvents(deps: LinkEventDeps): { stop(): void } {
     }
   };
   const schedule = () => {
-    if (stopped) return;
-    retry = setTimeout(() => void connect(), deps.retryMs ?? 500);
+    if (stopped || retry) return;
+    const delay = retryDelay;
+    retryDelay = Math.min(MAX_RETRY_MS, retryDelay * 2);
+    retry = setTimeout(() => {
+      retry = null;
+      void connect();
+    }, delay);
     retry.unref?.();
   };
 

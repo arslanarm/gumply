@@ -37,12 +37,12 @@ function transport(ports: SyncLinkPorts): LinkTransport {
 export interface LinkHandlers {
   start(): Promise<LinkResult>;
   incoming(request: LinkIncoming): Promise<boolean>;
-  /** A terminal relay event ends the E flow (linked/cancelled/mismatch/expired). */
-  terminal(outcome: string, rid?: string): void;
   approve(): Promise<LinkResult>;
   reject(): Promise<LinkResult>;
   typeCode(code: string): boolean;
   cancel(): Promise<LinkResult>;
+  /** A terminal relay event ends the E flow (linked/cancelled/mismatch/expired). */
+  terminal(outcome: string, rid?: string): void;
 }
 
 export function createLinkHandlers(options: {
@@ -56,6 +56,7 @@ export function createLinkHandlers(options: {
   let rejectCode: ((error: unknown) => void) | null = null;
   let cancelled = false;
   const ownRequests = new Set<string>();
+  let approvalInFlight: Promise<LinkResult> | null = null;
 
   const readCode = () =>
     new Promise<string>((resolve, reject) => {
@@ -68,6 +69,29 @@ export function createLinkHandlers(options: {
     rejectCode = null;
   };
 
+  const approveOnce = async (request: LinkIncoming): Promise<LinkResult> => {
+    const keys = await ports.keys.get();
+    if (!keys.deviceId || !keys.accountPrivateKeyPkcs8 || !keys.established) {
+      return { ok: false, failure: "request_failed" };
+    }
+    const view = await ports.api.getLink(request.rid);
+    if (!view.newDeviceId) return { ok: false, failure: "request_failed" };
+    return runExistingDeviceLink({
+      transport: transport(ports),
+      rid: request.rid,
+      newDeviceId: view.newDeviceId,
+      accountId: keys.accountId ?? "",
+      deviceId: keys.deviceId,
+      accountPrivatePkcs8: keys.accountPrivateKeyPkcs8,
+      deviceName: request.deviceName,
+      requestedAt: request.requestedAt,
+      approve: async () => !cancelled,
+      readCode,
+      sleep: options.sleep,
+      onState,
+    });
+  };
+
   return {
     async start() {
       let keys = await ports.keys.get();
@@ -76,10 +100,8 @@ export function createLinkHandlers(options: {
         keys = await ports.keys.get();
       }
       if (!keys.deviceId) return { ok: false, failure: "request_failed" };
-      console.error("LINKDBG device", keys.deviceId);
       const accountPublicKey = await ports.api.getAccountPublicKey();
       if (!accountPublicKey) return { ok: false, failure: "request_failed" };
-      console.error("LINKDBG pub", accountPublicKey.length);
       return runNewDeviceLink({
         transport: transport(ports),
         onStarted: (rid) => ownRequests.add(rid),
@@ -132,37 +154,14 @@ export function createLinkHandlers(options: {
       return true;
     },
 
-    terminal(outcome, rid) {
-      // Ignore terminal events for requests this dialog is not handling.
-      if (rid && rid !== incoming?.rid && !ownRequests.has(rid)) return;
-      settleCancelled();
-      if (outcome === "linked") onState({ phase: "linked" });
-      else onState({ phase: "failed", failure: outcome === "mismatch" ? "mismatch" : "cancelled" });
-    },
-
     async approve() {
+      if (approvalInFlight) return approvalInFlight;
       if (!incoming) return { ok: false, failure: "request_failed" };
       const request = incoming;
-      const keys = await ports.keys.get();
-      if (!keys.deviceId || !keys.accountPrivateKeyPkcs8 || !keys.established) {
-        return { ok: false, failure: "request_failed" };
-      }
-      const view = await ports.api.getLink(request.rid);
-      if (!view.newDeviceId) return { ok: false, failure: "request_failed" };
-      return runExistingDeviceLink({
-        transport: transport(ports),
-        rid: request.rid,
-        newDeviceId: view.newDeviceId,
-        accountId: keys.accountId ?? "",
-        deviceId: keys.deviceId,
-        accountPrivatePkcs8: keys.accountPrivateKeyPkcs8,
-        deviceName: request.deviceName,
-        requestedAt: request.requestedAt,
-        approve: async () => !cancelled,
-        readCode,
-        sleep: options.sleep,
-        onState,
+      approvalInFlight = approveOnce(request).finally(() => {
+        approvalInFlight = null;
       });
+      return approvalInFlight;
     },
 
     async reject() {
@@ -187,6 +186,13 @@ export function createLinkHandlers(options: {
       settleCancelled();
       onState({ phase: "failed", failure: "cancelled" });
       return { ok: false, failure: "cancelled" };
+    },
+
+    terminal(outcome, rid) {
+      if (rid && rid !== incoming?.rid && !ownRequests.has(rid)) return;
+      settleCancelled();
+      if (outcome === "linked") onState({ phase: "linked" });
+      else onState({ phase: "failed", failure: outcome === "mismatch" ? "mismatch" : "cancelled" });
     },
   };
 }

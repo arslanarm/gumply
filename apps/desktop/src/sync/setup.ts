@@ -90,7 +90,7 @@ async function signEd25519(privatePkcs8: Uint8Array, message: Uint8Array): Promi
  * store 32 random bytes for it; a device stored before this field existed
  * falls back to the high-entropy X25519 PKCS#8 bytes as HKDF input.
  */
-async function deviceWrapKey(material: SyncKeyMaterial): Promise<CryptoKey> {
+export async function deviceWrapKey(material: Pick<SyncKeyMaterial, "accountId" | "deviceId" | "devicePrivatePkcs8" | "deviceWrapSecret">): Promise<CryptoKey> {
   const ikmBytes = fromBase64(material.deviceWrapSecret ?? material.devicePrivatePkcs8);
   const ikm = await crypto.subtle.importKey("raw", buf(ikmBytes), "HKDF", false, ["deriveKey"]);
   const info = textEncoder.encode(`gumply-sync/device-wrap/v1\n${material.accountId}\n${material.deviceId}`);
@@ -110,6 +110,7 @@ export class SyncSetup {
   private readonly log: (code: string) => void;
   private pending: PendingRecovery | null = null;
   private sessionInFlight: Promise<string> | null = null;
+  private serverAccountId: string | null = null;
 
   constructor(private readonly options: SyncSetupOptions) {
     this.keys = options.keys;
@@ -131,6 +132,7 @@ export class SyncSetup {
     if (!status.signedIn || !status.accountId) throw new SyncRequestError(401, "not_signed_in");
     const { accountId } = await this.client.me();
     if (!accountId) throw new SyncRequestError(401, "not_signed_in");
+    this.serverAccountId = accountId;
     return { accountId };
   }
 
@@ -152,10 +154,17 @@ export class SyncSetup {
 
   async state(): Promise<SyncState> {
     const status = await this.options.auth.status();
-    // The material stores the server account id; the C2 status carries the
-    // OIDC subject, which is a different value. Prefer the material's id.
     const material = await this.options.keys.load();
-    const accountId = material?.accountId ?? (status.signedIn ? status.accountId ?? null : null);
+    if (status.signedIn && this.serverAccountId === null) {
+      try {
+        this.serverAccountId = (await this.client.me()).accountId;
+      } catch {
+        // Offline and no id known yet: never present stored material as ready
+        // for a possibly different signed-in account.
+        return this.stateOf(null, material?.accountId ?? null, true);
+      }
+    }
+    const accountId = this.serverAccountId ?? (status.signedIn ? status.accountId ?? null : null);
     return this.stateOf(material, accountId, status.signedIn);
   }
 

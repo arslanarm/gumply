@@ -55,6 +55,24 @@ function fakePorts() {
 }
 
 describe("link command handlers", () => {
+  it("a second approve call shares the first run (one commit)", async () => {
+    const { ports, calls } = fakePorts();
+    const phases: string[] = [];
+    const handlers = createLinkHandlers({
+      ports,
+      onState: (state) => phases.push(state.phase),
+      sleep: async () => undefined,
+    });
+    await handlers.incoming({ rid: "r", deviceName: "new", requestedAt: "12:00" });
+    const first = handlers.approve();
+    const second = handlers.approve();
+    const deadline = Date.now() + 2000;
+    while (!phases.includes("code") && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+    handlers.typeCode("000000");
+    await Promise.all([first, second]);
+    expect(calls.filter((call) => call === "commit")).toHaveLength(1);
+  });
+
   it("rejects an incoming request before commit and cancels it on the server", async () => {
     const { ports, calls } = fakePorts();
     const handlers = createLinkHandlers({ ports, onState: () => undefined });

@@ -291,6 +291,35 @@ describe("session refresh", () => {
     expect(get()?.accessToken).toBe("new-token");
   });
 
+  it("sends the resource indicator on refresh", async () => {
+    const { store, get } = memoryStore(EXPIRED);
+    let body = "";
+    const auth = new SyncAuth({
+      issuer: ISSUER,
+      clientId: "gumply-desktop",
+      resource: "https://sync.example/api",
+      openExternal: () => undefined,
+      store,
+      fetch: (async (input: unknown, init?: RequestInit) => {
+        if (init?.method === "POST") body = String(init.body);
+        const tokenFetch = discoveryFetch(
+          () =>
+            new Response(JSON.stringify({ access_token: "new-token", token_type: "Bearer", expires_in: 3600 }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+        );
+        return tokenFetch(input as never, init);
+      }) as typeof fetch,
+      now: () => NOW,
+      callbackTimeoutMs: 1_000,
+    });
+    await expect(auth.getAccessToken()).resolves.toBe("new-token");
+    expect(body).toContain("grant_type=refresh_token");
+    expect(body).toContain("resource=https%3A%2F%2Fsync.example%2Fapi");
+    expect(get()?.accessToken).toBe("new-token");
+  });
+
   it("clears the session when the refresh id_token is malformed", async () => {
     const { store, get } = memoryStore(EXPIRED);
     const auth = authWith(

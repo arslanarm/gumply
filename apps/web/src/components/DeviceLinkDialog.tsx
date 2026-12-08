@@ -71,7 +71,7 @@ export function DeviceLinkDialog({
                 {state.code}
               </p>
             ) : null}
-            <button type="button" className="button-secondary" disabled={false} onClick={() => run("link.cancel")}>
+            <button type="button" className="button-secondary" onClick={() => run("link.cancel")}>
               {t("syncLink.cancel")}
             </button>
           </>
@@ -109,13 +109,13 @@ export function DeviceLinkDialog({
               <button
                 type="button"
                 className="button-primary"
-                disabled={false}
+               
                 data-testid="device-link-approve"
                 onClick={() => run("link.approve")}
               >
                 {t("syncLink.approve")}
               </button>
-              <button type="button" className="button-secondary" disabled={false} onClick={() => run("link.reject")}>
+              <button type="button" className="button-secondary" onClick={() => run("link.reject")}>
                 {t("syncLink.reject")}
               </button>
             </>

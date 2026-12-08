@@ -554,6 +554,7 @@ export class SyncAuth {
         grant_type: "refresh_token",
         refresh_token: session.refreshToken!,
         client_id: this.clientId,
+        ...(this.resource ? { resource: this.resource } : {}),
       });
     } catch {
       // Network error: keep the session and try again later.
