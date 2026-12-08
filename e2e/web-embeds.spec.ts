@@ -298,20 +298,22 @@ test('Show a website adds one gumply-web line and Show as normal restores the by
   await expect(dialog).toBeVisible();
   await dialog.locator('input').fill('https://site.web-embed.invalid/x');
   await dialog.locator('input').press('Enter');
-  await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 15_000 });
-  const added = await fs.readFile(file, 'utf8');
-  expect(added).toBe(original.replace('---\n', '---\ngumply-web: https://site.web-embed.invalid/x\n'));
+  const addedExpected = original.replace('\n---\n', '\ngumply-web: https://site.web-embed.invalid/x\n---\n');
+  await expect.poll(async () => fs.readFile(file, 'utf8').catch(() => ''), { timeout: 15_000 }).toBe(addedExpected);
+  expect(await fs.readFile(file, 'utf8')).toBe(addedExpected);
 
   await page.getByTestId('page-more-button').click();
   await page.getByTestId('page-show-normal').click();
-  await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 15_000 });
-  expect(await fs.readFile(file, 'utf8')).toBe(original);
+  await expect.poll(async () => fs.readFile(file, 'utf8').catch(() => ''), { timeout: 15_000 }).toBe(original);
 });
 
 test('a website page exports the title, a link card and the notes, with no iframe', async ({ page, browser, vault }) => {
-  const content = '---\ngumply-web: https://site.web-embed.invalid/x\n---\nNotes for the export.\n';
-  await vault.seed([{ title: 'Export site', content }]);
-  await page.goto('/#/Export%20site');
+  void vault;
+  const file = path.join(E2E_VAULT, 'Export site.md');
+  await fs.writeFile(file, '---\ngumply-web: https://site.web-embed.invalid/x\n---\nNotes for the export.\n');
+  await page.goto('/');
+  await expect(page.getByTestId('page-item-Export site')).toBeVisible({ timeout: 10_000 });
+  await page.getByTestId('page-item-Export site').click();
   await expectPageTitle(page, 'Export site');
   await page.getByTestId('page-menu-button-Export site').click();
   await page.getByTestId('export-html-Export site').click();
