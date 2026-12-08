@@ -49,6 +49,20 @@ describe("delete log (#2cj8pk4g)", () => {
     for (const source of sources) expect(deleteSource(source)).toBe(source);
     expect(deleteSource("somewhere-else")).toBe("api");
     expect(deleteSource(undefined)).toBe("api");
+    // E5's sync source is internal: a client cannot claim it.
+    expect(deleteSource("sync")).toBe("api");
+  });
+
+  it("logs a client source 'sync' as api, but keeps the port's own sync line", async () => {
+    const { app, dir, store } = await createTestServer();
+    const page = await store.create({ title: "Spoofed", content: "x" });
+    const response = await app.request(`/api/pages/${encodeURIComponent(page.id)}?source=sync`, { method: "DELETE" });
+    expect(response.status).toBe(200);
+    const lines = await readLines(dir);
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ id: "Spoofed", source: "api" });
+
+    await appendDeleteLog(dir, { id: "Port", file: "Port.md", trashId: "x", source: "sync" });
+    expect(JSON.parse((await readLines(dir)).at(-1)!)).toMatchObject({ id: "Port", source: "sync" });
   });
 
   it("a delete still succeeds when the log can't be written", async () => {

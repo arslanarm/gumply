@@ -7992,6 +7992,37 @@ export class VaultStore {
     return pathExists(resolve(this.root, relPath));
   }
 
+  /** Every sync write/move goes through the store's queue, like an app write. */
+  syncWrite(input: {
+    path: string;
+    bytes: Uint8Array;
+    kind: string;
+    history: "none" | "sync-before" | "sync-new" | "merge";
+    client: string;
+  }): Promise<void> {
+    return this.enqueue(() => this.syncWriteNow(input));
+  }
+
+  syncMove(from: string, to: string, event: "rename" | "move"): Promise<void> {
+    return this.enqueue(() => this.syncMoveNow(from, to, event));
+  }
+
+  syncTrash(input: { from: string; to: string; fileId: string; client: string }): Promise<void> {
+    return this.enqueue(() => this.syncTrashNow(input));
+  }
+
+  syncRemove(relPath: string): Promise<void> {
+    return this.enqueue(() => this.syncRemoveNow(relPath));
+  }
+
+  syncWriteConflictCopy(relPath: string, bytes: Uint8Array): Promise<void> {
+    return this.enqueue(() => this.syncWriteConflictCopyNow(relPath, bytes));
+  }
+
+  syncWriteConflictBackup(fileId: string, kind: string, bytes: Uint8Array, now = new Date()): Promise<void> {
+    return this.enqueue(() => this.syncWriteConflictBackupNow(fileId, kind, bytes, now));
+  }
+
   private syncRecordAt(filePath: string): PageRecord | undefined {
     for (const record of this.pages.values()) if (record.filePath === filePath) return record;
     return undefined;
@@ -8008,7 +8039,7 @@ export class VaultStore {
    * (unless those bytes are already the newest version), then a sync/merge
    * version (sync coalesces with the same client within 5 minutes).
    */
-  async syncWrite(input: {
+  private async syncWriteNow(input: {
     path: string;
     bytes: Uint8Array;
     kind: string;
@@ -8019,45 +8050,26 @@ export class VaultStore {
     if (!filePath.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
     await assertWritable(filePath);
     await mkdir(dirname(filePath), { recursive: true });
-    const record = this.syncRecordAt(filePath);
-    const id = this.syncIdFor(input.path, record, input.kind);
-    const ext = record ? historyExt(record.kind) : undefined;
+    const before = this.syncRecordAt(filePath);
     const old = await readFile(filePath).catch(() => null);
     const mode = input.history;
-    if (mode !== "none" && record && ext) {
-      if (mode !== "sync-new" && old) {
-        const newest = await newestVersion(this.root, record.id);
+    if (mode !== "none" && before && old && mode !== "sync-new") {
+      const ext = historyExt(before.kind);
+      if (ext) {
+        const newest = await newestVersion(this.root, before.id);
         if (!newest || newest.sha256 !== sha256(old)) {
           await saveVersion(this.root, {
-            id: record.id,
+            id: before.id,
             ext,
             bytes: old,
-            version: record.updated,
+            version: before.updated,
             source: "sync",
             reason: "before-sync",
           });
         }
       }
-      const reason = mode === "merge" ? "merge" : "sync";
-      const newest = await newestVersion(this.root, record.id);
-      const coalesce =
-        reason === "sync" &&
-        newest !== undefined &&
-        newest.source === "sync" &&
-        newest.client === input.client &&
-        Date.now() - Date.parse(newest.at) < HISTORY_COALESCE_MS;
-      if (!coalesce) {
-        await saveVersion(this.root, {
-          id: record.id,
-          ext,
-          bytes: Buffer.from(input.bytes),
-          version: record.updated,
-          source: "sync",
-          reason,
-          client: input.client,
-        });
-      }
     }
+
     const temporary = tempPathBeside(filePath);
     try {
       await writeFile(temporary, input.bytes);
@@ -8067,24 +8079,52 @@ export class VaultStore {
       await rm(temporary, { force: true }).catch(() => undefined);
       throw error;
     }
+    // The new bytes are ours (not an outside edit), and the index/links/serve
+    // path see them now rather than on the next watcher tick.
+    const stats = await stat(filePath);
+    this.noteBytes(filePath, stats.mtimeMs, Buffer.from(input.bytes), true);
+    await this.refreshFromDisk({ kind: "paths", paths: new Set([filePath]) });
+    const after = this.syncRecordAt(filePath);
+    const ext = after ? historyExt(after.kind) : undefined;
+    if (mode !== "none" && after && ext) {
+      const reason = mode === "merge" ? "merge" : "sync";
+      const newest = await newestVersion(this.root, after.id);
+      const coalesce =
+        reason === "sync" &&
+        newest !== undefined &&
+        newest.source === "sync" &&
+        newest.client === input.client &&
+        Date.now() - Date.parse(newest.at) < HISTORY_COALESCE_MS;
+      if (!coalesce) {
+        await saveVersion(this.root, {
+          id: after.id,
+          ext,
+          bytes: Buffer.from(input.bytes),
+          version: after.updated,
+          source: "sync",
+          reason,
+          client: input.client,
+        });
+      }
+    }
   }
 
   /** E5's rename/move: the file, the existing History move/rename line. */
-  async syncMove(fromRel: string, toRel: string, event: "rename" | "move"): Promise<void> {
+  private async syncMoveNow(fromRel: string, toRel: string, event: "rename" | "move"): Promise<void> {
     const from = resolve(this.root, fromRel);
     const to = resolve(this.root, toRel);
     if (!from.startsWith(`${this.root}${sep}`) || !to.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
-    const record = this.syncRecordAt(from);
-    const fromId = this.syncIdFor(fromRel, record, record?.kind ?? "page");
-    const toId = this.syncIdFor(toRel, undefined, record?.kind ?? "page");
     await mkdir(dirname(to), { recursive: true });
     this.markOwnWrite(from, to);
     await moveFileNoReplace(from, to);
-    if (record && historyExt(record.kind)) await moveHistory(this.root, fromId, toId, event);
+    this.moveNotedBytes(from, to);
+    // The re-read writes the existing History move/rename line and moves the
+    // history folder with the page's id.
+    await this.refreshFromDisk({ kind: "paths", paths: new Set([from, to]) });
   }
 
   /** E5's delete: move into `.trash/<id>/<original path>`, History trash, delete log sync. */
-  async syncTrash(input: { from: string; to: string; fileId: string; client: string }): Promise<void> {
+  private async syncTrashNow(input: { from: string; to: string; fileId: string; client: string }): Promise<void> {
     const from = resolve(this.root, input.from);
     const to = resolve(this.root, input.to);
     if (!from.startsWith(`${this.root}${sep}`) || !to.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
@@ -8107,33 +8147,40 @@ export class VaultStore {
     await mkdir(dirname(to), { recursive: true });
     this.markOwnWrite(from, to);
     await moveFileNoReplace(from, to);
+    this.moveNotedBytes(from, to);
     await appendDeleteLog(this.root, { id: input.fileId, file: original!, trashId: trashId!, source: "sync" });
+    await this.refreshFromDisk({ kind: "paths", paths: new Set([from, to]) });
   }
 
-  async syncRemove(relPath: string): Promise<void> {
+  private async syncRemoveNow(relPath: string): Promise<void> {
     const filePath = resolve(this.root, relPath);
     if (!filePath.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
     this.markOwnWrite(filePath);
     await rm(filePath, { force: true });
+    await this.refreshFromDisk({ kind: "paths", paths: new Set([filePath]) });
   }
 
-  async syncWriteConflictCopy(relPath: string, bytes: Uint8Array): Promise<void> {
+  private async syncWriteConflictCopyNow(relPath: string, bytes: Uint8Array): Promise<void> {
     const filePath = resolve(this.root, relPath);
     if (!filePath.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
     await mkdir(dirname(filePath), { recursive: true });
-    await writeAtomic(filePath, Buffer.from(bytes));
     this.markOwnWrite(filePath);
+    await writeAtomic(filePath, Buffer.from(bytes));
+    const stats = await stat(filePath);
+    this.noteBytes(filePath, stats.mtimeMs, Buffer.from(bytes), true);
+    await this.refreshFromDisk({ kind: "paths", paths: new Set([filePath]) });
   }
 
   /** `.gumply/conflicts/` with the store's existing naming (#reynggre). */
-  async syncWriteConflictBackup(fileId: string, kind: string, bytes: Uint8Array, now = new Date()): Promise<void> {
+  private async syncWriteConflictBackupNow(fileId: string, kind: string, bytes: Uint8Array, now = new Date()): Promise<void> {
     const pageKind: PageKind = kind === "board" ? "whiteboard" : kind === "base" ? "base" : "page";
     const dir = join(this.root, ".gumply", "conflicts");
     await mkdir(dir, { recursive: true });
-    let file = join(dir, conflictBackupName(fileId, pageKind, now.getTime()));
-    for (let attempt = 2; existsSync(file); attempt += 1) {
-      file = join(dir, conflictBackupName(fileId, pageKind, now.getTime()).replace(/(\.[a-z]+)$/, `-${attempt}$1`));
-    }
+    const ownsExtension = kind === "page" || kind === "board" || kind === "base";
+    const extension = ownsExtension ? "" : (/\.([A-Za-z0-9]+)$/.exec(fileId)?.[0] ?? "");
+    const stem = conflictBackupName(fileId, pageKind, now.getTime()).replace(/\.md$/, "");
+    let file = join(dir, `${stem}${extension}`);
+    for (let attempt = 2; existsSync(file); attempt += 1) file = join(dir, `${stem}-${attempt}${extension}`);
     await writeAtomic(file, Buffer.from(bytes));
     this.markOwnWrite(file);
   }

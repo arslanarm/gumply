@@ -7,7 +7,7 @@ import { VaultStore } from "../../../../server/src/vault-store.js";
 import { historyDir, readHistory } from "../../../../server/src/history.js";
 import { applyDecision, type ApplyInput } from "../../../src/sync/engine/apply.js";
 import { createVaultStoreSyncPort } from "../../../src/sync/engine/vault-store-port.js";
-import type { LocalVersion } from "../../../src/sync/engine/decide.js";
+import { decide, type LocalVersion } from "../../../src/sync/engine/decide.js";
 import type { ManifestEntry } from "../../../src/sync/engine/types.js";
 
 const enc = new TextEncoder();
@@ -119,15 +119,59 @@ describe("apply against a real VaultStore", () => {
     expect(moves.at(-1)).toMatchObject({ event: "rename", from: "Old", id: "New" });
   });
 
-  it("the watcher never counts a sync write as an outside edit", async () => {
+  it("a sync write is ours: a rescan adds no external version and serves the new text", async () => {
     const old = "old\n";
-    const { store } = await vaultWith({ "Plan.md": old });
-    store.startWatching();
+    const { dir, store } = await vaultWith({ "Plan.md": old });
     const port = createVaultStoreSyncPort(store);
     await applyDecision(port, { action: "fast-forward", remote: entry("Plan.md", B("new\n")) }, input("Plan.md", B(old), B("new\n")));
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    expect(store.watchEventCount).toBe(0);
-    store.stopWatching();
+    await store.rescan();
+    expect((await store.get("Plan")).content).toContain("new");
+    const history = await reasons(dir, "Plan");
+    expect(history.some((version) => version.source === "external")).toBe(false);
+    expect(history.find((version) => version.reason === "sync")).toMatchObject({ source: "sync", client: "Laptop" });
+  });
+
+  it("downloads a new page with one sync version and the client", async () => {
+    const { dir, store } = await vaultWith({});
+    const port = createVaultStoreSyncPort(store);
+    const bytes = B("new page\n");
+    await applyDecision(port, { action: "download", remote: entry("New.md", bytes) }, { fileId: "New", local: null, remoteBytes: bytes, remoteDeviceName: "Laptop" });
+    expect((await store.get("New")).content).toContain("new page");
+    expect(await reasons(dir, "New")).toContainEqual(expect.objectContaining({ source: "sync", reason: "sync", client: "Laptop" }));
+  });
+
+  it("an app update and a sync write on one page serialize; no torn bytes", async () => {
+    const old = "old\n";
+    const { dir, store } = await vaultWith({ "Plan.md": old });
+    const port = createVaultStoreSyncPort(store);
+    const [page] = await Promise.all([
+      store.update("Plan", { content: "app\n" }),
+      port.write({ path: "Plan.md", bytes: B("sync\n"), kind: "page", history: "sync-before", client: "Laptop" }),
+    ]);
+    const onDisk = await readFile(join(dir, "Plan.md"), "utf8");
+    expect(onDisk === "sync\n" || onDisk.includes("app")).toBe(true);
+    expect(page.id).toBe("Plan");
+    const { entries } = await readHistory(historyDir(dir, "Plan"));
+    const versions = await Promise.all(entries.map((entry) => readFile(join(historyDir(dir, "Plan"), entry.file), "utf8")));
+    if (onDisk === "sync\n") expect(versions.some((bytes) => bytes.includes("app"))).toBe(true);
+    else expect(versions).toContain("sync\n");
+  });
+
+  it("a real-store crash re-run records only the base", async () => {
+    const old = "old\n";
+    const { dir, store } = await vaultWith({ "Plan.md": old });
+    const port = createVaultStoreSyncPort(store);
+    await applyDecision(port, { action: "fast-forward", remote: entry("Plan.md", B("new\n")) }, input("Plan.md", B(old), B("new\n")));
+    const before = await reasons(dir, "Plan");
+    const retry = decide({
+      fileId: "Plan",
+      base: { hash: sha(B(old)), path: "Plan.md" },
+      local: local("Plan.md", B("new\n")),
+      remote: entry("Plan.md", B("new\n")),
+    });
+    expect(retry).toEqual([{ action: "record-base" }]);
+    await applyDecision(port, retry[0]!, { fileId: "Plan", local: local("Plan.md", B("new\n")), remoteDeviceName: "Laptop" });
+    expect(await reasons(dir, "Plan")).toEqual(before);
   });
 
   it("the conflict backup uses the store's naming and exact bytes", async () => {
@@ -137,7 +181,7 @@ describe("apply against a real VaultStore", () => {
     await port.writeConflictBackup("graph.json", "settings", bytes, new Date("2026-12-08T04:30:05Z"));
     const files = await readdir(join(dir, ".gumply/conflicts"));
     expect(files).toHaveLength(1);
-    expect(files[0]).toMatch(/^graph-json-\d+\.md$/);
+    expect(files[0]).toMatch(/^graph-json-\d+\.json$/);
     expect(await readFile(join(dir, ".gumply/conflicts", files[0]!), "utf8")).toBe("local settings\n");
   });
 

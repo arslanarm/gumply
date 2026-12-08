@@ -32,7 +32,6 @@ const SOURCES: readonly DeleteSource[] = [
   "conflict-copy",
   "database",
   "api",
-  "sync",
 ];
 
 /** The client's source, or `api` when it is missing or unknown (MCP and older clients). */
@@ -75,7 +74,8 @@ export async function appendDeleteLog(
     id: entry.id,
     file: entry.file,
     trashId: entry.trashId,
-    source: deleteSource(entry.source),
+    // `sync` is internal (E5's port); a client's `source: "sync"` is logged as api.
+    source: entry.source === "sync" ? "sync" : deleteSource(entry.source),
   });
   try {
     await mkdir(dirname(file), { recursive: true });
