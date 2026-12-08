@@ -470,6 +470,18 @@ describe("E7 two-device outcomes", () => {
     expect((await readdir(b.root)).filter((name) => !name.startsWith(".")).sort()).toEqual(["Plan.md", "big.bin"]);
     const bRows = JSON.parse(await readFile(join(dir, "B", "appdata", "index.json"), "utf8")) as { rows: Array<{ path: string; fileId: string }> };
     expect(bRows.rows.find((row) => row.path === "big.bin")?.fileId).toBe(bigRow.fileId);
+    // Third round: no duplicate ids, no copy and nothing in Trash.
+    await a.sync.run();
+    await b.sync.run();
+    for (const [root, expected] of [
+      [a.root, v2],
+      [b.root, v2],
+    ] as const) {
+      expect((await readdir(root)).filter((name) => !name.startsWith(".")).sort()).toEqual(["Plan.md", "big.bin"]);
+      expect(Buffer.from(await readFile(join(root, "big.bin"))).equals(expected)).toBe(true);
+      const trash = await readdir(join(root, ".trash"), { recursive: true }).catch(() => []);
+      expect(trash.some((name) => name.endsWith("big.bin"))).toBe(false);
+    }
   });
 
   it("a new large file changing during pass 2 uploads once next round", { timeout: 120_000 }, async () => {
