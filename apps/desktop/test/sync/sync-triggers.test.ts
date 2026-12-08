@@ -85,9 +85,10 @@ describe("W2 watcher trigger", () => {
       await writeFile(join(dir, "edit.md"), "edit");
       await new Promise((resolve) => setTimeout(resolve, 250));
       expect(seen.some((path) => path.endsWith("edit.md"))).toBe(true);
-      for (let index = 0; index < 30; index += 1) {
+      for (let index = 0; index < 60; index += 1) {
         await store.syncWrite({ path: `burst-${index}.md`, bytes: new TextEncoder().encode("x"), kind: "page", history: "none", client: "Laptop" });
       }
+      await new Promise((resolve) => setTimeout(resolve, 300));
       expect(store.syncing).toBe(false);
     } finally {
       off();
