@@ -1,0 +1,48 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { BaseCache, emptyIndex, loadIndex, saveIndex, setHead, upsertRow } from "../../../src/sync/engine/local-index.js";
+
+describe("local index and base cache", () => {
+  it("round-trips rows with an NFD local path and an atomic save", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-index-"));
+    try {
+      const file = join(dir, "index");
+      let data = upsertRow(emptyIndex(), {
+        fileId: "f1",
+        path: "Café.md",
+        localPath: "Cafe\u0301.md",
+        kind: "page",
+        base: "h1",
+        blobId: "b1",
+        epoch: 1,
+      });
+      data = setHead(data, { seq: 3, frameHash: "hash3" });
+      await saveIndex(file, data);
+      const loaded = await loadIndex(file);
+      expect(loaded.head).toEqual({ seq: 3, frameHash: "hash3" });
+      expect(loaded.rows[0]).toMatchObject({ path: "Café.md", localPath: "Cafe\u0301.md", base: "h1" });
+      expect(await readFile(file, "utf8")).toContain("\"v\":1");
+      expect(await loadIndex(join(dir, "missing"))).toEqual(emptyIndex());
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("stores only text-kind bases and prunes unreferenced ones", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-base-"));
+    try {
+      const cache = new BaseCache(dir);
+      const bytes = new TextEncoder().encode("base bytes");
+      const hash = await cache.put("page", bytes);
+      expect(Array.from((await cache.get(hash))!)).toEqual(Array.from(bytes));
+      expect(await cache.get("0".repeat(64))).toBeNull();
+      await expect(cache.put("file", bytes)).rejects.toThrow(/base_not_text/);
+      await cache.prune(new Set());
+      expect(await cache.get(hash)).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
