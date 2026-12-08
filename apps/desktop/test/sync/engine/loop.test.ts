@@ -10,7 +10,7 @@ import { migrate } from "../../../../sync-api/src/migrate.js";
 import { startSyncApi, type RunningSyncApi } from "../../../../sync-api/src/start.js";
 import { asSqlDatabase } from "../../../../sync-api/test/support/pglite.js";
 import { createHttpRemote, type Remote } from "../../../src/sync/engine/remote.js";
-import { VaultSync } from "../../../src/sync/engine/loop.js";
+import { assertCommitRevives, VaultSync } from "../../../src/sync/engine/loop.js";
 
 let raw: PGlite;
 let db: ReturnType<typeof asSqlDatabase>;
@@ -284,7 +284,29 @@ describe("E7 two-device outcomes", () => {
     expect(bOut.notes.some((note) => note.kind === "came-back")).toBe(false);
     const aOut = await a.sync.run();
     expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe("edited on B\n");
-    expect(aOut.notes.some((note) => note.kind === "came-back")).toBe(true);
+    expect(aOut.notes.filter((note) => note.kind === "came-back")).toHaveLength(1);
+    const again = await a.sync.run();
+    expect(again.uploaded).toBe(0);
+    expect(again.notes.some((note) => note.kind === "came-back")).toBe(false);
+    const c = await device("C", {});
+    const cOut = await c.sync.run();
+    expect(cOut.notes.some((note) => note.kind === "came-back")).toBe(false);
+  });
+
+  it("accepts old commits without revives and refuses a malformed one", () => {
+    const base = {
+      v: 1 as const,
+      prev: null,
+      author: { account: "a", device: "d", deviceName: "D" },
+      at: "2026-12-08T00:00:00Z",
+      intent: { kind: "edit" as const },
+    };
+    const put = { op: "put" as const, fileId: "f1", path: "A.md", kind: "page" as const, hash: "0".repeat(64), size: 1, blobId: `b${"a".repeat(43)}`, epoch: 1, base: null };
+    expect(() => assertCommitRevives({ ...base, changes: [put] })).not.toThrow();
+    expect(() => assertCommitRevives({ ...base, changes: [{ ...put, revives: "f0" }] })).not.toThrow();
+    expect(() => assertCommitRevives({ ...base, changes: [{ ...put, revives: "f1" }] })).toThrow();
+    expect(() => assertCommitRevives({ ...base, changes: [{ ...put, revives: 1 as never }] })).toThrow();
+    expect(() => assertCommitRevives({ ...base, changes: [{ op: "remove", fileId: "f1" }] })).not.toThrow();
   });
 
   it("a failed upload after a conflict copy does not write a second copy", async () => {

@@ -213,10 +213,7 @@ async function pull(params: LoopParams, index: LocalIndexData, state: SyncState)
         const plaintext = await decryptCommit({ vaultKey, vaultId: params.vaultId, epoch, seq: item.seq, frame, plaintext: new Uint8Array() });
         const commit = JSON.parse(Buffer.from(plaintext).toString("utf8")) as CommitPlaintext;
         if (commit.v !== 1) throw new EngineError("bad_commit");
-        for (const change of commit.changes) {
-          if (change.op !== "put" || change.revives === undefined) continue;
-          if (typeof change.revives !== "string" || change.revives === change.fileId) throw new EngineError("bad_commit");
-        }
+        assertCommitRevives(commit);
         await verifyCommit({ seq: item.seq, prev: commit.prev, stored: head });
         commits.push(commit);
         head = { seq: item.seq, frameHash: await frameHash(frame) };
@@ -258,10 +255,7 @@ async function pull(params: LoopParams, index: LocalIndexData, state: SyncState)
         const plain = await decryptCommit({ vaultKey: key, vaultId: params.vaultId, epoch, seq: item.seq, frame, plaintext: new Uint8Array() });
         const commit = JSON.parse(Buffer.from(plain).toString("utf8")) as CommitPlaintext;
         if (commit.v !== 1) throw new EngineError("bad_commit");
-        for (const change of commit.changes) {
-          if (change.op !== "put" || change.revives === undefined) continue;
-          if (typeof change.revives !== "string" || change.revives === change.fileId) throw new EngineError("bad_commit");
-        }
+        assertCommitRevives(commit);
         if (head) await verifyCommit({ seq: item.seq, prev: commit.prev, stored: head });
         commits.push(commit);
         head = { seq: item.seq, frameHash: await frameHash(frame) };
@@ -290,6 +284,14 @@ function manifestBase(index: LocalIndexData): Manifest {
     });
   }
   return { files, folders: new Set(index.folders ?? []) };
+}
+
+/** Optional `revives` on a put: old commits have none; a bad one is malformed. */
+export function assertCommitRevives(commit: CommitPlaintext): void {
+  for (const change of commit.changes) {
+    if (change.op !== "put" || change.revives === undefined) continue;
+    if (typeof change.revives !== "string" || change.revives === change.fileId) throw new EngineError("bad_commit");
+  }
 }
 
 /** Trigger sources: app start, WS, local watcher (debounced) and a poll fallback. */
