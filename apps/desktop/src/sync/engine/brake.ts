@@ -30,9 +30,10 @@ export interface IncomingCommit {
 /**
  * A local change in the outgoing direction. `byGumply` is true only when the
  * file's **current bytes hash** equals the vault store's `ownBytes` hash for
- * that path: `VaultStore.isCurrentBytesGumplys(path)` compares the file now
- * with the E5 `noteBytes(..., true)` record. History's newest source is not
- * enough: a script can overwrite what Gumply wrote earlier in the round.
+ * that path: `VaultStore.isGumpslysBytes(path, hash)` checks the hash of the
+ * **exact bytes going into the commit** against what Gumply wrote or moved
+ * there. History's newest source is never used: a script can overwrite what
+ * Gumply wrote earlier in the round.
  */
 export interface OutgoingChange {
   fileId: string;

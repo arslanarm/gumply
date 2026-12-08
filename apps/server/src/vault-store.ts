@@ -2265,6 +2265,8 @@ export class VaultStore {
    * re-read record's signature says, so it never gets a moved-on version.
    */
   private readonly ownBytes = new Map<string, string>();
+  /** Gumply moved/renamed these bytes here even if it never wrote them (#E8). */
+  private readonly movedByUs = new Map<string, string>();
 
   /**
    * #y5k39njn's gap (found by #dqdwz9qw's replay): the hash of the bytes each record was read from,
@@ -2307,6 +2309,7 @@ export class VaultStore {
     const hash = bytesHash(bytes);
     if (ours) {
       this.ownBytes.set(filePath, hash);
+      this.movedByUs.delete(filePath);
       this.writtenHashes.set(filePath, { hash, seq: ++this.hashSeq });
     }
     const kept = (this.bytesAt.get(filePath) ?? []).filter((entry) => entry.mtimeMs !== mtimeMs);
@@ -2331,6 +2334,11 @@ export class VaultStore {
     const own = this.ownBytes.get(oldPath);
     this.ownBytes.delete(oldPath);
     if (own !== undefined) this.ownBytes.set(newPath, own);
+    // A file Gumply moved but never wrote: remember its bytes at the new path.
+    const moved = this.movedByUs.get(oldPath);
+    this.movedByUs.delete(oldPath);
+    const hash = moved ?? seen?.at(-1)?.hash;
+    if (hash !== undefined) this.movedByUs.set(newPath, hash);
   }
 
   /** #vqm6gqpu: a record moved or renamed is a new object; the bytes it stands for go with it. */
@@ -7992,10 +8000,18 @@ export class VaultStore {
     return this.ownBytes.get(resolve(this.root, relPath));
   }
 
-  /** E8/E7's single rule: are the file's current bytes the ones Gumply wrote last? */
-  async isCurrentBytesGumplys(relPath: string): Promise<boolean> {
-    const current = await readFile(resolve(this.root, relPath)).catch(() => null);
-    return current !== null && this.ownBytesHash(relPath) === bytesHash(current);
+  /** The store's content hash, so E7 hashes the same bytes it puts in the commit. */
+  contentHash(bytes: Uint8Array): string {
+    return bytesHash(Buffer.from(bytes));
+  }
+
+  /**
+   * E8's single, non-racy rule: `hash` is of the exact bytes going into the
+   * commit. Gumply's if it last wrote them here or moved/renamed them here.
+   */
+  isGumpslysBytes(relPath: string, hash: string): boolean {
+    const path = resolve(this.root, relPath);
+    return this.ownBytes.get(path) === hash || this.movedByUs.get(path) === hash;
   }
 
   /** E5's port: does a vault-relative path exist? */

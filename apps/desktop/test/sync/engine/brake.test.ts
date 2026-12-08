@@ -98,6 +98,17 @@ describe("mass-change brake (§8)", () => {
     expect(result.trips).toBe(true);
   });
 
+  it("Gumply moving a folder of 60 pages it never wrote does not trip", () => {
+    const moves: OutgoingChange[] = Array.from({ length: 60 }, (_, index) => ({
+      fileId: `m${index}`,
+      path: `New/${index}.md`,
+      action: "move",
+      byGumply: true,
+    }));
+    expect(assessRound(round({ outgoing: moves, syncedFiles: 60 })).trips).toBe(false);
+    expect(assessRound(round({ outgoing: moves.map((move) => ({ ...move, byGumply: false })), syncedFiles: 60 })).trips).toBe(true);
+  });
+
   it("an emptied local folder's deletes trip it", () => {
     const result = assessRound(round({ outgoing: deletes(60), syncedFiles: 100 }));
     expect(result.count).toBe(60);
