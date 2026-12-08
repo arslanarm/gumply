@@ -76,7 +76,8 @@ async function launch(): Promise<Page> {
     },
   });
   const page = await app.firstWindow({ timeout: 60_000 });
-  await page.waitForSelector('[data-testid="editor-content"]', { timeout: 60_000 });
+  // A website page opens without an editor; wait for the page pane itself.
+  await page.waitForSelector('[data-testid="editor"]', { timeout: 60_000 });
   return page;
 }
 
