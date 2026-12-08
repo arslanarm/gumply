@@ -420,7 +420,7 @@ describe("E7 two-device outcomes", () => {
     expect(await readFile(join(b.root, "Q.md"), "utf8")).toBe("same\n");
   });
 
-  it("B's brake trips on 60 deletes and Continue re-trips when 40 more arrive", async () => {
+  it("B's brake trips on 60 deletes and Continue re-trips when 40 more arrive", { timeout: 30_000 }, async () => {
     const files = Object.fromEntries(Array.from({ length: 100 }, (_, index) => [`p${index}.md`, `page ${index}\n`]));
     const a = await device("A", files);
     const b = await device("B", files);

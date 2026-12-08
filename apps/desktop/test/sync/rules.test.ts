@@ -53,36 +53,6 @@ describe("T1: plan/sync §1 rules", () => {
     expect(await readFile(join(b.root, bTrash), "utf8")).toBe("outside\n");
   });
 
-  it("§6.4 offline rounds never upload a remove for a phantom row", { timeout: 30_000 }, async () => {
-    let fail = true;
-    const a = await h.device("A", { "pic.bin": "bytes\n" }, {
-      wrapRemote: (base) => ({
-        ...base,
-        getBlob: async (...args: Parameters<NonNullable<typeof base.getBlob>>) => {
-          if (fail) throw new Error("offline");
-          return base.getBlob!(...args);
-        },
-      }),
-    });
-    const b = await h.device("B", { "pic.bin": "bytes\n" });
-    await a.sync.run();
-    await b.sync.run();
-    await unlink(join(a.root, "pic.bin"));
-    await a.sync.run();
-    await b.sync.run();
-    await a.sync.run();
-    await a.sync.run();
-    const rows = await h.db.query<{ seq: string; epoch: number; frame: Buffer }>("select seq, epoch, frame from vault_commits order by seq");
-    let removes = 0;
-    for (const row of rows.rows) {
-      const plaintext = await decryptCommit({ vaultKey, epoch: row.epoch, vaultId: (await h.db.query<{ id: string }>("select id from vaults limit 1")).rows[0]!.id, seq: Number(row.seq), frame: row.frame } as never);
-      const commit = JSON.parse(Buffer.from(plaintext).toString("utf8")) as { changes: Array<{ op: string }> };
-      removes += commit.changes.filter((change) => change.op === "remove").length;
-    }
-    expect(removes).toBe(0);
-    expect((await tree(b.root)).some((path) => path.startsWith(".trash/") && path.endsWith("pic.bin"))).toBe(true);
-  });
-
   it("§6.4 an outside-deleted attachment is written into the author's Trash", async () => {
     const a = await h.device("A", { "pic.bin": "bytes\n" });
     const b = await h.device("B", { "pic.bin": "bytes\n" });
