@@ -173,9 +173,9 @@ describe("first-device setup", () => {
         syncDir: join(h.dir, "sync"),
       });
       await engine.run(binding);
-      expect(engine.state(vaultId)?.state).not.toBe("error");
+      expect(engine.state(vaultId)?.state).toBe("idle");
+      expect(engine.state(vaultId)?.lastSyncedAt).toBeTruthy();
       expect(engine.state(vaultId)?.error).toBeUndefined();
-      expect(engine.state(vaultId)?.error).not.toBe("untrusted_wrapping");
     } finally {
       await h.close();
     }
