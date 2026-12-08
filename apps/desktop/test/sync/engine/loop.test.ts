@@ -231,3 +231,33 @@ describe("E7 two-device outcomes", () => {
     await expect(readFile(join(b.root, "p0.md"))).rejects.toThrow();
   });
 });
+
+describe("E7 triggers", () => {
+  it("debounces WS/watch events and serializes them through one loop", async () => {
+    const { VaultTriggers } = await import("../../../src/sync/engine/loop.js");
+    let runs = 0;
+    let active = 0;
+    let maxActive = 0;
+    const triggers = new VaultTriggers(
+      {
+        run: async () => {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          runs += 1;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          active -= 1;
+          return {} as never;
+        },
+      },
+      { debounceMs: 5 },
+    );
+    triggers.notify("ws");
+    triggers.notify("watch");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    triggers.notify("start");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    triggers.stop();
+    expect(runs).toBe(2);
+    expect(maxActive).toBe(1);
+  });
+});

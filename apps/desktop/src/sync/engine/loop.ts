@@ -203,6 +203,44 @@ function manifestBase(index: LocalIndexData): Manifest {
   return { files, folders: new Set() };
 }
 
+/** Trigger sources: app start, WS, local watcher (debounced) and a poll fallback. */
+export class VaultTriggers {
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private poll: ReturnType<typeof setInterval> | null = null;
+  private last: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    private readonly loop: Pick<VaultSync, "run">,
+    private readonly options: { debounceMs?: number; pollMs?: number; onError?: (error: unknown) => void } = {},
+  ) {}
+
+  /** A `vault.updated` WS event, a local watcher change, or app start. */
+  notify(_source: "ws" | "watch" | "start" | "poll" = "start"): void {
+    const delay = this.options.debounceMs ?? 250;
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      const run = this.last.then(() => this.loop.run());
+      this.last = run.catch((error: unknown) => this.options.onError?.(error));
+    }, delay);
+    this.timer.unref?.();
+  }
+
+  start(): void {
+    this.notify("start");
+    const pollMs = this.options.pollMs ?? 60_000;
+    this.poll = setInterval(() => this.notify("poll"), pollMs);
+    this.poll.unref?.();
+  }
+
+  stop(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    if (this.poll !== null) clearInterval(this.poll);
+    this.poll = null;
+  }
+}
+
 export class VaultSync {
   private chain: Promise<unknown> = Promise.resolve();
 
