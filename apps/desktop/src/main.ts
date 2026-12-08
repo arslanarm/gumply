@@ -935,7 +935,11 @@ function setUpSyncBridge(): void {
     },
     clear: () => { syncHost = null; },
   });
-  startSyncHost(publish);
+  void (async () => {
+    const material = await desktopSync?.keys.load();
+    if (!material) return;
+    await keeper.ensure(material.accountId, Boolean(material.accountPublicKey && material.accountPrivatePkcs8));
+  })();
   installSyncBridge({
     appOrigin: () => (server ? new URL(server.url).origin : null),
     handlers: {

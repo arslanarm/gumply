@@ -88,6 +88,16 @@ describe("C3 handlers resolve the host per call", () => {
     expect(ensured).toBe(1);
   });
 
+  it("sign-out clears a pending preview", async () => {
+    let runs = 0;
+    const host = { previewLinkFolder: async () => ({ summary: "1 file", execute: async () => { runs += 1; } }) };
+    const handlers = createC3Handlers({ setup: { signOut: async () => ({ phase: "signed-out" }) } as never, publish: () => undefined, host: () => host as never, currentRoot: () => "/vault" });
+    const preview = await handlers["sync.vault.previewLink"]!({ root: "/vault", vaultId: "22222222-2222-4222-8222-222222222222" }) as { previewId: string };
+    await handlers["sync.signOut"]!({});
+    await expect(handlers["sync.vault.confirmLink"]!({ previewId: preview.previewId })).rejects.toMatchObject({ code: "preview_expired" });
+    expect(runs).toBe(0);
+  });
+
   it("confirmLink refuses a preview after the vault switched", async () => {
     let root = "/a";
     let runs = 0;

@@ -2,7 +2,6 @@
 export type SyncPhase = "signed-out" | "needs-setup" | "awaiting-recovery-confirm" | "ready" | "needs-recovery";
 
 export interface SyncState {
-  kind?: "link";
   phase: SyncPhase;
   accountId?: string;
   deviceId?: string;

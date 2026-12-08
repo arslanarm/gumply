@@ -9,6 +9,7 @@ import { exportAccountPublicKey, unwrapVaultKey, type AccountKeyPair } from "@gu
 import type { Binding } from "./engine/onboarding.js";
 import { loadBindings, previewLink, saveBindings, startFirstDevice, type FirstDeviceParams, type FirstDeviceResult, type LinkParams } from "./engine/onboarding.js";
 import { detectFolderSync } from "./engine/folder-sync.js";
+import { clearTurnedOff, markTurnedOff, turnedOffVault } from "./turned-off.js";
 import { VaultSync, type LoopParams, type RoundOutcome } from "./engine/loop.js";
 import { createHttpRemote, type Remote } from "./engine/remote.js";
 import { listVaultFacts, type VaultListItem } from "./vault-list.js";
@@ -241,6 +242,7 @@ export class SyncEngineHost {
     const { bindings } = await loadBindings(this.deps.syncDir);
     await saveBindings(this.deps.syncDir, bindings.filter((item) => item.bindingId !== binding.bindingId));
     await rm(join(this.deps.syncDir, binding.bindingId), { recursive: true, force: true });
+    await markTurnedOff(this.deps.syncDir, binding.localFolder, binding.vaultId);
     this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "off" });
   }
 
@@ -266,8 +268,9 @@ export class SyncEngineHost {
     const account = this.deps.account;
     if (!account) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
     const remote = this.deps.remote();
-    if (remote.listVaults && (await remote.listVaults()).length > 0) {
-      throw Object.assign(new Error("needs_linking"), { code: "needs_linking" });
+    const turnedOff = await turnedOffVault(this.deps.syncDir, root);
+    if (turnedOff) {
+      throw Object.assign(new Error("needs_linking"), { code: "needs_linking", vaultId: turnedOff });
     }
     return this.turnOn({
       syncDir: this.deps.syncDir,
@@ -316,6 +319,7 @@ export class SyncEngineHost {
       execute: async () => {
         await preview.execute();
         await this.deps.keys.setVaultKey(input.vaultId, epoch, vaultKey);
+        await clearTurnedOff(this.deps.syncDir, input.root);
       },
     };
   }

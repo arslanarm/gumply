@@ -20,7 +20,7 @@ export function createHostKeeper<T>(deps: {
       if (inFlight) return inFlight;
       inFlight = (async () => {
         const current = deps.current();
-        if (current && current.accountId === accountId && current.hasAccount) return;
+        if (current && current.accountId === accountId && (!hasAccount || current.hasAccount)) return;
         if (current) await deps.close(current.host);
         await deps.create(accountId);
       })().finally(() => { inFlight = null; });

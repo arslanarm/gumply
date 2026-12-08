@@ -2,7 +2,7 @@
  * C3: the first-device setup sequence against a real in-process sync API
  * (PGlite) and the OIDC issuer double, with the safeStorage envelope faked.
  */
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
@@ -158,9 +158,12 @@ describe("first-device setup", () => {
   it("turnOn stores the vault key before it resolves", { timeout: 30_000 }, async () => {
     const h = await harness();
     const vaultDir = join(h.dir, "new-vault");
-    const store = new VaultStore(vaultDir);
+    let store!: VaultStore;
     try {
       await h.setup.setup();
+      await mkdir(vaultDir, { recursive: true });
+      await writeFile(join(vaultDir, "Same.md"), "server text");
+      store = new VaultStore(vaultDir);
       const material = (await h.store.load())!;
       const account = await h.setup.accountKeyPair();
       const engine = createEngineHost({
@@ -180,12 +183,15 @@ describe("first-device setup", () => {
       const secondDir = join(h.dir, "second-vault");
       await mkdir(secondDir, { recursive: true });
       await writeFile(join(secondDir, "Local.md"), "my local text");
+      await writeFile(join(secondDir, "Same.md"), "local text");
       const preview = await engine.previewLinkFolder({ root: secondDir, vaultId: result.binding.vaultId, bindingId: "b2" });
       expect(preview.summary).toContain("Linking:");
       await preview.execute();
       expect((await loadBindings(join(h.dir, "sync"))).bindings.some((binding) => binding.bindingId === "b2")).toBe(true);
       expect((await h.store.vaultKeysFor(result.binding.vaultId)).has(1)).toBe(true);
       expect(await readFile(join(secondDir, "Local.md"), "utf8")).toBe("my local text");
+      expect(await readFile(join(secondDir, "Same.md"), "utf8")).toBe("local text");
+      expect(preview.summary).toContain("1 differ (kept as copies)");
 
       const fresh = new SyncKeysStore(join(h.dir, "fresh-keys.json"), fakeSafeStorage(), () => undefined, { allowPlainText: true, platform: "linux" });
       await fresh.save({ ...material, vaultKeys: {} });
@@ -209,6 +215,12 @@ describe("first-device setup", () => {
       await expect(engine.turnOnFolder(vaultDir)).rejects.toMatchObject({ code: "needs_linking" });
       const after = await h.db.query<{ count: number }>("select count(*)::int as count from vaults");
       expect(after.rows[0]!.count).toBe(before.rows[0]!.count);
+
+      const otherVault = join(h.dir, "other-vault");
+      const other = await engine.turnOnFolder(otherVault);
+      const grown = await h.db.query<{ count: number }>("select count(*)::int as count from vaults");
+      expect(grown.rows[0]!.count).toBe(before.rows[0]!.count + 1);
+      expect(other.binding.vaultId).not.toBe(result.binding.vaultId);
     } finally {
       await h.close();
     }
