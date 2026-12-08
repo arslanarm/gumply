@@ -1652,17 +1652,27 @@ export class VaultStore {
     this.scheduleRescan();
     // Our own writes and moves are re-read like any change, but aren't a sync.
     if (!this.isOwnWrite(join(dir, name))) this.noteWatchEvent();
-    if (!this.syncActive) {
+    if (!this.isSyncWrite(join(dir, name))) {
       for (const listener of this.externalListeners) listener(join(dir, name));
     }
   }
 
   private readonly externalListeners = new Set<(path: string) => void>();
-  private syncActive = false;
+  private readonly syncOwnPaths = new Map<string, number>();
 
-  /** W2: while a sync round writes, watcher events are its own; ignore them. */
-  setSyncActive(active: boolean): void {
-    this.syncActive = active;
+  /** W2: watcher events for these exact paths are this device's sync writes. */
+  private markSyncWrite(...paths: string[]): void {
+    const until = Date.now() + OWN_WRITE_MS;
+    for (const path of paths) this.syncOwnPaths.set(resolve(path), until);
+    if (this.syncOwnPaths.size > 10_000) {
+      const now = Date.now();
+      for (const [path, end] of this.syncOwnPaths) if (end < now) this.syncOwnPaths.delete(path);
+    }
+  }
+
+  private isSyncWrite(path: string, now = Date.now()): boolean {
+    const until = this.syncOwnPaths.get(resolve(path));
+    return until !== undefined && until >= now;
   }
 
   /** W2: called for watcher activity that is not this store's own write. */
@@ -8139,7 +8149,7 @@ export class VaultStore {
     const temporary = tempPathBeside(filePath);
     try {
       await writeFile(temporary, input.bytes);
-      this.markOwnWrite(filePath);
+      this.markSyncWrite(filePath);
       await rename(temporary, filePath);
     } catch (error) {
       await rm(temporary, { force: true }).catch(() => undefined);
@@ -8181,7 +8191,7 @@ export class VaultStore {
     const to = resolve(this.root, toRel);
     if (!from.startsWith(`${this.root}${sep}`) || !to.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
     await mkdir(dirname(to), { recursive: true });
-    this.markOwnWrite(from, to);
+    this.markSyncWrite(from, to);
     await moveFileNoReplace(from, to);
     this.moveNotedBytes(from, to);
     // The re-read writes the existing History move/rename line and moves the
@@ -8211,7 +8221,7 @@ export class VaultStore {
       });
     }
     await mkdir(dirname(to), { recursive: true });
-    this.markOwnWrite(from, to);
+    this.markSyncWrite(from, to);
     await moveFileNoReplace(from, to);
     this.moveNotedBytes(from, to);
     await appendDeleteLog(this.root, { id: input.fileId, file: original!, trashId: trashId!, source: "sync" });
@@ -8221,7 +8231,7 @@ export class VaultStore {
   private async syncRemoveNow(relPath: string): Promise<void> {
     const filePath = resolve(this.root, relPath);
     if (!filePath.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
-    this.markOwnWrite(filePath);
+    this.markSyncWrite(filePath);
     await rm(filePath, { force: true });
     await this.refreshFromDisk({ kind: "paths", paths: new Set([filePath]) });
   }
@@ -8230,7 +8240,7 @@ export class VaultStore {
     const filePath = resolve(this.root, relPath);
     if (!filePath.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
     await mkdir(dirname(filePath), { recursive: true });
-    this.markOwnWrite(filePath);
+    this.markSyncWrite(filePath);
     await writeAtomic(filePath, Buffer.from(bytes));
     const stats = await stat(filePath);
     this.noteBytes(filePath, stats.mtimeMs, Buffer.from(bytes), true);

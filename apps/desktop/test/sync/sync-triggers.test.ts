@@ -71,18 +71,16 @@ describe("W2 watcher trigger", () => {
     }
   });
 
-  it("a real VaultStore reports in-app writes but not while a sync round is active", async () => {
+  it("a sync write is not a trigger but an outside write is", async () => {
     const dir = await mkdtemp(join(tmpdir(), "gumply-w2-watch-"));
     const store = new VaultStore(dir);
     const seen: string[] = [];
     const off = store.onExternalActivity((path) => seen.push(path));
     try {
       store.startWatching();
-      store.setSyncActive(true);
-      await writeFile(join(dir, "sync.md"), "sync");
+      await store.syncWrite({ path: "sync.md", bytes: new TextEncoder().encode("sync"), kind: "page", history: "none", client: "Laptop" });
       await new Promise((resolve) => setTimeout(resolve, 250));
       expect(seen).toHaveLength(0);
-      store.setSyncActive(false);
       await writeFile(join(dir, "edit.md"), "edit");
       await new Promise((resolve) => setTimeout(resolve, 250));
       expect(seen.some((path) => path.endsWith("edit.md"))).toBe(true);
