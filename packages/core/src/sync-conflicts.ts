@@ -152,3 +152,29 @@ export function sharedRatio(a: readonly string[], b: readonly string[]): number 
 
 /** D43: possible copies share at least this much with their original. */
 export const POSSIBLE_COPY_MIN_SHARED = 0.6;
+
+
+/** What a `.gumply/conflicts/` backup holds, as far as its name says. */
+export type ConflictBackupKind = "page" | "board" | "base" | "file";
+
+export interface ConflictBackupName {
+  kind: ConflictBackupKind;
+  /** When it was made: the store appends the epoch ms to the name. */
+  at?: string;
+}
+
+/**
+ * A backup in `.gumply/conflicts/` (spec/sync-conflicts §6, #reynggre): the
+ * store names it `<stem>-<epoch ms><ext>`. The stem is a sanitised page id or
+ * file path, so only the kind and time are read from it.
+ */
+export function conflictBackupOf(fileName: string): ConflictBackupName | null {
+  const match = /^(.+)-(\d{10,13})(\.[A-Za-z0-9]+)?$/.exec(fileName);
+  if (!match) return null;
+  const ms = Number(match[2]);
+  if (!Number.isFinite(ms)) return null;
+  const extension = (match[3] ?? "").toLowerCase();
+  const kind: ConflictBackupKind =
+    extension === ".md" ? "page" : extension === ".canvas" ? "board" : extension === ".base" ? "base" : "file";
+  return { kind, at: new Date(ms).toISOString() };
+}

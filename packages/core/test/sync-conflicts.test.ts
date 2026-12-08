@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { conflictCopyOf, possibleCopyOf, sharedRatio } from "../src/sync-conflicts";
+import { conflictBackupOf, conflictCopyOf, possibleCopyOf, sharedRatio } from "../src/sync-conflicts";
 
 /** spec/sync-conflicts §1.1, §3, §11 (D43). */
 
@@ -104,5 +104,21 @@ describe("sharedRatio", () => {
     const original = ["1", "2", "3", "4", "5"];
     expect(sharedRatio(original, ["1", "2", "3", "x", "y"])).toBeCloseTo(0.6);
     expect(sharedRatio(original, ["1", "2", "x", "y", "z"])).toBeCloseTo(0.4);
+  });
+});
+
+
+describe("conflictBackupOf: .gumply/conflicts backups (§6)", () => {
+  it("reads the kind and time the store writes", () => {
+    expect(conflictBackupOf("Note-1765180800000.md")).toEqual({ kind: "page", at: "2025-12-08T08:00:00.000Z" });
+    expect(conflictBackupOf("Board-1765180800000.canvas")).toEqual({ kind: "board", at: "2025-12-08T08:00:00.000Z" });
+    expect(conflictBackupOf("Tasks-1765180800000.base")).toEqual({ kind: "base", at: "2025-12-08T08:00:00.000Z" });
+    expect(conflictBackupOf("settings-1765180800000.json")).toEqual({ kind: "file", at: "2025-12-08T08:00:00.000Z" });
+  });
+
+  it("ignores names that aren't backups", () => {
+    expect(conflictBackupOf("Note.md")).toBeNull();
+    expect(conflictBackupOf("Note.sync-conflict-20261122-143005-ABCDEFG.md")).toBeNull();
+    expect(conflictBackupOf("Note-abc.md")).toBeNull();
   });
 });
