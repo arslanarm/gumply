@@ -1,0 +1,38 @@
+import { describe, expect, it } from "vitest";
+import { canChoose, createVaultFlow, vaultRow } from "../src/lib/sync-vault-flow.js";
+
+describe("U-1: detection gates turning on", () => {
+  it("block has no way forward, warn needs the not-synced tick", () => {
+    expect(canChoose({ tool: "Syncthing", level: "block" }, true)).toBe(false);
+    expect(canChoose({ tool: "Dropbox", level: "warn" }, false)).toBe(false);
+    expect(canChoose({ tool: "Dropbox", level: "warn" }, true)).toBe(true);
+  });
+
+  it("shows an unreadable vault as such and omits a missing count", () => {
+    expect(vaultRow({ vaultId: "a", readable: false })).toBe("unreadable");
+    expect(vaultRow({ vaultId: "b", readable: true, deviceName: "Laptop", createdAt: "2026-12-03T10:00:00Z" })).not.toContain("files");
+  });
+});
+
+describe("U-2: link preview and confirm", () => {
+  it("continue confirms once, cancel leaves no binding", async () => {
+    const calls: string[] = [];
+    const flow = createVaultFlow(async (command, args) => {
+      calls.push(command);
+      if (command === "sync.vault.previewLink") return { previewId: "p1", summary: "1,204 the same, 12 will download" };
+      return undefined;
+    }, "/vault");
+    const preview = await flow.preview("v", false);
+    expect(preview.summary).toContain("the same");
+    expect(await flow.confirm()).toBe(true);
+    expect(await flow.confirm()).toBe(false);
+    expect(calls.filter((call) => call === "sync.vault.confirmLink")).toHaveLength(1);
+
+    const cancelCalls: string[] = [];
+    const cancelFlow = createVaultFlow(async (command) => { cancelCalls.push(command); return { previewId: "p2", summary: "x" }; }, "/vault");
+    await cancelFlow.preview("v", false);
+    cancelFlow.cancel();
+    expect(await cancelFlow.confirm()).toBe(false);
+    expect(cancelCalls).not.toContain("sync.vault.confirmLink");
+  });
+});

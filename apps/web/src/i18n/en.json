@@ -1161,6 +1161,23 @@
         "revoke": "Revoke",
         "revoking": "Revoking…",
         "empty": "No devices."
+      },
+      "vault": {
+        "title": "This vault",
+        "syncThisVault": "Sync this vault",
+        "uploading": "Uploading…",
+        "blocked": "This folder is already synced by {tool}. Turn that off for this folder first, or keep using it instead of Gumply Sync.",
+        "warned": "This folder is synced by {tool}.",
+        "notSynced": "This folder isn't synced by another app — continue",
+        "new": "Upload this vault as a new synced vault",
+        "link": "Link to an existing synced vault",
+        "loading": "Loading vaults…",
+        "row": "Created on {device}, {date} · {files} files",
+        "unknownDevice": "another device",
+        "unreadable": "Can't be read on this device",
+        "continue": "Continue",
+        "cancel": "Cancel",
+        "offline": "You appear to be offline."
       }
     },
     "appearance": "Appearance",
@@ -2318,9 +2335,9 @@
       "page": "New page",
       "board": "New whiteboard…",
       "base": "New view of pages…",
-      "database": "New database"
-    ,
-      "website": "New website page"},
+      "database": "New database",
+      "website": "New website page"
+    },
     "view": {
       "localGraph": "Show local graph",
       "graph": "Open graph view",

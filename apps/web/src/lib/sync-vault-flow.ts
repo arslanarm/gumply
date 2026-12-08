@@ -1,0 +1,40 @@
+/** U1/U2: the pure turn-on/link flow behind SyncVaultSetup. */
+export interface VaultDetection { tool: string; level: "block" | "warn" }
+export interface VaultFact { vaultId: string; readable: boolean; deviceName?: string; createdAt?: string; fileCount?: number }
+export interface VaultPreview { previewId: string; summary: string }
+
+export function canChoose(detection: VaultDetection | null, notSynced: boolean): boolean {
+  if (!detection) return false;
+  if (detection.level === "block") return false;
+  return detection.level === "warn" ? notSynced : true;
+}
+
+export function vaultRow(vault: VaultFact): string {
+  if (!vault.readable) return "unreadable";
+  const device = vault.deviceName ?? "another device";
+  const date = vault.createdAt ? new Date(vault.createdAt).toLocaleDateString() : "";
+  const files = vault.fileCount === undefined ? "" : ` · ${vault.fileCount} files`;
+  return `Created on ${device}, ${date}${files}`;
+}
+
+export function createVaultFlow(send: (command: string, args?: Record<string, unknown>) => Promise<unknown>, root: string) {
+  let preview: VaultPreview | null = null;
+  let confirmed = false;
+  return {
+    async detect() { return send("sync.vault.detect", { root }) as Promise<VaultDetection | null>; },
+    async turnOn(notSynced: boolean) { return send("sync.vault.turnOn", { root, confirmNotSynced: notSynced }); },
+    async list() { return send("sync.vault.list") as Promise<VaultFact[]>; },
+    async preview(vaultId: string, notSynced: boolean) {
+      preview = await send("sync.vault.previewLink", { root, vaultId, confirmNotSynced: notSynced }) as VaultPreview;
+      confirmed = false;
+      return preview;
+    },
+    async confirm() {
+      if (!preview || confirmed) return false;
+      confirmed = true;
+      await send("sync.vault.confirmLink", { previewId: preview.previewId });
+      return true;
+    },
+    cancel() { preview = null; },
+  };
+}

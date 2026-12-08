@@ -1,0 +1,159 @@
+/** U1: turn sync on for this vault, or link it to an existing synced vault. */
+import { useState } from "react";
+import { syncCommand, type SyncEvent } from "../lib/sync-bridge.js";
+import { startupVaultPath } from "../lib/ui-state.js";
+import { useT } from "../i18n/index.js";
+import { canChoose } from "../lib/sync-vault-flow.js";
+
+interface Detection { tool: string; level: "block" | "warn"; at: string }
+interface VaultFact { vaultId: string; readable: boolean; deviceName?: string; createdAt?: string; fileCount?: number }
+interface Preview { previewId: string; summary: string }
+
+export function SyncVaultSetup({ onState }: { onState: (state: SyncEvent) => void }) {
+  const t = useT();
+  const root = startupVaultPath ?? "";
+  const [detection, setDetection] = useState<Detection | null | "none">(null);
+  const [notSynced, setNotSynced] = useState(false);
+  const [choice, setChoice] = useState<"choose" | "link" | "new">("choose");
+  const [vaults, setVaults] = useState<VaultFact[] | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const fail = (failure: unknown) => {
+    const code = (failure as { code?: string }).code;
+    setError(code === "offline" ? t("settings.sync.vault.offline") : code === "signed_out" ? t("settings.sync.signedOut") : t("settings.sync.error"));
+  };
+
+  const detect = async () => {
+    setError(null);
+    try {
+      const found = await syncCommand<Detection | null>("sync.vault.detect", { root });
+      setDetection(found ?? "none");
+      if (!found) setChoice("choose");
+    } catch (failure) {
+      fail(failure);
+    }
+  };
+
+  const turnOn = async () => {
+    setPending(true);
+    setError(null);
+    try {
+      await syncCommand("sync.vault.turnOn", { root, confirmNotSynced: notSynced });
+      setChoice("new");
+    } catch (failure) {
+      fail(failure);
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const loadVaults = async () => {
+    setChoice("link");
+    setError(null);
+    try {
+      const list = await syncCommand<VaultFact[]>("sync.vault.list");
+      setVaults(list);
+    } catch (failure) {
+      fail(failure);
+    }
+  };
+
+  const openPreview = async (vaultId: string) => {
+    setError(null);
+    try {
+      setPreview(await syncCommand<Preview>("sync.vault.previewLink", { root, vaultId, confirmNotSynced: notSynced }));
+    } catch (failure) {
+      fail(failure);
+    }
+  };
+
+  const confirm = async () => {
+    if (!preview) return;
+    setPending(true);
+    setError(null);
+    try {
+      await syncCommand("sync.vault.confirmLink", { previewId: preview.previewId });
+      setPreview(null);
+      onState({ kind: "vault", vaultId: "", state: "pending" } as never);
+      onState({ kind: "vault", vaultId: "", state: "idle" } as never);
+    } catch (failure) {
+      fail(failure);
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const blocked = detection && detection !== "none" && detection.level === "block";
+  const warned = detection && detection !== "none" && detection.level === "warn";
+
+  return (
+    <section className="mcp-section" data-testid="sync-vault-setup">
+      <h3>{t("settings.sync.vault.title")}</h3>
+      {error ? <p className="mcp-error" role="alert" data-testid="sync-vault-error">{error}</p> : null}
+      {pending ? <p className="mcp-note" data-testid="sync-vault-progress">{t("settings.sync.vault.uploading")}</p> : null}
+      {!detection ? (
+        <button type="button" className="button-primary" data-testid="sync-vault-start" onClick={() => void detect()}>
+          {t("settings.sync.vault.syncThisVault")}
+        </button>
+      ) : null}
+      {blocked ? (
+        <p className="mcp-note" data-testid="sync-vault-blocked">{t("settings.sync.vault.blocked", { tool: detection.tool })}</p>
+      ) : null}
+      {warned ? (
+        <div data-testid="sync-vault-warn">
+          <p className="mcp-note">{t("settings.sync.vault.warned", { tool: detection.tool })}</p>
+          <label>
+            <input type="checkbox" checked={notSynced} data-testid="sync-vault-not-synced" onChange={(event) => setNotSynced(event.currentTarget.checked)} />
+            {t("settings.sync.vault.notSynced")}
+          </label>
+        </div>
+      ) : null}
+      {detection && detection !== "none" && canChoose(detection, notSynced) && choice === "choose" ? (
+        <div className="sync-vault-choice">
+          <button type="button" className="button-primary" data-testid="sync-vault-new" disabled={pending} onClick={() => void turnOn()}>
+            {t("settings.sync.vault.new")}
+          </button>
+          <button type="button" className="button-secondary" data-testid="sync-vault-link" disabled={pending} onClick={() => void loadVaults()}>
+            {t("settings.sync.vault.link")}
+          </button>
+        </div>
+      ) : null}
+      {choice === "link" && !preview ? (
+        <div data-testid="sync-vault-list">
+          {vaults === null ? <p className="mcp-note">{t("settings.sync.vault.loading")}</p> : null}
+          {vaults?.map((vault) => (
+            <button
+              key={vault.vaultId}
+              type="button"
+              className="button-secondary"
+              data-testid={`sync-vault-${vault.vaultId}`}
+              disabled={!vault.readable}
+              onClick={() => void openPreview(vault.vaultId)}
+            >
+              {vault.readable
+                ? t("settings.sync.vault.row", {
+                    device: vault.deviceName ?? t("settings.sync.vault.unknownDevice"),
+                    date: vault.createdAt ? new Date(vault.createdAt).toLocaleDateString() : "",
+                    files: vault.fileCount ?? "",
+                  })
+                : t("settings.sync.vault.unreadable")}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {preview ? (
+        <div data-testid="sync-vault-preview">
+          <p className="mcp-note">{preview.summary}</p>
+          <button type="button" className="button-primary" data-testid="sync-vault-continue" disabled={pending} onClick={() => void confirm()}>
+            {t("settings.sync.vault.continue")}
+          </button>
+          <button type="button" className="button-secondary" data-testid="sync-vault-cancel" onClick={() => setPreview(null)}>
+            {t("settings.sync.vault.cancel")}
+          </button>
+        </div>
+      ) : null}
+    </section>
+  );
+}
