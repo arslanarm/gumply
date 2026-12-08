@@ -245,7 +245,7 @@ export class SyncSetup {
     const serverKey = await this.client.getAccountPublic();
     if (!serverKey.publicKey) throw new SyncRequestError(409, "needs_recovery");
     const serverPublicKey = serverKey.publicKey;
-    await this.options.keys.update((latest) => ({
+    material = await this.options.keys.update((latest) => ({
       ...latest,
       accountPublicKey: serverPublicKey,
       accountPrivatePkcs8: toBase64(accountPrivatePkcs8),
@@ -253,7 +253,7 @@ export class SyncSetup {
     await this.getDeviceSession(true);
     await this.establish(material);
     await this.putDeviceWrapping(material);
-    await this.options.keys.update((latest) => ({ ...latest, setupConfirmed: true }));
+    material = await this.options.keys.update((latest) => ({ ...latest, setupConfirmed: true }));
   }
 
   private async createMaterial(accountId: string): Promise<SyncKeyMaterial> {
@@ -297,12 +297,8 @@ export class SyncSetup {
         material.devicePublicKey,
         material.deviceAuthPublicKey,
       );
-      await this.options.keys.update((latest) => ({
-        ...latest,
-        deviceId: device.id,
-        deviceName: device.name,
-        session: undefined,
-      }));
+      material = { ...material, deviceId: device.id, deviceName: device.name, session: undefined };
+      await this.options.keys.save(material);
     }
 
     const accountKeys = this.requireAccountKeys(material);
@@ -320,7 +316,7 @@ export class SyncSetup {
     const recovery = await this.client.getRecovery();
     if (recovery.blob) {
       // A previous run already stored it (and so the words were confirmed).
-      await this.options.keys.update((latest) => ({ ...latest, setupConfirmed: true }));
+      material = await this.options.keys.update((latest) => ({ ...latest, setupConfirmed: true }));
       return { state: this.stateOf(material, accountId, true) };
     }
 
@@ -352,8 +348,7 @@ export class SyncSetup {
     if (!material) throw new SyncRequestError(409, "needs_setup");
     await this.getDeviceSession(true);
     await this.client.putRecovery(pending.wrapped);
-    const next = { ...material, setupConfirmed: true };
-    await this.options.keys.update((latest) => ({ ...latest, setupConfirmed: true }));
+    const next = await this.options.keys.update((latest) => ({ ...latest, setupConfirmed: true }));
     this.pending = null;
     this.log("recovery_confirmed");
     return this.stateOf(next, pending.accountId, true);
@@ -422,11 +417,11 @@ export class SyncSetup {
   }
 
   /** C5: transport details for the relay event subscription. */
-  linkConnection(): { baseUrl: () => string; getAccessToken: () => Promise<string | null>; getDeviceSession: () => Promise<string> } {
+  linkConnection(): { baseUrl: () => string; getAccessToken: () => Promise<string | null>; getDeviceSession: (force?: boolean) => Promise<string> } {
     return {
       baseUrl: () => this.options.baseUrl(),
       getAccessToken: () => this.options.auth.getAccessToken(),
-      getDeviceSession: () => this.getDeviceSession(false),
+      getDeviceSession: (force = false) => this.getDeviceSession(force),
     };
   }
 

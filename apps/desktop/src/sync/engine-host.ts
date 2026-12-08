@@ -89,7 +89,7 @@ export class SyncEngineHost {
       return lock.running;
     }
     const running = this.roundLoop(binding, lock).finally(() => {
-      lock.running = null;
+      if (lock.running === running) lock.running = null;
     });
     lock.running = running;
     return running;
@@ -175,7 +175,7 @@ export class SyncEngineHost {
       const network =
         status === 0 &&
         (message0 === "fetch failed" ||
-          error instanceof TypeError && (error as Error).name === "AbortError" ||
+          (error as Error)?.name === "AbortError" || (error as Error)?.name === "TimeoutError" ||
           ["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT"].includes(causeCode) ||
           /timeout/i.test(message0) && status === 0);
       const state: HostStateName = status === 401 || status === 403 ? "error" : status >= 500 || network ? "offline" : "error";
@@ -192,6 +192,7 @@ export class SyncEngineHost {
 
   private async lockedAction(binding: Binding, action: () => Promise<void>): Promise<void> {
     const lock = this.lock(binding.vaultId);
+    if (lock.stopped === "closed") return;
     const previous = lock.running ?? Promise.resolve();
     const run = previous.then(action);
     lock.running = run;
@@ -200,6 +201,9 @@ export class SyncEngineHost {
     } finally {
       if (lock.running === run) lock.running = null;
     }
+    const again = lock.again;
+    lock.again = false;
+    if (again && !lock.stopped) await this.run(binding);
   }
 
   continueBrake(binding: Binding): Promise<void> {

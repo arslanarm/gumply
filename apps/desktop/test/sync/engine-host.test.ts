@@ -169,6 +169,19 @@ describe("W1: engine host", () => {
     expect(engine.state("v")?.state).toBe("error");
   });
 
+  it("maps a forged wrapping to untrusted_wrapping and stores no key", async () => {
+    let stored = false;
+    const { host: engine } = host({
+      keys: { vaultKeysFor: async () => new Map(), setVaultKey: async () => { stored = true; } },
+      account: (await import("@gumply/sync-crypto")).generateAccountKeyPair(),
+      remote: () => ({ getVaultInfo: async () => ({ id: "v", keyEpoch: 1 }), getWrapping: async () => new Uint8Array(80).fill(7) }) as never,
+      runRound: async () => outcome(),
+    });
+    await engine.run(binding);
+    expect(engine.state("v")?.error).toBe("untrusted_wrapping");
+    expect(stored).toBe(false);
+  });
+
   it("shows a programming TypeError as error, not offline", async () => {
     const { host: engine } = host({ runRound: async () => { throw new TypeError("Cannot read properties of undefined"); } });
     await engine.run(binding);

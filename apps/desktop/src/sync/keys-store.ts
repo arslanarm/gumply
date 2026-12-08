@@ -119,12 +119,13 @@ export class SyncKeysStore {
   }
 
   /** One writer at a time: load, change, save. All writes must use this. */
-  async update(change: (material: SyncKeyMaterial) => SyncKeyMaterial | null | Promise<SyncKeyMaterial | null>): Promise<void> {
-    await this.exclusive(async () => {
+  async update(change: (material: SyncKeyMaterial) => SyncKeyMaterial | null | Promise<SyncKeyMaterial | null>): Promise<SyncKeyMaterial> {
+    return this.exclusive(async () => {
       const material = await this.load();
       if (!material) throw new Error("keys_missing");
       const next = await change(material);
       if (next) await this.saveNow(next);
+      return next ?? material;
     });
   }
 
