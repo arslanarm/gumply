@@ -1,0 +1,248 @@
+/**
+ * The executor (`spec/sync-manifest` §7.4): turns E2's `Decision` plus the
+ * E3/E4 merge result into writes to the vault. It never touches the file
+ * system itself; every write, move, Trash entry and History version goes
+ * through `SyncVaultPort`, which E7 binds to the vault store's byte-safe
+ * writers: `writePage`/`saveBoardRecord`/`writeBaseFile` (atomic temp + rename),
+ * `markOwnWrite` (`apps/server/src/vault-store.ts:1658`) so the watcher does
+ * not treat it as an outside edit, `saveVersion`, the Trash path and
+ * `appendDeleteLog`.
+ */
+import type { Decision, BaseVersion, LocalVersion } from "./decide.js";
+import { isTrashPath } from "./decide.js";
+import type { FileKind, ManifestEntry } from "./types.js";
+import { conflictCopyName } from "./conflict-copy.js";
+
+const encoder = new TextEncoder();
+
+/** The History a write must keep (page, board and base only; §7.4). */
+export type HistoryMode = "none" | "sync-before" | "sync-new" | "merge";
+
+export interface WriteRequest {
+  path: string;
+  bytes: Uint8Array;
+  kind: FileKind;
+  /** `sync-before`: old bytes before-sync, then the new `sync` version. */
+  history: HistoryMode;
+  /** The author device's name on `sync`/`merge` versions. */
+  client: string;
+}
+
+export interface TrashRequest {
+  from: string;
+  to: string;
+  fileId: string;
+  /** The deleting device's name, for History's `sync` versions. */
+  client: string;
+  /** The delete log's source (§13/D52); always `sync` here. */
+  source: "sync";
+}
+
+/** The vault store's byte-safe writers (E7 supplies the implementation). */
+export interface SyncVaultPort {
+  exists(path: string): Promise<boolean>;
+  write(request: WriteRequest): Promise<void>;
+  /** A rename (same folder) or move; the History folder follows the id. */
+  move(from: string, to: string, event: "rename" | "move"): Promise<void>;
+  /** A delete into `.trash/`: the Trash entry, History `trash`, and the delete log. */
+  trash(request: TrashRequest): Promise<void>;
+  remove(path: string): Promise<void>;
+  /** Write a conflict copy's bytes; it gets no History. */
+  writeConflictCopy(path: string, bytes: Uint8Array): Promise<void>;
+  /** `.gumply/conflicts/` with the store's existing naming. */
+  writeConflictBackup(fileId: string, kind: FileKind, bytes: Uint8Array, now: Date): Promise<void>;
+}
+
+export interface ApplyInput {
+  fileId: string;
+  local: LocalVersion | null;
+  base?: BaseVersion | null;
+  remote?: ManifestEntry | null;
+  /** R's bytes (download, fast-forward, restore, conflict copy). */
+  remoteBytes?: Uint8Array;
+  /** The merged bytes when E3/E4 succeeded. Absent means the merge failed. */
+  mergedBytes?: Uint8Array;
+  /** L's exact bytes for a `.gumply/conflicts/` backup. */
+  localBytes?: Uint8Array;
+  /** The author device's name, used for History, copies and the came-back note. */
+  remoteDeviceName: string;
+  now?: Date;
+}
+
+export interface SyncNote {
+  kind: "came-back";
+  fileId: string;
+  path: string;
+  device: string;
+}
+
+export interface ApplyResult {
+  /** The write/move succeeded; the caller may record R as the base (E7). */
+  recordBase: boolean;
+  wrote?: string;
+  trash?: string;
+  conflictCopy?: string;
+  backup?: boolean;
+  note?: SyncNote;
+}
+
+const TEXT_HISTORY: readonly FileKind[] = ["page", "board", "base"];
+
+function historyFor(kind: FileKind, mode: HistoryMode): HistoryMode {
+  return TEXT_HISTORY.includes(kind) ? mode : "none";
+}
+
+function folderOf(path: string): string {
+  return path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+}
+
+function bytesOf(bytes: Uint8Array | undefined): Uint8Array {
+  if (!bytes) throw new Error("sync_apply_missing_bytes");
+  return bytes;
+}
+
+function entryOf(remote: ManifestEntry | null | undefined): ManifestEntry {
+  if (!remote) throw new Error("sync_apply_missing_remote");
+  return remote;
+}
+
+async function writeIncoming(
+  vault: SyncVaultPort,
+  path: string,
+  bytes: Uint8Array,
+  kind: FileKind,
+  mode: HistoryMode,
+  client: string,
+): Promise<ApplyResult> {
+  await vault.write({ path, bytes, kind, history: historyFor(kind, mode), client });
+  return { recordBase: true, wrote: path };
+}
+
+async function conflictCopy(
+  vault: SyncVaultPort,
+  localPath: string,
+  bytes: Uint8Array,
+  deviceName: string,
+  now: Date,
+): Promise<ApplyResult> {
+  const taken: string[] = [];
+  let path = conflictCopyName(localPath, deviceName, now, taken);
+  while (await vault.exists(path)) {
+    taken.push(path.slice(path.lastIndexOf("/") + 1));
+    path = conflictCopyName(localPath, deviceName, now, taken);
+  }
+  await vault.writeConflictCopy(path, bytes);
+  return { recordBase: true, conflictCopy: path };
+}
+
+export async function applyDecision(
+  vault: SyncVaultPort,
+  decision: Decision,
+  input: ApplyInput,
+): Promise<ApplyResult> {
+  const now = input.now ?? new Date();
+  const device = input.remoteDeviceName;
+
+  switch (decision.action) {
+    case "record-base":
+      return { recordBase: true };
+
+    case "download": {
+      const remote = entryOf(decision.remote);
+      return writeIncoming(vault, remote.path, bytesOf(input.remoteBytes), remote.kind, "sync-new", device);
+    }
+
+    case "fast-forward": {
+      const remote = decision.remote;
+      return writeIncoming(vault, remote.path, bytesOf(input.remoteBytes), remote.kind, "sync-before", device);
+    }
+
+    case "merge": {
+      if (input.mergedBytes) {
+        const path = input.local?.path ?? decision.remote.path;
+        return writeIncoming(vault, path, input.mergedBytes, decision.remote.kind, "merge", device);
+      }
+      // §7.3's failure outcome: settings, ink and obsidian keep L's bytes in
+      // .gumply/conflicts/ and take R; page, board and base get a copy of R.
+      if (decision.remote.kind === "settings" || decision.remote.kind === "ink" || decision.remote.kind === "obsidian") {
+        if (input.local && input.localBytes) {
+          await vault.writeConflictBackup(decision.remote.fileId, decision.remote.kind, input.localBytes, now);
+        }
+        return writeIncoming(vault, decision.remote.path, bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
+      }
+      return conflictCopy(vault, input.local?.path ?? decision.remote.path, bytesOf(input.remoteBytes), device, now);
+    }
+
+    case "conflict-copy": {
+      const local = input.local;
+      if (!local) throw new Error("sync_apply_missing_local");
+      return conflictCopy(vault, local.path, bytesOf(input.remoteBytes), device, now);
+    }
+
+    case "remote-wins-keep-local": {
+      if (input.local && input.localBytes) {
+        await vault.writeConflictBackup(decision.remote.fileId, decision.remote.kind, input.localBytes, now);
+      }
+      return writeIncoming(vault, decision.remote.path, bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
+    }
+
+    case "apply-move": {
+      const local = input.local;
+      if (!local) throw new Error("sync_apply_missing_local");
+      const remote = decision.remote;
+      if (isTrashPath(remote.path) && !isTrashPath(local.path)) {
+        await vault.trash({ from: local.path, to: remote.path, fileId: remote.fileId, client: device, source: "sync" });
+        return { recordBase: true, trash: remote.path };
+      }
+      await vault.move(local.path, remote.path, folderOf(local.path) === folderOf(remote.path) ? "rename" : "move");
+      return { recordBase: true, wrote: remote.path };
+    }
+
+    case "move-to-remote": {
+      const local = input.local;
+      if (!local) throw new Error("sync_apply_missing_local");
+      await vault.move(local.path, decision.remote.path, folderOf(local.path) === folderOf(decision.remote.path) ? "rename" : "move");
+      return { recordBase: true, wrote: decision.remote.path };
+    }
+
+    case "apply-delete": {
+      const local = input.local;
+      if (!local) return { recordBase: true };
+      if (decision.remote) {
+        await vault.trash({ from: local.path, to: decision.remote.path, fileId: decision.remote.fileId, client: device, source: "sync" });
+        return { recordBase: true, trash: decision.remote.path };
+      }
+      await vault.remove(local.path);
+      return { recordBase: true };
+    }
+
+    case "restore-remote": {
+      const remote = decision.remote;
+      const result = await writeIncoming(vault, remote.path, bytesOf(input.remoteBytes), remote.kind, "sync-new", device);
+      return {
+        ...result,
+        note: { kind: "came-back", fileId: input.fileId, path: remote.path, device },
+      };
+    }
+
+    case "keep-local-new-id": {
+      const local = decision.local;
+      const edited = input.base !== undefined && input.base !== null && local.hash !== input.base.hash;
+      return {
+        recordBase: false,
+        ...(edited ? { note: { kind: "came-back" as const, fileId: input.fileId, path: local.path, device } } : {}),
+      };
+    }
+
+    case "upload":
+    case "upload-move":
+    case "upload-delete":
+    case "upload-remove":
+      return { recordBase: false };
+  }
+}
+
+/** Encode text for a port call in tests and E7. */
+export function syncBytes(text: string): Uint8Array {
+  return encoder.encode(text);
+}

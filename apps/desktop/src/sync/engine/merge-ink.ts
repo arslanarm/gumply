@@ -84,6 +84,7 @@ function mergeStrokes(base: unknown[], local: unknown[], remote: unknown[]): unk
     if (id !== null && !byId.has(id)) byId.set(id, stroke);
   }
   const out: unknown[] = [];
+  const pairs = new Map<string, string>();
   for (const id of ids) {
     let b: Side = { set: false, value: undefined };
     let l: Side = { set: false, value: undefined };
@@ -100,6 +101,7 @@ function mergeStrokes(base: unknown[], local: unknown[], remote: unknown[]): unk
         const id2 = conflictId(id, l.value);
         if (!byId.has(id2)) {
           byId.set(id2, l.value);
+          pairs.set(id, id2);
           out.push({ ...object, id: id2 });
         }
       }
@@ -112,6 +114,7 @@ function mergeStrokes(base: unknown[], local: unknown[], remote: unknown[]): unk
         const id2 = conflictId(id, l.value);
         if (!byId.has(id2)) {
           byId.set(id2, l.value);
+          pairs.set(id, id2);
           out.push({ ...object, id: id2 });
         }
       }
@@ -120,7 +123,16 @@ function mergeStrokes(base: unknown[], local: unknown[], remote: unknown[]): unk
     const chosen = pick(b, l, r);
     if (chosen.set) out.push(chosen.value);
   }
-  return orderedStrokes(out, base, local, remote);
+  const ordered = orderedStrokes(out, base, local, remote);
+  // Keep L's copy right after R's stroke, even when one side reordered.
+  for (const [id, copyId] of pairs) {
+    const at = ordered.findIndex((stroke) => strokeId(stroke) === copyId);
+    if (at === -1) continue;
+    const [copy] = ordered.splice(at, 1);
+    const after = ordered.findIndex((stroke) => strokeId(stroke) === id);
+    ordered.splice(after + 1, 0, copy);
+  }
+  return ordered;
 }
 
 /** The text merge, for property tests; `null` on a conflict or invalid ink. */
