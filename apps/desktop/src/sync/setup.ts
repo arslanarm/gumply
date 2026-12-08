@@ -28,7 +28,7 @@ import {
 import type { SetupResult, SyncDeviceView, SyncRecovery, SyncState } from "./types.js";
 import { SyncRequestError } from "./types.js";
 import type { SyncStatus } from "../sync-auth.js";
-import { SyncApiClient, deviceSessionMessage, type SyncDevice } from "./client.js";
+import { SyncApiClient, deviceSessionMessage, type SyncApiDeps, type SyncDevice } from "./client.js";
 import type { SyncKeyMaterial } from "./keys-store.js";
 import { SyncKeysStore } from "./keys-store.js";
 
@@ -52,6 +52,8 @@ export interface SyncSetupOptions {
   baseUrl: () => string;
   now?: () => number;
   log?: (code: string) => void;
+  /** Test seam; production builds the real client from the auth deps. */
+  clientFactory?: (deps: SyncApiDeps) => SyncApiClient;
 }
 
 interface PendingRecovery {
@@ -115,7 +117,7 @@ export class SyncSetup {
     this.keys = options.keys;
     this.now = options.now ?? Date.now;
     this.log = options.log ?? (() => undefined);
-    this.client = new SyncApiClient({
+    this.client = (options.clientFactory ?? ((deps) => new SyncApiClient(deps)))({
       baseUrl: options.baseUrl,
       getAccessToken: () => options.auth.getAccessToken(),
       getDeviceSession: (force) => this.getDeviceSession(force),

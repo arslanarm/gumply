@@ -173,6 +173,21 @@ describe("W1: engine host", () => {
     expect(closed).toBe(true);
   });
 
+  it("starts no round for a trigger that arrives while close is waiting", async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    let rounds = 0;
+    const { host: engine } = host({ runRound: async () => { rounds += 1; await blocked; return outcome(); } });
+    const run = engine.run(binding);
+    await Promise.resolve();
+    const close = engine.close(binding);
+    await Promise.resolve();
+    await engine.run(binding);
+    release();
+    await Promise.all([run, close]);
+    expect(rounds).toBe(1);
+  });
+
   it("never runs after close or a refusal, until open", async () => {
     let rounds = 0;
     const { host: engine } = host({ runRound: async () => { rounds += 1; return outcome(); } });

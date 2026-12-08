@@ -104,6 +104,24 @@ async function harness() {
 }
 
 describe("first-device setup", () => {
+  it("keeps a vault key written during confirmRecovery", { timeout: 30_000 }, async () => {
+    const h = await harness();
+    try {
+      const result = await h.setup.setup();
+      const typed = result.recovery!.confirmIndices.map((index) => result.recovery!.words[index - 1]!);
+      const [, confirmed] = await Promise.all([
+        h.store.setVaultKey("vault-race", 0, new Uint8Array(32).fill(9)),
+        h.setup.confirmRecovery(typed),
+      ]);
+      expect(confirmed.phase).toBe("ready");
+      const material = await h.store.load();
+      expect(material?.setupConfirmed).toBe(true);
+      expect(material!.vaultKeys!["vault-race"]).toBeDefined();
+    } finally {
+      await h.close();
+    }
+  });
+
   it("runs the exact order, confirms two words, and survives a restart", { timeout: 30_000 }, async () => {
     const h = await harness();
     try {
