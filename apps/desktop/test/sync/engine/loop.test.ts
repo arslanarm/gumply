@@ -352,6 +352,31 @@ describe("E7 two-device outcomes", () => {
     expect(await readFile(join(a.root, ".trash", entry!), "utf8")).toContain("bytes");
   });
 
+  it("an applied remote write clears a phantom row", { timeout: 60_000 }, async () => {
+    let blobFail = false;
+    const a = await device("A", { "pic.bin": "restore me" }, (base) => ({
+      ...base,
+      getBlob: async (...args: any[]) => {
+        if (blobFail) throw new Error("offline blob");
+        return (base as any).getBlob(...args);
+      },
+    }) as Remote);
+    const b = await device("B", { "pic.bin": "restore me" });
+    await a.sync.run();
+    await b.sync.run();
+    blobFail = true;
+    await rm(join(a.root, "pic.bin"));
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(b.root, "pic.bin"), "changed on B");
+    await b.sync.run();
+    blobFail = false;
+    await a.sync.run();
+    expect(await readFile(join(a.root, "pic.bin"), "utf8")).toBe("changed on B");
+    const rows = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: any[] };
+    expect(rows.rows.find((row) => row.path === "pic.bin")?.phantom).toBeFalsy();
+  });
+
   it("a failed first Trash upload retries as one move, not a second entry", async () => {
     let fail = false;
     const a = await device("A", { "Plan.md": "x\n" }, (base) => ({

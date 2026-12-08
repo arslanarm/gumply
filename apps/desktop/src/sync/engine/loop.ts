@@ -647,7 +647,10 @@ export class VaultSync {
             base: mergedBytes ? row?.base ?? remote.hash : remote.hash,
             blobId: remote.blobId,
             epoch: remote.epoch,
-            phantom: index.rows.find((entry) => entry.fileId === id)?.phantom ?? false,
+            phantom:
+              result.wrote || result.trash
+                ? false
+                : (index.rows.find((entry) => entry.fileId === id)?.phantom ?? false),
           });
           if (remoteBytes) await baseCache.put(remote.kind, remoteBytes).catch(() => undefined);
         }
