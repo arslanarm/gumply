@@ -19,6 +19,11 @@ describe("sync bridge command allowlist", () => {
       command: "sync.confirmWords",
       args: { words: ["abandon", "ability"] },
     });
+    expect(validateSyncCommand("sync.vault.detect", { root: "/vault" })).toEqual({ command: "sync.vault.detect", args: { root: "/vault" } });
+    expect(validateSyncCommand("sync.vault.turnOn", { root: "/vault", confirmNotSynced: true })).toEqual({ command: "sync.vault.turnOn", args: { root: "/vault", confirmNotSynced: true } });
+    const vaultId = "22222222-2222-4222-8222-222222222222";
+    expect(validateSyncCommand("sync.vault.previewLink", { root: "/vault", vaultId })).toEqual({ command: "sync.vault.previewLink", args: { root: "/vault", vaultId } });
+    expect(validateSyncCommand("sync.vault.confirmLink", { previewId: "abc_DEF-123" })).toEqual({ command: "sync.vault.confirmLink", args: { previewId: "abc_DEF-123" } });
     const deviceId = "11111111-1111-4111-8111-111111111111";
     expect(validateSyncCommand("sync.revokeDevice", { deviceId })).toEqual({
       command: "sync.revokeDevice",
@@ -40,6 +45,9 @@ describe("sync bridge command allowlist", () => {
     expect(() => validateSyncCommand("sync.revokeDevice", { deviceId: "../x" })).toThrow();
     expect(() => validateSyncCommand("sync.revokeDevice", {})).toThrow();
     expect(() => validateSyncCommand("sync.listDevices", { x: 1 })).toThrow();
+    expect(() => validateSyncCommand("sync.vault.detect", {})).toThrow();
+    expect(() => validateSyncCommand("sync.vault.previewLink", { root: "/v", vaultId: "nope" })).toThrow();
+    expect(() => validateSyncCommand("sync.vault.confirmLink", { previewId: "../x" })).toThrow();
   });
 });
 

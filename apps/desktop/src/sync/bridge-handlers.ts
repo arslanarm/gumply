@@ -3,6 +3,7 @@
  * state and the one-time recovery words; keys and tokens stay in the main
  * process. Link commands are added by C5 on the same dispatcher.
  */
+import { randomBytes } from "node:crypto";
 import type { SyncCommandHandler } from "../sync-bridge.js";
 import type { SyncSetup } from "./setup.js";
 import type { SyncEngineHost } from "./engine-host.js";
@@ -15,7 +16,37 @@ export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: Sync
     return next;
   };
 
+  const previews = new Map<string, { execute: () => Promise<void>; timer: NodeJS.Timeout }>();
+  const hostOrThrow = () => {
+    const host = deps.host?.() ?? null;
+    if (!host) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
+    return host;
+  };
+
   return {
+    "sync.vault.detect": async (args) => hostOrThrow().detect(String((args as { root?: unknown }).root)),
+    "sync.vault.turnOn": async (args) => {
+      const { root, confirmNotSynced } = args as { root: string; confirmNotSynced?: boolean };
+      return hostOrThrow().turnOnFolder(root, confirmNotSynced === true);
+    },
+    "sync.vault.previewLink": async (args) => {
+      const { root, vaultId, confirmNotSynced } = args as { root: string; vaultId: string; confirmNotSynced?: boolean };
+      const previewId = randomBytes(16).toString("base64url");
+      const { summary, execute } = await hostOrThrow().previewLinkFolder({ root, vaultId, bindingId: previewId, ...(confirmNotSynced !== undefined ? { confirmNotSynced } : {}) });
+      const timer = setTimeout(() => previews.delete(previewId), 10 * 60 * 1000);
+      timer.unref?.();
+      previews.set(previewId, { execute, timer });
+      return { previewId, summary };
+    },
+    "sync.vault.confirmLink": async (args) => {
+      const { previewId } = args as { previewId: string };
+      const preview = previews.get(previewId);
+      if (!preview) throw Object.assign(new Error("preview_expired"), { code: "preview_expired" });
+      previews.delete(previewId);
+      clearTimeout(preview.timer);
+      await preview.execute();
+      return { ok: true };
+    },
     "sync.state": () => deps.setup.state(),
     "sync.signIn": async () => {
       const next = await deps.setup.signIn();

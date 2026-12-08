@@ -7,7 +7,8 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { exportAccountPublicKey, unwrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
 import type { Binding } from "./engine/onboarding.js";
-import { loadBindings, saveBindings, startFirstDevice, type FirstDeviceParams, type FirstDeviceResult } from "./engine/onboarding.js";
+import { loadBindings, previewLink, saveBindings, startFirstDevice, type FirstDeviceParams, type FirstDeviceResult, type LinkParams } from "./engine/onboarding.js";
+import { detectFolderSync } from "./engine/folder-sync.js";
 import { VaultSync, type LoopParams, type RoundOutcome } from "./engine/loop.js";
 import { createHttpRemote, type Remote } from "./engine/remote.js";
 import { listVaultFacts, type VaultListItem } from "./vault-list.js";
@@ -253,6 +254,61 @@ export class SyncEngineHost {
   /** Reopen a vault after close, sign-in or Resume. */
   open(binding: Binding): void {
     this.lock(binding.vaultId).stopped = undefined;
+  }
+
+  /** W3c: folder-sync detection for the current vault. */
+  async detect(root: string) {
+    return detectFolderSync(root);
+  }
+
+  /** W3c: first-device turn-on for a folder. */
+  async turnOnFolder(root: string, confirmNotSynced = false): Promise<FirstDeviceResult> {
+    const account = this.deps.account;
+    if (!account) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
+    return this.turnOn({
+      syncDir: this.deps.syncDir,
+      root,
+      remote: this.deps.remote(),
+      store: await this.deps.storeFor(root),
+      accountId: this.deps.accountId,
+      account,
+      author: this.deps.author,
+      confirmNotSynced,
+    });
+  }
+
+  /** W3c: read-only link preview for a chosen server vault. */
+  async previewLinkFolder(input: { root: string; vaultId: string; bindingId: string; confirmNotSynced?: boolean }): Promise<{ summary: string; execute(): Promise<void> }> {
+    const remote = this.deps.remote();
+    const keys = await this.deps.keys.vaultKeysFor(input.vaultId);
+    const info = remote.getVaultInfo ? await remote.getVaultInfo(input.vaultId) : null;
+    const epoch = info?.keyEpoch ?? (keys.size ? Math.max(...keys.keys()) : undefined);
+    if (!epoch) throw Object.assign(new Error("no_vault_key"), { code: "no_vault_key" });
+    let vaultKey = keys.get(epoch);
+    if (!vaultKey) {
+      if (!this.deps.account || !remote.getWrapping) throw Object.assign(new Error("no_vault_key"), { code: "no_vault_key" });
+      const wrapped = await remote.getWrapping(input.vaultId, epoch);
+      if (!wrapped) throw Object.assign(new Error("no_vault_key"), { code: "no_vault_key" });
+      const { unwrapVaultKey, exportAccountPublicKey } = await import("@gumply/sync-crypto");
+      vaultKey = await unwrapVaultKey({ wrapped, recipient: this.deps.account, trustedSenderPublicKey: await exportAccountPublicKey(this.deps.account), vaultId: input.vaultId, epoch });
+      keys.set(epoch, vaultKey);
+    }
+    const params: LinkParams = {
+      syncDir: this.deps.syncDir,
+      root: input.root,
+      bindingId: input.bindingId,
+      remote,
+      store: await this.deps.storeFor(input.root),
+      vaultId: input.vaultId,
+      accountId: this.deps.accountId,
+      vaultKey,
+      keysByEpoch: keys,
+      epoch,
+      author: this.deps.author,
+      ...(input.confirmNotSynced ? { confirmNotSynced: true } : {}),
+    };
+    const preview = await previewLink(params);
+    return { summary: preview.preview.summary, execute: preview.execute };
   }
 
   /** First device: save the returned vault key before reporting success. */
