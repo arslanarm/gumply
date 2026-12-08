@@ -308,6 +308,25 @@ describe("ink merge", () => {
     expect(out.strokes.find((stroke) => stroke.id === "s3")).toBeTruthy();
   });
 
+  it("keeps L's copy right after R's stroke when the strokes were reordered", () => {
+    const doc = JSON.parse(text(base)) as { version: number; strokes: Array<{ id: string; width: number }> };
+    doc.strokes.push({ id: "s3", width: 1, points: [[5, 5]] } as never);
+    const b = B(JSON.stringify(doc));
+    const localDoc = JSON.parse(text(b)) as { strokes: Array<{ id: string; width: number }> };
+    localDoc.strokes = [localDoc.strokes[2]!, { ...localDoc.strokes[0]!, width: 5 }, localDoc.strokes[1]!];
+    const local = B(JSON.stringify(localDoc));
+    const remoteDoc = JSON.parse(text(b)) as { strokes: Array<{ id: string; width: number }> };
+    remoteDoc.strokes[0]!.width = 8;
+    const remote = B(JSON.stringify(remoteDoc));
+    const result = mergeKind("ink", b, local, remote);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const ids = (JSON.parse(text(result.bytes)) as { strokes: Array<{ id: string }> }).strokes.map((stroke) => stroke.id);
+    const at = ids.findIndex((id) => id.startsWith("s1~"));
+    expect(at).toBeGreaterThan(0);
+    expect(ids[at - 1]).toBe("s1");
+  });
+
   it("fails closed on a duplicate stroke id", () => {
     const duplicate = B(text(base).replace('{ "id": "s2"', '{ "id": "s1"'));
     expect(mergeKind("ink", base, base, duplicate)).toEqual({ ok: false });

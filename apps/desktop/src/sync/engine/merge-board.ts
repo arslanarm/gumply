@@ -143,8 +143,7 @@ function mergeTopLevel(base: JsonObject, local: JsonObject, remote: JsonObject):
   return out;
 }
 
-/** The text merge, for property tests; `null` on a conflict. */
-export /** The key order of the one side that reordered; otherwise base order. */
+/** The key order of the one side that reordered; otherwise base order. */
 function chooseOrder(base: string[], local: string[], remote: string[]): string[] {
   const keys = [...new Set([...base, ...local, ...remote])];
   const orderB = base.filter((key) => keys.includes(key));

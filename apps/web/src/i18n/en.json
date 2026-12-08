@@ -2268,7 +2268,8 @@
       "dropbox": "Dropbox",
       "nextcloud": "Nextcloud",
       "obsidian": "Obsidian Sync",
-      "yandex": "Yandex Disk"
+      "yandex": "Yandex Disk",
+      "gumply": "Gumply Sync"
     },
     "badge_one": "{{count}} conflicting copy",
     "badge_few": "{{count}} conflicting copies",
