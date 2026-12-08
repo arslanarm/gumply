@@ -47,13 +47,21 @@ function idsOf(items: readonly unknown[]): string[] {
   return ids;
 }
 
-/** Merge one id-keyed list (nodes or edges); null on a real conflict. */
-function mergeById(base: readonly unknown[], local: readonly unknown[], remote: readonly unknown[]): unknown[] | null {
+/**
+ * Merge one id-keyed list (nodes or edges); null on a real conflict. For nodes,
+ * array order is the z-order, so a reorder by only one side is taken from it.
+ */
+function mergeById(
+  base: readonly unknown[],
+  local: readonly unknown[],
+  remote: readonly unknown[],
+  orderMatters: boolean,
+): unknown[] | null {
   const baseIds = idsOf(base);
   const localIds = idsOf(local);
   const remoteIds = idsOf(remote);
   const seen = new Set(baseIds);
-  const out: unknown[] = [];
+  const merged = new Map<string, unknown>();
 
   for (const id of baseIds) {
     const b = byId(base, id);
@@ -61,19 +69,19 @@ function mergeById(base: readonly unknown[], local: readonly unknown[], remote: 
     const r = byId(remote, id);
     const lSame = deepEqual(l, b);
     const rSame = deepEqual(r, b);
-    if (lSame && rSame) out.push(b);
+    if (lSame && rSame) merged.set(id, b);
     else if (lSame) {
-      if (r !== undefined) out.push(r);
+      if (r !== undefined) merged.set(id, r);
     } else if (rSame) {
-      if (l !== undefined) out.push(l);
+      if (l !== undefined) merged.set(id, l);
     } else if (l === undefined || r === undefined) {
       // Deleted on one side and changed on the other: no safe merge.
       return null;
-    } else if (deepEqual(l, r)) out.push(l);
+    } else if (deepEqual(l, r)) merged.set(id, l);
     else return null;
   }
 
-  // Additions: local order first, then remote-only ones in remote order.
+  const added: string[] = [];
   for (const source of [localIds, remoteIds]) {
     for (const id of source) {
       if (seen.has(id)) continue;
@@ -81,10 +89,26 @@ function mergeById(base: readonly unknown[], local: readonly unknown[], remote: 
       const l = byId(local, id);
       const r = byId(remote, id);
       if (l !== undefined && r !== undefined && !deepEqual(l, r)) return null;
-      out.push(l ?? r);
+      merged.set(id, l ?? r);
+      added.push(id);
     }
   }
-  return out;
+
+  let order = baseIds.filter((id) => merged.has(id));
+  if (orderMatters) {
+    const common = baseIds.filter((id) => localIds.includes(id) && remoteIds.includes(id));
+    const orderB = baseIds.filter((id) => common.includes(id));
+    const orderL = localIds.filter((id) => common.includes(id));
+    const orderR = remoteIds.filter((id) => common.includes(id));
+    const lSame = orderL.join("\u0000") === orderB.join("\u0000");
+    const rSame = orderR.join("\u0000") === orderB.join("\u0000");
+    if (lSame && rSame) order = orderB;
+    else if (lSame) order = orderR;
+    else if (rSame) order = orderL;
+    else if (orderL.join("\u0000") === orderR.join("\u0000")) order = orderL;
+    else return null;
+  }
+  return [...order, ...added].map((id) => merged.get(id));
 }
 
 /** Merge the board's other top-level keys, one JSON value at a time. */
@@ -119,16 +143,21 @@ function mergeTopLevel(base: JsonObject, local: JsonObject, remote: JsonObject):
   return out;
 }
 
-function mergeBoards(baseRaw: string, localRaw: string, remoteRaw: string): string | null {
+/** The text merge, for property tests; `null` on a conflict. */
+export function mergeBoards(baseRaw: string, localRaw: string, remoteRaw: string): string | null {
   const base = parseBoard(baseRaw);
   const local = parseBoard(localRaw);
   const remote = parseBoard(remoteRaw);
   if (!base || !local || !remote) return null;
   const top = mergeTopLevel(base, local, remote);
   if (!top) return null;
-  const nodes = mergeById(base.nodes, local.nodes, remote.nodes);
-  const edges = mergeById(base.edges, local.edges, remote.edges);
+  const nodes = mergeById(base.nodes, local.nodes, remote.nodes, true);
+  const edges = mergeById(base.edges, local.edges, remote.edges, false);
   if (!nodes || !edges) return null;
+  const nodeIds = new Set(nodes.map((node) => (node as { id: string }).id));
+  for (const edge of edges as Array<{ fromNode?: string; toNode?: string }>) {
+    if (!nodeIds.has(edge.fromNode ?? "") || !nodeIds.has(edge.toNode ?? "")) return null;
+  }
   const merged = { ...top, nodes, edges } as CanvasBoard;
   const patched = patchCanvasFile(baseRaw, base, merged);
   if (patched !== null) return patched;

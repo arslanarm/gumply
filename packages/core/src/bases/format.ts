@@ -316,7 +316,7 @@ export function updateBaseSource(source: string, next: BaseConfig): string {
  * touch come from `source`; only the changed lines are printed ones.
  * `before` is `source` as printed, `after` the edited document as printed.
  */
-function spliceLines(source: string, before: string, after: string): string {
+export function spliceLines(source: string, before: string, after: string): string {
   const sourceLines = source.replace(/\r\n/g, "\n").split("\n");
   const beforeLines = before.split("\n");
   const afterLines = after.split("\n");

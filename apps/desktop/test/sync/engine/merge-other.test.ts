@@ -1,8 +1,12 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { parseCanvas, serializeCanvas } from "@gumply/core";
+import { parseCanvas, parsePageInk, serializeCanvas, serializePageInk } from "@gumply/core";
 import { mergeByKind } from "../../../src/sync/engine/merge-by-kind.js";
+import { mergeBoards } from "../../../src/sync/engine/merge-board.js";
+import { mergeBaseText } from "../../../src/sync/engine/merge-base.js";
+import { mergeInkText } from "../../../src/sync/engine/merge-ink.js";
+import { mergeSettingsText } from "../../../src/sync/engine/merge-settings.js";
 import type { FileKind } from "../../../src/sync/engine/types.js";
 
 const enc = new TextEncoder();
@@ -54,6 +58,85 @@ describe("merge properties on the fixture corpus", () => {
     });
   }
 
+  it("the inner text merges have the same two properties (shortcuts off)", () => {
+    const t = (value: Uint8Array) => text(value);
+    const appBoard = (value: string) => serializeCanvas(parseCanvas(value));
+    const appInk = (value: string) => serializePageInk(parsePageInk(JSON.parse(value) as unknown));
+    const appJson = (value: string) => JSON.stringify(JSON.parse(value), null, 2) + "\n";
+    const appDismissed = (value: string) => {
+      const data = JSON.parse(value) as { notACopy?: string[] };
+      return JSON.stringify({ ...data, notACopy: [...new Set(data.notACopy ?? [])].sort() }, null, 2) + "\n";
+    };
+    const appDemo = (value: string) => JSON.stringify(JSON.parse(value), null, 2);
+
+    const cases: Array<{ kind: FileKind; base: string; other: string; expected: (value: string) => string; run: (local: string, remote: string) => string | null }> = [
+      {
+        kind: "board",
+        base: text(CANVAS[0]!),
+        other: text(CANVAS[0]!).replace('"text":"# Goals', '"text":"# Inner Goals'),
+        expected: appBoard,
+        run: (local, remote) => mergeBoards(t(CANVAS[0]!), local, remote),
+      },
+      {
+        kind: "base",
+        base: "a: 1\nb: 2\n",
+        other: "a: 2\nb: 2\n",
+        expected: (value) => value,
+        run: (local, remote) => mergeBaseText("a: 1\nb: 2\n", local, remote),
+      },
+      {
+        kind: "ink",
+        base: text(fixture("ink-a.json")),
+        other: text(fixture("ink-b.json")),
+        expected: appInk,
+        run: (local, remote) => mergeInkText(t(fixture("ink-a.json")), local, remote),
+      },
+      {
+        kind: "settings",
+        base: text(fixture("graph-a.json")),
+        other: text(fixture("graph-b.json")),
+        expected: appJson,
+        run: (local, remote) => mergeSettingsText(".gumply/graph.json", t(fixture("graph-a.json")), local, remote),
+      },
+      {
+        kind: "settings",
+        base: text(fixture("types-a.json")),
+        other: text(fixture("types-b.json")),
+        expected: appJson,
+        run: (local, remote) => mergeSettingsText(".gumply/types.json", t(fixture("types-a.json")), local, remote),
+      },
+      {
+        kind: "settings",
+        base: '{\n  "notACopy": [\n    "Page (copy).md"\n  ]\n}\n',
+        other: '{\n  "notACopy": [\n    "Page (copy).md",\n    "Other (copy).md"\n  ]\n}\n',
+        expected: appDismissed,
+        run: (local, remote) =>
+          mergeSettingsText(".gumply/sync-dismissed.json", '{\n  "notACopy": [\n    "Page (copy).md"\n  ]\n}\n', local, remote),
+      },
+      {
+        kind: "settings",
+        base: text(fixture("rename-a.json")),
+        other: text(fixture("rename-b.json")),
+        expected: appJson,
+        run: (local, remote) => mergeSettingsText(".gumply/rename-pending.json", t(fixture("rename-a.json")), local, remote),
+      },
+      {
+        kind: "settings",
+        base: text(fixture("demo-a.json")),
+        other: text(fixture("demo-b.json")),
+        expected: appDemo,
+        run: (local, remote) => mergeSettingsText(".gumply/demo-seeded.json", t(fixture("demo-a.json")), local, remote),
+      },
+    ];
+    for (const item of cases) {
+      const expected = item.expected(item.other);
+      const left = item.run(item.base, item.other);
+      expect(left, `${item.kind} left`).toBe(expected);
+      const right = item.run(item.other, item.base);
+      expect(right, `${item.kind} right`).toBe(expected);
+    }
+  });
+
   it("page delegates to E3 and file/obsidian never merge", () => {
     const page = mergeByKind("page", B("# A\n"), B("# A\n"), B("# B\n"));
     expect(page.ok).toBe(true);
@@ -99,6 +182,23 @@ describe("board merge", () => {
     expect(board.nodes.map((node) => node.id)).toEqual(["n1", "n3"]);
     // A structural change takes the app's own save path (`serializeCanvas`).
     expect(text(result.bytes)).toBe(serializeCanvas(board));
+  });
+
+  it("takes the z-order from the one side that reordered while the other edited", () => {
+    const node = (id: string, text: string) => `{"id":"${id}","type":"text","text":"${text}","x":0,"y":0,"width":100,"height":100}`;
+    const local = `{\n\t"nodes": [\n\t\t${node("n2", "keep")},\n\t\t${node("n1", "base")}\n\t],\n\t"edges": []\n}`;
+    const remote = base.replace('"text":"base"', '"text":"remote"');
+    const result = mergeByKind("board", B(base), B(local), B(remote));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(parseCanvas(text(result.bytes)).nodes.map((item) => item.id)).toEqual(["n2", "n1"]);
+    expect(parseCanvas(text(result.bytes)).nodes[1]).toMatchObject({ text: "remote" });
+  });
+
+  it("fails when a merged edge points at a node deleted on the other side", () => {
+    const local = "{\n\t\"nodes\": [\n\t\t{\"id\":\"n1\",\"type\":\"text\",\"text\":\"base\",\"x\":0,\"y\":0,\"width\":100,\"height\":100}\n\t],\n\t\"edges\": []\n}";
+    const remote = base.replace('"edges": [', '"edges": [\n\t\t{"id":"e2","fromNode":"n1","toNode":"n2"},');
+    expect(mergeByKind("board", B(base), B(local), B(remote))).toEqual({ ok: false });
   });
 
   it("fails when the same id changed on both sides", () => {
@@ -147,6 +247,28 @@ describe("base merge", () => {
     expect(out).toContain("shout: 'x'");
   });
 
+  it("keeps a comment added above a later key while the other side edits another key", () => {
+    const base = "a: 1\nb: 2\nc: 3\n";
+    const local = "a: 1\n# note b\nb: 2\nc: 3\n";
+    const remote = "a: 1\nb: 2\nc: 30\n";
+    const result = mergeByKind("base", B(base), B(local), B(remote));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(text(result.bytes)).toContain("# note b");
+    expect(text(result.bytes)).toContain("c: 30");
+  });
+
+  it("keeps a header comment edited on one side while the other edits a key", () => {
+    const base = "# old header\na: 1\nb: 2\n";
+    const local = "# new header\na: 1\nb: 2\n";
+    const remote = "# old header\na: 1\nb: 20\n";
+    const result = mergeByKind("base", B(base), B(local), B(remote));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(text(result.bytes)).toContain("# new header");
+    expect(text(result.bytes)).toContain("b: 20");
+  });
+
   it("fails when the same top-level node changed on both sides", () => {
     const local = base.replace('file.inFolder("Projects")', 'file.inFolder("Archive")');
     const remote = base.replace('file.inFolder("Projects")', 'file.inFolder("Other")');
@@ -157,16 +279,26 @@ describe("base merge", () => {
 describe("ink merge", () => {
   const base = fixture("ink-a.json");
 
-  it("merges a stroke change and an addition, taking the higher version", () => {
+  it("merges a stroke change and an addition", () => {
     const local = B(text(base).replace('"id": "s1", "width": 2', '"id": "s1", "width": 5'));
     const remote = fixture("ink-b.json");
     const result = mergeByKind("ink", base, local, remote);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const out = JSON.parse(text(result.bytes)) as { version: number; strokes: Array<{ id: string; width?: number }> };
-    expect(out.version).toBe(2);
+    expect(out.version).toBe(1);
     expect(out.strokes.find((stroke) => stroke.id === "s1")?.width).toBe(5);
     expect(out.strokes.find((stroke) => stroke.id === "s3")).toBeTruthy();
+  });
+
+  it("fails closed on a duplicate stroke id", () => {
+    const duplicate = B(text(base).replace('{ "id": "s2"', '{ "id": "s1"'));
+    expect(mergeByKind("ink", base, base, duplicate)).toEqual({ ok: false });
+  });
+
+  it("fails closed on ink newer than this app writes", () => {
+    const newer = B(text(base).replace('"version": 1', '"version": 2'));
+    expect(mergeByKind("ink", base, base, newer)).toEqual({ ok: false });
   });
 
   it("keeps a stroke deleted on one side and changed on the other", () => {
@@ -189,7 +321,10 @@ describe("ink merge", () => {
     if (!result.ok) return;
     const strokes = JSON.parse(text(result.bytes)).strokes as Array<{ id: string; width: number }>;
     expect(strokes.find((stroke) => stroke.id === "s1")?.width).toBe(8);
-    expect(strokes.find((stroke) => stroke.id === "s1-local")?.width).toBe(5);
+    const kept = strokes.find((stroke) => /^s1~[0-9a-f]{8}$/.test(stroke.id));
+    expect(kept?.width).toBe(5);
+    const again = mergeByKind("ink", base, local, remote);
+    expect(again.ok && text(again.bytes)).toBe(text(result.bytes));
   });
 });
 
@@ -239,6 +374,30 @@ describe("settings merge", () => {
     const changedLocal = B(text(base).replace('"oldTitle": "Old"', '"oldTitle": "L"'));
     const changedRemote = B(text(base).replace('"oldTitle": "Old"', '"oldTitle": "R"'));
     expect(mergeByKind("settings", base, changedLocal, changedRemote, ".gumply/rename-pending.json")).toEqual({ ok: false });
+  });
+
+  it("takes graph group order from the one side that reordered", () => {
+    const groups = [
+      { query: "tag:#home", color: "#52a052" },
+      { query: "path:Projects", color: "#5252e0" },
+    ];
+    const base = B(JSON.stringify({ groups, filters: { search: "" } }, null, 2) + "\n");
+    const local = B(JSON.stringify({ groups: [...groups].reverse(), filters: { search: "" } }, null, 2) + "\n");
+    const remote = B(JSON.stringify({ groups, filters: { search: "remote" } }, null, 2) + "\n");
+    const result = mergeByKind("settings", base, local, remote, ".gumply/graph.json");
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const out = JSON.parse(text(result.bytes)) as { groups: Array<{ query: string }>; filters: { search: string } };
+    expect(out.groups.map((group) => group.query)).toEqual(["path:Projects", "tag:#home"]);
+    expect(out.filters.search).toBe("remote");
+  });
+
+  it("fails closed on an id-keyed settings list with a missing or duplicate id", () => {
+    const rename = fixture("rename-a.json");
+    const missing = B(text(rename).replace('"instance": "device-a"', '"instanceX": "device-a"'));
+    expect(mergeByKind("settings", rename, rename, missing, ".gumply/rename-pending.json")).toEqual({ ok: false });
+    const duplicate = B(text(rename).replace('"oldId": "a"', '"oldId": "a"').replace('"instance": "device-a"', '"instance": "device-a"').replace('"renames": [', '"renames": [\n    {"oldId":"a","newId":"b","oldTitle":"O","newTitle":"N","instance":"device-a","startedAt":"x"},'));
+    expect(mergeByKind("settings", rename, rename, duplicate, ".gumply/rename-pending.json")).toEqual({ ok: false });
   });
 
   it("fails closed for an unknown settings file or a shape mismatch", () => {

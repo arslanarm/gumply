@@ -1,11 +1,13 @@
 /**
- * Base merge (`spec/sync-manifest` §7.3, `base` row): YAML nodes by top-level
- * key, through the `yaml` Document API the app's node-level writer uses
+ * Base merge (`spec/sync-manifest` §7.3, `base` row): YAML top-level nodes,
+ * through the `yaml` Document API the app's node-level writer uses
  * (`packages/core/src/bases/format.ts`). A changed node is taken whole from the
- * side that changed it, so its comments and unknown keys travel with it; a key
- * changed on both sides fails. Pure.
+ * side that changed it, so its key/value comments and unknown keys travel with
+ * it; a node changed on both sides fails. The result is written with core's
+ * `spliceLines`, so untouched lines of B stay byte-identical. Pure.
  */
 import { isMap, parseDocument, stringify, type Node } from "yaml";
+import { spliceLines } from "@gumply/core";
 import type { MergeResult } from "./merge-page.js";
 import { mergeText } from "./merge-support.js";
 
@@ -13,6 +15,7 @@ const YAML_OPTIONS = { prettyErrors: false, uniqueKeys: false } as const;
 const STRINGIFY_OPTIONS = { lineWidth: 0, minContentWidth: 0, flowCollectionPadding: false } as const;
 
 type Doc = ReturnType<typeof parseDocument>;
+type Pair = { key: Node; value: Node };
 
 function read(raw: string): Doc | null {
   const doc = parseDocument(raw, YAML_OPTIONS);
@@ -27,26 +30,13 @@ function ensureMap(doc: Doc): boolean {
   return isMap(doc.contents);
 }
 
-function nodeAt(doc: Doc, key: string): Node | undefined {
-  if (!isMap(doc.contents)) return undefined;
-  return doc.contents.get(key, true) as Node | undefined;
-}
-
-/**
- * A node's canonical text, comments included: a comment-only edit is a change
- * too, so it is never silently dropped by a merge.
- */
-function valueOf(node: Node | undefined): string | undefined {
-  return node === undefined ? undefined : stringify(node);
-}
-
 function pairKey(pair: unknown): string {
   return String(((pair as { key?: { value?: unknown } }).key?.value) ?? "");
 }
 
-function pairAt(doc: Doc, key: string): unknown {
+function pairAt(doc: Doc, key: string): Pair | undefined {
   if (!isMap(doc.contents)) return undefined;
-  return doc.contents.items.find((pair) => pairKey(pair) === key);
+  return doc.contents.items.find((pair) => pairKey(pair) === key) as Pair | undefined;
 }
 
 function removeKey(doc: Doc, key: string): void {
@@ -66,6 +56,69 @@ function putPair(result: Doc, key: string, source: Doc): boolean {
   return true;
 }
 
+type Comments = {
+  commentBefore?: string | null;
+  comment?: string | null;
+  spaceBefore?: boolean;
+};
+
+/**
+ * A pair's canonical text, comments included. The first key's `commentBefore`
+ * is the document header and is merged separately, not as part of that key.
+ */
+function pairValue(pair: Pair | undefined, first: boolean): string | undefined {
+  if (pair === undefined) return undefined;
+  const key = pair.key as Node & Comments;
+  const value = pair.value as Node & Comments;
+  return JSON.stringify({
+    key: (key as { value?: unknown }).value,
+    keyComment: key.comment ?? null,
+    keyBefore: first ? null : (key.commentBefore ?? null),
+    keySpace: first ? null : Boolean(key.spaceBefore),
+    value: stringify(value),
+    valueCommentBefore: value.commentBefore ?? null,
+    valueComment: value.comment ?? null,
+    valueSpace: Boolean(value.spaceBefore),
+  });
+}
+
+function firstKey(doc: Doc): Pair | undefined {
+  return isMap(doc.contents) ? (doc.contents.items[0] as Pair | undefined) : undefined;
+}
+
+function header(doc: Doc): string | null | undefined {
+  const first = firstKey(doc);
+  return first === undefined ? (doc as unknown as Comments).commentBefore : ((first.key as Node & Comments).commentBefore ?? null);
+}
+
+function setHeader(doc: Doc, value: string | null | undefined): void {
+  const first = firstKey(doc);
+  if (first !== undefined) (first.key as Node & Comments).commentBefore = value;
+}
+
+function choose(base: string | null | undefined, local: string | null | undefined, remote: string | null | undefined): { ok: boolean; value?: string | null } {
+  if (local === base && remote === base) return { ok: true, value: base };
+  if (local === base) return { ok: true, value: remote };
+  if (remote === base) return { ok: true, value: local };
+  if (local === remote) return { ok: true, value: local };
+  return { ok: false };
+}
+
+/** Three-way on a comment field; both sides changing it differently fails. */
+function mergeComment(
+  base: Doc,
+  local: Doc,
+  remote: Doc,
+  result: Doc,
+  get: (doc: Doc) => string | null | undefined,
+  set: (doc: Doc, value: string | null | undefined) => void,
+): boolean {
+  const picked = choose(get(base), get(local), get(remote));
+  if (!picked.ok) return false;
+  set(result, picked.value ?? null);
+  return true;
+}
+
 function mergeDocs(baseRaw: string, base: Doc, local: Doc, remote: Doc): string | null {
   const result = parseDocument(base.toString(STRINGIFY_OPTIONS), YAML_OPTIONS);
   if (result.errors.length || !ensureMap(result)) return null;
@@ -73,21 +126,20 @@ function mergeDocs(baseRaw: string, base: Doc, local: Doc, remote: Doc): string 
   for (const doc of [base, local, remote]) {
     if (!isMap(doc.contents)) continue;
     for (const pair of doc.contents.items) {
-      const key = String((pair.key as { value?: unknown } | null)?.value ?? pair.key);
+      const key = pairKey(pair);
       if (!keys.includes(key)) keys.push(key);
     }
   }
+  const firstKeyName = keys[0];
 
   for (const key of keys) {
-    const b = nodeAt(base, key);
-    const l = nodeAt(local, key);
-    const r = nodeAt(remote, key);
-    const bv = valueOf(b);
-    const lv = valueOf(l);
-    const rv = valueOf(r);
-    const bSet = b !== undefined;
-    const lSet = l !== undefined;
-    const rSet = r !== undefined;
+    const first = key === firstKeyName;
+    const bv = pairValue(pairAt(base, key), first);
+    const lv = pairValue(pairAt(local, key), first);
+    const rv = pairValue(pairAt(remote, key), first);
+    const bSet = bv !== undefined;
+    const lSet = lv !== undefined;
+    const rSet = rv !== undefined;
     if (!bSet) {
       if (lSet && rSet && lv !== rv) return null;
       if (lSet) {
@@ -116,61 +168,54 @@ function mergeDocs(baseRaw: string, base: Doc, local: Doc, remote: Doc): string 
     }
   }
 
+  const comments: Array<{
+    get: (doc: Doc) => string | null | undefined;
+    set: (doc: Doc, value: string | null | undefined) => void;
+  }> = [
+    { get: header, set: setHeader },
+    {
+      get: (doc) => (doc as unknown as Comments).commentBefore,
+      set: (doc, value) => {
+        (doc as unknown as Comments).commentBefore = value ?? null;
+      },
+    },
+    {
+      get: (doc) => doc.comment,
+      set: (doc, value) => {
+        doc.comment = value ?? null;
+      },
+    },
+    {
+      get: (doc) => (isMap(doc.contents) ? ((doc.contents as unknown as Comments).commentBefore ?? null) : null),
+      set: (doc, value) => {
+        if (isMap(doc.contents)) (doc.contents as unknown as Comments).commentBefore = value ?? null;
+      },
+    },
+    {
+      get: (doc) => (isMap(doc.contents) ? ((doc.contents as unknown as Comments).comment ?? null) : null),
+      set: (doc, value) => {
+        if (isMap(doc.contents)) (doc.contents as unknown as Comments).comment = value ?? null;
+      },
+    },
+  ];
+  for (const field of comments) if (!mergeComment(base, local, remote, result, field.get, field.set)) return null;
+
   const eol = baseRaw.includes("\r\n") ? "\r\n" : "\n";
-  const out = splicePrinted(base.toString(STRINGIFY_OPTIONS), result.toString(STRINGIFY_OPTIONS), baseRaw, eol);
-  if (out === null) return null;
+  const out = spliceLines(baseRaw, base.toString(STRINGIFY_OPTIONS), result.toString(STRINGIFY_OPTIONS)).replace(/\r?\n/g, eol);
   const check = parseDocument(out, YAML_OPTIONS);
   return check.errors.length === 0 ? out : null;
 }
 
-/**
- * The same line splice `updateBaseSource` uses (`packages/core/src/bases/format.ts`):
- * lines the edit didn't touch come from the base file byte for byte, only
- * changed lines are printed. Here a mismatch fails closed rather than falling
- * back to printed text, so an unchanged node never loses its quoting or layout.
- */
-function splicePrinted(before: string, after: string, source: string, eol: string): string | null {
-  const sourceLines = source.replace(/\r\n/g, "\n").split("\n");
-  const beforeLines = before.split("\n");
-  const afterLines = after.split("\n");
-  if (sourceLines.length !== beforeLines.length) return null;
-  const n = beforeLines.length;
-  const m = afterLines.length;
-  if (n * m > 4_000_000) return null;
-  const table = new Uint32Array((n + 1) * (m + 1));
-  for (let i = n - 1; i >= 0; i -= 1) {
-    for (let j = m - 1; j >= 0; j -= 1) {
-      table[i * (m + 1) + j] =
-        beforeLines[i] === afterLines[j]
-          ? table[(i + 1) * (m + 1) + j + 1]! + 1
-          : Math.max(table[(i + 1) * (m + 1) + j]!, table[i * (m + 1) + j + 1]!);
-    }
-  }
-  const out: string[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < n || j < m) {
-    if (i < n && j < m && beforeLines[i] === afterLines[j]) {
-      out.push(sourceLines[i]!);
-      i += 1;
-      j += 1;
-    } else if (j < m && (i >= n || table[i * (m + 1) + j + 1]! >= table[(i + 1) * (m + 1) + j]!)) {
-      out.push(afterLines[j]!);
-      j += 1;
-    } else {
-      i += 1;
-    }
-  }
-  return out.join("\n").replace(/\r?\n/g, eol);
+/** The text merge, for property tests; `null` on a conflict or invalid YAML. */
+export function mergeBaseText(baseRaw: string, localRaw: string, remoteRaw: string): string | null {
+  const base = read(baseRaw);
+  const local = read(localRaw);
+  const remote = read(remoteRaw);
+  if (!base || !local || !remote) return null;
+  if (!ensureMap(base) || !ensureMap(local) || !ensureMap(remote)) return null;
+  return mergeDocs(baseRaw, base, local, remote);
 }
 
 export function mergeBase(base: Uint8Array, local: Uint8Array, remote: Uint8Array): MergeResult {
-  return mergeText(base, local, remote, (b, l, r) => {
-    const baseDoc = read(b);
-    const localDoc = read(l);
-    const remoteDoc = read(r);
-    if (!baseDoc || !localDoc || !remoteDoc) return null;
-    if (!ensureMap(baseDoc) || !ensureMap(localDoc) || !ensureMap(remoteDoc)) return null;
-    return mergeDocs(b, baseDoc, localDoc, remoteDoc);
-  });
+  return mergeText(base, local, remote, mergeBaseText);
 }

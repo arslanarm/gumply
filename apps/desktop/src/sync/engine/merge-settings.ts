@@ -54,13 +54,13 @@ function keysOf(...objects: JsonObject[]): string[] {
   return keys;
 }
 
-/** Every key by `pick`; null on a conflict. */
 function omit(object: JsonObject, keys: readonly string[]): JsonObject {
   const out: JsonObject = {};
   for (const [key, value] of Object.entries(object)) if (!keys.includes(key)) out[key] = value;
   return out;
 }
 
+/** Every key by `pick`; null on a conflict. */
 function mergeMap(base: JsonObject, local: JsonObject, remote: JsonObject): JsonObject | null {
   const out: JsonObject = {};
   for (const key of keysOf(base, local, remote)) {
@@ -71,21 +71,30 @@ function mergeMap(base: JsonObject, local: JsonObject, remote: JsonObject): Json
   return out;
 }
 
+/**
+ * Merge an id-keyed list. A missing or duplicate id is invalid input. When
+ * `ordered` (graph groups; first query wins), a reorder by one side is taken
+ * from that side, and two different reorders fail.
+ */
 function mergeByKey<T>(
   base: readonly T[],
   local: readonly T[],
   remote: readonly T[],
   idOf: (item: T) => string | null,
+  ordered = false,
 ): T[] | null {
   const ids: string[] = [];
   for (const list of [base, local, remote]) {
+    const seen = new Set<string>();
     for (const item of list) {
       const id = idOf(item);
-      if (id !== null && !ids.includes(id)) ids.push(id);
+      if (id === null || seen.has(id)) return null;
+      seen.add(id);
+      if (!ids.includes(id)) ids.push(id);
     }
   }
   const find = (list: readonly T[], id: string): T | undefined => list.find((item) => idOf(item) === id);
-  const out: T[] = [];
+  const merged = new Map<string, T>();
   for (const id of ids) {
     const b = find(base, id);
     const l = find(local, id);
@@ -93,27 +102,48 @@ function mergeByKey<T>(
     const lSame = deepEqual(l, b);
     const rSame = deepEqual(r, b);
     if (lSame && rSame) {
-      if (b !== undefined) out.push(b);
+      if (b !== undefined) merged.set(id, b);
     } else if (lSame) {
-      if (r !== undefined) out.push(r);
+      if (r !== undefined) merged.set(id, r);
     } else if (rSame) {
-      if (l !== undefined) out.push(l);
+      if (l !== undefined) merged.set(id, l);
     } else if (l === undefined || r === undefined) {
       return null;
     } else if (deepEqual(l, r)) {
-      out.push(l);
+      merged.set(id, l);
     } else {
       return null;
     }
   }
-  // Preserve base order; the loop above walks ids in base-then-local-then-remote order.
-  return out;
+  const baseIds = base.map((item) => idOf(item)!).filter((id) => merged.has(id));
+  let order = baseIds;
+  if (ordered) {
+    const localIds = local.map((item) => idOf(item)!);
+    const remoteIds = remote.map((item) => idOf(item)!);
+    const common = baseIds.filter((id) => localIds.includes(id) && remoteIds.includes(id));
+    const orderB = baseIds.filter((id) => common.includes(id));
+    const orderL = localIds.filter((id) => common.includes(id));
+    const orderR = remoteIds.filter((id) => common.includes(id));
+    const lSame = orderL.join("\u0000") === orderB.join("\u0000");
+    const rSame = orderR.join("\u0000") === orderB.join("\u0000");
+    if (lSame && rSame) order = orderB;
+    else if (lSame) order = orderR;
+    else if (rSame) order = orderL;
+    else if (orderL.join("\u0000") === orderR.join("\u0000")) order = orderL;
+    else return null;
+  }
+  const added = ids.filter((id) => !baseIds.includes(id));
+  return [...order, ...added].map((id) => merged.get(id)!).filter((item) => item !== undefined);
 }
 
 function mergeGroups(base: unknown, local: unknown, remote: unknown): unknown {
   if (!Array.isArray(base) || !Array.isArray(local) || !Array.isArray(remote)) return undefined;
-  const list = mergeByKey(base, local, remote, (group) =>
-    isObject(group) && typeof group.query === "string" ? group.query : null,
+  const list = mergeByKey(
+    base,
+    local,
+    remote,
+    (group) => (isObject(group) && typeof group.query === "string" ? group.query : null),
+    true,
   );
   return list ?? undefined;
 }
@@ -123,6 +153,8 @@ function mergeFilters(base: unknown, local: unknown, remote: unknown): unknown {
   return mergeMap(base, local, remote) ?? undefined;
 }
 
+/** Written by `writeGraphSettings` as `JSON.stringify(..., null, 2) + "\n"`
+ * (`apps/server/src/graph-settings.ts`). */
 function mergeGraph(base: JsonObject, local: JsonObject, remote: JsonObject): string | null {
   const out: JsonObject = {};
   for (const key of keysOf(base, local, remote)) {
@@ -153,6 +185,8 @@ function mergeGraph(base: JsonObject, local: JsonObject, remote: JsonObject): st
   return JSON.stringify(out, null, 2) + "\n";
 }
 
+/** A fresh `types.json` is written as pretty JSON plus a newline by
+ * `addMissingTypes` (`apps/server/src/properties.ts`); existing edits keep bytes. */
 function mergeTypes(base: JsonObject, local: JsonObject, remote: JsonObject): string | null {
   const out = mergeMap(base, local, remote);
   return out === null ? null : JSON.stringify(out, null, 2) + "\n";
@@ -162,6 +196,8 @@ function stringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
 
+/** `dismissPossibleCopy` writes `{ notACopy: sorted }` as pretty JSON plus a
+ * newline (`apps/server/src/vault-store.ts`), so the union is sorted too. */
 function mergeDismissed(base: JsonObject, local: JsonObject, remote: JsonObject): string | null {
   const merged = new Set([...stringList(base.notACopy), ...stringList(local.notACopy), ...stringList(remote.notACopy)]);
   const out = mergeMap(omit(base, ["notACopy"]), omit(local, ["notACopy"]), omit(remote, ["notACopy"]));
@@ -175,6 +211,8 @@ function renameKey(entry: unknown): string | null {
   return `${entry.oldId}\u0000${entry.instance}`;
 }
 
+/** `RenameJournal.update` writes `{ version, renames }` as pretty JSON plus a
+ * newline (`apps/server/src/rename-journal.ts`). */
 function mergeRenamePending(base: JsonObject, local: JsonObject, remote: JsonObject): string | null {
   const renames = mergeByKey(
     Array.isArray(base.renames) ? base.renames : [],
@@ -189,7 +227,8 @@ function mergeRenamePending(base: JsonObject, local: JsonObject, remote: JsonObj
   return JSON.stringify(out, null, 2) + "\n";
 }
 
-/** `demo-seeded.json`: either side; two different values keep R. */
+/** `demo-seeded.json`: either side; two different values keep R. `writeDemoMarker`
+ * writes pretty JSON without a trailing newline (`apps/server/src/vault-store.ts`). */
 function mergeDemoSeeded(base: JsonObject, local: JsonObject, remote: JsonObject): string {
   const keys = keysOf(base, local, remote);
   const out: JsonObject = {};
@@ -213,7 +252,7 @@ function mergeDemoSeeded(base: JsonObject, local: JsonObject, remote: JsonObject
       out[key] = local[key];
     }
   }
-  return JSON.stringify(out, null, 2) + "\n";
+  return JSON.stringify(out, null, 2);
 }
 
 type Shape = "graph" | "types" | "dismissed" | "rename" | "demo";
@@ -260,7 +299,7 @@ function matchesShape(shape: Shape, objects: JsonObject[]): boolean {
   }
 }
 
-function mergeSettingsText(shape: Shape, baseRaw: string, localRaw: string, remoteRaw: string): string | null {
+function mergeByShape(shape: Shape, baseRaw: string, localRaw: string, remoteRaw: string): string | null {
   const base = JSON.parse(baseRaw) as unknown;
   const local = JSON.parse(localRaw) as unknown;
   const remote = JSON.parse(remoteRaw) as unknown;
@@ -278,6 +317,48 @@ function mergeSettingsText(shape: Shape, baseRaw: string, localRaw: string, remo
     case "demo":
       return mergeDemoSeeded(base, local, remote);
   }
+}
+
+/** S1: any id-keyed list in the file must have an id on every item and no duplicates. */
+function validLists(shape: Shape, object: JsonObject): boolean {
+  if (shape === "rename" && object.renames !== undefined) {
+    if (!Array.isArray(object.renames)) return false;
+    const seen = new Set<string>();
+    for (const entry of object.renames) {
+      const key = renameKey(entry);
+      if (key === null || seen.has(key)) return false;
+      seen.add(key);
+    }
+  }
+  if (shape === "graph" && object.groups !== undefined) {
+    if (!Array.isArray(object.groups)) return false;
+    const seen = new Set<string>();
+    for (const group of object.groups) {
+      if (!isObject(group) || typeof group.query !== "string" || seen.has(group.query)) return false;
+      seen.add(group.query);
+    }
+  }
+  return true;
+}
+
+/** The text merge, for property tests; path decides the shape. */
+export function mergeSettingsText(path: string, baseRaw: string, localRaw: string, remoteRaw: string): string | null {
+  const shape = shapeOfPath(path);
+  if (shape === null) return null;
+  let base: unknown;
+  let local: unknown;
+  let remote: unknown;
+  try {
+    base = JSON.parse(baseRaw) as unknown;
+    local = JSON.parse(localRaw) as unknown;
+    remote = JSON.parse(remoteRaw) as unknown;
+  } catch {
+    return null;
+  }
+  if (!isObject(base) || !isObject(local) || !isObject(remote)) return null;
+  if (!matchesShape(shape, [base, local, remote])) return null;
+  if (![base, local, remote].every((object) => validLists(shape, object))) return null;
+  return mergeByShape(shape, baseRaw, localRaw, remoteRaw);
 }
 
 export function mergeSettings(
@@ -303,5 +384,6 @@ export function mergeSettings(
     }
   }
   if (!matchesShape(shape, objects)) return { ok: false };
-  return mergeText(base, local, remote, (b, l, r) => mergeSettingsText(shape, b, l, r));
+  if (!objects.every((object) => validLists(shape, object))) return { ok: false };
+  return mergeText(base, local, remote, (b, l, r) => mergeByShape(shape, b, l, r));
 }
