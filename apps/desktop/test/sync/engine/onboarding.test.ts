@@ -130,12 +130,27 @@ describe("E10b: first device and linking", () => {
     })).rejects.toThrow("lost ack");
     const commits = await db.query<{ count: string }>("select count(*)::text as count from vault_commits where vault_id = $1", [vaultId]);
     expect(commits.rows[0]!.count).toBe("1");
-    await startFirstDevice({
-      syncDir: join(dir, "A", "appdata"), root: a.root, remote: remote(), store: a.store, accountId, account,
-      author: { account: accountId, device: deviceId, deviceName: "A" }, vaultId, vaultKey,
+    const bindingFile = JSON.parse(await readFile(join(dir, "A", "appdata", "vaults.json"), "utf8")) as { bindings: Array<{ bindingId: string; pending?: boolean }> };
+    const binding = bindingFile.bindings[0]!;
+    expect(binding.pending).toBe(true);
+    const resumes = new VaultSync({
+      root: a.root,
+      bindingDir: join(dir, "A", "appdata", binding.bindingId),
+      syncDir: join(dir, "A", "appdata"),
+      bindingId: binding.bindingId,
+      vaultId,
+      remote: remote(),
+      store: a.store,
+      vaultKey,
+      keysByEpoch: new Map([[1, vaultKey]]),
+      epoch: 1,
+      author: { account: accountId, device: deviceId, deviceName: "A" },
     });
+    await resumes.run();
     const after = await db.query<{ count: string }>("select count(*)::text as count from vault_commits where vault_id = $1", [vaultId]);
     expect(after.rows[0]!.count).toBe("1");
+    const cleared = JSON.parse(await readFile(join(dir, "A", "appdata", "vaults.json"), "utf8")) as { bindings: Array<{ pending?: boolean }> };
+    expect(cleared.bindings[0]!.pending).toBe(false);
   });
 
   it("reuses the epoch-1 key and wrapping after a crashed first upload", async () => {
@@ -188,6 +203,48 @@ describe("E10b: first device and linking", () => {
     const frame = new Uint8Array(Buffer.from(listed.commits[0]!.frame, "base64"));
     const plain = await decryptCommit({ vaultKey: retry.vaultKey, vaultId, epoch: 1, seq: listed.commits[0]!.seq, frame, plaintext: new Uint8Array() });
     expect(JSON.parse(Buffer.from(plain).toString("utf8")).changes.length).toBeGreaterThan(0);
+  });
+
+  it("refuses to retry without getWrapping and leaves the wrapping unchanged", async () => {
+    const account = await generateAccountKeyPair();
+    const a = await vault("A", { "p0.md": "zero\n" });
+    const wrappings = new Map<string, Uint8Array>();
+    const base = {
+      ...remote(),
+      putWrapping: async (vaultId: string, epoch: number, blob: Uint8Array) => {
+        wrappings.set(`${vaultId}:${epoch}`, blob);
+      },
+      getWrapping: async (vaultId: string, epoch: number) => wrappings.get(`${vaultId}:${epoch}`) ?? null,
+    };
+    let vaultId = "";
+    let crashed = false;
+    const crashing = {
+      ...base,
+      createVault: async () => {
+        vaultId = await base.createVault!();
+        return vaultId;
+      },
+      postCommit: async (...args: Parameters<NonNullable<typeof base.postCommit>>) => {
+        const result = await base.postCommit(...args);
+        if (!crashed) {
+          crashed = true;
+          throw new Error("lost ack");
+        }
+        return result;
+      },
+    };
+    await expect(startFirstDevice({
+      syncDir: join(dir, "A", "appdata"), root: a.root, remote: crashing, store: a.store, accountId, account,
+      author: { account: accountId, device: deviceId, deviceName: "A" },
+    })).rejects.toThrow("lost ack");
+    const before = wrappings.get(`${vaultId}:1`)!;
+    const { getWrapping: _drop, ...noRead } = base;
+    void _drop;
+    await expect(startFirstDevice({
+      syncDir: join(dir, "A", "appdata"), root: a.root, remote: noRead as typeof base, store: a.store, accountId, account,
+      author: { account: accountId, device: deviceId, deviceName: "A" },
+    })).rejects.toThrow("no_wrapping_read");
+    expect(Array.from(wrappings.get(`${vaultId}:1`)!)).toEqual(Array.from(before));
   });
 
   it("refuses a BLOCK folder-sync marker", async () => {
@@ -275,6 +332,8 @@ describe("E10b: first device and linking", () => {
     const resumes = new VaultSync({
       root: b.root,
       bindingDir: join(dir, "B", "appdata", binding.bindingId),
+      syncDir: join(dir, "B", "appdata"),
+      bindingId: binding.bindingId,
       vaultId: first.binding.vaultId,
       remote: remote(),
       store: b.store,
@@ -287,6 +346,8 @@ describe("E10b: first device and linking", () => {
     const names = await readdir(b.root);
     expect(names.filter((name) => name.includes("Gumply sync conflict"))).toHaveLength(1);
     expect(names).toContain("p1.md");
+    const cleared = JSON.parse(await readFile(join(dir, "B", "appdata", "vaults.json"), "utf8")) as { bindings: Array<{ pending?: boolean }> };
+    expect(cleared.bindings.find((item) => item.pending === true)).toBeUndefined();
   });
 
   it("links a mixed folder without overwriting and converges both ways", async () => {

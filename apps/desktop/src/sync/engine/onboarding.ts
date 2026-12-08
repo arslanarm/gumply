@@ -159,6 +159,11 @@ export interface FirstDeviceParams {
 
 export interface FirstDeviceResult {
   binding: Binding;
+  /**
+   * The caller MUST store this key in the device's keys store. The retry path
+   * can recover it by unwrapping the server's epoch-1 wrapping, but that is the
+   * only other copy.
+   */
   vaultKey: Uint8Array;
   epoch: number;
   /** A tripped brake: the caller must review it; nothing can be assumed applied. */
@@ -172,14 +177,19 @@ export async function startFirstDevice(params: FirstDeviceParams): Promise<First
   const existing = bindings.find((binding) => binding.localFolder === resolve(params.root));
   if (existing && !existing.pending) throw new EngineError("folder_already_linked");
   const remote = params.remote;
-  const vaultId = params.vaultId ?? existing?.vaultId ?? (await readPendingVault(params.syncDir, params.root)) ?? (remote.createVault ? await remote.createVault() : null);
+  const pendingVaultId = await readPendingVault(params.syncDir, params.root);
+  const isRetry = Boolean(params.vaultId || existing?.pending || pendingVaultId);
+  const vaultId = params.vaultId ?? existing?.vaultId ?? pendingVaultId ?? (remote.createVault ? await remote.createVault() : null);
   if (!vaultId) throw new EngineError("no_vault_create");
   if (!params.vaultId && !existing) await writePendingVault(params.syncDir, params.root, vaultId);
   const epoch = params.epoch ?? 1;
   if (!remote.putWrapping) throw new EngineError("no_wrapping");
   const publicKey = await exportAccountPublicKey(params.account);
   let vaultKey = params.vaultKey;
-  if (!vaultKey && remote.getWrapping) {
+  if (!vaultKey && isRetry) {
+    // A retry must never replace the wrapping with a fresh key: every object
+    // from the first attempt is encrypted under the server's existing one.
+    if (!remote.getWrapping) throw new EngineError("no_wrapping_read");
     const existingWrapping = await remote.getWrapping(vaultId, epoch);
     if (existingWrapping) {
       vaultKey = await unwrapVaultKey({
@@ -207,6 +217,8 @@ export async function startFirstDevice(params: FirstDeviceParams): Promise<First
   const loop = new VaultSync({
     root: params.root,
     bindingDir,
+    syncDir: params.syncDir,
+    bindingId: binding.bindingId,
     vaultId,
     remote,
     store: params.store,

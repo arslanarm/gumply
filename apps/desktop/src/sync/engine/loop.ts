@@ -55,6 +55,9 @@ export interface LoopParams {
   snapshotEveryBytes?: number;
   /** Test seam (and an OS-specific reader): path → exact bytes. */
   readFile?: (path: string) => Promise<Uint8Array>;
+  /** When set, a successful round clears this binding's pending flag. */
+  syncDir?: string;
+  bindingId?: string;
 }
 
 export interface RoundOutcome {
@@ -117,6 +120,24 @@ export async function loadState(bindingDir: string): Promise<SyncState> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyState();
     throw error;
+  }
+}
+
+async function clearBindingPending(params: LoopParams): Promise<void> {
+  if (!params.syncDir || !params.bindingId) return;
+  const file = join(params.syncDir, "vaults.json");
+  try {
+    const data = JSON.parse(await readFile(file, "utf8")) as { v?: unknown; bindings?: Array<Record<string, unknown>> };
+    if (data.v !== 1 || !Array.isArray(data.bindings)) return;
+    let changed = false;
+    const bindings = data.bindings.map((binding) => {
+      if (binding.bindingId !== params.bindingId || binding.pending !== true) return binding;
+      changed = true;
+      return { ...binding, pending: false };
+    });
+    if (changed) await fsyncWrite(file, JSON.stringify({ v: 1, bindings }));
+  } catch {
+    // no bindings file (unit tests) or unreadable: nothing to clear
   }
 }
 
@@ -750,6 +771,7 @@ export class VaultSync {
     state = { ...state, status: "running", commitsSinceSnapshot: wroteSnapshot ? 0 : commitsSince, commitBytesSinceSnapshot: wroteSnapshot ? 0 : bytesSince, longAbsent: pulled.longAbsent };
     if (pulled.longAbsent) state.longAbsent = true;
     await saveState(params.bindingDir, state);
+    await clearBindingPending(params);
     return { applied, notes, conflictCopies, backups, tooLarge: [...new Set([...scan.tooLarge, ...result.tooLarge])], uploaded: result.commits, seq: result.seq, longAbsent: pulled.longAbsent, paused: false, drained: false };
   }
 }
