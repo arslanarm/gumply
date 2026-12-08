@@ -62,10 +62,11 @@ describe("manifest fold", () => {
     expect(snapshotOf(emptyManifest(), 1, null).files).toEqual([]);
   });
 
-  it("rejects an unknown file on move/remove and a bad snapshot", () => {
+  it("rejects an unknown file on move, treats remove as idempotent, and rejects a bad snapshot", () => {
     expect(() => applyCommit(emptyManifest(), commit(1, null, [{ op: "move", fileId: "nope", path: "x.md" }]))).toThrow(
       /unknown_file/,
     );
+    expect(applyCommit(emptyManifest(), commit(1, null, [{ op: "remove", fileId: "already-gone" }])).files.size).toBe(0);
     expect(() => decodeSnapshot(new TextEncoder().encode("not deflate"))).toThrow(/bad_snapshot/);
     const bad = encodeSnapshot({ v: 1, seq: 1, prev: null, files: [entry("f1", "A.md", "h1")], folders: [] });
     const tampered = bad.slice();

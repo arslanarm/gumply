@@ -158,10 +158,10 @@ describe("per-file decisions", () => {
     expect(
       decide({ fileId: "f1", base: base("b", ".trash/t/A.md"), local: local("b", ".trash/t/A.md"), remote: null }),
     ).toEqual([{ action: "apply-delete", remote: null }]);
-    // Local permanent delete (L absent, B in Trash) spreads as a remove.
+    // L absent + R absent: the id is already gone; nothing to remove.
     expect(
       decide({ fileId: "f1", base: base("b", ".trash/t/A.md"), local: null, remote: null }),
-    ).toEqual([{ action: "upload-remove", fileId: "f1" }]);
+    ).toEqual([]);
     expect(
       decide({ fileId: "f1", base: base("b", ".trash/t/A.md"), local: null, remote: remote("b", ".trash/t/A.md") }),
     ).toEqual([{ action: "upload-remove", fileId: "f1" }]);

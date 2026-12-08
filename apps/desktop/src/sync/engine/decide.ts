@@ -55,11 +55,9 @@ export function decide(input: DecideInput): Decision[] {
   if (!input.fileId) throw new EngineError("bad_file_id");
   const { base: b, local: l, remote: r } = input;
 
-  if (!l && !r) {
-    // Emptying the trash / Delete forever locally must spread as a remove.
-    if (b && isTrashPath(b.path)) return [{ action: "upload-remove", fileId: input.fileId }];
-    return [];
-  }
+  // Both absent: the manifest no longer has the id (another device already
+  // removed it); a remove here would name an unknown file and poison the log.
+  if (!l && !r) return [];
 
   // A file never synced before has no base: upload/download, never the
   // edit-beats-delete note.

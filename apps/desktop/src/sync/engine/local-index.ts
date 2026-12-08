@@ -8,7 +8,7 @@ export interface IndexRow {
   fileId: string;
   /** B's base path (manifest spelling, NFC). */
   path: string;
-  /** Local-disk spelling (NFD). */
+  /** Local-disk spelling as observed (NFC on Linux/Windows, NFD on macOS). */
   localPath: string;
   kind: FileKind;
   /** B: last agreed hash, or null for a new file. */

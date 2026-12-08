@@ -29,7 +29,8 @@ export function applyCommit(manifest: Manifest, commit: CommitPlaintext): Manife
         break;
       }
       case "remove": {
-        if (!next.files.delete(change.fileId)) throw new EngineError("unknown_file");
+        // Idempotent: one buggy commit must not stop every device's fold.
+        next.files.delete(change.fileId);
         break;
       }
       case "dir": {
