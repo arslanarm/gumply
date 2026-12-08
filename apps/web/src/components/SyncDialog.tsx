@@ -1,0 +1,342 @@
+/**
+ * Settings → Sync (C3, dev flag until phase 4): sign in, first-device setup,
+ * the one-time recovery words with a QR code and two-word confirmation, and
+ * Settings → Devices (list + revoke). The desktop controller exposes this over
+ * `/api/desktop/sync`; the browser build answers 404 and the dialog is hidden.
+ */
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import QRCode from "qrcode";
+import {
+  syncBridge,
+  syncCommand,
+  type SyncDevice,
+  type SyncRecovery,
+  type SyncSetupResult,
+  type SyncState,
+} from "../lib/sync-bridge.js";
+import { useT } from "../i18n/index.js";
+import { Icon } from "./Icon.js";
+import { useModal } from "../lib/modal.js";
+
+/** null in the browser and in non-dev desktop runs (no bridge). */
+export function useDesktopSync(desktop: boolean): [SyncState | null, (state: SyncState) => void, () => void] {
+  const [state, setState] = useState<SyncState | null>(null);
+  const refresh = useCallback(() => {
+    syncCommand<SyncState>("sync.state").then(setState, () => undefined);
+  }, []);
+  useEffect(() => {
+    if (!desktop) return;
+    const bridge = syncBridge();
+    if (!bridge) return;
+    let live = true;
+    const off = bridge.onState((next) => {
+      // Link states are consumed by the device-link screen, not this dialog.
+      if (live && next && typeof next === "object" && next.kind !== "link") setState(next);
+    });
+    syncCommand<SyncState>("sync.state").then(
+      (next) => {
+        if (live) setState(next);
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+      off();
+    };
+  }, [desktop]);
+  return [state, setState, refresh];
+}
+
+export function SyncDialog({
+  state,
+  onChange,
+  onClose,
+  onAddDevice,
+}: {
+  state: SyncState;
+  onChange: (state: SyncState) => void;
+  onClose: () => void;
+  /** C5: opens the shared DeviceLinkDialog for the new-device flow. */
+  onAddDevice?: () => void;
+}) {
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  useModal(modalRef);
+  const t = useT();
+  const id = useId();
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [recovery, setRecovery] = useState<SyncRecovery | null>(null);
+  const [qr, setQr] = useState<string | null>(null);
+  const [confirmWords, setConfirmWords] = useState<string[]>(["", ""]);
+  const [devices, setDevices] = useState<SyncDevice[] | null>(null);
+  const [revoking, setRevoking] = useState<string | null>(null);
+
+  useEffect(() => {
+    closeRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  const loadDevices = useCallback(() => {
+    syncCommand<SyncDevice[]>("sync.listDevices").then(
+      (list) => setDevices(list),
+      () => setDevices(null),
+    );
+  }, []);
+
+  useEffect(() => {
+    if (state.phase === "ready") loadDevices();
+  }, [state.phase, loadDevices]);
+
+  useEffect(() => {
+    if (!recovery) {
+      setQr(null);
+      return;
+    }
+    let live = true;
+    QRCode.toDataURL(recovery.words.join(" "), { margin: 1, width: 220 }).then(
+      (url) => {
+        if (live) setQr(url);
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [recovery]);
+
+  const run = async (work: () => Promise<SyncState>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      onChange(await work());
+    } catch (failure) {
+      const code = (failure as { code?: string }).code;
+      setError(code === "recovery_mismatch" ? t("settings.sync.recovery.mismatch") : t("settings.sync.error"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startSetup = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await syncCommand<SyncSetupResult>("sync.setup");
+      onChange(result.state);
+      if (result.recovery) {
+        setRecovery(result.recovery);
+        setConfirmWords(["", ""]);
+      }
+    } catch (failure) {
+      const code = (failure as { code?: string }).code;
+      setError(code === "needs_recovery" ? t("settings.sync.needsRecovery") : t("settings.sync.error"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirm = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await syncCommand<SyncState>("sync.confirmWords", { words: confirmWords });
+      setRecovery(null);
+      onChange(next);
+    } catch {
+      setError(t("settings.sync.recovery.mismatch"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const revoke = async (deviceId: string) => {
+    setRevoking(deviceId);
+    setError(null);
+    try {
+      await syncCommand("sync.revokeDevice", { deviceId });
+      loadDevices();
+    } catch {
+      setError(t("settings.sync.error"));
+    } finally {
+      setRevoking(null);
+    }
+  };
+
+  const first = recovery?.confirmIndices[0] ?? 1;
+  const second = recovery?.confirmIndices[1] ?? 2;
+
+  return (
+    <div
+      className="modal-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div className="modal mcp-dialog sync-dialog" role="dialog" ref={modalRef} aria-modal="true" aria-labelledby={`${id}-title`} data-testid="sync-dialog">
+        <div className="mcp-dialog-head">
+          <h2 id={`${id}-title`}>{t("settings.sync.title")}</h2>
+          <button type="button" className="icon-button" aria-label={t("common.close")} onClick={onClose} ref={closeRef}>
+            <Icon name="x" size={16} />
+          </button>
+        </div>
+        {error ? (
+          <p className="mcp-error" role="alert" data-testid="sync-error">
+            {error}
+          </p>
+        ) : null}
+
+        {state.phase === "signed-out" ? (
+          <section className="mcp-section">
+            <p className="mcp-note">{t("settings.sync.signedOut")}</p>
+            <button
+              type="button"
+              className="button-primary"
+              data-testid="sync-sign-in"
+              disabled={busy}
+              onClick={() => void run(() => syncCommand<SyncState>("sync.signIn"))}
+            >
+              {busy ? t("settings.sync.signingIn") : t("settings.sync.signIn")}
+            </button>
+          </section>
+        ) : null}
+
+        {state.phase !== "signed-out" ? (
+          <p className="mcp-note" data-testid="sync-account">
+            {t("settings.sync.account")}: {state.accountId}
+            {state.deviceName ? ` · ${state.deviceName}` : ""}
+          </p>
+        ) : null}
+
+        {state.phase === "needs-setup" ? (
+          <section className="mcp-section">
+            <p className="mcp-note">{t("settings.sync.needsSetup")}</p>
+            <button
+              type="button"
+              className="button-primary"
+              data-testid="sync-setup"
+              disabled={busy}
+              onClick={() => void startSetup()}
+            >
+              {busy ? t("settings.sync.settingUp") : t("settings.sync.setUp")}
+            </button>
+            {onAddDevice ? (
+              <button type="button" className="button-secondary" data-testid="sync-add-device-approve" onClick={onAddDevice}>
+                {t("settings.sync.devices.add")}
+              </button>
+            ) : null}
+          </section>
+        ) : null}
+
+        {state.phase === "needs-recovery" ? (
+          <section className="mcp-section">
+            <p className="mcp-note">{t("settings.sync.needsRecovery")}</p>
+            {onAddDevice ? (
+              <button type="button" className="button-secondary" data-testid="sync-add-device-approve" onClick={onAddDevice}>
+                {t("settings.sync.devices.add")}
+              </button>
+            ) : null}
+          </section>
+        ) : null}
+
+        {state.phase === "awaiting-recovery-confirm" ? (
+          <section className="mcp-section sync-recovery" data-testid="sync-recovery">
+            {recovery ? (
+              <>
+                <h3>{t("settings.sync.recovery.title")}</h3>
+                <p className="mcp-note sync-recovery-warning">{t("settings.sync.recovery.warning")}</p>
+                <p className="mcp-note">{t("settings.sync.recovery.instruction")}</p>
+                <ol className="sync-words">
+                  {recovery.words.map((word, index) => (
+                    <li key={index} data-testid={`sync-word-${index}`}>
+                      <span className="sync-word-index">{index + 1}</span>
+                      {word}
+                    </li>
+                  ))}
+                </ol>
+                {qr ? <img className="sync-qr" src={qr} alt={t("settings.sync.recovery.qrAlt")} data-testid="sync-qr" /> : null}
+                <p className="mcp-note">{t("settings.sync.recovery.confirmHint", { a: first, b: second })}</p>
+                <div className="sync-confirm-row">
+                  <label>
+                    #{first}
+                    <input
+                      value={confirmWords[0]}
+                      data-testid="sync-confirm-0"
+                      onChange={(event) => setConfirmWords([event.currentTarget.value, confirmWords[1] ?? ""])}
+                    />
+                  </label>
+                  <label>
+                    #{second}
+                    <input
+                      value={confirmWords[1]}
+                      data-testid="sync-confirm-1"
+                      onChange={(event) => setConfirmWords([confirmWords[0] ?? "", event.currentTarget.value])}
+                    />
+                  </label>
+                </div>
+                <button type="button" className="button-primary" data-testid="sync-confirm" disabled={busy} onClick={() => void confirm()}>
+                  {t("settings.sync.recovery.confirm")}
+                </button>
+              </>
+            ) : (
+              <button type="button" className="button-primary" data-testid="sync-show-words" disabled={busy} onClick={() => void startSetup()}>
+                {t("settings.sync.recovery.title")}
+              </button>
+            )}
+          </section>
+        ) : null}
+
+        {state.phase === "ready" ? (
+          <>
+            <section className="mcp-section">
+              <div className="sync-devices-head">
+                <h3>{t("settings.sync.devices.title")}</h3>
+                {onAddDevice ? (
+                  <button type="button" className="button-secondary" data-testid="sync-add-device" onClick={onAddDevice}>
+                    {t("settings.sync.devices.add")}
+                  </button>
+                ) : null}
+              </div>
+              {devices === null ? <p className="mcp-note">{t("settings.sync.devices.empty")}</p> : null}
+              {devices?.map((device) => (
+                <div key={device.id} className="sync-device-row" data-testid={`sync-device-${device.id}`}>
+                  <span>
+                    {device.name}
+                    {device.current ? <span className="sync-device-tag"> · {t("settings.sync.devices.thisDevice")}</span> : null}
+                  </span>
+                  {device.current ? null : (
+                    <button
+                      type="button"
+                      className="button-secondary"
+                      data-testid={`sync-revoke-${device.id}`}
+                      disabled={revoking !== null}
+                      onClick={() => void revoke(device.id)}
+                    >
+                      {revoking === device.id ? t("settings.sync.devices.revoking") : t("settings.sync.devices.revoke")}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </section>
+            <button
+              type="button"
+              className="button-secondary"
+              data-testid="sync-sign-out"
+              disabled={busy}
+              onClick={() => void run(() => syncCommand<SyncState>("sync.signOut"))}
+            >
+              {t("settings.sync.signOut")}
+            </button>
+          </>
+        ) : null}
+      </div>
+    </div>
+  );
+}
