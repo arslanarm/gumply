@@ -37,8 +37,8 @@ export function WebsitePageView({
           {t("webEmbed.openInBrowser")}
         </button>
         <span className="website-page-switch" role="group" aria-label={t("webPage.modeWebsite")}>
-          <button type="button" aria-pressed={mode === "website"} onClick={() => onMode("website")}>{t("webPage.modeWebsite")}</button>
-          <button type="button" aria-pressed={mode === "notes"} onClick={() => onMode("notes")}>{t("webPage.modeNotes")}</button>
+          <button type="button" data-testid="website-page-mode-website" aria-pressed={mode === "website"} onClick={() => onMode("website")}>{t("webPage.modeWebsite")}</button>
+          <button type="button" data-testid="website-page-mode-notes" aria-pressed={mode === "notes"} onClick={() => onMode("notes")}>{t("webPage.modeNotes")}</button>
         </span>
       </div>
       {address instanceof URL ? (

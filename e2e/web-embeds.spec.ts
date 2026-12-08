@@ -267,10 +267,12 @@ test('New website page creates gumply-web and the switch shows the notes', async
   await dialog.locator('input').press('Enter');
 
   await expect(page.getByTestId('website-page')).toBeVisible();
+  // The new page's host title opens for naming; commit it before using the bar.
+  await page.keyboard.press('Enter');
   const file = path.join(E2E_VAULT, 'site.web-embed.invalid.md');
-  await expect.poll(async () => fs.readFile(file, 'utf8').catch(() => '')).toContain('gumply-web: site.web-embed.invalid/page');
+  await expect.poll(async () => fs.readFile(file, 'utf8').catch(() => '')).toContain('gumply-web: https://site.web-embed.invalid/page');
 
-  await page.getByTestId('website-page').getByRole('button', { name: 'Notes' }).click();
+  await page.getByTestId('website-page-mode-notes').click();
   const editor = page.getByTestId('editor-content');
   await expect(editor).toBeVisible();
   await editor.click();
