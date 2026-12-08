@@ -3,7 +3,6 @@ import {
   decryptFrame,
   encryptFrame,
   frameEpoch,
-  importVaultKey,
   deriveFrameKey,
   generateVaultKeyBytes,
   FRAME_HEADER_BYTES,
@@ -13,7 +12,7 @@ import {
   fromHex,
   type FrameContext,
 } from "../src/index.js";
-import { encryptFrameWithNonceForTest } from "../src/frames.js";
+import { encryptFrameWithNonceForTest, importVaultKey } from "../src/frames.js";
 
 const KEY_BYTES = new Uint8Array(32).map((_, i) => i);
 const NONCE = new Uint8Array(12).map((_, i) => 0xa0 + i);

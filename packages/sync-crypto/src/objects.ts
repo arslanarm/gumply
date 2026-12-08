@@ -169,7 +169,7 @@ export async function assertCommitPrev(params: {
 }): Promise<void> {
   assertSeq(params.seq);
   if (params.seq === 1) {
-    if (params.prev !== null) throw new SyncObjectError("log_fork");
+    if (params.prev !== null || params.stored !== null) throw new SyncObjectError("log_fork");
     return;
   }
   if (!params.stored || params.stored.seq !== params.seq - 1 || params.prev !== params.stored.hash) {

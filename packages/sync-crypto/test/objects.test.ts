@@ -26,6 +26,7 @@ import {
   encryptCommitWithNonceForTest,
   encryptSnapshotWithNoncesForTest,
 } from "../src/objects.js";
+import { encryptFrameWithNonceForTest, importVaultKey } from "../src/frames.js";
 
 const KEY_RAW = new Uint8Array(32).map((_, index) => index);
 const EPOCH = 5;
@@ -82,6 +83,9 @@ describe("commit frames", () => {
     await expect(assertCommitPrev({ seq: SEQ, prev: FIXED_COMMIT_HASH, stored: { seq: SEQ, hash: FIXED_COMMIT_HASH } })).rejects.toThrow(/log_fork/);
     await expect(assertCommitPrev({ seq: 1, prev: null, stored: null })).resolves.toBeUndefined();
     await expect(assertCommitPrev({ seq: 1, prev: FIXED_COMMIT_HASH, stored: null })).rejects.toThrow(/log_fork/);
+    await expect(assertCommitPrev({ seq: 1, prev: null, stored: { seq: 5, hash: FIXED_COMMIT_HASH } })).rejects.toThrow(
+      /log_fork/,
+    );
   });
 
   it("round-trips a fresh commit", async () => {
@@ -230,6 +234,54 @@ describe("blob containers", () => {
     ).rejects.toThrow();
     await expect(
       decryptBlob({ vaultKey: KEY_RAW, epoch: EPOCH + 1, vaultId: VAULT, blobId: BLOB_ID, container: fixed }),
+    ).rejects.toThrow();
+  });
+
+  it("a raw-vault-key frame never decrypts through commit, snapshot or openBlob", async () => {
+    const rawKey = await importVaultKey(KEY_RAW);
+    const nonce = new Uint8Array(12).fill(1);
+
+    const rawCommit = await encryptFrameWithNonceForTest(
+      rawKey,
+      EPOCH,
+      { vaultId: VAULT, objectId: "commit", version: String(SEQ) },
+      COMMIT_PLAINTEXT,
+      nonce,
+    );
+    await expect(
+      decryptCommit({ vaultKey: KEY_RAW, epoch: EPOCH, vaultId: VAULT, seq: SEQ, frame: rawCommit }),
+    ).rejects.toThrow();
+
+    const rawSnapshot = encodeContainer([
+      await encryptFrameWithNonceForTest(
+        rawKey,
+        EPOCH,
+        { vaultId: VAULT, objectId: "snapshot", version: String(SEQ) },
+        SNAPSHOT_PLAINTEXT,
+        nonce,
+      ),
+    ]);
+    await expect(
+      decryptSnapshot({ vaultKey: KEY_RAW, epoch: EPOCH, vaultId: VAULT, seq: SEQ, container: rawSnapshot }),
+    ).rejects.toThrow();
+
+    const rawBlob = encodeContainer([
+      await encryptFrameWithNonceForTest(
+        rawKey,
+        EPOCH,
+        { vaultId: VAULT, objectId: "blob", version: BLOB_ID },
+        BLOB_PLAINTEXT,
+        nonce,
+      ),
+    ]);
+    await expect(
+      openBlob({
+        keysByEpoch: new Map([[EPOCH, KEY_RAW]]),
+        epoch: EPOCH,
+        vaultId: VAULT,
+        blobId: BLOB_ID,
+        container: rawBlob,
+      }),
     ).rejects.toThrow();
   });
 

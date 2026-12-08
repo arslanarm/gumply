@@ -11,7 +11,6 @@ export {
   frameEpoch,
   encryptFrame,
   decryptFrame,
-  importVaultKey,
   exportVaultKey,
   generateVaultKeyBytes,
   deriveFrameKey,
