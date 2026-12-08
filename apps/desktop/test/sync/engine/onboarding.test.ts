@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { decryptCommit, exportAccountPublicKey, generateAccountKeyPair, generateVaultKeyBytes, unwrapVaultKey } from "@gumply/sync-crypto";
+import { decryptCommit, exportAccountPublicKey, generateAccountKeyPair, generateVaultKeyBytes, unwrapVaultKey, wrapVaultKey } from "@gumply/sync-crypto";
 import { VaultStore } from "../../../../server/src/vault-store.js";
 import type { SyncDatabase } from "../../../../sync-api/src/database.js";
 import { migrate } from "../../../../sync-api/src/migrate.js";
@@ -245,6 +245,43 @@ describe("E10b: first device and linking", () => {
       author: { account: accountId, device: deviceId, deviceName: "A" },
     })).rejects.toThrow("no_wrapping_read");
     expect(Array.from(wrappings.get(`${vaultId}:1`)!)).toEqual(Array.from(before));
+  });
+
+  it("refuses a wrapping from another sender and stores nothing", async () => {
+    const account = await generateAccountKeyPair();
+    const other = await generateAccountKeyPair();
+    const a = await vault("A", { "p0.md": "zero\n" });
+    const wrappings = new Map<string, Uint8Array>();
+    let vaultId = "";
+    const base = {
+      ...remote(),
+      createVault: async () => {
+        vaultId = await (remote().createVault!());
+        return vaultId;
+      },
+      putWrapping: async (id: string, epoch: number, blob: Uint8Array) => { wrappings.set(`${id}:${epoch}`, blob); },
+      getWrapping: async (id: string, epoch: number) => wrappings.get(`${id}:${epoch}`) ?? null,
+    };
+    await expect(startFirstDevice({
+      syncDir: join(dir, "A", "appdata"), root: a.root, remote: base, store: a.store, accountId, account,
+      author: { account: accountId, device: deviceId, deviceName: "A" }, vaultId: undefined,
+    })).resolves.toBeTruthy();
+    const forged = await wrapVaultKey({
+      vaultKey: generateVaultKeyBytes(),
+      sender: other,
+      recipientPublicKey: await exportAccountPublicKey(account),
+      vaultId,
+      epoch: 1,
+    });
+    wrappings.set(`${vaultId}:1`, forged);
+    const bindings = JSON.parse(await readFile(join(dir, "A", "appdata", "vaults.json"), "utf8")) as { bindings: Array<Record<string, unknown>> };
+    bindings.bindings[0]!.pending = true;
+    await writeFile(join(dir, "A", "appdata", "vaults.json"), JSON.stringify(bindings));
+    await expect(startFirstDevice({
+      syncDir: join(dir, "A", "appdata"), root: a.root, remote: base, store: a.store, accountId, account,
+      author: { account: accountId, device: deviceId, deviceName: "A" },
+    })).rejects.toThrow();
+    expect(Array.from(wrappings.get(`${vaultId}:1`)!)).toEqual(Array.from(forged));
   });
 
   it("refuses a BLOCK folder-sync marker", async () => {

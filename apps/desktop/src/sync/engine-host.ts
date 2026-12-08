@@ -9,7 +9,7 @@ import { exportAccountPublicKey, unwrapVaultKey, type AccountKeyPair } from "@gu
 import type { Binding } from "./engine/onboarding.js";
 import { loadBindings, saveBindings, startFirstDevice, type FirstDeviceParams, type FirstDeviceResult } from "./engine/onboarding.js";
 import { VaultSync, type LoopParams, type RoundOutcome } from "./engine/loop.js";
-import type { Remote } from "./engine/remote.js";
+import { createHttpRemote, type Remote } from "./engine/remote.js";
 import type { CommitPlaintext } from "./engine/types.js";
 import type { SyncKeysStore } from "./keys-store.js";
 import type { VaultStore } from "../../../server/src/vault-store.js";
@@ -224,4 +224,31 @@ export class SyncEngineHost {
   async bindingFor(root: string): Promise<Binding | undefined> {
     return (await loadBindings(this.deps.syncDir)).bindings.find((binding) => binding.localFolder === root);
   }
+}
+
+/** W1/M4: bind the host to the app's real session, remote, keys store and vaults. */
+export function createEngineHost(options: {
+  setup: { linkConnection(): { baseUrl: () => string; getAccessToken: () => Promise<string | null>; getDeviceSession: () => Promise<string> } };
+  keys: SyncKeysStore;
+  storeFor: (root: string) => Promise<VaultStore> | VaultStore;
+  author: CommitPlaintext["author"];
+  accountId: string;
+  account?: AccountKeyPair;
+  syncDir: string;
+  isOpen?: (root: string) => boolean;
+  now?: () => Date;
+  onState?: (state: HostState) => void;
+}): SyncEngineHost {
+  return new SyncEngineHost({
+    syncDir: options.syncDir,
+    keys: options.keys,
+    remote: () => createHttpRemote(options.setup.linkConnection()),
+    storeFor: options.storeFor,
+    author: options.author,
+    accountId: options.accountId,
+    ...(options.account ? { account: options.account } : {}),
+    ...(options.isOpen ? { isOpen: options.isOpen } : {}),
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.onState ? { onState: options.onState } : {}),
+  });
 }
