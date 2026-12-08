@@ -297,7 +297,7 @@ export function SyncDialog({
 
         {state.phase === "ready" ? (
           <>
-            <SyncVaultSetup onState={(next) => { if (next.kind !== "vault") onChange(next as SyncState); }} />
+            <SyncVaultSetup />
             <section className="mcp-section">
               <div className="sync-devices-head">
                 <h3>{t("settings.sync.devices.title")}</h3>

@@ -43,11 +43,11 @@ export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: Sync
       const { root, vaultId, confirmNotSynced } = args as { root: string; vaultId: string; confirmNotSynced?: boolean };
       const previewId = randomBytes(16).toString("base64url");
       const bindingId = randomBytes(16).toString("base64url");
-      const { summary, execute } = await hostOrThrow().previewLinkFolder({ root, vaultId, bindingId, ...(confirmNotSynced !== undefined ? { confirmNotSynced } : {}) });
+      const { summary, files, execute } = await hostOrThrow().previewLinkFolder({ root, vaultId, bindingId, ...(confirmNotSynced !== undefined ? { confirmNotSynced } : {}) });
       const timer = setTimeout(() => previews.delete(previewId), 10 * 60 * 1000);
       timer.unref?.();
       previews.set(previewId, { execute, root, timer });
-      return { previewId, summary };
+      return { previewId, summary, files };
     },
     "sync.vault.confirmLink": async (args) => {
       const { previewId } = args as { previewId: string };

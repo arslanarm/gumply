@@ -288,7 +288,7 @@ export class SyncEngineHost {
   }
 
   /** W3c: read-only link preview for a chosen server vault. */
-  async previewLinkFolder(input: { root: string; vaultId: string; bindingId: string; confirmNotSynced?: boolean }): Promise<{ summary: string; execute(): Promise<void> }> {
+  async previewLinkFolder(input: { root: string; vaultId: string; bindingId: string; confirmNotSynced?: boolean }): Promise<{ summary: string; files: string[]; execute(): Promise<void> }> {
     const remote = this.deps.remote();
     const keys = await this.deps.keys.vaultKeysFor(input.vaultId);
     const info = remote.getVaultInfo ? await remote.getVaultInfo(input.vaultId) : null;
@@ -320,6 +320,7 @@ export class SyncEngineHost {
     const preview = await previewLink(params);
     return {
       summary: preview.preview.summary,
+      files: [...preview.preview.manifest.files.values()].map((entry) => entry.path).sort(),
       execute: async () => {
         await preview.execute();
         await this.deps.keys.setVaultKey(input.vaultId, epoch, vaultKey);

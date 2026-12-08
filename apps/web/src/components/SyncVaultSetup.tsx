@@ -1,15 +1,15 @@
 /** U1: turn sync on for this vault, or link it to an existing synced vault. */
-import { useState } from "react";
-import { syncCommand, type SyncEvent } from "../lib/sync-bridge.js";
+import { useRef, useState } from "react";
+import { syncCommand } from "../lib/sync-bridge.js";
 import { startupVaultPath } from "../lib/ui-state.js";
 import { useT } from "../i18n/index.js";
 import { canChoose } from "../lib/sync-vault-flow.js";
 
 interface Detection { tool: string; level: "block" | "warn"; at: string }
 interface VaultFact { vaultId: string; readable: boolean; deviceName?: string; createdAt?: string; fileCount?: number }
-interface Preview { previewId: string; summary: string }
+interface Preview { previewId: string; summary: string; files?: string[] }
 
-export function SyncVaultSetup({ onState }: { onState: (state: SyncEvent) => void }) {
+export function SyncVaultSetup() {
   const t = useT();
   const root = startupVaultPath ?? "";
   const [detection, setDetection] = useState<Detection | null | "none">(null);
@@ -19,6 +19,8 @@ export function SyncVaultSetup({ onState }: { onState: (state: SyncEvent) => voi
   const [preview, setPreview] = useState<Preview | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showFiles, setShowFiles] = useState(false);
+  const confirming = useRef(false);
 
   const fail = (failure: unknown) => {
     const code = (failure as { code?: string }).code;
@@ -43,7 +45,14 @@ export function SyncVaultSetup({ onState }: { onState: (state: SyncEvent) => voi
       await syncCommand("sync.vault.turnOn", { root, confirmNotSynced: notSynced });
       setChoice("new");
     } catch (failure) {
-      fail(failure);
+      const code = (failure as { code?: string }).code;
+      const vaultId = (failure as { vaultId?: string }).vaultId;
+      if (code === "needs_linking" && vaultId) {
+        await loadVaults();
+        await openPreview(vaultId);
+      } else {
+        fail(failure);
+      }
     } finally {
       setPending(false);
     }
@@ -70,17 +79,17 @@ export function SyncVaultSetup({ onState }: { onState: (state: SyncEvent) => voi
   };
 
   const confirm = async () => {
-    if (!preview) return;
+    if (!preview || confirming.current) return;
+    confirming.current = true;
     setPending(true);
     setError(null);
     try {
       await syncCommand("sync.vault.confirmLink", { previewId: preview.previewId });
       setPreview(null);
-      onState({ kind: "vault", vaultId: "", state: "pending" } as never);
-      onState({ kind: "vault", vaultId: "", state: "idle" } as never);
     } catch (failure) {
       fail(failure);
     } finally {
+      confirming.current = false;
       setPending(false);
     }
   };
@@ -110,7 +119,7 @@ export function SyncVaultSetup({ onState }: { onState: (state: SyncEvent) => voi
           </label>
         </div>
       ) : null}
-      {detection && detection !== "none" && canChoose(detection, notSynced) && choice === "choose" ? (
+      {(detection === "none" || (detection && canChoose(detection, notSynced))) && choice === "choose" ? (
         <div className="sync-vault-choice">
           <button type="button" className="button-primary" data-testid="sync-vault-new" disabled={pending} onClick={() => void turnOn()}>
             {t("settings.sync.vault.new")}
@@ -133,11 +142,16 @@ export function SyncVaultSetup({ onState }: { onState: (state: SyncEvent) => voi
               onClick={() => void openPreview(vault.vaultId)}
             >
               {vault.readable
-                ? t("settings.sync.vault.row", {
-                    device: vault.deviceName ?? t("settings.sync.vault.unknownDevice"),
-                    date: vault.createdAt ? new Date(vault.createdAt).toLocaleDateString() : "",
-                    files: vault.fileCount ?? "",
-                  })
+                ? vault.fileCount === undefined
+                  ? t("settings.sync.vault.rowNoCount", {
+                      device: vault.deviceName ?? t("settings.sync.vault.unknownDevice"),
+                      date: vault.createdAt ? new Date(vault.createdAt).toLocaleDateString(document.documentElement.lang || undefined) : "",
+                    })
+                  : t("settings.sync.vault.row", {
+                      device: vault.deviceName ?? t("settings.sync.vault.unknownDevice"),
+                      date: vault.createdAt ? new Date(vault.createdAt).toLocaleDateString(document.documentElement.lang || undefined) : "",
+                      files: vault.fileCount,
+                    })
                 : t("settings.sync.vault.unreadable")}
             </button>
           ))}
@@ -146,6 +160,14 @@ export function SyncVaultSetup({ onState }: { onState: (state: SyncEvent) => voi
       {preview ? (
         <div data-testid="sync-vault-preview">
           <p className="mcp-note">{preview.summary}</p>
+          {preview.files?.length ? (
+            <button type="button" className="button-secondary" data-testid="sync-vault-toggle-files" onClick={() => setShowFiles((value) => !value)}>
+              {t(showFiles ? "settings.sync.vault.hideFiles" : "settings.sync.vault.showFiles")}
+            </button>
+          ) : null}
+          {showFiles && preview.files?.length ? (
+            <ul data-testid="sync-vault-files">{preview.files.map((file) => <li key={file}>{file}</li>)}</ul>
+          ) : null}
           <button type="button" className="button-primary" data-testid="sync-vault-continue" disabled={pending} onClick={() => void confirm()}>
             {t("settings.sync.vault.continue")}
           </button>

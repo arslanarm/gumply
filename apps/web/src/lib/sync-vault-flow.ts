@@ -3,8 +3,9 @@ export interface VaultDetection { tool: string; level: "block" | "warn" }
 export interface VaultFact { vaultId: string; readable: boolean; deviceName?: string; createdAt?: string; fileCount?: number }
 export interface VaultPreview { previewId: string; summary: string }
 
-export function canChoose(detection: VaultDetection | null, notSynced: boolean): boolean {
+export function canChoose(detection: VaultDetection | "none" | null, notSynced: boolean): boolean {
   if (!detection) return false;
+  if (detection === "none") return true;
   if (detection.level === "block") return false;
   return detection.level === "warn" ? notSynced : true;
 }

@@ -6,6 +6,7 @@ describe("U-1: detection gates turning on", () => {
     expect(canChoose({ tool: "Syncthing", level: "block" }, true)).toBe(false);
     expect(canChoose({ tool: "Dropbox", level: "warn" }, false)).toBe(false);
     expect(canChoose({ tool: "Dropbox", level: "warn" }, true)).toBe(true);
+    expect(canChoose("none", false)).toBe(true);
   });
 
   it("shows an unreadable vault as such and omits a missing count", () => {
