@@ -1,0 +1,112 @@
+/** HTTP writes for outgoing commits, blobs and snapshots (`spec/sync-manifest` §5). */
+import { SyncApiError, type SyncApiDeps } from "../client.js";
+
+export interface CommitUpload {
+  seq: number;
+  epoch: number;
+  clientCommitId: string;
+  addsBlobs: string[];
+  frame: Uint8Array;
+}
+
+export interface Remote {
+  headBlob(vaultId: string, blobId: string): Promise<boolean>;
+  putBlob(vaultId: string, blobId: string, epoch: number, container: Uint8Array): Promise<void>;
+  postCommit(vaultId: string, input: CommitUpload): Promise<{ seq: number }>;
+  listCommits(vaultId: string, after: number, limit: number): Promise<{ commits: Array<{ seq: number; frame: string }>; head: number }>;
+  putSnapshot(vaultId: string, seq: number, epoch: number, liveBlobs: string[], container: Uint8Array): Promise<void>;
+  latestSnapshot(vaultId: string): Promise<{ seq: number; epoch: number; container: string } | null>;
+}
+
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
+
+export function createHttpRemote(deps: SyncApiDeps): Remote {
+  const doFetch = deps.fetch ?? fetch;
+  const base = () => deps.baseUrl().replace(/\/+$/, "");
+
+  const request = async (path: string, options: { method?: string; body?: unknown; raw?: Uint8Array; headers?: Record<string, string> } = {}, retried = false): Promise<Response> => {
+    const token = await deps.getAccessToken();
+    if (!token) throw new SyncApiError(401, "not_signed_in");
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${token}`,
+      "x-gumply-device-session": await deps.getDeviceSession(false),
+      ...options.headers,
+    };
+    let body: BodyInit | undefined;
+    if (options.raw) {
+      body = options.raw as unknown as BodyInit;
+    } else if (options.body !== undefined) {
+      headers["content-type"] = "application/json";
+      body = JSON.stringify(options.body);
+    }
+    const response = await doFetch(`${base()}${path}`, { method: options.method ?? "GET", headers, body });
+    const code = (await response.clone().json().catch(() => null) as { error?: string } | null)?.error;
+    if (response.status === 403 && code === "device_session_required" && !retried) {
+      await deps.getDeviceSession(true);
+      return request(path, options, true);
+    }
+    return response;
+  };
+
+  return {
+    async headBlob(vaultId, blobId) {
+      const response = await request(`/api/vaults/${vaultId}/blobs/${blobId}`, { method: "HEAD" });
+      if (response.status === 404) return false;
+      if (!response.ok) throw new SyncApiError(response.status, "request_failed");
+      return true;
+    },
+
+    async putBlob(vaultId, blobId, epoch, container) {
+      const response = await request(`/api/vaults/${vaultId}/blobs/${blobId}`, {
+        method: "PUT",
+        raw: container,
+        headers: { "content-type": "application/octet-stream", "x-gumply-epoch": String(epoch) },
+      });
+      if (response.status === 201 || response.status === 200) return;
+      const body = (await response.json().catch(() => null)) as { error?: string } | null;
+      if (response.status === 409 && body?.error === "blob_exists") return;
+      throw new SyncApiError(response.status, body?.error ?? "request_failed");
+    },
+
+    async postCommit(vaultId, input) {
+      const response = await request(`/api/vaults/${vaultId}/commits`, {
+        method: "POST",
+        body: {
+          seq: input.seq,
+          epoch: input.epoch,
+          clientCommitId: input.clientCommitId,
+          addsBlobs: input.addsBlobs,
+          frame: b64(input.frame),
+        },
+      });
+      const body = (await response.json().catch(() => null)) as { seq?: number; error?: string; head?: number } | null;
+      if (response.status === 200 || response.status === 201) {
+        if (typeof body?.seq !== "number") throw new SyncApiError(500, "bad_response");
+        return { seq: body.seq };
+      }
+      throw new SyncApiError(response.status, body?.error ?? "request_failed");
+    },
+
+    async listCommits(vaultId, after, limit) {
+      const response = await request(`/api/vaults/${vaultId}/commits?after=${after}&limit=${limit}`);
+      if (!response.ok) throw new SyncApiError(response.status, (await response.json().catch(() => null) as { error?: string } | null)?.error ?? "request_failed");
+      return (await response.json()) as { commits: Array<{ seq: number; frame: string }>; head: number };
+    },
+
+    async putSnapshot(vaultId, seq, epoch, liveBlobs, container) {
+      const response = await request(`/api/vaults/${vaultId}/snapshots/${seq}`, {
+        method: "PUT",
+        body: { epoch, liveBlobs, container: b64(container) },
+      });
+      if (response.status === 200 || response.status === 201) return;
+      throw new SyncApiError(response.status, (await response.json().catch(() => null) as { error?: string } | null)?.error ?? "request_failed");
+    },
+
+    async latestSnapshot(vaultId) {
+      const response = await request(`/api/vaults/${vaultId}/snapshots/latest`);
+      if (response.status === 404) return null;
+      if (!response.ok) throw new SyncApiError(response.status, "request_failed");
+      return (await response.json()) as { seq: number; epoch: number; container: string };
+    },
+  };
+}
