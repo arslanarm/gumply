@@ -417,6 +417,9 @@ describe("names before commit", () => {
     expect(conflictCopyName("Note.md", "Laptop", now)).toBe(
       "Note (Gumply sync conflict 2026-01-02 030405 Laptop).md",
     );
+    expect(conflictCopyName("Note.md", "Ada (work)", now)).toBe(
+      "Note (Gumply sync conflict 2026-01-02 030405 Ada work).md",
+    );
     const changes = resolveNameClashes(
       [{ op: "put", fileId: "f1", path: "Plan.md", kind: "page", hash: "0".repeat(64), size: 1, blobId: "b".padEnd(44, "a"), epoch: 1, base: null }],
       new Map([["plan.md", "other"]]),
