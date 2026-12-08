@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { SyncEngineHost } from "../../src/sync/engine-host.js";
+import { createEngineHost, SyncEngineHost } from "../../src/sync/engine-host.js";
+import { SyncSetup } from "../../src/sync/setup.js";
+import { SyncKeysStore } from "../../src/sync/keys-store.js";
 import type { Binding } from "../../src/sync/engine/onboarding.js";
 import type { RoundOutcome } from "../../src/sync/engine/loop.js";
 
@@ -112,6 +114,50 @@ describe("W1: engine host", () => {
     expect(maxActive).toBe(1);
   });
 
+  it("does not lose a trigger during a locked action and never overlaps", async () => {
+    let active = 0;
+    let maxActive = 0;
+    let rounds = 0;
+    let releaseRound!: () => void;
+    const roundGate = new Promise<void>((resolve) => { releaseRound = resolve; });
+    let releaseAction!: () => void;
+    const actionGate = new Promise<void>((resolve) => { releaseAction = resolve; });
+    const { host: engine } = host({
+      runRound: async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        rounds += 1;
+        if (rounds === 1) await roundGate;
+        active -= 1;
+        return outcome();
+      },
+      syncFor: () => ({
+        run: async () => outcome(),
+        stop: async () => undefined,
+        resume: async () => undefined,
+        continuePending: async () => {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          await actionGate;
+          active -= 1;
+          return outcome();
+        },
+      }),
+    });
+    const run = engine.run(binding);
+    await Promise.resolve();
+    const cont = engine.continueBrake(binding);
+    releaseRound();
+    await Promise.resolve();
+    await Promise.resolve();
+    void engine.run(binding);
+    releaseAction();
+    await Promise.all([run, cont]);
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    expect(maxActive).toBe(1);
+    expect(rounds).toBe(2);
+  });
+
   it("waits for the running round on close", async () => {
     let release!: () => void;
     const blocked = new Promise<void>((resolve) => { release = resolve; });
@@ -169,12 +215,16 @@ describe("W1: engine host", () => {
     expect(engine.state("v")?.state).toBe("error");
   });
 
-  it("maps a forged wrapping to untrusted_wrapping and stores no key", async () => {
+  it("maps a real forged wrapping to untrusted_wrapping and stores no key", async () => {
+    const { exportAccountPublicKey, generateAccountKeyPair, generateVaultKeyBytes, wrapVaultKey } = await import("@gumply/sync-crypto");
+    const account = await generateAccountKeyPair();
+    const other = await generateAccountKeyPair();
+    const forged = await wrapVaultKey({ vaultKey: generateVaultKeyBytes(), sender: other, recipientPublicKey: await exportAccountPublicKey(account), vaultId: "v", epoch: 1 });
     let stored = false;
     const { host: engine } = host({
       keys: { vaultKeysFor: async () => new Map(), setVaultKey: async () => { stored = true; } },
-      account: (await import("@gumply/sync-crypto")).generateAccountKeyPair(),
-      remote: () => ({ getVaultInfo: async () => ({ id: "v", keyEpoch: 1 }), getWrapping: async () => new Uint8Array(80).fill(7) }) as never,
+      account,
+      remote: () => ({ getVaultInfo: async () => ({ id: "v", keyEpoch: 1 }), getWrapping: async () => forged }) as never,
       runRound: async () => outcome(),
     });
     await engine.run(binding);
@@ -186,6 +236,27 @@ describe("W1: engine host", () => {
     const { host: engine } = host({ runRound: async () => { throw new TypeError("Cannot read properties of undefined"); } });
     await engine.run(binding);
     expect(engine.state("v")?.state).toBe("error");
+  });
+
+  it("creates a host from the real SyncSetup and keys store", async () => {
+    const { mkdtemp } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = await mkdtemp(join(tmpdir(), "gumply-host-factory-"));
+    const safe = { isEncryptionAvailable: () => true, encryptString: (t: string) => Buffer.from(t), decryptString: (b: Buffer) => b.toString(), getSelectedStorageBackend: () => "gnome_libsecret" };
+    const keys = new SyncKeysStore(join(dir, "keys"), safe);
+    await keys.save({ version: 1, accountId: "a", deviceId: "d", deviceName: "D", devicePublicKey: "p", devicePrivatePkcs8: "s", deviceAuthPublicKey: "ap", deviceAuthPrivatePkcs8: "as", setupConfirmed: true });
+    const setup = new SyncSetup({
+      auth: { status: async () => ({ signedIn: true, accountId: "a" }), getAccessToken: async () => "t", signIn: async () => ({}) } as never,
+      keys,
+      deviceName: "D",
+      baseUrl: () => "http://127.0.0.1:1",
+    });
+    const engine = createEngineHost({
+      setup, keys, storeFor: () => ({}) as never, author: { account: "a", device: "d", deviceName: "D" }, accountId: "a", syncDir: join(dir, "sync"),
+    });
+    expect(engine).toBeInstanceOf(SyncEngineHost);
+    expect(await engine.bindingFor("/none")).toBeUndefined();
   });
 
   it("reports no_vault_key and 401/403 as refused states", async () => {

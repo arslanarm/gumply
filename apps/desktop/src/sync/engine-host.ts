@@ -206,22 +206,27 @@ export class SyncEngineHost {
     if (again && !lock.stopped) await this.run(binding);
   }
 
+  private async syncFor(binding: Binding): Promise<Pick<VaultSync, "run" | "continuePending" | "stop" | "resume">> {
+    const params = await this.paramsFor(binding);
+    return this.deps.syncFor?.(params) ?? new VaultSync(params);
+  }
+
   continueBrake(binding: Binding): Promise<void> {
     return this.lockedAction(binding, async () => {
-      await (this.deps.syncFor?.(await this.paramsFor(binding)) ?? new VaultSync(await this.paramsFor(binding))).continuePending();
+      await (await this.syncFor(binding)).continuePending();
     });
   }
 
   stop(binding: Binding): Promise<void> {
     return this.lockedAction(binding, async () => {
-      await (this.deps.syncFor?.(await this.paramsFor(binding)) ?? new VaultSync(await this.paramsFor(binding))).stop();
+      await (await this.syncFor(binding)).stop();
       this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "paused" });
     });
   }
 
   async resume(binding: Binding): Promise<void> {
     await this.lockedAction(binding, async () => {
-      await (this.deps.syncFor?.(await this.paramsFor(binding)) ?? new VaultSync(await this.paramsFor(binding))).resume();
+      await (await this.syncFor(binding)).resume();
     });
     this.lock(binding.vaultId).stopped = undefined;
     await this.run(binding);
