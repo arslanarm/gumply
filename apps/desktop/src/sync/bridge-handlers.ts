@@ -9,7 +9,7 @@ import type { SyncSetup } from "./setup.js";
 import type { SyncEngineHost } from "./engine-host.js";
 import type { SyncState } from "./types.js";
 
-export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null }): Record<string, SyncCommandHandler> {
+export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void }): Record<string, SyncCommandHandler> {
   const state = async () => {
     const next = await deps.setup.state();
     deps.publish(next);
@@ -51,6 +51,7 @@ export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: Sync
     "sync.signIn": async () => {
       const next = await deps.setup.signIn();
       deps.publish(next);
+      if (next.phase === "ready") deps.ensureHost?.();
       return next;
     },
     "sync.signOut": async () => {
@@ -61,6 +62,7 @@ export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: Sync
     "sync.setup": async () => {
       const result = await deps.setup.setup();
       deps.publish(result.state);
+      if (result.state.phase === "ready") deps.ensureHost?.();
       // The words are returned once, for the setup screen only; never published.
       return result;
     },
@@ -68,12 +70,14 @@ export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: Sync
       const { words } = args as { words: [string, string] };
       const next = await deps.setup.confirmRecovery(words);
       deps.publish(next);
+      if (next.phase === "ready") deps.ensureHost?.();
       return next;
     },
     "sync.listDevices": () => deps.setup.devices(),
     "sync.ensureDevice": async () => {
       const next = await deps.setup.ensureDeviceForAccount();
       deps.publish(next);
+      if (next.phase === "ready") deps.ensureHost?.();
       return next;
     },
     "sync.revokeDevice": async (args) => {

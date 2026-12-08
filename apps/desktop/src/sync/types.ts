@@ -48,4 +48,12 @@ export interface SyncVaultState {
   error?: string;
 }
 
-export type SyncEvent = SyncState | SyncVaultState;
+export interface SyncLinkState {
+  kind: "link";
+  phase: "starting" | "waiting" | "commit" | "code" | "payload" | "linked" | "failed";
+  code?: string;
+  deviceName?: string;
+  failure?: string;
+}
+
+export type SyncEvent = SyncState | SyncVaultState | SyncLinkState;

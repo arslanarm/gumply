@@ -889,7 +889,7 @@ function setUpSyncBridge(): void {
   const linkHandlers = desktopSync
     ? createLinkHandlers({
         ports: createSyncPorts(desktopSync),
-        onState: (state) => publish({ kind: "link", ...state } as unknown as SyncEvent),
+        onState: (state) => publish({ kind: "link", ...state }),
       })
     : null;
   let linkEvents: { stop(): void } | null = null;
@@ -918,7 +918,19 @@ function setUpSyncBridge(): void {
   installSyncBridge({
     appOrigin: () => (server ? new URL(server.url).origin : null),
     handlers: {
-      ...(desktopSync ? createC3Handlers({ setup: desktopSync, publish, host: () => syncHost, currentRoot: () => vaultPath }) : {}),
+      ...(desktopSync
+        ? createC3Handlers({
+            setup: desktopSync,
+            publish,
+            host: () => syncHost,
+            currentRoot: () => vaultPath,
+            ensureHost: () => {
+              if (syncHost) return;
+              startSyncHost(publish);
+              void runSyncHostForOpenVault();
+            },
+          })
+        : {}),
       ...(linkHandlers
         ? {
             "link.start": () => linkHandlers.start(),
