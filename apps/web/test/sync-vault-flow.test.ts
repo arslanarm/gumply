@@ -10,8 +10,9 @@ describe("U-1: detection gates turning on", () => {
   });
 
   it("shows an unreadable vault as such and omits a missing count", () => {
-    expect(vaultRow({ vaultId: "a", readable: false })).toBe("unreadable");
-    expect(vaultRow({ vaultId: "b", readable: true, deviceName: "Laptop", createdAt: "2026-12-03T10:00:00Z" })).not.toContain("files");
+    const t = (key: string, args?: Record<string, string | number>) => key === "settings.sync.vault.unreadable" ? "unreadable" : `${args?.device}, ${args?.date}${args?.files === undefined ? "" : ` · ${args.files} files`}`;
+    expect(vaultRow({ vaultId: "a", readable: false }, t)).toBe("unreadable");
+    expect(vaultRow({ vaultId: "b", readable: true, deviceName: "Laptop", createdAt: "2026-12-03T10:00:00Z" }, t)).not.toContain("files");
   });
 });
 

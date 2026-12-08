@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { syncBridge, syncCommand } from "../lib/sync-bridge.js";
 import { startupVaultPath } from "../lib/ui-state.js";
 import { useT } from "../i18n/index.js";
-import { canChoose, createVaultFlow } from "../lib/sync-vault-flow.js";
+import { canChoose, createVaultFlow, vaultRow } from "../lib/sync-vault-flow.js";
 
 interface Detection { tool: string; level: "block" | "warn"; at?: string }
 interface VaultFact { vaultId: string; readable: boolean; deviceName?: string; createdAt?: string; fileCount?: number }
@@ -21,6 +21,7 @@ export function SyncVaultSetup() {
   const [error, setError] = useState<string | null>(null);
   const [showFiles, setShowFiles] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [vaultState, setVaultState] = useState<string | null>(null);
   const confirming = useRef(false);
   const selectedVault = useRef<string | null>(null);
   const flow = useRef(createVaultFlow((command, args) => syncCommand(command, args), root));
@@ -28,8 +29,9 @@ export function SyncVaultSetup() {
     const bridge = syncBridge();
     if (!bridge) return;
     return bridge.onState((next) => {
-      if (next.kind === "vault" && "vaultId" in next && next.vaultId === selectedVault.current && "progress" in next && next.progress) {
-        setProgress(next.progress as { done: number; total: number });
+      if (next.kind === "vault" && "vaultId" in next && next.vaultId === selectedVault.current) {
+        if ("state" in next && typeof next.state === "string") setVaultState(next.state);
+        if ("progress" in next && next.progress) setProgress(next.progress as { done: number; total: number });
       }
     });
   }, []);
@@ -108,6 +110,7 @@ export function SyncVaultSetup() {
     }
   };
 
+  const toolName = detection && detection !== "none" ? `${detection.tool.charAt(0).toUpperCase()}${detection.tool.slice(1)}` : "";
   const blocked = detection && detection !== "none" && detection.level === "block";
   const warned = detection && detection !== "none" && detection.level === "warn";
 
@@ -115,18 +118,18 @@ export function SyncVaultSetup() {
     <section className="mcp-section" data-testid="sync-vault-setup">
       <h3>{t("settings.sync.vault.title")}</h3>
       {error ? <p className="mcp-error" role="alert" data-testid="sync-vault-error">{error}</p> : null}
-      {pending ? <p className="mcp-note" data-testid="sync-vault-progress">{progress ? t("settings.sync.vault.progress", { done: progress.done, total: progress.total }) : t("settings.sync.vault.uploading")}</p> : null}
+      {(pending || vaultState === "pending" || vaultState === "syncing") ? <p className="mcp-note" data-testid="sync-vault-progress">{progress ? t("settings.sync.vault.progress", { done: progress.done, total: progress.total }) : t("settings.sync.vault.uploading")}</p> : null}
       {!detection ? (
         <button type="button" className="button-primary" data-testid="sync-vault-start" onClick={() => void detect()}>
           {t("settings.sync.vault.syncThisVault")}
         </button>
       ) : null}
       {blocked ? (
-        <p className="mcp-note" data-testid="sync-vault-blocked">{t("settings.sync.vault.blocked", { tool: detection.tool })}</p>
+        <p className="mcp-note" data-testid="sync-vault-blocked">{t("settings.sync.vault.blocked", { tool: toolName })}</p>
       ) : null}
       {warned ? (
         <div data-testid="sync-vault-warn">
-          <p className="mcp-note">{t("settings.sync.vault.warned", { tool: detection.tool })}</p>
+          <p className="mcp-note">{t("settings.sync.vault.warned", { tool: toolName })}</p>
           <label>
             <input type="checkbox" checked={notSynced} data-testid="sync-vault-not-synced" onChange={(event) => setNotSynced(event.currentTarget.checked)} />
             {t("settings.sync.vault.notSynced")}
@@ -155,18 +158,7 @@ export function SyncVaultSetup() {
               disabled={!vault.readable}
               onClick={() => void openPreview(vault.vaultId)}
             >
-              {vault.readable
-                ? vault.fileCount === undefined
-                  ? t("settings.sync.vault.rowNoCount", {
-                      device: vault.deviceName ?? t("settings.sync.vault.unknownDevice"),
-                      date: vault.createdAt ? new Date(vault.createdAt).toLocaleDateString(document.documentElement.lang || undefined) : "",
-                    })
-                  : t("settings.sync.vault.row", {
-                      device: vault.deviceName ?? t("settings.sync.vault.unknownDevice"),
-                      date: vault.createdAt ? new Date(vault.createdAt).toLocaleDateString(document.documentElement.lang || undefined) : "",
-                      files: vault.fileCount,
-                    })
-                : t("settings.sync.vault.unreadable")}
+              {vaultRow(vault, t, document.documentElement.lang || undefined)}
             </button>
           ))}
         </div>

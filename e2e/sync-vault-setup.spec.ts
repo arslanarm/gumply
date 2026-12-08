@@ -20,7 +20,10 @@ async function setup(page: import('@playwright/test').Page, scenario: Record<str
         if (command === 'sync.state') return { ok: true, result: { phase: 'ready', accountId: 'acct', deviceName: 'Laptop' } };
         if (command === 'sync.listDevices') return { ok: true, result: [] };
         if (command === 'sync.vault.detect') return { ok: true, result: s.detection ?? null };
-        if (command === 'sync.vault.list') return { ok: true, result: s.vaults ?? [] };
+        if (command === 'sync.vault.list') {
+          if (s.listError) return { error: s.listError };
+          return { ok: true, result: s.vaults ?? [] };
+        }
         if (command === 'sync.vault.previewLink') return { ok: true, result: s.preview };
         if (command === 'sync.vault.turnOn') {
           if (s.turnOnError) return { error: s.turnOnError };
@@ -128,4 +131,18 @@ test('U-2: progress and needs_linking', async ({ page }) => {
   await page.evaluate(() => (window as any).__syncEmit?.({ kind: 'vault', vaultId: 'v1', state: 'syncing', progress: { done: 1, total: 2 } }));
   await expect(page.getByTestId('sync-vault-progress')).toContainText('1 of 2');
   await expect.poll(() => page.evaluate(() => (window as any).__syncCalls.filter((call: { command: string }) => call.command === 'sync.vault.confirmLink').length)).toBe(1);
+});
+
+test('U-1: offline and signed-out list errors are shown as such', async ({ page }) => {
+  await setup(page, { listError: 'offline' });
+  await page.goto('/');
+  await openSync(page);
+  await page.getByTestId('sync-vault-start').click();
+  await page.getByTestId('sync-vault-link').click();
+  await expect(page.getByTestId('sync-vault-error')).toContainText('offline');
+
+  await page.evaluate(() => { (window as any).__syncScenario.listError = 'signed_out'; });
+  await page.getByTestId('sync-vault-link').click();
+  await expect(page.getByTestId('sync-vault-error')).toBeVisible();
+  await expect(page.getByTestId('sync-vault-error')).not.toContainText('offline');
 });

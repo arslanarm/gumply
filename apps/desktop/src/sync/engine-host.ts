@@ -322,7 +322,10 @@ export class SyncEngineHost {
     const preview = await previewLink(params);
     return {
       summary: preview.preview.summary,
-      files: [...preview.preview.manifest.files.values()].map((entry) => entry.path).sort(),
+      files: preview.preview.plan.actions
+        .filter((action) => action.action === "download" || action.action === "upload" || action.action === "conflict-copy")
+        .map((action) => action.path)
+        .sort(),
       execute: async () => {
         await preview.execute();
         await this.deps.keys.setVaultKey(input.vaultId, epoch, vaultKey);

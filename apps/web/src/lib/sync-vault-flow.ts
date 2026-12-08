@@ -10,12 +10,15 @@ export function canChoose(detection: VaultDetection | "none" | null, notSynced: 
   return detection.level === "warn" ? notSynced : true;
 }
 
-export function vaultRow(vault: VaultFact): string {
-  if (!vault.readable) return "unreadable";
-  const device = vault.deviceName ?? "another device";
-  const date = vault.createdAt ? new Date(vault.createdAt).toLocaleDateString() : "";
-  const files = vault.fileCount === undefined ? "" : ` · ${vault.fileCount} files`;
-  return `Created on ${device}, ${date}${files}`;
+type Translate = (key: any, args?: Record<string, string | number>) => string;
+
+export function vaultRow(vault: VaultFact, t: Translate, locale?: string): string {
+  const device = vault.deviceName ?? t("settings.sync.vault.unknownDevice");
+  const date = vault.createdAt ? new Date(vault.createdAt).toLocaleDateString(locale) : "";
+  if (!vault.readable) return t("settings.sync.vault.unreadable");
+  return vault.fileCount === undefined
+    ? t("settings.sync.vault.rowNoCount", { device, date })
+    : t("settings.sync.vault.row", { device, date, files: vault.fileCount });
 }
 
 export function createVaultFlow(send: (command: string, args?: Record<string, unknown>) => Promise<unknown>, root: string) {
