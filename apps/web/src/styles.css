@@ -8748,6 +8748,10 @@ div.history-error > p {
   flex: 1;
   flex-direction: column;
   min-height: 0;
+  /* §3.5: the site fills the page area, with no page-width limit. Break out of
+     the note's text column to the content area, as the cover does. */
+  width: 100cqw;
+  margin-left: calc(50% - 50cqw);
 }
 
 .website-page-bar {
