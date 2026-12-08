@@ -308,7 +308,13 @@ export class SyncEngineHost {
       ...(input.confirmNotSynced ? { confirmNotSynced: true } : {}),
     };
     const preview = await previewLink(params);
-    return { summary: preview.preview.summary, execute: preview.execute };
+    return {
+      summary: preview.preview.summary,
+      execute: async () => {
+        await preview.execute();
+        await this.deps.keys.setVaultKey(input.vaultId, epoch, vaultKey);
+      },
+    };
   }
 
   /** First device: save the returned vault key before reporting success. */

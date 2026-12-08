@@ -71,6 +71,17 @@ describe("C3 handlers resolve the host per call", () => {
     expect(calls).toEqual(["stop"]);
   });
 
+  it("creates the host when setup reaches ready mid-session", async () => {
+    let ensured = 0;
+    const handlers = createC3Handlers({
+      setup: { signIn: async () => ({ phase: "ready" }) } as never,
+      publish: () => undefined,
+      ensureHost: () => { ensured += 1; },
+    });
+    await handlers["sync.signIn"]!({});
+    expect(ensured).toBe(1);
+  });
+
   it("confirmLink executes a preview exactly once", async () => {
     let runs = 0;
     const host = {

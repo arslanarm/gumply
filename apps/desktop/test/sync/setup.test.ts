@@ -178,6 +178,7 @@ describe("first-device setup", () => {
       expect(preview.summary).toContain("Linking:");
       await preview.execute();
       expect((await loadBindings(join(h.dir, "sync"))).bindings.some((binding) => binding.bindingId === "b2")).toBe(true);
+      expect((await h.store.vaultKeysFor(result.binding.vaultId)).has(1)).toBe(true);
     } finally {
       await h.close();
     }
