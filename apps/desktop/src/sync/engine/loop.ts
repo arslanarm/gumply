@@ -716,13 +716,17 @@ export class VaultSync {
     if (result.drained) return this.execute();
 
     // The base is recorded only after the server acknowledged the commit.
+    const committedIds = new Set(result.committedChanges.map((change) => "fileId" in change ? change.fileId : undefined).filter((id): id is string => Boolean(id)));
+    const committedDirs = new Set(result.committedChanges.flatMap((change) => change.op === "dir" ? [change.path] : change.op === "rmdir" ? [`!${change.path}`] : []));
     for (const item of outgoing) {
       if (item.change.op === "move") {
+        if (result.stopped && !committedIds.has(item.change.fileId)) continue;
         const row = rowById.get(item.change.fileId);
         if (row) index = upsertRow(index, { ...row, path: item.change.path, localPath: item.change.path });
         continue;
       }
       if (item.change.op !== "put" || result.tooLarge.includes(item.change.path)) continue;
+      if (result.stopped && !committedIds.has(item.change.fileId)) continue;
       index = upsertRow(index, {
         fileId: item.change.fileId,
         path: item.change.path,
@@ -735,12 +739,12 @@ export class VaultSync {
       if (item.bytes) await baseCache.put(item.change.kind, item.bytes).catch(() => undefined);
     }
     for (const change of named.changes) {
-      if (change.op === "dir") baseFolders.add(change.path);
-      else if (change.op === "rmdir") baseFolders.delete(change.path);
+      if (change.op === "dir" && (!result.stopped || committedDirs.has(change.path))) baseFolders.add(change.path);
+      else if (change.op === "rmdir" && (!result.stopped || committedDirs.has(`!${change.path}`))) baseFolders.delete(change.path);
     }
     index = { ...index, folders: [...baseFolders].sort() };
     if (result.commits > 0 && result.prev !== null) index = setHead(index, { seq: result.seq - 1, frameHash: result.prev });
-    index = withScan(index, scanned);
+    if (!result.stopped) index = withScan(index, scanned);
     await saveIndex(indexFile(params.bindingDir), index);
     await baseCache.prune(new Set(index.rows.map((row) => row.base).filter((hash): hash is string => hash !== null)));
 
@@ -758,7 +762,7 @@ export class VaultSync {
       : manifest;
     const snapshotSeq = result.commits > 0 ? result.seq - 1 : (pulled.head?.seq ?? 0);
     const snapshotPrev = result.commits > 0 ? result.prev : (pulled.head?.frameHash ?? null);
-    const wroteSnapshot = snapshotSeq >= 1 && await maybeWriteSnapshot({
+    const wroteSnapshot = !result.stopped && snapshotSeq >= 1 && await maybeWriteSnapshot({
       remote: params.remote,
       vaultId: params.vaultId,
       epoch: params.epoch,
@@ -774,8 +778,8 @@ export class VaultSync {
     state = { ...state, status: "running", commitsSinceSnapshot: wroteSnapshot ? 0 : commitsSince, commitBytesSinceSnapshot: wroteSnapshot ? 0 : bytesSince, longAbsent: pulled.longAbsent };
     if (pulled.longAbsent) state.longAbsent = true;
     await saveState(params.bindingDir, state);
-    await clearBindingPending(params);
-    return { applied, notes, conflictCopies, backups, tooLarge: [...new Set([...scan.tooLarge, ...result.tooLarge])], uploaded: result.commits, seq: result.seq, longAbsent: pulled.longAbsent, paused: false, drained: false };
+    if (!result.stopped) await clearBindingPending(params);
+    return { applied, notes, conflictCopies, backups, tooLarge: [...new Set([...scan.tooLarge, ...result.tooLarge])], uploaded: result.commits, seq: result.seq, longAbsent: pulled.longAbsent, paused: false, drained: false, ...(result.stopped ? { stopped: true } : {}) };
   }
 }
 

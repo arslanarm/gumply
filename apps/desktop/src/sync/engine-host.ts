@@ -159,7 +159,13 @@ export class SyncEngineHost {
     this.publish(base);
     try {
       const params = await this.paramsFor(binding);
-      const outcome = this.deps.runRound ? await this.deps.runRound(params) : await new VaultSync(params).run();
+      (params.store as { setSyncActive?: (active: boolean) => void }).setSyncActive?.(true);
+      let outcome: RoundOutcome;
+      try {
+        outcome = this.deps.runRound ? await this.deps.runRound(params) : await new VaultSync(params).run();
+      } finally {
+        (params.store as { setSyncActive?: (active: boolean) => void }).setSyncActive?.(false);
+      }
       this.publish({
         bindingId: binding.bindingId,
         vaultId: binding.vaultId,

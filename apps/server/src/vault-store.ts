@@ -1651,13 +1651,19 @@ export class VaultStore {
     else return;
     this.scheduleRescan();
     // Our own writes and moves are re-read like any change, but aren't a sync.
-    if (!this.isOwnWrite(join(dir, name))) {
-      this.noteWatchEvent();
+    if (!this.isOwnWrite(join(dir, name))) this.noteWatchEvent();
+    if (!this.syncActive) {
       for (const listener of this.externalListeners) listener(join(dir, name));
     }
   }
 
   private readonly externalListeners = new Set<(path: string) => void>();
+  private syncActive = false;
+
+  /** W2: while a sync round writes, watcher events are its own; ignore them. */
+  setSyncActive(active: boolean): void {
+    this.syncActive = active;
+  }
 
   /** W2: called for watcher activity that is not this store's own write. */
   onExternalActivity(listener: (path: string) => void): () => void {

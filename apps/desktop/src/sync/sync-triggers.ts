@@ -1,5 +1,5 @@
 /** W2: the watcher, the vault.updated socket and the fallback poll. No UI. */
-import { resolve } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
 import WebSocket from "ws";
 
 export interface SyncTriggerDeps {
@@ -25,6 +25,7 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void } {
   let socket: WebSocket | null = null;
   let retryDelay = deps.retryMs ?? 1000;
   let everConnected = false;
+  let refreshed401 = false;
 
   const trigger = () => {
     if (!stopped) void deps.run().catch(() => undefined);
@@ -32,7 +33,9 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void } {
 
   const off = deps.store.onExternalActivity((path) => {
     const root = deps.root();
-    if (!root || !resolve(path).startsWith(`${resolve(root)}/`)) return;
+    if (!root) return;
+    const rel = relative(resolve(root), resolve(path));
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) return;
     if (debounce) clearTimeout(debounce);
     debounce = setTimeout(() => {
       debounce = null;
@@ -92,6 +95,27 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void } {
         deps.log(`sync_triggers_rejected_${res.statusCode ?? 0}`);
         res.resume();
         socket = null;
+        if (res.statusCode === 401 && !refreshed401) {
+          refreshed401 = true;
+          void deps.getAccessToken().then((token) => {
+            if (token) schedule();
+            else {
+              deps.log("sync_triggers_signed_out");
+              stopPoll();
+            }
+          });
+          return;
+        }
+        if (res.statusCode === 401) {
+          deps.log("sync_triggers_signed_out");
+          stopPoll();
+          return;
+        }
+        if (res.statusCode === 403) {
+          deps.log("sync_triggers_refused");
+          stopPoll();
+          return;
+        }
         startPoll();
         schedule();
       });

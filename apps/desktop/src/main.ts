@@ -423,7 +423,8 @@ async function openVault(path: string): Promise<void> {
     // Save what the page still holds before switching (#3t6v62cb).
     if (!(await flushRenderer()) && !(await confirmUnsaved("switchVaults"))) return;
     if (syncHost && previousVaultPath) {
-      syncTriggers?.stop();
+      clearSyncPreviews?.();
+    syncTriggers?.stop();
     syncTriggers = null;
     await closeOpenBinding(syncHost, previousVaultPath, (code) => logLine(code));
     }
@@ -786,6 +787,7 @@ let syncHostReady: Promise<void> | null = null;
 let syncHostAccount = "";
 let syncHostHasAccount = false;
 let syncTriggers: { stop(): void } | null = null;
+let clearSyncPreviews: (() => void) | null = null;
 
 function setUpSyncAuth(): void {
   if (!isDev || process.env.GUMPLY_SYNC_DEV !== "1") return;
@@ -866,11 +868,30 @@ function startSyncHost(publish: (state: SyncEvent) => void): void {
 }
 
 /** W2's vault-open trigger: one round for the now-open bound vault. */
-function runSyncHostForOpenVault(): Promise<void> {
-  return runOpenVaultRound({
+async function runSyncHostForOpenVault(): Promise<void> {
+  await runOpenVaultRound({
     ready: syncHostReady,
     host: () => syncHost,
     openPath: () => vaultPath,
+    log: (code) => logLine(code),
+  });
+  const host = syncHost;
+  const store = server?.store;
+  const root = vaultPath;
+  if (!host || !store || !root) return;
+  const binding = await host.bindingFor(root).catch(() => undefined);
+  if (!binding) return;
+  syncTriggers?.stop();
+  const setup = desktopSync;
+  if (!setup) return;
+  syncTriggers = startSyncTriggers({
+    root: () => vaultPath,
+    vaultId: () => binding.vaultId,
+    store,
+    run: () => host.run(binding),
+    baseUrl: () => server?.url ?? "",
+    getAccessToken: () => setup.linkConnection().getAccessToken(),
+    getDeviceSession: () => setup.linkConnection().getDeviceSession(),
     log: (code) => logLine(code),
   });
 }
@@ -964,6 +985,7 @@ function setUpSyncBridge(): void {
               })();
             },
             signOutHost: () => { void keeper.signOut(); },
+            registerPreviewClear: (clear) => { clearSyncPreviews = clear; },
           })
         : {}),
       ...(linkHandlers

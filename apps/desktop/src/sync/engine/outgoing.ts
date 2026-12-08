@@ -54,6 +54,8 @@ export interface UploadRoundResult {
   plaintextBytes: number;
   /** The changes actually sealed, in commit order (over-cap/re-epoched puts excluded/rewritten). */
   committedChanges: Change[];
+  /** W-8: shouldStop fired between parts. */
+  stopped?: boolean;
 }
 
 function codeOf(error: unknown): string | null {
@@ -171,8 +173,9 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
   const parts = splitCommitChanges(changes, maxCommitBytes);
   let uploadedBlobs = 0;
   let committedParts = 0;
+  let stopped = false;
   for (let index = 0; index < parts.length; index += 1) {
-    if (params.shouldStop?.()) break;
+    if (params.shouldStop?.()) { stopped = true; break; }
     const intent: CommitIntent = { ...params.intent };
     if (parts.length > 1) intent.part = [index + 1, parts.length];
     const commit = buildCommit({
@@ -263,7 +266,7 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
     uploadedBlobs += entry.blobIds.length;
     plaintextBytes += plaintext.length;
   }
-  return { seq, prev, commits: committedParts, uploadedBlobs, tooLarge, renamed: named.renamed, plaintextBytes, committedChanges };
+  return { seq, prev, commits: committedParts, uploadedBlobs, tooLarge, renamed: named.renamed, plaintextBytes, committedChanges, ...(stopped ? { stopped: true } : {}) };
 }
 
 export interface SnapshotParamsIn {
