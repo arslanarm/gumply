@@ -9,14 +9,14 @@ import type { SyncSetup } from "./setup.js";
 import type { SyncEngineHost } from "./engine-host.js";
 import type { SyncState } from "./types.js";
 
-export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void }): Record<string, SyncCommandHandler> {
+export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void }): Record<string, SyncCommandHandler> {
   const state = async () => {
     const next = await deps.setup.state();
     deps.publish(next);
     return next;
   };
 
-  const previews = new Map<string, { execute: () => Promise<void>; timer: NodeJS.Timeout }>();
+  const previews = new Map<string, { execute: () => Promise<void>; root: string; timer: NodeJS.Timeout }>();
   const hostOrThrow = () => {
     const host = deps.host?.() ?? null;
     if (!host) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
@@ -24,7 +24,11 @@ export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: Sync
   };
 
   return {
-    "sync.vault.detect": async (args) => hostOrThrow().detect(String((args as { root?: unknown }).root)),
+    "sync.vault.detect": async (args) => {
+      const root = String((args as { root?: unknown }).root);
+      if (root !== deps.currentRoot?.()) throw Object.assign(new Error("vault_not_open"), { code: "vault_not_open" });
+      return hostOrThrow().detect(root);
+    },
     "sync.vault.turnOn": async (args) => {
       const { root, confirmNotSynced } = args as { root: string; confirmNotSynced?: boolean };
       return hostOrThrow().turnOnFolder(root, confirmNotSynced === true);
@@ -32,16 +36,17 @@ export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: Sync
     "sync.vault.previewLink": async (args) => {
       const { root, vaultId, confirmNotSynced } = args as { root: string; vaultId: string; confirmNotSynced?: boolean };
       const previewId = randomBytes(16).toString("base64url");
-      const { summary, execute } = await hostOrThrow().previewLinkFolder({ root, vaultId, bindingId: previewId, ...(confirmNotSynced !== undefined ? { confirmNotSynced } : {}) });
+      const bindingId = randomBytes(16).toString("base64url");
+      const { summary, execute } = await hostOrThrow().previewLinkFolder({ root, vaultId, bindingId, ...(confirmNotSynced !== undefined ? { confirmNotSynced } : {}) });
       const timer = setTimeout(() => previews.delete(previewId), 10 * 60 * 1000);
       timer.unref?.();
-      previews.set(previewId, { execute, timer });
+      previews.set(previewId, { execute, root, timer });
       return { previewId, summary };
     },
     "sync.vault.confirmLink": async (args) => {
       const { previewId } = args as { previewId: string };
       const preview = previews.get(previewId);
-      if (!preview) throw Object.assign(new Error("preview_expired"), { code: "preview_expired" });
+      if (!preview || preview.root !== deps.currentRoot?.()) throw Object.assign(new Error("preview_expired"), { code: "preview_expired" });
       previews.delete(previewId);
       clearTimeout(preview.timer);
       await preview.execute();
@@ -57,6 +62,11 @@ export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: Sync
     "sync.signOut": async () => {
       const next = await deps.setup.signOut();
       deps.publish(next);
+      if (next.phase === "signed-out") {
+        for (const preview of previews.values()) clearTimeout(preview.timer);
+        previews.clear();
+        deps.signOutHost?.();
+      }
       return next;
     },
     "sync.setup": async () => {

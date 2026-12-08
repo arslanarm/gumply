@@ -265,10 +265,14 @@ export class SyncEngineHost {
   async turnOnFolder(root: string, confirmNotSynced = false): Promise<FirstDeviceResult> {
     const account = this.deps.account;
     if (!account) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
+    const remote = this.deps.remote();
+    if (remote.listVaults && (await remote.listVaults()).length > 0) {
+      throw Object.assign(new Error("needs_linking"), { code: "needs_linking" });
+    }
     return this.turnOn({
       syncDir: this.deps.syncDir,
       root,
-      remote: this.deps.remote(),
+      remote,
       store: await this.deps.storeFor(root),
       accountId: this.deps.accountId,
       account,
@@ -289,7 +293,6 @@ export class SyncEngineHost {
       if (!this.deps.account || !remote.getWrapping) throw Object.assign(new Error("no_vault_key"), { code: "no_vault_key" });
       const wrapped = await remote.getWrapping(input.vaultId, epoch);
       if (!wrapped) throw Object.assign(new Error("no_vault_key"), { code: "no_vault_key" });
-      const { unwrapVaultKey, exportAccountPublicKey } = await import("@gumply/sync-crypto");
       vaultKey = await unwrapVaultKey({ wrapped, recipient: this.deps.account, trustedSenderPublicKey: await exportAccountPublicKey(this.deps.account), vaultId: input.vaultId, epoch });
       keys.set(epoch, vaultKey);
     }

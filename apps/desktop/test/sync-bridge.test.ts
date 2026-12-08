@@ -71,6 +71,12 @@ describe("C3 handlers resolve the host per call", () => {
     expect(calls).toEqual(["stop"]);
   });
 
+  it("detect refuses a path that is not the open vault", async () => {
+    const handlers = createC3Handlers({ setup: {} as never, publish: () => undefined, host: () => ({ detect: async () => ({ kind: "none" }) }) as never, currentRoot: () => "/open" });
+    await expect(handlers["sync.vault.detect"]!({ root: "/other" })).rejects.toMatchObject({ code: "vault_not_open" });
+    await expect(handlers["sync.vault.detect"]!({ root: "/open" })).resolves.toEqual({ kind: "none" });
+  });
+
   it("creates the host when setup reaches ready mid-session", async () => {
     let ensured = 0;
     const handlers = createC3Handlers({
@@ -80,6 +86,17 @@ describe("C3 handlers resolve the host per call", () => {
     });
     await handlers["sync.signIn"]!({});
     expect(ensured).toBe(1);
+  });
+
+  it("confirmLink refuses a preview after the vault switched", async () => {
+    let root = "/a";
+    let runs = 0;
+    const host = { previewLinkFolder: async () => ({ summary: "1 file", execute: async () => { runs += 1; } }) };
+    const handlers = createC3Handlers({ setup: {} as never, publish: () => undefined, host: () => host as never, currentRoot: () => root });
+    const preview = await handlers["sync.vault.previewLink"]!({ root: "/a", vaultId: "22222222-2222-4222-8222-222222222222" }) as { previewId: string };
+    root = "/b";
+    await expect(handlers["sync.vault.confirmLink"]!({ previewId: preview.previewId })).rejects.toMatchObject({ code: "preview_expired" });
+    expect(runs).toBe(0);
   });
 
   it("confirmLink executes a preview exactly once", async () => {

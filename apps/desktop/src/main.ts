@@ -55,6 +55,7 @@ import { startLinkEvents } from "./sync/link-events.js";
 import type { SyncEvent } from "./sync/types.js";
 import { openVaultStore } from "./sync/open-vault-store.js";
 import { closeOpenBinding, runOpenVaultRound } from "./sync/host-start.js";
+import { createHostKeeper } from "./sync/host-keeper.js";
 
 /**
  * Launch phases with the process's age in ms (#tcw8r7vc), kept for the
@@ -779,6 +780,8 @@ function navigationScheme(target: string): string {
 let desktopSync: SyncSetup | null = null;
 let syncHost: SyncEngineHost | null = null;
 let syncHostReady: Promise<void> | null = null;
+let syncHostAccount = "";
+let syncHostHasAccount = false;
 
 function setUpSyncAuth(): void {
   if (!isDev || process.env.GUMPLY_SYNC_DEV !== "1") return;
@@ -841,7 +844,7 @@ function startSyncHost(publish: (state: SyncEvent) => void): void {
     const material = await setup.keys.load();
     if (!material) return;
     const account = material.accountPublicKey && material.accountPrivatePkcs8 ? await setup.accountKeyPair().catch(() => undefined) : undefined;
-    syncHost = createEngineHost({
+    const host = createEngineHost({
       setup,
       keys: setup.keys,
       storeFor: openVaultStore(() => server, () => vaultPath),
@@ -852,6 +855,9 @@ function startSyncHost(publish: (state: SyncEvent) => void): void {
       isOpen: (folder) => folder === vaultPath,
       onState: (state) => publish({ kind: "vault", ...state }),
     });
+    syncHost = host;
+    syncHostAccount = material.accountId;
+    syncHostHasAccount = Boolean(account);
   })().catch((error: unknown) => logLine(`sync-host: ${errorTag(error)}`));
 }
 
@@ -916,6 +922,19 @@ function setUpSyncBridge(): void {
     });
   }
   app.once("will-quit", () => linkEvents?.stop());
+  const keeper = createHostKeeper<SyncEngineHost>({
+    current: () => (syncHost ? { host: syncHost, accountId: syncHostAccount, hasAccount: syncHostHasAccount } : null),
+    create: async () => {
+      startSyncHost(publish);
+      await syncHostReady;
+      return syncHost;
+    },
+    close: async () => {
+      if (syncHost && vaultPath) await closeOpenBinding(syncHost, vaultPath, (code) => logLine(code));
+      syncHost = null;
+    },
+    clear: () => { syncHost = null; },
+  });
   startSyncHost(publish);
   installSyncBridge({
     appOrigin: () => (server ? new URL(server.url).origin : null),
@@ -927,10 +946,14 @@ function setUpSyncBridge(): void {
             host: () => syncHost,
             currentRoot: () => vaultPath,
             ensureHost: () => {
-              if (syncHost) return;
-              startSyncHost(publish);
-              void runSyncHostForOpenVault();
+              void (async () => {
+                const material = await desktopSync?.keys.load();
+                if (!material) return;
+                await keeper.ensure(material.accountId, Boolean(material.accountPublicKey && material.accountPrivatePkcs8));
+                void runSyncHostForOpenVault();
+              })();
             },
+            signOutHost: () => { void keeper.signOut(); },
           })
         : {}),
       ...(linkHandlers
