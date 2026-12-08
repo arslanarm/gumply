@@ -331,3 +331,15 @@ test('a website page exports the title, a link card and the notes, with no ifram
     await context.close();
   }
 });
+
+test('a preview of a website page shows its notes, never a frame', async ({ page, vault }) => {
+  await vault.seed([
+    { title: 'Site', content: '---\ngumply-web: https://site.web-embed.invalid/x\n---\nSite notes here.\n' },
+    { title: 'Host', content: 'Before.\n\n![[Site]]\n\nAfter.\n' },
+  ]);
+  await page.goto('/#/Host');
+  await expectPageTitle(page, 'Host');
+  await expect(page.getByText('Site notes here.')).toBeVisible();
+  await expect(page.locator('.website-page')).toHaveCount(0);
+  await expect(page.locator('iframe[name^="gumply-embed-"]')).toHaveCount(0);
+});

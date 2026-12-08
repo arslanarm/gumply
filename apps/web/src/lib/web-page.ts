@@ -41,6 +41,21 @@ export function setWebPageMode(pageId: string, mode: WebPageMode): void {
  * The per-page Website | Notes switch (UI state, never in the vault).
  * Accepted: the key is the page id, so a rename/move starts again at Website.
  */
+/** Carry the switch across a rename/move (the id changes with the title). */
+export function moveWebPageMode(fromId: string, toId: string): void {
+  if (fromId === toId) return;
+  try {
+    const value = localStorage.getItem(KEY + fromId);
+    if (value !== null) {
+      localStorage.setItem(KEY + toId, value);
+      localStorage.removeItem(KEY + fromId);
+    }
+  } catch {
+    // Storage unavailable: nothing to carry.
+  }
+  window.dispatchEvent(new Event(EVENT));
+}
+
 export function useWebPageMode(pageId: string): [WebPageMode, (mode: WebPageMode) => void] {
   const [mode, setMode] = useState<WebPageMode>(() => webPageMode(pageId));
   useEffect(() => {

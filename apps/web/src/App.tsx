@@ -42,7 +42,7 @@ import { Editor, type EditorControls } from "./components/Editor.js";
 import { PageHeader } from "./components/PageHeader.js";
 import { WebsitePageView } from "./components/WebsitePageView.js";
 import { WebEmbedUrlDialog } from "./components/WebEmbedUrlDialog.js";
-import { useWebPageMode, webPageAddress } from "./lib/web-page.js";
+import { moveWebPageMode, useWebPageMode, webPageAddress } from "./lib/web-page.js";
 import { Icon, type IconName } from "./components/Icon.js";
 import { QuickSwitcher } from "./components/QuickSwitcher.js";
 import { framesOutline } from "./outline/headings.js";
@@ -2140,6 +2140,8 @@ export function App() {
         if (!appliedOwnInPlace && (open === id || open === updated.id) && (updated.rewrittenPages?.includes(updated.id) ?? false)) {
           reloadAfterOwnRewrite(updated.id);
         }
+        // The per-page Website | Notes switch follows the page's new id.
+        moveWebPageMode(id, updated.id);
         // #78iuh2u8: the sidebar's rename keeps focus on the row, whose id follows the title (D20).
         return updated.id;
       } catch (error) {
