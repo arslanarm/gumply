@@ -702,8 +702,21 @@ export class VaultSync {
           }
         }
         if (action.action === "upload-delete") {
-          const path = `.trash/${randomBytes(16).toString("hex")}/${action.base.path}`;
-          outgoing.push({ change: { op: "move", fileId: id, path }, base: action.base.hash, byGumply: true });
+          const trashPath = `.trash/${randomBytes(16).toString("hex")}/${action.base.path}`;
+          // §6.4: an outside delete downloads the last synced version into the
+          // author's own Trash entry too. Recreate the bytes at the old path,
+          // then hand them to the store's Trash (meta.json, History, delete log).
+          const row = rowById.get(id);
+          const baseBytes = row?.base ? await baseCache.get(row.base) : null;
+          if (baseBytes) {
+            const live = join(params.root, action.base.path);
+            await mkdir(join(live, ".."), { recursive: true });
+            await writeFile(live, baseBytes);
+            await port.trash({ from: action.base.path, to: trashPath, fileId: id, client: params.author.deviceName, source: "sync" });
+            const parent = action.base.path.includes("/") ? action.base.path.slice(0, action.base.path.lastIndexOf("/")) : "";
+            if (parent) await port.rmdir(parent).catch(() => undefined);
+          }
+          outgoing.push({ change: { op: "move", fileId: id, path: trashPath }, base: action.base.hash, byGumply: true });
         }
       }
     }

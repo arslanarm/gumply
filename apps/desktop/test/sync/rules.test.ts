@@ -42,6 +42,8 @@ describe("T1: plan/sync §1 rules", () => {
     const first = await a.sync.run();
     await b.sync.run();
     expect(first.uploaded).toBe(1);
+    const aTrash = (await tree(a.root)).find((path) => path.startsWith(".trash/") && path.endsWith("Plan.md"))!;
+    expect(await readFile(join(a.root, aTrash), "utf8")).toBe("outside\n");
     const bTrash = (await tree(b.root)).find((path) => path.startsWith(".trash/") && path.endsWith("Plan.md"))!;
     expect(await readFile(join(b.root, bTrash), "utf8")).toBe("outside\n");
     const again = await a.sync.run();
