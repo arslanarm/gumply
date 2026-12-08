@@ -565,7 +565,6 @@ export class VaultSync {
 
     const baseCache = new BaseCache(join(params.bindingDir, "base"));
     const outgoing: Array<{ change: Change; bytes?: Uint8Array; base: string | null; row?: IndexRow; file?: ScannedFile; byGumply: boolean }> = [];
-    const phantomIds = new Set<string>();
     const notes: SyncNote[] = [];
     const moveSourceFolders = new Set<string>();
     const conflictCopies: string[] = [];
@@ -750,7 +749,6 @@ export class VaultSync {
           if (row) {
             index = upsertRow(index, {
               ...row,
-              path: trashPath,
               localPath: trashPath,
               ...(bytes ? { phantom: false } : { phantom: true }),
             });
@@ -763,7 +761,7 @@ export class VaultSync {
             outgoing.push({
               change: {
                 op: "put",
-                fileId: `meta:${trashPath.slice(0, trashPath.lastIndexOf("/"))}`,
+                fileId: newFileId(),
                 path: metaPath,
                 kind: "file",
                 hash: sha(bytesMeta),
@@ -839,13 +837,14 @@ export class VaultSync {
     // The base is recorded only after the server acknowledged the commit.
     for (const item of outgoing) {
       if (item.change.op === "move") {
-        const row = rowById.get(item.change.fileId);
+        const moveId = item.change.fileId;
+        const row = rowById.get(moveId);
         if (row) {
           index = upsertRow(index, {
             ...row,
             path: item.change.path,
             localPath: item.change.path,
-            ...(phantomIds.has(item.change.fileId) ? { phantom: true } : { phantom: false }),
+            phantom: index.rows.find((entry) => entry.fileId === moveId)?.phantom ?? false,
           });
         }
         continue;

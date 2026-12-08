@@ -241,7 +241,7 @@ describe("apply against a real VaultStore", () => {
     expect(existsSync(join(dir, "Gone"))).toBe(false);
     const meta = JSON.parse(await readFile(join(dir, ".trash/t3/meta.json"), "utf8")) as { file: string };
     expect(meta.file).toBe("Gone/Plan.md");
-    const { entries } = await readHistory(historyDir(dir, "Plan"));
+    const { entries } = await readHistory(historyDir(dir, "Gone/Plan"));
     expect(entries.some((entry) => entry.reason === "trash")).toBe(true);
   });
 

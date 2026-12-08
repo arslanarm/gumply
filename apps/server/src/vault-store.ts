@@ -8219,14 +8219,16 @@ export class VaultStore {
     this.markOwnWrite(to);
     await writeAtomic(to, Buffer.from(input.bytes));
     const now = new Date().toISOString();
+    const kind = original!.endsWith(".canvas") ? "board" : original!.endsWith(".base") ? "base" : "page";
+    const pageId = this.syncIdFor(original!, this.syncRecordAt(resolve(this.root, original!)), kind);
     await writeAtomic(
       join(this.root, ".trash", trashId!, "meta.json"),
-      Buffer.from(JSON.stringify({ id: input.fileId, trashId, deleted: [input.fileId], deletedAt: now, file: original })),
+      Buffer.from(JSON.stringify({ id: pageId, trashId, deleted: [pageId], deletedAt: now, file: original })),
     );
     const ext = original!.endsWith(".md") ? "md" : original!.endsWith(".canvas") ? "canvas" : original!.endsWith(".base") ? "base" : null;
     if (ext) {
       await saveVersion(this.root, {
-        id: input.fileId,
+        id: pageId,
         ext,
         bytes: Buffer.from(input.bytes),
         version: now,

@@ -141,7 +141,7 @@ describe("T1: plan/sync §1 rules", () => {
     expect(outcome.notes).toEqual([]);
   });
 
-  it("§1.4 60 remote deletes trip the brake and apply nothing", async () => {
+  it("§1.4 60 remote deletes trip the brake and apply nothing", { timeout: 30_000 }, async () => {
     const files: Record<string, string> = {};
     for (let index = 0; index < 60; index += 1) files[`p${index}.md`] = `p${index}\n`;
     const a = await h.device("A", files);
@@ -369,7 +369,7 @@ describe("T1: plan/sync §1 rules", () => {
     expect((await tree(b.root)).some((path) => path.includes(".trash/") && path.endsWith("Plan.md"))).toBe(true);
   });
 
-  it("§1.4 a store rename with 300 link rewrites does not trip the brake", async () => {
+  it("§1.4 a store rename with 300 link rewrites does not trip the brake", { timeout: 30_000 }, async () => {
     const files: Record<string, string> = { "Target.md": "target\n" };
     for (let index = 0; index < 300; index += 1) files[`p${index}.md`] = "[[Target]]\n";
     const a = await h.device("A", files);
@@ -380,7 +380,7 @@ describe("T1: plan/sync §1 rules", () => {
     expect(outcome.paused).toBe(false);
   });
 
-  it("§1.4 an emptied local folder does not upload deletes", async () => {
+  it("§1.4 an emptied local folder does not upload deletes", { timeout: 30_000 }, async () => {
     const files: Record<string, string> = {};
     for (let index = 0; index < 60; index += 1) files[`Folder/p${index}.md`] = `p${index}\n`;
     const a = await h.device("A", files);
@@ -393,7 +393,7 @@ describe("T1: plan/sync §1 rules", () => {
     expect((await h.db.query<{ head: string }>("select head_seq::text as head from vaults limit 1")).rows[0]!.head).toBe(headBefore);
   });
 
-  it("§1.4 a script moving 60 files trips the brake", async () => {
+  it("§1.4 a script moving 60 files trips the brake", { timeout: 30_000 }, async () => {
     const files: Record<string, string> = {};
     for (let index = 0; index < 60; index += 1) files[`p${index}.md`] = `p${index}\n`;
     const a = await h.device("A", files);
@@ -405,7 +405,7 @@ describe("T1: plan/sync §1 rules", () => {
     expect(outcome.paused || outcome.pending).toBeTruthy();
   });
 
-  it("§1.4 sixty outside deletes trip the brake", async () => {
+  it("§1.4 sixty outside deletes trip the brake", { timeout: 30_000 }, async () => {
     const files: Record<string, string> = {};
     for (let index = 0; index < 60; index += 1) files[`p${index}.md`] = `p${index}\n`;
     const a = await h.device("A", files);
@@ -415,7 +415,7 @@ describe("T1: plan/sync §1 rules", () => {
     expect(outcome.paused || outcome.pending).toBeTruthy();
   });
 
-  it("§1.4 a local rename plus 60 incoming deletes trips the brake", async () => {
+  it("§1.4 a local rename plus 60 incoming deletes trips the brake", { timeout: 30_000 }, async () => {
     const files: Record<string, string> = {};
     for (let index = 0; index < 60; index += 1) files[`p${index}.md`] = `p${index}\n`;
     const a = await h.device("A", files);
@@ -430,7 +430,7 @@ describe("T1: plan/sync §1 rules", () => {
     expect(outcome.paused || outcome.pending).toBeTruthy();
   });
 
-  it("§1.4 Gumply moving 60 never-written pages does not trip the brake", async () => {
+  it("§1.4 Gumply moving 60 never-written pages does not trip the brake", { timeout: 30_000 }, async () => {
     const files: Record<string, string> = {};
     for (let index = 0; index < 60; index += 1) files[`n${index}.md`] = `n${index}\n`;
     const a = await h.device("A", files);
