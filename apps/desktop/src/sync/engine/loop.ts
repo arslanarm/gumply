@@ -960,8 +960,16 @@ function localFileNeedsUpload(actions: ReturnType<typeof decide>): boolean {
 }
 
 async function putChange(params: LoopParams, file: ScannedFile, fileId: string, base: string | null): Promise<Extract<Change, { op: "put" }>> {
-  const bytes = await bytesOf(params, file);
-  if (bytes === null) throw new EngineError("scan_changed");
+  let blobId: string;
+  if (file.bytes) {
+    blobId = await computeBlobId(params.vaultKey, params.vaultId, file.bytes);
+  } else {
+    const { createBlobIdHasher } = await import("@gumply/sync-crypto");
+    const { createReadStream } = await import("node:fs");
+    const hasher = await createBlobIdHasher(params.vaultKey, params.vaultId);
+    for await (const chunk of createReadStream(join(params.root, file.path))) hasher.update(chunk as Uint8Array);
+    blobId = hasher.digest();
+  }
   return {
     op: "put",
     fileId,
@@ -969,7 +977,7 @@ async function putChange(params: LoopParams, file: ScannedFile, fileId: string, 
     kind: file.kind,
     hash: file.hash,
     size: file.size,
-    blobId: await computeBlobId(params.vaultKey, params.vaultId, bytes),
+    blobId,
     epoch: params.epoch,
     base,
   };

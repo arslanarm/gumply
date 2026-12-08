@@ -4,8 +4,9 @@
  * and `clientCommitId`; snapshots compact the log.
  */
 import { createReadStream } from "node:fs";
+import { open, stat } from "node:fs/promises";
 import { Readable } from "node:stream";
-import { computeBlobId, createBlobIdHasher, encryptBlob, encryptBlobFrame, encryptCommit, encryptSnapshot, frameHash } from "@gumply/sync-crypto";
+import { CHUNK_BYTES, computeBlobId, createBlobIdHasher, encryptBlob, encryptBlobFrame, encryptCommit, encryptSnapshot, frameHash } from "@gumply/sync-crypto";
 import { EngineError, type Change, type CommitIntent, type CommitPlaintext, type Manifest } from "./types.js";
 import { buildCommit, addsBlobs, splitCommitChanges, plaintextBytes, MAX_COMMIT_PLAINTEXT_BYTES } from "./commit.js";
 import { encodeSnapshot, snapshotOf } from "./manifest.js";
@@ -15,7 +16,6 @@ import type { Remote } from "./remote.js";
 
 export const MAX_BLOB_BYTES = 100 * 1024 * 1024;
 export const STREAM_BLOB_BYTES = 8 * 1024 * 1024;
-const FRAME_BYTES = 4 * 1024 * 1024;
 const FRAME_OVERHEAD = 33;
 export const SNAPSHOT_EVERY_COMMITS = 500;
 export const SNAPSHOT_EVERY_BYTES = 4 * 1024 * 1024;
@@ -172,14 +172,31 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
   const named = resolveNameClashes(params.changes, params.existingPaths, params.author.deviceName, now());
   const changes: Change[] = [];
 
-  const uploadStreamed = async (change: Extract<Change, { op: "put" }>, file: { path: string; size: number }): Promise<Change | null> => {
-    if (!params.remote.putBlobStream) return null;
-    const count = Math.max(1, Math.ceil(file.size / FRAME_BYTES));
+  const readChunks = async function* (path: string, size: number, chunkBytes: number) {
+    const handle = await open(path, "r");
+    try {
+      let offset = 0;
+      while (offset < size) {
+        const want = Math.min(chunkBytes, size - offset);
+        const buffer = Buffer.allocUnsafe(want);
+        const { bytesRead } = await handle.read(buffer, 0, want, offset);
+        if (bytesRead !== want) throw new EngineError("scan_changed");
+        offset += want;
+        yield new Uint8Array(buffer.subarray(0, bytesRead));
+      }
+    } finally {
+      await handle.close();
+    }
+  };
+
+  const uploadStreamed = async (change: Extract<Change, { op: "put" }>, file: { path: string; size: number }): Promise<Change> => {
+    if (!params.remote.putBlobStream) throw new EngineError("no_streams");
+    const count = Math.max(1, Math.ceil(file.size / CHUNK_BYTES));
     const hasher = await createBlobIdHasher(params.vaultKey, params.vaultId);
     let seen = 0;
-    for await (const chunk of createReadStream(file.path, { highWaterMark: 1024 * 1024 })) {
+    for await (const chunk of readChunks(file.path, file.size, 1024 * 1024)) {
       seen += chunk.length;
-      hasher.update(chunk as Uint8Array);
+      hasher.update(chunk);
     }
     if (seen !== file.size || hasher.digest() !== change.blobId) throw new EngineError("scan_changed");
 
@@ -189,11 +206,16 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
     const container = Readable.from(
       (async function* () {
         yield Buffer.from([1, (count >>> 24) & 255, (count >>> 16) & 255, (count >>> 8) & 255, count & 255]);
-        for await (const chunk of createReadStream(file.path, { highWaterMark: FRAME_BYTES })) {
-          const bytes = new Uint8Array(chunk);
-          secondSeen += bytes.length;
-          second.update(bytes);
-          if (secondSeen === file.size && second.digest() !== change.blobId) throw new EngineError("scan_changed");
+        for await (const chunk of readChunks(file.path, file.size, CHUNK_BYTES)) {
+          secondSeen += chunk.length;
+          if (secondSeen > file.size) throw new EngineError("scan_changed");
+          second.update(chunk);
+          if (secondSeen === file.size) {
+            const current = await stat(file.path).catch(() => null);
+            if (!current || current.size !== file.size || second.digest() !== change.blobId) {
+              throw new EngineError("scan_changed");
+            }
+          }
           const frame = await encryptBlobFrame({
             vaultKey: params.vaultKey,
             epoch: change.epoch,
@@ -201,11 +223,12 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
             blobId: change.blobId,
             index,
             count,
-            plaintext: bytes,
+            plaintext: chunk,
           });
           index += 1;
           yield Buffer.concat([Buffer.from([(frame.length >>> 24) & 255, (frame.length >>> 16) & 255, (frame.length >>> 8) & 255, frame.length & 255]), Buffer.from(frame)]);
         }
+        if (secondSeen !== file.size) throw new EngineError("scan_changed");
       })(),
     );
     const length = 5 + count * 4 + file.size + count * FRAME_OVERHEAD;
@@ -237,12 +260,15 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
       continue;
     }
     const file = change.size > STREAM_BLOB_BYTES ? params.blobFile?.(change) ?? null : null;
-    if (file && !(await params.remote.headBlob(params.vaultId, change.blobId))) {
-      const uploaded = await uploadStreamed(change, file);
-      if (uploaded) {
-        changes.push(uploaded);
-        progress(uploaded);
+    if (file && params.remote.putBlobStream) {
+      if (await params.remote.headBlob(params.vaultId, change.blobId)) {
+        changes.push(change);
+        progress(change);
+        continue;
       }
+      const uploaded = await uploadStreamed(change, file);
+      changes.push(uploaded);
+      progress(uploaded);
       continue;
     }
     const bytes = await params.readBlob(change);

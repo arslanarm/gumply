@@ -1,11 +1,13 @@
 /** The vault tree E7 syncs (`spec/sync-manifest` §6.1, §9). Read-only. */
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { lstat, readFile, readdir } from "node:fs/promises";
 import type { Buffer } from "node:buffer";
 import { join, relative, sep } from "node:path";
 import type { FileKind } from "./types.js";
 
 export const MAX_SYNC_BYTES = 100 * 1024 * 1024;
+export const STREAM_SCAN_BYTES = 8 * 1024 * 1024;
 
 export interface ScannedFile {
   /** Vault-relative, `/`-separated, observed spelling. */
@@ -126,6 +128,21 @@ export async function scanVault(
         Math.abs(info.ctimeMs - last.scanAt) > 2000;
       if (reusable) {
         files.push({ path: rel, kind: kindOf(rel), hash: last.hash, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino, scanAt: last.scanAt });
+        continue;
+      }
+      if (info.size > STREAM_SCAN_BYTES) {
+        const hash = createHash("sha256");
+        for await (const chunk of createReadStream(full)) hash.update(chunk as Uint8Array);
+        files.push({
+          path: rel,
+          kind: kindOf(rel),
+          hash: hash.digest("hex"),
+          size: info.size,
+          mtimeMs: info.mtimeMs,
+          ctimeMs: info.ctimeMs,
+          ino: info.ino,
+          scanAt: now,
+        });
         continue;
       }
       const bytes = new Uint8Array(await readBytes(full));

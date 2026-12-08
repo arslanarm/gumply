@@ -687,6 +687,52 @@ describe("outgoing commits against the real API", () => {
     }
   });
 
+  it("a file that grows or shrinks during pass 2 is refused with no commit", { timeout: 120_000 }, async () => {
+    const { mkdtemp, writeFile, truncate, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const root = await mkdtemp(join(tmpdir(), "gumply-a3b-"));
+    const path = join(root, "big.bin");
+    const size = 9 * 1024 * 1024;
+    for (const variant of ["grow", "shrink"] as const) {
+      await writeFile(path, Buffer.alloc(size, 1));
+      const blobId = await computeBlobId(vaultKey, vaultId, new Uint8Array(Buffer.alloc(size, 1)));
+      let commits = 0;
+      const fake = {
+        headBlob: async () => false,
+        putBlob: async () => undefined,
+        putBlobStream: async (_v: string, _b: string, _e: number, body: any) => {
+          if (variant === "grow") await writeFile(path, Buffer.alloc(size + 1, 1));
+          else await truncate(path, size - 1);
+          for await (const _chunk of body) { /* consume */ }
+        },
+        postCommit: async () => { commits += 1; return { seq: 1 }; },
+        listCommits: async () => ({ commits: [], head: 0 }),
+        putSnapshot: async () => undefined,
+        latestSnapshot: async () => null,
+      };
+      await expect(
+        uploadRound({
+          remote: fake as never,
+          vaultId,
+          epoch: 1,
+          vaultKey,
+          seq: 1,
+          prev: null,
+          author,
+          intent: { kind: "initial" },
+          changes: [{ op: "put", fileId: "f1", path: "big.bin", kind: "file", hash: "0".repeat(64), size, blobId, epoch: 1, base: null }],
+          outboxFile: join(root, `${variant}.json`),
+          readBlob: async () => { throw new Error("must stream"); },
+          blobFile: () => ({ path, size }),
+          existingPaths: new Map(),
+        }),
+      ).rejects.toMatchObject({ code: "scan_changed" });
+      expect(commits).toBe(0);
+    }
+    await rm(root, { recursive: true, force: true });
+  });
+
   it("lists an over-cap file as too large and commits nothing", async () => {
     const bytes = new TextEncoder().encode("1234567890");
     const change = await putChange("f1", "big.bin", bytes);
