@@ -87,16 +87,29 @@ function sameLines(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((line, index) => line === b[index]);
 }
 
-/** Overlap, or an insertion touching another hunk's range, conflicts. */
-function hunksConflict(a: Hunk, b: Hunk, adjacentReplacementsConflict: boolean): boolean {
+/** A plain top-level `key: value` line safe to combine with a neighbour. */
+function simpleKeyLine(line: string): boolean {
+  if (line.length === 0 || /^[ \t]/.test(line) || line.startsWith("#") || /^-([ \t]|$)/.test(line)) return false;
+  const match = /^([^:]+):(.*)$/.exec(line);
+  if (!match) return false;
+  const value = (match[2] ?? "").trim();
+  return value.length > 0 && !value.startsWith("|") && !value.startsWith(">");
+}
+
+type AllowTouching = (base: readonly string[], a: Hunk, b: Hunk) => boolean;
+
+/** Overlap always conflicts; a touching pair conflicts unless the caller allows it. */
+function hunksConflict(a: Hunk, b: Hunk, allowTouching?: AllowTouching, base?: readonly string[]): boolean {
   const aInsert = a.start === a.end;
   const bInsert = b.start === b.end;
   if (a.start < b.end && b.start < a.end) return true;
-  if (aInsert && bInsert) return a.start === b.start;
-  if (aInsert) return a.start >= b.start && a.start <= b.end;
-  if (bInsert) return b.start >= a.start && b.start <= a.end;
-  // Adjacent replacements conflict too: a merge is the only result nobody reviews.
-  return adjacentReplacementsConflict && (a.end === b.start || b.end === a.start);
+  let touching: boolean;
+  if (aInsert && bInsert) touching = a.start === b.start;
+  else if (aInsert) touching = a.start >= b.start && a.start <= b.end;
+  else if (bInsert) touching = b.start >= a.start && b.start <= a.end;
+  else touching = a.end === b.start || b.end === a.start;
+  if (!touching) return false;
+  return !(allowTouching && base && allowTouching(base, a, b));
 }
 
 /** Apply both sides' hunks to base; `null` on an overlapping conflicting edit. */
@@ -104,7 +117,7 @@ export function diff3Lines(
   base: readonly string[],
   local: readonly string[],
   remote: readonly string[],
-  adjacentReplacementsConflict = true,
+  allowTouching?: AllowTouching,
 ): string[] | null {
   const localHunks = diffHunks(base, local);
   const remoteHunks = diffHunks(base, remote);
@@ -140,9 +153,8 @@ export function diff3Lines(
   }
 
   const sorted = merged.sort((a, b) => a.start - b.start || a.end - b.end);
-  // Adjacent replacements are fine; an insertion touching a range conflicts.
   for (let index = 1; index < sorted.length; index += 1) {
-    if (hunksConflict(sorted[index - 1]!, sorted[index]!, adjacentReplacementsConflict)) return null;
+    if (hunksConflict(sorted[index - 1]!, sorted[index]!, allowTouching, base)) return null;
   }
   const out: string[] = [];
   let cursor = 0;
@@ -214,8 +226,11 @@ export function mergePage(base: Uint8Array, local: Uint8Array, remote: Uint8Arra
     mergedYaml = localYaml;
   } else {
     // Both changed it: diff3 by YAML line (keys are one per line).
-    // Adjacent YAML keys are independent: only a same-line edit conflicts.
-    const yamlMerged = diff3Lines(yamlLines(baseYaml), yamlLines(localYaml), yamlLines(remoteYaml), false);
+    // Adjacent YAML hunks merge only when every touched line is a simple key;
+    // lines inside a block list/scalar/nested map conflict.
+    const simpleKeyTouching: AllowTouching = (baseLines, a, b) =>
+      [...baseLines.slice(a.start, a.end), ...a.lines, ...baseLines.slice(b.start, b.end), ...b.lines].every(simpleKeyLine);
+    const yamlMerged = diff3Lines(yamlLines(baseYaml), yamlLines(localYaml), yamlLines(remoteYaml), simpleKeyTouching);
     if (yamlMerged === null) return { ok: false };
     mergedYaml = yamlMerged.join("\n");
   }

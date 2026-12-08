@@ -156,6 +156,20 @@ describe("page merge properties", () => {
     }
   });
 
+  it("conflicts on adjacent lines inside a frontmatter block list", () => {
+    const base = "---\ntags:\n  - a\n  - b\n---\n\nbody\n";
+    const local = "---\ntags:\n  - A\n  - b\n---\n\nbody\n";
+    const remote = "---\ntags:\n  - a\n  - B\n---\n\nbody\n";
+    expect(mergePage(B(base), B(local), B(remote))).toEqual({ ok: false });
+  });
+
+  it("conflicts on adjacent lines inside a frontmatter block scalar", () => {
+    const base = "---\nnotes: |\n  one\n  two\n---\n\nbody\n";
+    const local = "---\nnotes: |\n  ONE\n  two\n---\n\nbody\n";
+    const remote = "---\nnotes: |\n  one\n  TWO\n---\n\nbody\n";
+    expect(mergePage(B(base), B(local), B(remote))).toEqual({ ok: false });
+  });
+
   it("merges different YAML lines and conflicts on the same YAML line", () => {
     const base = "---\ntitle: Note\nicon: 📝\n---\n\nbody\n";
     const local = "---\ntitle: Local\nicon: 📝\n---\n\nbody\n";
