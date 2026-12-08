@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readHistory, historyDir } from "../../../../server/src/history.js";
+import { computeBlobId, decryptCommit } from "@gumply/sync-crypto";
 import { VaultStore } from "../../../../server/src/vault-store.js";
 import { startTestSyncServer, type TestSyncServer } from "../../../../../packages/sync-test-server/src/index.js";
 import { createHttpRemote, type Remote } from "../../../src/sync/engine/remote.js";
@@ -445,6 +446,23 @@ describe("E7 two-device outcomes", () => {
     await a.sync.run();
     const rows = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: any[] };
     expect(rows.rows.find((row) => row.fileId === oldId)?.phantom).toBeFalsy();
+  });
+
+  it("A-1 a 60 MB attachment streams upload and downloads byte-identically", { timeout: 180_000 }, async () => {
+    const bytes = Buffer.alloc(60 * 1024 * 1024);
+    for (let offset = 0; offset < bytes.length; offset += 4096) bytes[offset] = offset % 251;
+    const a = await device("A", {});
+    await writeFile(join(a.root, "big.bin"), bytes);
+    await a.sync.run();
+    const b = await device("B", {});
+    await b.sync.run();
+    expect(Buffer.from(await readFile(join(b.root, "big.bin"))).equals(bytes)).toBe(true);
+    const rows = await db.query<{ seq: string; epoch: number; frame: Buffer }>("select seq, epoch, frame from vault_commits order by seq");
+    const last = rows.rows[rows.rows.length - 1]!;
+    const plaintext = await decryptCommit({ vaultKey, epoch: last.epoch, vaultId, seq: Number(last.seq), frame: last.frame } as never);
+    const commit = JSON.parse(Buffer.from(plaintext).toString("utf8")) as { changes: Array<{ op: string; path?: string; blobId?: string }> };
+    const put = commit.changes.find((change) => change.op === "put" && change.path === "big.bin")!;
+    expect(put.blobId).toBe(await computeBlobId(vaultKey, vaultId, new Uint8Array(bytes)));
   });
 
   it("a failed first Trash upload retries as one move, not a second entry", async () => {

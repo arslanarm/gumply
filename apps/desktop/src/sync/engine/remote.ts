@@ -1,5 +1,6 @@
 /** HTTP writes for outgoing commits, blobs and snapshots (`spec/sync-manifest` §5). */
 import { SyncApiError, type SyncApiDeps } from "../client.js";
+import type { Readable } from "node:stream";
 
 export interface CommitUpload {
   seq: number;
@@ -22,6 +23,7 @@ export interface Remote {
   /** The container and the epoch header (§3.1); absent on write-only fakes. */
   getBlob?(vaultId: string, blobId: string): Promise<{ container: Uint8Array; epoch: number }>;
   putBlob(vaultId: string, blobId: string, epoch: number, container: Uint8Array): Promise<void>;
+  putBlobStream?(vaultId: string, blobId: string, epoch: number, body: Readable, contentLength: number): Promise<void>;
   postCommit(vaultId: string, input: CommitUpload): Promise<{ seq: number }>;
   listCommits(vaultId: string, after: number, limit: number): Promise<{ commits: Array<{ seq: number; frame: string }>; head: number }>;
   putSnapshot(vaultId: string, seq: number, epoch: number, liveBlobs: string[], container: Uint8Array): Promise<void>;
@@ -34,7 +36,7 @@ export function createHttpRemote(deps: SyncApiDeps): Remote {
   const doFetch = deps.fetch ?? fetch;
   const base = () => deps.baseUrl().replace(/\/+$/, "");
 
-  const request = async (path: string, options: { method?: string; body?: unknown; raw?: Uint8Array; headers?: Record<string, string> } = {}, retried = false): Promise<Response> => {
+  const request = async (path: string, options: { method?: string; body?: unknown; raw?: Uint8Array; rawStream?: Readable; headers?: Record<string, string> } = {}, retried = false): Promise<Response> => {
     const token = await deps.getAccessToken();
     if (!token) throw new SyncApiError(401, "not_signed_in");
     const headers: Record<string, string> = {
@@ -43,13 +45,20 @@ export function createHttpRemote(deps: SyncApiDeps): Remote {
       ...options.headers,
     };
     let body: BodyInit | undefined;
-    if (options.raw) {
+    if (options.rawStream) {
+      body = options.rawStream as unknown as BodyInit;
+    } else if (options.raw) {
       body = options.raw as unknown as BodyInit;
     } else if (options.body !== undefined) {
       headers["content-type"] = "application/json";
       body = JSON.stringify(options.body);
     }
-    const response = await doFetch(`${base()}${path}`, { method: options.method ?? "GET", headers, body });
+    const response = await doFetch(`${base()}${path}`, {
+      method: options.method ?? "GET",
+      headers,
+      body,
+      ...(options.rawStream ? { duplex: "half" } : {}),
+    } as RequestInit);
     const code = (await response.clone().json().catch(() => null) as { error?: string } | null)?.error;
     if (response.status === 403 && code === "device_session_required" && !retried) {
       await deps.getDeviceSession(true);
@@ -124,6 +133,22 @@ export function createHttpRemote(deps: SyncApiDeps): Remote {
       const body = (await response.json().catch(() => null)) as { error?: string } | null;
       if (response.status === 409 && body?.error === "blob_exists") return;
       throw new SyncApiError(response.status, body?.error ?? "request_failed");
+    },
+
+    async putBlobStream(vaultId, blobId, epoch, body, contentLength) {
+      const response = await request(`/api/vaults/${vaultId}/blobs/${blobId}`, {
+        method: "PUT",
+        rawStream: body,
+        headers: {
+          "content-type": "application/octet-stream",
+          "x-gumply-epoch": String(epoch),
+          "content-length": String(contentLength),
+        },
+      });
+      if (response.status === 201 || response.status === 200) return;
+      const error = (await response.json().catch(() => null)) as { error?: string } | null;
+      if (response.status === 409 && error?.error === "blob_exists") return;
+      throw new SyncApiError(response.status, error?.error ?? "request_failed");
     },
 
     async postCommit(vaultId, input) {

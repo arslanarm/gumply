@@ -14,6 +14,7 @@ import {
   toHex,
   u32be,
 } from "./bytes.js";
+import { createHmac } from "node:crypto";
 import { randomBytes, subtle } from "./env.js";
 import {
   decryptFrame,
@@ -375,12 +376,12 @@ export async function deriveBlobIdKey(vaultKey: Uint8Array, vaultId: string): Pr
   );
 }
 
-/** Raw Kid for an incremental HMAC (large blobs, E9). */
-export async function deriveBlobIdKeyBytes(vaultKey: Uint8Array, vaultId: string): Promise<Uint8Array> {
+/** Incremental keyed blob id for large files (E9); raw Kid stays inside. */
+export async function createBlobIdHasher(vaultKey: Uint8Array, vaultId: string): Promise<{ update(chunk: Uint8Array): void; digest(): string }> {
   assertBytes(vaultKey, 32, "vault key");
   assertVault(vaultId);
   const ikm = await subtle().importKey("raw", bs(vaultKey), "HKDF", false, ["deriveBits"]);
-  return new Uint8Array(
+  const raw = new Uint8Array(
     await subtle().deriveBits(
       {
         name: "HKDF",
@@ -392,6 +393,11 @@ export async function deriveBlobIdKeyBytes(vaultKey: Uint8Array, vaultId: string
       256,
     ),
   );
+  const hmac = createHmac("sha256", raw);
+  return {
+    update: (chunk) => hmac.update(chunk),
+    digest: () => `b${toBase64Url(new Uint8Array(hmac.digest()))}`,
+  };
 }
 
 /** Encrypt one blob chunk with the same AAD as `encryptBlob` (E9 streaming). */

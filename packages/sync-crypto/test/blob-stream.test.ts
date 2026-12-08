@@ -1,14 +1,12 @@
-import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   computeBlobId,
-  deriveBlobIdKeyBytes,
+  createBlobIdHasher,
   encryptBlob,
   encryptBlobFrame,
   encodeContainer,
   openBlob,
   splitChunks,
-  toBase64Url,
 } from "../src/index.js";
 
 const key = new Uint8Array(32).map((_, index) => index + 1);
@@ -17,12 +15,11 @@ const vaultId = "11111111-1111-4111-8111-111111111111";
 describe("streaming blob primitives (E9a)", () => {
   it("the incremental Kid HMAC equals computeBlobId", async () => {
     const bytes = new Uint8Array(9 * 1024 * 1024).map((_, index) => index % 251);
-    const kid = await deriveBlobIdKeyBytes(key, vaultId);
-    const hmac = createHmac("sha256", kid);
+    const hasher = await createBlobIdHasher(key, vaultId);
     for (let offset = 0; offset < bytes.length; offset += 1024 * 1024) {
-      hmac.update(bytes.subarray(offset, Math.min(bytes.length, offset + 1024 * 1024)));
+      hasher.update(bytes.subarray(offset, Math.min(bytes.length, offset + 1024 * 1024)));
     }
-    expect(`b${toBase64Url(new Uint8Array(hmac.digest()))}`).toBe(await computeBlobId(key, vaultId, bytes));
+    expect(hasher.digest()).toBe(await computeBlobId(key, vaultId, bytes));
   });
 
   it("frame-by-frame encryption opens as one blob", { timeout: 120_000 }, async () => {

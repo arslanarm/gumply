@@ -835,6 +835,10 @@ export class VaultSync {
           intent: roundIntent,
           changes: named.changes,
           outboxFile: outboxFile(params.bindingDir),
+          blobFile: (change) => {
+            const item = outgoing.find((entry) => "fileId" in entry.change && entry.change.fileId === change.fileId);
+            return item?.file ? { path: join(params.root, item.file.path), size: item.file.size } : null;
+          },
           readBlob: async (change) => {
             const item = outgoing.find((entry) => "fileId" in entry.change && entry.change.fileId === change.fileId);
             if (item?.bytes) return item.bytes;
