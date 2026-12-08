@@ -10,6 +10,7 @@ import type { Binding } from "./engine/onboarding.js";
 import { loadBindings, saveBindings, startFirstDevice, type FirstDeviceParams, type FirstDeviceResult } from "./engine/onboarding.js";
 import { VaultSync, type LoopParams, type RoundOutcome } from "./engine/loop.js";
 import { createHttpRemote, type Remote } from "./engine/remote.js";
+import { listVaultFacts, type VaultListItem } from "./vault-list.js";
 import type { CommitPlaintext } from "./engine/types.js";
 import type { SyncKeysStore } from "./keys-store.js";
 import type { VaultStore } from "../../../server/src/vault-store.js";
@@ -259,6 +260,15 @@ export class SyncEngineHost {
     const result = await (this.deps.onboard ?? startFirstDevice)(params);
     await this.deps.keys.setVaultKey(result.binding.vaultId, result.epoch, result.vaultKey);
     return result;
+  }
+
+  /** W-11: the account's server vaults with decrypted facts (or unreadable). */
+  async listVaults(): Promise<VaultListItem[]> {
+    return listVaultFacts({
+      remote: this.deps.remote(),
+      keys: this.deps.keys,
+      ...(this.deps.account ? { account: this.deps.account } : {}),
+    });
   }
 
   /** Read the binding for a folder, if any. */

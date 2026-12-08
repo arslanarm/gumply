@@ -51,6 +51,10 @@ export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: Sync
       await state();
       return { ok: true };
     },
+    "sync.vault.list": async () => {
+      const host = deps.host?.() ?? null;
+      return host ? host.listVaults() : [];
+    },
     "sync.brake.review": async () => {
       const root = deps.currentRoot?.() ?? null;
       const host = deps.host?.() ?? null;
