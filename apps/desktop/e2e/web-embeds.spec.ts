@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { removeScratch } from './support/teardown';
 import { startWebEmbedFixtures, type WebEmbedFixtures } from './support/web-embed-fixtures';
 
 /**
@@ -37,7 +38,7 @@ test.afterEach(async () => {
   await app?.close().catch(() => undefined);
   app = null;
   await fixtures.close();
-  rmSync(scratch, { recursive: true, force: true });
+  removeScratch(scratch);
 });
 
 function isolatedEnv(): Record<string, string> {

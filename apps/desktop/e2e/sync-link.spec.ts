@@ -1,3 +1,4 @@
+import { removeScratch } from './support/teardown';
 /**
  * C5: two real desktop instances link a new device by approval, against the real
  * sync API (PGlite) and the issuer double. Run only via `npm run desktop:test`.
@@ -76,7 +77,7 @@ test.afterEach(async () => {
   issuer = null;
   await db?.close().catch(() => undefined);
   db = null;
-  rmSync(scratch, { recursive: true, force: true });
+  removeScratch(scratch);
 });
 
 function isolatedEnv(name: string): Record<string, string> {
