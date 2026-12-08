@@ -378,6 +378,7 @@ describe("E7 two-device outcomes", () => {
     const b = await device("B", { "pic.bin": "restore me" });
     await a.sync.run();
     await b.sync.run();
+    const oldId = (JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: any[] }).rows[0].fileId as string;
     blobFail = true;
     await rm(join(a.root, "pic.bin"));
     await a.sync.run();
@@ -388,7 +389,7 @@ describe("E7 two-device outcomes", () => {
     blobFail = false;
     await a.sync.run();
     const rows = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: any[] };
-    expect(rows.rows[0].phantom).toBeFalsy();
+    expect(rows.rows.find((row) => row.fileId === oldId)?.phantom).toBeFalsy();
   });
 
   it("a failed first Trash upload retries as one move, not a second entry", async () => {

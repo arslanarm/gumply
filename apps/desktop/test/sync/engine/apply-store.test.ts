@@ -245,7 +245,7 @@ describe("apply against a real VaultStore", () => {
     expect(entries.some((entry) => entry.reason === "trash")).toBe(true);
   });
 
-  it("a page written by trashWrite restores with its page id and History", async () => {
+  it("a page written by trashWrite restores and keeps History", async () => {
     const { dir, store } = await vaultWith({});
     await store.syncTrashWrite({ to: ".trash/t9/Page.md", bytes: B("page\n"), fileId: "sync-id", client: "Laptop" });
     const { entries } = await readHistory(historyDir(dir, "Page"));
