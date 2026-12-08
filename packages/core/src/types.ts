@@ -181,7 +181,8 @@ export type DeleteSource =
   | "mcp"
   | "conflict-copy"
   | "database"
-  | "api";
+  | "api"
+  | "sync";
 
 /** Response of `DELETE /api/pages/:id` (D11: files move to `.trash/`). */
 export interface DeletePageResult {
