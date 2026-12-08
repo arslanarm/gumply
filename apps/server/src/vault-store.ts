@@ -8006,12 +8006,14 @@ export class VaultStore {
   }
 
   /**
-   * E8's single, non-racy rule: `hash` is of the exact bytes going into the
-   * commit. Gumply's if it last wrote them here or moved/renamed them here.
+   * E8's non-racy rule: `hash` is of the exact bytes going into the commit.
+   * A replace is Gumply's only if it last wrote them here; a move also counts
+   * Gumply having moved/renamed the bytes here.
    */
-  isGumpslysBytes(relPath: string, hash: string): boolean {
+  isGumplysBytes(relPath: string, hash: string, action: "replace" | "move"): boolean {
     const path = resolve(this.root, relPath);
-    return this.ownBytes.get(path) === hash || this.movedByUs.get(path) === hash;
+    if (this.ownBytes.get(path) === hash) return true;
+    return action === "move" && this.movedByUs.get(path) === hash;
   }
 
   /** E5's port: does a vault-relative path exist? */
