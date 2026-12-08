@@ -30,6 +30,7 @@ function kindOf(path: string): FileKind {
 function allowed(path: string): boolean {
   const parts = path.split("/");
   const top = parts[0]!;
+  if (parts.some((part) => /^\.~gumply-.*\.tmp$/.test(part))) return false;
   if (path === ".gumply" || path === ".gumply/ink") return true;
   if (path.startsWith(".trash/") || path === ".trash") return true;
   if (top === ".gumply") {
@@ -39,16 +40,22 @@ function allowed(path: string): boolean {
   if (top === ".obsidian") {
     if (parts.length === 2 && /^workspace.*\.json$/i.test(parts[1]!)) return false;
     if (parts[1] === "cache") return false;
-    return true;
+    return !parts.slice(1).some((part) => part.startsWith("."));
   }
-  if (top.startsWith(".") || top === "node_modules") return false;
-  if (path.split("/").some((part) => /^\.~gumply-.*\.tmp$/.test(part))) return false;
+  // Every other dot-name and node_modules is refused at any depth (§6.1).
+  if (parts.some((part) => part.startsWith(".") || part === "node_modules")) return false;
   return true;
 }
 
+export interface ScanResult {
+  files: ScannedFile[];
+  tooLarge: string[];
+}
+
 /** Walk the vault, newest bytes per synced file; symlinks and the unsynced lists are skipped. */
-export async function scanVault(root: string): Promise<ScannedFile[]> {
-  const out: ScannedFile[] = [];
+export async function scanVault(root: string): Promise<ScanResult> {
+  const files: ScannedFile[] = [];
+  const tooLarge: string[] = [];
   const walk = async (dir: string): Promise<void> => {
     let entries;
     try {
@@ -67,9 +74,13 @@ export async function scanVault(root: string): Promise<ScannedFile[]> {
       }
       if (!entry.isFile() || !allowed(rel)) continue;
       const info = await lstat(full).catch(() => null);
-      if (!info || info.size > MAX_SYNC_BYTES) continue;
+      if (!info) continue;
+      if (info.size > MAX_SYNC_BYTES) {
+        tooLarge.push(rel);
+        continue;
+      }
       const bytes = new Uint8Array(await readFile(full));
-      out.push({
+      files.push({
         path: rel,
         kind: kindOf(rel),
         hash: createHash("sha256").update(bytes).digest("hex"),
@@ -79,5 +90,5 @@ export async function scanVault(root: string): Promise<ScannedFile[]> {
     }
   };
   await walk(root);
-  return out.sort((a, b) => a.path.localeCompare(b.path));
+  return { files: files.sort((a, b) => a.path.localeCompare(b.path)), tooLarge };
 }

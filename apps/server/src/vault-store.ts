@@ -8048,7 +8048,7 @@ export class VaultStore {
     return this.enqueue(() => this.syncWriteConflictCopyNow(relPath, bytes));
   }
 
-  syncWriteConflictBackup(path: string, kind: string, bytes: Uint8Array, now = new Date()): Promise<void> {
+  syncWriteConflictBackup(path: string, kind: string, bytes: Uint8Array, now = new Date()): Promise<string> {
     return this.enqueue(() => this.syncWriteConflictBackupNow(path, kind, bytes, now));
   }
 
@@ -8201,7 +8201,7 @@ export class VaultStore {
   }
 
   /** `.gumply/conflicts/` with the store's existing naming (#reynggre). */
-  private async syncWriteConflictBackupNow(relPath: string, kind: string, bytes: Uint8Array, now = new Date()): Promise<void> {
+  private async syncWriteConflictBackupNow(relPath: string, kind: string, bytes: Uint8Array, now = new Date()): Promise<string> {
     const pageKind: PageKind = kind === "board" ? "whiteboard" : kind === "base" ? "base" : "page";
     const dir = join(this.root, ".gumply", "conflicts");
     await mkdir(dir, { recursive: true });
@@ -8214,6 +8214,7 @@ export class VaultStore {
     for (let attempt = 2; existsSync(file); attempt += 1) file = join(dir, `${stem}-${attempt}${extension}`);
     await writeAtomic(file, Buffer.from(bytes));
     this.markOwnWrite(file);
+    return relative(this.root, file).split(sep).join("/");
   }
 
   // --- version history (spec/version-history, D41) -----------------------

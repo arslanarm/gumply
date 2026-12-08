@@ -81,8 +81,9 @@ class FakeVault implements SyncVaultPort {
     this.files.set(path, bytes);
   }
 
-  async writeConflictBackup(path: string, kind: FileKind, bytes: Uint8Array): Promise<void> {
+  async writeConflictBackup(path: string, kind: FileKind, bytes: Uint8Array): Promise<string> {
     this.backups.push({ path, kind, bytes });
+    return `.gumply/conflicts/${path}`;
   }
 }
 
@@ -211,6 +212,7 @@ describe("apply: conflict copies and backups", () => {
       );
       expect(result.recordBase).toBe(true);
       expect(vault.backups[0]).toMatchObject({ path, kind });
+      expect(result.backup).toBeTruthy();
       expect(text(vault.backups[0]!.bytes)).toBe("local");
       expect(text(vault.files.get(path)!)).toBe("remote");
     }

@@ -18,7 +18,7 @@ import { EngineError, type Change, type CommitIntent, type CommitPlaintext, type
 import { decide, type BaseVersion, type LocalVersion } from "./decide.js";
 import { applyDecision, type ApplyResult, type SyncNote, type SyncVaultPort } from "./apply.js";
 import { createVaultStoreSyncPort } from "./vault-store-port.js";
-import { assessRound, continueRound, pendingState, resume, stopRound, type BrakeRound, type BrakeState, type OutgoingChange } from "./brake.js";
+import { assessRound, pendingState, resume, stopRound, type BrakeRound, type BrakeState, type OutgoingChange, type PendingBrakeRound } from "./brake.js";
 import { mergeByKind } from "./merge-by-kind.js";
 import { decodeSnapshot, foldCommits, manifestFromSnapshot, snapshotOf } from "./manifest.js";
 import { verifyCommit, verifyHead, verifySnapshot } from "./log.js";
@@ -50,11 +50,16 @@ export interface LoopParams {
   author: CommitPlaintext["author"];
   now?: () => Date;
   log?: (event: string) => void;
+  snapshotEveryCommits?: number;
+  snapshotEveryBytes?: number;
 }
 
 export interface RoundOutcome {
   applied: number;
   notes: SyncNote[];
+  conflictCopies: string[];
+  backups: string[];
+  tooLarge: string[];
   uploaded: number;
   seq: number;
   longAbsent: boolean;
@@ -116,9 +121,8 @@ export async function saveState(bindingDir: string, state: SyncState): Promise<v
   await fsyncWrite(stateFile(bindingDir), JSON.stringify(state));
 }
 
-function idFor(file: ScannedFile): string {
-  if (file.kind === "page" && file.path.endsWith(".md")) return file.path.slice(0, -3);
-  return file.path;
+function newFileId(): string {
+  return randomBytes(16).toString("base64url");
 }
 
 function kindOfRow(row: IndexRow | undefined, file: ScannedFile | undefined): FileKind {
@@ -256,7 +260,7 @@ export class VaultSync {
   async continuePending(): Promise<RoundOutcome> {
     const state = await loadState(this.params.bindingDir);
     if (state.status !== "pending") return this.run();
-    return this.runWithPending(continueRound({ status: "pending", pending: state.pending! }).round);
+    return this.execute(state.pending);
   }
 
   async stop(): Promise<void> {
@@ -269,17 +273,12 @@ export class VaultSync {
 
   private async round(): Promise<RoundOutcome> {
     const state = await loadState(this.params.bindingDir);
-    if (state.status === "paused") return { applied: 0, notes: [], uploaded: 0, seq: (await loadIndex(indexFile(this.params.bindingDir))).head?.seq ?? 0, longAbsent: false, paused: true, drained: false };
-    if (state.status === "pending") return { applied: 0, notes: [], uploaded: 0, seq: (await loadIndex(indexFile(this.params.bindingDir))).head?.seq ?? 0, longAbsent: false, pending: state.pending, paused: false, drained: false };
+    if (state.status === "paused") return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], uploaded: 0, seq: (await loadIndex(indexFile(this.params.bindingDir))).head?.seq ?? 0, longAbsent: false, paused: true, drained: false };
+    if (state.status === "pending") return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], uploaded: 0, seq: (await loadIndex(indexFile(this.params.bindingDir))).head?.seq ?? 0, longAbsent: false, pending: state.pending, paused: false, drained: false };
     return this.execute();
   }
 
-  private async runWithPending(round: BrakeRound | undefined): Promise<RoundOutcome> {
-    if (!round) return this.execute();
-    return this.execute(round);
-  }
-
-  private async execute(pending?: BrakeRound): Promise<RoundOutcome> {
+  private async execute(pending?: PendingBrakeRound): Promise<RoundOutcome> {
     const params = this.params;
     const now = params.now ?? (() => new Date());
     let index = await loadIndex(indexFile(params.bindingDir));
@@ -287,7 +286,8 @@ export class VaultSync {
     const pulled = await pull(params, index, state);
     if (pulled.head) index = setHead(index, pulled.head);
     const manifest = pulled.manifest;
-    const scanned = await scanVault(params.root);
+    const scan = await scanVault(params.root);
+    const scanned = scan.files;
     const scannedByPath = new Map(scanned.map((file) => [file.path, file]));
     const used = new Set<string>();
     const localById = new Map<string, { file: ScannedFile; row?: IndexRow }>();
@@ -301,10 +301,17 @@ export class VaultSync {
     }
     for (const file of scanned) {
       if (used.has(file.path)) continue;
+      // A remote file at the same path with the same bytes is the same file:
+      // adopt its id (initial linking, and a rename on the other device).
+      const remote = [...manifest.files.values()].find((entry) => entry.path === file.path && !localById.has(entry.fileId));
+      if (remote && remote.hash === file.hash) {
+        localById.set(remote.fileId, { file });
+        continue;
+      }
       // A rename keeps the bytes: match an unmoved row with the same hash.
       const match = index.rows.find((row) => !localById.has(row.fileId) && row.base === file.hash);
       if (match) localById.set(match.fileId, { file, row: match });
-      else localById.set(idFor(file), { file });
+      else localById.set(newFileId(), { file });
     }
     const ids = new Set<string>([...index.rows.map((row) => row.fileId), ...manifest.files.keys(), ...localById.keys()]);
     const decisions = new Map<string, ReturnType<typeof decide>>();
@@ -321,7 +328,7 @@ export class VaultSync {
 
     const roundIntent: CommitIntent = index.rows.length === 0 && pulled.head === null && pulled.commits.length === 0 ? { kind: "initial" } : intentOf(pulled.commits);
     // The brake runs before anything is applied or uploaded (§8).
-    if (!pending) {
+    {
       const brakeOutgoing: OutgoingChange[] = [];
       for (const [id, actions] of decisions) {
         const local = localById.get(id)?.file;
@@ -354,10 +361,14 @@ export class VaultSync {
         pathOf: (id) => rowById.get(id)?.path ?? manifest.files.get(id)?.path,
       };
       const assessment = assessRound(brakeRound);
-      if (assessment.trips) {
+      const key = (item: { fileId: string; action: string }) => `${item.fileId}\u0000${item.action}`;
+      const unreviewed = pending
+        ? assessment.items.some((item) => !new Set(pending.items.map(key)).has(key(item)))
+        : assessment.trips;
+      if (unreviewed) {
         state = { ...state, ...(pendingState(brakeRound, assessment) as SyncState) };
         await saveState(params.bindingDir, state);
-        return { applied: 0, notes: [], uploaded: 0, seq: pulled.head?.seq ?? 0, longAbsent: pulled.longAbsent, pending: (state as { pending?: never }).pending, paused: false, drained: false };
+        return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: scan.tooLarge, uploaded: 0, seq: pulled.head?.seq ?? 0, longAbsent: pulled.longAbsent, pending: (state as { pending?: never }).pending, paused: false, drained: false };
       }
     }
 
@@ -365,6 +376,8 @@ export class VaultSync {
     const baseCache = new BaseCache(join(params.bindingDir, "base"));
     const outgoing: Array<{ change: Change; bytes?: Uint8Array; base: string | null; row?: IndexRow; file?: ScannedFile; byGumply: boolean }> = [];
     const notes: SyncNote[] = [];
+    const conflictCopies: string[] = [];
+    const backups: string[] = [];
     const mergedById = new Map<string, Uint8Array>();
     let applied = 0;
 
@@ -403,6 +416,8 @@ export class VaultSync {
         });
         if (result.recordBase || result.wrote || result.trash || result.conflictCopy) applied += 1;
         if (result.note) notes.push(result.note);
+        if (result.conflictCopy) conflictCopies.push(result.conflictCopy);
+        if (result.backup) backups.push(result.backup);
         if (remote && (result.recordBase || result.wrote || result.trash || result.conflictCopy)) {
           index = upsertRow(index, {
             fileId: id,
@@ -430,7 +445,7 @@ export class VaultSync {
           outgoing.push({ change: await putChange(params, localFile, id, remote.hash), bytes: localFile.bytes, base: remote.hash, row, file: localFile, byGumply: true });
         }
         if (action.action === "keep-local-new-id" && localFile) {
-          outgoing.push({ change: await putChange(params, localFile, idFor(localFile), null), bytes: localFile.bytes, base: null, file: localFile, byGumply: true });
+          outgoing.push({ change: await putChange(params, localFile, newFileId(), null), bytes: localFile.bytes, base: null, file: localFile, byGumply: true });
         }
       }
       if (!local || !localFileNeedsUpload(actions)) continue;
@@ -457,6 +472,10 @@ export class VaultSync {
       }
     }
 
+    // §7.4: the file and History first, then the index; save the applies
+    // before the upload so a failed POST cannot repeat a conflict copy.
+    await saveIndex(indexFile(params.bindingDir), index);
+
     // Names first: rename local files before the POST (§6.3/E6).
     const existingPaths = new Map([...manifest.files.values()].map((entry) => [entry.path.normalize("NFC").toLowerCase(), entry.fileId]));
     const named = resolveNameClashes(outgoing.map((item) => item.change), existingPaths, params.author.deviceName, now());
@@ -475,7 +494,7 @@ export class VaultSync {
           changes: named.changes,
           outboxFile: outboxFile(params.bindingDir),
           readBlob: async (change) => {
-            const item = outgoing.find((entry) => "fileId" in entry.change && entry.change.fileId === change.fileId && "path" in entry.change && entry.change.path === change.path);
+            const item = outgoing.find((entry) => "fileId" in entry.change && entry.change.fileId === change.fileId);
             if (!item?.file) throw new EngineError("missing_local_bytes");
             return item.file.bytes;
           },
@@ -483,7 +502,7 @@ export class VaultSync {
           now,
           log: params.log,
         })
-      : { seq: pulled.head?.seq ?? 0, prev: pulled.head?.frameHash ?? null, commits: 0, uploadedBlobs: 0, tooLarge: [], renamed: [] };
+      : { seq: pulled.head?.seq ?? 0, prev: pulled.head?.frameHash ?? null, commits: 0, uploadedBlobs: 0, tooLarge: [] as string[], renamed: [], plaintextBytes: 0 };
 
     if (result.drained) return this.execute();
 
@@ -510,23 +529,37 @@ export class VaultSync {
     await saveIndex(indexFile(params.bindingDir), index);
     await baseCache.prune(new Set(index.rows.map((row) => row.base).filter((hash): hash is string => hash !== null)));
 
-    const commitsSince = result.commits > 0 ? state.commitsSinceSnapshot + result.commits : state.commitsSinceSnapshot;
-    const bytesSince = state.commitBytesSinceSnapshot + (result.commits > 0 ? 0 : 0);
-    const wroteSnapshot = await maybeWriteSnapshot({
+    const commitsSince = state.commitsSinceSnapshot + result.commits;
+    const bytesSince = state.commitBytesSinceSnapshot + result.plaintextBytes;
+    const snapshotManifest = result.commits > 0
+      ? foldCommits(manifest, [{
+          v: 1,
+          prev: null,
+          author: params.author,
+          at: now().toISOString(),
+          intent: roundIntent,
+          changes: named.changes,
+        }])
+      : manifest;
+    const snapshotSeq = result.commits > 0 ? result.seq - 1 : (pulled.head?.seq ?? 0);
+    const snapshotPrev = result.commits > 0 ? result.prev : (pulled.head?.frameHash ?? null);
+    const wroteSnapshot = snapshotSeq >= 1 && await maybeWriteSnapshot({
       remote: params.remote,
       vaultId: params.vaultId,
       epoch: params.epoch,
       vaultKey: params.vaultKey,
-      manifest,
-      seq: result.seq,
-      prev: result.prev,
+      manifest: snapshotManifest,
+      seq: snapshotSeq,
+      prev: snapshotPrev,
       commitsSinceSnapshot: commitsSince,
       commitBytesSinceSnapshot: bytesSince,
+      ...(params.snapshotEveryCommits !== undefined ? { maxCommits: params.snapshotEveryCommits } : {}),
+      ...(params.snapshotEveryBytes !== undefined ? { maxBytes: params.snapshotEveryBytes } : {}),
     });
-    state = { ...state, status: "running", commitsSinceSnapshot: wroteSnapshot ? 0 : commitsSince, commitBytesSinceSnapshot: 0, longAbsent: pulled.longAbsent };
+    state = { ...state, status: "running", commitsSinceSnapshot: wroteSnapshot ? 0 : commitsSince, commitBytesSinceSnapshot: wroteSnapshot ? 0 : bytesSince, longAbsent: pulled.longAbsent };
     if (pulled.longAbsent) state.longAbsent = true;
     await saveState(params.bindingDir, state);
-    return { applied, notes, uploaded: result.commits, seq: result.seq, longAbsent: pulled.longAbsent, paused: false, drained: false };
+    return { applied, notes, conflictCopies, backups, tooLarge: [...new Set([...scan.tooLarge, ...result.tooLarge])], uploaded: result.commits, seq: result.seq, longAbsent: pulled.longAbsent, paused: false, drained: false };
   }
 }
 

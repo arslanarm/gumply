@@ -76,11 +76,12 @@ interface Device {
   root: string;
   binding: string;
   store: VaultStore;
+  remote: Remote;
   sync: VaultSync;
   restart(): VaultSync;
 }
 
-async function device(name: string, files: Record<string, string> = {}, wrapRemote?: (base: Remote) => Remote): Promise<Device> {
+async function device(name: string, files: Record<string, string> = {}, wrapRemote?: (base: Remote) => Remote, overrides: Record<string, unknown> = {}): Promise<Device> {
   const root = join(dir, name, "vault");
   await mkdir(root, { recursive: true });
   for (const [path, text] of Object.entries(files)) {
@@ -91,19 +92,21 @@ async function device(name: string, files: Record<string, string> = {}, wrapRemo
   const store = new VaultStore(root);
   await store.init();
   const binding = join(dir, name, "appdata");
+  const transport = wrapRemote ? wrapRemote(remote()) : remote();
   const params = {
     root,
     bindingDir: binding,
     vaultId,
-    remote: wrapRemote ? wrapRemote(remote()) : remote(),
+    remote: transport,
     store,
     vaultKey,
     keysByEpoch: new Map([[1, vaultKey]]),
     epoch: 1,
     author: { account: accountId, device: deviceId, deviceName: name },
     now: () => new Date("2026-12-08T04:30:05Z"),
+    ...overrides,
   };
-  return { root, binding, store, sync: new VaultSync(params), restart: () => new VaultSync(params) };
+  return { root, binding, store, remote: transport, sync: new VaultSync(params), restart: () => new VaultSync(params) };
 }
 
 describe("E7 sync loop against the real sync-api", () => {
@@ -148,6 +151,17 @@ describe("E7 sync loop against the real sync-api", () => {
     const saved = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: unknown[]; head: { seq: number } };
     expect(saved.rows).toHaveLength(1);
     expect(saved.head.seq).toBe(1);
+  });
+
+  it("lists an over-cap file as tooLarge and still syncs the rest", async () => {
+    const a = await device("A", { "Plan.md": "one\n" });
+    const { writeFile: write, truncate } = await import("node:fs/promises");
+    const { MAX_SYNC_BYTES } = await import("../../../src/sync/engine/scan.js");
+    await write(join(a.root, "big.bin"), "");
+    await truncate(join(a.root, "big.bin"), MAX_SYNC_BYTES + 1);
+    const outcome = await a.sync.run();
+    expect(outcome.tooLarge).toEqual(["big.bin"]);
+    expect(outcome.uploaded).toBe(1);
   });
 
   it("keeps sync state out of the vault", async () => {
@@ -197,10 +211,11 @@ describe("E7 two-device outcomes", () => {
     await writeFile(join(a.root, "Plan.md"), "from A\n");
     await writeFile(join(b.root, "Plan.md"), "from B\n");
     await a.sync.run();
-    await b.sync.run();
+    const outcome = await b.sync.run();
     expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("from B\n");
-    const copy = (await import("node:fs/promises")).readdir(b.root);
-    expect((await copy).some((name) => name.includes("Gumply sync conflict"))).toBe(true);
+    const names = await (await import("node:fs/promises")).readdir(b.root);
+    expect(names.some((name) => name.includes("Gumply sync conflict"))).toBe(true);
+    expect(outcome.conflictCopies.some((path) => path.includes("Gumply sync conflict"))).toBe(true);
   });
 
   it("keeps B's edit and returns the came-back note when A deleted the page", async () => {
@@ -216,6 +231,47 @@ describe("E7 two-device outcomes", () => {
     expect(outcome.notes.some((note) => note.kind === "came-back")).toBe(true);
   });
 
+  it("a failed upload after a conflict copy does not write a second copy", async () => {
+    let fail = false;
+    const a = await device("A", { "Plan.md": "same\n" });
+    const b = await device("B", { "Plan.md": "same\n" }, (base) => ({
+      ...base,
+      postCommit: async (...args) => {
+        if (fail) throw new Error("offline");
+        return base.postCommit(...args);
+      },
+    }));
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(a.root, "Plan.md"), "from A\n");
+    await writeFile(join(b.root, "Plan.md"), "from B\n");
+    await a.sync.run();
+    fail = true;
+    await expect(b.sync.run()).rejects.toThrow("offline");
+    const copies = async () => (await (await import("node:fs/promises")).readdir(b.root)).filter((name) => name.includes("Gumply sync conflict"));
+    expect(await copies()).toHaveLength(1);
+    fail = false;
+    await b.sync.run();
+    expect(await copies()).toHaveLength(1);
+  });
+
+  it("at the snapshot threshold, the snapshot seq is the head and holds the new file", async () => {
+    const a = await device("A", { "Plan.md": "one\n" }, undefined, { snapshotEveryCommits: 1, snapshotEveryBytes: 0 });
+    await a.sync.run();
+    const latest = await a.remote.latestSnapshot(vaultId);
+    expect(latest?.seq).toBe(1);
+    const { decryptSnapshot } = await import("@gumply/sync-crypto");
+    const { decodeSnapshot } = await import("../../../src/sync/engine/manifest.js");
+    const plain = await decryptSnapshot({
+      vaultKey,
+      vaultId,
+      epoch: 1,
+      seq: 1,
+      container: new Uint8Array(Buffer.from(latest!.container, "base64")),
+    });
+    expect(decodeSnapshot(plain).files.some((file) => file.path === "Plan.md")).toBe(true);
+  });
+
   it("delivers A's rename to B", async () => {
     const a = await device("A", { "P.md": "same\n" });
     const b = await device("B", { "P.md": "same\n" });
@@ -227,8 +283,8 @@ describe("E7 two-device outcomes", () => {
     expect(await readFile(join(b.root, "Q.md"), "utf8")).toBe("same\n");
   });
 
-  it("B's brake trips on 60 deletes from A, applies nothing, then Continue applies them", async () => {
-    const files = Object.fromEntries(Array.from({ length: 60 }, (_, index) => [`p${index}.md`, `page ${index}\n`]));
+  it("B's brake trips on 60 deletes and Continue re-trips when 40 more arrive", async () => {
+    const files = Object.fromEntries(Array.from({ length: 100 }, (_, index) => [`p${index}.md`, `page ${index}\n`]));
     const a = await device("A", files);
     const b = await device("B", files);
     const aInitial = await a.sync.run();
@@ -241,13 +297,15 @@ describe("E7 two-device outcomes", () => {
     const tripped = await b.sync.run();
     expect((tripped.pending as { items: unknown[] } | undefined)?.items).toHaveLength(60);
     expect(await readFile(join(b.root, "p0.md"), "utf8")).toBe("page 0\n");
+    // 40 more deletes arrive before Continue: the new round is not approved.
+    for (let index = 60; index < 100; index += 1) await (await import("node:fs/promises")).rm(join(a.root, `p${index}.md`));
+    const aMore = await a.sync.run();
+    if (aMore.pending) await a.sync.continuePending();
     const restarted = b.restart();
-    const again = await restarted.run();
-    expect((again.pending as { items: unknown[] } | undefined)?.items).toHaveLength(60);
+    const reTripped = await restarted.continuePending();
+    expect(((reTripped.pending as { items: unknown[] } | undefined)?.items.length ?? 0)).toBeGreaterThanOrEqual(100);
     expect(await readFile(join(b.root, "p0.md"), "utf8")).toBe("page 0\n");
-    const resumed = await restarted.continuePending();
-    expect(resumed.applied).toBeGreaterThan(0);
-    await expect(readFile(join(b.root, "p0.md"))).rejects.toThrow();
+    expect(await readFile(join(b.root, "p0.md"), "utf8")).toBe("page 0\n");
   });
 });
 
@@ -354,5 +412,18 @@ describe("E7 long absence", () => {
     expect(names.some((name) => name.includes("Gumply sync conflict"))).toBe(true);
     const { entries: versions } = await readHistory(historyDir(root, "Clean"));
     expect(versions.some((entry) => entry.reason === "before-sync")).toBe(true);
+  });
+});
+
+describe("E7 name clashes", () => {
+  it("two devices creating the same path get two file ids and one conflict copy", async () => {
+    const a = await device("A", { "Plan.md": "from A\n" });
+    const b = await device("B", { "Plan.md": "from B\n" });
+    await a.sync.run();
+    await b.sync.run();
+    const names = await (await import("node:fs/promises")).readdir(b.root);
+    expect(names.filter((name) => name.includes("Gumply sync conflict"))).toHaveLength(1);
+    const index = JSON.parse(await readFile(join(dir, "B", "appdata", "index.json"), "utf8")) as { rows: unknown[] };
+    expect(index.rows).toHaveLength(2);
   });
 });
