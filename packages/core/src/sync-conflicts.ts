@@ -159,6 +159,8 @@ export type ConflictBackupKind = "page" | "board" | "base" | "file";
 
 export interface ConflictBackupName {
   kind: ConflictBackupKind;
+  /** The original file's name, with its extension (`Note.md`). */
+  originalName: string;
   /** When it was made: the store appends the epoch ms to the name. */
   at?: string;
 }
@@ -173,8 +175,9 @@ export function conflictBackupOf(fileName: string): ConflictBackupName | null {
   if (!match) return null;
   const ms = Number(match[2]);
   if (!Number.isFinite(ms)) return null;
-  const extension = (match[3] ?? "").toLowerCase();
+  const extension = match[3] ?? "";
+  const lower = extension.toLowerCase();
   const kind: ConflictBackupKind =
-    extension === ".md" ? "page" : extension === ".canvas" ? "board" : extension === ".base" ? "base" : "file";
-  return { kind, at: new Date(ms).toISOString() };
+    lower === ".md" ? "page" : lower === ".canvas" ? "board" : lower === ".base" ? "base" : "file";
+  return { kind, originalName: `${match[1]}${extension}`, at: new Date(ms).toISOString() };
 }

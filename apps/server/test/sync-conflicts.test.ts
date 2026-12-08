@@ -291,8 +291,8 @@ describe("conflict backups (§6)", () => {
     await writeFile(join(dir, ".gumply", "conflicts", "not-a-backup.txt"), "x");
     const list = await getJson<ConflictsList>(app, "/api/conflicts");
     expect(list.backups).toEqual([
-      { path: ".gumply/conflicts/Note-1765180800000.md", kind: "page", at: "2025-12-08T08:00:00.000Z" },
-      { path: ".gumply/conflicts/settings-1765180800000.json", kind: "file", at: "2025-12-08T08:00:00.000Z" },
+      { path: ".gumply/conflicts/Note-1765180800000.md", kind: "page", originalName: "Note.md", at: "2025-12-08T08:00:00.000Z" },
+      { path: ".gumply/conflicts/settings-1765180800000.json", kind: "file", originalName: "settings.json", at: "2025-12-08T08:00:00.000Z" },
     ]);
   });
 });

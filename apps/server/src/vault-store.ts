@@ -8610,7 +8610,7 @@ export class VaultStore {
         for (const name of await readdir(backupDir)) {
           const parsed = conflictBackupOf(name);
           if (!parsed) continue;
-          backups.push({ path: `.gumply/conflicts/${name}`, kind: parsed.kind, ...(parsed.at ? { at: parsed.at } : {}) });
+          backups.push({ path: `.gumply/conflicts/${name}`, kind: parsed.kind, originalName: parsed.originalName, ...(parsed.at ? { at: parsed.at } : {}) });
         }
       } catch {
         // No backups folder yet.

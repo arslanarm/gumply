@@ -110,10 +110,10 @@ describe("sharedRatio", () => {
 
 describe("conflictBackupOf: .gumply/conflicts backups (§6)", () => {
   it("reads the kind and time the store writes", () => {
-    expect(conflictBackupOf("Note-1765180800000.md")).toEqual({ kind: "page", at: "2025-12-08T08:00:00.000Z" });
-    expect(conflictBackupOf("Board-1765180800000.canvas")).toEqual({ kind: "board", at: "2025-12-08T08:00:00.000Z" });
-    expect(conflictBackupOf("Tasks-1765180800000.base")).toEqual({ kind: "base", at: "2025-12-08T08:00:00.000Z" });
-    expect(conflictBackupOf("settings-1765180800000.json")).toEqual({ kind: "file", at: "2025-12-08T08:00:00.000Z" });
+    expect(conflictBackupOf("Note-1765180800000.md")).toEqual({ kind: "page", originalName: "Note.md", at: "2025-12-08T08:00:00.000Z" });
+    expect(conflictBackupOf("Board-1765180800000.canvas")).toEqual({ kind: "board", originalName: "Board.canvas", at: "2025-12-08T08:00:00.000Z" });
+    expect(conflictBackupOf("Tasks-1765180800000.base")).toEqual({ kind: "base", originalName: "Tasks.base", at: "2025-12-08T08:00:00.000Z" });
+    expect(conflictBackupOf("settings-1765180800000.json")).toEqual({ kind: "file", originalName: "settings.json", at: "2025-12-08T08:00:00.000Z" });
   });
 
   it("ignores names that aren't backups", () => {

@@ -436,6 +436,8 @@ export interface ConflictBackup {
   /** Vault-relative path, `.gumply/conflicts/<name>`. */
   path: string;
   kind: "page" | "board" | "base" | "file";
+  /** The original file's name, from the backup name. */
+  originalName: string;
   /** When the store made it (from the name's epoch ms). */
   at?: string;
 }
