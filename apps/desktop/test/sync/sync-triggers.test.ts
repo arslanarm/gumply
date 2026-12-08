@@ -120,4 +120,112 @@ describe("W2 watcher trigger", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("a dropped socket reconnects and runs one round", async () => {
+    const server = new WebSocketServer({ port: 0 });
+    await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const runs: number[] = [];
+    let connections = 0;
+    server.on("connection", (socket) => {
+      connections += 1;
+      if (connections === 1) setTimeout(() => socket.terminate(), 20);
+    });
+    const triggers = startSyncTriggers({
+      root: () => "/vault",
+      vaultId: () => "v",
+      store: fakeStore(),
+      run: async () => { runs.push(1); },
+      baseUrl: () => `http://127.0.0.1:${port}`,
+      getAccessToken: async () => "token",
+      getDeviceSession: async () => "session",
+      log: () => undefined,
+      retryMs: 20,
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(connections).toBeGreaterThanOrEqual(2);
+      expect(runs).toHaveLength(1);
+    } finally {
+      triggers.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("a 403 upgrade response stops and logs it", async () => {
+    const server = new WebSocketServer({ port: 0, verifyClient: (_info, done) => done(false, 403, "no") });
+    await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const logs: string[] = [];
+    const triggers = startSyncTriggers({
+      root: () => "/vault",
+      vaultId: () => "v",
+      store: fakeStore(),
+      run: async () => undefined,
+      baseUrl: () => `http://127.0.0.1:${port}`,
+      getAccessToken: async () => "token",
+      getDeviceSession: async () => "session",
+      log: (code) => logs.push(code),
+      retryMs: 10,
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(logs).toContain("sync_triggers_refused");
+    } finally {
+      triggers.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("a second 401 upgrade response reports signed out and stops", async () => {
+    const server = new WebSocketServer({ port: 0, verifyClient: (_info, done) => done(false, 401, "no") });
+    await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const logs: string[] = [];
+    const triggers = startSyncTriggers({
+      root: () => "/vault",
+      vaultId: () => "v",
+      store: fakeStore(),
+      run: async () => undefined,
+      baseUrl: () => `http://127.0.0.1:${port}`,
+      getAccessToken: async () => "token",
+      getDeviceSession: async () => "session",
+      log: (code) => logs.push(code),
+      retryMs: 10,
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(logs).toContain("sync_triggers_signed_out");
+    } finally {
+      triggers.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("falls back to the poll while the socket is down", async () => {
+    const server = new WebSocketServer({ port: 0 });
+    await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const runs: number[] = [];
+    server.on("connection", (socket) => setTimeout(() => socket.terminate(), 10));
+    const triggers = startSyncTriggers({
+      root: () => "/vault",
+      vaultId: () => "v",
+      store: fakeStore(),
+      run: async () => { runs.push(1); },
+      baseUrl: () => `http://127.0.0.1:${port}`,
+      getAccessToken: async () => "token",
+      getDeviceSession: async () => "session",
+      log: () => undefined,
+      retryMs: 100_000,
+      pollMs: 50,
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(runs.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      triggers.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });
