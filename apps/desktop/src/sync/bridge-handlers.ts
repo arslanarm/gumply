@@ -35,7 +35,9 @@ export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: Sync
     },
     "sync.vault.turnOn": async (args) => {
       const { root, confirmNotSynced } = args as { root: string; confirmNotSynced?: boolean };
-      return hostOrThrow().turnOnFolder(root, confirmNotSynced === true);
+      const result = await hostOrThrow().turnOnFolder(root, confirmNotSynced === true);
+      deps.onVaultOpened?.();
+      return result;
     },
     "sync.vault.previewLink": async (args) => {
       const { root, vaultId, confirmNotSynced } = args as { root: string; vaultId: string; confirmNotSynced?: boolean };

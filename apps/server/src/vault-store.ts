@@ -8072,6 +8072,7 @@ export class VaultStore {
       const dir = resolve(this.root, relPath);
       if (!dir.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
       this.markOwnWrite(dir);
+      this.markSyncWrite(dir);
       await mkdir(dir, { recursive: true });
       await this.refreshFromDisk({ kind: "paths", paths: new Set([dir]) });
     });
@@ -8082,6 +8083,7 @@ export class VaultStore {
       const dir = resolve(this.root, relPath);
       if (!dir.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
       this.markOwnWrite(dir);
+      this.markSyncWrite(dir);
       await rmdir(dir);
       await this.refreshFromDisk({ kind: "paths", paths: new Set([dir]) });
     });
@@ -8149,7 +8151,7 @@ export class VaultStore {
     const temporary = tempPathBeside(filePath);
     try {
       await writeFile(temporary, input.bytes);
-      this.markSyncWrite(filePath);
+      this.markOwnWrite(filePath); this.markSyncWrite(filePath);
       await rename(temporary, filePath);
     } catch (error) {
       await rm(temporary, { force: true }).catch(() => undefined);
@@ -8191,7 +8193,7 @@ export class VaultStore {
     const to = resolve(this.root, toRel);
     if (!from.startsWith(`${this.root}${sep}`) || !to.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
     await mkdir(dirname(to), { recursive: true });
-    this.markSyncWrite(from, to);
+    this.markOwnWrite(from, to); this.markSyncWrite(from, to);
     await moveFileNoReplace(from, to);
     this.moveNotedBytes(from, to);
     // The re-read writes the existing History move/rename line and moves the
@@ -8221,7 +8223,7 @@ export class VaultStore {
       });
     }
     await mkdir(dirname(to), { recursive: true });
-    this.markSyncWrite(from, to);
+    this.markOwnWrite(from, to); this.markSyncWrite(from, to);
     await moveFileNoReplace(from, to);
     this.moveNotedBytes(from, to);
     await appendDeleteLog(this.root, { id: input.fileId, file: original!, trashId: trashId!, source: "sync" });
@@ -8231,7 +8233,7 @@ export class VaultStore {
   private async syncRemoveNow(relPath: string): Promise<void> {
     const filePath = resolve(this.root, relPath);
     if (!filePath.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
-    this.markSyncWrite(filePath);
+    this.markOwnWrite(filePath); this.markSyncWrite(filePath);
     await rm(filePath, { force: true });
     await this.refreshFromDisk({ kind: "paths", paths: new Set([filePath]) });
   }
@@ -8240,7 +8242,7 @@ export class VaultStore {
     const filePath = resolve(this.root, relPath);
     if (!filePath.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
     await mkdir(dirname(filePath), { recursive: true });
-    this.markSyncWrite(filePath);
+    this.markOwnWrite(filePath); this.markSyncWrite(filePath);
     await writeAtomic(filePath, Buffer.from(bytes));
     const stats = await stat(filePath);
     this.noteBytes(filePath, stats.mtimeMs, Buffer.from(bytes), true);

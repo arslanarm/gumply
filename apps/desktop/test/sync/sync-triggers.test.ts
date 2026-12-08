@@ -79,11 +79,16 @@ describe("W2 watcher trigger", () => {
     try {
       store.startWatching();
       await store.syncWrite({ path: "sync.md", bytes: new TextEncoder().encode("sync"), kind: "page", history: "none", client: "Laptop" });
+      await store.syncMkdir("sync-folder");
       await new Promise((resolve) => setTimeout(resolve, 250));
       expect(seen).toHaveLength(0);
       await writeFile(join(dir, "edit.md"), "edit");
       await new Promise((resolve) => setTimeout(resolve, 250));
       expect(seen.some((path) => path.endsWith("edit.md"))).toBe(true);
+      for (let index = 0; index < 30; index += 1) {
+        await store.syncWrite({ path: `burst-${index}.md`, bytes: new TextEncoder().encode("x"), kind: "page", history: "none", client: "Laptop" });
+      }
+      expect(store.syncing).toBe(false);
     } finally {
       off();
       store.stopWatching();
@@ -155,6 +160,8 @@ describe("W2 watcher trigger", () => {
     await new Promise<void>((resolve) => server.once("listening", () => resolve()));
     const port = (server.address() as { port: number }).port;
     const logs: string[] = [];
+    let connections = 0;
+    server.on("connection", () => { connections += 1; });
     const triggers = startSyncTriggers({
       root: () => "/vault",
       vaultId: () => "v",
@@ -169,6 +176,9 @@ describe("W2 watcher trigger", () => {
     try {
       await new Promise((resolve) => setTimeout(resolve, 150));
       expect(logs).toContain("sync_triggers_refused");
+      const settled = connections;
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect(connections).toBe(settled);
     } finally {
       triggers.stop();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -180,6 +190,8 @@ describe("W2 watcher trigger", () => {
     await new Promise<void>((resolve) => server.once("listening", () => resolve()));
     const port = (server.address() as { port: number }).port;
     const logs: string[] = [];
+    let connections = 0;
+    server.on("connection", () => { connections += 1; });
     const triggers = startSyncTriggers({
       root: () => "/vault",
       vaultId: () => "v",
@@ -194,6 +206,9 @@ describe("W2 watcher trigger", () => {
     try {
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(logs).toContain("sync_triggers_signed_out");
+      const settled = connections;
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect(connections).toBe(settled);
     } finally {
       triggers.stop();
       await new Promise<void>((resolve) => server.close(() => resolve()));

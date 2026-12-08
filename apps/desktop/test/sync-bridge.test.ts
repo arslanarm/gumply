@@ -77,6 +77,14 @@ describe("C3 handlers resolve the host per call", () => {
     await expect(handlers["sync.vault.detect"]!({ root: "/open" })).resolves.toEqual({ kind: "none" });
   });
 
+  it("turnOn restarts the open-vault trigger", async () => {
+    let opened = 0;
+    const host = { turnOnFolder: async () => ({ binding: { vaultId: "v" } }) };
+    const handlers = createC3Handlers({ setup: {} as never, publish: () => undefined, host: () => host as never, currentRoot: () => "/vault", onVaultOpened: () => { opened += 1; } });
+    await handlers["sync.vault.turnOn"]!({ root: "/vault" });
+    expect(opened).toBe(1);
+  });
+
   it("creates the host when setup reaches ready mid-session", async () => {
     let ensured = 0;
     const handlers = createC3Handlers({
