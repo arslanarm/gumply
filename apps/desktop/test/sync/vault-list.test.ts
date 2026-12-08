@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { encryptCommit, encryptSnapshot } from "@gumply/sync-crypto";
+import { encryptCommit, encryptSnapshot, exportAccountPublicKey, generateAccountKeyPair, generateVaultKeyBytes, wrapVaultKey } from "@gumply/sync-crypto";
 import { listVaultFacts } from "../../src/sync/vault-list.js";
 import { encodeSnapshot } from "../../src/sync/engine/manifest.js";
 
@@ -34,4 +34,64 @@ describe("W-11 sync.vault.list facts", () => {
     expect(items[1]).toEqual({ vaultId: "22222222-2222-4222-8222-222222222222", readable: false });
     expect(calls).toEqual(["list", `info:${vaultId}`, "info:22222222-2222-4222-8222-222222222222"]);
   });
-});
+
+  it("marks a wrapping from another sender unreadable without writing a key", async () => {
+    const vaultId = "33333333-3333-4333-8333-333333333333";
+    const account = await generateAccountKeyPair();
+    const other = await generateAccountKeyPair();
+    const wrapped = await wrapVaultKey({ vaultKey: generateVaultKeyBytes(), sender: other, recipientPublicKey: await exportAccountPublicKey(account), vaultId, epoch: 1 });
+    let stored = false;
+    const items = await listVaultFacts({
+      account,
+      keys: { vaultKeysFor: async () => new Map(), setVaultKey: async () => { stored = true; } } as never,
+      remote: {
+        listVaults: async () => [vaultId],
+        getVaultInfo: async () => ({ id: vaultId, keyEpoch: 1 }),
+        getWrapping: async () => wrapped,
+      } as never,
+    });
+    expect(items).toEqual([{ vaultId, readable: false }]);
+    expect(stored).toBe(false);
+  });
+
+  it("rejects transport errors instead of calling the vault unreadable", async () => {
+    await expect(listVaultFacts({
+      keys: { vaultKeysFor: async () => new Map([[1, key]]) },
+      remote: {
+        listVaults: async () => ["44444444-4444-4444-8444-444444444444"],
+        getVaultInfo: async () => ({ id: "44444444-4444-4444-8444-444444444444", keyEpoch: 1 }),
+        listCommits: async () => { throw Object.assign(new Error("down"), { status: 503 }); },
+      } as never,
+    })).rejects.toMatchObject({ status: 503 });
+  });
+
+  it("a pruned first commit is readable with no device or date", async () => {
+    const vaultId = "55555555-5555-4555-8555-555555555555";
+    const snapshot = encodeSnapshot({ v: 1, seq: 9, prev: null, files: [{ fileId: "f", path: "A.md", kind: "page", hash: "h", size: 1, blobId: "b", epoch: 1 }], folders: [] });
+    const container = await encryptSnapshot({ vaultKey: key, epoch: 1, vaultId, seq: 9, plaintext: snapshot });
+    const items = await listVaultFacts({
+      keys: { vaultKeysFor: async () => new Map([[1, key]]) },
+      remote: {
+        listVaults: async () => [vaultId],
+        getVaultInfo: async () => ({ id: vaultId, keyEpoch: 1 }),
+        listCommits: async () => { throw Object.assign(new Error("pruned"), { status: 410 }); },
+        latestSnapshot: async () => ({ seq: 9, epoch: 1, container: b64(container) }),
+      } as never,
+    });
+    expect(items).toEqual([{ vaultId, readable: true, fileCount: 1 }]);
+  });
+
+  it("a vault with no commits or snapshot is readable without a count", async () => {
+    const vaultId = "66666666-6666-4666-8666-666666666666";
+    const items = await listVaultFacts({
+      keys: { vaultKeysFor: async () => new Map([[1, key]]) },
+      remote: {
+        listVaults: async () => [vaultId],
+        getVaultInfo: async () => ({ id: vaultId, keyEpoch: 1 }),
+        listCommits: async () => ({ commits: [], head: 0 }),
+        latestSnapshot: async () => null,
+      } as never,
+    });
+    expect(items).toEqual([{ vaultId, readable: true }]);
+  });
+})

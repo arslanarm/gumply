@@ -12,22 +12,30 @@ export interface VaultListItem {
   fileCount?: number;
 }
 
+const statusOf = (error: unknown) => (error as { status?: unknown } | null)?.status;
+
 export async function listVaultFacts(deps: {
   remote: Remote;
-  keys: { vaultKeysFor(vaultId: string): Promise<Map<number, Uint8Array>>; setVaultKey?(vaultId: string, epoch: number, key: Uint8Array): Promise<unknown> };
+  keys: { vaultKeysFor(vaultId: string): Promise<Map<number, Uint8Array>> };
   account?: AccountKeyPair;
 }): Promise<VaultListItem[]> {
   const ids = (await deps.remote.listVaults?.()) ?? [];
   const items: VaultListItem[] = [];
   for (const vaultId of ids) {
-    try {
-      const keys = await deps.keys.vaultKeysFor(vaultId);
-      const info = deps.remote.getVaultInfo ? await deps.remote.getVaultInfo(vaultId) : null;
-      const epoch = info?.keyEpoch ?? Math.max(...keys.keys());
-      if (!keys.has(epoch)) {
-        if (!deps.account || !deps.remote.getWrapping) throw new Error("unreadable");
-        const wrapped = await deps.remote.getWrapping(vaultId, epoch);
-        if (!wrapped) throw new Error("unreadable");
+    const local = await deps.keys.vaultKeysFor(vaultId);
+    const info = deps.remote.getVaultInfo ? await deps.remote.getVaultInfo(vaultId) : null;
+    const epoch = info?.keyEpoch ?? (local.size > 0 ? Math.max(...local.keys()) : undefined);
+    if (epoch === undefined) {
+      items.push({ vaultId, readable: false });
+      continue;
+    }
+    if (!local.has(epoch)) {
+      const wrapped = deps.remote.getWrapping ? await deps.remote.getWrapping(vaultId, epoch) : null;
+      if (!wrapped || !deps.account) {
+        items.push({ vaultId, readable: false });
+        continue;
+      }
+      try {
         const key = await unwrapVaultKey({
           wrapped,
           recipient: deps.account,
@@ -35,35 +43,61 @@ export async function listVaultFacts(deps: {
           vaultId,
           epoch,
         });
-        keys.set(epoch, key);
-        await deps.keys.setVaultKey?.(vaultId, epoch, key);
+        local.set(epoch, key);
+      } catch {
+        items.push({ vaultId, readable: false });
+        continue;
       }
-      const vaultKey = keys.get(epoch)!;
-      const first = await deps.remote.listCommits(vaultId, 0, 1);
-      const frame = first.commits[0];
-      let deviceName: string | undefined;
-      let createdAt: string | undefined;
-      if (frame) {
+    }
+    const vaultKey = local.get(epoch)!;
+
+    let deviceName: string | undefined;
+    let createdAt: string | undefined;
+    let first: Awaited<ReturnType<Remote["listCommits"]>> | null = null;
+    try {
+      first = await deps.remote.listCommits(vaultId, 0, 1);
+    } catch (error) {
+      if (statusOf(error) !== 410) throw error;
+    }
+    const frame = first?.commits[0];
+    if (frame) {
+      try {
         const frameBytes = new Uint8Array(Buffer.from(frame.frame, "base64"));
-        const frameKey = keys.get(frameEpoch(frameBytes));
-        if (!frameKey) throw new Error("unreadable");
+        const frameKey = local.get(frameEpoch(frameBytes));
+        if (!frameKey) throw new Error("unknown_epoch");
         const plain = await decryptCommit({ vaultKey: frameKey, vaultId, epoch: frameEpoch(frameBytes), seq: frame.seq, frame: frameBytes, plaintext: new Uint8Array() });
         const commit = JSON.parse(Buffer.from(plain).toString("utf8")) as CommitPlaintext;
         deviceName = commit.author?.deviceName;
         createdAt = commit.at;
+      } catch {
+        items.push({ vaultId, readable: false });
+        continue;
       }
-      const latest = await deps.remote.latestSnapshot(vaultId);
-      let fileCount = 0;
-      if (latest) {
-        const key = keys.get(latest.epoch) ?? (latest.epoch === epoch ? vaultKey : undefined);
-        if (!key) throw new Error("unreadable");
+    }
+
+    let fileCount: number | undefined;
+    const latest = await deps.remote.latestSnapshot(vaultId);
+    if (latest) {
+      const key = local.get(latest.epoch) ?? (latest.epoch === epoch ? vaultKey : undefined);
+      if (!key) {
+        items.push({ vaultId, readable: false });
+        continue;
+      }
+      try {
         const plain = await decryptSnapshot({ vaultKey: key, vaultId, epoch: latest.epoch, seq: latest.seq, container: new Uint8Array(Buffer.from(latest.container, "base64")) });
         fileCount = decodeSnapshot(plain).files.length;
+      } catch {
+        items.push({ vaultId, readable: false });
+        continue;
       }
-      items.push({ vaultId, readable: true, ...(deviceName ? { deviceName } : {}), ...(createdAt ? { createdAt } : {}), fileCount });
-    } catch {
-      items.push({ vaultId, readable: false });
     }
+    items.push({
+      vaultId,
+      readable: true,
+      ...(deviceName ? { deviceName } : {}),
+      ...(createdAt ? { createdAt } : {}),
+      ...(fileCount !== undefined ? { fileCount } : {}),
+    });
   }
   return items;
 }
