@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { VaultStore } from "../../../server/src/vault-store.js";
+import { WebSocketServer } from "ws";
 import { startSyncTriggers } from "../../src/sync/sync-triggers.js";
 
 function fakeStore() {
@@ -63,6 +68,56 @@ describe("W2 watcher trigger", () => {
       triggers.stop();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("a real VaultStore reports in-app writes but not while a sync round is active", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-w2-watch-"));
+    const store = new VaultStore(dir);
+    const seen: string[] = [];
+    const off = store.onExternalActivity((path) => seen.push(path));
+    try {
+      store.startWatching();
+      store.setSyncActive(true);
+      await writeFile(join(dir, "sync.md"), "sync");
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(seen).toHaveLength(0);
+      store.setSyncActive(false);
+      await writeFile(join(dir, "edit.md"), "edit");
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(seen.some((path) => path.endsWith("edit.md"))).toBe(true);
+    } finally {
+      off();
+      store.stopWatching();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("vault.updated for the open vault starts one round", async () => {
+    const server = new WebSocketServer({ port: 0 });
+    await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const runs: number[] = [];
+    const triggers = startSyncTriggers({
+      root: () => "/vault",
+      vaultId: () => "v-open",
+      store: fakeStore(),
+      run: async () => { runs.push(Date.now()); },
+      baseUrl: () => `http://127.0.0.1:${port}`,
+      getAccessToken: async () => "token",
+      getDeviceSession: async () => "session",
+      log: () => undefined,
+    });
+    try {
+      await new Promise<void>((resolve) => server.once("connection", (socket) => {
+        socket.send(JSON.stringify({ event: "vault.updated", vault: "v-open", seq: 2 }));
+        socket.send(JSON.stringify({ event: "vault.updated", vault: "v-other", seq: 2 }));
+        setTimeout(resolve, 100);
+      }));
+      expect(runs).toHaveLength(1);
+    } finally {
+      triggers.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });
