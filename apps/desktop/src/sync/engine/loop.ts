@@ -693,7 +693,7 @@ export class VaultSync {
       for (const action of actions) {
         if (action.action === "upload-remove") {
           const row = rowById.get(id);
-          if (row?.phantom && isTrashPath(row.path)) {
+          if (row?.phantom && isTrashPath(row.localPath)) {
             // Retry the byte recovery on later rounds; clear the flag once it
             // works, so going offline does not leave a permanent hole.
             let bytes = row.base ? await baseCache.get(row.base) : null;
@@ -712,7 +712,7 @@ export class VaultSync {
               }
             }
             if (bytes) {
-              await port.trashWrite({ to: row.path, bytes, fileId: id, client: params.author.deviceName });
+              await port.trashWrite({ to: row.localPath, bytes, fileId: id, client: params.author.deviceName });
               index = upsertRow(index, { ...row, phantom: false });
             }
             continue;
