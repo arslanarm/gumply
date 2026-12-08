@@ -85,12 +85,30 @@ export function planLink(input: {
       continue;
     }
 
-    // Both sides: prefer an exact spelling match, else the first of each.
-    const exact = remotes.findIndex((entry) => locals.some((file) => file.path === entry.path));
-    const remoteIndex = exact >= 0 ? exact : 0;
-    const remoteEntry = remotes[remoteIndex]!;
-    const localIndex = locals.findIndex((file) => file.path === remoteEntry.path);
-    const primary = locals[localIndex >= 0 ? localIndex : 0]!;
+    // Both sides. Pick order (§10): the local file whose bytes equal the
+    // remote's, else the exact spelling, else the first in sorted order.
+    const sortedLocals = [...locals].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    const sortedRemotes = [...remotes].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    let primary: { path: string; hash: string } | undefined;
+    let remoteEntry: ManifestEntry | undefined;
+    for (const localFile of sortedLocals) {
+      const equal = sortedRemotes.find((entry) => entry.hash === localFile.hash);
+      if (equal) {
+        primary = localFile;
+        remoteEntry = equal;
+        break;
+      }
+    }
+    if (!primary || !remoteEntry) {
+      const exactLocal = sortedLocals.find((file) => sortedRemotes.some((entry) => entry.path === file.path));
+      if (exactLocal) {
+        primary = exactLocal;
+        remoteEntry = sortedRemotes.find((entry) => entry.path === exactLocal.path)!;
+      } else {
+        primary = sortedLocals[0]!;
+        remoteEntry = sortedRemotes[0]!;
+      }
+    }
 
     if (primary.hash === remoteEntry.hash) {
       actions.push({ action: "adopt", path: remoteEntry.path, localPath: primary.path, fileId: remoteEntry.fileId });

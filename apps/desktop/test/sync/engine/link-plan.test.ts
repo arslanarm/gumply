@@ -85,12 +85,16 @@ describe("linking plan", () => {
     expect(plan.actions).toHaveLength(2);
     expect(plan.actions).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ action: "conflict-copy", path: "plan.md", localPath: "plan.md" }),
-        expect.objectContaining({ action: "upload", path: expect.stringContaining("Plan (Gumply sync conflict"), localPath: "Plan.md", localHash: "h1" }),
+        { action: "adopt", path: "plan.md", localPath: "Plan.md", fileId: "f1" },
+        expect.objectContaining({
+          action: "upload",
+          path: expect.stringContaining("plan (Gumply sync conflict"),
+          localPath: "plan.md",
+          localHash: "h2",
+        }),
       ]),
     );
-    expect(plan.summary.upload).toBe(1);
-    expect(plan.summary.differ).toBe(1);
+    expect(plan.summary).toEqual({ same: 1, download: 0, upload: 1, differ: 0 });
   });
 
   it("downloads every remote entry when two share a fold key", () => {
