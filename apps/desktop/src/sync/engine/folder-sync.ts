@@ -1,8 +1,15 @@
 /** Folder-sync detection (`spec/sync-manifest` §10, plan/sync §8). */
-import { stat } from "node:fs/promises";
-import { basename, join, normalize } from "node:path";
+import { readdir, stat } from "node:fs/promises";
+import { dirname, join, normalize, resolve } from "node:path";
 
 export type FolderSyncTool = "syncthing" | "dropbox" | "icloud" | "onedrive" | "nextcloud" | "yandex";
+export type FolderSyncLevel = "block" | "warn";
+export interface FolderSyncDetection {
+  tool: FolderSyncTool;
+  level: FolderSyncLevel;
+  /** The folder that carries the marker (a parent of the vault, or the vault). */
+  at: string;
+}
 
 const exists = async (path: string) => {
   try {
@@ -13,40 +20,71 @@ const exists = async (path: string) => {
   }
 };
 
-const hasComponent = (path: string, component: string) =>
-  normalize(path)
-    .split(/[\\/]+/)
-    .some((part) => part.toLowerCase() === component.toLowerCase());
+async function nextcloudMarker(dir: string): Promise<boolean> {
+  try {
+    const names = await readdir(dir);
+    return names.some((name) => (name.startsWith(".sync_") && name.endsWith(".db")) || name === ".owncloudsync.log");
+  } catch {
+    return false;
+  }
+}
+
+function ancestors(root: string): string[] {
+  const chain: string[] = [];
+  let current = resolve(root);
+  for (;;) {
+    chain.push(current);
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return chain;
+}
+
+const parts = (path: string) => normalize(path).split(/[\\/]+/).filter(Boolean);
+const startsOneDrive = (part: string) => /^OneDrive(?:$| - )/i.test(part);
 
 /**
- * Recognise a folder that another sync tool already manages:
- * - Syncthing: a `.stfolder` marker (its "folder marker").
- * - Dropbox: `.dropbox` (root marker) or `.dropbox.cache` (cache dir).
- * - iCloud Drive: the macOS `Library/Mobile Documents` / `Mobile Documents/com~apple~CloudDocs`
- *   path, or a Windows path containing `iCloudDrive`.
- * - OneDrive: the `OneDrive`/`OneDriveCommercial`/`OneDriveConsumer` root from the
- *   environment, or a path component named OneDrive.
- * - Nextcloud: a path component named Nextcloud (its sync root).
- * - Yandex.Disk: a path component named Yandex.Disk.
+ * Detect another sync tool. **Block** comes from a marker (checked in the vault
+ * and every parent) or an OS sync root; **warn** is only a name guess, so the
+ * UI can offer "This folder isn't synced by another app — continue".
+ * - Syncthing: `.stfolder`; Dropbox: `.dropbox` / `.dropbox.cache`.
+ * - Nextcloud: `.sync_*.db` or `.owncloudsync.log` at the sync root.
+ * - OneDrive: an `OneDrive`/`OneDriveCommercial`/`OneDriveConsumer` env root.
+ * - iCloud: `Library/Mobile Documents` / `com~apple~CloudDocs` / `iCloudDrive`.
+ * - Warn: a path component exactly `OneDrive`, `OneDrive - <org>`, `Nextcloud`,
+ *   `Yandex.Disk` or `YandexDisk`.
  */
-export async function detectFolderSync(root: string, env: NodeJS.ProcessEnv = process.env): Promise<FolderSyncTool | null> {
-  if (await exists(join(root, ".stfolder"))) return "syncthing";
-  if ((await exists(join(root, ".dropbox"))) || (await exists(join(root, ".dropbox.cache")))) return "dropbox";
+export async function detectFolderSync(
+  root: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<FolderSyncDetection | null> {
+  for (const dir of ancestors(root)) {
+    if (await exists(join(dir, ".stfolder"))) return { tool: "syncthing", level: "block", at: dir };
+    if ((await exists(join(dir, ".dropbox"))) || (await exists(join(dir, ".dropbox.cache")))) {
+      return { tool: "dropbox", level: "block", at: dir };
+    }
+    if (await nextcloudMarker(dir)) return { tool: "nextcloud", level: "block", at: dir };
+  }
+
   const normalized = normalize(root);
-  if (normalized.includes(`Library${normalize("/")}Mobile Documents`) || hasComponent(normalized, "com~apple~CloudDocs") || hasComponent(normalized, "iCloudDrive")) {
-    return "icloud";
+  const rootParts = parts(normalized);
+  if (
+    normalized.includes(`Library${normalize("/")}Mobile Documents`) ||
+    rootParts.some((part) => part === "com~apple~CloudDocs" || part === "iCloudDrive")
+  ) {
+    return { tool: "icloud", level: "block", at: root };
   }
   const oneDriveRoots = [env.OneDrive, env.OneDriveCommercial, env.OneDriveConsumer].filter(Boolean) as string[];
-  if (oneDriveRoots.some((base) => normalized.toLowerCase().startsWith(normalize(base).toLowerCase()))) return "onedrive";
-  if (
-    normalize(normalized)
-      .split(/[\\/]+/)
-      .some((part) => /^onedrive(?:$| - )/i.test(part))
-  ) {
-    return "onedrive";
+  if (oneDriveRoots.some((base) => normalized.toLowerCase().startsWith(normalize(base).toLowerCase()))) {
+    return { tool: "onedrive", level: "block", at: root };
   }
-  if (hasComponent(normalized, "Nextcloud")) return "nextcloud";
-  if (hasComponent(normalized, "Yandex.Disk")) return "yandex";
+
+  if (rootParts.some(startsOneDrive)) return { tool: "onedrive", level: "warn", at: root };
+  if (rootParts.some((part) => part === "Nextcloud")) return { tool: "nextcloud", level: "warn", at: root };
+  if (rootParts.some((part) => part === "Yandex.Disk" || part === "YandexDisk")) {
+    return { tool: "yandex", level: "warn", at: root };
+  }
   return null;
 }
 
@@ -54,5 +92,3 @@ export async function detectFolderSync(root: string, env: NodeJS.ProcessEnv = pr
 export function folderSyncMessageKey(tool: FolderSyncTool): string {
   return `sync.folderSync.${tool}`;
 }
-
-export { basename };

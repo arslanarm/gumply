@@ -9,7 +9,9 @@ export type LinkAction =
   | { action: "adopt"; path: string; localPath: string; fileId: string }
   | { action: "download"; path: string; remote: ManifestEntry }
   | { action: "upload"; path: string; localHash: string }
-  | { action: "conflict-copy"; path: string; localPath: string; remote: ManifestEntry; copyPath: string };
+  | { action: "conflict-copy"; path: string; localPath: string; remote: ManifestEntry; copyPath: string }
+  | { action: "mkdir"; path: string }
+  | { action: "rmdir"; path: string };
 
 export interface LinkPlan {
   actions: LinkAction[];
@@ -17,6 +19,7 @@ export interface LinkPlan {
 }
 
 const fold = (path: string) => path.normalize("NFC").toLowerCase();
+const bare = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
 /** Build the per-path plan; `taken` seeds E5's collision names with the local tree. */
 export function planLink(input: {
@@ -25,48 +28,107 @@ export function planLink(input: {
   deviceName: string;
   now?: Date;
   taken?: readonly string[];
+  /** Empty local folders (their files, if any, are in `local`). */
+  localFolders?: ReadonlySet<string>;
 }): LinkPlan {
   const now = input.now ?? new Date();
-  // Keep every local spelling: two locals that fold to one key must both
-  // survive; the second is uploaded (and renamed by E6), never dropped.
-  const local = [...input.local].map(([path, hash]) => ({ key: fold(path), path, hash }));
-  const remote = new Map<string, ManifestEntry>();
-  for (const entry of input.remote.files.values()) remote.set(fold(entry.path), entry);
+  const taken = [...(input.taken ?? [])];
+
+  const localByKey = new Map<string, Array<{ path: string; hash: string }>>();
+  for (const [path, hash] of input.local) {
+    const key = fold(path);
+    const list = localByKey.get(key) ?? [];
+    list.push({ path, hash });
+    localByKey.set(key, list);
+  }
+  const remoteByKey = new Map<string, ManifestEntry[]>();
+  for (const entry of input.remote.files.values()) {
+    const key = fold(entry.path);
+    const list = remoteByKey.get(key) ?? [];
+    list.push(entry);
+    remoteByKey.set(key, list);
+  }
 
   const actions: LinkAction[] = [];
   const summary = { same: 0, download: 0, upload: 0, differ: 0 };
-  const taken = [...(input.taken ?? [])];
+  const keys = new Set([...localByKey.keys(), ...remoteByKey.keys()]);
 
-  const matched = new Set<string>();
-  for (const localFile of local) {
-    const entry = remote.get(localFile.key);
-    if (!entry || matched.has(localFile.key)) {
-      actions.push({ action: "upload", path: manifestPath(localFile.path), localHash: localFile.hash });
-      summary.upload += 1;
+  const copyName = (path: string): string => {
+    let candidate = conflictCopyName(path, input.deviceName, now, taken);
+    while (taken.includes(bare(candidate))) {
+      taken.push(bare(candidate));
+      candidate = conflictCopyName(path, input.deviceName, now, taken);
+    }
+    taken.push(bare(candidate));
+    return candidate;
+  };
+
+  for (const key of keys) {
+    const locals = localByKey.get(key) ?? [];
+    const remotes = remoteByKey.get(key) ?? [];
+    if (locals.length === 0) {
+      // Remote-only: the first keeps its path; extra ids become copies.
+      remotes.forEach((entry, index) => {
+        const path = index === 0 ? entry.path : copyName(entry.path);
+        actions.push({ action: "download", path, remote: entry });
+        summary.download += 1;
+      });
       continue;
     }
-    matched.add(localFile.key);
-    if (entry.hash === localFile.hash) {
-      actions.push({ action: "adopt", path: entry.path, localPath: localFile.path, fileId: entry.fileId });
+    if (remotes.length === 0) {
+      // Local-only: the first uploads at its name; duplicates become copies.
+      locals.forEach((file, index) => {
+        const path = index === 0 ? manifestPath(file.path) : copyName(file.path);
+        actions.push({ action: "upload", path, localHash: file.hash });
+        summary.upload += 1;
+      });
+      continue;
+    }
+
+    // Both sides: prefer an exact spelling match, else the first of each.
+    const exact = remotes.findIndex((entry) => locals.some((file) => file.path === entry.path));
+    const remoteIndex = exact >= 0 ? exact : 0;
+    const remoteEntry = remotes[remoteIndex]!;
+    const localIndex = locals.findIndex((file) => file.path === remoteEntry.path);
+    const primary = locals[localIndex >= 0 ? localIndex : 0]!;
+
+    if (primary.hash === remoteEntry.hash) {
+      actions.push({ action: "adopt", path: remoteEntry.path, localPath: primary.path, fileId: remoteEntry.fileId });
       summary.same += 1;
-      continue;
+    } else {
+      actions.push({
+        action: "conflict-copy",
+        path: remoteEntry.path,
+        localPath: primary.path,
+        remote: remoteEntry,
+        copyPath: copyName(remoteEntry.path),
+      });
+      summary.differ += 1;
     }
-    const copyPath = conflictCopyName(entry.path, input.deviceName, now, taken);
-    taken.push(copyPath.slice(copyPath.lastIndexOf("/") + 1));
-    actions.push({
-      action: "conflict-copy",
-      path: entry.path,
-      localPath: localFile.path,
-      remote: entry,
-      copyPath,
+    // Extra local ids upload under conflict names; extra remote ids download as copies.
+    locals.forEach((file) => {
+      if (file === primary) return;
+      actions.push({ action: "upload", path: copyName(file.path), localHash: file.hash });
+      summary.upload += 1;
     });
-    summary.differ += 1;
+    remotes.forEach((entry) => {
+      if (entry === remoteEntry) return;
+      actions.push({ action: "download", path: copyName(entry.path), remote: entry });
+      summary.download += 1;
+    });
   }
 
-  for (const [key, entry] of remote) {
-    if (matched.has(key)) continue;
-    actions.push({ action: "download", path: entry.path, remote: entry });
-    summary.download += 1;
+  // Empty folders that exist on one side only.
+  const localFolders = input.localFolders ?? new Set<string>();
+  const localFoldKeys = new Set([...localFolders].map(fold));
+  const remoteFolderKeys = new Set<string>();
+  for (const folder of input.remote.folders) {
+    const key = fold(folder);
+    remoteFolderKeys.add(key);
+    if (!localFoldKeys.has(key)) actions.push({ action: "mkdir", path: manifestPath(folder) });
+  }
+  for (const folder of localFolders) {
+    if (!remoteFolderKeys.has(fold(folder))) actions.push({ action: "rmdir", path: manifestPath(folder) });
   }
 
   return { actions, summary };

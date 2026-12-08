@@ -85,11 +85,44 @@ describe("linking plan", () => {
     expect(plan.actions).toHaveLength(2);
     expect(plan.actions).toEqual(
       expect.arrayContaining([
-        { action: "adopt", path: "plan.md", localPath: "Plan.md", fileId: "f1" },
-        { action: "upload", path: "plan.md", localHash: "h2" },
+        expect.objectContaining({ action: "conflict-copy", path: "plan.md", localPath: "plan.md" }),
+        expect.objectContaining({ action: "upload", path: expect.stringContaining("Plan (Gumply sync conflict"), localHash: "h1" }),
       ]),
     );
     expect(plan.summary.upload).toBe(1);
+    expect(plan.summary.differ).toBe(1);
+  });
+
+  it("downloads every remote entry when two share a fold key", () => {
+    const first = entry("f1", "Plan.md", "h1");
+    const second = entry("f2", "plan.md", "h2");
+    const plan = planLink({
+      local: new Map(),
+      remote: manifest([first, second]),
+      deviceName: "Laptop",
+      now,
+    });
+    expect(plan.actions).toHaveLength(2);
+    expect(plan.actions[0]).toEqual({ action: "download", path: "Plan.md", remote: first });
+    expect(plan.actions[1]).toMatchObject({ action: "download", remote: second, path: expect.stringContaining("plan (Gumply sync conflict") });
+  });
+
+  it("plans empty-folder dir actions both ways", () => {
+    const remote = manifest([]);
+    remote.folders.add("remote-only");
+    const plan = planLink({
+      local: new Map(),
+      remote,
+      deviceName: "Laptop",
+      now,
+      localFolders: new Set(["local-only"]),
+    });
+    expect(plan.actions).toEqual(
+      expect.arrayContaining([
+        { action: "mkdir", path: "remote-only" },
+        { action: "rmdir", path: "local-only" },
+      ]),
+    );
   });
 
   it("links an empty folder with no copies", () => {
