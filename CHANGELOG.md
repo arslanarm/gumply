@@ -2,6 +2,30 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.1.0-rc.1: web pages inside notes, calmer big graphs (2026-12-08)
+
+The first test version of Gumply 1.1.
+
+**New**
+- **Web pages inside your notes.** Type `/web` and paste an address, or paste a bare `https://` link on an empty line and choose **Embed**. The page shows inside the note, at a height you can drag. A toolbar has Reload, Open in browser, Copy link, Edit link, Turn into link and Delete. **Turn into → Web page** turns a line holding only a link into an embed.
+  - In the file it's one ordinary `<iframe>` line, which Obsidian and other editors read as HTML (file format v1.7; see `docs/file-format.md`).
+  - Search finds a note by the embedded page's address. Previews, HTML export and print show a link card instead of the live page.
+  - **Settings → Show web pages inside notes** turns the live pages off on this device (a card is shown instead).
+  - Only `https` addresses on the public internet are shown. Pages that refuse to be framed, or don't load within 30 seconds, show a card with **Open in browser**. Offline pages retry once when you're back online.
+- **Big graphs stay readable.** When a large or spread-out graph is fitted, dots shrink with the zoom so groups no longer pile into each other, and the graph redraws about 40% faster.
+
+**Docs**
+- Getting started explains how to set up the Linux AppImage as an app (a stable name, a menu entry, the icon, uninstalling), in English and Russian.
+
+**Behind the scenes**
+- The first parts of Gumply Sync (a hosted, end-to-end encrypted sync service) are in the code, but nothing of it is switched on in the app yet.
+
+**Updating**
+- Test versions are offered only to test-version installs. Your notes and settings don't change; a note with a web embed opens in 1.0 as a plain HTML line.
+
+**Quality**
+- Typecheck clean; 3,302 unit tests, 62 desktop tests (12 skipped) and all 1,288 end-to-end tests pass.
+
 ## 1.0.1: right-click Paste works again (2026-12-07)
 
 A small fix release for the desktop app.
