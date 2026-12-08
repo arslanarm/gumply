@@ -78,7 +78,7 @@ interface Device {
   store: VaultStore;
   remote: Remote;
   sync: VaultSync;
-  restart(): VaultSync;
+  restart(overrides?: Record<string, unknown>): VaultSync;
 }
 
 async function device(name: string, files: Record<string, string> = {}, wrapRemote?: (base: Remote) => Remote, overrides: Record<string, unknown> = {}): Promise<Device> {
@@ -106,7 +106,7 @@ async function device(name: string, files: Record<string, string> = {}, wrapRemo
     now: () => new Date("2026-12-08T04:30:05Z"),
     ...overrides,
   };
-  return { root, binding, store, remote: transport, sync: new VaultSync(params), restart: () => new VaultSync(params) };
+  return { root, binding, store, remote: transport, sync: new VaultSync(params), restart: (overrides = {}) => new VaultSync({ ...params, ...overrides }) };
 }
 
 describe("E7 sync loop against the real sync-api", () => {
@@ -177,6 +177,44 @@ describe("E7 sync loop against the real sync-api", () => {
     const outcome = await a.sync.run();
     expect(outcome.uploaded).toBe(1);
     expect(reads).toBe(1);
+  });
+
+  it("skips a file when the reused scan hash disagrees with the round's first read", async () => {
+    const fs = await import("node:fs/promises");
+    const { createHash } = await import("node:crypto");
+    const a = await device("A", { "Plan.md": "one\n" });
+    const b = await device("B", { "Plan.md": "one\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(a.root, "Plan.md"), "two\n");
+    await a.sync.run();
+    await writeFile(join(b.root, "Plan.md"), "mine\n");
+    // Make the index look like the last scan saw "mine", with matching stat.
+    const indexFile = join(dir, "B", "appdata", "index.json");
+    const index = JSON.parse(await fs.readFile(indexFile, "utf8")) as { rows: Array<Record<string, unknown>> };
+    const info = await fs.lstat(join(b.root, "Plan.md"));
+    const row = index.rows.find((item) => item.path === "Plan.md")!;
+    Object.assign(row, {
+      scanSize: info.size,
+      scanMtimeMs: info.mtimeMs,
+      scanCtimeMs: info.ctimeMs,
+      scanIno: info.ino,
+      scanHash: createHash("sha256").update("mine\n").digest("hex"),
+      scanAt: Date.now() - 10_000,
+    });
+    await fs.writeFile(indexFile, JSON.stringify(index));
+
+    const stubbed = b.restart({
+      readFile: async () => new Uint8Array(Buffer.from("other\n")),
+    });
+    const skipped = await stubbed.run();
+    expect(skipped.uploaded).toBe(0);
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("mine\n");
+    const names = await fs.readdir(b.root);
+    expect(names.some((name) => name.includes("Gumply sync conflict"))).toBe(false);
+
+    const next = await b.restart({ readFile: undefined }).run();
+    expect(next.uploaded + next.applied).toBeGreaterThan(0);
   });
 
   it("keeps sync state out of the vault", async () => {

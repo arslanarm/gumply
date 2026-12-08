@@ -537,7 +537,7 @@ export class VaultSync {
         ? await remoteBytesFor(remote)
         : undefined;
       const needsLocalBytes = actions.some((action) => ["merge", "conflict-copy", "remote-wins-keep-local"].includes(action.action));
-      if (needsLocalBytes && local && (await bytesNow()) === null) continue;
+      if (needsLocalBytes && local && !(await bytesNow())) continue;
       for (const action of actions) {
         let mergedBytes: Uint8Array | undefined;
         if (action.action === "merge" && remote && local && row?.base) {
