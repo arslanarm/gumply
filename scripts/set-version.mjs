@@ -128,6 +128,30 @@ export function checkVersion(root, version) {
   return findPlaces(root).filter((place) => place.current !== version);
 }
 
+/**
+ * Workspace packages that depend on an internal package (`@gumply/*`) with a
+ * range that will not resolve to the workspace copy after a version bump.
+ * `"*"` and `"workspace:*"` are the only accepted ranges.
+ */
+export function internalDependencyOffenders(root) {
+  const names = new Set(workspacesOf(root).map((dir) => JSON.parse(readFileSync(join(root, dir, "package.json"), "utf8")).name));
+  const fields = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+  const offenders = [];
+  for (const dir of workspacesOf(root)) {
+    const pkg = JSON.parse(readFileSync(join(root, dir, "package.json"), "utf8"));
+    for (const field of fields) {
+      const deps = pkg[field];
+      if (!deps || typeof deps !== "object") continue;
+      for (const [name, range] of Object.entries(deps)) {
+        if (!names.has(name) && !name.startsWith("@gumply/")) continue;
+        if (range === "*" || range === "workspace:*") continue;
+        offenders.push({ file: `${dir}/package.json`, name, range, field });
+      }
+    }
+  }
+  return offenders;
+}
+
 function main(argv) {
   const args = [...argv];
   let root = fileURLToPath(new URL("..", import.meta.url));
@@ -145,11 +169,15 @@ function main(argv) {
   try {
     if (check) {
       const wrong = checkVersion(root, version);
-      if (wrong.length === 0) {
+      const offenders = internalDependencyOffenders(root);
+      for (const place of wrong) console.error(`${place.file}:${place.line + 1}: ${place.current} (expected ${version})`);
+      for (const dep of offenders) {
+        console.error(`${dep.file}: ${dep.name} "${dep.range}" (internal deps must be "*" or "workspace:*")`);
+      }
+      if (wrong.length === 0 && offenders.length === 0) {
         console.log(`Every version place is ${version}.`);
         return 0;
       }
-      for (const place of wrong) console.error(`${place.file}:${place.line + 1}: ${place.current} (expected ${version})`);
       return 1;
     }
     const changed = setVersion(root, version);

@@ -1,10 +1,11 @@
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 // @ts-expect-error -- plain .mjs script without types
-import { checkVersion, findPlaces, setVersion, workspacesOf } from "./set-version.mjs";
+import { checkVersion, findPlaces, internalDependencyOffenders, setVersion, workspacesOf } from "./set-version.mjs";
 
 /**
  * #quax5vwn: the release version is set in exactly its places and nowhere
@@ -122,6 +123,35 @@ describe("scripts/set-version.mjs (#quax5vwn)", () => {
     writeFileSync(join(root, "packages/core/src/index.ts"), "export const OTHER = 1;\n");
     expect(() => setVersion(root, "9.8.7")).toThrow(/CORE_VERSION/);
     for (const file of FILES.filter((name) => name !== "packages/core/src/index.ts")) expect(read(root, file), file).toBe(before[file]);
+  });
+
+  it("reports an internal dependency range that will not match the workspace after a bump", () => {
+    const root = fixture();
+    writeFileSync(
+      join(root, "apps/server/package.json"),
+      read(root, "apps/server/package.json").replace(
+        /("@gumply\/[^"]+": )"[^"]*"/,
+        '$1"^1.0.0-rc.12"',
+      ),
+    );
+    const offenders = internalDependencyOffenders(root) as Array<{ file: string; name: string; range: string }>;
+    expect(offenders).toEqual([
+      expect.objectContaining({ file: "apps/server/package.json", name: "@gumply/core", range: "^1.0.0-rc.12" }),
+    ]);
+  });
+
+  it("--check fails on an internal dependency range even when every version matches", () => {
+    const root = fixture();
+    const version = current(root);
+    writeFileSync(
+      join(root, "apps/server/package.json"),
+      read(root, "apps/server/package.json").replace(/("@gumply\/[^"]+": )"[^"]*"/, '$1"^1.0.0-rc.12"'),
+    );
+    const run = spawnSync(process.execPath, [join(repo, "scripts/set-version.mjs"), "--check", version, "--root", root], {
+      encoding: "utf8",
+    });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('apps/server/package.json: @gumply/core "^1.0.0-rc.12"');
   });
 
   it("is a no-op at the same version", () => {
