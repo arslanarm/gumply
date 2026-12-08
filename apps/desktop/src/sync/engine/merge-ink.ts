@@ -48,6 +48,28 @@ function conflictId(id: string, stroke: unknown): string {
   return `${id}~${digest}`;
 }
 
+/** Order from the one side that reordered; otherwise the current merge order. */
+function orderedStrokes(strokes: unknown[], base: unknown[], local: unknown[], remote: unknown[]): unknown[] {
+  const ids = (list: unknown[]) => list.map((stroke) => strokeId(stroke) ?? "").filter((id) => id !== "");
+  const orderB = ids(base);
+  const orderL = ids(local);
+  const orderR = ids(remote);
+  const join = (order: string[]) => order.join("\u0000");
+  let order: string[] | null = null;
+  if (join(orderL) === join(orderB) && join(orderR) === join(orderB)) return strokes;
+  else if (join(orderL) === join(orderB)) order = orderR;
+  else if (join(orderR) === join(orderB)) order = orderL;
+  else if (join(orderL) === join(orderR)) order = orderL;
+  if (order === null) return strokes;
+  const remaining = [...strokes];
+  const out: unknown[] = [];
+  for (const id of order) {
+    const at = remaining.findIndex((stroke) => strokeId(stroke) === id);
+    if (at !== -1) out.push(remaining.splice(at, 1)[0]);
+  }
+  return [...out, ...remaining];
+}
+
 function mergeStrokes(base: unknown[], local: unknown[], remote: unknown[]): unknown[] {
   const ids: string[] = [];
   for (const list of [base, local, remote]) {
@@ -98,7 +120,7 @@ function mergeStrokes(base: unknown[], local: unknown[], remote: unknown[]): unk
     const chosen = pick(b, l, r);
     if (chosen.set) out.push(chosen.value);
   }
-  return out;
+  return orderedStrokes(out, base, local, remote);
 }
 
 /** The text merge, for property tests; `null` on a conflict or invalid ink. */

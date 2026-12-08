@@ -9,7 +9,7 @@
 import { isMap, parseDocument, stringify, type Node } from "yaml";
 import { spliceLines } from "@gumply/core";
 import type { MergeResult } from "./merge-page.js";
-import { mergeText } from "./merge-support.js";
+import { deepEqual, mergeText } from "./merge-support.js";
 
 const YAML_OPTIONS = { prettyErrors: false, uniqueKeys: false } as const;
 const STRINGIFY_OPTIONS = { lineWidth: 0, minContentWidth: 0, flowCollectionPadding: false } as const;
@@ -119,9 +119,41 @@ function mergeComment(
   return true;
 }
 
-function mergeDocs(baseRaw: string, base: Doc, local: Doc, remote: Doc): string | null {
+function docKeys(doc: Doc): string[] {
+  if (!isMap(doc.contents)) return [];
+  return doc.contents.items.map((pair) => pairKey(pair));
+}
+
+/** The top-level key order of the one side that reordered; else base order. */
+function chooseOrder(base: string[], local: string[], remote: string[]): string[] {
+  const keys = [...new Set([...base, ...local, ...remote])];
+  const orderB = base.filter((key) => keys.includes(key));
+  const orderL = local.filter((key) => keys.includes(key));
+  const orderR = remote.filter((key) => keys.includes(key));
+  const join = (order: string[]) => order.join("\u0000");
+  if (join(orderL) === join(orderB) && join(orderR) === join(orderB)) return orderB;
+  if (join(orderL) === join(orderB)) return [...orderR, ...keys.filter((key) => !orderR.includes(key))];
+  if (join(orderR) === join(orderB)) return [...orderL, ...keys.filter((key) => !orderL.includes(key))];
+  if (join(orderL) === join(orderR)) return [...orderL, ...keys.filter((key) => !orderL.includes(key))];
+  return [...orderB, ...keys.filter((key) => !orderB.includes(key))];
+}
+
+function reorderMap(doc: Doc, order: string[]): void {
+  if (!isMap(doc.contents)) return;
+  const rank = (pair: unknown) => {
+    const at = order.indexOf(pairKey(pair));
+    return at === -1 ? order.length : at;
+  };
+  doc.contents.items.sort((a, b) => rank(a) - rank(b));
+}
+
+function mergeDocs(baseRaw: string, localRaw: string, remoteRaw: string, base: Doc, local: Doc, remote: Doc): string | null {
   const result = parseDocument(base.toString(STRINGIFY_OPTIONS), YAML_OPTIONS);
   if (result.errors.length || !ensureMap(result)) return null;
+  // Take the header before a pair from L/R is moved into `result` (that move
+  // shares the node, and clearing it below would mutate its source document).
+  const headerChoice = choose(header(base), header(local), header(remote));
+  if (!headerChoice.ok) return null;
   const keys: string[] = [];
   for (const doc of [base, local, remote]) {
     if (!isMap(doc.contents)) continue;
@@ -168,6 +200,10 @@ function mergeDocs(baseRaw: string, base: Doc, local: Doc, remote: Doc): string 
     }
   }
 
+  const headerPair = firstKey(result);
+  reorderMap(result, chooseOrder(docKeys(base), docKeys(local), docKeys(remote)));
+  if (headerPair !== undefined) (headerPair.key as Node & Comments).commentBefore = null;
+
   const comments: Array<{
     get: (doc: Doc) => string | null | undefined;
     set: (doc: Doc, value: string | null | undefined) => void;
@@ -198,12 +234,17 @@ function mergeDocs(baseRaw: string, base: Doc, local: Doc, remote: Doc): string 
       },
     },
   ];
+  setHeader(result, headerChoice.value ?? null);
   for (const field of comments) if (!mergeComment(base, local, remote, result, field.get, field.set)) return null;
 
-  const eol = baseRaw.includes("\r\n") ? "\r\n" : "\n";
-  const out = spliceLines(baseRaw, base.toString(STRINGIFY_OPTIONS), result.toString(STRINGIFY_OPTIONS)).replace(/\r?\n/g, eol);
+  const templateRaw = localRaw === baseRaw ? remote : remoteRaw === baseRaw ? local : null;
+  const template = templateRaw === null ? base : templateRaw;
+  const source = localRaw === baseRaw ? remoteRaw : remoteRaw === baseRaw ? localRaw : baseRaw;
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  const out = spliceLines(source, template.toString(STRINGIFY_OPTIONS), result.toString(STRINGIFY_OPTIONS)).replace(/\r?\n/g, eol);
   const check = parseDocument(out, YAML_OPTIONS);
-  return check.errors.length === 0 ? out : null;
+  if (check.errors.length > 0 || !deepEqual(check.toJS(), result.toJS())) return null;
+  return out;
 }
 
 /** The text merge, for property tests; `null` on a conflict or invalid YAML. */
@@ -213,7 +254,7 @@ export function mergeBaseText(baseRaw: string, localRaw: string, remoteRaw: stri
   const remote = read(remoteRaw);
   if (!base || !local || !remote) return null;
   if (!ensureMap(base) || !ensureMap(local) || !ensureMap(remote)) return null;
-  return mergeDocs(baseRaw, base, local, remote);
+  return mergeDocs(baseRaw, localRaw, remoteRaw, base, local, remote);
 }
 
 export function mergeBase(base: Uint8Array, local: Uint8Array, remote: Uint8Array): MergeResult {

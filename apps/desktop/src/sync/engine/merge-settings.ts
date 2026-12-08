@@ -1,6 +1,6 @@
 /**
  * Settings merges (`spec/sync-manifest` §7.3, `settings` row). The shape is
- * recognised from the file:
+ * recognised from the file name:
  * - `graph.json`: top-level keys, plus `filters` key by key and each group by
  *   its `query`;
  * - `types.json`: top-level keys;

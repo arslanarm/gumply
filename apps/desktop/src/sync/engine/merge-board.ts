@@ -144,6 +144,21 @@ function mergeTopLevel(base: JsonObject, local: JsonObject, remote: JsonObject):
 }
 
 /** The text merge, for property tests; `null` on a conflict. */
+export /** The key order of the one side that reordered; otherwise base order. */
+function chooseOrder(base: string[], local: string[], remote: string[]): string[] {
+  const keys = [...new Set([...base, ...local, ...remote])];
+  const orderB = base.filter((key) => keys.includes(key));
+  const orderL = local.filter((key) => keys.includes(key));
+  const orderR = remote.filter((key) => keys.includes(key));
+  const join = (order: string[]) => order.join("\u0000");
+  if (join(orderL) === join(orderB) && join(orderR) === join(orderB)) return orderB;
+  if (join(orderL) === join(orderB)) return [...orderR, ...keys.filter((key) => !orderR.includes(key))];
+  if (join(orderR) === join(orderB)) return [...orderL, ...keys.filter((key) => !orderL.includes(key))];
+  if (join(orderL) === join(orderR)) return [...orderL, ...keys.filter((key) => !orderL.includes(key))];
+  return [...orderB, ...keys.filter((key) => !orderB.includes(key))];
+}
+
+/** The text merge, for property tests; `null` on a conflict. */
 export function mergeBoards(baseRaw: string, localRaw: string, remoteRaw: string): string | null {
   const base = parseBoard(baseRaw);
   const local = parseBoard(localRaw);
@@ -158,10 +173,17 @@ export function mergeBoards(baseRaw: string, localRaw: string, remoteRaw: string
   for (const edge of edges as Array<{ fromNode?: string; toNode?: string }>) {
     if (!nodeIds.has(edge.fromNode ?? "") || !nodeIds.has(edge.toNode ?? "")) return null;
   }
-  const merged = { ...top, nodes, edges } as CanvasBoard;
-  const patched = patchCanvasFile(baseRaw, base, merged);
+  const order = chooseOrder(Object.keys(base), Object.keys(local), Object.keys(remote));
+  const merged: JsonObject = {};
+  for (const key of order) {
+    if (key === "nodes") merged.nodes = nodes;
+    else if (key === "edges") merged.edges = edges;
+    else if (Object.hasOwn(top, key)) merged[key] = top[key];
+  }
+  for (const key of Object.keys(top)) if (!Object.hasOwn(merged, key)) merged[key] = top[key];
+  const patched = patchCanvasFile(baseRaw, base, merged as CanvasBoard);
   if (patched !== null) return patched;
-  return serializeCanvas(merged);
+  return serializeCanvas(merged as CanvasBoard);
 }
 
 export function mergeBoard(base: Uint8Array, local: Uint8Array, remote: Uint8Array): MergeResult {

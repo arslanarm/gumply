@@ -12,10 +12,10 @@ export type { MergeResult } from "./merge-page.js";
 /** `file` and `obsidian` are never merged (the caller keeps a copy); `page` is E3. */
 export function mergeByKind(
   kind: FileKind,
+  path: string,
   base: Uint8Array,
   local: Uint8Array,
   remote: Uint8Array,
-  path?: string,
 ): MergeResult {
   switch (kind) {
     case "page":
@@ -27,7 +27,7 @@ export function mergeByKind(
     case "ink":
       return mergeInk(base, local, remote);
     case "settings":
-      return path === undefined ? { ok: false } : mergeSettings(path, base, local, remote);
+      return mergeSettings(path, base, local, remote);
     case "file":
     case "obsidian":
       return { ok: false };
