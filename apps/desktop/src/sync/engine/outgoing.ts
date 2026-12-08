@@ -45,7 +45,7 @@ export interface UploadRoundParams {
   log?: (event: string) => void;
   /** W-8: stop between upload commits; the outbox keeps the next one. */
   shouldStop?: () => boolean;
-  onProgress?: (done: number, total: number) => void;
+  onProgress?: (bytesDone: number, bytesTotal: number) => void;
 }
 
 export interface UploadRoundResult {
@@ -141,11 +141,21 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
     // keep its seq/prev and never rewind them.
   }
 
+  const bytesTotal = params.changes.reduce((total, change) => total + (change.op === "put" ? change.size : 0), 0);
+  let bytesDone = 0;
+  params.onProgress?.(0, bytesTotal);
+  const progress = (change: Change) => {
+    bytesDone += change.op === "put" ? change.size : 0;
+    params.onProgress?.(bytesDone, bytesTotal);
+  };
+
   const large = params.changes.filter((change) => change.op === "put" && change.size > STREAM_BLOB_BYTES);
   const small = params.changes.filter((change) => change.op !== "put" || change.size <= STREAM_BLOB_BYTES);
   if (large.length > 0 && small.length > 0) {
-    const first = await uploadRound({ ...params, changes: small });
-    const second = await uploadRound({ ...params, changes: large, seq: first.seq, prev: first.prev });
+    const first = await uploadRound({ ...params, changes: small, onProgress: undefined });
+    const second = await uploadRound({ ...params, changes: large, seq: first.seq, prev: first.prev, onProgress: undefined });
+    for (const change of small) progress(change);
+    for (const change of large) progress(change);
     return {
       seq: second.seq,
       prev: second.prev,
@@ -229,7 +239,10 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
     const file = change.size > STREAM_BLOB_BYTES ? params.blobFile?.(change) ?? null : null;
     if (file && !(await params.remote.headBlob(params.vaultId, change.blobId))) {
       const uploaded = await uploadStreamed(change, file);
-      if (uploaded) changes.push(uploaded);
+      if (uploaded) {
+        changes.push(uploaded);
+        progress(uploaded);
+      }
       continue;
     }
     const bytes = await params.readBlob(change);
@@ -238,7 +251,10 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
       continue;
     }
     const uploaded = await uploadOne(change, bytes);
-    if (uploaded) changes.push(uploaded);
+    if (uploaded) {
+      changes.push(uploaded);
+      progress(uploaded);
+    }
   }
   if (changes.length === 0) {
     return { seq, prev, commits: 0, uploadedBlobs: 0, tooLarge, renamed: named.renamed, plaintextBytes, committedChanges };
