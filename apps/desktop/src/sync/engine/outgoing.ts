@@ -1,0 +1,231 @@
+/**
+ * Turns E2 upload decisions into server writes (`spec/sync-manifest` §3.3–§5).
+ * The outbox is written before the first POST and retried with the same frame
+ * and `clientCommitId`; snapshots compact the log.
+ */
+import { EngineError, type Change, type CommitIntent, type CommitPlaintext, type Manifest } from "./types.js";
+import { buildCommit, addsBlobs, splitCommitChanges, plaintextBytes, MAX_COMMIT_PLAINTEXT_BYTES } from "./commit.js";
+import { encodeSnapshot, snapshotOf } from "./manifest.js";
+import { resolveNameClashes } from "./names.js";
+import { newClientCommitId, saveOutbox, loadOutbox, clearOutbox, type OutboxEntry } from "./outbox.js";
+import type { Remote } from "./remote.js";
+
+export const MAX_BLOB_BYTES = 100 * 1024 * 1024;
+export const SNAPSHOT_EVERY_COMMITS = 500;
+export const SNAPSHOT_EVERY_BYTES = 4 * 1024 * 1024;
+
+export interface UploadRoundParams {
+  remote: Remote;
+  vaultId: string;
+  epoch: number;
+  vaultKey: Uint8Array;
+  seq: number;
+  prev: string | null;
+  author: CommitPlaintext["author"];
+  intent: CommitIntent;
+  changes: readonly Change[];
+  outboxFile: string;
+  readBlob(change: Extract<Change, { op: "put" }>): Promise<Uint8Array>;
+  existingPaths?: ReadonlySet<string>;
+  now?: () => Date;
+  maxCommitBytes?: number;
+  maxBlobBytes?: number;
+  sleep?: (ms: number) => Promise<void>;
+  retries?: number;
+}
+
+export interface UploadRoundResult {
+  seq: number;
+  prev: string | null;
+  commits: number;
+  uploadedBlobs: number;
+  tooLarge: string[];
+}
+
+/**
+ * `encryptCommit`/`encryptBlob` from `@gumply/sync-crypto`: the caller supplies
+ * them so this module never reimplements crypto and stays testable.
+ */
+import { encryptCommit, encryptBlob, encryptSnapshot, frameHash } from "@gumply/sync-crypto";
+
+function codeOf(error: unknown): string | null {
+  return error instanceof Error && "code" in error ? ((error as { code?: string }).code ?? null) : null;
+}
+function statusOf(error: unknown): number | null {
+  return error instanceof Error && "status" in error ? ((error as { status?: number }).status ?? null) : null;
+}
+
+export async function uploadRound(params: UploadRoundParams): Promise<UploadRoundResult> {
+  const sleep = params.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const maxBlobBytes = params.maxBlobBytes ?? MAX_BLOB_BYTES;
+  const maxCommitBytes = params.maxCommitBytes ?? MAX_COMMIT_PLAINTEXT_BYTES;
+  const retries = params.retries ?? 3;
+  const now = params.now ?? (() => new Date());
+  const tooLarge: string[] = [];
+
+  const named = params.existingPaths
+    ? resolveNameClashes(params.changes, params.existingPaths, params.author.deviceName, now())
+    : [...params.changes];
+
+  const changes: Change[] = [];
+  for (const change of named) {
+    if (change.op !== "put") {
+      changes.push(change);
+      continue;
+    }
+    const bytes = await params.readBlob(change);
+    if (bytes.length > maxBlobBytes) {
+      tooLarge.push(change.path);
+      continue;
+    }
+    changes.push(change);
+    if (await params.remote.headBlob(params.vaultId, change.blobId)) continue;
+    const container = await encryptBlob({
+      vaultKey: params.vaultKey,
+      epoch: change.epoch,
+      vaultId: params.vaultId,
+      blobId: change.blobId,
+      plaintext: bytes,
+    });
+    await params.remote.putBlob(params.vaultId, change.blobId, change.epoch, container);
+  }
+  if (changes.length === 0) {
+    return { seq: params.seq, prev: params.prev, commits: 0, uploadedBlobs: 0, tooLarge };
+  }
+
+  const parts = splitCommitChanges(changes, maxCommitBytes);
+  let seq = params.seq;
+  let prev = params.prev;
+  let uploadedBlobs = 0;
+  for (let index = 0; index < parts.length; index += 1) {
+    const intent: CommitIntent = { ...params.intent };
+    if (parts.length > 1) intent.part = [index + 1, parts.length];
+    const commit = buildCommit({
+      seq,
+      prev,
+      author: params.author,
+      at: now().toISOString(),
+      intent,
+      changes: parts[index]!.changes,
+    });
+    const plaintext = new TextEncoder().encode(JSON.stringify(commit));
+    const pending = await loadOutbox(params.outboxFile);
+    let entry: OutboxEntry;
+    let frame: Uint8Array;
+    if (pending && pending.seq === seq && pending.epoch === params.epoch) {
+      entry = pending;
+      frame = new Uint8Array(Buffer.from(pending.frame, "base64"));
+    } else {
+      frame = await encryptCommit({
+        vaultKey: params.vaultKey,
+        epoch: params.epoch,
+        vaultId: params.vaultId,
+        seq,
+        plaintext,
+      });
+      entry = {
+        seq,
+        epoch: params.epoch,
+        clientCommitId: newClientCommitId(),
+        plaintext: Buffer.from(plaintext).toString("base64"),
+        frame: Buffer.from(frame).toString("base64"),
+        blobIds: addsBlobs(parts[index]!.changes),
+      };
+      await saveOutbox(params.outboxFile, entry);
+    }
+
+    let attempt = 0;
+    for (;;) {
+      try {
+        await params.remote.postCommit(params.vaultId, {
+          seq,
+          epoch: params.epoch,
+          clientCommitId: entry.clientCommitId,
+          addsBlobs: entry.blobIds,
+          frame,
+        });
+        break;
+      } catch (error) {
+        const code = codeOf(error);
+        const status = statusOf(error);
+        if (status === 503 && attempt < retries) {
+          attempt += 1;
+          await sleep(Math.min(5_000, 100 * 2 ** attempt));
+          continue;
+        }
+        if (status === 409 && code === "missing_blob" && attempt < retries) {
+          attempt += 1;
+          for (const blobId of entry.blobIds) {
+            const change = parts[index]!.changes.find((item) => item.op === "put" && item.blobId === blobId);
+            if (!change || change.op !== "put") continue;
+            const bytes = await params.readBlob(change);
+            const container = await encryptBlob({
+              vaultKey: params.vaultKey,
+              epoch: change.epoch,
+              vaultId: params.vaultId,
+              blobId,
+              plaintext: bytes,
+            });
+            await params.remote.putBlob(params.vaultId, blobId, change.epoch, container);
+          }
+          continue;
+        }
+        if (status === 409 && code === "stale") {
+          await clearOutbox(params.outboxFile);
+          throw new EngineError("stale");
+        }
+        if (status === 410) {
+          await clearOutbox(params.outboxFile);
+          throw new EngineError("pruned");
+        }
+        if (status === 409 && (code === "stale_epoch" || code === "epoch_exhausted")) {
+          await clearOutbox(params.outboxFile);
+          throw new EngineError(code);
+        }
+        throw error;
+      }
+    }
+    await clearOutbox(params.outboxFile);
+    prev = await frameHash(frame);
+    seq += 1;
+    uploadedBlobs += entry.blobIds.length;
+  }
+  return { seq, prev, commits: parts.length, uploadedBlobs, tooLarge };
+}
+
+export interface SnapshotParamsIn {
+  remote: Remote;
+  vaultId: string;
+  epoch: number;
+  vaultKey: Uint8Array;
+  manifest: Manifest;
+  seq: number;
+  prev: string | null;
+  commitsSinceSnapshot: number;
+  commitBytesSinceSnapshot: number;
+  maxCommits?: number;
+  maxBytes?: number;
+}
+
+/** Write a snapshot when the thresholds are met; returns whether one was written. */
+export async function maybeWriteSnapshot(params: SnapshotParamsIn): Promise<boolean> {
+  const maxCommits = params.maxCommits ?? SNAPSHOT_EVERY_COMMITS;
+  const maxBytes = params.maxBytes ?? SNAPSHOT_EVERY_BYTES;
+  if (params.commitsSinceSnapshot < maxCommits && params.commitBytesSinceSnapshot < maxBytes) return false;
+  const latest = await params.remote.latestSnapshot(params.vaultId);
+  if (latest && latest.seq >= params.seq) return false;
+  const document = snapshotOf(params.manifest, params.seq, params.prev);
+  const plaintext = encodeSnapshot(document);
+  const container = await encryptSnapshot({
+    vaultKey: params.vaultKey,
+    epoch: params.epoch,
+    vaultId: params.vaultId,
+    seq: params.seq,
+    plaintext,
+  });
+  const liveBlobs = [...new Set([...params.manifest.files.values()].map((entry) => entry.blobId))];
+  await params.remote.putSnapshot(params.vaultId, params.seq, params.epoch, liveBlobs, container);
+  return true;
+}
+
+export { plaintextBytes };
