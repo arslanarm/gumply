@@ -257,3 +257,91 @@ test('an off-screen lazy embed is not failed before it loads', async ({ page, va
   await page.waitForTimeout(800);
   await expect(page.getByTestId('web-embed-card')).toHaveCount(0);
 });
+
+test('New website page creates gumply-web and the switch shows the notes', async ({ page, vault }) => {
+  await page.goto('/');
+  await page.getByTestId('new-website-button').click();
+  const dialog = page.getByTestId('web-embed-url-dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.locator('input').fill('https://site.web-embed.invalid/page');
+  await dialog.locator('input').press('Enter');
+
+  await expect(page.getByTestId('website-page')).toBeVisible();
+  // The new page's host title opens for naming; commit it before using the bar.
+  await page.keyboard.press('Enter');
+  const file = path.join(E2E_VAULT, 'site.web-embed.invalid.md');
+  await expect.poll(async () => fs.readFile(file, 'utf8').catch(() => '')).toContain('gumply-web: https://site.web-embed.invalid/page');
+
+  await page.getByTestId('website-page-mode-notes').click();
+  const editor = page.getByTestId('editor-content');
+  await expect(editor).toBeVisible();
+  await editor.click();
+  await page.keyboard.type('Notes about the site.');
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 15_000 });
+  const saved = await fs.readFile(file, 'utf8');
+  expect(saved).toContain('gumply-web: https://site.web-embed.invalid/page');
+  expect(saved).toContain('Notes about the site.');
+  void vault;
+});
+
+test('Show a website adds one gumply-web line and Show as normal restores the bytes', async ({ page, vault }) => {
+  void vault;
+  const original = '---\n# keep this comment\nzz-custom: 1\n---\nBody text.\n';
+  const file = path.join(E2E_VAULT, 'Host.md');
+  await fs.writeFile(file, original);
+  await page.goto('/#/Host');
+  await expectPageTitle(page, 'Host');
+
+  await page.getByTestId('page-more-button').click();
+  await page.getByTestId('page-show-website').click();
+  const dialog = page.getByTestId('web-embed-url-dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.locator('input').fill('https://site.web-embed.invalid/x');
+  await dialog.locator('input').press('Enter');
+  const addedExpected = original.replace('\n---\n', '\ngumply-web: https://site.web-embed.invalid/x\n---\n');
+  await expect.poll(async () => fs.readFile(file, 'utf8').catch(() => ''), { timeout: 15_000 }).toBe(addedExpected);
+  expect(await fs.readFile(file, 'utf8')).toBe(addedExpected);
+
+  await page.getByTestId('page-more-button').click();
+  await page.getByTestId('page-show-normal').click();
+  await expect.poll(async () => fs.readFile(file, 'utf8').catch(() => ''), { timeout: 15_000 }).toBe(original);
+});
+
+test('a website page exports the title, a link card and the notes, with no iframe', async ({ page, browser, vault }) => {
+  void vault;
+  const file = path.join(E2E_VAULT, 'Export site.md');
+  await fs.writeFile(file, '---\ngumply-web: https://site.web-embed.invalid/x\n---\nNotes for the export.\n');
+  await page.goto('/');
+  await expect(page.getByTestId('page-item-Export site')).toBeVisible({ timeout: 10_000 });
+  await page.getByTestId('page-item-Export site').click();
+  await expectPageTitle(page, 'Export site');
+  await page.getByTestId('page-menu-button-Export site').click();
+  await page.getByTestId('export-html-Export site').click();
+  await expect(page.getByTestId('export-dialog')).toBeVisible();
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('export-confirm').click()]);
+  const target = test.info().outputPath('Export site page.html');
+  await download.saveAs(target);
+  const { context, viewer } = await openOffline(browser, target);
+  try {
+    await expect(viewer.locator('.export-title')).toHaveText('Export site');
+    const card = viewer.locator('.web-embed').first();
+    await expect(card).toContainText('site.web-embed.invalid');
+    await expect(card.locator('a')).toHaveAttribute('href', 'https://site.web-embed.invalid/x');
+    await expect(viewer.locator('.export-body')).toContainText('Notes for the export.');
+    await expect(viewer.locator('iframe')).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+test('a preview of a website page shows its notes, never a frame', async ({ page, vault }) => {
+  await vault.seed([
+    { title: 'Site', content: '---\ngumply-web: https://site.web-embed.invalid/x\n---\nSite notes here.\n' },
+    { title: 'Host', content: 'Before.\n\n![[Site]]\n\nAfter.\n' },
+  ]);
+  await page.goto('/#/Host');
+  await expectPageTitle(page, 'Host');
+  await expect(page.getByText('Site notes here.')).toBeVisible();
+  await expect(page.locator('.website-page')).toHaveCount(0);
+  await expect(page.locator('iframe[name^="gumply-embed-"]')).toHaveCount(0);
+});

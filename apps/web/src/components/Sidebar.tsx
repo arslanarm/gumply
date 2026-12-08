@@ -23,6 +23,7 @@ export interface SidebarProps {
   focusTarget: SidebarFocusTarget | null;
   onOpen: (id: PageId) => void;
   onCreate: (parentId: PageId | null) => void;
+  onCreateWebsite?: (parentId: PageId | null) => void;
   /** New whiteboard at the top level or inside a page (spec/whiteboard §4). */
   onCreateBoard: (parentId: PageId | null) => void;
   /** New database view at the top level or inside a page or folder (D34). */
@@ -472,6 +473,21 @@ export function Sidebar(props: SidebarProps) {
             <Icon name="database" size={16} />
           </span>
           {t("bases.newDatabase")}
+        </button>
+      ) : null}
+
+      {props.onCreateWebsite ? (
+        <button
+          type="button"
+          className="sidebar-row sidebar-new-website"
+          data-testid="new-website-button"
+          aria-label={t("commands.new.website")}
+          onClick={() => props.onCreateWebsite?.(null)}
+        >
+          <span className="sidebar-row-icon" aria-hidden="true">
+            <Icon name="link" size={16} />
+          </span>
+          {t("commands.new.website")}
         </button>
       ) : null}
 
