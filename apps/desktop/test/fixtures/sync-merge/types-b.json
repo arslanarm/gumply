@@ -1,0 +1,8 @@
+{
+  "types": {
+    "status": "text",
+    "due": "date",
+    "priority": "number"
+  },
+  "future": true
+}

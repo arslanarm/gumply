@@ -21,6 +21,7 @@ export {
   withOwnedRows,
   withRowsShown,
   parseBase,
+  spliceLines,
   updateBaseSource,
   type BaseConfig,
   type BaseFilter,
