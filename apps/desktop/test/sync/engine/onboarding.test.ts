@@ -1,0 +1,195 @@
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PGlite } from "@electric-sql/pglite";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { generateAccountKeyPair, generateVaultKeyBytes } from "@gumply/sync-crypto";
+import { VaultStore } from "../../../../server/src/vault-store.js";
+import type { SyncDatabase } from "../../../../sync-api/src/database.js";
+import { migrate } from "../../../../sync-api/src/migrate.js";
+import { startSyncApi, type RunningSyncApi } from "../../../../sync-api/src/start.js";
+import { asSqlDatabase } from "../../../../sync-api/test/support/pglite.js";
+import { createHttpRemote } from "../../../src/sync/engine/remote.js";
+import { addBinding, previewLink, startFirstDevice } from "../../../src/sync/engine/onboarding.js";
+import { VaultSync } from "../../../src/sync/engine/loop.js";
+
+let raw: PGlite;
+let db: ReturnType<typeof asSqlDatabase>;
+let running: RunningSyncApi | null = null;
+let dir = "";
+const accountId = "00000000-0000-4000-8000-000000000001";
+const deviceId = "00000000-0000-4000-8000-000000000002";
+
+beforeEach(async () => {
+  raw = new PGlite();
+  db = asSqlDatabase(raw);
+  await migrate(db);
+  await db.query("insert into accounts (id, oidc_issuer, oidc_subject) values ($1, 'https://issuer.test', 'ada')", [accountId]);
+  dir = await mkdtemp(join(tmpdir(), "gumply-onboarding-"));
+  running = await startSyncApi({
+    config: { env: "test", host: "127.0.0.1", port: 0, databaseUrl: null, logLevel: "error", oidc: null, blobs: { kind: "fs", dir: join(dir, "blobs") } },
+    gcIntervalMs: 60_000,
+    database: { ...db, close: async () => undefined } as unknown as SyncDatabase,
+    deps: {
+      checkDatabase: async () => true,
+      auth: { logger: undefined as never, verify: async () => ({ issuer: "https://issuer.test", subject: "ada" }), resolveAccount: async () => ({ id: accountId }) },
+      isAllowlisted: async () => true,
+      deviceSession: async (c: any, next: any) => { c.set("deviceId", deviceId); await next(); },
+    },
+  });
+});
+afterEach(async () => {
+  await running?.close();
+  running = null;
+  await raw.close();
+  await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+const remote = () => {
+  const base = createHttpRemote({ baseUrl: () => `http://127.0.0.1:${running!.port}`, getAccessToken: async () => "token", getDeviceSession: async () => "session" });
+  return { ...base, putWrapping: async () => undefined };
+};
+
+async function vault(name: string, files: Record<string, string>): Promise<{ root: string; store: VaultStore }> {
+  const root = join(dir, name, "vault");
+  await mkdir(root, { recursive: true });
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(join(root, path, ".."), { recursive: true });
+    await writeFile(join(root, path), text);
+  }
+  const store = new VaultStore(root);
+  await store.init();
+  return { root, store };
+}
+
+describe("E10b: first device and linking", () => {
+  it("a 30-file vault uploads, and an empty second device links and downloads all 30", async () => {
+    const files = Object.fromEntries(Array.from({ length: 30 }, (_, index) => [`p${index}.md`, `page ${index}\n`]));
+    const a = await vault("A", files);
+    await mkdir(join(a.root, "Empty"));
+    const account = await generateAccountKeyPair();
+    const first = await startFirstDevice({
+      syncDir: join(dir, "A", "appdata"),
+      root: a.root,
+      remote: remote(),
+      store: a.store,
+      accountId,
+      account,
+      author: { account: accountId, device: deviceId, deviceName: "A" },
+    });
+
+    const b = await vault("B", {});
+    const binding = { localFolder: b.root, vaultId: first.binding.vaultId, accountId, bindingId: "b-binding" };
+    await addBinding(join(dir, "B", "appdata"), binding);
+    const params = {
+      syncDir: join(dir, "B", "appdata"),
+      root: b.root,
+      bindingId: binding.bindingId,
+      remote: remote(),
+      store: b.store,
+      vaultId: first.binding.vaultId,
+      accountId,
+      vaultKey: first.vaultKey,
+      keysByEpoch: new Map([[first.epoch, first.vaultKey]]),
+      epoch: first.epoch,
+      author: { account: accountId, device: deviceId, deviceName: "B" },
+    };
+    const { preview, execute } = await previewLink(params);
+    expect(preview.plan.summary.download).toBe(30);
+    expect(preview.summary).toContain("30 will download");
+    await execute();
+    const downloaded = (await readdir(b.root)).filter((name) => name.endsWith(".md"));
+    expect(downloaded).toHaveLength(30);
+    expect(await readFile(join(b.root, "p0.md"), "utf8")).toBe("page 0\n");
+    expect((await (await import("node:fs/promises")).stat(join(b.root, "Empty"))).isDirectory()).toBe(true);
+    const bindings = JSON.parse(await readFile(join(dir, "B", "appdata", "vaults.json"), "utf8")) as { bindings: unknown[] };
+    expect(bindings.bindings).toHaveLength(1);
+  });
+
+  it("resumes a crashed first upload without a second commit", async () => {
+    const account = await generateAccountKeyPair();
+    const a = await vault("A", { "p0.md": "zero\n", "p1.md": "one\n" });
+    const base = remote();
+    const vaultId = await base.createVault!();
+    const vaultKey = generateVaultKeyBytes();
+    let crashed = false;
+    const crashing = {
+      ...base,
+      postCommit: async (...args: Parameters<NonNullable<typeof base.postCommit>>) => {
+        const result = await base.postCommit(...args);
+        if (!crashed) {
+          crashed = true;
+          throw new Error("lost ack");
+        }
+        return result;
+      },
+    };
+    await expect(startFirstDevice({
+      syncDir: join(dir, "A", "appdata"), root: a.root, remote: crashing, store: a.store, accountId, account,
+      author: { account: accountId, device: deviceId, deviceName: "A" }, vaultId, vaultKey,
+    })).rejects.toThrow("lost ack");
+    const commits = await db.query<{ count: string }>("select count(*)::text as count from vault_commits where vault_id = $1", [vaultId]);
+    expect(commits.rows[0]!.count).toBe("1");
+    await startFirstDevice({
+      syncDir: join(dir, "A", "appdata"), root: a.root, remote: remote(), store: a.store, accountId, account,
+      author: { account: accountId, device: deviceId, deviceName: "A" }, vaultId, vaultKey,
+    });
+    const after = await db.query<{ count: string }>("select count(*)::text as count from vault_commits where vault_id = $1", [vaultId]);
+    expect(after.rows[0]!.count).toBe("1");
+  });
+
+  it("refuses a BLOCK folder-sync marker", async () => {
+    const a = await vault("A", { "Plan.md": "one\n" });
+    await mkdir(join(a.root, ".stfolder"));
+    await expect(startFirstDevice({
+      syncDir: join(dir, "A", "appdata"),
+      root: a.root,
+      remote: remote(),
+      store: a.store,
+      accountId,
+      account: await generateAccountKeyPair(),
+      author: { account: accountId, device: deviceId, deviceName: "A" },
+    })).rejects.toThrow("folder_sync_syncthing");
+  });
+
+  it("links a mixed folder without overwriting and converges both ways", async () => {
+    const account = await generateAccountKeyPair();
+    const a = await vault("A", { "p0.md": "same\n", "p1.md": "remote\n", "p2.md": "download\n" });
+    const first = await startFirstDevice({
+      syncDir: join(dir, "A", "appdata"), root: a.root, remote: remote(), store: a.store, accountId, account,
+      author: { account: accountId, device: deviceId, deviceName: "A" },
+    });
+    const b = await vault("B", { "p0.md": "same\n", "p1.md": "local\n", "extra.md": "extra\n" });
+    const binding = { localFolder: b.root, vaultId: first.binding.vaultId, accountId, bindingId: "b-binding" };
+    await addBinding(join(dir, "B", "appdata"), binding);
+    const params = {
+      syncDir: join(dir, "B", "appdata"), root: b.root, bindingId: binding.bindingId, remote: remote(), store: b.store,
+      vaultId: first.binding.vaultId, accountId, vaultKey: first.vaultKey,
+      keysByEpoch: new Map([[first.epoch, first.vaultKey]]), epoch: first.epoch,
+      author: { account: accountId, device: deviceId, deviceName: "B" },
+    };
+    const { preview, execute } = await previewLink(params);
+    expect(preview.plan.summary).toEqual({ same: 1, download: 1, upload: 1, differ: 1 });
+    await execute();
+    expect(await readFile(join(b.root, "p1.md"), "utf8")).toBe("local\n");
+    const names = await readdir(b.root);
+    expect(names.some((name) => name.includes("Gumply sync conflict"))).toBe(true);
+    expect(names).toContain("extra.md");
+
+    const aSync = new VaultSync({
+      root: a.root,
+      bindingDir: join(dir, "A", "appdata", first.binding.bindingId),
+      vaultId: first.binding.vaultId,
+      remote: remote(),
+      store: a.store,
+      vaultKey: first.vaultKey,
+      keysByEpoch: new Map([[first.epoch, first.vaultKey]]),
+      epoch: first.epoch,
+      author: { account: accountId, device: deviceId, deviceName: "A" },
+    });
+    await aSync.run();
+    const aNames = await readdir(a.root);
+    expect(aNames.some((name) => name.includes("Gumply sync conflict"))).toBe(true);
+    expect(aNames).toContain("extra.md");
+  });
+});

@@ -301,6 +301,13 @@ export class VaultTriggers {
   }
 }
 
+/** Read the remote manifest (snapshot + log) for E10b linking. */
+export async function fetchRemoteManifest(params: LoopParams): Promise<{ manifest: Manifest; head: StoredHead | null; longAbsent: boolean }> {
+  const index = emptyIndex();
+  const state = emptyState();
+  return pull(params, index, state);
+}
+
 export class VaultSync {
   private chain: Promise<unknown> = Promise.resolve();
 
