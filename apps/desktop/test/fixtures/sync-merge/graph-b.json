@@ -1,0 +1,15 @@
+{
+  "groups": [
+    { "query": "tag:#home", "color": "#52a052" },
+    { "query": "path:Projects", "color": "#5252e0" }
+  ],
+  "filters": {
+    "search": "alpha",
+    "showTags": true,
+    "showAttachments": false,
+    "hideUnresolved": false,
+    "showOrphans": false
+  },
+  "forces": { "center": 1.5, "repel": 1, "linkStrength": 1, "linkDistance": 1 },
+  "future": "kept"
+}

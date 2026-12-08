@@ -10,7 +10,7 @@
  * which also need the original beside them and mostly the same content.
  */
 
-export type ConflictTool = "syncthing" | "nextcloud" | "obsidian" | "dropbox" | "yandex";
+export type ConflictTool = "syncthing" | "nextcloud" | "obsidian" | "dropbox" | "yandex" | "gumply";
 
 export interface ConflictCopyName {
   tool: ConflictTool;
@@ -38,6 +38,15 @@ const dateOf = (yyyymmdd: string): string => `${yyyymmdd.slice(0, 4)}-${yyyymmdd
 const timeOf = (hhmmss: string): string => `${hhmmss.slice(0, 2)}:${hhmmss.slice(2, 4)}${hhmmss.length > 4 ? `:${hhmmss.slice(4, 6)}` : ""}`;
 
 const PATTERNS: Array<{ tool: ConflictTool; pattern: RegExp; read: (match: RegExpExecArray) => Omit<ConflictCopyName, "tool" | "originalName"> }> = [
+  {
+    // Gumply Sync (spec/sync-manifest §6.5): `(Gumply sync conflict YYYY-MM-DD HHMMSS [device])`, the UTC time.
+    tool: "gumply",
+    pattern: /^(.+) \(Gumply sync conflict (\d{4}-\d{2}-\d{2}) (\d{6})(?: ([^()]+))?\)(?: (\d+))?$/,
+    read: (m) => ({
+      ...(m[4] ? { device: m[4] } : {}),
+      at: `${m[2]}T${timeOf(m[3]!)}`,
+    }),
+  },
   {
     // Syncthing (lib/model/folder_sendrecv.go conflictName): receiving device's local time, 7-char device id.
     tool: "syncthing",

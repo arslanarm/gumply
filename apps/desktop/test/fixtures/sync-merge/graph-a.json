@@ -1,0 +1,12 @@
+{
+  "groups": [{ "query": "tag:#work", "color": "#e05252" }],
+  "filters": {
+    "search": "",
+    "showTags": false,
+    "showAttachments": false,
+    "hideUnresolved": false,
+    "showOrphans": true
+  },
+  "forces": { "center": 1, "repel": 1, "linkStrength": 1, "linkDistance": 1 },
+  "future": "kept"
+}
