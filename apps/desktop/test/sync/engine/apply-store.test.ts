@@ -131,6 +131,18 @@ describe("apply against a real VaultStore", () => {
     expect(history.find((version) => version.reason === "sync")).toMatchObject({ source: "sync", client: "Laptop" });
   });
 
+  it("isCurrentBytesGumplys matches only the bytes Gumply wrote last (a later script edit does not)", async () => {
+    const old = "old\n";
+    const { dir, store } = await vaultWith({ "Plan.md": old });
+    const port = createVaultStoreSyncPort(store);
+    await applyDecision(port, { action: "fast-forward", remote: entry("Plan.md", B("gumply\n")) }, input("Plan.md", B(old), B("gumply\n")));
+    expect(await store.isCurrentBytesGumplys("Plan.md")).toBe(true);
+    // A script overwrites it afterwards: the current bytes are no longer ours.
+    await writeFile(join(dir, "Plan.md"), "script\n");
+    await store.rescan();
+    expect(await store.isCurrentBytesGumplys("Plan.md")).toBe(false);
+  });
+
   it("downloads a new page with one sync version and the client", async () => {
     const { dir, store } = await vaultWith({});
     const port = createVaultStoreSyncPort(store);

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   assessRound,
   continueRound,
+  resume,
   pendingState,
   stopRound,
   trips,
@@ -37,15 +38,15 @@ const round = (overrides: Partial<BrakeRound> = {}): BrakeRound => ({
   syncedFiles: 100,
   ...overrides,
 });
-const writes = (count: number, writtenByGumply = false): OutgoingChange[] =>
+const writes = (count: number, byGumply = false): OutgoingChange[] =>
   Array.from({ length: count }, (_, index) => ({
     fileId: `p${index}`,
     path: `p${index}.md`,
     action: "replace",
-    writtenByGumply,
+    byGumply,
   }));
 const deletes = (count: number): OutgoingChange[] =>
-  Array.from({ length: count }, (_, index) => ({ fileId: `d${index}`, path: `.trash/t/d${index}.md`, action: "delete", writtenByGumply: false }));
+  Array.from({ length: count }, (_, index) => ({ fileId: `d${index}`, path: `.trash/t/d${index}.md`, action: "delete", byGumply: false }));
 
 describe("mass-change brake (§8)", () => {
   it("60 remote deletes trip it", () => {
@@ -64,6 +65,7 @@ describe("mass-change brake (§8)", () => {
     const paused = stopRound();
     expect(paused).toEqual({ status: "paused" });
     expect(continueRound(paused).round).toBeUndefined();
+    expect(resume()).toEqual({ status: "running" });
     const resumed = continueRound(pending);
     expect(resumed.round).toBe(original);
     expect(resumed.state.status).toBe("running");
@@ -78,6 +80,22 @@ describe("mass-change brake (§8)", () => {
     expect(result.count).toBe(1);
     expect(result.trips).toBe(false);
     expect(result.items).toHaveLength(1);
+  });
+
+  it("a local rename round does not hide incoming deletes", () => {
+    const commits = Array.from({ length: 60 }, (_, index) => commit([move(`d${index}`, `.trash/t/d${index}.md`)]));
+    const localRename: OutgoingChange[] = [{ fileId: "renamed", path: "New name.md", action: "move", byGumply: true }];
+    const result = assessRound(round({ intent: "rename", commits, outgoing: localRename, syncedFiles: 100 }));
+    expect(result.count).toBe(61);
+    expect(result.trips).toBe(true);
+    expect(result.items.some((item) => item.action === "delete")).toBe(true);
+  });
+
+  it("a rename commit cannot hide 60 Trash moves", () => {
+    const changes = Array.from({ length: 60 }, (_, index) => move(`d${index}`, `.trash/t/d${index}.md`));
+    const result = assessRound(round({ commits: [commit(changes, "rename")], syncedFiles: 100 }));
+    expect(result.count).toBe(60);
+    expect(result.trips).toBe(true);
   });
 
   it("an emptied local folder's deletes trip it", () => {
@@ -123,24 +141,25 @@ describe("mass-change brake (§8)", () => {
       move("deleted", ".trash/t/deleted.md"),
       remove("gone"),
     ];
-    const result = assessRound(round({ commits: [commit(changes)], localFileIds: ["existing", "moved", "deleted", "gone"] }));
+    const result = assessRound(round({ commits: [commit(changes)], localFileIds: ["existing", "moved", "deleted", "gone"], pathOf: (id) => (id === "gone" ? "Was here.md" : undefined) }));
     expect(result.items).toEqual([
       { fileId: "existing", path: "existing.md", action: "replace", device: "Laptop" },
       { fileId: "moved", path: "Other.md", action: "move", device: "Laptop" },
       { fileId: "deleted", path: ".trash/t/deleted.md", action: "delete", device: "Laptop" },
-      { fileId: "gone", path: "", action: "remove", device: "Laptop" },
+      { fileId: "gone", path: "Was here.md", action: "remove", device: "Laptop" },
     ]);
     expect(result.count).toBe(4);
   });
 
-  it("outgoing moves are not counted, but deletes and removes are", () => {
+  it("outside moves count like outside replaces; Gumply's own moves do not", () => {
     const outgoing: OutgoingChange[] = [
-      { fileId: "m", path: "m.md", action: "move", writtenByGumply: false },
-      { fileId: "d", path: ".trash/t/d.md", action: "delete", writtenByGumply: true },
-      { fileId: "r", path: "", action: "remove", writtenByGumply: true },
+      { fileId: "outside", path: "moved.md", action: "move", byGumply: false },
+      { fileId: "ours", path: "ours.md", action: "move", byGumply: true },
+      { fileId: "d", path: ".trash/t/d.md", action: "delete", byGumply: true },
+      { fileId: "r", path: "", action: "remove", byGumply: true },
     ];
     const result = assessRound(round({ outgoing, syncedFiles: 100 }));
-    expect(result.items.map((item) => item.action)).toEqual(["delete", "remove"]);
+    expect(result.items.map((item) => item.action)).toEqual(["move", "delete", "remove"]);
     expect(result.items.every((item) => item.device === "local")).toBe(true);
   });
 });

@@ -28,16 +28,17 @@ export interface IncomingCommit {
 }
 
 /**
- * A local change in the outgoing direction. `writtenByGumply` comes from the
- * vault store's own-bytes record (§7.4/E5: `noteBytes(..., true)` /
- * `ownBytes`) or from History's source; only a replace that is not ours is a
- * mass change.
+ * A local change in the outgoing direction. `byGumply` is true only when the
+ * file's **current bytes hash** equals the vault store's `ownBytes` hash for
+ * that path: `VaultStore.isCurrentBytesGumplys(path)` compares the file now
+ * with the E5 `noteBytes(..., true)` record. History's newest source is not
+ * enough: a script can overwrite what Gumply wrote earlier in the round.
  */
 export interface OutgoingChange {
   fileId: string;
   path: string;
   action: BrakeAction;
-  writtenByGumply: boolean;
+  byGumply: boolean;
   /** The local device's name, for the Review list. */
   device?: string;
 }
@@ -52,6 +53,8 @@ export interface BrakeRound {
   outgoing: OutgoingChange[];
   /** The vault's synced file count, for the 20% rule. */
   syncedFiles: number;
+  /** Path for a `remove` row (the manifest/index entry before the remove). */
+  pathOf?: (fileId: string) => string | undefined;
 }
 
 export interface BrakeAssessment {
@@ -70,14 +73,24 @@ function incomingItems(round: BrakeRound): BrakeItem[] {
   for (const commit of round.commits) {
     const device = commit.author.deviceName;
     if (commit.intent === "rename") {
-      // Grouping: a rename commit is one item, however many links it rewrites.
-      const first = commit.changes[0];
-      items.push({
-        fileId: first && "fileId" in first ? first.fileId : "",
-        path: first && "path" in first ? first.path : "",
-        action: "move",
-        device,
-      });
+      // Grouping covers moves and link-rewrite puts; a delete or remove inside
+      // a rename commit is still counted on its own.
+      let grouped: BrakeItem | null = null;
+      for (const change of commit.changes) {
+        if (change.op === "move" && isTrashPath(change.path)) {
+          items.push({ fileId: change.fileId, path: change.path, action: "delete", device });
+        } else if (change.op === "remove") {
+          items.push({ fileId: change.fileId, path: round.pathOf?.(change.fileId) ?? "", action: "remove", device });
+        } else if (change.op === "put" || change.op === "move") {
+          grouped ??= {
+            fileId: change.fileId,
+            path: change.path,
+            action: "move",
+            device,
+          };
+        }
+      }
+      if (grouped) items.push(grouped);
       continue;
     }
     for (const change of commit.changes) {
@@ -95,7 +108,7 @@ function incomingItems(round: BrakeRound): BrakeItem[] {
           });
           break;
         case "remove":
-          items.push({ fileId: change.fileId, path: "", action: "remove", device });
+          items.push({ fileId: change.fileId, path: round.pathOf?.(change.fileId) ?? "", action: "remove", device });
           break;
         case "dir":
         case "rmdir":
@@ -106,34 +119,45 @@ function incomingItems(round: BrakeRound): BrakeItem[] {
   return items;
 }
 
+function itemOf(change: OutgoingChange, round: BrakeRound): BrakeItem {
+  return {
+    fileId: change.fileId,
+    path: change.path || (change.action === "remove" ? round.pathOf?.(change.fileId) ?? "" : ""),
+    action: change.action,
+    device: change.device ?? "local",
+  };
+}
+
 function outgoingItems(round: BrakeRound): BrakeItem[] {
   const items: BrakeItem[] = [];
   for (const change of round.outgoing) {
-    // Outgoing moves are not in §8's outgoing list.
-    if (change.action === "move") continue;
-    if (change.action === "replace" && change.writtenByGumply) continue;
-    items.push({ fileId: change.fileId, path: change.path, action: change.action, device: change.device ?? "local" });
+    // §8 (lead's ruling): outside moves count like outside replaces; Gumply's
+    // own moves do not.
+    if ((change.action === "move" || change.action === "replace") && change.byGumply) continue;
+    items.push(itemOf(change, round));
   }
+  return items;
+}
+
+/** The local rename round is one move item; its deletes/removes stay separate. */
+function localItems(round: BrakeRound): BrakeItem[] {
+  if (round.intent !== "rename") return outgoingItems(round);
+  const items: BrakeItem[] = [];
+  let grouped: BrakeItem | null = null;
+  for (const change of round.outgoing) {
+    if (change.action === "delete" || change.action === "remove") items.push(itemOf(change, round));
+    else grouped ??= { fileId: change.fileId, path: change.path, action: "move", device: change.device ?? "local" };
+  }
+  if (grouped) items.push(grouped);
   return items;
 }
 
 /** Count, Review list and the trip rule for one round. */
 export function assessRound(round: BrakeRound): BrakeAssessment {
   const exempt = EXEMPT.includes(round.intent);
-  if (round.intent === "rename") {
-    // A local rename round is one item, like a rename commit.
-    const first = round.commits[0]?.changes[0] ?? null;
-    const items: BrakeItem[] = [
-      {
-        fileId: first && "fileId" in first ? first.fileId : "",
-        path: first && "path" in first ? first.path : "",
-        action: "move",
-        device: round.commits[0]?.author.deviceName ?? "local",
-      },
-    ];
-    return { items, count: items.length, exempt, trips: !exempt && trips(items.length, round.syncedFiles) };
-  }
-  const items = [...incomingItems(round), ...outgoingItems(round)];
+  // Incoming commits are always counted; only the local side is grouped when
+  // this round is a rename.
+  const items = [...incomingItems(round), ...localItems(round)];
   const count = items.length;
   return { items, count, exempt, trips: !exempt && trips(count, round.syncedFiles) };
 }
@@ -170,4 +194,9 @@ export function continueRound(state: BrakeState): { state: BrakeState; round?: B
 /** Stop: pause the vault; nothing from the pending round is applied. */
 export function stopRound(): BrakeState {
   return { status: "paused" };
+}
+
+/** Resume from the paused banner. */
+export function resume(): BrakeState {
+  return { status: "running" };
 }

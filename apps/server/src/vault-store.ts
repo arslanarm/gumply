@@ -7987,6 +7987,17 @@ export class VaultStore {
 
   // --- Gumply Sync's local executor (spec/sync-manifest §7.4) -------------
 
+  /** E8/E7: the hash of the bytes Gumply last wrote at this path, if any. */
+  ownBytesHash(relPath: string): string | undefined {
+    return this.ownBytes.get(resolve(this.root, relPath));
+  }
+
+  /** E8/E7's single rule: are the file's current bytes the ones Gumply wrote last? */
+  async isCurrentBytesGumplys(relPath: string): Promise<boolean> {
+    const current = await readFile(resolve(this.root, relPath)).catch(() => null);
+    return current !== null && this.ownBytesHash(relPath) === bytesHash(current);
+  }
+
   /** E5's port: does a vault-relative path exist? */
   async syncExists(relPath: string): Promise<boolean> {
     return pathExists(resolve(this.root, relPath));
