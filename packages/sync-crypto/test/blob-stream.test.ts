@@ -4,6 +4,7 @@ import {
   createBlobIdHasher,
   encryptBlob,
   encryptBlobFrame,
+  decryptBlobFrame,
   encodeContainer,
   openBlob,
   splitChunks,
@@ -34,6 +35,14 @@ describe("streaming blob primitives (E9a)", () => {
     const container = encodeContainer(frames);
     const opened = await openBlob({ keysByEpoch: new Map([[1, key]]), epoch: 1, vaultId, blobId, container });
     expect(Buffer.from(opened).equals(Buffer.from(bytes))).toBe(true);
+    const rebuilt = Buffer.concat(
+      await Promise.all(
+        frames.map((frame, index) =>
+          decryptBlobFrame({ vaultKey: key, epoch: 1, vaultId, blobId, index, count: frames.length, frame }).then((chunk) => Buffer.from(chunk)),
+        ),
+      ),
+    );
+    expect(rebuilt.equals(Buffer.from(bytes))).toBe(true);
     expect(container.length).toBe((await encryptBlob({ vaultKey: key, epoch: 1, vaultId, blobId, plaintext: bytes })).length);
   });
 });

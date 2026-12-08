@@ -1,6 +1,6 @@
 /** HTTP writes for outgoing commits, blobs and snapshots (`spec/sync-manifest` §5). */
 import { SyncApiError, type SyncApiDeps } from "../client.js";
-import type { Readable } from "node:stream";
+import { Readable } from "node:stream";
 
 export interface CommitUpload {
   seq: number;
@@ -22,6 +22,7 @@ export interface Remote {
   headBlob(vaultId: string, blobId: string): Promise<boolean>;
   /** The container and the epoch header (§3.1); absent on write-only fakes. */
   getBlob?(vaultId: string, blobId: string): Promise<{ container: Uint8Array; epoch: number }>;
+  getBlobStream?(vaultId: string, blobId: string): Promise<{ stream: Readable; epoch: number }>;
   putBlob(vaultId: string, blobId: string, epoch: number, container: Uint8Array): Promise<void>;
   putBlobStream?(vaultId: string, blobId: string, epoch: number, body: Readable, contentLength: number): Promise<void>;
   postCommit(vaultId: string, input: CommitUpload): Promise<{ seq: number }>;
@@ -121,6 +122,14 @@ export function createHttpRemote(deps: SyncApiDeps): Remote {
       const epoch = Number(response.headers.get("x-gumply-epoch"));
       if (!Number.isSafeInteger(epoch) || epoch < 1) throw new SyncApiError(500, "bad_response");
       return { container: new Uint8Array(await response.arrayBuffer()), epoch };
+    },
+
+    async getBlobStream(vaultId, blobId) {
+      const response = await request(`/api/vaults/${vaultId}/blobs/${blobId}`, { method: "GET" });
+      if (!response.ok || !response.body) throw new SyncApiError(response.status, "request_failed");
+      const epoch = Number(response.headers.get("x-gumply-epoch"));
+      if (!Number.isSafeInteger(epoch) || epoch < 1) throw new SyncApiError(500, "bad_response");
+      return { stream: Readable.fromWeb(response.body as never), epoch };
     },
 
     async putBlob(vaultId, blobId, epoch, container) {

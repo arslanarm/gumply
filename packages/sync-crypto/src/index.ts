@@ -109,6 +109,7 @@ export {
   computeBlobId,
   createBlobIdHasher,
   encryptBlobFrame,
+  decryptBlobFrame,
   assertBlobId,
   contentHash,
   newClientCommitId,
