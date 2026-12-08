@@ -41,6 +41,14 @@ function strokeId(value: unknown): string | null {
   return object && typeof object.id === "string" ? object.id : null;
 }
 
+/** A stroke id not used by any side, so L's conflicting version can be kept. */
+function freshId(id: string, used: Set<string>): string {
+  let candidate = `${id}-local`;
+  for (let n = 2; used.has(candidate); n += 1) candidate = `${id}-local-${n}`;
+  used.add(candidate);
+  return candidate;
+}
+
 function mergeStrokes(base: unknown[], local: unknown[], remote: unknown[]): unknown[] {
   const ids: string[] = [];
   for (const list of [base, local, remote]) {
@@ -49,6 +57,7 @@ function mergeStrokes(base: unknown[], local: unknown[], remote: unknown[]): unk
       if (id !== null && !ids.includes(id)) ids.push(id);
     }
   }
+  const used = new Set(ids);
   const out: unknown[] = [];
   for (const id of ids) {
     let b: Side = { set: false, value: undefined };
@@ -57,6 +66,20 @@ function mergeStrokes(base: unknown[], local: unknown[], remote: unknown[]): unk
     for (const stroke of base) if (strokeId(stroke) === id) { b = { set: true, value: stroke }; break; }
     for (const stroke of local) if (strokeId(stroke) === id) { l = { set: true, value: stroke }; break; }
     for (const stroke of remote) if (strokeId(stroke) === id) { r = { set: true, value: stroke }; break; }
+    // Same id changed on both sides (or added differently): keep R's stroke
+    // under the id and L's version under a fresh id; ink never fails.
+    if (b.set && l.set && r.set && !deepEqual(l.value, b.value) && !deepEqual(r.value, b.value) && !deepEqual(l.value, r.value)) {
+      out.push(r.value);
+      const object = objectOf(l.value);
+      if (object) out.push({ ...object, id: freshId(id, used) });
+      continue;
+    }
+    if (!b.set && l.set && r.set && !deepEqual(l.value, r.value)) {
+      out.push(r.value);
+      const object = objectOf(l.value);
+      if (object) out.push({ ...object, id: freshId(id, used) });
+      continue;
+    }
     const chosen = pick(b, l, r);
     if (chosen.set) out.push(chosen.value);
   }

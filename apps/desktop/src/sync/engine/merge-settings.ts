@@ -10,7 +10,7 @@
  * A real conflict fails; the caller then takes R and keeps L's bytes. Pure.
  */
 import type { MergeResult } from "./merge-page.js";
-import { deepEqual, mergeText } from "./merge-support.js";
+import { decode, deepEqual, mergeText } from "./merge-support.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -218,22 +218,55 @@ function mergeDemoSeeded(base: JsonObject, local: JsonObject, remote: JsonObject
 
 type Shape = "graph" | "types" | "dismissed" | "rename" | "demo";
 
-function shapeOf(...objects: JsonObject[]): Shape {
-  for (const object of objects) {
-    if (Array.isArray(object.renames)) return "rename";
-    if (Array.isArray(object.notACopy)) return "dismissed";
-    if (Object.hasOwn(object, "demoSeededAt")) return "demo";
-    if (isObject(object.types)) return "types";
+/** The rule comes from the manifest file name, never from the body. */
+function shapeOfPath(path: string): Shape | null {
+  switch (path.slice(path.lastIndexOf("/") + 1)) {
+    case "graph.json":
+      return "graph";
+    case "types.json":
+      return "types";
+    case "sync-dismissed.json":
+      return "dismissed";
+    case "rename-pending.json":
+      return "rename";
+    case "demo-seeded.json":
+      return "demo";
+    default:
+      return null;
   }
-  return "graph";
 }
 
-function mergeSettingsText(baseRaw: string, localRaw: string, remoteRaw: string): string | null {
+const hasGraph = (object: JsonObject) =>
+  ["groups", "filters", "forces", "weightless"].some((key) => Object.hasOwn(object, key));
+
+/** The expected shape's marker is present and no other shape's marker is. */
+function matchesShape(shape: Shape, objects: JsonObject[]): boolean {
+  const graph = objects.some(hasGraph);
+  const types = objects.some((object) => isObject(object.types));
+  const dismissed = objects.some((object) => Array.isArray(object.notACopy));
+  const rename = objects.some((object) => Array.isArray(object.renames));
+  const demo = objects.some((object) => typeof object.demoSeededAt === "string");
+  switch (shape) {
+    case "graph":
+      return graph && !types && !dismissed && !rename && !demo;
+    case "types":
+      return types && !graph && !dismissed && !rename && !demo;
+    case "dismissed":
+      return dismissed && !graph && !types && !rename && !demo;
+    case "rename":
+      return rename && !graph && !types && !dismissed && !demo;
+    case "demo":
+      return demo && !graph && !types && !dismissed && !rename;
+  }
+}
+
+function mergeSettingsText(shape: Shape, baseRaw: string, localRaw: string, remoteRaw: string): string | null {
   const base = JSON.parse(baseRaw) as unknown;
   const local = JSON.parse(localRaw) as unknown;
   const remote = JSON.parse(remoteRaw) as unknown;
   if (!isObject(base) || !isObject(local) || !isObject(remote)) return null;
-  switch (shapeOf(base, local, remote)) {
+  if (!matchesShape(shape, [base, local, remote])) return null;
+  switch (shape) {
     case "graph":
       return mergeGraph(base, local, remote);
     case "types":
@@ -247,6 +280,28 @@ function mergeSettingsText(baseRaw: string, localRaw: string, remoteRaw: string)
   }
 }
 
-export function mergeSettings(base: Uint8Array, local: Uint8Array, remote: Uint8Array): MergeResult {
-  return mergeText(base, local, remote, mergeSettingsText);
+export function mergeSettings(
+  path: string,
+  base: Uint8Array,
+  local: Uint8Array,
+  remote: Uint8Array,
+): MergeResult {
+  const shape = shapeOfPath(path);
+  if (shape === null) return { ok: false };
+  // The file name decides the rule, and a shape mismatch fails closed even
+  // when the three sides are byte-identical (no shortcut around it).
+  const objects: JsonObject[] = [];
+  for (const bytes of [base, local, remote]) {
+    const raw = decode(bytes);
+    if (raw === null) return { ok: false };
+    try {
+      const value = JSON.parse(raw) as unknown;
+      if (!isObject(value)) return { ok: false };
+      objects.push(value);
+    } catch {
+      return { ok: false };
+    }
+  }
+  if (!matchesShape(shape, objects)) return { ok: false };
+  return mergeText(base, local, remote, (b, l, r) => mergeSettingsText(shape, b, l, r));
 }

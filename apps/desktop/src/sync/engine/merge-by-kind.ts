@@ -15,6 +15,7 @@ export function mergeByKind(
   base: Uint8Array,
   local: Uint8Array,
   remote: Uint8Array,
+  path?: string,
 ): MergeResult {
   switch (kind) {
     case "page":
@@ -26,7 +27,7 @@ export function mergeByKind(
     case "ink":
       return mergeInk(base, local, remote);
     case "settings":
-      return mergeSettings(base, local, remote);
+      return path === undefined ? { ok: false } : mergeSettings(path, base, local, remote);
     case "file":
     case "obsidian":
       return { ok: false };

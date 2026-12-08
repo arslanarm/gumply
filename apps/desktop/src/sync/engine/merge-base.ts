@@ -66,7 +66,7 @@ function putPair(result: Doc, key: string, source: Doc): boolean {
   return true;
 }
 
-function mergeDocs(base: Doc, local: Doc, remote: Doc): string | null {
+function mergeDocs(baseRaw: string, base: Doc, local: Doc, remote: Doc): string | null {
   const result = parseDocument(base.toString(STRINGIFY_OPTIONS), YAML_OPTIONS);
   if (result.errors.length || !ensureMap(result)) return null;
   const keys: string[] = [];
@@ -116,10 +116,52 @@ function mergeDocs(base: Doc, local: Doc, remote: Doc): string | null {
     }
   }
 
-  const eol = base.toString().includes("\r\n") ? "\r\n" : "\n";
-  const out = result.toString(STRINGIFY_OPTIONS).replace(/\r?\n/g, eol);
+  const eol = baseRaw.includes("\r\n") ? "\r\n" : "\n";
+  const out = splicePrinted(base.toString(STRINGIFY_OPTIONS), result.toString(STRINGIFY_OPTIONS), baseRaw, eol);
+  if (out === null) return null;
   const check = parseDocument(out, YAML_OPTIONS);
   return check.errors.length === 0 ? out : null;
+}
+
+/**
+ * The same line splice `updateBaseSource` uses (`packages/core/src/bases/format.ts`):
+ * lines the edit didn't touch come from the base file byte for byte, only
+ * changed lines are printed. Here a mismatch fails closed rather than falling
+ * back to printed text, so an unchanged node never loses its quoting or layout.
+ */
+function splicePrinted(before: string, after: string, source: string, eol: string): string | null {
+  const sourceLines = source.replace(/\r\n/g, "\n").split("\n");
+  const beforeLines = before.split("\n");
+  const afterLines = after.split("\n");
+  if (sourceLines.length !== beforeLines.length) return null;
+  const n = beforeLines.length;
+  const m = afterLines.length;
+  if (n * m > 4_000_000) return null;
+  const table = new Uint32Array((n + 1) * (m + 1));
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      table[i * (m + 1) + j] =
+        beforeLines[i] === afterLines[j]
+          ? table[(i + 1) * (m + 1) + j + 1]! + 1
+          : Math.max(table[(i + 1) * (m + 1) + j]!, table[i * (m + 1) + j + 1]!);
+    }
+  }
+  const out: string[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && beforeLines[i] === afterLines[j]) {
+      out.push(sourceLines[i]!);
+      i += 1;
+      j += 1;
+    } else if (j < m && (i >= n || table[i * (m + 1) + j + 1]! >= table[(i + 1) * (m + 1) + j]!)) {
+      out.push(afterLines[j]!);
+      j += 1;
+    } else {
+      i += 1;
+    }
+  }
+  return out.join("\n").replace(/\r?\n/g, eol);
 }
 
 export function mergeBase(base: Uint8Array, local: Uint8Array, remote: Uint8Array): MergeResult {
@@ -129,6 +171,6 @@ export function mergeBase(base: Uint8Array, local: Uint8Array, remote: Uint8Arra
     const remoteDoc = read(r);
     if (!baseDoc || !localDoc || !remoteDoc) return null;
     if (!ensureMap(baseDoc) || !ensureMap(localDoc) || !ensureMap(remoteDoc)) return null;
-    return mergeDocs(baseDoc, localDoc, remoteDoc);
+    return mergeDocs(b, baseDoc, localDoc, remoteDoc);
   });
 }
