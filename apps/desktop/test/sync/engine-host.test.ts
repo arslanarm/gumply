@@ -121,7 +121,9 @@ describe("W1: engine host", () => {
     let releaseRound!: () => void;
     const roundGate = new Promise<void>((resolve) => { releaseRound = resolve; });
     let releaseAction!: () => void;
+    let actionStarted!: () => void;
     const actionGate = new Promise<void>((resolve) => { releaseAction = resolve; });
+    const started = new Promise<void>((resolve) => { actionStarted = resolve; });
     const { host: engine } = host({
       runRound: async () => {
         active += 1;
@@ -138,6 +140,7 @@ describe("W1: engine host", () => {
         continuePending: async () => {
           active += 1;
           maxActive = Math.max(maxActive, active);
+          actionStarted();
           await actionGate;
           active -= 1;
           return outcome();
@@ -148,12 +151,10 @@ describe("W1: engine host", () => {
     await Promise.resolve();
     const cont = engine.continueBrake(binding);
     releaseRound();
-    await Promise.resolve();
-    await Promise.resolve();
+    await started;
     void engine.run(binding);
     releaseAction();
     await Promise.all([run, cont]);
-    for (let i = 0; i < 4; i += 1) await Promise.resolve();
     expect(maxActive).toBe(1);
     expect(rounds).toBe(2);
   });

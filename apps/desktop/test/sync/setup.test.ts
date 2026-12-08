@@ -15,6 +15,7 @@ import {
   type AccountBinding,
 } from "@gumply/sync-crypto";
 import { createTokenVerifier } from "../../../sync-api/src/auth.js";
+import { createCommitsRepository } from "../../../sync-api/src/commits.js";
 import { createDevicesRepository } from "../../../sync-api/src/devices.js";
 import { createKeysRepository } from "../../../sync-api/src/keys.js";
 import { createLogger } from "../../../sync-api/src/logger.js";
@@ -22,9 +23,14 @@ import { migrate } from "../../../sync-api/src/migrate.js";
 import { startSyncApi } from "../../../sync-api/src/start.js";
 import { createVaultsRepository } from "../../../sync-api/src/vaults.js";
 import { startTestIssuer } from "../../../sync-api/test/support/oidc-issuer.js";
+import { asSqlDatabase } from "../../../sync-api/test/support/pglite.js";
 import type { SafeStorageLike } from "../../src/sync-token-store.js";
 import { SyncKeysStore } from "../../src/sync/keys-store.js";
 import { SyncSetup, type SyncAuthLike } from "../../src/sync/setup.js";
+import { SyncApiClient } from "../../src/sync/client.js";
+import { createEngineHost } from "../../src/sync/engine-host.js";
+import { saveBindings } from "../../src/sync/engine/onboarding.js";
+import { VaultStore } from "../../../server/src/vault-store.js";
 
 const logger = createLogger({ level: "error", sink: () => undefined });
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
@@ -57,6 +63,7 @@ async function harness() {
   const devices = createDevicesRepository({ db });
   const keys = createKeysRepository({ db });
   const vaults = createVaultsRepository(db);
+  const commits = createCommitsRepository(asSqlDatabase(db));
   const running = await startSyncApi({
     config: { env: "test", host: "127.0.0.1", port: 0, databaseUrl: null, logLevel: "error", oidc: null },
     deps: {
@@ -70,6 +77,7 @@ async function harness() {
       devices,
       keys,
       vaults,
+      commits,
     },
   });
   const baseUrl = `http://${running.host}:${running.port}`;
@@ -104,19 +112,70 @@ async function harness() {
 }
 
 describe("first-device setup", () => {
-  it("keeps a vault key written during confirmRecovery", { timeout: 30_000 }, async () => {
+  it("keeps a vault key written between confirmRecovery's read and update", { timeout: 30_000 }, async () => {
     const h = await harness();
     try {
-      const result = await h.setup.setup();
+      let raced = false;
+      const setup = new SyncSetup({
+        auth: { signIn: async () => ({ signedIn: true, accountId: h.accountId }), signOut: async () => undefined, status: async () => ({ signedIn: true, accountId: h.accountId }), getAccessToken: async () => h.token },
+        keys: h.store,
+        deviceName: "Test laptop",
+        baseUrl: () => h.baseUrl,
+        clientFactory: (deps) => {
+          const real = new SyncApiClient(deps);
+          return new Proxy(real, {
+            get(target, prop, receiver) {
+              if (prop === "putRecovery") {
+                return async (wrapped: string) => {
+                  await h.store.setVaultKey("vault-race", 1, new Uint8Array(32).fill(9));
+                  raced = true;
+                  return target.putRecovery(wrapped);
+                };
+              }
+              const value = Reflect.get(target, prop, receiver);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          });
+        },
+      });
+      const result = await setup.setup();
       const typed = result.recovery!.confirmIndices.map((index) => result.recovery!.words[index - 1]!);
-      const [, confirmed] = await Promise.all([
-        h.store.setVaultKey("vault-race", 0, new Uint8Array(32).fill(9)),
-        h.setup.confirmRecovery(typed),
-      ]);
+      const confirmed = await setup.confirmRecovery(typed);
+      expect(raced).toBe(true);
       expect(confirmed.phase).toBe("ready");
       const material = await h.store.load();
       expect(material?.setupConfirmed).toBe(true);
       expect(material!.vaultKeys!["vault-race"]).toBeDefined();
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("runs createEngineHost against a bound vault on the in-process server", { timeout: 30_000 }, async () => {
+    const h = await harness();
+    const vaultDir = join(h.dir, "vault");
+    const store = new VaultStore(vaultDir);
+    try {
+      await h.setup.setup();
+      const vault = await h.db.query<{ id: string }>("insert into vaults default values returning id");
+      const vaultId = vault.rows[0]!.id;
+      await h.db.query("insert into vault_members (vault_id, account_id, role) values ($1, $2, 'owner')", [vaultId, h.accountId]);
+      await h.store.setVaultKey(vaultId, 1, new Uint8Array(32).fill(4));
+      const binding = { localFolder: vaultDir, vaultId, accountId: h.accountId, bindingId: "b1" };
+      await saveBindings(join(h.dir, "sync"), [binding]);
+      const material = (await h.store.load())!;
+      const engine = createEngineHost({
+        setup: h.setup,
+        keys: h.store,
+        storeFor: () => store,
+        author: { account: h.accountId, device: material.deviceId, deviceName: material.deviceName },
+        accountId: h.accountId,
+        syncDir: join(h.dir, "sync"),
+      });
+      await engine.run(binding);
+      expect(engine.state(vaultId)?.state).not.toBe("error");
+      expect(engine.state(vaultId)?.error).toBeUndefined();
+      expect(engine.state(vaultId)?.error).not.toBe("untrusted_wrapping");
     } finally {
       await h.close();
     }
