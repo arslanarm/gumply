@@ -9,7 +9,7 @@ import type { SyncDatabase } from "../../../../sync-api/src/database.js";
 import { migrate } from "../../../../sync-api/src/migrate.js";
 import { startSyncApi, type RunningSyncApi } from "../../../../sync-api/src/start.js";
 import { asSqlDatabase } from "../../../../sync-api/test/support/pglite.js";
-import { createHttpRemote } from "../../../src/sync/engine/remote.js";
+import { createHttpRemote, type Remote } from "../../../src/sync/engine/remote.js";
 import { VaultSync } from "../../../src/sync/engine/loop.js";
 
 let raw: PGlite;
@@ -80,7 +80,7 @@ interface Device {
   restart(): VaultSync;
 }
 
-async function device(name: string, files: Record<string, string> = {}): Promise<Device> {
+async function device(name: string, files: Record<string, string> = {}, wrapRemote?: (base: Remote) => Remote): Promise<Device> {
   const root = join(dir, name, "vault");
   await mkdir(root, { recursive: true });
   for (const [path, text] of Object.entries(files)) {
@@ -95,7 +95,7 @@ async function device(name: string, files: Record<string, string> = {}): Promise
     root,
     bindingDir: binding,
     vaultId,
-    remote: remote(),
+    remote: wrapRemote ? wrapRemote(remote()) : remote(),
     store,
     vaultKey,
     keysByEpoch: new Map([[1, vaultKey]]),
@@ -129,6 +129,25 @@ describe("E7 sync loop against the real sync-api", () => {
     expect(first.uploaded + second.uploaded).toBe(1);
     const head = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { head: { seq: number } };
     expect(head.head.seq).toBe(1);
+  });
+
+  it("records no base when the commit fails; the next round re-decides the same change", async () => {
+    let fail = true;
+    const a = await device("A", { "Plan.md": "one\n" }, (base) => ({
+      ...base,
+      postCommit: async (...args) => {
+        if (fail) throw new Error("boom");
+        return base.postCommit(...args);
+      },
+    }));
+    await expect(a.sync.run()).rejects.toThrow("boom");
+    const index = await readFile(join(dir, "A", "appdata", "index.json"), "utf8").catch(() => null);
+    expect(index === null || (JSON.parse(index) as { rows: unknown[] }).rows.length === 0).toBe(true);
+    fail = false;
+    await a.sync.run();
+    const saved = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: unknown[]; head: { seq: number } };
+    expect(saved.rows).toHaveLength(1);
+    expect(saved.head.seq).toBe(1);
   });
 
   it("keeps sync state out of the vault", async () => {
@@ -259,5 +278,81 @@ describe("E7 triggers", () => {
     triggers.stop();
     expect(runs).toBe(2);
     expect(maxActive).toBe(1);
+  });
+});
+
+describe("E7 long absence", () => {
+  it("records L=R, fast-forwards L=B, and makes a conflict copy for L≠B from a snapshot", async () => {
+    const { computeBlobId, encryptBlob, encryptSnapshot } = await import("@gumply/sync-crypto");
+    const { snapshotOf, encodeSnapshot } = await import("../../../src/sync/engine/manifest.js");
+    const { emptyIndex, saveIndex, upsertRow } = await import("../../../src/sync/engine/local-index.js");
+    const { SyncApiError } = await import("../../../src/sync/client.js");
+    const { createHash } = await import("node:crypto");
+    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+
+    const root = join(dir, "L", "vault");
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, "Same.md"), "same\n");
+    await writeFile(join(root, "Clean.md"), "old\n");
+    await writeFile(join(root, "Edited.md"), "mine\n");
+    const store = new VaultStore(root);
+    await store.init();
+
+    const blob = async (blobIdFor: string, text: string) => {
+      const bytes = new TextEncoder().encode(text);
+      const blobId = await computeBlobId(vaultKey, vaultId, bytes);
+      const container = await encryptBlob({ vaultKey, epoch: 1, vaultId, blobId, plaintext: bytes });
+      return { blobId, container };
+    };
+    const same = await blob("same", "same\n");
+    const clean = await blob("clean", "new\n");
+    const edited = await blob("edited", "remote\n");
+    const entries = [
+      { fileId: "Same", path: "Same.md", kind: "page" as const, hash: hash("same\n"), size: 5, blobId: same.blobId, epoch: 1 },
+      { fileId: "Clean", path: "Clean.md", kind: "page" as const, hash: hash("new\n"), size: 4, blobId: clean.blobId, epoch: 1 },
+      { fileId: "Edited", path: "Edited.md", kind: "page" as const, hash: hash("remote\n"), size: 7, blobId: edited.blobId, epoch: 1 },
+    ];
+    const document = snapshotOf({ files: new Map(entries.map((entry) => [entry.fileId, entry])), folders: new Set() }, 10, "previous-frame");
+    const container = await encryptSnapshot({ vaultKey, epoch: 1, vaultId, seq: 10, plaintext: encodeSnapshot(document) });
+    let index = emptyIndex();
+    for (const entry of [entries[0]!, entries[1]!, entries[2]!]) {
+      const base = entry.fileId === "Same" ? hash("same\n") : entry.fileId === "Clean" ? hash("old\n") : hash("old\n");
+      index = upsertRow(index, { fileId: entry.fileId, path: entry.path, localPath: entry.path, kind: "page", base, blobId: "b".padEnd(44, "a"), epoch: 1 });
+    }
+    await saveIndex(join(dir, "L", "appdata", "index.json"), index);
+
+    const blobs = new Map([same, clean, edited].map((item) => [item.blobId, item.container]));
+    const fake: Remote = {
+      headBlob: async () => true,
+      putBlob: async () => undefined,
+      postCommit: async () => ({ seq: 0 }),
+      listCommits: async () => {
+        throw new SyncApiError(410, "pruned");
+      },
+      putSnapshot: async () => undefined,
+      latestSnapshot: async () => ({ seq: 10, epoch: 1, container: Buffer.from(container).toString("base64") }),
+      getBlob: async (_vault, blobId) => ({ container: blobs.get(blobId)!, epoch: 1 }),
+    };
+    const sync = new VaultSync({
+      root,
+      bindingDir: join(dir, "L", "appdata"),
+      vaultId,
+      remote: fake,
+      store,
+      vaultKey,
+      keysByEpoch: new Map([[1, vaultKey]]),
+      epoch: 1,
+      author: { account: accountId, device: deviceId, deviceName: "L" },
+      now: () => new Date("2026-12-08T04:30:05Z"),
+    });
+    const outcome = await sync.run();
+    expect(outcome.longAbsent).toBe(true);
+    expect(await readFile(join(root, "Same.md"), "utf8")).toBe("same\n");
+    expect(await readFile(join(root, "Clean.md"), "utf8")).toBe("new\n");
+    expect(await readFile(join(root, "Edited.md"), "utf8")).toBe("mine\n");
+    const names = await (await import("node:fs/promises")).readdir(root);
+    expect(names.some((name) => name.includes("Gumply sync conflict"))).toBe(true);
+    const { entries: versions } = await readHistory(historyDir(root, "Clean"));
+    expect(versions.some((entry) => entry.reason === "before-sync")).toBe(true);
   });
 });
