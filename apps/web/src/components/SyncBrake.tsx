@@ -21,9 +21,9 @@ export function SyncBrake() {
       if (next.state === "paused") { setItems(null); setPaused(true); }
       if (next.state === "idle" || next.state === "syncing") setPaused(false);
     };
-    void flow.current.review().then((list) => {
-      if (list.length) setItems(list);
-      else void syncCommand<{ state?: string }>("sync.brake.review").then((state) => { if (state?.state === "paused") setPaused(true); }, () => undefined);
+    void syncCommand<{ brake?: BrakeItem[]; state?: string }>("sync.brake.review").then((state) => {
+      if (state?.brake?.length) setItems(state.brake);
+      if (state?.state === "paused") setPaused(true);
     }, () => undefined);
     return bridge.onState(handle);
   }, []);

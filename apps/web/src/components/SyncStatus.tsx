@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { syncBridge, syncCommand, type SyncEvent } from "../lib/sync-bridge.js";
 import { statusLabel, type StoredNote, type VaultStatus } from "../lib/sync-status-flow.js";
 import { useT } from "../i18n/index.js";
+import { pageHash } from "../lib/routing.js";
 
 
 export function SyncStatus({ onOpen }: { onOpen: () => void }) {
@@ -33,9 +34,11 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
           {toasts.map((note) => (
             <div key={note.key} data-testid="sync-toast">
               <span>{t("settings.sync.notes.cameBack", { path: note.path, device: note.device })}</span>
-              <button type="button" onClick={() => { window.location.hash = `#/${encodeURIComponent(note.path.replace(/\.md$/, ""))}`; setToasts((current) => current.filter((item) => item.key !== note.key)); }}>
-                {t("settings.sync.notes.open")}
-              </button>
+              {note.path.endsWith(".md") ? (
+                <button type="button" onClick={() => { window.location.hash = pageHash(note.path.replace(/\.md$/, "")); setToasts((current) => current.filter((item) => item.key !== note.key)); }}>
+                  {t("settings.sync.notes.open")}
+                </button>
+              ) : null}
               <button type="button" onClick={() => setToasts((current) => current.filter((item) => item.key !== note.key))}>{t("common.close")}</button>
             </div>
           ))}

@@ -1,5 +1,5 @@
 /** U4: came-back notes per binding in app data, newest first, capped at 50. */
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 export interface StoredSyncNote { key: string; fileId: string; path: string; device: string; seq: number }
@@ -14,6 +14,7 @@ export async function appendNotes(syncDir: string, bindingId: string, seq: numbe
   const all = [...fresh, ...previous].slice(0, 50);
   if (fresh.length) {
     const path = file(syncDir, bindingId);
+    await mkdir(join(syncDir, bindingId), { recursive: true });
     await writeFile(`${path}.tmp`, JSON.stringify(all));
     await rename(`${path}.tmp`, path);
   }
