@@ -2,7 +2,7 @@
  * C3: the first-device setup sequence against a real in-process sync API
  * (PGlite) and the OIDC issuer double, with the safeStorage envelope faked.
  */
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
@@ -160,17 +160,26 @@ describe("first-device setup", () => {
     const h = await harness();
     const vaultDir = join(h.dir, "new-vault");
     let store!: VaultStore;
+    const stores = new Map<string, VaultStore>();
+    const storeFor = (root: string): VaultStore => {
+      let found = stores.get(root);
+      if (!found) {
+        found = new VaultStore(root);
+        stores.set(root, found);
+      }
+      return found;
+    };
     try {
       await h.setup.setup();
       await mkdir(vaultDir, { recursive: true });
       await writeFile(join(vaultDir, "Same.md"), "server text");
-      store = new VaultStore(vaultDir);
+      store = storeFor(vaultDir);
       const material = (await h.store.load())!;
       const account = await h.setup.accountKeyPair();
       const engine = createEngineHost({
         setup: h.setup,
         keys: h.store,
-        storeFor: () => store,
+        storeFor,
         author: { account: material.accountId, device: material.deviceId, deviceName: material.deviceName },
         accountId: material.accountId,
         account,
@@ -193,12 +202,14 @@ describe("first-device setup", () => {
       expect(await readFile(join(secondDir, "Local.md"), "utf8")).toBe("my local text");
       expect(await readFile(join(secondDir, "Same.md"), "utf8")).toBe("local text");
       expect(preview.summary).toContain("1 differ (kept as copies)");
-      const linkBinding = await engine.bindingFor(secondDir);
-      expect(linkBinding).toBeDefined();
-      engine.open(linkBinding!);
-      await engine.run(linkBinding!);
+      const linkNames = await readdir(secondDir);
+      const linkTexts = await Promise.all(linkNames.map((name) => readFile(join(secondDir, name), "utf8")));
+      expect(linkTexts).toContain("server text");
       expect(await readFile(join(secondDir, "Same.md"), "utf8")).toBe("local text");
       expect(await readFile(join(secondDir, "Local.md"), "utf8")).toBe("my local text");
+      const firstNames = await readdir(vaultDir);
+      const firstTexts = await Promise.all(firstNames.map((name) => readFile(join(vaultDir, name), "utf8")));
+      expect(firstTexts.filter((text) => text === "server text")).toHaveLength(1);
 
       const fresh = new SyncKeysStore(join(h.dir, "fresh-keys.json"), fakeSafeStorage(), () => undefined, { allowPlainText: true, platform: "linux" });
       await fresh.save({ ...material, vaultKeys: {} });
