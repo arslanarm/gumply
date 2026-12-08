@@ -50,6 +50,7 @@ interface BridgeResponse {
   ok?: boolean;
   result?: unknown;
   error?: string;
+  vaultId?: string;
 }
 
 export interface SyncBridge {
@@ -71,6 +72,6 @@ export async function syncCommand<T>(name: string, args?: unknown): Promise<T> {
   const bridge = syncBridge();
   if (!bridge) throw new Error("sync_bridge_unavailable");
   const response = await bridge.command(name, args);
-  if (!response.ok) throw Object.assign(new Error(response.error ?? "sync_command_failed"), { code: response.error });
+  if (!response.ok) throw Object.assign(new Error(response.error ?? "sync_command_failed"), { code: response.error, ...(response.vaultId ? { vaultId: response.vaultId } : {}) });
   return response.result as T;
 }

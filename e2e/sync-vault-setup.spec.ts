@@ -26,7 +26,7 @@ async function setup(page: import('@playwright/test').Page, scenario: Record<str
         }
         if (command === 'sync.vault.previewLink') return { ok: true, result: s.preview };
         if (command === 'sync.vault.turnOn') {
-          if (s.turnOnError) return { error: s.turnOnError };
+          if (s.turnOnError) return { error: s.turnOnError.code, ...(s.turnOnError.vaultId ? { vaultId: s.turnOnError.vaultId } : {}) };
           return { ok: true, result: {} };
         }
         if (command === 'sync.vault.confirmLink') {
@@ -88,7 +88,7 @@ test('U-2: link chooser rows, preview, Continue once and Cancel', async ({ page 
   await openSync(page);
   await page.getByTestId('sync-vault-start').click();
   await page.getByTestId('sync-vault-link').click();
-  await expect(page.getByTestId('sync-vault-v1')).toContainText('1204 files');
+  await expect(page.getByTestId('sync-vault-v1')).toContainText('1,204 files');
   await expect(page.getByTestId('sync-vault-v2')).not.toContainText('files');
   await expect(page.getByTestId('sync-vault-v3')).toBeDisabled();
   await page.getByTestId('sync-vault-v1').click();
@@ -133,15 +133,20 @@ test('U-2: progress and needs_linking', async ({ page }) => {
   await expect.poll(() => page.evaluate(() => (window as any).__syncCalls.filter((call: { command: string }) => call.command === 'sync.vault.confirmLink').length)).toBe(1);
 });
 
-test('U-1: offline and signed-out list errors are shown as such', async ({ page }) => {
+test('U-1: offline list error', async ({ page }) => {
   await setup(page, { listError: 'offline' });
   await page.goto('/');
   await openSync(page);
   await page.getByTestId('sync-vault-start').click();
   await page.getByTestId('sync-vault-link').click();
   await expect(page.getByTestId('sync-vault-error')).toContainText('offline');
+});
 
-  await page.evaluate(() => { (window as any).__syncScenario.listError = 'signed_out'; });
+test('U-1: signed-out list error', async ({ page }) => {
+  await setup(page, { listError: 'signed_out' });
+  await page.goto('/');
+  await openSync(page);
+  await page.getByTestId('sync-vault-start').click();
   await page.getByTestId('sync-vault-link').click();
   await expect(page.getByTestId('sync-vault-error')).toBeVisible();
   await expect(page.getByTestId('sync-vault-error')).not.toContainText('offline');

@@ -35,7 +35,8 @@ export function installSyncBridge(options: SyncBridgeOptions): void {
       return { ok: true, result: await handler(parsed.args as Record<string, unknown>) };
     } catch (error) {
       const code = (error as { code?: unknown } | undefined)?.code;
-      return { error: typeof code === "string" ? code : "failed" };
+      const vaultId = (error as { vaultId?: unknown } | undefined)?.vaultId;
+      return { error: typeof code === "string" ? code : "failed", ...(typeof vaultId === "string" ? { vaultId } : {}) };
     }
   });
 }
