@@ -175,6 +175,22 @@ describe("T1: plan/sync §1 rules", () => {
     expect(await readFile(join(b.root, "Caf\u00e9.md"), "utf8")).toBe("same\n");
   });
 
+  it("§1.7 an NFD record-base keeps the observed localPath and the next round is a no-op", async () => {
+    const a = await h.device("A", { "Cafe\u0301.md": "same\n" });
+    await a.sync.run();
+    const first = JSON.parse(await readFile(join(a.binding, "index.json"), "utf8")) as {
+      rows: Array<{ localPath: string; path: string }>;
+    };
+    expect(first.rows[0]!.localPath).toBe("Cafe\u0301.md");
+    expect(first.rows[0]!.path).toBe("Caf\u00e9.md");
+    const again = await a.sync.run();
+    expect(again.uploaded).toBe(0);
+    const second = JSON.parse(await readFile(join(a.binding, "index.json"), "utf8")) as {
+      rows: Array<{ localPath: string }>;
+    };
+    expect(second.rows[0]!.localPath).toBe("Cafe\u0301.md");
+  });
+
   it("§1.7 Plan.md vs plan.md: the logged remote keeps its path, the local bytes become the copy", async () => {
     const a = await h.device("A", { "Plan.md": "remote\n" });
     const b = await h.device("B", { "plan.md": "local\n" });

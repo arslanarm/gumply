@@ -602,7 +602,7 @@ export class VaultSync {
           // An applied move (including into Trash) changes the index path to the
           // committed path; the hash stays the same, so a later remove still
           // matches B and takes apply-delete.
-          const nextLocalPath = result.wrote ?? result.trash ?? remote.path;
+          const nextLocalPath = result.wrote ?? result.trash ?? local?.file.path ?? remote.path;
           index = upsertRow(index, {
             fileId: id,
             path: remote.path,

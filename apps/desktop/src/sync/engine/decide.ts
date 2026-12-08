@@ -70,10 +70,11 @@ export function decide(input: DecideInput): Decision[] {
     return [];
   }
 
+  const samePath = (left: string, right: string) => left.normalize("NFC") === right.normalize("NFC");
   const localEdited = l ? l.hash !== b.hash : false;
   const remoteEdited = r ? r.hash !== b.hash : false;
-  const localMoved = l ? l.path !== b.path : false;
-  const remoteMoved = r ? r.path !== b.path : false;
+  const localMoved = l ? !samePath(l.path, b.path) : false;
+  const remoteMoved = r ? !samePath(r.path, b.path) : false;
 
   // R absent means a remove (gone for good). The local copy survives unless
   // it is itself inside Trash; the vault must never lose its only live copy.
