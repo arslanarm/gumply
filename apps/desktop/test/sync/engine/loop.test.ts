@@ -272,6 +272,27 @@ describe("E7 two-device outcomes", () => {
     expect(decodeSnapshot(plain).files.some((file) => file.path === "Plan.md")).toBe(true);
   });
 
+  it("a snapshot folds only committed changes (over-cap file excluded)", async () => {
+    const a = await device("A", { "Plan.md": "one\n" }, undefined, { snapshotEveryCommits: 1, snapshotEveryBytes: 0 });
+    const { writeFile: write, truncate } = await import("node:fs/promises");
+    const { MAX_SYNC_BYTES } = await import("../../../src/sync/engine/scan.js");
+    await write(join(a.root, "big.bin"), "");
+    await truncate(join(a.root, "big.bin"), MAX_SYNC_BYTES + 1);
+    const outcome = await a.sync.run();
+    expect(outcome.uploaded).toBe(1);
+    const latest = await a.remote.latestSnapshot(vaultId);
+    const { decryptSnapshot } = await import("@gumply/sync-crypto");
+    const { decodeSnapshot } = await import("../../../src/sync/engine/manifest.js");
+    const plain = await decryptSnapshot({
+      vaultKey,
+      vaultId,
+      epoch: 1,
+      seq: latest!.seq,
+      container: new Uint8Array(Buffer.from(latest!.container, "base64")),
+    });
+    expect(decodeSnapshot(plain).files.map((file) => file.path)).toEqual(["Plan.md"]);
+  });
+
   it("delivers A's rename to B", async () => {
     const a = await device("A", { "P.md": "same\n" });
     const b = await device("B", { "P.md": "same\n" });
