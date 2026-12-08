@@ -1,0 +1,305 @@
+/**
+ * W1: the main-process sync engine host (`plan/sync` §13.2). One round at a
+ * time per vault, with a run-again latch, built from the signed-in session,
+ * the keys store and the open VaultStore. No UI.
+ */
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import { exportAccountPublicKey, unwrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
+import type { Binding } from "./engine/onboarding.js";
+import { loadBindings, saveBindings, startFirstDevice, type FirstDeviceParams, type FirstDeviceResult } from "./engine/onboarding.js";
+import { VaultSync, type LoopParams, type RoundOutcome } from "./engine/loop.js";
+import { createHttpRemote, type Remote } from "./engine/remote.js";
+import { listVaultFacts, type VaultListItem } from "./vault-list.js";
+import type { CommitPlaintext } from "./engine/types.js";
+import type { SyncKeysStore } from "./keys-store.js";
+import type { VaultStore } from "../../../server/src/vault-store.js";
+
+export type HostStateName = "off" | "pending" | "syncing" | "idle" | "paused" | "brake" | "offline" | "error";
+
+export interface HostState {
+  bindingId: string;
+  vaultId: string;
+  state: HostStateName;
+  lastSyncedAt?: string;
+  error?: string;
+  notes?: RoundOutcome["notes"];
+  conflictCopies?: string[];
+  backups?: string[];
+  tooLarge?: string[];
+}
+
+export interface EngineHostDeps {
+  syncDir: string;
+  keys: Pick<SyncKeysStore, "vaultKeysFor" | "setVaultKey">;
+  remote: () => Remote;
+  storeFor: (root: string) => Promise<VaultStore> | VaultStore;
+  author: CommitPlaintext["author"];
+  accountId: string;
+  /** Needed to unwrap a missing epoch from the server (W1/M2). */
+  account?: AccountKeyPair;
+  /** Only vaults open in a window run. */
+  isOpen?: (root: string) => boolean;
+  now?: () => Date;
+  onState?: (state: HostState) => void;
+  /** Test seam; defaults to VaultSync. */
+  runRound?: (params: LoopParams) => Promise<RoundOutcome>;
+  /** Test seam; defaults to startFirstDevice. */
+  onboard?: (params: FirstDeviceParams) => Promise<FirstDeviceResult>;
+  /** Test seam for Continue/Stop/Resume; defaults to VaultSync. */
+  syncFor?: (params: LoopParams) => Pick<VaultSync, "run" | "continuePending" | "stop" | "resume">;
+}
+
+interface Lock {
+  running: Promise<void> | null;
+  again: boolean;
+  stopped?: "closed" | "signed_out" | "refused";
+}
+
+export class SyncEngineHost {
+  private readonly locks = new Map<string, Lock>();
+  private readonly states = new Map<string, HostState>();
+
+  constructor(private readonly deps: EngineHostDeps) {}
+
+  state(vaultId: string): HostState | undefined {
+    return this.states.get(vaultId);
+  }
+
+  private publish(state: HostState): void {
+    this.states.set(state.vaultId, state);
+    this.deps.onState?.(state);
+  }
+
+  private lock(vaultId: string): Lock {
+    let lock = this.locks.get(vaultId);
+    if (!lock) {
+      lock = { running: null, again: false };
+      this.locks.set(vaultId, lock);
+    }
+    return lock;
+  }
+
+  /** Start one round; a trigger while a round runs asks for exactly one more. */
+  run(binding: Binding): Promise<void> {
+    const lock = this.lock(binding.vaultId);
+    if (lock.stopped) return Promise.resolve();
+    if (this.deps.isOpen && !this.deps.isOpen(binding.localFolder)) return Promise.resolve();
+    if (lock.running) {
+      lock.again = true;
+      return lock.running;
+    }
+    const running = this.roundLoop(binding, lock).finally(() => {
+      if (lock.running === running) lock.running = null;
+    });
+    lock.running = running;
+    return running;
+  }
+
+  private async roundLoop(binding: Binding, lock: Lock): Promise<void> {
+    do {
+      lock.again = false;
+      await this.round(binding);
+    } while (lock.again && !lock.stopped);
+  }
+
+  private async paramsFor(binding: Binding): Promise<LoopParams> {
+    if (binding.accountId !== this.deps.accountId) throw new Error("account_mismatch");
+    const remote = this.deps.remote();
+    const keysByEpoch = await this.deps.keys.vaultKeysFor(binding.vaultId);
+    const info = remote.getVaultInfo ? await remote.getVaultInfo(binding.vaultId) : null;
+    const epoch = info?.keyEpoch ?? (keysByEpoch.size > 0 ? Math.max(...keysByEpoch.keys()) : 0);
+    // Phase 2 has one epoch; older epochs would need their own loader here.
+    if (!epoch) throw new Error("no_vault_key");
+    if (!keysByEpoch.has(epoch)) {
+      if (!this.deps.account || !remote.getWrapping) throw new Error("no_vault_key");
+      const wrapped = await remote.getWrapping(binding.vaultId, epoch);
+      if (!wrapped) throw new Error("no_vault_key");
+      let key: Uint8Array;
+      try {
+        key = await unwrapVaultKey({
+          wrapped,
+          recipient: this.deps.account,
+          trustedSenderPublicKey: await exportAccountPublicKey(this.deps.account),
+          vaultId: binding.vaultId,
+          epoch,
+        });
+      } catch {
+        throw Object.assign(new Error("untrusted_wrapping"), { code: "untrusted_wrapping" });
+      }
+      await this.deps.keys.setVaultKey(binding.vaultId, epoch, key);
+      keysByEpoch.set(epoch, key);
+    }
+    const root = binding.localFolder;
+    return {
+      root,
+      bindingDir: join(this.deps.syncDir, binding.bindingId),
+      syncDir: this.deps.syncDir,
+      bindingId: binding.bindingId,
+      vaultId: binding.vaultId,
+      remote,
+      store: await this.deps.storeFor(root),
+      vaultKey: keysByEpoch.get(epoch)!,
+      keysByEpoch,
+      epoch,
+      author: this.deps.author,
+      ...(this.deps.now ? { now: this.deps.now } : {}),
+    };
+  }
+
+  private async round(binding: Binding): Promise<void> {
+    const base: HostState = {
+      bindingId: binding.bindingId,
+      vaultId: binding.vaultId,
+      state: binding.pending ? "pending" : "syncing",
+    };
+    this.publish(base);
+    try {
+      const params = await this.paramsFor(binding);
+      const outcome = this.deps.runRound ? await this.deps.runRound(params) : await new VaultSync(params).run();
+      this.publish({
+        bindingId: binding.bindingId,
+        vaultId: binding.vaultId,
+        state: outcome.pending ? "brake" : outcome.paused ? "paused" : "idle",
+        lastSyncedAt: (this.deps.now?.() ?? new Date()).toISOString(),
+        ...(outcome.notes ? { notes: outcome.notes } : {}),
+        ...(outcome.conflictCopies ? { conflictCopies: outcome.conflictCopies } : {}),
+        ...(outcome.backups ? { backups: outcome.backups } : {}),
+        ...(outcome.tooLarge ? { tooLarge: outcome.tooLarge } : {}),
+      });
+    } catch (error) {
+      const status = error instanceof Error && "status" in error ? ((error as { status?: number }).status ?? 0) : 0;
+      const rawCode = error instanceof Error && "code" in error ? String((error as { code?: unknown }).code) : "";
+      const message0 = error instanceof Error ? error.message : "";
+      const code = /^[a-z0-9_]+$/i.test(rawCode) ? rawCode : /^[a-z0-9_]+$/i.test(message0) ? message0 : "internal";
+      const causeCode = String((error as { cause?: { code?: unknown } }).cause?.code ?? "");
+      const network =
+        status === 0 &&
+        (message0 === "fetch failed" ||
+          (error as Error)?.name === "AbortError" || (error as Error)?.name === "TimeoutError" ||
+          ["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT"].includes(causeCode) ||
+          /timeout/i.test(message0) && status === 0);
+      const state: HostStateName = status === 401 || status === 403 ? "error" : status >= 500 || network ? "offline" : "error";
+      this.publish({
+        bindingId: binding.bindingId,
+        vaultId: binding.vaultId,
+        state,
+        error: status === 401 ? "signed_out" : status === 403 ? code : status >= 500 || network ? "offline" : code,
+      });
+      if (status === 401) this.lock(binding.vaultId).stopped = "signed_out";
+      else if (status === 403) this.lock(binding.vaultId).stopped = "refused";
+    }
+  }
+
+  private async lockedAction(binding: Binding, action: () => Promise<void>): Promise<void> {
+    const lock = this.lock(binding.vaultId);
+    if (lock.stopped === "closed") return;
+    const previous = lock.running ?? Promise.resolve();
+    const run = previous.then(action);
+    lock.running = run;
+    try {
+      await run;
+    } finally {
+      if (lock.running === run) lock.running = null;
+    }
+    const again = lock.again;
+    lock.again = false;
+    if (again && !lock.stopped) await this.run(binding);
+  }
+
+  private async syncFor(binding: Binding): Promise<Pick<VaultSync, "run" | "continuePending" | "stop" | "resume">> {
+    const params = await this.paramsFor(binding);
+    return this.deps.syncFor?.(params) ?? new VaultSync(params);
+  }
+
+  continueBrake(binding: Binding): Promise<void> {
+    return this.lockedAction(binding, async () => {
+      await (await this.syncFor(binding)).continuePending();
+    });
+  }
+
+  stop(binding: Binding): Promise<void> {
+    return this.lockedAction(binding, async () => {
+      await (await this.syncFor(binding)).stop();
+      this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "paused" });
+    });
+  }
+
+  async resume(binding: Binding): Promise<void> {
+    await this.lockedAction(binding, async () => {
+      await (await this.syncFor(binding)).resume();
+    });
+    this.lock(binding.vaultId).stopped = undefined;
+    await this.run(binding);
+  }
+
+  /** Remove the local binding only; the vault and the server copy stay. */
+  async turnOff(binding: Binding): Promise<void> {
+    this.lock(binding.vaultId).stopped = "closed";
+    await this.locks.get(binding.vaultId)?.running?.catch(() => undefined);
+    const { bindings } = await loadBindings(this.deps.syncDir);
+    await saveBindings(this.deps.syncDir, bindings.filter((item) => item.bindingId !== binding.bindingId));
+    await rm(join(this.deps.syncDir, binding.bindingId), { recursive: true, force: true });
+    this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "off" });
+  }
+
+  /** Stop the host for a vault; waits for the running round (outbox stays). */
+  async close(binding: Binding): Promise<void> {
+    const lock = this.lock(binding.vaultId);
+    lock.stopped = "closed";
+    await lock.running?.catch(() => undefined);
+  }
+
+  /** Reopen a vault after close, sign-in or Resume. */
+  open(binding: Binding): void {
+    this.lock(binding.vaultId).stopped = undefined;
+  }
+
+  /** First device: save the returned vault key before reporting success. */
+  async turnOn(params: FirstDeviceParams): Promise<FirstDeviceResult> {
+    const result = await (this.deps.onboard ?? startFirstDevice)(params);
+    await this.deps.keys.setVaultKey(result.binding.vaultId, result.epoch, result.vaultKey);
+    return result;
+  }
+
+  /** W-11: the account's server vaults with decrypted facts (or unreadable). */
+  async listVaults(): Promise<VaultListItem[]> {
+    return listVaultFacts({
+      remote: this.deps.remote(),
+      keys: this.deps.keys,
+      ...(this.deps.account ? { account: this.deps.account } : {}),
+    });
+  }
+
+  /** Read the binding for a folder, if any. */
+  async bindingFor(root: string): Promise<Binding | undefined> {
+    return (await loadBindings(this.deps.syncDir)).bindings.find((binding) => binding.localFolder === root);
+  }
+}
+
+/** W1/M4: bind the host to the app's real session, remote, keys store and vaults. */
+export function createEngineHost(options: {
+  setup: { linkConnection(): { baseUrl: () => string; getAccessToken: () => Promise<string | null>; getDeviceSession: () => Promise<string> } };
+  keys: SyncKeysStore;
+  storeFor: (root: string) => Promise<VaultStore> | VaultStore;
+  author: CommitPlaintext["author"];
+  accountId: string;
+  account?: AccountKeyPair;
+  syncDir: string;
+  isOpen?: (root: string) => boolean;
+  now?: () => Date;
+  onState?: (state: HostState) => void;
+}): SyncEngineHost {
+  return new SyncEngineHost({
+    syncDir: options.syncDir,
+    keys: options.keys,
+    remote: () => createHttpRemote(options.setup.linkConnection()),
+    storeFor: options.storeFor,
+    author: options.author,
+    accountId: options.accountId,
+    ...(options.account ? { account: options.account } : {}),
+    ...(options.isOpen ? { isOpen: options.isOpen } : {}),
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.onState ? { onState: options.onState } : {}),
+  });
+}

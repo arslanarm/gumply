@@ -4,13 +4,13 @@
  * tokens stay in the main process.
  */
 import { useEffect, useRef, useState } from "react";
-import { syncBridge, syncCommand, type SyncState } from "../lib/sync-bridge.js";
+import { syncBridge, syncCommand, type SyncEvent, type SyncState } from "../lib/sync-bridge.js";
 import { useT } from "../i18n/index.js";
 import { useModal } from "../lib/modal.js";
 
 type LinkState = SyncState & { kind: "link" };
 
-function isLinkState(state: SyncState | null | undefined): state is LinkState {
+function isLinkState(state: SyncEvent | null | undefined): state is LinkState {
   return Boolean(state && state.kind === "link");
 }
 

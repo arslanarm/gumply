@@ -28,7 +28,7 @@ import {
 import type { SetupResult, SyncDeviceView, SyncRecovery, SyncState } from "./types.js";
 import { SyncRequestError } from "./types.js";
 import type { SyncStatus } from "../sync-auth.js";
-import { SyncApiClient, deviceSessionMessage, type SyncDevice } from "./client.js";
+import { SyncApiClient, deviceSessionMessage, type SyncApiDeps, type SyncDevice } from "./client.js";
 import type { SyncKeyMaterial } from "./keys-store.js";
 import { SyncKeysStore } from "./keys-store.js";
 
@@ -52,6 +52,8 @@ export interface SyncSetupOptions {
   baseUrl: () => string;
   now?: () => number;
   log?: (code: string) => void;
+  /** Test seam; production builds the real client from the auth deps. */
+  clientFactory?: (deps: SyncApiDeps) => SyncApiClient;
 }
 
 interface PendingRecovery {
@@ -115,7 +117,7 @@ export class SyncSetup {
     this.keys = options.keys;
     this.now = options.now ?? Date.now;
     this.log = options.log ?? (() => undefined);
-    this.client = new SyncApiClient({
+    this.client = (options.clientFactory ?? ((deps) => new SyncApiClient(deps)))({
       baseUrl: options.baseUrl,
       getAccessToken: () => options.auth.getAccessToken(),
       getDeviceSession: (force) => this.getDeviceSession(force),
@@ -244,17 +246,16 @@ export class SyncSetup {
     if (!material) throw new SyncRequestError(409, "needs_setup");
     const serverKey = await this.client.getAccountPublic();
     if (!serverKey.publicKey) throw new SyncRequestError(409, "needs_recovery");
-    material = {
-      ...material,
-      accountPublicKey: serverKey.publicKey,
+    const serverPublicKey = serverKey.publicKey;
+    material = await this.options.keys.update((latest) => ({
+      ...latest,
+      accountPublicKey: serverPublicKey,
       accountPrivatePkcs8: toBase64(accountPrivatePkcs8),
-    };
-    await this.options.keys.save(material);
+    }));
     await this.getDeviceSession(true);
     await this.establish(material);
     await this.putDeviceWrapping(material);
-    material = { ...material, setupConfirmed: true };
-    await this.options.keys.save(material);
+    material = await this.options.keys.update((latest) => ({ ...latest, setupConfirmed: true }));
   }
 
   private async createMaterial(accountId: string): Promise<SyncKeyMaterial> {
@@ -298,9 +299,7 @@ export class SyncSetup {
         material.devicePublicKey,
         material.deviceAuthPublicKey,
       );
-      material.deviceId = device.id;
-      material.deviceName = device.name;
-      material = { ...material, session: undefined };
+      material = { ...material, deviceId: device.id, deviceName: device.name, session: undefined };
       await this.options.keys.save(material);
     }
 
@@ -319,8 +318,7 @@ export class SyncSetup {
     const recovery = await this.client.getRecovery();
     if (recovery.blob) {
       // A previous run already stored it (and so the words were confirmed).
-      material = { ...material, setupConfirmed: true };
-      await this.options.keys.save(material);
+      material = await this.options.keys.update((latest) => ({ ...latest, setupConfirmed: true }));
       return { state: this.stateOf(material, accountId, true) };
     }
 
@@ -352,8 +350,7 @@ export class SyncSetup {
     if (!material) throw new SyncRequestError(409, "needs_setup");
     await this.getDeviceSession(true);
     await this.client.putRecovery(pending.wrapped);
-    const next = { ...material, setupConfirmed: true };
-    await this.options.keys.save(next);
+    const next = await this.options.keys.update((latest) => ({ ...latest, setupConfirmed: true }));
     this.pending = null;
     this.log("recovery_confirmed");
     return this.stateOf(next, pending.accountId, true);
@@ -422,11 +419,11 @@ export class SyncSetup {
   }
 
   /** C5: transport details for the relay event subscription. */
-  linkConnection(): { baseUrl: () => string; getAccessToken: () => Promise<string | null>; getDeviceSession: () => Promise<string> } {
+  linkConnection(): { baseUrl: () => string; getAccessToken: () => Promise<string | null>; getDeviceSession: (force?: boolean) => Promise<string> } {
     return {
       baseUrl: () => this.options.baseUrl(),
       getAccessToken: () => this.options.auth.getAccessToken(),
-      getDeviceSession: () => this.getDeviceSession(false),
+      getDeviceSession: (force = false) => this.getDeviceSession(force),
     };
   }
 
@@ -449,11 +446,10 @@ export class SyncSetup {
       deviceSessionMessage(challenge.challenge, material.accountId, material.deviceId),
     );
     const session = await this.client.openSession(material.deviceId, challenge.challenge, toBase64(signature));
-    const latest = (await this.options.keys.load()) ?? material;
-    await this.options.keys.save({
+    await this.options.keys.update((latest) => ({
       ...latest,
       session: { token: session.token, expiresAt: Date.parse(session.expiresAt) },
-    });
+    }));
     return session.token;
   }
 }

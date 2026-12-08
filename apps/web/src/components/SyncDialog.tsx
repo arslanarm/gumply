@@ -13,6 +13,7 @@ import {
   type SyncRecovery,
   type SyncSetupResult,
   type SyncState,
+  type SyncEvent,
 } from "../lib/sync-bridge.js";
 import { useT } from "../i18n/index.js";
 import { Icon } from "./Icon.js";
@@ -31,7 +32,7 @@ export function useDesktopSync(desktop: boolean): [SyncState | null, (state: Syn
     let live = true;
     const off = bridge.onState((next) => {
       // Link states are consumed by the device-link screen, not this dialog.
-      if (live && next && typeof next === "object" && next.kind !== "link") setState(next);
+      if (live && next && typeof next === "object" && next.kind !== "link" && next.kind !== "vault") setState(next as SyncState);
     });
     syncCommand<SyncState>("sync.state").then(
       (next) => {

@@ -5,9 +5,10 @@
  */
 import type { SyncCommandHandler } from "../sync-bridge.js";
 import type { SyncSetup } from "./setup.js";
+import type { SyncEngineHost } from "./engine-host.js";
 import type { SyncState } from "./types.js";
 
-export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: SyncState) => void }): Record<string, SyncCommandHandler> {
+export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null }): Record<string, SyncCommandHandler> {
   const state = async () => {
     const next = await deps.setup.state();
     deps.publish(next);
@@ -50,5 +51,28 @@ export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: Sync
       await state();
       return { ok: true };
     },
+    "sync.vault.list": async () => {
+      const host = deps.host?.() ?? null;
+      return host ? host.listVaults() : [];
+    },
+    "sync.brake.review": async () => {
+      const root = deps.currentRoot?.() ?? null;
+      const host = deps.host?.() ?? null;
+      const binding = root && host ? await host.bindingFor(root) : undefined;
+      return binding && host ? host.state(binding.vaultId) ?? null : null;
+    },
+    "sync.brake.continue": () => withBinding((host, binding) => host.continueBrake(binding)),
+    "sync.brake.stop": () => withBinding((host, binding) => host.stop(binding)),
+    "sync.resume": () => withBinding((host, binding) => host.resume(binding)),
+    "sync.vault.turnOff": () => withBinding((host, binding) => host.turnOff(binding)),
   };
+
+  async function withBinding(action: (host: SyncEngineHost, binding: NonNullable<Awaited<ReturnType<SyncEngineHost["bindingFor"]>>>) => Promise<void>): Promise<{ ok: true }> {
+    const root = deps.currentRoot?.() ?? null;
+    const host = deps.host?.() ?? null;
+    const binding = root && host ? await host.bindingFor(root) : undefined;
+    if (!binding || !host) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
+    await action(host, binding);
+    return { ok: true };
+  }
 }

@@ -2,6 +2,7 @@
 export type SyncPhase = "signed-out" | "needs-setup" | "awaiting-recovery-confirm" | "ready" | "needs-recovery";
 
 export interface SyncState {
+  kind?: "link";
   phase: SyncPhase;
   accountId?: string;
   deviceId?: string;
@@ -36,3 +37,15 @@ export class SyncRequestError extends Error {
     this.name = "SyncRequestError";
   }
 }
+
+/** A per-vault sync state; shares the bridge channel with account/link state. */
+export interface SyncVaultState {
+  kind: "vault";
+  bindingId?: string;
+  vaultId: string;
+  state: "off" | "pending" | "syncing" | "idle" | "paused" | "brake" | "offline" | "error";
+  lastSyncedAt?: string;
+  error?: string;
+}
+
+export type SyncEvent = SyncState | SyncVaultState;

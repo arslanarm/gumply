@@ -34,6 +34,8 @@ export interface SyncKeyMaterial {
   deviceAuthPublicKey: string;
   /** Base64 PKCS#8; sensitive. */
   deviceAuthPrivatePkcs8: string;
+  /** Per vault, per epoch: base64 raw 32-byte vault keys. Sealed like the rest. */
+  vaultKeys?: Record<string, Record<string, string>>;
   setupConfirmed: boolean;
   session?: DeviceSession;
 }
@@ -56,6 +58,15 @@ function isMaterial(value: unknown): value is SyncKeyMaterial {
   if (!strings.every((key) => typeof m[key] === "string" && (m[key] as string).length > 0)) return false;
   for (const key of ["accountPublicKey", "accountPrivatePkcs8", "deviceWrapSecret"] as const) {
     if (m[key] !== undefined && (typeof m[key] !== "string" || (m[key] as string).length === 0)) return false;
+  }
+  if (m.vaultKeys !== undefined) {
+    if (!m.vaultKeys || typeof m.vaultKeys !== "object" || Array.isArray(m.vaultKeys)) return false;
+    for (const epochs of Object.values(m.vaultKeys as Record<string, unknown>)) {
+      if (!epochs || typeof epochs !== "object" || Array.isArray(epochs)) return false;
+      for (const value of Object.values(epochs as Record<string, unknown>)) {
+        if (typeof value !== "string" || value.length === 0) return false;
+      }
+    }
   }
   const session = m.session;
   if (session !== undefined) {
@@ -99,7 +110,30 @@ export class SyncKeysStore {
     }
   }
 
+  private chain: Promise<unknown> = Promise.resolve();
+
+  private exclusive<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.chain.then(run);
+    this.chain = next.catch(() => undefined);
+    return next;
+  }
+
+  /** One writer at a time: load, change, save. All writes must use this. */
+  async update(change: (material: SyncKeyMaterial) => SyncKeyMaterial | null | Promise<SyncKeyMaterial | null>): Promise<SyncKeyMaterial> {
+    return this.exclusive(async () => {
+      const material = await this.load();
+      if (!material) throw new Error("keys_missing");
+      const next = await change(material);
+      if (next) await this.saveNow(next);
+      return next ?? material;
+    });
+  }
+
   async save(material: SyncKeyMaterial): Promise<void> {
+    await this.exclusive(() => this.saveNow(material));
+  }
+
+  private async saveNow(material: SyncKeyMaterial): Promise<void> {
     if (!this.safeStorage.isEncryptionAvailable()) throw new Error("storage_unavailable: encryption is unavailable");
     if ((this.options.platform ?? process.platform) === "linux") {
       const backend = this.safeStorage.getSelectedStorageBackend?.();
@@ -117,6 +151,41 @@ export class SyncKeysStore {
       await unlink(temp).catch(() => undefined);
       throw error;
     }
+  }
+
+  /** The stored vault key for one epoch, or null. */
+  async getVaultKey(vaultId: string, epoch: number): Promise<Uint8Array | null> {
+    const material = await this.load();
+    const encoded = material?.vaultKeys?.[vaultId]?.[String(epoch)];
+    return encoded ? new Uint8Array(Buffer.from(encoded, "base64")) : null;
+  }
+
+  /** Every stored epoch key for a vault. */
+  async vaultKeysFor(vaultId: string): Promise<Map<number, Uint8Array>> {
+    const material = await this.load();
+    const out = new Map<number, Uint8Array>();
+    for (const [epoch, encoded] of Object.entries(material?.vaultKeys?.[vaultId] ?? {})) {
+      const value = Number(epoch);
+      if (Number.isSafeInteger(value) && value >= 1) out.set(value, new Uint8Array(Buffer.from(encoded, "base64")));
+    }
+    return out;
+  }
+
+  /** Save a key; an existing different key for the same vault/epoch is refused. */
+  async setVaultKey(vaultId: string, epoch: number, key: Uint8Array): Promise<void> {
+    if (key.length !== 32) throw new Error("bad_vault_key");
+    await this.update((material) => {
+      const existing = material.vaultKeys?.[vaultId]?.[String(epoch)];
+      if (existing !== undefined) {
+        if (existing !== Buffer.from(key).toString("base64")) throw new Error("vault_key_conflict");
+        return null;
+      }
+      const vaultKeys = { ...(material.vaultKeys ?? {}) };
+      const epochs = { ...(vaultKeys[vaultId] ?? {}) };
+      epochs[String(epoch)] = Buffer.from(key).toString("base64");
+      vaultKeys[vaultId] = epochs;
+      return { ...material, vaultKeys };
+    });
   }
 
   async clear(): Promise<void> {
