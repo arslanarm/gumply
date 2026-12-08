@@ -714,6 +714,8 @@ export class VaultSync {
         }
       }
     }
+    const preUploadRows = new Map(index.rows.map((row) => [row.fileId, row] as const));
+
     // upload-delete / upload-remove local decisions.
     for (const [id, actions] of decisions) {
       for (const action of actions) {
@@ -817,7 +819,6 @@ export class VaultSync {
     const named = resolveNameClashes([...folderChanges, ...outgoing.map((item) => item.change)], existingPaths, params.author.deviceName, now());
     for (const rename of named.renamed) await port.move(rename.from, rename.to, "rename");
 
-    const preUploadRows = new Map(rowById);
     let result = named.changes.length
       ? await uploadRound({
           remote: params.remote,
@@ -853,7 +854,8 @@ export class VaultSync {
     const committedDirs = new Set(result.committedChanges.flatMap((change) => change.op === "dir" ? [change.path] : change.op === "rmdir" ? [`!${change.path}`] : []));
     if (result.stopped) {
       for (const [fileId, row] of preUploadRows) {
-        if (!committedIds.has(fileId) && rowById.get(fileId) !== row) index = upsertRow(index, row);
+        const current = index.rows.find((entry) => entry.fileId === fileId);
+        if (!committedIds.has(fileId) && current !== row) index = upsertRow(index, row);
       }
     }
     for (const item of outgoing) {

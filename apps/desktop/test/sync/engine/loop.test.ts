@@ -394,6 +394,10 @@ describe("E7 two-device outcomes", () => {
     await rm(join(a.root, "pic.bin"));
     const stopped = await a.restart({ shouldStop: () => true }).run();
     expect(stopped.uploaded).toBe(0);
+    const afterStop = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: any[] };
+    const stoppedRow = afterStop.rows.find((row) => row.localPath.includes("pic.bin"));
+    expect(stoppedRow?.localPath).toBe("pic.bin");
+    expect(stoppedRow?.phantom).toBeFalsy();
     await a.restart({ shouldStop: () => false }).run();
     await b.sync.run();
     const trash = await readdir(join(b.root, ".trash"), { recursive: true });

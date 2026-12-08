@@ -257,7 +257,7 @@ describe("W2 watcher trigger", () => {
       });
       await vi.advanceTimersByTimeAsync(1);
       await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
-      expect(runs).toBeGreaterThanOrEqual(1);
+      expect(runs).toBe(1);
       triggers.stop();
     } finally {
       vi.useRealTimers();
