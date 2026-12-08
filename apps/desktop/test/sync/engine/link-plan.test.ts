@@ -32,7 +32,7 @@ describe("linking plan", () => {
     expect(plan.actions).toEqual(
       expect.arrayContaining([
         { action: "adopt", path: "same.md", localPath: "same.md", fileId: "f1" },
-        { action: "upload", path: "local.md", localHash: "h2" },
+        { action: "upload", path: "local.md", localPath: "local.md", localHash: "h2" },
         { action: "download", path: "remote.md", remote: entry("f2", "remote.md", "h3") },
       ]),
     );
@@ -86,7 +86,7 @@ describe("linking plan", () => {
     expect(plan.actions).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ action: "conflict-copy", path: "plan.md", localPath: "plan.md" }),
-        expect.objectContaining({ action: "upload", path: expect.stringContaining("Plan (Gumply sync conflict"), localHash: "h1" }),
+        expect.objectContaining({ action: "upload", path: expect.stringContaining("Plan (Gumply sync conflict"), localPath: "Plan.md", localHash: "h1" }),
       ]),
     );
     expect(plan.summary.upload).toBe(1);
@@ -119,8 +119,8 @@ describe("linking plan", () => {
     });
     expect(plan.actions).toEqual(
       expect.arrayContaining([
-        { action: "mkdir", path: "remote-only" },
-        { action: "rmdir", path: "local-only" },
+        { action: "download-dir", path: "remote-only" },
+        { action: "upload-dir", path: "local-only" },
       ]),
     );
   });

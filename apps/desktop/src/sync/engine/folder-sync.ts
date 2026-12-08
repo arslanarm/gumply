@@ -19,6 +19,20 @@ const exists = async (path: string) => {
     return false;
   }
 };
+const isFile = async (path: string) => {
+  try {
+    return (await stat(path)).isFile();
+  } catch {
+    return false;
+  }
+};
+const isDirectory = async (path: string) => {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+};
 
 async function nextcloudMarker(dir: string): Promise<boolean> {
   try {
@@ -61,7 +75,9 @@ export async function detectFolderSync(
 ): Promise<FolderSyncDetection | null> {
   for (const dir of ancestors(root)) {
     if (await exists(join(dir, ".stfolder"))) return { tool: "syncthing", level: "block", at: dir };
-    if ((await exists(join(dir, ".dropbox"))) || (await exists(join(dir, ".dropbox.cache")))) {
+    // ~/.dropbox is Dropbox's settings *directory*; the sync-root marker is a
+    // `.dropbox` *file* inside ~/Dropbox, beside the `.dropbox.cache` directory.
+    if ((await isFile(join(dir, ".dropbox"))) || (await isDirectory(join(dir, ".dropbox.cache")))) {
       return { tool: "dropbox", level: "block", at: dir };
     }
     if (await nextcloudMarker(dir)) return { tool: "nextcloud", level: "block", at: dir };

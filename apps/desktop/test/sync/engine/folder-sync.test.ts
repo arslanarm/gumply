@@ -26,7 +26,7 @@ describe("folder-sync detection", () => {
 
   it("finds the Dropbox root and its cache", async () => {
     const first = await folder("Dropbox", "vault");
-    await mkdir(join(first, ".dropbox"));
+    await writeFile(join(first, ".dropbox"), "");
     expect(await detectFolderSync(first)).toMatchObject({ tool: "dropbox", level: "block" });
     const second = await folder("Dropbox", "other");
     await mkdir(join(second, ".dropbox.cache"));
@@ -54,11 +54,19 @@ describe("folder-sync detection", () => {
     expect(await detectFolderSync(await folder("OneDrive notes", "vault"))).toBeNull();
   });
 
+  it("does not treat Dropbox's ~/.dropbox settings directory as a sync root", async () => {
+    const home = await folder("home");
+    await mkdir(join(home, ".dropbox"));
+    const vault = join(home, "Notes");
+    await mkdir(vault, { recursive: true });
+    expect(await detectFolderSync(vault)).toBeNull();
+  });
+
   it("checks markers in the vault and every parent", async () => {
     const dropbox = await folder("Dropbox");
     const notes = join(dropbox, "Notes");
     await mkdir(notes, { recursive: true });
-    await mkdir(join(dropbox, ".dropbox"));
+    await writeFile(join(dropbox, ".dropbox"), "");
     expect(await detectFolderSync(notes)).toMatchObject({ tool: "dropbox", level: "block", at: dropbox });
 
     const sync = await folder("Sync");

@@ -8,10 +8,10 @@ import { manifestPath, type Manifest, type ManifestEntry } from "./types.js";
 export type LinkAction =
   | { action: "adopt"; path: string; localPath: string; fileId: string }
   | { action: "download"; path: string; remote: ManifestEntry }
-  | { action: "upload"; path: string; localHash: string }
+  | { action: "upload"; path: string; localPath: string; localHash: string }
   | { action: "conflict-copy"; path: string; localPath: string; remote: ManifestEntry; copyPath: string }
-  | { action: "mkdir"; path: string }
-  | { action: "rmdir"; path: string };
+  | { action: "upload-dir"; path: string }
+  | { action: "download-dir"; path: string };
 
 export interface LinkPlan {
   actions: LinkAction[];
@@ -79,7 +79,7 @@ export function planLink(input: {
       // Local-only: the first uploads at its name; duplicates become copies.
       locals.forEach((file, index) => {
         const path = index === 0 ? manifestPath(file.path) : copyName(file.path);
-        actions.push({ action: "upload", path, localHash: file.hash });
+        actions.push({ action: "upload", path, localPath: manifestPath(file.path), localHash: file.hash });
         summary.upload += 1;
       });
       continue;
@@ -108,7 +108,7 @@ export function planLink(input: {
     // Extra local ids upload under conflict names; extra remote ids download as copies.
     locals.forEach((file) => {
       if (file === primary) return;
-      actions.push({ action: "upload", path: copyName(file.path), localHash: file.hash });
+      actions.push({ action: "upload", path: copyName(file.path), localPath: manifestPath(file.path), localHash: file.hash });
       summary.upload += 1;
     });
     remotes.forEach((entry) => {
@@ -125,10 +125,10 @@ export function planLink(input: {
   for (const folder of input.remote.folders) {
     const key = fold(folder);
     remoteFolderKeys.add(key);
-    if (!localFoldKeys.has(key)) actions.push({ action: "mkdir", path: manifestPath(folder) });
+    if (!localFoldKeys.has(key)) actions.push({ action: "download-dir", path: manifestPath(folder) });
   }
   for (const folder of localFolders) {
-    if (!remoteFolderKeys.has(fold(folder))) actions.push({ action: "rmdir", path: manifestPath(folder) });
+    if (!remoteFolderKeys.has(fold(folder))) actions.push({ action: "upload-dir", path: manifestPath(folder) });
   }
 
   return { actions, summary };
