@@ -198,6 +198,17 @@ describe("T1: plan/sync §1 rules", () => {
     expect(await text(join(a.root, "aux.md"))).toBeNull();
   });
 
+  it.todo("§1.1 a merge keeps the overwritten local bytes as before-sync History");
+  it.todo("§1.2 a frontmatter change the merge cannot model is never dropped");
+  it.todo("§1.3 delete as a move into .trash/; L = none; remove; delete vs rename-only");
+
+  it.todo("§1.4 a rename with 300 link rewrites does not trip the brake");
+  it.todo("§1.4 an emptied local folder does not upload deletes");
+  it.todo("§1.4 a script moving 60 files trips the brake");
+  it.todo("§1.4 a rename commit holding 60 trash moves trips the brake");
+  it.todo("§1.4 a local rename plus 60 incoming deletes trips the brake");
+  it.todo("§1.4 Gumply moving 60 never-written pages does not trip the brake");
+
   it("§1.8 a synced vault contains only user files, .trash/ and synced .gumply files", async () => {
     const a = await h.device("A", { "Plan.md": "one\n" });
     await a.sync.run();
