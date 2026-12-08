@@ -244,17 +244,16 @@ export class SyncSetup {
     if (!material) throw new SyncRequestError(409, "needs_setup");
     const serverKey = await this.client.getAccountPublic();
     if (!serverKey.publicKey) throw new SyncRequestError(409, "needs_recovery");
-    material = {
-      ...material,
-      accountPublicKey: serverKey.publicKey,
+    const serverPublicKey = serverKey.publicKey;
+    await this.options.keys.update((latest) => ({
+      ...latest,
+      accountPublicKey: serverPublicKey,
       accountPrivatePkcs8: toBase64(accountPrivatePkcs8),
-    };
-    await this.options.keys.save(material);
+    }));
     await this.getDeviceSession(true);
     await this.establish(material);
     await this.putDeviceWrapping(material);
-    material = { ...material, setupConfirmed: true };
-    await this.options.keys.save(material);
+    await this.options.keys.update((latest) => ({ ...latest, setupConfirmed: true }));
   }
 
   private async createMaterial(accountId: string): Promise<SyncKeyMaterial> {
@@ -298,10 +297,12 @@ export class SyncSetup {
         material.devicePublicKey,
         material.deviceAuthPublicKey,
       );
-      material.deviceId = device.id;
-      material.deviceName = device.name;
-      material = { ...material, session: undefined };
-      await this.options.keys.save(material);
+      await this.options.keys.update((latest) => ({
+        ...latest,
+        deviceId: device.id,
+        deviceName: device.name,
+        session: undefined,
+      }));
     }
 
     const accountKeys = this.requireAccountKeys(material);
@@ -319,8 +320,7 @@ export class SyncSetup {
     const recovery = await this.client.getRecovery();
     if (recovery.blob) {
       // A previous run already stored it (and so the words were confirmed).
-      material = { ...material, setupConfirmed: true };
-      await this.options.keys.save(material);
+      await this.options.keys.update((latest) => ({ ...latest, setupConfirmed: true }));
       return { state: this.stateOf(material, accountId, true) };
     }
 
@@ -353,7 +353,7 @@ export class SyncSetup {
     await this.getDeviceSession(true);
     await this.client.putRecovery(pending.wrapped);
     const next = { ...material, setupConfirmed: true };
-    await this.options.keys.save(next);
+    await this.options.keys.update((latest) => ({ ...latest, setupConfirmed: true }));
     this.pending = null;
     this.log("recovery_confirmed");
     return this.stateOf(next, pending.accountId, true);

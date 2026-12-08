@@ -132,6 +132,12 @@ describe("W1: engine host", () => {
     expect(engine.state("v")?.state).toBe("error");
   });
 
+  it("shows a programming TypeError as error, not offline", async () => {
+    const { host: engine } = host({ runRound: async () => { throw new TypeError("Cannot read properties of undefined"); } });
+    await engine.run(binding);
+    expect(engine.state("v")?.state).toBe("error");
+  });
+
   it("reports no_vault_key and 401/403 as refused states", async () => {
     const noKey = host({ keys: { vaultKeysFor: async () => new Map(), setVaultKey: async () => undefined } });
     await noKey.host.run(binding);

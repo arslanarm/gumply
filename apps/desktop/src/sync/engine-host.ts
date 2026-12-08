@@ -106,18 +106,24 @@ export class SyncEngineHost {
     const keysByEpoch = await this.deps.keys.vaultKeysFor(binding.vaultId);
     const info = remote.getVaultInfo ? await remote.getVaultInfo(binding.vaultId) : null;
     const epoch = info?.keyEpoch ?? (keysByEpoch.size > 0 ? Math.max(...keysByEpoch.keys()) : 0);
+    // Phase 2 has one epoch; older epochs would need their own loader here.
     if (!epoch) throw new Error("no_vault_key");
     if (!keysByEpoch.has(epoch)) {
       if (!this.deps.account || !remote.getWrapping) throw new Error("no_vault_key");
       const wrapped = await remote.getWrapping(binding.vaultId, epoch);
       if (!wrapped) throw new Error("no_vault_key");
-      const key = await unwrapVaultKey({
-        wrapped,
-        recipient: this.deps.account,
-        trustedSenderPublicKey: await exportAccountPublicKey(this.deps.account),
-        vaultId: binding.vaultId,
-        epoch,
-      });
+      let key: Uint8Array;
+      try {
+        key = await unwrapVaultKey({
+          wrapped,
+          recipient: this.deps.account,
+          trustedSenderPublicKey: await exportAccountPublicKey(this.deps.account),
+          vaultId: binding.vaultId,
+          epoch,
+        });
+      } catch {
+        throw Object.assign(new Error("untrusted_wrapping"), { code: "untrusted_wrapping" });
+      }
       await this.deps.keys.setVaultKey(binding.vaultId, epoch, key);
       keysByEpoch.set(epoch, key);
     }
@@ -163,7 +169,13 @@ export class SyncEngineHost {
       const rawCode = error instanceof Error && "code" in error ? String((error as { code?: unknown }).code) : "";
       const message0 = error instanceof Error ? error.message : "";
       const code = /^[a-z0-9_]+$/i.test(rawCode) ? rawCode : /^[a-z0-9_]+$/i.test(message0) ? message0 : "internal";
-      const network = status === 0 && error instanceof TypeError;
+      const causeCode = String((error as { cause?: { code?: unknown } }).cause?.code ?? "");
+      const network =
+        status === 0 &&
+        (message0 === "fetch failed" ||
+          error instanceof TypeError && (error as Error).name === "AbortError" ||
+          ["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT"].includes(causeCode) ||
+          /timeout/i.test(message0) && status === 0);
       const state: HostStateName = status === 401 || status === 403 ? "error" : status >= 500 || network ? "offline" : "error";
       this.publish({
         bindingId: binding.bindingId,
@@ -176,17 +188,35 @@ export class SyncEngineHost {
     }
   }
 
-  async continueBrake(binding: Binding): Promise<void> {
-    await new VaultSync(await this.paramsFor(binding)).continuePending();
+  private async lockedAction(binding: Binding, action: () => Promise<void>): Promise<void> {
+    const lock = this.lock(binding.vaultId);
+    const previous = lock.running ?? Promise.resolve();
+    const run = previous.then(action);
+    lock.running = run;
+    try {
+      await run;
+    } finally {
+      if (lock.running === run) lock.running = null;
+    }
   }
 
-  async stop(binding: Binding): Promise<void> {
-    await new VaultSync(await this.paramsFor(binding)).stop();
-    this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "paused" });
+  continueBrake(binding: Binding): Promise<void> {
+    return this.lockedAction(binding, async () => {
+      await new VaultSync(await this.paramsFor(binding)).continuePending();
+    });
+  }
+
+  stop(binding: Binding): Promise<void> {
+    return this.lockedAction(binding, async () => {
+      await new VaultSync(await this.paramsFor(binding)).stop();
+      this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "paused" });
+    });
   }
 
   async resume(binding: Binding): Promise<void> {
-    await new VaultSync(await this.paramsFor(binding)).resume();
+    await this.lockedAction(binding, async () => {
+      await new VaultSync(await this.paramsFor(binding)).resume();
+    });
     this.lock(binding.vaultId).stopped = undefined;
     await this.run(binding);
   }
