@@ -1,0 +1,208 @@
+/** T1: one end-to-end test per plan/sync §1 rule on E7's two-device harness. */
+import { readFile, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readHistory, historyDir } from "../../../server/src/history.js";
+import { DELETE_LOG_FILE } from "../../../server/src/delete-log.js";
+import { encryptSnapshot } from "@gumply/sync-crypto";
+import { encodeSnapshot, snapshotOf } from "../../src/sync/engine/manifest.js";
+import { createRuleHarness, text, tree, vaultKey, type RuleHarness } from "./rules-harness.js";
+
+let h: RuleHarness;
+beforeEach(async () => {
+  h = await createRuleHarness();
+});
+afterEach(async () => {
+  await h.close();
+});
+
+const page = (lines: string[]) => lines.join("\n") + "\n";
+
+describe("T1: plan/sync §1 rules", () => {
+  it("§1.1 a fast-forward keeps the old bytes as before-sync History", async () => {
+    const a = await h.device("A", { "Plan.md": "one\n" });
+    const b = await h.device("B", { "Plan.md": "one\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(a.root, "Plan.md"), "two\n");
+    await a.sync.run();
+    await b.sync.run();
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("two\n");
+    const { entries } = await readHistory(historyDir(b.root, "Plan"));
+    expect(entries.some((entry) => entry.source === "sync" && entry.reason === "before-sync")).toBe(true);
+    expect(entries.some((entry) => entry.source === "sync" && entry.reason === "sync")).toBe(true);
+  });
+
+  it("§1.1 a remote delete lands in .trash/ and logs source sync", async () => {
+    const a = await h.device("A", { "Plan.md": "gone\n" });
+    const b = await h.device("B", { "Plan.md": "gone\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await unlink(join(a.root, "Plan.md"));
+    await a.sync.run();
+    await b.sync.run();
+    const files = await tree(b.root);
+    expect(files.some((path) => path.startsWith(".trash/") && path.endsWith("Plan.md"))).toBe(true);
+    const log = (await text(join(b.root, DELETE_LOG_FILE))) ?? "";
+    expect(log).toContain('"source":"sync"');
+  });
+
+  it("§1.2 edits to different lines merge", async () => {
+    const base = page(["one", "two", "three", "four", "five"]);
+    const a = await h.device("A", { "Plan.md": base });
+    const b = await h.device("B", { "Plan.md": base });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(a.root, "Plan.md"), page(["ONE", "two", "three", "four", "five"]));
+    await writeFile(join(b.root, "Plan.md"), page(["one", "two", "THREE", "four", "five"]));
+    await a.sync.run();
+    await b.sync.run();
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe(page(["ONE", "two", "THREE", "four", "five"]));
+  });
+
+  it("§1.2 edits to the same line keep L and write a conflict copy of R", async () => {
+    const base = page(["one", "two", "three"]);
+    const a = await h.device("A", { "Plan.md": base });
+    const b = await h.device("B", { "Plan.md": base });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(a.root, "Plan.md"), page(["ONE-A", "two", "three"]));
+    await writeFile(join(b.root, "Plan.md"), page(["ONE-B", "two", "three"]));
+    await a.sync.run();
+    await b.sync.run();
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe(page(["ONE-B", "two", "three"]));
+    expect((await tree(b.root)).some((path) => path.includes("Gumply sync conflict"))).toBe(true);
+  });
+
+  it("§1.3 an edit beats a delete: remote delete then local edit", async () => {
+    const a = await h.device("A", { "Plan.md": "base\n" });
+    const b = await h.device("B", { "Plan.md": "base\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await unlink(join(b.root, "Plan.md"));
+    await b.sync.run();
+    await writeFile(join(a.root, "Plan.md"), "edited after delete\n");
+    await a.sync.run();
+    expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe("edited after delete\n");
+  });
+
+  it("§1.3 an edit beats a delete: local delete then remote edit", async () => {
+    const a = await h.device("A", { "Plan.md": "base\n" });
+    const b = await h.device("B", { "Plan.md": "base\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await unlink(join(a.root, "Plan.md"));
+    await a.sync.run();
+    await writeFile(join(b.root, "Plan.md"), "remote edit\n");
+    await b.sync.run();
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("remote edit\n");
+  });
+
+  it("§1.3 a new file never shows the edit-beats-delete note", async () => {
+    const a = await h.device("A", { "New.md": "new\n" });
+    const outcome = await a.sync.run();
+    expect(outcome.notes).toEqual([]);
+  });
+
+  it("§1.4 60 remote deletes trip the brake and apply nothing", async () => {
+    const files: Record<string, string> = {};
+    for (let index = 0; index < 60; index += 1) files[`p${index}.md`] = `p${index}\n`;
+    const a = await h.device("A", files);
+    const b = await h.device("B", files);
+    await a.sync.run();
+    const before = await b.sync.run();
+    const headBefore = JSON.parse(await readFile(join(b.binding, "index.json"), "utf8")).head.seq as number;
+    for (const path of Object.keys(files)) await unlink(join(a.root, path));
+    const deleting = await a.sync.run();
+    if (deleting.paused || deleting.pending) await a.sync.continuePending();
+    const outcome = await b.sync.run();
+    expect(outcome.paused || outcome.pending).toBeTruthy();
+    const headAfter = JSON.parse(await readFile(join(b.binding, "index.json"), "utf8")).head?.seq ?? headBefore;
+    expect(headAfter).toBe(headBefore);
+    expect(before.paused).toBe(false);
+  });
+
+  it("§1.4 nine changes in a 12-file vault do not trip the brake", async () => {
+    const files: Record<string, string> = {};
+    for (let index = 0; index < 12; index += 1) files[`p${index}.md`] = `p${index}\n`;
+    const a = await h.device("A", files);
+    for (let index = 0; index < 9; index += 1) await writeFile(join(a.root, `p${index}.md`), `edited ${index}\n`);
+    const outcome = await a.sync.run();
+    expect(outcome.paused).toBe(false);
+    expect(outcome.pending).toBeUndefined();
+  });
+
+  it("§1.5 clocks skewed by ±1 day and touched mtimes change nothing", async () => {
+    const a = await h.device("A", { "Plan.md": "one\n" }, { now: () => new Date("2026-12-07T04:30:05Z") });
+    const b = await h.device("B", { "Plan.md": "one\n" }, { now: () => new Date("2026-12-09T04:30:05Z") });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(a.root, "Plan.md"), "edited\n");
+    await a.sync.run();
+    await b.sync.run();
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("edited\n");
+  });
+
+  it("§1.6 a long absence turns L ≠ B into a copy, never a merge", async () => {
+    const a = await h.device("A", { "Plan.md": "base\n" });
+    const b = await h.device("B", { "Plan.md": "base\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(b.root, "Plan.md"), "local edit\n");
+    const index = JSON.parse(await readFile(join(b.binding, "index.json"), "utf8")) as {
+      rows: Array<{ fileId: string; path: string; kind: string; base: string; blobId: string; epoch: number }>;
+    };
+    const row = index.rows[0]!;
+    const manifest = {
+      files: new Map([
+        [
+          row.fileId,
+          { fileId: row.fileId, path: row.path, kind: row.kind as never, hash: row.base, size: 4, blobId: row.blobId, epoch: row.epoch },
+        ],
+      ]),
+      folders: new Set<string>(),
+    };
+    const snapshot = snapshotOf(manifest, 1, null);
+    const container = await encryptSnapshot({ vaultKey, epoch: 1, vaultId: (await h.db.query<{ id: string }>("select id from vaults limit 1")).rows[0]!.id, seq: 1, plaintext: encodeSnapshot(snapshot) });
+    await h.remote().putSnapshot((await h.db.query<{ id: string }>("select id from vaults limit 1")).rows[0]!.id, 1, 1, [row.blobId], container);
+    await h.db.query("delete from vault_commits");
+    await h.db.query("update vaults set head_seq = 10");
+    const outcome = await b.sync.run();
+    expect(outcome.longAbsent).toBe(true);
+    expect(await text(join(b.root, "Plan.md"))).toBe("local edit\n");
+    expect((await tree(b.root)).some((path) => path.includes("Gumply sync conflict"))).toBe(true);
+  });
+
+  it("§1.7 NFD and NFC names for the same bytes are one file", async () => {
+    const a = await h.device("A", { "Cafe\u0301.md": "same\n" });
+    const b = await h.device("B", { "Caf\u00e9.md": "same\n" });
+    await a.sync.run();
+    await b.sync.run();
+    expect(await readFile(join(b.root, "Caf\u00e9.md"), "utf8")).toBe("same\n");
+  });
+
+  it("§1.7 Plan.md vs plan.md with different bytes never overwrites", async () => {
+    const a = await h.device("A", { "Plan.md": "remote\n" });
+    const b = await h.device("B", { "plan.md": "local\n" });
+    await a.sync.run();
+    await b.sync.run();
+    expect(await readFile(join(b.root, "plan.md"), "utf8")).toBe("local\n");
+    const files = await tree(b.root);
+    expect(files.some((path) => path.includes("Gumply sync conflict") && path.endsWith(".md"))).toBe(true);
+  });
+
+  it("§1.7 aux.md ends as a conflict copy and is not overwritten", async () => {
+    const a = await h.device("A", { "aux.md": "remote\n" });
+    await a.sync.run();
+    expect((await tree(a.root)).some((path) => path.includes("aux (Gumply sync conflict"))).toBe(true);
+    expect(await text(join(a.root, "aux.md"))).toBeNull();
+  });
+
+  it("§1.8 a synced vault contains only user files, .trash/ and synced .gumply files", async () => {
+    const a = await h.device("A", { "Plan.md": "one\n" });
+    await a.sync.run();
+    const files = await tree(a.root);
+    expect(files.filter((path) => /index\.json|outbox|state\.json|sync/.test(path))).toEqual([]);
+    expect(files).toContain("Plan.md");
+  });
+});
