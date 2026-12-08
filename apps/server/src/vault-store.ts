@@ -8045,19 +8045,6 @@ export class VaultStore {
     return this.enqueue(() => this.syncTrashWriteNow(input));
   }
 
-  private async syncTrashWriteNow(input: { to: string; bytes: Uint8Array; fileId: string; client: string }): Promise<void> {
-    const trash = input.to.match(/^\.trash\/([^/]+)\/(.+)$/);
-    if (!trash) throw badRequest("Not a Trash path");
-    const original = trash[2]!;
-    const from = resolve(this.root, original);
-    if (!from.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
-    await mkdir(dirname(from), { recursive: true });
-    await writeAtomic(from, Buffer.from(input.bytes));
-    this.markOwnWrite(from);
-    await this.refreshFromDisk({ kind: "paths", paths: new Set([from]) });
-    await this.syncTrashNow({ from: original, to: input.to, fileId: input.fileId, client: input.client });
-  }
-
   syncMkdir(relPath: string): Promise<void> {
     return this.enqueue(async () => {
       const dir = resolve(this.root, relPath);
@@ -8090,6 +8077,7 @@ export class VaultStore {
     return this.enqueue(() => this.syncWriteConflictBackupNow(path, kind, bytes, now));
   }
 
+
   private syncRecordAt(filePath: string): PageRecord | undefined {
     for (const record of this.pages.values()) if (record.filePath === filePath) return record;
     return undefined;
@@ -8106,6 +8094,7 @@ export class VaultStore {
    * (unless those bytes are already the newest version), then a sync/merge
    * version (sync coalesces with the same client within 5 minutes).
    */
+
   private async syncWriteNow(input: {
     path: string;
     bytes: Uint8Array;
@@ -8217,6 +8206,37 @@ export class VaultStore {
     this.moveNotedBytes(from, to);
     await appendDeleteLog(this.root, { id: input.fileId, file: original!, trashId: trashId!, source: "sync" });
     await this.refreshFromDisk({ kind: "paths", paths: new Set([from, to]) });
+  }
+
+
+  private async syncTrashWriteNow(input: { to: string; bytes: Uint8Array; fileId: string; client: string }): Promise<void> {
+    const trash = input.to.match(/^\.trash\/([^/]+)\/(.+)$/);
+    if (!trash) throw badRequest("Not a Trash path");
+    const [, trashId, original] = trash;
+    const to = resolve(this.root, input.to);
+    if (!to.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
+    await mkdir(dirname(to), { recursive: true });
+    this.markOwnWrite(to);
+    await writeAtomic(to, Buffer.from(input.bytes));
+    const now = new Date().toISOString();
+    await writeAtomic(
+      join(this.root, ".trash", trashId!, "meta.json"),
+      Buffer.from(JSON.stringify({ id: input.fileId, trashId, deleted: [input.fileId], deletedAt: now, file: original })),
+    );
+    const ext = original!.endsWith(".md") ? "md" : original!.endsWith(".canvas") ? "canvas" : original!.endsWith(".base") ? "base" : null;
+    if (ext) {
+      await saveVersion(this.root, {
+        id: input.fileId,
+        ext,
+        bytes: Buffer.from(input.bytes),
+        version: now,
+        source: "sync",
+        reason: "trash",
+        client: input.client,
+      });
+    }
+    await appendDeleteLog(this.root, { id: input.fileId, file: original!, trashId: trashId!, source: "sync" });
+    await this.refreshFromDisk({ kind: "paths", paths: new Set([to]) });
   }
 
   private async syncRemoveNow(relPath: string): Promise<void> {

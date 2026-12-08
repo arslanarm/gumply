@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -230,6 +231,18 @@ describe("apply against a real VaultStore", () => {
     await walk(dir);
     const allowed = new Set([".gumply", ".gumply/history"]);
     expect(paths.filter((path) => !allowed.has(path) && !path.startsWith(".gumply/history/") && !path.startsWith(".trash/")).sort()).toEqual(["Plan.md"]);
+  });
+
+  it("trashWrite never overwrites the live path or recreates its folder", async () => {
+    const { dir, store } = await vaultWith({ "Folder/pic.bin": "keep\n" });
+    await store.syncTrashWrite({ to: ".trash/t2/Folder/pic.bin", bytes: B("old\n"), fileId: "pic", client: "Laptop" });
+    expect(await readFile(join(dir, "Folder/pic.bin"), "utf8")).toBe("keep\n");
+    await store.syncTrashWrite({ to: ".trash/t3/Gone/Plan.md", bytes: B("gone\n"), fileId: "Plan", client: "Laptop" });
+    expect(existsSync(join(dir, "Gone"))).toBe(false);
+    const meta = JSON.parse(await readFile(join(dir, ".trash/t3/meta.json"), "utf8")) as { file: string };
+    expect(meta.file).toBe("Gone/Plan.md");
+    const { entries } = await readHistory(historyDir(dir, "Plan"));
+    expect(entries.some((entry) => entry.reason === "trash")).toBe(true);
   });
 
   it("trashWrite puts bytes into a new Trash entry through the real store", async () => {

@@ -746,12 +746,37 @@ export class VaultSync {
           }
           if (bytes) {
             await port.trashWrite({ to: trashPath, bytes, fileId: id, client: params.author.deviceName });
-            const parent = action.base.path.includes("/") ? action.base.path.slice(0, action.base.path.lastIndexOf("/")) : "";
-            if (parent) await port.rmdir(parent).catch(() => undefined);
-          } else {
-            phantomIds.add(id);
+          }
+          if (row) {
+            index = upsertRow(index, {
+              ...row,
+              path: trashPath,
+              localPath: trashPath,
+              ...(bytes ? { phantom: false } : { phantom: true }),
+            });
           }
           outgoing.push({ change: { op: "move", fileId: id, path: trashPath }, base: action.base.hash, byGumply: true });
+          const metaPath = `${trashPath.slice(0, trashPath.lastIndexOf("/"))}/meta.json`;
+          const metaBytes = await readFile(join(params.root, metaPath)).catch(() => null);
+          if (metaBytes) {
+            const bytesMeta = new Uint8Array(metaBytes);
+            outgoing.push({
+              change: {
+                op: "put",
+                fileId: `meta:${trashPath.slice(0, trashPath.lastIndexOf("/"))}`,
+                path: metaPath,
+                kind: "file",
+                hash: sha(bytesMeta),
+                size: bytesMeta.length,
+                blobId: await computeBlobId(params.vaultKey, params.vaultId, bytesMeta),
+                epoch: params.epoch,
+                base: null,
+              },
+              bytes: bytesMeta,
+              base: null,
+              byGumply: true,
+            });
+          }
         }
       }
     }
@@ -797,6 +822,7 @@ export class VaultSync {
           outboxFile: outboxFile(params.bindingDir),
           readBlob: async (change) => {
             const item = outgoing.find((entry) => "fileId" in entry.change && entry.change.fileId === change.fileId);
+            if (item?.bytes) return item.bytes;
             if (!item?.file) throw new EngineError("missing_local_bytes");
             const bytes = await bytesOf(params, item.file);
             if (bytes === null) throw new EngineError("scan_changed");
