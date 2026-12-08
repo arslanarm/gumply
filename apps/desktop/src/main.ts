@@ -54,6 +54,7 @@ import { createSyncPorts } from "./sync/ports-impl.js";
 import { startLinkEvents } from "./sync/link-events.js";
 import type { SyncEvent } from "./sync/types.js";
 import { openVaultStore } from "./sync/open-vault-store.js";
+import { closeOpenBinding, runOpenVaultRound } from "./sync/host-start.js";
 
 /**
  * Launch phases with the process's age in ms (#tcw8r7vc), kept for the
@@ -415,9 +416,13 @@ async function openVault(path: string): Promise<void> {
     return;
   }
   const previous = server;
+  const previousVaultPath = vaultPath;
   if (previous) {
     // Save what the page still holds before switching (#3t6v62cb).
     if (!(await flushRenderer()) && !(await confirmUnsaved("switchVaults"))) return;
+    if (syncHost && previousVaultPath) {
+      await closeOpenBinding(syncHost, previousVaultPath, (code) => logLine(code));
+    }
     server = null;
     await previous.close();
   }
@@ -426,8 +431,6 @@ async function openVault(path: string): Promise<void> {
   // #yw65mcv9: redaction knows the target before the server (or its log) sees it,
   // including on a vault switch. A switch that fails to start names the old
   // (closed) vault again, as before.
-  const previousVaultPath = vaultPath;
-  if (syncHost && previousVaultPath) await closeSyncHost().catch(() => undefined);
   vaultPath = target;
   server = await startGumplyServer({
     vaultPath: target,
@@ -851,12 +854,13 @@ function startSyncHost(publish: (state: SyncEvent) => void): void {
 }
 
 /** W2's vault-open trigger: one round for the now-open bound vault. */
-async function runSyncHostForOpenVault(): Promise<void> {
-  await syncHostReady;
-  if (!syncHost || !vaultPath) return;
-  const binding = await syncHost.bindingFor(vaultPath).catch(() => undefined);
-  if (!binding) return;
-  await syncHost.run(binding).catch((error: unknown) => logLine(`sync-host: ${errorTag(error)}`));
+function runSyncHostForOpenVault(): Promise<void> {
+  return runOpenVaultRound({
+    ready: syncHostReady,
+    host: () => syncHost,
+    openPath: () => vaultPath,
+    log: (code) => logLine(code),
+  });
 }
 
 async function closeSyncHost(): Promise<void> {
