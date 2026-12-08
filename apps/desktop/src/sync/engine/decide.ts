@@ -25,6 +25,7 @@ export type Decision =
   | { action: "record-base" }
   | { action: "merge"; remote: ManifestEntry }
   | { action: "conflict-copy"; remote: ManifestEntry }
+  | { action: "remote-wins-keep-local"; remote: ManifestEntry }
   | { action: "upload-delete"; base: BaseVersion }
   | { action: "restore-remote"; remote: ManifestEntry }
   | { action: "apply-delete"; remote: ManifestEntry | null }
@@ -74,7 +75,7 @@ export function decide(input: DecideInput): Decision[] {
   // R absent means a remove (gone for good), not a move into trash.
   if (!r && l) {
     if (localEdited) return [{ action: "keep-local-new-id", local: l }];
-    if (localMoved) return [{ action: "upload-move", base: b, path: l.path }];
+    // A delete beats a rename-only change: no text is lost.
     return [{ action: "apply-delete", remote: null }];
   }
 
@@ -100,6 +101,9 @@ export function decide(input: DecideInput): Decision[] {
   if (localEdited && remoteEdited) {
     if (l.hash === r.hash) {
       return l.path === r.path ? [{ action: "record-base" }] : [{ action: "move-to-remote", remote: r }];
+    }
+    if (l.kind === "obsidian" || r.kind === "obsidian") {
+      return [{ action: "remote-wins-keep-local", remote: r }];
     }
     if (input.longAbsent || l.kind === "file" || r.kind === "file") return [{ action: "conflict-copy", remote: r }];
     return [{ action: "merge", remote: r }];

@@ -34,7 +34,7 @@ describe("per-file decisions", () => {
     ]);
   });
 
-  it("treats kills for kind file as a conflict copy, not a merge", () => {
+  it("handles the §7.3 failure outcomes for kind file and obsidian", () => {
     expect(
       decide({
         fileId: "f1",
@@ -43,6 +43,15 @@ describe("per-file decisions", () => {
         remote: { ...remote("r"), kind: "file" },
       }),
     ).toEqual([{ action: "conflict-copy", remote: { ...remote("r"), kind: "file" } }]);
+
+    const obsidian = decide({
+      fileId: "f1",
+      base: base("b"),
+      local: { hash: "l", path: "A.md", kind: "obsidian" },
+      remote: { ...remote("r"), kind: "obsidian" },
+    });
+    expect(obsidian).toEqual([{ action: "remote-wins-keep-local", remote: { ...remote("r"), kind: "obsidian" } }]);
+    expect(obsidian.some((decision) => decision.action === "conflict-copy")).toBe(false);
   });
 
   it("handles renames and deletes by path, not only bytes", () => {
@@ -74,6 +83,13 @@ describe("per-file decisions", () => {
     expect(decide({ fileId: "f1", base: base("b"), local: local("b", ".trash/t2/A.md"), remote: remote("b") })).toEqual([
       { action: "upload-move", base: base("b"), path: ".trash/t2/A.md" },
     ]);
+    // Delete vs rename-only: the delete wins in both directions.
+    expect(decide({ fileId: "f1", base: base("b"), local: local("b", "L.md"), remote: trashed })).toEqual([
+      { action: "apply-move", remote: trashed },
+    ]);
+    expect(decide({ fileId: "f1", base: base("b"), local: local("b", ".trash/t3/A.md"), remote: remote("b", "R.md") })).toEqual([
+      { action: "upload-move", base: base("b"), path: ".trash/t3/A.md" },
+    ]);
   });
 
   it("combines an edit with a rename on the other side", () => {
@@ -98,6 +114,10 @@ describe("per-file decisions", () => {
     // A local delete pending upload.
     expect(decide({ fileId: "f1", base: base("b"), local: null, remote: remote("b") })).toEqual([
       { action: "upload-delete", base: base("b") },
+    ]);
+    // A remote remove vs a local rename-only: the delete wins (new §7.1 rule).
+    expect(decide({ fileId: "f1", base: base("b"), local: local("b", "Renamed.md"), remote: null })).toEqual([
+      { action: "apply-delete", remote: null },
     ]);
     // A remote edit beats a local delete.
     expect(decide({ fileId: "f1", base: base("b"), local: null, remote: remote("r") })).toEqual([
