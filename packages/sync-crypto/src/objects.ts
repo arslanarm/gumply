@@ -375,6 +375,42 @@ export async function deriveBlobIdKey(vaultKey: Uint8Array, vaultId: string): Pr
   );
 }
 
+/** Raw Kid for an incremental HMAC (large blobs, E9). */
+export async function deriveBlobIdKeyBytes(vaultKey: Uint8Array, vaultId: string): Promise<Uint8Array> {
+  assertBytes(vaultKey, 32, "vault key");
+  assertVault(vaultId);
+  const ikm = await subtle().importKey("raw", bs(vaultKey), "HKDF", false, ["deriveBits"]);
+  return new Uint8Array(
+    await subtle().deriveBits(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: bs(textEncoder.encode(vaultId)),
+        info: bs(textEncoder.encode(BLOB_ID_CONTEXT)),
+      },
+      ikm,
+      256,
+    ),
+  );
+}
+
+/** Encrypt one blob chunk with the same AAD as `encryptBlob` (E9 streaming). */
+export async function encryptBlobFrame(params: {
+  vaultKey: Uint8Array;
+  epoch: number;
+  vaultId: string;
+  blobId: string;
+  index: number;
+  count: number;
+  plaintext: Uint8Array;
+}): Promise<Uint8Array> {
+  if (!Number.isSafeInteger(params.index) || params.index < 0 || params.index >= params.count) {
+    throw new SyncObjectError("bad_chunk_index");
+  }
+  const key = await deriveFrameKey(params.vaultKey, params.vaultId);
+  return encryptFrame(key, params.epoch, blobContext(params.vaultId, params.blobId, params.index, params.count), params.plaintext);
+}
+
 /** `"b" + base64url(HMAC-SHA256(Kid, plaintext))`, unpadded. */
 export async function computeBlobId(vaultKey: Uint8Array, vaultId: string, plaintext: Uint8Array): Promise<string> {
   const key = await deriveBlobIdKey(vaultKey, vaultId);

@@ -107,6 +107,8 @@ export {
   decryptBlob,
   deriveBlobIdKey,
   computeBlobId,
+  deriveBlobIdKeyBytes,
+  encryptBlobFrame,
   assertBlobId,
   contentHash,
   newClientCommitId,
