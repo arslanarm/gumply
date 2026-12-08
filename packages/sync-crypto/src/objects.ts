@@ -15,7 +15,15 @@ import {
   u32be,
 } from "./bytes.js";
 import { randomBytes, subtle } from "./env.js";
-import { decryptFrame, encryptFrame, encryptFrameWithNonceForTest, FRAME_MAGIC } from "./frames.js";
+import {
+  decryptFrame,
+  deriveFrameKey,
+  encryptFrame,
+  encryptFrameWithNonceForTest,
+  FRAME_HEADER_BYTES,
+  FRAME_MAGIC,
+  TAG_BYTES,
+} from "./frames.js";
 
 export const CONTAINER_VERSION = 1;
 export const CHUNK_BYTES = 4 * 1024 * 1024;
@@ -91,6 +99,7 @@ export function parseContainer(bytes: Uint8Array, epoch: number): ParsedContaine
     const length = readU32be(bytes, offset);
     offset += 4;
     if (length === 0 || offset + length > bytes.length) throw new SyncObjectError("bad_container");
+    if (length < FRAME_HEADER_BYTES + TAG_BYTES) throw new SyncObjectError("bad_container");
     const frame = bytes.slice(offset, offset + length);
     offset += length;
     if (frame[0] !== FRAME_MAGIC) throw new SyncObjectError("bad_frame_magic");
@@ -101,18 +110,16 @@ export function parseContainer(bytes: Uint8Array, epoch: number): ParsedContaine
   return { frames };
 }
 
-/** The container's frame count (the server's S10 counter), without decrypting. */
-export function containerFrameCount(bytes: Uint8Array): number {
-  if (!(bytes instanceof Uint8Array) || bytes.length < 5 || bytes[0] !== CONTAINER_VERSION) {
-    throw new SyncObjectError("bad_container_version");
-  }
-  return readU32be(bytes, 1);
+/** The container's frame count (the server's S10 counter); validates the container. */
+export function containerFrameCount(bytes: Uint8Array, epoch: number): number {
+  return parseContainer(bytes, epoch).frames.length;
 }
 
 // --- commits -------------------------------------------------------------
 
 export interface CommitFrameParams {
-  key: CryptoKey;
+  /** Raw 32-byte vault key; the frame key is derived from it. */
+  vaultKey: Uint8Array;
   epoch: number;
   vaultId: string;
   seq: number;
@@ -127,7 +134,8 @@ function commitContext(vaultId: string, seq: number): { vaultId: string; objectI
 
 /** One commit frame, AAD `commit` + seq. */
 export async function encryptCommit(params: CommitFrameParams): Promise<Uint8Array> {
-  return encryptFrame(params.key, params.epoch, commitContext(params.vaultId, params.seq), params.plaintext);
+  const key = await deriveFrameKey(params.vaultKey, params.vaultId);
+  return encryptFrame(key, params.epoch, commitContext(params.vaultId, params.seq), params.plaintext);
 }
 
 /** Test-vector variant with a fixed nonce; not exported from the index. */
@@ -135,11 +143,13 @@ export async function encryptCommitWithNonceForTest(
   params: CommitFrameParams,
   nonce: Uint8Array,
 ): Promise<Uint8Array> {
-  return encryptFrameWithNonceForTest(params.key, params.epoch, commitContext(params.vaultId, params.seq), params.plaintext, nonce);
+  const key = await deriveFrameKey(params.vaultKey, params.vaultId);
+  return encryptFrameWithNonceForTest(key, params.epoch, commitContext(params.vaultId, params.seq), params.plaintext, nonce);
 }
 
 export async function decryptCommit(params: CommitFrameParams & { frame: Uint8Array }): Promise<Uint8Array> {
-  return decryptFrame(params.key, params.epoch, commitContext(params.vaultId, params.seq), params.frame);
+  const key = await deriveFrameKey(params.vaultKey, params.vaultId);
+  return decryptFrame(key, params.epoch, commitContext(params.vaultId, params.seq), params.frame);
 }
 
 /** `prev`: unpadded base64url SHA-256 of a commit frame's bytes. */
@@ -147,21 +157,30 @@ export async function frameHash(frame: Uint8Array): Promise<string> {
   return toBase64Url(new Uint8Array(await subtle().digest("SHA-256", bs(frame))));
 }
 
-/** Refuse a commit whose `prev` is not the hash of the previous frame. */
-export async function assertCommitPrev(expectedPrev: string | null, previousFrame: Uint8Array | null): Promise<void> {
-  if (previousFrame === null) {
-    if (expectedPrev !== null) throw new SyncObjectError("log_fork");
+/**
+ * Refuse a commit whose `prev` is not the stored head. The device stores only
+ * `(seq, frame hash)` (spec §9), so the caller passes those, not the frame:
+ * `prev: null` is allowed only for seq 1.
+ */
+export async function assertCommitPrev(params: {
+  seq: number;
+  prev: string | null;
+  stored: { seq: number; hash: string } | null;
+}): Promise<void> {
+  assertSeq(params.seq);
+  if (params.seq === 1) {
+    if (params.prev !== null) throw new SyncObjectError("log_fork");
     return;
   }
-  if (expectedPrev === null) throw new SyncObjectError("log_fork");
-  const actual = await frameHash(previousFrame);
-  if (actual !== expectedPrev) throw new SyncObjectError("log_fork");
+  if (!params.stored || params.stored.seq !== params.seq - 1 || params.prev !== params.stored.hash) {
+    throw new SyncObjectError("log_fork");
+  }
 }
 
 // --- snapshots -----------------------------------------------------------
 
 export interface SnapshotParams {
-  key: CryptoKey;
+  vaultKey: Uint8Array;
   epoch: number;
   vaultId: string;
   seq: number;
@@ -221,7 +240,8 @@ async function decryptFrames(
 
 export async function encryptSnapshot(params: SnapshotParams): Promise<Uint8Array> {
   const chunks = splitChunks(params.plaintext, params.chunkBytes);
-  return encryptFrames(chunks, params.key, params.epoch, (index, count) =>
+  const key = await deriveFrameKey(params.vaultKey, params.vaultId);
+  return encryptFrames(chunks, key, params.epoch, (index, count) =>
     snapshotContext(params.vaultId, params.seq, index, count),
   );
 }
@@ -232,17 +252,19 @@ export async function encryptSnapshotWithNoncesForTest(
 ): Promise<Uint8Array> {
   const chunks = splitChunks(params.plaintext, params.chunkBytes);
   if (nonces.length !== chunks.length) throw new SyncObjectError("bad_test_nonces");
+  const key = await deriveFrameKey(params.vaultKey, params.vaultId);
   return encryptFrames(
     chunks,
-    params.key,
+    key,
     params.epoch,
     (index, count) => snapshotContext(params.vaultId, params.seq, index, count),
     nonces,
   );
 }
 
-export async function decryptSnapshot(params: SnapshotParams & { container: Uint8Array }): Promise<Uint8Array> {
-  return decryptFrames(params.container, params.key, params.epoch, (index, count) =>
+export async function decryptSnapshot(params: Omit<SnapshotParams, "plaintext"> & { container: Uint8Array }): Promise<Uint8Array> {
+  const key = await deriveFrameKey(params.vaultKey, params.vaultId);
+  return decryptFrames(params.container, key, params.epoch, (index, count) =>
     snapshotContext(params.vaultId, params.seq, index, count),
   );
 }
@@ -250,7 +272,7 @@ export async function decryptSnapshot(params: SnapshotParams & { container: Uint
 // --- blobs ---------------------------------------------------------------
 
 export interface BlobParams {
-  key: CryptoKey;
+  vaultKey: Uint8Array;
   epoch: number;
   vaultId: string;
   blobId: string;
@@ -274,7 +296,8 @@ function blobContext(vaultId: string, blobId: string, index: number, count: numb
 
 export async function encryptBlob(params: BlobParams): Promise<Uint8Array> {
   const chunks = splitChunks(params.plaintext, params.chunkBytes);
-  return encryptFrames(chunks, params.key, params.epoch, (index, count) =>
+  const key = await deriveFrameKey(params.vaultKey, params.vaultId);
+  return encryptFrames(chunks, key, params.epoch, (index, count) =>
     blobContext(params.vaultId, params.blobId, index, count),
   );
 }
@@ -285,19 +308,50 @@ export async function encryptBlobWithNoncesForTest(
 ): Promise<Uint8Array> {
   const chunks = splitChunks(params.plaintext, params.chunkBytes);
   if (nonces.length !== chunks.length) throw new SyncObjectError("bad_test_nonces");
+  const key = await deriveFrameKey(params.vaultKey, params.vaultId);
   return encryptFrames(
     chunks,
-    params.key,
+    key,
     params.epoch,
     (index, count) => blobContext(params.vaultId, params.blobId, index, count),
     nonces,
   );
 }
 
-export async function decryptBlob(params: BlobParams & { container: Uint8Array }): Promise<Uint8Array> {
-  return decryptFrames(params.container, params.key, params.epoch, (index, count) =>
+export async function decryptBlob(params: Omit<BlobParams, "plaintext"> & { container: Uint8Array }): Promise<Uint8Array> {
+  const key = await deriveFrameKey(params.vaultKey, params.vaultId);
+  return decryptFrames(params.container, key, params.epoch, (index, count) =>
     blobContext(params.vaultId, params.blobId, index, count),
   );
+}
+
+export interface OpenBlobParams {
+  /** Raw vault keys by epoch (the wrapping list), for the blob's own epoch. */
+  keysByEpoch: ReadonlyMap<number, Uint8Array>;
+  epoch: number;
+  vaultId: string;
+  blobId: string;
+  container: Uint8Array;
+}
+
+/**
+ * Decrypt and verify a downloaded blob in one call, with the epoch-key pairing
+ * structural: an unknown epoch is refused, and the HMAC is checked after
+ * decryption with that same epoch's key.
+ */
+export async function openBlob(params: OpenBlobParams): Promise<Uint8Array> {
+  if (!Number.isSafeInteger(params.epoch) || params.epoch < 1) throw new SyncObjectError("bad_epoch");
+  const vaultKey = params.keysByEpoch.get(params.epoch);
+  if (!vaultKey) throw new SyncObjectError("unknown_epoch");
+  const plaintext = await decryptBlob({
+    vaultKey,
+    epoch: params.epoch,
+    vaultId: params.vaultId,
+    blobId: params.blobId,
+    container: params.container,
+  });
+  await assertBlobId(params.blobId, vaultKey, params.vaultId, plaintext, params.epoch);
+  return plaintext;
 }
 
 // --- keyed blob ids ------------------------------------------------------

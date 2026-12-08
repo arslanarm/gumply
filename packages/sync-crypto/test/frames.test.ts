@@ -4,6 +4,7 @@ import {
   encryptFrame,
   frameEpoch,
   importVaultKey,
+  deriveFrameKey,
   generateVaultKeyBytes,
   FRAME_HEADER_BYTES,
   MAX_KEY_EPOCH,
@@ -21,7 +22,7 @@ const PLAINTEXT = new TextEncoder().encode("hello gumply sync");
 
 // Fixed vector: key = 00..1f, nonce = a0..ab, epoch 3, context above.
 const FIXED_FRAME_HEX =
-  "0100000003a0a1a2a3a4a5a6a7a8a9aaab8e7d10412aeb65ca0f15ebaa2709b9b013df7c47f279d9a5b33d54aaba4b8ca70d";
+  "0100000003a0a1a2a3a4a5a6a7a8a9aaab363777f938fac877abe4c066aeb1c777a31ffb65cb048477f78d52a62dff44b424";
 
 function flip(bytes: Uint8Array, index: number): Uint8Array {
   const copy = bytes.slice();
@@ -30,7 +31,7 @@ function flip(bytes: Uint8Array, index: number): Uint8Array {
 }
 
 async function fixedKey(): Promise<CryptoKey> {
-  return importVaultKey(KEY_BYTES);
+  return deriveFrameKey(KEY_BYTES, CONTEXT.vaultId);
 }
 
 describe("encrypted frames", () => {

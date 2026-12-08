@@ -14,6 +14,8 @@ export {
   importVaultKey,
   exportVaultKey,
   generateVaultKeyBytes,
+  deriveFrameKey,
+  FRAME_KEY_CONTEXT,
   type FrameContext,
 } from "./frames.js";
 
@@ -95,6 +97,7 @@ export {
   encodeContainer,
   parseContainer,
   containerFrameCount,
+  openBlob,
   encryptCommit,
   decryptCommit,
   frameHash,
@@ -112,6 +115,7 @@ export {
   type CommitFrameParams,
   type SnapshotParams,
   type BlobParams,
+  type OpenBlobParams,
 } from "./objects.js";
 
 export { BIP39_ENGLISH_WORDS } from "./wordlist.js";
