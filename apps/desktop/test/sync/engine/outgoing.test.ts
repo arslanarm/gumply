@@ -527,6 +527,111 @@ describe("outgoing commits against the real API", () => {
     expect(await maybeWriteSnapshot(params)).toBe(false);
   });
 
+  it("A-2 a 90 MB streamed upload stays under size/4 + 32 MB extra memory", { timeout: 180_000 }, async () => {
+    const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const root = await mkdtemp(join(tmpdir(), "gumply-a2-"));
+    const path = join(root, "big.bin");
+    const size = 90 * 1024 * 1024;
+    await writeFile(path, Buffer.alloc(size, 3));
+    const blobId = await computeBlobId(vaultKey, vaultId, new Uint8Array(Buffer.alloc(size, 3)));
+    const fake = {
+      headBlob: async () => false,
+      putBlob: async () => undefined,
+      putBlobStream: async (_v: string, _b: string, _e: number, body: any) => {
+        for await (const _chunk of body) { /* consume */ }
+      },
+      postCommit: async () => ({ seq: 1 }),
+      listCommits: async () => ({ commits: [], head: 0 }),
+      putSnapshot: async () => undefined,
+      latestSnapshot: async () => null,
+    };
+    const before = process.memoryUsage();
+    try {
+      await uploadRound({
+        remote: fake as never,
+        vaultId,
+        epoch: 1,
+        vaultKey,
+        seq: 1,
+        prev: null,
+        author,
+        intent: { kind: "initial" },
+        changes: [{ op: "put", fileId: "f1", path: "big.bin", kind: "file", hash: "0".repeat(64), size, blobId, epoch: 1, base: null }],
+        outboxFile: join(root, "outbox.json"),
+        readBlob: async () => { throw new Error("must stream"); },
+        blobFile: () => ({ path, size }),
+        existingPaths: new Map(),
+      });
+      const after = process.memoryUsage();
+      expect(after.heapUsed - before.heapUsed).toBeLessThan(size / 4 + 32 * 1024 * 1024);
+      expect(after.arrayBuffers - before.arrayBuffers).toBeLessThan(size / 4 + 32 * 1024 * 1024);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("A-3 a file rewritten between the two passes aborts with no commit", { timeout: 120_000 }, async () => {
+    const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const root = await mkdtemp(join(tmpdir(), "gumply-a3-"));
+    const path = join(root, "big.bin");
+    const first = Buffer.alloc(9 * 1024 * 1024, 1);
+    await writeFile(path, first);
+    const blobId = await computeBlobId(vaultKey, vaultId, new Uint8Array(first));
+    let commits = 0;
+    let stored = false;
+    const fake = {
+      headBlob: async () => false,
+      putBlob: async () => { stored = true; },
+      putBlobStream: async (_v: string, _b: string, _e: number, body: any, _len: number) => {
+        await writeFile(path, Buffer.alloc(9 * 1024 * 1024, 2));
+        for await (const _chunk of body) { /* consume: pass 2 sees the changed bytes */ }
+        stored = true;
+      },
+      postCommit: async () => { commits += 1; return { seq: 1 }; },
+      listCommits: async () => ({ commits: [], head: 0 }),
+      putSnapshot: async () => undefined,
+      latestSnapshot: async () => null,
+    };
+    const change = {
+      op: "put" as const,
+      fileId: "f1",
+      path: "big.bin",
+      kind: "file" as const,
+      hash: "0".repeat(64),
+      size: first.length,
+      blobId,
+      epoch: 1,
+      base: null,
+    };
+    try {
+      await expect(
+        uploadRound({
+          remote: fake as never,
+          vaultId,
+          epoch: 1,
+          vaultKey,
+          seq: 1,
+          prev: null,
+          author,
+          intent: { kind: "initial" },
+          changes: [change],
+          outboxFile: join(root, "outbox.json"),
+          readBlob: async () => first,
+          blobFile: () => ({ path, size: first.length }),
+          existingPaths: new Map(),
+        }),
+      ).rejects.toMatchObject({ code: "scan_changed" });
+      expect(commits).toBe(0);
+      expect(stored).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("lists an over-cap file as too large and commits nothing", async () => {
     const bytes = new TextEncoder().encode("1234567890");
     const change = await putChange("f1", "big.bin", bytes);
