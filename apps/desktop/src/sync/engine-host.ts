@@ -14,6 +14,7 @@ import { VaultSync, type LoopParams, type RoundOutcome } from "./engine/loop.js"
 import { loadIndex } from "./engine/local-index.js";
 import { createHttpRemote, type Remote } from "./engine/remote.js";
 import { listVaultFacts, type VaultListItem } from "./vault-list.js";
+import { appendNotes, listNotes, type StoredSyncNote } from "./notes-store.js";
 import type { CommitPlaintext } from "./engine/types.js";
 import type { SyncKeysStore } from "./keys-store.js";
 import type { VaultStore } from "../../../server/src/vault-store.js";
@@ -164,12 +165,13 @@ export class SyncEngineHost {
     try {
       const params = await this.paramsFor(binding);
       const outcome: RoundOutcome = this.deps.runRound ? await this.deps.runRound(params) : await new VaultSync(params).run();
+      const freshNotes = outcome.notes?.length ? await appendNotes(this.deps.syncDir, binding.bindingId, outcome.seq, outcome.notes) : [];
       this.publish({
         bindingId: binding.bindingId,
         vaultId: binding.vaultId,
         state: outcome.pending ? "brake" : outcome.paused ? "paused" : "idle",
         lastSyncedAt: (this.deps.now?.() ?? new Date()).toISOString(),
-        ...(outcome.notes ? { notes: outcome.notes } : {}),
+        ...(freshNotes.length ? { notes: freshNotes.map((note) => ({ kind: "came-back" as const, fileId: note.fileId, path: note.path, device: note.device })) } : {}),
         ...(outcome.conflictCopies ? { conflictCopies: outcome.conflictCopies } : {}),
         ...(outcome.backups ? { backups: outcome.backups } : {}),
         ...(outcome.tooLarge ? { tooLarge: outcome.tooLarge } : {}),
@@ -341,6 +343,11 @@ export class SyncEngineHost {
     const result = await (this.deps.onboard ?? startFirstDevice)(params);
     await this.deps.keys.setVaultKey(result.binding.vaultId, result.epoch, result.vaultKey);
     return result;
+  }
+
+  /** U4: came-back notes for this binding (app data, capped at 50). */
+  listNotes(binding: Binding): Promise<StoredSyncNote[]> {
+    return listNotes(this.deps.syncDir, binding.bindingId);
   }
 
   /** W2b: the binding's applied head seq, for filtering vault.updated. */

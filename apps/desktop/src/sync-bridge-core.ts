@@ -22,6 +22,7 @@ export type SyncCommandName =
   | "sync.brake.continue"
   | "sync.brake.stop"
   | "sync.resume"
+  | "sync.notes.list"
   | "sync.vault.detect"
   | "sync.vault.turnOn"
   | "sync.vault.previewLink"
@@ -59,6 +60,7 @@ const NO_ARGS = new Set<SyncCommandName>([
   "sync.brake.continue",
   "sync.brake.stop",
   "sync.resume",
+  "sync.notes.list",
 ]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

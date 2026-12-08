@@ -106,6 +106,12 @@ export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: Sync
       await state();
       return { ok: true };
     },
+    "sync.notes.list": async () => {
+      const host = deps.host?.() ?? null;
+      const root = deps.currentRoot?.() ?? null;
+      const binding = root && host ? await host.bindingFor(root) : undefined;
+      return binding && host ? host.listNotes(binding) : [];
+    },
     "sync.vault.list": async () => {
       const host = deps.host?.() ?? null;
       return host ? host.listVaults() : [];

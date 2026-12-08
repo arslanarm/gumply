@@ -31,19 +31,17 @@ export function SyncVaultSetup() {
   const flow = useRef(createVaultFlow((command, args) => syncCommand(command, args), root));
   useEffect(() => {
     const bridge = syncBridge();
-    void syncCommand<{ vaultId?: string }>("sync.brake.review").then((current) => {
-      if (!current?.vaultId) return;
-      try { setRecent(JSON.parse(localStorage.getItem(`gumply:sync-notes:${current.vaultId}`) ?? "[]") as StoredNote[]); } catch { setRecent([]); }
-    }, () => undefined);
+    void syncCommand<StoredNote[]>("sync.notes.list").then(setRecent, () => undefined);
+    void syncCommand<{ tooLarge?: string[] }>("sync.brake.review").then((current) => setTooLarge(current?.tooLarge ?? []), () => undefined);
     if (!bridge) return;
     return bridge.onState((next) => {
+      if (next.kind === "vault") {
+        if ("tooLarge" in next) setTooLarge((next.tooLarge as string[] | undefined) ?? []);
+        if ("notes" in next) void syncCommand<StoredNote[]>("sync.notes.list").then(setRecent, () => undefined);
+      }
       if (next.kind === "vault" && "vaultId" in next && next.vaultId === selectedVault.current) {
         if ("state" in next && typeof next.state === "string") setVaultState(next.state);
         if ("progress" in next && next.progress) setProgress(next.progress as { done: number; total: number });
-        if ("tooLarge" in next) setTooLarge((next.tooLarge as string[] | undefined) ?? []);
-        if ("vaultId" in next && typeof next.vaultId === "string") {
-          try { setRecent(JSON.parse(localStorage.getItem(`gumply:sync-notes:${next.vaultId}`) ?? "[]") as StoredNote[]); } catch { setRecent([]); }
-        }
       }
     });
   }, []);
