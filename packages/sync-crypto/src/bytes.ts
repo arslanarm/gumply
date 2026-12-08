@@ -51,6 +51,11 @@ export function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+/** Unpadded base64url, as blob ids and `prev` hashes use. */
+export function toBase64Url(bytes: Uint8Array): string {
+  return toBase64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
 export function fromBase64(value: string): Uint8Array {
   const binary = atob(value);
   const out = new Uint8Array(binary.length);

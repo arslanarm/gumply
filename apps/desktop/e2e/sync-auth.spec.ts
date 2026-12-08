@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test';
+import { removeScratch } from './support/teardown';
 import { DESKTOP_CLIENT_ID, startTestIssuer, type TestIssuer } from '../../sync-api/test/support/oidc-issuer';
 
 const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -54,7 +55,7 @@ test.afterEach(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     app = null;
   }
-  rmSync(scratch, { recursive: true, force: true });
+  removeScratch(scratch);
 });
 
 function isolatedEnv(): Record<string, string> {

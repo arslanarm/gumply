@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { removeScratch, stopProcess } from './support/teardown';
 import { expectPageTitle } from '../../../e2e/support/ui';
 
 /**
@@ -34,20 +35,17 @@ test.beforeEach(() => {
   vault = join(scratch, 'vault');
   userData = join(scratch, 'user-data');
 });
-test.afterEach(() => {
+test.afterEach(async () => {
   // A test that failed or timed out never leaves its app running (#qq2snvfh):
-  // stop exactly the Electron processes this file started.
-  for (const child of launched.values()) stopProcess(child);
+  // stop exactly the Electron processes this file started, wait for exit, then
+  // remove the scratch tree (retries cover a slow shutdown under load).
+  for (const child of launched.values()) await stopProcess(child);
   launched.clear();
-  rmSync(scratch, { recursive: true, force: true });
+  removeScratch(scratch);
 });
 
 /** Every app `launch` started, with its own child process (taken while it runs). */
 const launched = new Map<ElectronApplication, ChildProcess>();
-
-function stopProcess(child: ChildProcess): void {
-  if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-}
 
 /**
  * Quit the app (or close its window) and wait for it to exit (#qq2snvfh).
@@ -67,7 +65,7 @@ async function quitAndWait(app: ElectronApplication, how: 'quit' | 'close-window
       .evaluate(() => (globalThis as { __gumplyUnsavedDialog?: { open: boolean; reason: string | null } }).__gumplyUnsavedDialog ?? null)
       .catch(() => null);
     const child = launched.get(app);
-    if (child) stopProcess(child);
+    if (child) await stopProcess(child);
     const verb = how === 'quit' ? 'quit' : 'close';
     if (dialog?.open) {
       throw new Error(
@@ -942,7 +940,7 @@ test('the same page in two windows: the second save asks Reload / Keep mine (no 
     // If a step above failed with the conflict still open, the quit would wait on its dialog:
     // stop this app instead, so the failure shows as itself rather than as a test timeout.
     const child = launched.get(app);
-    if (child) stopProcess(child);
+    if (child) await stopProcess(child);
   }
 });
 
@@ -1219,7 +1217,7 @@ test('a slow page (about 4 s) is not hung: quit waits and saves the typed text (
     expect(readFileSync(join(vault, 'Welcome.md'), 'utf8')).toContain('Typed while the page was slow.');
   } finally {
     const child = launched.get(app);
-    if (child) stopProcess(child);
+    if (child) await stopProcess(child);
   }
 });
 
@@ -1291,7 +1289,7 @@ test('a flagged page that is still saving is not destroyed: its text is saved (#
   } finally {
     if (responsive) clearTimeout(responsive);
     const child = launched.get(app);
-    if (child) stopProcess(child);
+    if (child) await stopProcess(child);
   }
 });
 
@@ -1308,7 +1306,7 @@ test('"Quit anyway" really quits a hung page Electron never flagged (#bc9kq334)'
     expect(readFileSync(join(userData, 'logs', 'main.log'), 'utf8')).toContain("unsaved: page didn't answer; quitting");
   } finally {
     const child = launched.get(app);
-    if (child) stopProcess(child);
+    if (child) await stopProcess(child);
   }
 });
 
@@ -1322,7 +1320,7 @@ test('Reload in the hang dialog revives a really hung page (#bc9kq334)', async (
     await expect.poll(() => appRenders(app), { timeout: 30_000 }).toBe(true);
   } finally {
     const child = launched.get(app);
-    if (child) stopProcess(child);
+    if (child) await stopProcess(child);
   }
 });
 

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
+import { removeScratch } from './support/teardown';
 import { expectPageTitle } from '../../../e2e/support/ui';
 import { claudeDesktopConfigPath } from '../../web/src/lib/mcp-snippets.js';
 
@@ -294,7 +295,7 @@ test.afterAll(async () => {
   await browser?.close().catch(() => undefined);
   await stopApp();
   if (appLog) keepLog('packaged-app.log', appLog);
-  if (scratch) rmSync(scratch, { recursive: true, force: true });
+  if (scratch) removeScratch(scratch);
   // Closed for real: neither port answers any more.
   const ports = [cdpUrl && `${cdpUrl}/json/version`, appOrigin && `${appOrigin}/api/health`].filter(Boolean);
   for (const url of ports) await expect.poll(() => answers(url), { timeout: 15_000, message: `${url} still answers after the app was closed` }).toBe(false);
