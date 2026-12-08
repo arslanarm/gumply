@@ -25,6 +25,7 @@ import { verifyCommit, verifyHead, verifySnapshot } from "./log.js";
 import { BaseCache, emptyIndex, loadIndex, removeRow, saveIndex, setHead, upsertRow, type IndexRow, type LocalIndexData } from "./local-index.js";
 import { uploadRound, maybeWriteSnapshot } from "./outgoing.js";
 import { resolveNameClashes } from "./names.js";
+import { conflictCopyName } from "./conflict-copy.js";
 import { scanVault, type ScannedFile } from "./scan.js";
 import type { Remote } from "./remote.js";
 import type { VaultStore } from "../../../../server/src/vault-store.js";
@@ -146,7 +147,7 @@ function intentOf(commits: readonly CommitPlaintext[]): CommitIntent {
   return { kind: "edit" };
 }
 
-async function pull(params: LoopParams, index: LocalIndexData, state: SyncState): Promise<{ manifest: Manifest; commits: CommitPlaintext[]; head: StoredHead | null; longAbsent: boolean }> {
+async function pull(params: LoopParams, index: LocalIndexData, state: SyncState): Promise<{ manifest: Manifest; commits: CommitPlaintext[]; head: StoredHead | null; longAbsent: boolean; headUnavailable?: boolean }> {
   const after = index.head?.seq ?? 0;
   try {
     const listed = await params.remote.listCommits(params.vaultId, after, 500);
@@ -183,9 +184,35 @@ async function pull(params: LoopParams, index: LocalIndexData, state: SyncState)
       container: new Uint8Array(Buffer.from(latest.container, "base64")),
     });
     const snapshot = decodeSnapshot(plaintext);
-    const manifest = manifestFromSnapshot(snapshot);
-    const head = snapshot.prev === null ? null : { seq: snapshot.seq, frameHash: snapshot.prev };
-    return { manifest, commits: [], head, longAbsent: true };
+    const base = manifestFromSnapshot(snapshot);
+    // §7.2/M7: the snapshot may be old; pull the commits after it up to the
+    // head before building on it.
+    let commits: CommitPlaintext[] = [];
+    let head: StoredHead | null = snapshot.prev === null ? null : { seq: snapshot.seq, frameHash: snapshot.prev };
+    let headUnavailable = false;
+    try {
+      const listed = await params.remote.listCommits(params.vaultId, snapshot.seq, 500);
+      for (const item of listed.commits) {
+        const frame = new Uint8Array(Buffer.from(item.frame, "base64"));
+        const epoch = frameEpoch(frame);
+        const key = params.keysByEpoch.get(epoch);
+        if (!key) throw new EngineError("unknown_epoch");
+        const plain = await decryptCommit({ vaultKey: key, vaultId: params.vaultId, epoch, seq: item.seq, frame, plaintext: new Uint8Array() });
+        const commit = JSON.parse(Buffer.from(plain).toString("utf8")) as CommitPlaintext;
+        if (commit.v !== 1) throw new EngineError("bad_commit");
+        if (head) await verifyCommit({ seq: item.seq, prev: commit.prev, stored: head });
+        commits.push(commit);
+        head = { seq: item.seq, frameHash: await frameHash(frame) };
+      }
+      if (commits.length === 0 && listed.head > snapshot.seq) headUnavailable = true;
+    } catch (error) {
+      if (error instanceof EngineError && error.code === "unknown_epoch") throw error;
+      // No usable commits beyond the snapshot; never build at snapshot.seq+1
+      // against a higher durable head.
+      if ((error as { status?: number }).status !== 410) headUnavailable = true;
+      else headUnavailable = true;
+    }
+    return { manifest: foldCommits(base, commits), commits, head, longAbsent: true, ...(headUnavailable ? { headUnavailable: true } : {}) };
   }
 }
 
@@ -317,13 +344,43 @@ export class VaultSync {
     const decisions = new Map<string, ReturnType<typeof decide>>();
     const deviceById = new Map<string, string>();
     for (const commit of pulled.commits) for (const change of commit.changes) if ("fileId" in change) deviceById.set(change.fileId, commit.author.deviceName);
+    const port = createVaultStoreSyncPort(params.store);
+    const fold = (path: string) => path.normalize("NFC").toLowerCase();
+    const clashes: Array<{ remote: ManifestEntry; copyPath: string; bytes: Uint8Array }> = [];
+    const clashIds = new Set<string>();
+    for (const remote of manifest.files.values()) {
+      if (rowById.has(remote.fileId) || localById.has(remote.fileId)) continue;
+      const localHit = [...localById].find(([id, entry]) =>
+        !rowById.has(id) && fold(entry.file.path) === fold(remote.path) && entry.file.path !== remote.path && entry.file.hash !== remote.hash,
+      );
+      if (!localHit) continue;
+      const bytes = await readBlob(params.remote, params.vaultId, remote, params.keysByEpoch);
+      const taken: string[] = [];
+      let copyPath = conflictCopyName(localHit[1].file.path, deviceById.get(remote.fileId) ?? "remote", now(), taken);
+      while (await port.exists(copyPath)) {
+        taken.push(copyPath.slice(copyPath.lastIndexOf("/") + 1));
+        copyPath = conflictCopyName(localHit[1].file.path, deviceById.get(remote.fileId) ?? "remote", now(), taken);
+      }
+      await port.writeConflictCopy(copyPath, bytes);
+      clashes.push({ remote, copyPath, bytes });
+      clashIds.add(remote.fileId);
+      index = upsertRow(index, { fileId: remote.fileId, path: copyPath, localPath: copyPath, kind: remote.kind, base: remote.hash, blobId: remote.blobId, epoch: remote.epoch });
+    }
     for (const id of ids) {
+      if (clashIds.has(id)) continue;
       const row = rowById.get(id);
       const local = localById.get(id);
       const remote = manifest.files.get(id);
       const base: BaseVersion | null = row && row.base !== null ? { hash: row.base, path: row.path } : null;
       const localVersion: LocalVersion | null = local ? { hash: local.file.hash, path: local.file.path, kind: local.file.kind } : null;
-      decisions.set(id, decide({ fileId: id, base, local: localVersion, remote: remote ?? null, longAbsent: pulled.longAbsent }));
+      const decided = decide({ fileId: id, base, local: localVersion, remote: remote ?? null, longAbsent: pulled.longAbsent });
+      // §7.2: a long-absent device that cannot prove B is an ancestor of R
+      // always makes a conflict copy when L differs from B.
+      if (pulled.longAbsent && row && row.base !== null && local && remote && local.file.hash !== row.base) {
+        decisions.set(id, [{ action: "conflict-copy", remote }]);
+      } else {
+        decisions.set(id, decided);
+      }
     }
 
     const roundIntent: CommitIntent = index.rows.length === 0 && pulled.head === null && pulled.commits.length === 0 ? { kind: "initial" } : intentOf(pulled.commits);
@@ -372,9 +429,12 @@ export class VaultSync {
       }
     }
 
-    const port = createVaultStoreSyncPort(params.store);
     const baseCache = new BaseCache(join(params.bindingDir, "base"));
     const outgoing: Array<{ change: Change; bytes?: Uint8Array; base: string | null; row?: IndexRow; file?: ScannedFile; byGumply: boolean }> = [];
+    for (const clash of clashes) {
+      outgoing.push({ change: { op: "move", fileId: clash.remote.fileId, path: clash.copyPath }, base: clash.remote.hash, byGumply: true });
+      await baseCache.put(clash.remote.kind, clash.bytes).catch(() => undefined);
+    }
     const notes: SyncNote[] = [];
     const conflictCopies: string[] = [];
     const backups: string[] = [];
@@ -477,11 +537,13 @@ export class VaultSync {
     await saveIndex(indexFile(params.bindingDir), index);
 
     // Names first: rename local files before the POST (§6.3/E6).
-    const existingPaths = new Map([...manifest.files.values()].map((entry) => [entry.path.normalize("NFC").toLowerCase(), entry.fileId]));
+    const existingPaths = new Map([...manifest.files.values()].filter((entry) => !clashIds.has(entry.fileId)).map((entry) => [entry.path.normalize("NFC").toLowerCase(), entry.fileId]));
     const named = resolveNameClashes(outgoing.map((item) => item.change), existingPaths, params.author.deviceName, now());
     for (const rename of named.renamed) await port.move(rename.from, rename.to, "rename");
 
-    let result = named.changes.length
+    let result = pulled.headUnavailable
+      ? { seq: pulled.head?.seq ?? 0, prev: pulled.head?.frameHash ?? null, commits: 0, uploadedBlobs: 0, tooLarge: [] as string[], renamed: [], plaintextBytes: 0 }
+      : named.changes.length
       ? await uploadRound({
           remote: params.remote,
           vaultId: params.vaultId,
