@@ -33,6 +33,23 @@ describe("T1: plan/sync §1 rules", () => {
     expect(entries.some((entry) => entry.source === "sync" && entry.reason === "sync")).toBe(true);
   });
 
+  it("§6.4 an outside delete stays in Trash on every device", async () => {
+    const a = await h.device("A", { "Plan.md": "outside\n" });
+    const b = await h.device("B", { "Plan.md": "outside\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await unlink(join(a.root, "Plan.md"));
+    const first = await a.sync.run();
+    await b.sync.run();
+    expect(first.uploaded).toBe(1);
+    const bTrash = (await tree(b.root)).find((path) => path.startsWith(".trash/") && path.endsWith("Plan.md"))!;
+    expect(await readFile(join(b.root, bTrash), "utf8")).toBe("outside\n");
+    const again = await a.sync.run();
+    expect(again.uploaded).toBe(0);
+    await b.sync.run();
+    expect(await readFile(join(b.root, bTrash), "utf8")).toBe("outside\n");
+  });
+
   it("§1.1 a remote delete lands in .trash/ and logs source sync", async () => {
     const a = await h.device("A", { "Plan.md": "gone\n" });
     const b = await h.device("B", { "Plan.md": "gone\n" });

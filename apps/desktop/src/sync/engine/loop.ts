@@ -691,7 +691,16 @@ export class VaultSync {
     // upload-delete / upload-remove local decisions.
     for (const [id, actions] of decisions) {
       for (const action of actions) {
-        if (action.action === "upload-remove") outgoing.push({ change: { op: "remove", fileId: id }, base: rowById.get(id)?.base ?? null, byGumply: true });
+        if (action.action === "upload-remove") {
+          const row = rowById.get(id);
+          // A phantom Trash row (an outside delete whose bytes never landed
+          // locally) must not become a permanent remove; keep it so a revived
+          // id can still show the came-back note.
+          const onDisk = row ? scanned.some((file) => file.path === row.localPath || file.path === row.path) : false;
+          if (!row || !isTrashPath(row.path) || onDisk) {
+            outgoing.push({ change: { op: "remove", fileId: id }, base: row?.base ?? null, byGumply: true });
+          }
+        }
         if (action.action === "upload-delete") {
           const path = `.trash/${randomBytes(16).toString("hex")}/${action.base.path}`;
           outgoing.push({ change: { op: "move", fileId: id, path }, base: action.base.hash, byGumply: true });
