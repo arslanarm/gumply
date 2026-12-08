@@ -80,6 +80,7 @@ describe("state and nonce", () => {
         state: "the-state",
         nonce: "the-nonce",
         codeChallenge: "the-challenge",
+        resource: "https://sync-api.test",
       }),
     );
     expect(url.origin + url.pathname).toBe("https://auth.example/authorize");
@@ -92,6 +93,7 @@ describe("state and nonce", () => {
     expect(url.searchParams.get("nonce")).toBe("the-nonce");
     expect(url.searchParams.get("code_challenge")).toBe("the-challenge");
     expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(url.searchParams.get("resource")).toBe("https://sync-api.test");
   });
 });
 
@@ -205,10 +207,11 @@ describe("session refresh", () => {
     }) as unknown as typeof fetch;
   }
 
-  function authWith(store: TokenStore, doFetch: typeof fetch): SyncAuth {
+  function authWith(store: TokenStore, doFetch: typeof fetch, resource?: string): SyncAuth {
     return new SyncAuth({
       issuer: ISSUER,
       clientId: "gumply-desktop",
+      ...(resource ? { resource } : {}),
       openExternal: () => undefined,
       store,
       fetch: doFetch,
@@ -341,6 +344,34 @@ describe("session refresh", () => {
     await expect(auth.status()).resolves.toEqual({ signedIn: true, accountId: "account-ada" });
     await expect(auth.getAccessToken()).resolves.toBeNull();
     expect(get()).not.toBeNull();
+  });
+
+  it("sends the RFC 8707 resource indicator on the refresh grant", async () => {
+    let body = "";
+    const { store } = memoryStore(EXPIRED);
+    const doFetch = (async (input: unknown, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : (input as { url: string }).url;
+      if (url.endsWith("/.well-known/openid-configuration")) {
+        return new Response(
+          JSON.stringify({
+            issuer: ISSUER,
+            authorization_endpoint: `${ISSUER}/authorize`,
+            token_endpoint: `${ISSUER}/token`,
+            jwks_uri: `${ISSUER}/jwks`,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      body = typeof init?.body === "string" ? init.body : "";
+      return new Response(JSON.stringify({ access_token: "a2", token_type: "Bearer", expires_in: 3600 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    const auth = authWith(store, doFetch, "https://sync-api.test");
+    await expect(auth.getAccessToken()).resolves.toBe("a2");
+    expect(body).toContain("grant_type=refresh_token");
+    expect(body).toContain(`resource=${encodeURIComponent("https://sync-api.test")}`);
   });
 
   it("shares one refresh between concurrent callers", async () => {

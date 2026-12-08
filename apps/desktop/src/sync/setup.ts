@@ -90,7 +90,7 @@ async function signEd25519(privatePkcs8: Uint8Array, message: Uint8Array): Promi
  * store 32 random bytes for it; a device stored before this field existed
  * falls back to the high-entropy X25519 PKCS#8 bytes as HKDF input.
  */
-async function deviceWrapKey(material: SyncKeyMaterial): Promise<CryptoKey> {
+export async function deriveDeviceWrapKey(material: SyncKeyMaterial): Promise<CryptoKey> {
   const ikmBytes = fromBase64(material.deviceWrapSecret ?? material.devicePrivatePkcs8);
   const ikm = await crypto.subtle.importKey("raw", buf(ikmBytes), "HKDF", false, ["deriveKey"]);
   const info = textEncoder.encode(`gumply-sync/device-wrap/v1\n${material.accountId}\n${material.deviceId}`);
@@ -152,11 +152,24 @@ export class SyncSetup {
 
   async state(): Promise<SyncState> {
     const status = await this.options.auth.status();
-    // The material stores the server account id; the C2 status carries the
-    // OIDC subject, which is a different value. Prefer the material's id.
+    if (!status.signedIn) return this.stateOf(null, null, false);
+    // "ready" must be backed by the server's account id; never fall back to
+    // the OIDC subject, and never trust stored material if me() is unavailable.
+    let serverAccountId: string | null = null;
+    try {
+      serverAccountId = (await this.client.me()).accountId;
+    } catch {
+      serverAccountId = null;
+    }
     const material = await this.options.keys.load();
-    const accountId = material?.accountId ?? (status.signedIn ? status.accountId ?? null : null);
-    return this.stateOf(material, accountId, status.signedIn);
+    if (!material || !serverAccountId || material.accountId !== serverAccountId) {
+      return {
+        phase: "needs-setup",
+        ...(material?.deviceId ? { deviceId: material.deviceId } : {}),
+        ...(material?.deviceName ? { deviceName: material.deviceName } : {}),
+      };
+    }
+    return this.stateOf(material, serverAccountId, true);
   }
 
   async signIn(): Promise<SyncState> {
@@ -398,7 +411,7 @@ export class SyncSetup {
       accountId: material.accountId,
       accountPublicKey: fromBase64(accountKeys.publicKey),
     };
-    const wrappingKey = await deviceWrapKey(material);
+    const wrappingKey = await deriveDeviceWrapKey(material);
     const wrapped = await wrapPrivateKey({
       wrappingKey,
       privateKeyPkcs8: fromBase64(accountKeys.privatePkcs8),
