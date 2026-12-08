@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { computeBlobId } from "@gumply/sync-crypto";
+import { computeBlobId, decryptCommit } from "@gumply/sync-crypto";
 import type { SyncDatabase } from "../../../../sync-api/src/database.js";
 import { migrate } from "../../../../sync-api/src/migrate.js";
 import { startSyncApi, type RunningSyncApi } from "../../../../sync-api/src/start.js";
@@ -107,6 +107,7 @@ describe("outgoing commits against the real API", () => {
       author,
       intent: { kind: "initial" },
       changes: [change, await putChange("f2", "copy.txt", bytes)],
+      existingPaths: new Map(),
       outboxFile: outbox,
       readBlob: async () => bytes,
     });
@@ -133,6 +134,7 @@ describe("outgoing commits against the real API", () => {
       author,
       intent: { kind: "initial" },
       changes,
+      existingPaths: new Map(),
       outboxFile: outbox,
       readBlob: async () => bytes,
       maxCommitBytes: 1_200,
@@ -179,6 +181,7 @@ describe("outgoing commits against the real API", () => {
       author,
       intent: { kind: "initial" },
       changes: [change],
+      existingPaths: new Map(),
       outboxFile: outbox,
       readBlob: async () => bytes,
       sleep: async () => undefined,
@@ -186,6 +189,101 @@ describe("outgoing commits against the real API", () => {
     expect(result.commits).toBe(1);
     const rows = await db.query<{ count: string }>("select count(*)::text as count from vault_commits where vault_id = $1", [vaultId]);
     expect(rows.rows[0]!.count).toBe("1");
+  });
+
+  it("drains a crash-left outbox before committing the new round", async () => {
+    const firstBytes = new TextEncoder().encode("A");
+    const secondBytes = new TextEncoder().encode("B");
+    const changeA = await putChange("f1", "a.txt", firstBytes);
+    const changeB = await putChange("f2", "b.txt", secondBytes);
+    const inner = remote();
+    let crashed = false;
+    const crashOnce = {
+      ...inner,
+      headBlob: inner.headBlob.bind(inner),
+      putBlob: inner.putBlob.bind(inner),
+      listCommits: inner.listCommits.bind(inner),
+      putSnapshot: inner.putSnapshot.bind(inner),
+      latestSnapshot: inner.latestSnapshot.bind(inner),
+      postCommit: async (...args: Parameters<typeof inner.postCommit>) => {
+        const result = await inner.postCommit(...args);
+        if (!crashed) {
+          crashed = true;
+          throw new Error("app crashed after the POST");
+        }
+        return result;
+      },
+    };
+    const common = {
+      vaultId,
+      epoch: 1,
+      vaultKey,
+      author,
+      intent: { kind: "initial" as const },
+      outboxFile: outbox,
+      existingPaths: new Map<string, string>(),
+    };
+    await expect(
+      uploadRound({ ...common, remote: crashOnce, seq: 1, prev: null, changes: [changeA], readBlob: async () => firstBytes }),
+    ).rejects.toThrow(/crashed/);
+    const second = await uploadRound({
+      ...common,
+      remote: remote(),
+      seq: 1,
+      prev: null,
+      changes: [changeB],
+      readBlob: async () => secondBytes,
+    });
+    expect(second.commits).toBe(1);
+    const rows = await db.query<{ seq: string; epoch: number; frame: Buffer }>(
+      "select seq, epoch, frame from vault_commits where vault_id = $1 order by seq",
+      [vaultId],
+    );
+    expect(rows.rows).toHaveLength(2);
+    const paths: string[] = [];
+    for (const row of rows.rows) {
+      const plaintext = await decryptCommit({
+        vaultKey,
+        epoch: row.epoch,
+        vaultId,
+        seq: Number(row.seq),
+        frame: row.frame,
+      });
+      const commit = JSON.parse(Buffer.from(plaintext).toString("utf8")) as { changes: Array<{ path?: string }> };
+      paths.push(...commit.changes.map((change) => change.path ?? ""));
+    }
+    expect(paths).toEqual(["a.txt", "b.txt"]);
+  });
+
+  it("returns the local renames that match the committed paths", async () => {
+    const bytes = new TextEncoder().encode("rename");
+    const change = await putChange("f1", "Plan.md", bytes);
+    const result = await uploadRound({
+      remote: remote(),
+      vaultId,
+      epoch: 1,
+      vaultKey,
+      seq: 1,
+      prev: null,
+      author,
+      intent: { kind: "initial" },
+      changes: [change],
+      outboxFile: outbox,
+      readBlob: async () => bytes,
+      existingPaths: new Map([["plan.md", "other"]]),
+    });
+    expect(result.renamed).toHaveLength(1);
+    const renamedTo = result.renamed[0]!.to;
+    const row = await db.query<{ seq: string; epoch: number; frame: Buffer }>("select seq, epoch, frame from vault_commits where vault_id = $1", [vaultId]);
+    const plaintext = await decryptCommit({
+      vaultKey,
+      epoch: row.rows[0]!.epoch,
+      vaultId,
+      seq: Number(row.rows[0]!.seq),
+      frame: row.rows[0]!.frame,
+    });
+    const commit = JSON.parse(Buffer.from(plaintext).toString("utf8")) as { changes: Array<{ path: string }> };
+    expect(commit.changes[0]!.path).toBe(renamedTo);
   });
 
   it("refuses a stale base and a stale epoch", async () => {
@@ -201,6 +299,7 @@ describe("outgoing commits against the real API", () => {
       author,
       intent: { kind: "initial" } as const,
       changes: [change],
+      existingPaths: new Map(),
       outboxFile: outbox,
       readBlob: async () => bytes,
     };
@@ -240,6 +339,7 @@ describe("outgoing commits against the real API", () => {
       author,
       intent: { kind: "initial" },
       changes: [change],
+      existingPaths: new Map(),
       outboxFile: outbox,
       readBlob: async () => bytes,
       sleep: async () => undefined,
@@ -261,6 +361,7 @@ describe("outgoing commits against the real API", () => {
       author,
       intent: { kind: "initial" },
       changes: [change],
+      existingPaths: new Map(),
       outboxFile: outbox,
       readBlob: async () => bytes,
     });
@@ -300,6 +401,7 @@ describe("outgoing commits against the real API", () => {
       author,
       intent: { kind: "initial" },
       changes: [change],
+      existingPaths: new Map(),
       outboxFile: outbox,
       readBlob: async () => bytes,
       maxBlobBytes: 3,
@@ -317,17 +419,27 @@ describe("names before commit", () => {
     );
     const changes = resolveNameClashes(
       [{ op: "put", fileId: "f1", path: "Plan.md", kind: "page", hash: "0".repeat(64), size: 1, blobId: "b".padEnd(44, "a"), epoch: 1, base: null }],
-      new Set(["plan.md"]),
+      new Map([["plan.md", "other"]]),
       "Laptop",
       now,
     );
-    expect(changes[0]).toMatchObject({ path: "Plan (Gumply sync conflict 2026-01-02 030405 Laptop).md" });
+    expect(changes.changes[0]).toMatchObject({ path: "Plan (Gumply sync conflict 2026-01-02 030405 Laptop).md" });
+    expect(changes.renamed).toEqual([
+      { fileId: "f1", from: "Plan.md", to: "Plan (Gumply sync conflict 2026-01-02 030405 Laptop).md" },
+    ]);
     const reserved = resolveNameClashes(
       [{ op: "put", fileId: "f2", path: "aux.md", kind: "page", hash: "0".repeat(64), size: 1, blobId: "b".padEnd(44, "a"), epoch: 1, base: null }],
-      new Set(),
+      new Map(),
       "Laptop",
       now,
     );
-    expect(reserved[0]).toMatchObject({ path: "aux (Gumply sync conflict 2026-01-02 030405 Laptop).md" });
+    expect(reserved.changes[0]).toMatchObject({ path: "aux (Gumply sync conflict 2026-01-02 030405 Laptop).md" });
+    const own = resolveNameClashes(
+      [{ op: "put", fileId: "f1", path: "Plan.md", kind: "page", hash: "0".repeat(64), size: 1, blobId: "b".padEnd(44, "a"), epoch: 1, base: null }],
+      new Map([["plan.md", "f1"]]),
+      "Laptop",
+      now,
+    );
+    expect(own.changes[0]).toMatchObject({ path: "Plan.md" });
   });
 });

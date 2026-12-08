@@ -1,6 +1,6 @@
 /** One pending commit persisted before its POST (`spec/sync-manifest` §9). */
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 
 export interface OutboxEntry {
@@ -19,7 +19,7 @@ export function newClientCommitId(): string {
   return randomBytes(16).toString("base64url");
 }
 
-export async function loadOutbox(file: string): Promise<OutboxEntry | null> {
+export async function loadOutbox(file: string, log?: (event: string) => void): Promise<OutboxEntry | null> {
   try {
     const raw = JSON.parse(await readFile(file, "utf8")) as Partial<OutboxEntry>;
     if (
@@ -43,6 +43,7 @@ export async function loadOutbox(file: string): Promise<OutboxEntry | null> {
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    log?.("outbox_unreadable");
     return null;
   }
 }
@@ -51,8 +52,16 @@ export async function saveOutbox(file: string, entry: OutboxEntry): Promise<void
   await mkdir(dirname(file), { recursive: true });
   const temp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   try {
-    await writeFile(temp, JSON.stringify(entry), { mode: 0o600 });
+    const handle = await open(temp, "wx", 0o600);
+    try {
+      await handle.writeFile(JSON.stringify(entry));
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     await rename(temp, file);
+    const directory = await open(dirname(file), "r").catch(() => undefined);
+    if (directory) await directory.sync().catch(() => undefined).finally(() => directory.close().catch(() => undefined));
   } catch (error) {
     await unlink(temp).catch(() => undefined);
     throw error;

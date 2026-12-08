@@ -3,10 +3,11 @@
  * The outbox is written before the first POST and retried with the same frame
  * and `clientCommitId`; snapshots compact the log.
  */
+import { computeBlobId, encryptBlob, encryptCommit, encryptSnapshot, frameHash } from "@gumply/sync-crypto";
 import { EngineError, type Change, type CommitIntent, type CommitPlaintext, type Manifest } from "./types.js";
 import { buildCommit, addsBlobs, splitCommitChanges, plaintextBytes, MAX_COMMIT_PLAINTEXT_BYTES } from "./commit.js";
 import { encodeSnapshot, snapshotOf } from "./manifest.js";
-import { resolveNameClashes } from "./names.js";
+import { resolveNameClashes, type Rename } from "./names.js";
 import { newClientCommitId, saveOutbox, loadOutbox, clearOutbox, type OutboxEntry } from "./outbox.js";
 import type { Remote } from "./remote.js";
 
@@ -17,6 +18,7 @@ export const SNAPSHOT_EVERY_BYTES = 4 * 1024 * 1024;
 export interface UploadRoundParams {
   remote: Remote;
   vaultId: string;
+  /** The current vault-key epoch; older blob epochs are re-encrypted on upload. */
   epoch: number;
   vaultKey: Uint8Array;
   seq: number;
@@ -26,12 +28,14 @@ export interface UploadRoundParams {
   changes: readonly Change[];
   outboxFile: string;
   readBlob(change: Extract<Change, { op: "put" }>): Promise<Uint8Array>;
-  existingPaths?: ReadonlySet<string>;
+  /** Folded manifest path -> file id; required so §6.3 cannot be skipped. */
+  existingPaths: ReadonlyMap<string, string>;
   now?: () => Date;
   maxCommitBytes?: number;
   maxBlobBytes?: number;
   sleep?: (ms: number) => Promise<void>;
   retries?: number;
+  log?: (event: string) => void;
 }
 
 export interface UploadRoundResult {
@@ -40,13 +44,9 @@ export interface UploadRoundResult {
   commits: number;
   uploadedBlobs: number;
   tooLarge: string[];
+  /** Local file moves the caller must perform before/after the POST. */
+  renamed: Rename[];
 }
-
-/**
- * `encryptCommit`/`encryptBlob` from `@gumply/sync-crypto`: the caller supplies
- * them so this module never reimplements crypto and stays testable.
- */
-import { encryptCommit, encryptBlob, encryptSnapshot, frameHash } from "@gumply/sync-crypto";
 
 function codeOf(error: unknown): string | null {
   return error instanceof Error && "code" in error ? ((error as { code?: string }).code ?? null) : null;
@@ -62,13 +62,80 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
   const retries = params.retries ?? 3;
   const now = params.now ?? (() => new Date());
   const tooLarge: string[] = [];
+  let seq = params.seq;
+  let prev = params.prev;
 
-  const named = params.existingPaths
-    ? resolveNameClashes(params.changes, params.existingPaths, params.author.deviceName, now())
-    : [...params.changes];
+  const sendEntry = async (entry: OutboxEntry, frame: Uint8Array): Promise<"accepted" | "stale"> => {
+    let attempt = 0;
+    for (;;) {
+      try {
+        await params.remote.postCommit(params.vaultId, {
+          seq: entry.seq,
+          epoch: entry.epoch,
+          clientCommitId: entry.clientCommitId,
+          addsBlobs: entry.blobIds,
+          frame,
+        });
+        return "accepted";
+      } catch (error) {
+        const code = codeOf(error);
+        const status = statusOf(error);
+        if (status === 503 && attempt < retries) {
+          attempt += 1;
+          await sleep(Math.min(5_000, 100 * 2 ** attempt));
+          continue;
+        }
+        if (status === 409 && code === "stale") {
+          await clearOutbox(params.outboxFile);
+          return "stale";
+        }
+        if (status === 410) {
+          await clearOutbox(params.outboxFile);
+          throw new EngineError("pruned");
+        }
+        if (status === 409 && (code === "stale_epoch" || code === "epoch_exhausted")) {
+          await clearOutbox(params.outboxFile);
+          throw new EngineError(code);
+        }
+        throw error;
+      }
+    }
+  };
 
+  // Drain a crash-left outbox first: its old changes must not be replaced by
+  // this round's changes, nor the other way round.
+  const pending = await loadOutbox(params.outboxFile, params.log);
+  if (pending) {
+    const frame = new Uint8Array(Buffer.from(pending.frame, "base64"));
+    const outcome = await sendEntry(pending, frame);
+    if (outcome === "accepted") {
+      seq = pending.seq + 1;
+      prev = await frameHash(frame);
+    }
+  }
+
+  const named = resolveNameClashes(params.changes, params.existingPaths, params.author.deviceName, now());
   const changes: Change[] = [];
-  for (const change of named) {
+
+  const uploadOne = async (change: Extract<Change, { op: "put" }>, bytes: Uint8Array): Promise<Change> => {
+    let current = change;
+    if (await params.remote.headBlob(params.vaultId, current.blobId)) return current;
+    if (current.epoch !== params.epoch) {
+      const blobId = await computeBlobId(params.vaultKey, params.vaultId, bytes);
+      current = { ...current, blobId, epoch: params.epoch };
+    }
+    const container = await encryptBlob({
+      vaultKey: params.vaultKey,
+      epoch: current.epoch,
+      vaultId: params.vaultId,
+      blobId: current.blobId,
+      plaintext: bytes,
+    });
+    await params.remote.putBlob(params.vaultId, current.blobId, current.epoch, container);
+    return current;
+  };
+
+  for (const change of named.changes) {
     if (change.op !== "put") {
       changes.push(change);
       continue;
@@ -78,24 +145,13 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
       tooLarge.push(change.path);
       continue;
     }
-    changes.push(change);
-    if (await params.remote.headBlob(params.vaultId, change.blobId)) continue;
-    const container = await encryptBlob({
-      vaultKey: params.vaultKey,
-      epoch: change.epoch,
-      vaultId: params.vaultId,
-      blobId: change.blobId,
-      plaintext: bytes,
-    });
-    await params.remote.putBlob(params.vaultId, change.blobId, change.epoch, container);
+    changes.push(await uploadOne(change, bytes));
   }
   if (changes.length === 0) {
-    return { seq: params.seq, prev: params.prev, commits: 0, uploadedBlobs: 0, tooLarge };
+    return { seq, prev, commits: 0, uploadedBlobs: 0, tooLarge, renamed: named.renamed };
   }
 
   const parts = splitCommitChanges(changes, maxCommitBytes);
-  let seq = params.seq;
-  let prev = params.prev;
   let uploadedBlobs = 0;
   for (let index = 0; index < parts.length; index += 1) {
     const intent: CommitIntent = { ...params.intent };
@@ -109,30 +165,22 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
       changes: parts[index]!.changes,
     });
     const plaintext = new TextEncoder().encode(JSON.stringify(commit));
-    const pending = await loadOutbox(params.outboxFile);
-    let entry: OutboxEntry;
-    let frame: Uint8Array;
-    if (pending && pending.seq === seq && pending.epoch === params.epoch) {
-      entry = pending;
-      frame = new Uint8Array(Buffer.from(pending.frame, "base64"));
-    } else {
-      frame = await encryptCommit({
-        vaultKey: params.vaultKey,
-        epoch: params.epoch,
-        vaultId: params.vaultId,
-        seq,
-        plaintext,
-      });
-      entry = {
-        seq,
-        epoch: params.epoch,
-        clientCommitId: newClientCommitId(),
-        plaintext: Buffer.from(plaintext).toString("base64"),
-        frame: Buffer.from(frame).toString("base64"),
-        blobIds: addsBlobs(parts[index]!.changes),
-      };
-      await saveOutbox(params.outboxFile, entry);
-    }
+    const frame = await encryptCommit({
+      vaultKey: params.vaultKey,
+      epoch: params.epoch,
+      vaultId: params.vaultId,
+      seq,
+      plaintext,
+    });
+    const entry: OutboxEntry = {
+      seq,
+      epoch: params.epoch,
+      clientCommitId: newClientCommitId(),
+      plaintext: Buffer.from(plaintext).toString("base64"),
+      frame: Buffer.from(frame).toString("base64"),
+      blobIds: addsBlobs(parts[index]!.changes),
+    };
+    await saveOutbox(params.outboxFile, entry);
 
     let attempt = 0;
     for (;;) {
@@ -155,18 +203,18 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
         }
         if (status === 409 && code === "missing_blob" && attempt < retries) {
           attempt += 1;
-          for (const blobId of entry.blobIds) {
-            const change = parts[index]!.changes.find((item) => item.op === "put" && item.blobId === blobId);
-            if (!change || change.op !== "put") continue;
+          for (const change of parts[index]!.changes) {
+            if (change.op !== "put" || !entry.blobIds.includes(change.blobId)) continue;
             const bytes = await params.readBlob(change);
+            if (change.epoch !== params.epoch) throw new EngineError("stale_epoch");
             const container = await encryptBlob({
               vaultKey: params.vaultKey,
               epoch: change.epoch,
               vaultId: params.vaultId,
-              blobId,
+              blobId: change.blobId,
               plaintext: bytes,
             });
-            await params.remote.putBlob(params.vaultId, blobId, change.epoch, container);
+            await params.remote.putBlob(params.vaultId, change.blobId, change.epoch, container);
           }
           continue;
         }
@@ -190,7 +238,7 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
     seq += 1;
     uploadedBlobs += entry.blobIds.length;
   }
-  return { seq, prev, commits: parts.length, uploadedBlobs, tooLarge };
+  return { seq, prev, commits: parts.length, uploadedBlobs, tooLarge, renamed: named.renamed };
 }
 
 export interface SnapshotParamsIn {

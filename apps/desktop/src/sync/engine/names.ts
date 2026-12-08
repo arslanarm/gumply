@@ -43,30 +43,53 @@ export function conflictCopyName(path: string, deviceName: string, now = new Dat
  * commit. A clash is equal after NFC + case folding (against existing paths or
  * another change in this round). Returns the rewritten changes.
  */
+export interface Rename {
+  fileId: string;
+  from: string;
+  to: string;
+}
+
+export interface NamedChanges {
+  changes: Change[];
+  /** Local files E7 (or the E5 port) must move before the POST. */
+  renamed: Rename[];
+}
+
+/**
+ * Rename non-portable or clashing local paths to conflict copies before the
+ * commit. A clash is equal after NFC + case folding with a *different* file id
+ * (against the manifest or another change in this round). Returns the rewritten
+ * changes plus the local moves the caller must perform.
+ */
 export function resolveNameClashes(
   changes: readonly Change[],
-  existingPaths: ReadonlySet<string>,
+  existing: ReadonlyMap<string, string>,
   deviceName: string,
   now = new Date(),
-): Change[] {
-  const used = new Set([...existingPaths].map(fold));
-  return changes.map((change) => {
-    if (change.op !== "put" && change.op !== "move" && change.op !== "dir" && change.op !== "rmdir") return change;
-    let path = change.path;
-    if (change.op === "put" || change.op === "move" || change.op === "dir") {
-      const clash = !isPortablePath(path) || used.has(fold(path));
-      if (clash) {
-        let candidate = conflictCopyName(path, deviceName, now);
-        let n = 2;
-        while (used.has(fold(candidate))) {
-          const dot = candidate.lastIndexOf(".");
-          candidate = dot > 0 ? `${candidate.slice(0, dot)} ${n}${candidate.slice(dot)}` : `${candidate} ${n}`;
-          n += 1;
-        }
-        path = candidate;
+): NamedChanges {
+  const used = new Map(existing);
+  const renamed: Rename[] = [];
+  const output = changes.map((change) => {
+    if (change.op !== "put" && change.op !== "move" && change.op !== "dir") return change;
+    const original = change.path;
+    const ownId = change.op === "dir" ? null : change.fileId;
+    const owner = used.get(fold(original));
+    const clash = !isPortablePath(original) || (owner !== undefined && owner !== ownId);
+    let path = original;
+    if (clash) {
+      let candidate = conflictCopyName(original, deviceName, now);
+      let n = 2;
+      while (used.has(fold(candidate))) {
+        const dot = candidate.lastIndexOf(".");
+        const tagged = dot > 0 ? `${candidate.slice(0, dot)} ${n}${candidate.slice(dot)}` : `${candidate} ${n}`;
+        candidate = tagged;
+        n += 1;
       }
-      used.add(fold(path));
+      path = candidate;
+      if (ownId) renamed.push({ fileId: ownId, from: original, to: path });
     }
+    used.set(fold(path), ownId ?? `folder:${fold(path)}`);
     return { ...change, path };
   });
+  return { changes: output, renamed };
 }
