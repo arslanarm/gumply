@@ -110,7 +110,8 @@ export function SyncVaultSetup() {
     }
   };
 
-  const toolName = detection && detection !== "none" ? `${detection.tool.charAt(0).toUpperCase()}${detection.tool.slice(1)}` : "";
+  const toolNames: Record<string, string> = { syncthing: "Syncthing", dropbox: "Dropbox", icloud: "iCloud", onedrive: "OneDrive", nextcloud: "Nextcloud", yandex: "Yandex Disk" };
+  const toolName = detection && detection !== "none" ? toolNames[detection.tool] ?? detection.tool : "";
   const blocked = detection && detection !== "none" && detection.level === "block";
   const warned = detection && detection !== "none" && detection.level === "warn";
 
