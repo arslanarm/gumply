@@ -21,6 +21,28 @@ describe("W3c host keeper", () => {
     expect(created).toBe(1);
   });
 
+  it("ensure while the launch create is pending gives one host", async () => {
+    let current: { host: FakeHost; accountId: string; hasAccount: boolean } | null = null;
+    let created = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const keeper = createHostKeeper<FakeHost>({
+      current: () => current,
+      create: async (accountId) => {
+        await gate;
+        current = { host: { id: ++created }, accountId, hasAccount: true };
+        return current.host;
+      },
+      close: async () => undefined,
+      clear: () => { current = null; },
+    });
+    const launch = keeper.ensure("a", true);
+    const ready = keeper.ensure("a", true);
+    release();
+    await Promise.all([launch, ready]);
+    expect(created).toBe(1);
+  });
+
   it("replaces a host without the account pair and closes the old one", async () => {
     const closed: number[] = [];
     let current: { host: FakeHost; accountId: string; hasAccount: boolean } | null = { host: { id: 1 }, accountId: "a", hasAccount: false };

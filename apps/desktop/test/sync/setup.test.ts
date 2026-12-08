@@ -2,7 +2,7 @@
  * C3: the first-device setup sequence against a real in-process sync API
  * (PGlite) and the OIDC issuer double, with the safeStorage envelope faked.
  */
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
@@ -32,6 +32,7 @@ import { SyncSetup, type SyncAuthLike } from "../../src/sync/setup.js";
 import { SyncApiClient } from "../../src/sync/client.js";
 import { createEngineHost } from "../../src/sync/engine-host.js";
 import { loadBindings, saveBindings } from "../../src/sync/engine/onboarding.js";
+import { turnedOffVault } from "../../src/sync/turned-off.js";
 import { VaultStore } from "../../../server/src/vault-store.js";
 
 const logger = createLogger({ level: "error", sink: () => undefined });
@@ -192,6 +193,12 @@ describe("first-device setup", () => {
       expect(await readFile(join(secondDir, "Local.md"), "utf8")).toBe("my local text");
       expect(await readFile(join(secondDir, "Same.md"), "utf8")).toBe("local text");
       expect(preview.summary).toContain("1 differ (kept as copies)");
+      const linkBinding = await engine.bindingFor(secondDir);
+      expect(linkBinding).toBeDefined();
+      engine.open(linkBinding!);
+      await engine.run(linkBinding!);
+      expect(await readFile(join(secondDir, "Same.md"), "utf8")).toBe("local text");
+      expect(await readFile(join(secondDir, "Local.md"), "utf8")).toBe("my local text");
 
       const fresh = new SyncKeysStore(join(h.dir, "fresh-keys.json"), fakeSafeStorage(), () => undefined, { allowPlainText: true, platform: "linux" });
       await fresh.save({ ...material, vaultKeys: {} });
@@ -215,6 +222,11 @@ describe("first-device setup", () => {
       await expect(engine.turnOnFolder(vaultDir)).rejects.toMatchObject({ code: "needs_linking" });
       const after = await h.db.query<{ count: number }>("select count(*)::int as count from vaults");
       expect(after.rows[0]!.count).toBe(before.rows[0]!.count);
+
+      const relink = await engine.previewLinkFolder({ root: vaultDir, vaultId: result.binding.vaultId, bindingId: "b4" });
+      await relink.execute();
+      expect(await turnedOffVault(join(h.dir, "sync"), vaultDir)).toBeUndefined();
+      await expect(engine.turnOnFolder(vaultDir)).rejects.not.toMatchObject({ code: "needs_linking" });
 
       const otherVault = join(h.dir, "other-vault");
       const other = await engine.turnOnFolder(otherVault);
