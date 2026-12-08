@@ -37,7 +37,7 @@ class FakeVault implements SyncVaultPort {
   trashes: Array<{ from: string; to: string; fileId: string; source: string }> = [];
   removed: string[] = [];
   copies: Array<{ path: string; bytes: Uint8Array }> = [];
-  backups: Array<{ fileId: string; kind: FileKind; bytes: Uint8Array }> = [];
+  backups: Array<{ path: string; kind: FileKind; bytes: Uint8Array }> = [];
 
   async exists(path: string): Promise<boolean> {
     return this.files.has(path);
@@ -81,8 +81,8 @@ class FakeVault implements SyncVaultPort {
     this.files.set(path, bytes);
   }
 
-  async writeConflictBackup(fileId: string, kind: FileKind, bytes: Uint8Array): Promise<void> {
-    this.backups.push({ fileId, kind, bytes });
+  async writeConflictBackup(path: string, kind: FileKind, bytes: Uint8Array): Promise<void> {
+    this.backups.push({ path, kind, bytes });
   }
 }
 
@@ -200,18 +200,19 @@ describe("apply: conflict copies and backups", () => {
   it("settings/obsidian/ink failure keeps L's exact bytes in .gumply/conflicts and takes R", async () => {
     for (const kind of ["settings", "obsidian", "ink"] as const) {
       const vault = new FakeVault();
+      const path = kind === "settings" ? ".gumply/graph.json" : kind === "obsidian" ? ".obsidian/app.json" : ".gumply/ink/Plan.json";
       const lBytes = B("local");
       const rBytes = B("remote");
-      vault.files.set("x", lBytes);
+      vault.files.set(path, lBytes);
       const result = await applyDecision(
         vault,
-        { action: "merge", remote: entry("x", rBytes, kind) },
-        input({ fileId: "x", local: local("x", lBytes, kind), remoteBytes: rBytes, localBytes: lBytes }),
+        { action: "merge", remote: entry(path, rBytes, kind, "opaque-id") },
+        input({ fileId: "opaque-id", local: local(path, lBytes, kind), remoteBytes: rBytes, localBytes: lBytes }),
       );
       expect(result.recordBase).toBe(true);
-      expect(vault.backups[0]).toMatchObject({ fileId: "x", kind });
+      expect(vault.backups[0]).toMatchObject({ path, kind });
       expect(text(vault.backups[0]!.bytes)).toBe("local");
-      expect(text(vault.files.get("x")!)).toBe("remote");
+      expect(text(vault.files.get(path)!)).toBe("remote");
     }
   });
 

@@ -178,7 +178,7 @@ describe("apply against a real VaultStore", () => {
     const { dir, store } = await vaultWith({});
     const port = createVaultStoreSyncPort(store);
     const bytes = B("local settings\n");
-    await port.writeConflictBackup("graph.json", "settings", bytes, new Date("2026-12-08T04:30:05Z"));
+    await port.writeConflictBackup(".gumply/graph.json", "settings", bytes, new Date("2026-12-08T04:30:05Z"));
     const files = await readdir(join(dir, ".gumply/conflicts"));
     expect(files).toHaveLength(1);
     expect(files[0]).toMatch(/^graph-json-\d+\.json$/);

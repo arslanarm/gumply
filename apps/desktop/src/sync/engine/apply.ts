@@ -49,8 +49,8 @@ export interface SyncVaultPort {
   remove(path: string): Promise<void>;
   /** Write a conflict copy's bytes; it gets no History. */
   writeConflictCopy(path: string, bytes: Uint8Array): Promise<void>;
-  /** `.gumply/conflicts/` with the store's existing naming. */
-  writeConflictBackup(fileId: string, kind: FileKind, bytes: Uint8Array, now: Date): Promise<void>;
+  /** `.gumply/conflicts/` with the store's existing naming, from the file's path. */
+  writeConflictBackup(path: string, kind: FileKind, bytes: Uint8Array, now: Date): Promise<void>;
 }
 
 export interface ApplyInput {
@@ -166,7 +166,7 @@ export async function applyDecision(
       // .gumply/conflicts/ and take R; page, board and base get a copy of R.
       if (decision.remote.kind === "settings" || decision.remote.kind === "ink" || decision.remote.kind === "obsidian") {
         if (input.local && input.localBytes) {
-          await vault.writeConflictBackup(decision.remote.fileId, decision.remote.kind, input.localBytes, now);
+          await vault.writeConflictBackup(decision.remote.path, decision.remote.kind, input.localBytes, now);
         }
         return writeIncoming(vault, decision.remote.path, bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
       }
@@ -181,7 +181,7 @@ export async function applyDecision(
 
     case "remote-wins-keep-local": {
       if (input.local && input.localBytes) {
-        await vault.writeConflictBackup(decision.remote.fileId, decision.remote.kind, input.localBytes, now);
+        await vault.writeConflictBackup(decision.remote.path, decision.remote.kind, input.localBytes, now);
       }
       return writeIncoming(vault, decision.remote.path, bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
     }

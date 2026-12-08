@@ -8019,8 +8019,8 @@ export class VaultStore {
     return this.enqueue(() => this.syncWriteConflictCopyNow(relPath, bytes));
   }
 
-  syncWriteConflictBackup(fileId: string, kind: string, bytes: Uint8Array, now = new Date()): Promise<void> {
-    return this.enqueue(() => this.syncWriteConflictBackupNow(fileId, kind, bytes, now));
+  syncWriteConflictBackup(path: string, kind: string, bytes: Uint8Array, now = new Date()): Promise<void> {
+    return this.enqueue(() => this.syncWriteConflictBackupNow(path, kind, bytes, now));
   }
 
   private syncRecordAt(filePath: string): PageRecord | undefined {
@@ -8172,13 +8172,15 @@ export class VaultStore {
   }
 
   /** `.gumply/conflicts/` with the store's existing naming (#reynggre). */
-  private async syncWriteConflictBackupNow(fileId: string, kind: string, bytes: Uint8Array, now = new Date()): Promise<void> {
+  private async syncWriteConflictBackupNow(relPath: string, kind: string, bytes: Uint8Array, now = new Date()): Promise<void> {
     const pageKind: PageKind = kind === "board" ? "whiteboard" : kind === "base" ? "base" : "page";
     const dir = join(this.root, ".gumply", "conflicts");
     await mkdir(dir, { recursive: true });
     const ownsExtension = kind === "page" || kind === "board" || kind === "base";
-    const extension = ownsExtension ? "" : (/\.([A-Za-z0-9]+)$/.exec(fileId)?.[0] ?? "");
-    const stem = conflictBackupName(fileId, pageKind, now.getTime()).replace(/\.md$/, "");
+    const base = relPath.slice(relPath.lastIndexOf("/") + 1);
+    const idForName = ownsExtension && kind === "page" && base.endsWith(".md") ? base.slice(0, -3) : base;
+    const extension = ownsExtension ? "" : (/\.([A-Za-z0-9]+)$/.exec(base)?.[0] ?? "");
+    const stem = conflictBackupName(idForName, pageKind, now.getTime()).replace(/\.md$/, "");
     let file = join(dir, `${stem}${extension}`);
     for (let attempt = 2; existsSync(file); attempt += 1) file = join(dir, `${stem}-${attempt}${extension}`);
     await writeAtomic(file, Buffer.from(bytes));
