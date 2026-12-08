@@ -5,7 +5,7 @@ export async function closeWithBound(close: () => Promise<void>, log: (code: str
     close().catch(() => undefined),
     new Promise<void>((resolve) => {
       timer = setTimeout(() => {
-        log("sync-host: close timed out after 5000 ms");
+        log(`sync-host: close timed out after ${ms} ms`);
         resolve();
       }, ms);
     }),

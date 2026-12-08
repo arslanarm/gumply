@@ -47,13 +47,13 @@ import { SafeStorageTokenStore } from "./sync-token-store.js";
 import { SyncKeysStore } from "./sync/keys-store.js";
 import { SyncSetup } from "./sync/setup.js";
 import { createEngineHost, type SyncEngineHost } from "./sync/engine-host.js";
-import { VaultStore } from "../../server/src/vault-store.js";
 import { closeAfterSettle } from "./sync/quit.js";
 import { createC3Handlers } from "./sync/bridge-handlers.js";
 import { createLinkHandlers } from "./sync/link-handlers.js";
 import { createSyncPorts } from "./sync/ports-impl.js";
 import { startLinkEvents } from "./sync/link-events.js";
-import type { SyncState } from "./sync/types.js";
+import type { SyncEvent } from "./sync/types.js";
+import { openVaultStore } from "./sync/open-vault-store.js";
 
 /**
  * Launch phases with the process's age in ms (#tcw8r7vc), kept for the
@@ -427,6 +427,7 @@ async function openVault(path: string): Promise<void> {
   // including on a vault switch. A switch that fails to start names the old
   // (closed) vault again, as before.
   const previousVaultPath = vaultPath;
+  if (syncHost && previousVaultPath) await closeSyncHost().catch(() => undefined);
   vaultPath = target;
   server = await startGumplyServer({
     vaultPath: target,
@@ -478,6 +479,7 @@ async function openVault(path: string): Promise<void> {
   } finally {
     nativeTheme.themeSource = "system";
   }
+  void runSyncHostForOpenVault();
 }
 
 /**
@@ -773,6 +775,7 @@ function navigationScheme(target: string): string {
  */
 let desktopSync: SyncSetup | null = null;
 let syncHost: SyncEngineHost | null = null;
+let syncHostReady: Promise<void> | null = null;
 
 function setUpSyncAuth(): void {
   if (!isDev || process.env.GUMPLY_SYNC_DEV !== "1") return;
@@ -828,29 +831,32 @@ function setUpSyncAuth(): void {
 }
 
 /** W3: run the approved engine for the vault open in the window. */
-function startSyncHost(publish: (state: SyncState) => void): void {
-  if (!desktopSync || !vaultPath) return;
+function startSyncHost(publish: (state: SyncEvent) => void): void {
+  if (!desktopSync) return;
   const setup = desktopSync;
-  const root = vaultPath;
-  const store = server?.store ?? new VaultStore(root);
-  void (async () => {
+  syncHostReady = (async () => {
     const material = await setup.keys.load();
     if (!material) return;
-    const host = createEngineHost({
+    syncHost = createEngineHost({
       setup,
       keys: setup.keys,
-      storeFor: (folder) => (folder === root ? store : new VaultStore(folder)),
+      storeFor: openVaultStore(() => server, () => vaultPath),
       author: { account: material.accountId, device: material.deviceId, deviceName: material.deviceName },
       accountId: material.accountId,
       syncDir: join(app.getPath("userData"), "sync"),
       isOpen: (folder) => folder === vaultPath,
-      onState: (state) => publish({ kind: "vault", ...state } as unknown as SyncState),
+      onState: (state) => publish({ kind: "vault", ...state }),
     });
-    syncHost = host;
-    const binding = await host.bindingFor(root);
-    if (!binding || binding.accountId !== material.accountId) return;
-    await host.run(binding);
   })().catch((error: unknown) => logLine(`sync-host: ${errorTag(error)}`));
+}
+
+/** W2's vault-open trigger: one round for the now-open bound vault. */
+async function runSyncHostForOpenVault(): Promise<void> {
+  await syncHostReady;
+  if (!syncHost || !vaultPath) return;
+  const binding = await syncHost.bindingFor(vaultPath).catch(() => undefined);
+  if (!binding) return;
+  await syncHost.run(binding).catch((error: unknown) => logLine(`sync-host: ${errorTag(error)}`));
 }
 
 async function closeSyncHost(): Promise<void> {
@@ -864,7 +870,7 @@ async function closeSyncHost(): Promise<void> {
 /** C5: the dev-only sync bridge. Handlers are filled by C5/C3; the core is always safe. */
 function setUpSyncBridge(): void {
   if (!isDev || process.env.GUMPLY_SYNC_DEV !== "1") return;
-  const publish = (state: SyncState): void => {
+  const publish = (state: SyncEvent): void => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     // Never push to a window that navigated away from the app origin.
     const origin = server ? new URL(server.url).origin : null;
@@ -879,7 +885,7 @@ function setUpSyncBridge(): void {
   const linkHandlers = desktopSync
     ? createLinkHandlers({
         ports: createSyncPorts(desktopSync),
-        onState: (state) => publish({ kind: "link", ...state } as unknown as SyncState),
+        onState: (state) => publish({ kind: "link", ...state } as unknown as SyncEvent),
       })
     : null;
   let linkEvents: { stop(): void } | null = null;
