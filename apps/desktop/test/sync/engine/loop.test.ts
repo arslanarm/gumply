@@ -271,7 +271,7 @@ describe("E7 two-device outcomes", () => {
     expect(outcome.conflictCopies.some((path) => path.includes("Gumply sync conflict"))).toBe(true);
   });
 
-  it("keeps B's edit and returns the came-back note when A deleted the page", async () => {
+  it("keeps B's edit, gives no note on B, and returns it to A after A's Trash delete", async () => {
     const a = await device("A", { "Plan.md": "base\n" });
     const b = await device("B", { "Plan.md": "base\n" });
     await a.sync.run();
@@ -279,9 +279,12 @@ describe("E7 two-device outcomes", () => {
     await writeFile(join(b.root, "Plan.md"), "edited on B\n");
     await (await import("node:fs/promises")).rm(join(a.root, "Plan.md"));
     await a.sync.run();
-    const outcome = await b.sync.run();
+    const bOut = await b.sync.run();
     expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("edited on B\n");
-    expect(outcome.notes.some((note) => note.kind === "came-back")).toBe(true);
+    expect(bOut.notes.some((note) => note.kind === "came-back")).toBe(false);
+    const aOut = await a.sync.run();
+    expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe("edited on B\n");
+    expect(aOut.notes.some((note) => note.kind === "came-back")).toBe(true);
   });
 
   it("a failed upload after a conflict copy does not write a second copy", async () => {

@@ -213,6 +213,10 @@ async function pull(params: LoopParams, index: LocalIndexData, state: SyncState)
         const plaintext = await decryptCommit({ vaultKey, vaultId: params.vaultId, epoch, seq: item.seq, frame, plaintext: new Uint8Array() });
         const commit = JSON.parse(Buffer.from(plaintext).toString("utf8")) as CommitPlaintext;
         if (commit.v !== 1) throw new EngineError("bad_commit");
+        for (const change of commit.changes) {
+          if (change.op !== "put" || change.revives === undefined) continue;
+          if (typeof change.revives !== "string" || change.revives === change.fileId) throw new EngineError("bad_commit");
+        }
         await verifyCommit({ seq: item.seq, prev: commit.prev, stored: head });
         commits.push(commit);
         head = { seq: item.seq, frameHash: await frameHash(frame) };
@@ -254,6 +258,10 @@ async function pull(params: LoopParams, index: LocalIndexData, state: SyncState)
         const plain = await decryptCommit({ vaultKey: key, vaultId: params.vaultId, epoch, seq: item.seq, frame, plaintext: new Uint8Array() });
         const commit = JSON.parse(Buffer.from(plain).toString("utf8")) as CommitPlaintext;
         if (commit.v !== 1) throw new EngineError("bad_commit");
+        for (const change of commit.changes) {
+          if (change.op !== "put" || change.revives === undefined) continue;
+          if (typeof change.revives !== "string" || change.revives === change.fileId) throw new EngineError("bad_commit");
+        }
         if (head) await verifyCommit({ seq: item.seq, prev: commit.prev, stored: head });
         commits.push(commit);
         head = { seq: item.seq, frameHash: await frameHash(frame) };
@@ -370,6 +378,14 @@ export class VaultSync {
     const pulled = await pull(params, index, state);
     if (pulled.head) index = setHead(index, pulled.head);
     const manifest = pulled.manifest;
+    const revives = new Map<string, { oldId: string; device: string }>();
+    for (const commit of pulled.commits) {
+      for (const change of commit.changes) {
+        if (change.op === "put" && typeof change.revives === "string") {
+          revives.set(change.fileId, { oldId: change.revives, device: commit.author.deviceName });
+        }
+      }
+    }
     const cache = new Map<string, ScanCacheEntry>();
     for (const row of index.rows) {
       if (row.scanHash !== undefined && row.scanMtimeMs !== undefined && row.scanCtimeMs !== undefined && row.scanIno !== undefined && row.scanSize !== undefined && row.scanAt !== undefined) {
@@ -596,6 +612,15 @@ export class VaultSync {
         });
         if (result.recordBase || result.wrote || result.trash || result.conflictCopy) applied += 1;
         if (result.note) notes.push(result.note);
+        if (action.action === "download" && remote) {
+          const revived = revives.get(id);
+          if (revived) {
+            const oldRow = rowById.get(revived.oldId);
+            if (oldRow?.path.startsWith(".trash/")) {
+              notes.push({ kind: "came-back", fileId: id, path: remote.path, device: revived.device });
+            }
+          }
+        }
         if (result.conflictCopy) conflictCopies.push(result.conflictCopy);
         if (result.backup) backups.push(result.backup);
         if (remote && (result.recordBase || result.wrote || result.trash || result.conflictCopy)) {
@@ -633,7 +658,8 @@ export class VaultSync {
         if (action.action === "keep-local-new-id" && localFile) {
           const bytes = await bytesOf(params, localFile);
           if (bytes === null) continue;
-          outgoing.push({ change: await putChange(params, localFile, newFileId(), null), bytes, base: null, file: localFile, byGumply: true });
+          const change = await putChange(params, localFile, newFileId(), null);
+          outgoing.push({ change: { ...change, revives: id }, bytes, base: null, file: localFile, byGumply: true });
         }
       }
       if (!local || !localFileNeedsUpload(actions)) continue;

@@ -229,12 +229,9 @@ export async function applyDecision(
     }
 
     case "keep-local-new-id": {
-      const local = decision.local;
-      const edited = input.base !== undefined && input.base !== null && local.hash !== input.base.hash;
-      return {
-        recordBase: false,
-        ...(edited ? { note: { kind: "came-back" as const, fileId: input.fileId, path: local.path, device } } : {}),
-      };
+      // The keeper's file never left, so the "came back from Trash" note
+      // belongs to the deleting device (E7d, spec §7.1).
+      return { recordBase: false };
     }
 
     case "upload":
