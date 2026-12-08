@@ -290,7 +290,10 @@ describe("E7 two-device outcomes", () => {
       seq: latest!.seq,
       container: new Uint8Array(Buffer.from(latest!.container, "base64")),
     });
-    expect(decodeSnapshot(plain).files.map((file) => file.path)).toEqual(["Plan.md"]);
+    const files = decodeSnapshot(plain).files;
+    expect(files.map((file) => file.path)).toEqual(["Plan.md"]);
+    const live = await db.query<{ live_blobs: string[] }>("select live_blobs from vault_snapshots where seq = $1", [latest!.seq]);
+    expect(live.rows[0]!.live_blobs).toEqual([files[0]!.blobId]);
   });
 
   it("delivers A's rename to B", async () => {
@@ -365,7 +368,6 @@ describe("E7 long absence", () => {
     const { computeBlobId, encryptBlob, encryptSnapshot } = await import("@gumply/sync-crypto");
     const { snapshotOf, encodeSnapshot } = await import("../../../src/sync/engine/manifest.js");
     const { emptyIndex, saveIndex, upsertRow } = await import("../../../src/sync/engine/local-index.js");
-    const { SyncApiError } = await import("../../../src/sync/client.js");
     const { createHash } = await import("node:crypto");
     const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -401,12 +403,18 @@ describe("E7 long absence", () => {
     await saveIndex(join(dir, "L", "appdata", "index.json"), index);
 
     const blobs = new Map([same, clean, edited].map((item) => [item.blobId, item.container]));
+    let firstList = true;
     const fake: Remote = {
       headBlob: async () => true,
       putBlob: async () => undefined,
       postCommit: async () => ({ seq: 0 }),
       listCommits: async () => {
-        throw new SyncApiError(410, "pruned");
+        if (firstList) {
+          firstList = false;
+          const { SyncApiError } = await import("../../../src/sync/client.js");
+          throw new SyncApiError(410, "pruned");
+        }
+        return { commits: [], head: 10 };
       },
       putSnapshot: async () => undefined,
       latestSnapshot: async () => ({ seq: 10, epoch: 1, container: Buffer.from(container).toString("base64") }),
@@ -442,9 +450,15 @@ describe("E7 name clashes", () => {
     const b = await device("B", { "Plan.md": "from B\n" });
     await a.sync.run();
     await b.sync.run();
-    const names = await (await import("node:fs/promises")).readdir(b.root);
-    expect(names.filter((name) => name.includes("Gumply sync conflict"))).toHaveLength(1);
-    const index = JSON.parse(await readFile(join(dir, "B", "appdata", "index.json"), "utf8")) as { rows: unknown[] };
-    expect(index.rows).toHaveLength(2);
+    await a.sync.run();
+    for (const device of [a, b]) {
+      expect(await readFile(join(device.root, "Plan.md"), "utf8")).toBe("from A\n");
+      const names = await (await import("node:fs/promises")).readdir(device.root);
+      const copies = names.filter((name) => name.includes("Gumply sync conflict"));
+      expect(copies).toHaveLength(1);
+      expect(await readFile(join(device.root, copies[0]!), "utf8")).toBe("from B\n");
+      const index = JSON.parse(await readFile(join(device.binding, "index.json"), "utf8")) as { rows: unknown[] };
+      expect(index.rows).toHaveLength(2);
+    }
   });
 });

@@ -147,7 +147,7 @@ function intentOf(commits: readonly CommitPlaintext[]): CommitIntent {
   return { kind: "edit" };
 }
 
-async function pull(params: LoopParams, index: LocalIndexData, state: SyncState): Promise<{ manifest: Manifest; commits: CommitPlaintext[]; head: StoredHead | null; longAbsent: boolean; headUnavailable?: boolean }> {
+async function pull(params: LoopParams, index: LocalIndexData, state: SyncState): Promise<{ manifest: Manifest; commits: CommitPlaintext[]; head: StoredHead | null; longAbsent: boolean }> {
   const after = index.head?.seq ?? 0;
   try {
     const commits: CommitPlaintext[] = [];
@@ -195,8 +195,6 @@ async function pull(params: LoopParams, index: LocalIndexData, state: SyncState)
     let commits: CommitPlaintext[] = [];
     let head: StoredHead | null = snapshot.prev === null ? null : { seq: snapshot.seq, frameHash: snapshot.prev };
     let cursor = snapshot.seq;
-    let headUnavailable = false;
-    try {
     for (;;) {
       const listed = await params.remote.listCommits(params.vaultId, cursor, 500);
       for (const item of listed.commits) {
@@ -215,11 +213,7 @@ async function pull(params: LoopParams, index: LocalIndexData, state: SyncState)
       if (cursor >= listed.head) break;
       if (listed.commits.length === 0) throw new EngineError("pruned_gap");
     }
-    } catch (error) {
-      if (!(error instanceof Error && (error as { status?: number }).status === 410)) throw error;
-      headUnavailable = true;
-    }
-    return { manifest: foldCommits(base, commits), commits, head, longAbsent: true, ...(headUnavailable ? { headUnavailable: true } : {}) };
+    return { manifest: foldCommits(base, commits), commits, head, longAbsent: true };
   }
 }
 
@@ -353,12 +347,13 @@ export class VaultSync {
     for (const commit of pulled.commits) for (const change of commit.changes) if ("fileId" in change) deviceById.set(change.fileId, commit.author.deviceName);
     const port = createVaultStoreSyncPort(params.store);
     const fold = (path: string) => path.normalize("NFC").toLowerCase();
-    // §6.3: when a new remote file clashes with a local spelling, rename the
-    // LOCAL file first, then let the remote download at its own path.
+    // §6.3: a new remote file at the local spelling is a name clash; the local
+    // file is renamed first (after the brake), then R downloads at its path.
+    const clashMoves: Array<{ localId: string; localEntry: { file: ScannedFile; row?: IndexRow }; copyPath: string }> = [];
     for (const remote of manifest.files.values()) {
       if (rowById.has(remote.fileId) || localById.has(remote.fileId)) continue;
       const localHit = [...localById].find(([id, entry]) =>
-        !rowById.has(id) && fold(entry.file.path) === fold(remote.path) && entry.file.path !== remote.path && entry.file.hash !== remote.hash,
+        !rowById.has(id) && fold(entry.file.path) === fold(remote.path) && entry.file.hash !== remote.hash,
       );
       if (!localHit) continue;
       const [localId, localEntry] = localHit;
@@ -368,8 +363,7 @@ export class VaultSync {
         taken.push(copyPath.slice(copyPath.lastIndexOf("/") + 1));
         copyPath = conflictCopyName(localEntry.file.path, params.author.deviceName, now(), taken);
       }
-      await port.move(localEntry.file.path, copyPath, "rename");
-      localById.set(localId, { ...localEntry, file: { ...localEntry.file, path: copyPath } });
+      clashMoves.push({ localId, localEntry, copyPath });
     }
     for (const id of ids) {
       const row = rowById.get(id);
@@ -431,6 +425,13 @@ export class VaultSync {
         await saveState(params.bindingDir, state);
         return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: scan.tooLarge, uploaded: 0, seq: pulled.head?.seq ?? 0, longAbsent: pulled.longAbsent, pending: (state as { pending?: never }).pending, paused: false, drained: false };
       }
+    }
+
+    // §8: nothing of a tripped round is applied, so the local renames happen
+    // only now, after the brake check and before any write.
+    for (const move of clashMoves) {
+      await port.move(move.localEntry.file.path, move.copyPath, "rename");
+      localById.set(move.localId, { ...move.localEntry, file: { ...move.localEntry.file, path: move.copyPath } });
     }
 
     const baseCache = new BaseCache(join(params.bindingDir, "base"));
@@ -541,9 +542,7 @@ export class VaultSync {
     const named = resolveNameClashes(outgoing.map((item) => item.change), existingPaths, params.author.deviceName, now());
     for (const rename of named.renamed) await port.move(rename.from, rename.to, "rename");
 
-    let result = pulled.headUnavailable
-      ? { seq: pulled.head?.seq ?? 0, prev: pulled.head?.frameHash ?? null, commits: 0, uploadedBlobs: 0, tooLarge: [] as string[], renamed: [], plaintextBytes: 0, committedChanges: [] as Change[] }
-      : named.changes.length
+    let result = named.changes.length
       ? await uploadRound({
           remote: params.remote,
           vaultId: params.vaultId,
