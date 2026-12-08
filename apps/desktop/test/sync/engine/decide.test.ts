@@ -12,67 +12,101 @@ const remote = (hash: string, path = "A.md"): ManifestEntry => ({
   epoch: 1,
 });
 const local = (hash: string, path = "A.md") => ({ hash, path, kind: "page" as const });
+const base = (hash: string, path = "A.md") => ({ hash, path });
 
 describe("per-file decisions", () => {
-  it("covers the §7.1 rows", () => {
-    expect(decide({ fileId: "f1", base: "b", local: local("b"), remote: remote("b") })).toEqual({ action: "none" });
-    expect(decide({ fileId: "f1", base: "b", local: local("l"), remote: remote("b") })).toEqual({
-      action: "upload",
-      base: "b",
-    });
-    expect(decide({ fileId: "f1", base: "b", local: local("b"), remote: remote("r") })).toEqual({
-      action: "fast-forward",
-      remote: remote("r"),
-    });
-    expect(decide({ fileId: "f1", base: "b", local: local("x"), remote: remote("x") })).toEqual({ action: "record-base" });
-    expect(decide({ fileId: "f1", base: "b", local: local("l"), remote: remote("r") })).toEqual({
-      action: "merge",
-      remote: remote("r"),
-    });
-    expect(decide({ fileId: "f1", base: "b", local: null, remote: remote("b") })).toEqual({
-      action: "upload-delete",
-      base: "b",
-    });
-    expect(decide({ fileId: "f1", base: "b", local: null, remote: remote("r") })).toEqual({
-      action: "restore-remote",
-      remote: remote("r"),
-    });
-    expect(decide({ fileId: "f1", base: "b", local: local("b"), remote: null })).toEqual({
-      action: "apply-delete",
-      remote: null,
-    });
-    expect(decide({ fileId: "f1", base: "b", local: local("l"), remote: null })).toEqual({
-      action: "keep-local-new-id",
-      local: local("l"),
-    });
-    expect(decide({ fileId: "f1", base: null, local: null, remote: null })).toEqual({ action: "none" });
+  it("covers the byte-change rows", () => {
+    expect(decide({ fileId: "f1", base: base("b"), local: local("b"), remote: remote("b") })).toEqual([]);
+    expect(decide({ fileId: "f1", base: base("b"), local: local("l"), remote: remote("b") })).toEqual([
+      { action: "upload", base: "b" },
+    ]);
+    expect(decide({ fileId: "f1", base: base("b"), local: local("b"), remote: remote("r") })).toEqual([
+      { action: "fast-forward", remote: remote("r") },
+    ]);
+    expect(decide({ fileId: "f1", base: base("b"), local: local("x"), remote: remote("x") })).toEqual([
+      { action: "record-base" },
+    ]);
+    expect(decide({ fileId: "f1", base: base("b"), local: local("l"), remote: remote("r") })).toEqual([
+      { action: "merge", remote: remote("r") },
+    ]);
+    expect(decide({ fileId: "f1", base: base("b"), local: local("l"), remote: remote("r"), longAbsent: true })).toEqual([
+      { action: "conflict-copy", remote: remote("r") },
+    ]);
   });
 
-  it("moves when both changed to the same bytes but different paths", () => {
-    expect(decide({ fileId: "f1", base: "b", local: local("x", "B.md"), remote: remote("x", "C.md") })).toEqual({
-      action: "move-to-remote",
-      remote: remote("x", "C.md"),
-    });
+  it("treats kills for kind file as a conflict copy, not a merge", () => {
+    expect(
+      decide({
+        fileId: "f1",
+        base: base("b"),
+        local: { hash: "l", path: "A.md", kind: "file" },
+        remote: { ...remote("r"), kind: "file" },
+      }),
+    ).toEqual([{ action: "conflict-copy", remote: { ...remote("r"), kind: "file" } }]);
   });
 
-  it("never merges on a long absence: L != B becomes a copy", () => {
-    expect(decide({ fileId: "f1", base: "b", local: local("l"), remote: remote("r"), longAbsent: true })).toEqual({
-      action: "conflict-copy",
-      remote: remote("r"),
-    });
-    expect(decide({ fileId: "f1", base: "b", local: local("b"), remote: remote("r"), longAbsent: true })).toEqual({
-      action: "fast-forward",
-      remote: remote("r"),
-    });
+  it("handles renames and deletes by path, not only bytes", () => {
+    // Remote rename.
+    expect(decide({ fileId: "f1", base: base("b"), local: local("b"), remote: remote("b", "B.md") })).toEqual([
+      { action: "apply-move", remote: remote("b", "B.md") },
+    ]);
+    // Local rename.
+    expect(decide({ fileId: "f1", base: base("b"), local: local("b", "B.md"), remote: remote("b") })).toEqual([
+      { action: "upload-move", base: base("b"), path: "B.md" },
+    ]);
+    // Both renamed differently: the server's order wins.
+    expect(decide({ fileId: "f1", base: base("b"), local: local("b", "L.md"), remote: remote("b", "R.md") })).toEqual([
+      { action: "move-to-remote", remote: remote("b", "R.md") },
+    ]);
+  });
+
+  it("treats a move into .trash as a delete", () => {
+    const trashed = remote("b", ".trash/t1/A.md");
+    // Remote delete, no local edit: apply the move (into trash).
+    expect(decide({ fileId: "f1", base: base("b"), local: local("b"), remote: trashed })).toEqual([
+      { action: "apply-move", remote: trashed },
+    ]);
+    // Remote delete, local edit: edit beats delete.
+    expect(decide({ fileId: "f1", base: base("b"), local: local("l"), remote: trashed })).toEqual([
+      { action: "keep-local-new-id", local: local("l") },
+    ]);
+    // Local delete into trash: upload the move.
+    expect(decide({ fileId: "f1", base: base("b"), local: local("b", ".trash/t2/A.md"), remote: remote("b") })).toEqual([
+      { action: "upload-move", base: base("b"), path: ".trash/t2/A.md" },
+    ]);
+  });
+
+  it("combines an edit with a rename on the other side", () => {
+    expect(decide({ fileId: "f1", base: base("b"), local: local("l"), remote: remote("b", "B.md") })).toEqual([
+      { action: "upload", base: "b", path: "B.md" },
+    ]);
+  });
+
+  it("distinguishes new files from edit beats delete", () => {
+    // New local file, never synced: upload, no note.
+    expect(decide({ fileId: "f1", base: null, local: local("l"), remote: null })).toEqual([
+      { action: "upload", base: null },
+    ]);
+    // New remote file, never synced: download, no note.
+    expect(decide({ fileId: "f1", base: null, local: null, remote: remote("r") })).toEqual([
+      { action: "download", remote: remote("r") },
+    ]);
+    // A real edit beats delete still comes back from Trash.
+    expect(decide({ fileId: "f1", base: base("b"), local: local("l"), remote: null })).toEqual([
+      { action: "keep-local-new-id", local: local("l") },
+    ]);
+    // A local delete pending upload.
+    expect(decide({ fileId: "f1", base: base("b"), local: null, remote: remote("b") })).toEqual([
+      { action: "upload-delete", base: base("b") },
+    ]);
+    // A remote edit beats a local delete.
+    expect(decide({ fileId: "f1", base: base("b"), local: null, remote: remote("r") })).toEqual([
+      { action: "restore-remote", remote: remote("r") },
+    ]);
   });
 
   it("decides same-path new file ids by hash", () => {
     expect(decideSamePathNewFile("x", "x")).toBe("adopt-remote-id");
     expect(decideSamePathNewFile("x", "y")).toBe("conflict-copy");
-  });
-
-  it("uses only hashes: no time input exists", () => {
-    const base = { fileId: "f1", base: "b", local: local("l"), remote: remote("r") };
-    expect(decide(base)).toEqual(decide({ ...base }));
   });
 });

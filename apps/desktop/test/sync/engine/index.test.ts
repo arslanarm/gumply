@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -25,6 +25,12 @@ describe("local index and base cache", () => {
       expect(loaded.rows[0]).toMatchObject({ path: "Café.md", localPath: "Cafe\u0301.md", base: "h1" });
       expect(await readFile(file, "utf8")).toContain("\"v\":1");
       expect(await loadIndex(join(dir, "missing"))).toEqual(emptyIndex());
+
+      // ±1-day mtimes/clock: the on-disk index and its decisions are unchanged.
+      await utimes(file, new Date(Date.now() + 86_400_000), new Date(Date.now() + 86_400_000));
+      expect(await loadIndex(file)).toEqual(loaded);
+      await utimes(file, new Date(Date.now() - 86_400_000), new Date(Date.now() - 86_400_000));
+      expect(await loadIndex(file)).toEqual(loaded);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
