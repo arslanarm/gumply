@@ -715,6 +715,7 @@ export class VaultSync {
       }
     }
     const preUploadRows = new Map(index.rows.map((row) => [row.fileId, row] as const));
+    const trashWritten: Array<{ fileId: string; paths: string[] }> = [];
 
     // upload-delete / upload-remove local decisions.
     for (const [id, actions] of decisions) {
@@ -769,6 +770,7 @@ export class VaultSync {
           outgoing.push({ change: { op: "move", fileId: id, path: trashPath }, base: action.base.hash, byGumply: true });
           const metaPath = `${trashPath.slice(0, trashPath.lastIndexOf("/"))}/meta.json`;
           const metaBytes = await readFile(join(params.root, metaPath)).catch(() => null);
+          trashWritten.push({ fileId: id, paths: [trashPath, metaPath] });
           if (metaBytes) {
             const bytesMeta = new Uint8Array(metaBytes);
             outgoing.push({
@@ -856,6 +858,10 @@ export class VaultSync {
       for (const [fileId, row] of preUploadRows) {
         const current = index.rows.find((entry) => entry.fileId === fileId);
         if (!committedIds.has(fileId) && current !== row) index = upsertRow(index, row);
+      }
+      for (const item of trashWritten) {
+        if (committedIds.has(item.fileId)) continue;
+        for (const path of item.paths) await port.trashRemove?.(path).catch(() => undefined);
       }
     }
     for (const item of outgoing) {

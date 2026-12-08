@@ -49,6 +49,8 @@ export interface SyncVaultPort {
   /** Write bytes into a new Trash entry (E7e outside deletes). */
   trashWrite(request: { to: string; bytes: Uint8Array; fileId: string; client: string }): Promise<void>;
   remove(path: string): Promise<void>;
+  /** W2c: undo a Trash entry this device just wrote after a stopped round. */
+  trashRemove?(path: string): Promise<void>;
   mkdir(path: string): Promise<void>;
   rmdir(path: string): Promise<void>;
   /** Write a conflict copy's bytes; it gets no History. */

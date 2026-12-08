@@ -8096,6 +8096,23 @@ export class VaultStore {
     });
   }
 
+  /** W2c: remove a Trash file this device wrote when a round stopped before its move. */
+  async syncRemoveTrash(relPath: string): Promise<void> {
+    if (!relPath.startsWith(".trash/")) throw badRequest("Not a trash path");
+    const filePath = resolve(this.root, relPath);
+    if (!filePath.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
+    await rm(filePath, { force: true });
+    let dir = dirname(filePath);
+    while (dir.startsWith(join(this.root, ".trash") + sep)) {
+      try {
+        await rmdir(dir);
+      } catch {
+        break;
+      }
+      dir = dirname(dir);
+    }
+  }
+
   syncRemove(relPath: string): Promise<void> {
     return this.enqueue(() => this.syncRemoveNow(relPath));
   }

@@ -378,6 +378,29 @@ describe("E7 two-device outcomes", () => {
     expect(await readFile(join(a.root, ".trash", entry!), "utf8")).toContain("bytes");
   });
 
+  it("W-8c: a stopped outside delete leaves one Trash entry per item", { timeout: 60_000 }, async () => {
+    const a = await device("A", { "pic.bin": "attachment", "Plan.md": "page" });
+    const b = await device("B", { "pic.bin": "attachment", "Plan.md": "page" });
+    await a.sync.run();
+    await b.sync.run();
+    await rm(join(a.root, "pic.bin"));
+    await rm(join(a.root, "Plan.md"));
+    const stopped = await a.restart({ shouldStop: () => true }).run();
+    expect(stopped.uploaded).toBe(0);
+    const afterStop = await readdir(join(a.root, ".trash"), { recursive: true }).catch(() => [] as string[]);
+    expect(afterStop.filter((name) => name.endsWith("pic.bin") || name.endsWith("Plan.md"))).toHaveLength(0);
+    await a.restart({ shouldStop: () => false }).run();
+    await b.sync.run();
+    const trashA = await readdir(join(a.root, ".trash"), { recursive: true });
+    const trashB = await readdir(join(b.root, ".trash"), { recursive: true });
+    expect(trashA.filter((name) => name.endsWith("pic.bin"))).toHaveLength(1);
+    expect(trashA.filter((name) => name.endsWith("Plan.md"))).toHaveLength(1);
+    expect(trashB.filter((name) => name.endsWith("pic.bin"))).toHaveLength(1);
+    expect(trashB.filter((name) => name.endsWith("Plan.md"))).toHaveLength(1);
+    const pic = trashB.find((name) => name.endsWith("pic.bin"))!;
+    expect(await readFile(join(b.root, ".trash", pic), "utf8")).toBe("attachment");
+  });
+
   it("W-8: a stop before a phantom delete still reaches the server next round", { timeout: 60_000 }, async () => {
     let blobFail = false;
     const a = await device("A", { "pic.bin": "delete me" }, (base) => ({
