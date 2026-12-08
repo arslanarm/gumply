@@ -12,11 +12,11 @@
  */
 import { appendFileSync, createReadStream, createWriteStream, existsSync, fstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { homedir, tmpdir } from "node:os";
+import { homedir, hostname, tmpdir } from "node:os";
 import { randomBytes, X509Certificate } from "node:crypto";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { app, BrowserWindow, dialog, Menu, nativeTheme, net, screen, session, shell, webFrameMain, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, dialog, Menu, nativeTheme, net, safeStorage, screen, session, shell, webFrameMain, type MenuItemConstructorOptions } from "electron";
 import { startGumplyServer, type RunningServer } from "../../server/src/start.js";
 import { instanceIdIn } from "../../server/src/instance-id.js";
 import { logUnhandledRejections } from "../../server/src/last-resort.js";
@@ -41,6 +41,16 @@ import { runMcp } from "../../mcp/src/run.js";
 import { clearStalePendingUpdate, installKind, listWindowsProcesses, REQUEST_HEADERS, RELEASES_URL, UpdateController, updaterCacheBase, type UpdaterLike } from "./updates.js";
 import { UPDATE_PUBLIC_KEYS } from "./update-keys.js";
 import { HttpStatusError, installerName, makeVerifier, publicKeyEntry, readCapped, SIGNED_FILE_TIMEOUT_MS } from "./update-signature.js";
+import { SyncAuth } from "./sync-auth.js";
+import { installSyncBridge, publishSyncState } from "./sync-bridge.js";
+import { SafeStorageTokenStore } from "./sync-token-store.js";
+import { SyncKeysStore } from "./sync/keys-store.js";
+import { SyncSetup } from "./sync/setup.js";
+import { createC3Handlers } from "./sync/bridge-handlers.js";
+import { createLinkHandlers } from "./sync/link-handlers.js";
+import { createSyncPorts } from "./sync/ports-impl.js";
+import { startLinkEvents } from "./sync/link-events.js";
+import type { SyncState } from "./sync/types.js";
 
 /**
  * Launch phases with the process's age in ms (#tcw8r7vc), kept for the
@@ -98,6 +108,14 @@ const here = dirname(fileURLToPath(import.meta.url));
 /** The built web app, copied next to this bundle by scripts/build.mjs. */
 const WEB_ROOT = join(here, "web");
 const isDev = !app.isPackaged;
+/**
+ * Sync sign-in (C2) is a dev-only feature until phase 4. Tests that run without
+ * a keyring ask for Chromium's `basic_text` store; every real build keeps the OS
+ * keychain. The flag is checked again where the auth object is created.
+ */
+if (isDev && process.env.GUMPLY_SYNC_DEV === "1" && process.env.GUMPLY_SYNC_PASSWORD_STORE === "basic") {
+  app.commandLine.appendSwitch("password-store", "basic");
+}
 
 /**
  * THIRD_PARTY_NOTICES (#mbim529b): shipped next to the app as a .txt (opens
@@ -745,6 +763,131 @@ function navigationScheme(target: string): string {
   return colon > 0 ? target.slice(0, colon).toLowerCase() : "none";
 }
 
+/**
+ * C2: the dev-only Gumply Sync sign-in. Nothing is created unless both the dev
+ * flag and an issuer are set, and the main-process global is only for the
+ * desktop e2e (the renderer has no preload and cannot reach it).
+ */
+let desktopSync: SyncSetup | null = null;
+
+function setUpSyncAuth(): void {
+  if (!isDev || process.env.GUMPLY_SYNC_DEV !== "1") return;
+  const issuer = process.env.GUMPLY_SYNC_ISSUER;
+  if (!issuer) {
+    logLine("sync-auth: disabled (GUMPLY_SYNC_ISSUER is unset)");
+    return;
+  }
+  const apiUrl = process.env.GUMPLY_SYNC_API_URL;
+  const clientId = process.env.GUMPLY_SYNC_CLIENT_ID ?? "gumply-desktop";
+  // Dev/e2e without a keyring: Chromium's basic_text store is the only backend
+  // left. Real builds never reach this branch (they are packaged, so isDev is false).
+  if (process.env.GUMPLY_SYNC_PASSWORD_STORE === "basic") {
+    safeStorage.setUsePlainTextEncryption(true);
+  }
+  const allowPlainText = process.env.GUMPLY_SYNC_PASSWORD_STORE === "basic";
+  const resource = process.env.GUMPLY_SYNC_RESOURCE;
+  const auth = new SyncAuth({
+    issuer,
+    clientId,
+    ...(resource ? { resource } : {}),
+    openExternal: (url) => shell.openExternal(url),
+    store: new SafeStorageTokenStore(join(app.getPath("userData"), "sync-session.json"), safeStorage, logLine, {
+      // The plain-text fallback is reachable only through the dev/test env.
+      allowPlainText,
+    }),
+    log: (code) => logLine(`sync-auth: ${code}`),
+  });
+  const keys = new SyncKeysStore(
+    join(app.getPath("userData"), "sync-keys.json"),
+    safeStorage,
+    (code) => logLine(`sync-keys: ${code}`),
+    { allowPlainText, platform: process.platform },
+  );
+  if (apiUrl) {
+    const deviceName = hostname().trim().slice(0, 100) || "This device";
+    desktopSync = new SyncSetup({
+      auth,
+      keys,
+      deviceName,
+      baseUrl: () => apiUrl,
+      log: (code) => logLine(`sync-setup: ${code}`),
+    });
+  } else {
+    logLine("sync-setup: disabled (GUMPLY_SYNC_API_URL is unset)");
+  }
+  (globalThis as { __gumplySync?: unknown }).__gumplySync = {
+    signIn: () => auth.signIn(),
+    signOut: () => auth.signOut(),
+    status: () => auth.status(),
+  };
+  logLine("sync-auth: dev sign-in enabled");
+}
+
+/** C5: the dev-only sync bridge. Handlers are filled by C5/C3; the core is always safe. */
+function setUpSyncBridge(): void {
+  if (!isDev || process.env.GUMPLY_SYNC_DEV !== "1") return;
+  const publish = (state: SyncState): void => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    // Never push to a window that navigated away from the app origin.
+    const origin = server ? new URL(server.url).origin : null;
+    try {
+      if (origin && new URL(mainWindow.webContents.getURL()).origin === origin) {
+        publishSyncState(mainWindow, state);
+      }
+    } catch {
+      // A destroyed or about:blank frame gets nothing.
+    }
+  };
+  const linkHandlers = desktopSync
+    ? createLinkHandlers({
+        ports: createSyncPorts(desktopSync),
+        onState: (state) => publish({ kind: "link", ...state } as unknown as SyncState),
+      })
+    : null;
+  let linkEvents: { stop(): void } | null = null;
+  if (desktopSync && linkHandlers) {
+    const connection = desktopSync.linkConnection();
+    linkEvents = startLinkEvents({
+      ...connection,
+      onEvent: (event) => {
+        if (event.outcome) {
+          linkHandlers.terminal(event.outcome, event.rid);
+          return;
+        }
+        if (event.rid && event.step === "started") {
+          void linkHandlers.incoming({
+            rid: event.rid,
+            deviceName: "A new device",
+            requestedAt: new Date().toISOString(),
+          });
+        }
+      },
+      log: (code) => logLine(code),
+    });
+  }
+  app.once("will-quit", () => linkEvents?.stop());
+  installSyncBridge({
+    appOrigin: () => (server ? new URL(server.url).origin : null),
+    handlers: {
+      ...(desktopSync ? createC3Handlers({ setup: desktopSync, publish }) : {}),
+      ...(linkHandlers
+        ? {
+            "link.start": () => linkHandlers.start(),
+            "link.approve": () => linkHandlers.approve(),
+            "link.reject": () => linkHandlers.reject(),
+            "link.typeCode": (args) => {
+              const accepted = linkHandlers.typeCode(String((args as { code?: unknown }).code ?? ""));
+              return accepted ? { ok: true } : { error: "not_ready" };
+            },
+            "link.cancel": () => linkHandlers.cancel(),
+          }
+        : {}),
+    },
+    log: (code) => logLine(code),
+  });
+  logLine("sync-bridge: enabled");
+}
+
 function createWindow({ main }: { main: boolean }): BrowserWindow {
   // Only the main window opens where it was; another opens at the default size, placed by the system.
   const bounds = main ? initialBounds() : {};
@@ -765,6 +908,9 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
       webSecurity: true,
       spellcheck: true,
       devTools: isDev,
+      ...(isDev && process.env.GUMPLY_SYNC_DEV === "1"
+        ? { preload: join(here, "preload-sync.cjs") }
+        : {}),
     },
   });
   windows.add(window);
@@ -1726,6 +1872,8 @@ if (mcpMode) {
     });
 
     settings = loadSettings(app.getPath("userData"));
+    setUpSyncAuth();
+    setUpSyncBridge();
     buildMenu();
     // Before the vault opens, so its server serves /api/desktop/updates.
     await setUpUpdates().catch((error: unknown) => console.error("[gumply] updates unavailable:", error));

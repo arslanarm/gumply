@@ -14,7 +14,7 @@
  * re-target it to another vault, epoch or member.
  */
 
-import { assertBytes, bs, concatBytes, constantTimeEqual, lengthPrefixed, textEncoder, u32be } from "./bytes.js";
+import { assertBytes, bs, concatBytes, constantTimeEqual, fromBase64Url, lengthPrefixed, textEncoder, u32be } from "./bytes.js";
 import { randomBytes, subtle } from "./env.js";
 
 const WRAP_VERSION = 1;
@@ -68,6 +68,16 @@ export async function exportAccountPrivateKey(pair: AccountKeyPair): Promise<Uin
 }
 
 /** Import PKCS#8 bytes. Non-extractable unless the caller needs the bytes back (setup, linking). */
+/** The account public key (raw 32 B) derived from PKCS#8 private bytes. */
+export async function accountPublicKeyFromPrivateKey(pkcs8: Uint8Array): Promise<Uint8Array> {
+  const key = await subtle().importKey("pkcs8", bs(pkcs8), { name: "X25519" }, true, ["deriveBits"]);
+  const jwk = await subtle().exportKey("jwk", key);
+  if (typeof jwk.x !== "string") throw new Error("private key has no public component");
+  const raw = fromBase64Url(jwk.x);
+  assertBytes(raw, 32, "account public key");
+  return raw;
+}
+
 export async function importAccountPrivateKey(pkcs8: Uint8Array, extractable = false): Promise<CryptoKey> {
   if (!(pkcs8 instanceof Uint8Array) || pkcs8.length === 0) {
     throw new Error("account private key must be non-empty PKCS#8 bytes");
