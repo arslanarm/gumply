@@ -144,8 +144,8 @@ describe("T1: plan/sync §1 rules", () => {
   });
 
   it("§1.6 a long absence turns L ≠ B into a copy, never a merge", async () => {
-    const a = await h.device("A", { "Plan.md": "v1\n" });
-    const b = await h.device("B", { "Plan.md": "v1\n" });
+    const a = await h.device("A", { "Plan.md": "v1\n", "Other.md": "other v1\n" });
+    const b = await h.device("B", { "Plan.md": "v1\n", "Other.md": "other v1\n" });
     await a.sync.run();
     await b.sync.run();
     // Four more commits on A, then a snapshot at seq 5; B stays at seq 1.
@@ -158,6 +158,8 @@ describe("T1: plan/sync §1 rules", () => {
     state.commitsSinceSnapshot = 500;
     await writeFile(statePath, JSON.stringify(state));
     await a.sync.run();
+    await writeFile(join(a.root, "Other.md"), "other v2\n");
+    await a.sync.run();
     // The real server prunes only commits BELOW the newest snapshot.
     await h.db.query("delete from vault_commits where seq < (select max(seq) from vault_snapshots)");
     await writeFile(join(b.root, "Plan.md"), "local edit\n");
@@ -165,6 +167,9 @@ describe("T1: plan/sync §1 rules", () => {
     expect(outcome.longAbsent).toBe(true);
     expect(await text(join(b.root, "Plan.md"))).toBe("local edit\n");
     expect((await tree(b.root)).some((path) => path.includes("Gumply sync conflict"))).toBe(true);
+    expect(await text(join(b.root, "Other.md"))).toBe("other v2\n");
+    const { entries } = await readHistory(historyDir(b.root, "Other"));
+    expect(entries.some((entry) => entry.reason === "before-sync")).toBe(true);
   });
 
   it("§1.7 NFD and NFC names for the same bytes are one file", async () => {
@@ -261,7 +266,7 @@ describe("T1: plan/sync §1 rules", () => {
     const b = await h.device("B", { "Plan.md": "x\n" });
     await a.sync.run();
     await b.sync.run();
-    await unlink(join(a.root, "Plan.md"));
+    await a.store.remove("Plan", { source: "sidebar" });
     await a.sync.run();
     await b.sync.run();
     expect((await tree(b.root)).some((path) => path.startsWith(".trash/") && path.endsWith("Plan.md"))).toBe(true);
@@ -339,7 +344,7 @@ describe("T1: plan/sync §1 rules", () => {
     expect(outcome.paused || outcome.pending).toBeTruthy();
   });
 
-  it("§1.4 a rename commit holding 60 trash moves trips the brake", async () => {
+  it("§1.4 sixty outside deletes trip the brake", async () => {
     const files: Record<string, string> = {};
     for (let index = 0; index < 60; index += 1) files[`p${index}.md`] = `p${index}\n`;
     const a = await h.device("A", files);
