@@ -1,5 +1,5 @@
 /** T1: one end-to-end test per plan/sync §1 rule on E7's two-device harness. */
-import { readFile, unlink, writeFile } from "node:fs/promises";
+import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readHistory, historyDir } from "../../../server/src/history.js";
@@ -198,16 +198,155 @@ describe("T1: plan/sync §1 rules", () => {
     expect(await text(join(a.root, "aux.md"))).toBeNull();
   });
 
-  it.todo("§1.1 a merge keeps the overwritten local bytes as before-sync History");
-  it.todo("§1.2 a frontmatter change the merge cannot model is never dropped");
-  it.todo("§1.3 delete as a move into .trash/; L = none; remove; delete vs rename-only");
+  it("§1.1 a merge keeps the overwritten local bytes as before-sync History", async () => {
+    const base = page(["one", "two", "three", "four", "five"]);
+    const a = await h.device("A", { "Plan.md": base });
+    const b = await h.device("B", { "Plan.md": base });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(a.root, "Plan.md"), page(["ONE", "two", "three", "four", "five"]));
+    await writeFile(join(b.root, "Plan.md"), page(["one", "two", "THREE", "four", "five"]));
+    await a.sync.run();
+    await b.sync.run();
+    const { entries } = await readHistory(historyDir(b.root, "Plan"));
+    expect(entries.some((entry) => entry.reason === "before-sync")).toBe(true);
+    expect(entries.some((entry) => entry.reason === "merge")).toBe(true);
+  });
 
-  it.todo("§1.4 a rename with 300 link rewrites does not trip the brake");
-  it.todo("§1.4 an emptied local folder does not upload deletes");
-  it.todo("§1.4 a script moving 60 files trips the brake");
-  it.todo("§1.4 a rename commit holding 60 trash moves trips the brake");
-  it.todo("§1.4 a local rename plus 60 incoming deletes trips the brake");
-  it.todo("§1.4 Gumply moving 60 never-written pages does not trip the brake");
+  it("§1.2 a frontmatter change the merge cannot model is never dropped", async () => {
+    const base = "---\na: 1\n---\nbody\n";
+    const a = await h.device("A", { "Plan.md": base });
+    const b = await h.device("B", { "Plan.md": base });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(a.root, "Plan.md"), "---\na: 1\nb: 2\n---\nbody\n");
+    await writeFile(join(b.root, "Plan.md"), "---\na: 1\nc: 3\n---\nbody\n");
+    await a.sync.run();
+    await b.sync.run();
+    const merged = await readFile(join(b.root, "Plan.md"), "utf8");
+    expect(merged).toContain("b: 2");
+    expect(merged).toContain("c: 3");
+  });
+
+  it("§1.3 a local Trash delete uploads as a move", async () => {
+    const a = await h.device("A", { "Plan.md": "x\n" });
+    const b = await h.device("B", { "Plan.md": "x\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await unlink(join(a.root, "Plan.md"));
+    await a.sync.run();
+    await b.sync.run();
+    expect((await tree(b.root)).some((path) => path.startsWith(".trash/") && path.endsWith("Plan.md"))).toBe(true);
+  });
+
+  it("§1.3 L = none restores a remote edit", async () => {
+    const a = await h.device("A", { "Plan.md": "base\n" });
+    const b = await h.device("B", { "Plan.md": "base\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await unlink(join(b.root, "Plan.md"));
+    await writeFile(join(a.root, "Plan.md"), "remote edit\n");
+    await a.sync.run();
+    await b.sync.run();
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("remote edit\n");
+  });
+
+  it("§1.3 a permanent remove deletes the other device's file", async () => {
+    const a = await h.device("A", { "Plan.md": "x\n" });
+    const b = await h.device("B", { "Plan.md": "x\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await unlink(join(a.root, "Plan.md"));
+    await a.sync.run();
+    const trash = (await tree(a.root)).find((path) => path.startsWith(".trash/") && path.endsWith("Plan.md"))!;
+    const { rm } = await import("node:fs/promises");
+    await rm(join(a.root, trash));
+    await a.sync.run();
+    await b.sync.run();
+    expect(await text(join(b.root, "Plan.md"))).toBeNull();
+  });
+
+  it("§1.3 delete vs rename-only goes to Trash under the original path", async () => {
+    const a = await h.device("A", { "Plan.md": "x\n" });
+    const b = await h.device("B", { "Plan.md": "x\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await rename(join(b.root, "Plan.md"), join(b.root, "Other.md"));
+    await unlink(join(a.root, "Plan.md"));
+    await a.sync.run();
+    await b.sync.run();
+    expect(await text(join(b.root, "Other.md"))).toBeNull();
+    expect((await tree(b.root)).some((path) => path.includes(".trash/") && path.endsWith("Plan.md"))).toBe(true);
+  });
+
+  it("§1.4 a rename with 300 link rewrites does not trip the brake", async () => {
+    const files: Record<string, string> = { "Target.md": "target\n" };
+    for (let index = 0; index < 300; index += 1) files[`p${index}.md`] = "[[Target]]\n";
+    const a = await h.device("A", files);
+    await a.sync.run();
+    await rename(join(a.root, "Target.md"), join(a.root, "Renamed.md"));
+    const outcome = await a.sync.run();
+    expect(outcome.paused).toBe(false);
+  });
+
+  it("§1.4 an emptied local folder does not upload deletes", async () => {
+    const files: Record<string, string> = {};
+    for (let index = 0; index < 60; index += 1) files[`Folder/p${index}.md`] = `p${index}\n`;
+    const a = await h.device("A", files);
+    await a.sync.run();
+    const { rm } = await import("node:fs/promises");
+    await rm(join(a.root, "Folder"), { recursive: true });
+    const outcome = await a.sync.run();
+    expect(outcome.paused || outcome.pending).toBeTruthy();
+  });
+
+  it("§1.4 a script moving 60 files trips the brake", async () => {
+    const files: Record<string, string> = {};
+    for (let index = 0; index < 60; index += 1) files[`p${index}.md`] = `p${index}\n`;
+    const a = await h.device("A", files);
+    await a.sync.run();
+    for (let index = 0; index < 60; index += 1) {
+      await rename(join(a.root, `p${index}.md`), join(a.root, `moved-${index}.md`));
+    }
+    const outcome = await a.sync.run();
+    expect(outcome.paused || outcome.pending).toBeTruthy();
+  });
+
+  it("§1.4 a rename commit holding 60 trash moves trips the brake", async () => {
+    const files: Record<string, string> = {};
+    for (let index = 0; index < 60; index += 1) files[`p${index}.md`] = `p${index}\n`;
+    const a = await h.device("A", files);
+    await a.sync.run();
+    for (let index = 0; index < 60; index += 1) await unlink(join(a.root, `p${index}.md`));
+    const outcome = await a.sync.run();
+    expect(outcome.paused || outcome.pending).toBeTruthy();
+  });
+
+  it("§1.4 a local rename plus 60 incoming deletes trips the brake", async () => {
+    const files: Record<string, string> = {};
+    for (let index = 0; index < 60; index += 1) files[`p${index}.md`] = `p${index}\n`;
+    const a = await h.device("A", files);
+    const b = await h.device("B", files);
+    await a.sync.run();
+    await b.sync.run();
+    await rename(join(b.root, "p0.md"), join(b.root, "renamed.md"));
+    for (let index = 0; index < 60; index += 1) await unlink(join(a.root, `p${index}.md`));
+    const deleting = await a.sync.run();
+    if (deleting.paused || deleting.pending) await a.sync.continuePending();
+    const outcome = await b.sync.run();
+    expect(outcome.paused || outcome.pending).toBeTruthy();
+  });
+
+  it("§1.4 Gumply moving 60 never-written pages does not trip the brake", async () => {
+    const a = await h.device("A", {});
+    for (let index = 0; index < 60; index += 1) await writeFile(join(a.root, `n${index}.md`), `n${index}\n`);
+    await a.store.init();
+    for (let index = 0; index < 60; index += 1) {
+      await a.store.update(`n${index}`, { content: `n${index}\n`, writer: "test" });
+    }
+    const outcome = await a.sync.run();
+    expect(outcome.paused).toBe(false);
+  });
 
   it("§1.8 a synced vault contains only user files, .trash/ and synced .gumply files", async () => {
     const a = await h.device("A", { "Plan.md": "one\n" });
