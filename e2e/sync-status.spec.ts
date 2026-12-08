@@ -10,7 +10,7 @@ async function setup(page: import('@playwright/test').Page) {
         if (command === 'sync.state') return { ok: true, result: { phase: 'ready', accountId: 'a', deviceName: 'Laptop' } };
         if (command === 'sync.listDevices') return { ok: true, result: [] };
         if (command === 'sync.brake.review') return { ok: true, result: { state: 'idle', vaultId: 'v', lastSyncedAt: '2026-12-08T10:00:00Z' } };
-        if (command === 'sync.notes.list') return { ok: true, result: [] };
+        if (command === 'sync.notes.list') return { ok: true, result: [{ key: '1-f1', fileId: 'f1', path: 'A.md', device: 'Laptop', seq: 1 }, { key: '1-f2', fileId: 'f2', path: 'B.md', device: 'Desk', seq: 1 }] };
         return { ok: true, result: { ok: true } };
       },
     };
