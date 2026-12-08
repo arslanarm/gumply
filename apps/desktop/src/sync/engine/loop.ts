@@ -889,6 +889,7 @@ export class VaultSync {
       }
       if (item.change.op !== "put" || result.tooLarge.includes(item.change.path)) continue;
       if (result.stopped && !committedIds.has(item.change.fileId)) continue;
+      if (result.changed.includes(item.change.path)) continue;
       index = upsertRow(index, {
         fileId: item.change.fileId,
         path: item.change.path,

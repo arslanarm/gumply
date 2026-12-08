@@ -422,6 +422,42 @@ describe("E7 two-device outcomes", () => {
     expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("restore me\n");
   });
 
+  it("a large file changing during pass 2 is skipped and uploads next round", { timeout: 120_000 }, async () => {
+    const size = 9 * 1024 * 1024;
+    const v1 = Buffer.alloc(size, 1);
+    const v2 = Buffer.alloc(size, 2);
+    const v3 = Buffer.alloc(size, 3);
+    let mutate = false;
+    const a = await device("A", { "Plan.md": "one\n" }, (base) => ({
+      ...base,
+      putBlobStream: async (...args: any[]) => {
+        if (mutate) {
+          mutate = false;
+          await writeFile(join(a.root, "big.bin"), v3);
+        }
+        return (base as any).putBlobStream(...args);
+      },
+    }) as Remote);
+    const b = await device("B", { "Plan.md": "one\n" });
+    await writeFile(join(a.root, "big.bin"), v1);
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(a.root, "Plan.md"), "two\n");
+    await writeFile(join(a.root, "big.bin"), v2);
+    mutate = true;
+    const first = await a.sync.run();
+    expect(first.changed).toContain("big.bin");
+    await b.sync.run();
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("two\n");
+    expect(Buffer.from(await readFile(join(b.root, "big.bin"))).equals(v1)).toBe(true);
+    const rows = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: Array<{ path: string }> };
+    expect(rows.rows.some((row) => row.path === "big.bin")).toBe(false);
+    await writeFile(join(a.root, "big.bin"), v2);
+    await a.sync.run();
+    await b.sync.run();
+    expect(Buffer.from(await readFile(join(b.root, "big.bin"))).equals(v2)).toBe(true);
+  });
+
   it("a phantom outside delete still carries meta so B can restore", { timeout: 60_000 }, async () => {
     let blobFail = false;
     const a = await device("A", { "pic.bin": "restore me" }, (base) => ({
