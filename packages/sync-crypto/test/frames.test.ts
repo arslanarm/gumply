@@ -101,6 +101,15 @@ describe("encrypted frames", () => {
     expect(() => frameEpoch(frame.slice(0, 3))).toThrow(/short/);
   });
 
+  it("refuses a frame made with the raw vault key instead of the derived frame key", async () => {
+    const rawKey = await importVaultKey(KEY_BYTES);
+    const rawFrame = await encryptFrameWithNonceForTest(rawKey, 3, CONTEXT, PLAINTEXT, NONCE);
+    await expect(decryptFrame(await fixedKey(), 3, CONTEXT, rawFrame)).rejects.toThrow();
+
+    const derivedFrame = await encryptFrameWithNonceForTest(await fixedKey(), 3, CONTEXT, PLAINTEXT, NONCE);
+    await expect(decryptFrame(rawKey, 3, CONTEXT, derivedFrame)).rejects.toThrow();
+  });
+
   it("refuses the wrong key", async () => {
     const frame = fromHex(FIXED_FRAME_HEX);
     await expect(decryptFrame(await importVaultKey(new Uint8Array(32).fill(9)), 3, CONTEXT, frame)).rejects.toThrow();
