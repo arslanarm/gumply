@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { generateAccountKeyPair, generateVaultKeyBytes } from "@gumply/sync-crypto";
+import { decryptCommit, exportAccountPublicKey, generateAccountKeyPair, generateVaultKeyBytes, unwrapVaultKey } from "@gumply/sync-crypto";
 import { VaultStore } from "../../../../server/src/vault-store.js";
 import type { SyncDatabase } from "../../../../sync-api/src/database.js";
 import { migrate } from "../../../../sync-api/src/migrate.js";
@@ -136,6 +136,58 @@ describe("E10b: first device and linking", () => {
     });
     const after = await db.query<{ count: string }>("select count(*)::text as count from vault_commits where vault_id = $1", [vaultId]);
     expect(after.rows[0]!.count).toBe("1");
+  });
+
+  it("reuses the epoch-1 key and wrapping after a crashed first upload", async () => {
+    const account = await generateAccountKeyPair();
+    const a = await vault("A", { "p0.md": "zero\n" });
+    const wrappings = new Map<string, Uint8Array>();
+    const base = {
+      ...remote(),
+      putWrapping: async (vaultId: string, epoch: number, blob: Uint8Array) => {
+        wrappings.set(`${vaultId}:${epoch}`, blob);
+      },
+      getWrapping: async (vaultId: string, epoch: number) => wrappings.get(`${vaultId}:${epoch}`) ?? null,
+    };
+    let vaultId = "";
+    let crashed = false;
+    const crashing = {
+      ...base,
+      createVault: async () => {
+        vaultId = await base.createVault!();
+        return vaultId;
+      },
+      postCommit: async (...args: Parameters<NonNullable<typeof base.postCommit>>) => {
+        const result = await base.postCommit(...args);
+        if (!crashed) {
+          crashed = true;
+          throw new Error("lost ack");
+        }
+        return result;
+      },
+    };
+    await expect(startFirstDevice({
+      syncDir: join(dir, "A", "appdata"), root: a.root, remote: crashing, store: a.store, accountId, account,
+      author: { account: accountId, device: deviceId, deviceName: "A" },
+    })).rejects.toThrow("lost ack");
+    const retry = await startFirstDevice({
+      syncDir: join(dir, "A", "appdata"), root: a.root, remote: base, store: a.store, accountId, account,
+      author: { account: accountId, device: deviceId, deviceName: "A" },
+    });
+    const wrapping = await base.getWrapping!(vaultId, 1);
+    const unwrapped = await unwrapVaultKey({
+      wrapped: wrapping!,
+      recipient: account,
+      trustedSenderPublicKey: await exportAccountPublicKey(account),
+      vaultId,
+      epoch: 1,
+    });
+    expect(Array.from(retry.vaultKey)).toEqual(Array.from(unwrapped));
+    expect(wrappings.size).toBe(1);
+    const listed = await base.listCommits(vaultId, 0, 10);
+    const frame = new Uint8Array(Buffer.from(listed.commits[0]!.frame, "base64"));
+    const plain = await decryptCommit({ vaultKey: retry.vaultKey, vaultId, epoch: 1, seq: listed.commits[0]!.seq, frame, plaintext: new Uint8Array() });
+    expect(JSON.parse(Buffer.from(plain).toString("utf8")).changes.length).toBeGreaterThan(0);
   });
 
   it("refuses a BLOCK folder-sync marker", async () => {

@@ -9,6 +9,7 @@ import {
   exportAccountPublicKey,
   generateVaultKeyBytes,
   openBlob,
+  unwrapVaultKey,
   wrapVaultKey,
   type AccountKeyPair,
 } from "@gumply/sync-crypto";
@@ -30,7 +31,11 @@ export interface Binding {
   vaultId: string;
   accountId: string;
   bindingId: string;
-  /** Created but the first upload/link has not finished (resume on retry). */
+  /**
+   * Setup has not finished (the first upload/link failed). The UI may show a
+   * progress state; it never blocks normal sync. Call `markBindingLinked` (or
+   * the onboarding flow) once a round succeeds.
+   */
   pending?: boolean;
 }
 
@@ -42,21 +47,38 @@ export interface BindingsFile {
 const bindingsPath = (syncDir: string) => join(syncDir, "vaults.json");
 const pendingVaultPath = (syncDir: string) => join(syncDir, "pending-vault.json");
 
-async function readPendingVault(syncDir: string): Promise<string | null> {
+async function readPendingVault(syncDir: string, localFolder: string): Promise<string | null> {
   try {
-    const raw = JSON.parse(await readFile(pendingVaultPath(syncDir), "utf8")) as { vaultId?: unknown };
-    return typeof raw.vaultId === "string" ? raw.vaultId : null;
+    const raw = JSON.parse(await readFile(pendingVaultPath(syncDir), "utf8")) as { vaults?: Record<string, unknown> };
+    const value = raw.vaults?.[resolve(localFolder)];
+    return typeof value === "string" ? value : null;
   } catch {
     return null;
   }
 }
 
-async function writePendingVault(syncDir: string, vaultId: string): Promise<void> {
-  await fsyncWrite(pendingVaultPath(syncDir), JSON.stringify({ vaultId }));
+async function writePendingVault(syncDir: string, localFolder: string, vaultId: string): Promise<void> {
+  let vaults: Record<string, string> = {};
+  try {
+    const raw = JSON.parse(await readFile(pendingVaultPath(syncDir), "utf8")) as { vaults?: Record<string, string> };
+    if (raw.vaults) vaults = raw.vaults;
+  } catch {
+    // none yet
+  }
+  vaults[resolve(localFolder)] = vaultId;
+  await fsyncWrite(pendingVaultPath(syncDir), JSON.stringify({ vaults }));
 }
 
-async function clearPendingVault(syncDir: string): Promise<void> {
-  await unlink(pendingVaultPath(syncDir)).catch(() => undefined);
+async function clearPendingVault(syncDir: string, localFolder: string): Promise<void> {
+  try {
+    const raw = JSON.parse(await readFile(pendingVaultPath(syncDir), "utf8")) as { vaults?: Record<string, string> };
+    if (!raw.vaults) return;
+    delete raw.vaults[resolve(localFolder)];
+    if (Object.keys(raw.vaults).length === 0) await unlink(pendingVaultPath(syncDir)).catch(() => undefined);
+    else await fsyncWrite(pendingVaultPath(syncDir), JSON.stringify(raw));
+  } catch {
+    // none
+  }
 }
 
 async function fsyncWrite(file: string, text: string): Promise<void> {
@@ -106,6 +128,14 @@ export async function addBinding(syncDir: string, binding: Binding): Promise<voi
   await saveBindings(syncDir, [...bindings.filter((item) => item.localFolder !== binding.localFolder), binding]);
 }
 
+/** Clear a binding's pending flag after its first successful round. */
+export async function markBindingLinked(syncDir: string, bindingId: string): Promise<void> {
+  const { bindings } = await loadBindings(syncDir);
+  const binding = bindings.find((item) => item.bindingId === bindingId);
+  if (!binding || !binding.pending) return;
+  await saveBindings(syncDir, bindings.map((item) => item.bindingId === bindingId ? { ...item, pending: false } : item));
+}
+
 export function folderSyncRefusal(detection: FolderSyncDetection | null, confirmNotSynced: boolean): void {
   if (!detection) return;
   if (detection.level === "block") throw new EngineError(`folder_sync_${detection.tool}`);
@@ -142,13 +172,26 @@ export async function startFirstDevice(params: FirstDeviceParams): Promise<First
   const existing = bindings.find((binding) => binding.localFolder === resolve(params.root));
   if (existing && !existing.pending) throw new EngineError("folder_already_linked");
   const remote = params.remote;
-  const vaultId = params.vaultId ?? existing?.vaultId ?? (await readPendingVault(params.syncDir)) ?? (remote.createVault ? await remote.createVault() : null);
+  const vaultId = params.vaultId ?? existing?.vaultId ?? (await readPendingVault(params.syncDir, params.root)) ?? (remote.createVault ? await remote.createVault() : null);
   if (!vaultId) throw new EngineError("no_vault_create");
-  if (!params.vaultId && !existing) await writePendingVault(params.syncDir, vaultId);
-  const vaultKey = params.vaultKey ?? generateVaultKeyBytes();
+  if (!params.vaultId && !existing) await writePendingVault(params.syncDir, params.root, vaultId);
   const epoch = params.epoch ?? 1;
   if (!remote.putWrapping) throw new EngineError("no_wrapping");
   const publicKey = await exportAccountPublicKey(params.account);
+  let vaultKey = params.vaultKey;
+  if (!vaultKey && remote.getWrapping) {
+    const existingWrapping = await remote.getWrapping(vaultId, epoch);
+    if (existingWrapping) {
+      vaultKey = await unwrapVaultKey({
+        wrapped: existingWrapping,
+        recipient: params.account,
+        trustedSenderPublicKey: publicKey,
+        vaultId,
+        epoch,
+      });
+    }
+  }
+  vaultKey ??= generateVaultKeyBytes();
   const wrapped = await wrapVaultKey({ vaultKey, sender: params.account, recipientPublicKey: publicKey, vaultId, epoch });
   await remote.putWrapping(vaultId, epoch, wrapped);
 
@@ -176,7 +219,7 @@ export async function startFirstDevice(params: FirstDeviceParams): Promise<First
   const outcome = await loop.run();
   if (outcome.pending) return { binding: { ...binding, pending: true }, vaultKey, epoch, pending: outcome.pending };
   await addBinding(params.syncDir, { ...binding, pending: false });
-  await clearPendingVault(params.syncDir);
+  await clearPendingVault(params.syncDir, params.root);
   return { binding: { ...binding, pending: false }, vaultKey, epoch };
 }
 
