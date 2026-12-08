@@ -4,6 +4,7 @@ import { syncBridge, syncCommand } from "../lib/sync-bridge.js";
 import { startupVaultPath } from "../lib/ui-state.js";
 import { useT } from "../i18n/index.js";
 import { canChoose, createVaultFlow, vaultRow } from "../lib/sync-vault-flow.js";
+import { mergeNotes, tooLargeLine, type StoredNote } from "../lib/sync-status-flow.js";
 
 interface Detection { tool: string; level: "block" | "warn"; at?: string }
 interface VaultFact { vaultId: string; readable: boolean; deviceName?: string; createdAt?: string; fileCount?: number }
@@ -22,6 +23,9 @@ export function SyncVaultSetup() {
   const [showFiles, setShowFiles] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [vaultState, setVaultState] = useState<string | null>(null);
+  const [tooLarge, setTooLarge] = useState<string[]>([]);
+  const [recent] = useState<StoredNote[]>(() => { try { return JSON.parse(localStorage.getItem("gumply:sync-notes") ?? "[]") as StoredNote[]; } catch { return []; } });
+  const [showTooLarge, setShowTooLarge] = useState(false);
   const confirming = useRef(false);
   const selectedVault = useRef<string | null>(null);
   const flow = useRef(createVaultFlow((command, args) => syncCommand(command, args), root));
@@ -32,6 +36,7 @@ export function SyncVaultSetup() {
       if (next.kind === "vault" && "vaultId" in next && next.vaultId === selectedVault.current) {
         if ("state" in next && typeof next.state === "string") setVaultState(next.state);
         if ("progress" in next && next.progress) setProgress(next.progress as { done: number; total: number });
+        if ("tooLarge" in next) setTooLarge((next.tooLarge as string[] | undefined) ?? []);
       }
     });
   }, []);
@@ -118,6 +123,18 @@ export function SyncVaultSetup() {
   return (
     <section className="mcp-section" data-testid="sync-vault-setup">
       <h3>{t("settings.sync.vault.title")}</h3>
+      {tooLargeLine({ tooLarge }, t) ? (
+        <div data-testid="sync-too-large">
+          <button type="button" className="button-secondary" onClick={() => setShowTooLarge((value) => !value)}>{tooLargeLine({ tooLarge }, t)}</button>
+          {showTooLarge ? <ul>{tooLarge.map((path) => <li key={path}>{path}</li>)}</ul> : null}
+        </div>
+      ) : null}
+      {recent.length ? (
+        <details data-testid="sync-recent-notes">
+          <summary>{t("settings.sync.notes.recent")}</summary>
+          <ul>{recent.map((note) => <li key={note.key}>{note.path} · {note.device}</li>)}</ul>
+        </details>
+      ) : null}
       {error ? <p className="mcp-error" role="alert" data-testid="sync-vault-error">{error}</p> : null}
       {(pending || vaultState === "pending" || vaultState === "syncing") ? <p className="mcp-note" data-testid="sync-vault-progress">{progress ? t("settings.sync.vault.progress", { done: progress.done, total: progress.total }) : t("settings.sync.vault.uploading")}</p> : null}
       {!detection ? (

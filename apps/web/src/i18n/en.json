@@ -1185,18 +1185,36 @@
       },
       "brake": {
         "title": "Sync wants to change {{count}} pages",
-        "group": "{{action}} ({{count}})",
         "review": "Review",
         "continue": "Continue",
         "stop": "Stop",
-        "paused": "Sync is paused for this vault.",
+        "paused": "Gumply Sync is paused for this vault.",
         "resume": "Resume",
         "action": {
           "replace": "Replace",
           "delete": "Delete",
           "move": "Move",
           "remove": "Remove"
-        }
+        },
+        "thisDevice": "this device"
+      },
+      "status": {
+        "off": "Sync off",
+        "syncing": "Syncing…",
+        "offline": "Offline",
+        "paused": "Sync paused",
+        "attention": "Needs attention",
+        "syncedAt": "Synced at {{time}}",
+        "synced": "Synced"
+      },
+      "tooLarge": {
+        "line": "{{count}} files are too large to sync (over 100 MB)",
+        "show": "Show in folder"
+      },
+      "notes": {
+        "cameBack": "{{path}} was changed on {{device}}, so it came back",
+        "open": "Open",
+        "recent": "Recent sync notes"
       }
     },
     "appearance": "Appearance",

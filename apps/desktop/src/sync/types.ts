@@ -46,6 +46,8 @@ export interface SyncVaultState {
   lastSyncedAt?: string;
   error?: string;
   progress?: { done: number; total: number };
+  notes?: Array<{ kind: string; fileId: string; path: string; device: string }>;
+  tooLarge?: string[];
   brake?: Array<{ fileId: string; path: string; action: string; device: string }>;
 }
 

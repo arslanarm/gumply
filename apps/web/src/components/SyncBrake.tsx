@@ -66,7 +66,7 @@ export function SyncBrake() {
           })}
           {others.map((item) => (
             <li key={item.fileId} data-testid={`sync-brake-${item.action}`}>
-              {actionLabel(item.action)} · {item.path} · {item.device}
+              {actionLabel(item.action)} · {item.path} · {item.device === "local" ? t("settings.sync.brake.thisDevice") : item.device}
             </li>
           ))}
         </ul>
