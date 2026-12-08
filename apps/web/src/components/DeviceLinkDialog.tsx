@@ -26,7 +26,6 @@ export function DeviceLinkDialog({
   useModal(ref);
   const [state, setState] = useState<LinkState | null>(null);
   const [code, setCode] = useState("");
-  const [busy, setBusy] = useState(false);
   const started = useRef(false);
 
   useEffect(() => {
@@ -45,13 +44,12 @@ export function DeviceLinkDialog({
   useEffect(() => {
     if (mode !== "new" || started.current) return;
     started.current = true;
-    setBusy(true);
-    void syncCommand("link.start").finally(() => setBusy(false));
+    void syncCommand("link.start").catch(() => undefined);
   }, [mode]);
 
   const run = (name: string, args?: unknown) => {
-    setBusy(true);
-    void syncCommand(name, args).finally(() => setBusy(false));
+    // Link flows resolve only when the other side finishes; the state events drive the UI.
+    void syncCommand(name, args).catch(() => undefined);
   };
 
   const phase = state?.phase;
@@ -73,7 +71,7 @@ export function DeviceLinkDialog({
                 {state.code}
               </p>
             ) : null}
-            <button type="button" className="button-secondary" disabled={busy} onClick={() => run("link.cancel")}>
+            <button type="button" className="button-secondary" disabled={false} onClick={() => run("link.cancel")}>
               {t("syncLink.cancel")}
             </button>
           </>
@@ -96,7 +94,7 @@ export function DeviceLinkDialog({
                 value={code}
                 onChange={(event) => setCode(event.target.value)}
               />
-              <button type="submit" className="button-primary" disabled={busy || !code}>
+              <button type="submit" className="button-primary" disabled={!code}>
                 {t("syncLink.approve")}
               </button>
             </form>
@@ -111,13 +109,13 @@ export function DeviceLinkDialog({
               <button
                 type="button"
                 className="button-primary"
-                disabled={busy}
+                disabled={false}
                 data-testid="device-link-approve"
                 onClick={() => run("link.approve")}
               >
                 {t("syncLink.approve")}
               </button>
-              <button type="button" className="button-secondary" disabled={busy} onClick={() => run("link.reject")}>
+              <button type="button" className="button-secondary" disabled={false} onClick={() => run("link.reject")}>
                 {t("syncLink.reject")}
               </button>
             </>

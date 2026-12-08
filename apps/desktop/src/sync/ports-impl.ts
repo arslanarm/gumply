@@ -30,6 +30,7 @@ export function createSyncPorts(setup: SyncSetup): SyncLinkPorts {
     },
 
     storeLinkedKeys: (privateKeyPkcs8) => setup.storeLinkedKeys(privateKeyPkcs8),
+    ensureDevice: () => setup.ensureDeviceForAccount().then(() => undefined),
   };
 
   const api: SyncApi = {

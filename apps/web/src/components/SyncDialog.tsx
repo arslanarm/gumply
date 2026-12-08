@@ -227,10 +227,24 @@ export function SyncDialog({
             >
               {busy ? t("settings.sync.settingUp") : t("settings.sync.setUp")}
             </button>
+            {onAddDevice ? (
+              <button type="button" className="button-secondary" data-testid="sync-add-device-approve" onClick={onAddDevice}>
+                {t("settings.sync.devices.add")}
+              </button>
+            ) : null}
           </section>
         ) : null}
 
-        {state.phase === "needs-recovery" ? <p className="mcp-note">{t("settings.sync.needsRecovery")}</p> : null}
+        {state.phase === "needs-recovery" ? (
+          <section className="mcp-section">
+            <p className="mcp-note">{t("settings.sync.needsRecovery")}</p>
+            {onAddDevice ? (
+              <button type="button" className="button-secondary" data-testid="sync-add-device-approve" onClick={onAddDevice}>
+                {t("settings.sync.devices.add")}
+              </button>
+            ) : null}
+          </section>
+        ) : null}
 
         {state.phase === "awaiting-recovery-confirm" ? (
           <section className="mcp-section sync-recovery" data-testid="sync-recovery">

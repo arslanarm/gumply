@@ -22,12 +22,21 @@ export function startLinkEvents(deps: LinkEventDeps): { stop(): void } {
   let socket: WebSocket | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
 
+  const timeout = <T>(promise: Promise<T>, ms = 3_000): Promise<T> =>
+    Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("timeout")), ms);
+        timer.unref?.();
+      }),
+    ]);
+
   const connect = async () => {
     if (stopped) return;
     try {
-      const token = await deps.getAccessToken();
+      const token = await timeout(deps.getAccessToken());
       if (!token) return schedule();
-      const session = await deps.getDeviceSession();
+      const session = await timeout(deps.getDeviceSession());
       const url = `${deps.baseUrl().replace(/^http/, "ws").replace(/\/+$/, "")}/api/ws`;
       socket = new WebSocket(url, {
         headers: { authorization: `Bearer ${token}`, "x-gumply-device-session": session },
@@ -45,6 +54,12 @@ export function startLinkEvents(deps: LinkEventDeps): { stop(): void } {
         schedule();
       });
       socket.on("error", () => deps.log("link_events_socket_error"));
+      socket.on("unexpected-response", (_request, response) => {
+        deps.log(`link_events_rejected_${response.statusCode ?? 0}`);
+        response.resume();
+        socket = null;
+        schedule();
+      });
     } catch {
       deps.log("link_events_unavailable");
       schedule();
@@ -52,7 +67,7 @@ export function startLinkEvents(deps: LinkEventDeps): { stop(): void } {
   };
   const schedule = () => {
     if (stopped) return;
-    retry = setTimeout(() => void connect(), deps.retryMs ?? 5_000);
+    retry = setTimeout(() => void connect(), deps.retryMs ?? 500);
     retry.unref?.();
   };
 

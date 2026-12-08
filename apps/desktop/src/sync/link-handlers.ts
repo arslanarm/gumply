@@ -70,10 +70,16 @@ export function createLinkHandlers(options: {
 
   return {
     async start() {
-      const keys = await ports.keys.get();
+      let keys = await ports.keys.get();
+      if (!keys.deviceId && ports.keys.ensureDevice) {
+        await ports.keys.ensureDevice();
+        keys = await ports.keys.get();
+      }
       if (!keys.deviceId) return { ok: false, failure: "request_failed" };
+      console.error("LINKDBG device", keys.deviceId);
       const accountPublicKey = await ports.api.getAccountPublicKey();
       if (!accountPublicKey) return { ok: false, failure: "request_failed" };
+      console.error("LINKDBG pub", accountPublicKey.length);
       return runNewDeviceLink({
         transport: transport(ports),
         onStarted: (rid) => ownRequests.add(rid),

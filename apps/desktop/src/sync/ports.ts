@@ -19,6 +19,8 @@ export interface SyncKeyStore {
   get(): Promise<SyncKeys>;
   /** Wrap and upload the newly received account key for this device (after proving). */
   storeLinkedKeys(accountPrivateKeyPkcs8: Uint8Array): Promise<void>;
+  /** Register this device (X25519 + Ed25519 keys) when it has none yet. */
+  ensureDevice?(): Promise<void>;
 }
 
 export interface LinkIncoming {
