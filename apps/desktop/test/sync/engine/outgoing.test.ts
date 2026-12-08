@@ -565,7 +565,7 @@ describe("outgoing commits against the real API", () => {
       };
       const baseline = { value: 0 };
       const buffer = streamed ? undefined : new Uint8Array(await readFile(path));
-      (globalThis as { gc?: () => void }).gc?.();
+      gc();
       baseline.value = process.memoryUsage().heapUsed + process.memoryUsage().arrayBuffers;
       const timer = setInterval(() => sample(peak, baseline.value), 10);
       try {

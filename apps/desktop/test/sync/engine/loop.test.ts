@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -442,6 +443,10 @@ describe("E7 two-device outcomes", () => {
     await writeFile(join(a.root, "big.bin"), v1);
     await a.sync.run();
     await b.sync.run();
+    const beforeRows = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as {
+      rows: Array<{ path: string; fileId: string; base: string }>;
+    };
+    const bigRow = beforeRows.rows.find((row) => row.path === "big.bin")!;
     await writeFile(join(a.root, "Plan.md"), "two\n");
     await writeFile(join(a.root, "big.bin"), v2);
     mutate = true;
@@ -450,12 +455,50 @@ describe("E7 two-device outcomes", () => {
     await b.sync.run();
     expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("two\n");
     expect(Buffer.from(await readFile(join(b.root, "big.bin"))).equals(v1)).toBe(true);
-    const rows = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: Array<{ path: string }> };
-    expect(rows.rows.some((row) => row.path === "big.bin")).toBe(false);
+    const rows = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as {
+      rows: Array<{ path: string; fileId: string; base: string }>;
+    };
+    const kept = rows.rows.find((row) => row.path === "big.bin")!;
+    expect(kept.fileId).toBe(bigRow.fileId);
+    expect(kept.base).toBe(createHash("sha256").update(v1).digest("hex"));
+    expect((await readdir(a.root)).filter((name) => !name.startsWith(".")).sort()).toEqual(["Plan.md", "big.bin"]);
     await writeFile(join(a.root, "big.bin"), v2);
     await a.sync.run();
     await b.sync.run();
+    expect(Buffer.from(await readFile(join(a.root, "big.bin"))).equals(v2)).toBe(true);
     expect(Buffer.from(await readFile(join(b.root, "big.bin"))).equals(v2)).toBe(true);
+    expect((await readdir(b.root)).filter((name) => !name.startsWith(".")).sort()).toEqual(["Plan.md", "big.bin"]);
+    const bRows = JSON.parse(await readFile(join(dir, "B", "appdata", "index.json"), "utf8")) as { rows: Array<{ path: string; fileId: string }> };
+    expect(bRows.rows.find((row) => row.path === "big.bin")?.fileId).toBe(bigRow.fileId);
+  });
+
+  it("a new large file changing during pass 2 uploads once next round", { timeout: 120_000 }, async () => {
+    const size = 9 * 1024 * 1024;
+    const v1 = Buffer.alloc(size, 4);
+    const v2 = Buffer.alloc(size, 5);
+    let mutate = false;
+    const a = await device("A", {}, (base) => ({
+      ...base,
+      putBlobStream: async (...args: any[]) => {
+        if (mutate) {
+          mutate = false;
+          await writeFile(join(a.root, "new.bin"), v2);
+        }
+        return (base as any).putBlobStream(...args);
+      },
+    }) as Remote);
+    const b = await device("B", {});
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(a.root, "new.bin"), v1);
+    mutate = true;
+    const first = await a.sync.run();
+    expect(first.changed).toContain("new.bin");
+    const rows = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: Array<{ path: string }> };
+    expect(rows.rows.some((row) => row.path === "new.bin")).toBe(false);
+    await a.sync.run();
+    await b.sync.run();
+    expect(Buffer.from(await readFile(join(b.root, "new.bin"))).equals(v2)).toBe(true);
   });
 
   it("a phantom outside delete still carries meta so B can restore", { timeout: 60_000 }, async () => {
