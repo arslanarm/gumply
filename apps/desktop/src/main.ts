@@ -56,6 +56,7 @@ import type { SyncEvent } from "./sync/types.js";
 import { openVaultStore } from "./sync/open-vault-store.js";
 import { closeOpenBinding, runOpenVaultRound } from "./sync/host-start.js";
 import { createHostKeeper } from "./sync/host-keeper.js";
+import { startSyncTriggers } from "./sync/sync-triggers.js";
 
 /**
  * Launch phases with the process's age in ms (#tcw8r7vc), kept for the
@@ -422,7 +423,9 @@ async function openVault(path: string): Promise<void> {
     // Save what the page still holds before switching (#3t6v62cb).
     if (!(await flushRenderer()) && !(await confirmUnsaved("switchVaults"))) return;
     if (syncHost && previousVaultPath) {
-      await closeOpenBinding(syncHost, previousVaultPath, (code) => logLine(code));
+      syncTriggers?.stop();
+    syncTriggers = null;
+    await closeOpenBinding(syncHost, previousVaultPath, (code) => logLine(code));
     }
     server = null;
     await previous.close();
@@ -782,6 +785,7 @@ let syncHost: SyncEngineHost | null = null;
 let syncHostReady: Promise<void> | null = null;
 let syncHostAccount = "";
 let syncHostHasAccount = false;
+let syncTriggers: { stop(): void } | null = null;
 
 function setUpSyncAuth(): void {
   if (!isDev || process.env.GUMPLY_SYNC_DEV !== "1") return;
@@ -872,6 +876,8 @@ function runSyncHostForOpenVault(): Promise<void> {
 }
 
 async function closeSyncHost(): Promise<void> {
+  syncTriggers?.stop();
+  syncTriggers = null;
   const host = syncHost;
   syncHost = null;
   if (!host || !vaultPath) return;
