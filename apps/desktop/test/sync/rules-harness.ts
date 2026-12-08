@@ -64,16 +64,18 @@ export async function createRuleHarness(): Promise<RuleHarness> {
       },
       isAllowlisted: async () => true,
       deviceSession: async (c: any, next: any) => {
-        c.set("deviceId", deviceId);
+        const token = c.req.header("x-gumply-device-session") ?? "";
+        const name = token.startsWith("session-") ? token.slice("session-".length) : "A";
+        c.set("deviceId", `00000000-0000-4000-8000-${Buffer.from(name).toString("hex").padEnd(12, "0").slice(0, 12)}`);
         await next();
       },
     },
   });
-  const remote = () =>
+  const remoteFor = (name: string) =>
     createHttpRemote({
       baseUrl: () => `http://127.0.0.1:${running.port}`,
       getAccessToken: async () => "token",
-      getDeviceSession: async () => "session",
+      getDeviceSession: async () => `session-${name}`,
     });
 
   return {
@@ -81,7 +83,7 @@ export async function createRuleHarness(): Promise<RuleHarness> {
     db,
     raw,
     running,
-    remote,
+    remote: () => remoteFor("A"),
     async device(name, files = {}, options = {}) {
       const root = join(dir, name, "vault");
       await mkdir(root, { recursive: true });
@@ -93,7 +95,7 @@ export async function createRuleHarness(): Promise<RuleHarness> {
       const store = new VaultStore(root);
       await store.init();
       const binding = join(dir, name, "appdata");
-      const base = remote();
+      const base = remoteFor(name);
       const params = {
         root,
         bindingDir: binding,
@@ -103,8 +105,12 @@ export async function createRuleHarness(): Promise<RuleHarness> {
         vaultKey,
         keysByEpoch: new Map([[1, vaultKey]]),
         epoch: 1,
-        author: { account: accountId, device: deviceId, deviceName: name } satisfies CommitPlaintext["author"],
-        now: options.now ?? (() => new Date("2026-12-08T04:30:05Z")),
+        author: {
+          account: accountId,
+          device: `00000000-0000-4000-8000-${Buffer.from(name).toString("hex").padEnd(12, "0").slice(0, 12)}`,
+          deviceName: name,
+        } satisfies CommitPlaintext["author"],
+        now: options.now ?? (() => new Date()),
       };
       return { name, root, binding, store, sync: new VaultSync(params) };
     },

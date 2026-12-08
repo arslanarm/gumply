@@ -71,7 +71,8 @@ describe("T1: plan/sync §1 rules", () => {
     await a.sync.run();
     await b.sync.run();
     expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe(page(["ONE-B", "two", "three"]));
-    expect((await tree(b.root)).some((path) => path.includes("Gumply sync conflict"))).toBe(true);
+    const copy = (await tree(b.root)).find((path) => path.includes("Gumply sync conflict") && path.endsWith(".md"))!;
+    expect(await readFile(join(b.root, copy), "utf8")).toContain("ONE-A");
   });
 
   it("§1.3 an edit beats a delete: remote delete then local edit", async () => {
@@ -83,7 +84,9 @@ describe("T1: plan/sync §1 rules", () => {
     await b.sync.run();
     await writeFile(join(a.root, "Plan.md"), "edited after delete\n");
     await a.sync.run();
-    expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe("edited after delete\n");
+    const back = await b.sync.run();
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("edited after delete\n");
+    expect(back.notes.some((note) => note.kind === "came-back")).toBe(true);
   });
 
   it("§1.3 an edit beats a delete: local delete then remote edit", async () => {
@@ -95,7 +98,9 @@ describe("T1: plan/sync §1 rules", () => {
     await a.sync.run();
     await writeFile(join(b.root, "Plan.md"), "remote edit\n");
     await b.sync.run();
-    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("remote edit\n");
+    const back = await a.sync.run();
+    expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe("remote edit\n");
+    expect(back.notes.some((note) => note.kind === "came-back")).toBe(true);
   });
 
   it("§1.3 a new file never shows the edit-beats-delete note", async () => {
@@ -120,16 +125,21 @@ describe("T1: plan/sync §1 rules", () => {
     const headAfter = JSON.parse(await readFile(join(b.binding, "index.json"), "utf8")).head?.seq ?? headBefore;
     expect(headAfter).toBe(headBefore);
     expect(before.paused).toBe(false);
+    for (const path of Object.keys(files)) expect(await text(join(b.root, path))).not.toBeNull();
   });
 
-  it("§1.4 nine changes in a 12-file vault do not trip the brake", async () => {
+  it("§1.4 nine outside changes in a 12-file vault do not trip the brake; ten do", async () => {
     const files: Record<string, string> = {};
     for (let index = 0; index < 12; index += 1) files[`p${index}.md`] = `p${index}\n`;
     const a = await h.device("A", files);
+    await a.sync.run();
     for (let index = 0; index < 9; index += 1) await writeFile(join(a.root, `p${index}.md`), `edited ${index}\n`);
-    const outcome = await a.sync.run();
-    expect(outcome.paused).toBe(false);
-    expect(outcome.pending).toBeUndefined();
+    const nine = await a.sync.run();
+    expect(nine.paused).toBe(false);
+    expect(nine.pending).toBeUndefined();
+    for (let index = 0; index < 10; index += 1) await writeFile(join(a.root, `p${index}.md`), `second ${index}\n`);
+    const ten = await a.sync.run();
+    expect(ten.paused || ten.pending).toBeTruthy();
   });
 
   it("§1.5 clocks skewed by ±1 day and touched mtimes change nothing", async () => {
@@ -167,12 +177,21 @@ describe("T1: plan/sync §1 rules", () => {
     expect((await tree(b.root)).some((path) => path.includes("Gumply sync conflict"))).toBe(true);
   });
 
-  it("§1.7 NFD and NFC names for the same bytes are one file", async () => {
+  it("§1.7 NFD and NFC names for the same bytes stay one file across A, B, A", async () => {
     const a = await h.device("A", { "Cafe\u0301.md": "same\n" });
     const b = await h.device("B", { "Caf\u00e9.md": "same\n" });
     await a.sync.run();
     await b.sync.run();
-    expect(await readFile(join(b.root, "Caf\u00e9.md"), "utf8")).toBe("same\n");
+    await a.sync.run();
+    expect((await tree(a.root)).some((path) => path.includes("Gumply sync conflict"))).toBe(false);
+    expect((await tree(b.root)).some((path) => path.includes("Gumply sync conflict"))).toBe(false);
+    expect((await tree(a.root)).includes("Cafe\u0301.md")).toBe(true);
+    const manifest = await h.db.query<{ count: string }>("select count(*)::text as count from vault_commits");
+    expect(Number(manifest.rows[0]!.count)).toBe(1);
+    await writeFile(join(a.root, "Cafe\u0301.md"), "edited\n");
+    await a.sync.run();
+    await b.sync.run();
+    expect(await readFile(join(b.root, "Caf\u00e9.md"), "utf8")).toBe("edited\n");
   });
 
   it("§1.7 an NFD record-base keeps the observed localPath and the next round is a no-op", async () => {
@@ -306,12 +325,13 @@ describe("T1: plan/sync §1 rules", () => {
     expect((await tree(b.root)).some((path) => path.includes(".trash/") && path.endsWith("Plan.md"))).toBe(true);
   });
 
-  it("§1.4 a rename with 300 link rewrites does not trip the brake", async () => {
+  it("§1.4 a store rename with 300 link rewrites does not trip the brake", async () => {
     const files: Record<string, string> = { "Target.md": "target\n" };
     for (let index = 0; index < 300; index += 1) files[`p${index}.md`] = "[[Target]]\n";
     const a = await h.device("A", files);
     await a.sync.run();
-    await rename(join(a.root, "Target.md"), join(a.root, "Renamed.md"));
+    await a.store.update("Target", { title: "Renamed" });
+    expect(await readFile(join(a.root, "p0.md"), "utf8")).toContain("[[Renamed]]");
     const outcome = await a.sync.run();
     expect(outcome.paused).toBe(false);
   });
@@ -322,9 +342,11 @@ describe("T1: plan/sync §1 rules", () => {
     const a = await h.device("A", files);
     await a.sync.run();
     const { rm } = await import("node:fs/promises");
+    const headBefore = (await h.db.query<{ head: string }>("select head_seq::text as head from vaults limit 1")).rows[0]!.head;
     await rm(join(a.root, "Folder"), { recursive: true });
     const outcome = await a.sync.run();
     expect(outcome.paused || outcome.pending).toBeTruthy();
+    expect((await h.db.query<{ head: string }>("select head_seq::text as head from vaults limit 1")).rows[0]!.head).toBe(headBefore);
   });
 
   it("§1.4 a script moving 60 files trips the brake", async () => {
@@ -365,11 +387,12 @@ describe("T1: plan/sync §1 rules", () => {
   });
 
   it("§1.4 Gumply moving 60 never-written pages does not trip the brake", async () => {
-    const a = await h.device("A", {});
-    for (let index = 0; index < 60; index += 1) await writeFile(join(a.root, `n${index}.md`), `n${index}\n`);
-    await a.store.init();
+    const files: Record<string, string> = {};
+    for (let index = 0; index < 60; index += 1) files[`n${index}.md`] = `n${index}\n`;
+    const a = await h.device("A", files);
+    await a.sync.run();
     for (let index = 0; index < 60; index += 1) {
-      await a.store.update(`n${index}`, { content: `n${index}\n`, writer: "test" });
+      await a.store.update(`n${index}`, { title: `m${index}`, writer: "test" });
     }
     const outcome = await a.sync.run();
     expect(outcome.paused).toBe(false);
