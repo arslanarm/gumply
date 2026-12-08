@@ -73,7 +73,7 @@ export function SyncBrake() {
         <button type="button" className="button-secondary" data-testid="sync-brake-review" onClick={() => void load()}>
           {t("settings.sync.brake.review")}
         </button>
-        <button type="button" className="button-primary" data-testid="sync-brake-continue" onClick={() => void flow.current.continue().then(() => setItems(null))}>
+        <button type="button" className="button-primary" data-testid="sync-brake-continue" onClick={() => void flow.current.continue().then(load)}>
           {t("settings.sync.brake.continue")}
         </button>
         <button type="button" className="button-secondary" data-testid="sync-brake-stop" onClick={() => void flow.current.stop().then(() => setItems(null))}>
