@@ -599,10 +599,14 @@ export class VaultSync {
         if (result.conflictCopy) conflictCopies.push(result.conflictCopy);
         if (result.backup) backups.push(result.backup);
         if (remote && (result.recordBase || result.wrote || result.trash || result.conflictCopy)) {
+          // An applied move (including into Trash) changes the index path to the
+          // committed path; the hash stays the same, so a later remove still
+          // matches B and takes apply-delete.
+          const nextLocalPath = result.wrote ?? result.trash ?? local?.file.path ?? remote.path;
           index = upsertRow(index, {
             fileId: id,
             path: remote.path,
-            localPath: result.wrote ?? local?.file.path ?? remote.path,
+            localPath: nextLocalPath,
             kind: remote.kind,
             base: mergedBytes ? row?.base ?? remote.hash : remote.hash,
             blobId: remote.blobId,
