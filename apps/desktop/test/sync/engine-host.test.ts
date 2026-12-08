@@ -296,6 +296,16 @@ describe("W1: engine host", () => {
     expect(await (await import("node:fs/promises")).readFile(join(vaultDir, "note.md"), "utf8")).toBe("keep me");
   });
 
+  it("after turnOff, turnOn asks for the linking path instead of first-device", async () => {
+    const { host: engine } = host({
+      account: {} as never,
+      accountId: "a",
+      storeFor: () => ({}) as never,
+      onboard: async () => { throw Object.assign(new Error("needs_recovery"), { code: "needs_recovery" }); },
+    });
+    await expect(engine.turnOnFolder("/vault")).rejects.toMatchObject({ code: "needs_recovery" });
+  });
+
   it("publishes only public state, never key or token bytes", async () => {
     const key = new Uint8Array(32).fill(0x5a);
     const seen: string[] = [];

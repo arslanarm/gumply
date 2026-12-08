@@ -840,12 +840,14 @@ function startSyncHost(publish: (state: SyncEvent) => void): void {
   syncHostReady = (async () => {
     const material = await setup.keys.load();
     if (!material) return;
+    const account = material.accountPublicKey && material.accountPrivatePkcs8 ? await setup.accountKeyPair().catch(() => undefined) : undefined;
     syncHost = createEngineHost({
       setup,
       keys: setup.keys,
       storeFor: openVaultStore(() => server, () => vaultPath),
       author: { account: material.accountId, device: material.deviceId, deviceName: material.deviceName },
       accountId: material.accountId,
+      ...(account ? { account } : {}),
       syncDir: join(app.getPath("userData"), "sync"),
       isOpen: (folder) => folder === vaultPath,
       onState: (state) => publish({ kind: "vault", ...state }),

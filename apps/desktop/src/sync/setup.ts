@@ -20,6 +20,7 @@ import {
   generateAccountKeyPair,
   generateRecoveryKey,
   importAccountPrivateKey,
+  importAccountPublicKey,
   toBase64,
   wrapAccountPrivateKey,
   wrapPrivateKey,
@@ -354,6 +355,17 @@ export class SyncSetup {
     this.pending = null;
     this.log("recovery_confirmed");
     return this.stateOf(next, pending.accountId, true);
+  }
+
+  async accountKeyPair(): Promise<{ publicKey: CryptoKey; privateKey: CryptoKey }> {
+    const material = await this.keys.load();
+    if (!material?.accountPublicKey || !material.accountPrivatePkcs8) {
+      throw new SyncRequestError(409, "needs_setup");
+    }
+    return {
+      publicKey: await importAccountPublicKey(fromBase64(material.accountPublicKey)),
+      privateKey: await importAccountPrivateKey(fromBase64(material.accountPrivatePkcs8)),
+    };
   }
 
   async devices(): Promise<SyncDeviceView[]> {
