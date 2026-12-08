@@ -111,19 +111,18 @@ describe("C3 handlers resolve the host per call", () => {
 
   it("confirmLink executes a preview exactly once", async () => {
     let runs = 0;
-    let rounds = 0;
+    let opened = 0;
     const host = {
       previewLinkFolder: async () => ({ summary: "1 file", execute: async () => { runs += 1; } }),
       bindingFor: async () => ({ localFolder: "/vault", vaultId: "v", accountId: "a", bindingId: "b" }),
       open: () => undefined,
-      run: async () => { rounds += 1; },
     };
-    const handlers = createC3Handlers({ setup: {} as never, publish: () => undefined, host: () => host as never, currentRoot: () => "/vault" });
+    const handlers = createC3Handlers({ setup: {} as never, publish: () => undefined, host: () => host as never, currentRoot: () => "/vault", onVaultOpened: () => { opened += 1; } });
     const preview = await handlers["sync.vault.previewLink"]!({ root: "/vault", vaultId: "22222222-2222-4222-8222-222222222222" }) as { previewId: string; summary: string };
     expect(preview.summary).toBe("1 file");
     await handlers["sync.vault.confirmLink"]!({ previewId: preview.previewId });
     expect(runs).toBe(1);
-    expect(rounds).toBe(1);
+    expect(opened).toBe(1);
     await expect(handlers["sync.vault.confirmLink"]!({ previewId: preview.previewId })).rejects.toMatchObject({ code: "preview_expired" });
   });
 });

@@ -57,6 +57,8 @@ export interface LoopParams {
   readFile?: (path: string) => Promise<Uint8Array>;
   /** W-8: a safe point between upload commits (vault close). */
   shouldStop?: () => boolean;
+  /** Test seam: shrink the commit split. */
+  maxCommitBytes?: number;
   /** When set, a successful round clears this binding's pending flag. */
   syncDir?: string;
   bindingId?: string;
@@ -710,6 +712,7 @@ export class VaultSync {
           now,
           log: params.log,
           ...(params.shouldStop ? { shouldStop: params.shouldStop } : {}),
+          ...(params.maxCommitBytes ? { maxCommitBytes: params.maxCommitBytes } : {}),
         })
       : { seq: pulled.head?.seq ?? 0, prev: pulled.head?.frameHash ?? null, commits: 0, uploadedBlobs: 0, tooLarge: [] as string[], renamed: [], plaintextBytes: 0, committedChanges: [] as Change[] };
 

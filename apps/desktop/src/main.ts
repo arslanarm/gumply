@@ -880,7 +880,7 @@ async function runSyncHostForOpenVault(): Promise<void> {
   const root = vaultPath;
   if (!host || !store || !root) return;
   const binding = await host.bindingFor(root).catch(() => undefined);
-  if (!binding) return;
+  if (!binding || vaultPath !== root) return;
   syncTriggers?.stop();
   const setup = desktopSync;
   if (!setup) return;
@@ -889,7 +889,7 @@ async function runSyncHostForOpenVault(): Promise<void> {
     vaultId: () => binding.vaultId,
     store,
     run: () => host.run(binding),
-    baseUrl: () => server?.url ?? "",
+    baseUrl: () => setup.linkConnection().baseUrl(),
     getAccessToken: () => setup.linkConnection().getAccessToken(),
     getDeviceSession: () => setup.linkConnection().getDeviceSession(),
     log: (code) => logLine(code),
@@ -986,6 +986,7 @@ function setUpSyncBridge(): void {
             },
             signOutHost: () => { void keeper.signOut(); },
             registerPreviewClear: (clear) => { clearSyncPreviews = clear; },
+            onVaultOpened: () => { void runSyncHostForOpenVault(); },
           })
         : {}),
       ...(linkHandlers

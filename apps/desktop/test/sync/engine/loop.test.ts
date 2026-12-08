@@ -126,6 +126,32 @@ describe("E7 sync loop against the real sync-api", () => {
     expect(entries.some((entry) => entry.reason === "sync")).toBe(true);
   });
 
+  it("W-8: a stopped round leaves the uncommitted files for the next round", async () => {
+    let stop = false;
+    let posts = 0;
+    const a = await device(
+      "A",
+      { "One.md": "one\n", "Two.md": "two\n", "Three.md": "three\n" },
+      (base) => ({
+        ...base,
+        postCommit: async (...args: Parameters<Remote["postCommit"]>) => {
+          const result = await base.postCommit(...args);
+          posts += 1;
+          if (posts === 1) stop = true;
+          return result;
+        },
+      }),
+      { shouldStop: () => stop, maxCommitBytes: 800 },
+    );
+    await a.sync.run();
+    expect(posts).toBe(1);
+    stop = false;
+    await a.restart({ shouldStop: () => false }).run();
+    expect(posts).toBe(3);
+    const rows = await db.query<{ id: string }>("select client_commit_id as id from vault_commits where vault_id = $1", [vaultId]);
+    expect(new Set(rows.rows.map((row) => row.id)).size).toBe(3);
+  });
+
   it("serializes concurrent triggers into one round at a time", async () => {
     const a = await device("A", { "Plan.md": "one\n" });
     const [first, second] = await Promise.all([a.sync.run(), a.sync.run()]);
