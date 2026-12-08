@@ -45,6 +45,8 @@ export interface EngineHostDeps {
   runRound?: (params: LoopParams) => Promise<RoundOutcome>;
   /** Test seam; defaults to startFirstDevice. */
   onboard?: (params: FirstDeviceParams) => Promise<FirstDeviceResult>;
+  /** Test seam for Continue/Stop/Resume; defaults to VaultSync. */
+  syncFor?: (params: LoopParams) => Pick<VaultSync, "run" | "continuePending" | "stop" | "resume">;
 }
 
 interface Lock {
@@ -202,20 +204,20 @@ export class SyncEngineHost {
 
   continueBrake(binding: Binding): Promise<void> {
     return this.lockedAction(binding, async () => {
-      await new VaultSync(await this.paramsFor(binding)).continuePending();
+      await (this.deps.syncFor?.(await this.paramsFor(binding)) ?? new VaultSync(await this.paramsFor(binding))).continuePending();
     });
   }
 
   stop(binding: Binding): Promise<void> {
     return this.lockedAction(binding, async () => {
-      await new VaultSync(await this.paramsFor(binding)).stop();
+      await (this.deps.syncFor?.(await this.paramsFor(binding)) ?? new VaultSync(await this.paramsFor(binding))).stop();
       this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "paused" });
     });
   }
 
   async resume(binding: Binding): Promise<void> {
     await this.lockedAction(binding, async () => {
-      await new VaultSync(await this.paramsFor(binding)).resume();
+      await (this.deps.syncFor?.(await this.paramsFor(binding)) ?? new VaultSync(await this.paramsFor(binding))).resume();
     });
     this.lock(binding.vaultId).stopped = undefined;
     await this.run(binding);

@@ -75,6 +75,43 @@ describe("W1: engine host", () => {
     expect(order).toEqual(["onboard", "set-key"]);
   });
 
+  it("waits for the running round before Continue, max one action", async () => {
+    let active = 0;
+    let maxActive = 0;
+    let release!: () => void;
+    const first = new Promise<void>((resolve) => { release = resolve; });
+    let continued = false;
+    const { host: engine } = host({
+      runRound: async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await first;
+        active -= 1;
+        return outcome({ pending: { items: [], round: {} as never } as never });
+      },
+      syncFor: () => ({
+        run: async () => outcome(),
+        stop: async () => undefined,
+        resume: async () => undefined,
+        continuePending: async () => {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          expect(continued).toBe(false);
+          continued = true;
+          active -= 1;
+          return outcome();
+        },
+      }),
+    });
+    const run = engine.run(binding);
+    await Promise.resolve();
+    const cont = engine.continueBrake(binding);
+    release();
+    await Promise.all([run, cont]);
+    expect(continued).toBe(true);
+    expect(maxActive).toBe(1);
+  });
+
   it("waits for the running round on close", async () => {
     let release!: () => void;
     const blocked = new Promise<void>((resolve) => { release = resolve; });
