@@ -19,6 +19,11 @@ describe("sync bridge command allowlist", () => {
       command: "sync.confirmWords",
       args: { words: ["abandon", "ability"] },
     });
+    expect(validateSyncCommand("sync.vault.detect", { root: "/vault" })).toEqual({ command: "sync.vault.detect", args: { root: "/vault" } });
+    expect(validateSyncCommand("sync.vault.turnOn", { root: "/vault", confirmNotSynced: true })).toEqual({ command: "sync.vault.turnOn", args: { root: "/vault", confirmNotSynced: true } });
+    const vaultId = "22222222-2222-4222-8222-222222222222";
+    expect(validateSyncCommand("sync.vault.previewLink", { root: "/vault", vaultId })).toEqual({ command: "sync.vault.previewLink", args: { root: "/vault", vaultId } });
+    expect(validateSyncCommand("sync.vault.confirmLink", { previewId: "abc_DEF-123" })).toEqual({ command: "sync.vault.confirmLink", args: { previewId: "abc_DEF-123" } });
     const deviceId = "11111111-1111-4111-8111-111111111111";
     expect(validateSyncCommand("sync.revokeDevice", { deviceId })).toEqual({
       command: "sync.revokeDevice",
@@ -40,6 +45,9 @@ describe("sync bridge command allowlist", () => {
     expect(() => validateSyncCommand("sync.revokeDevice", { deviceId: "../x" })).toThrow();
     expect(() => validateSyncCommand("sync.revokeDevice", {})).toThrow();
     expect(() => validateSyncCommand("sync.listDevices", { x: 1 })).toThrow();
+    expect(() => validateSyncCommand("sync.vault.detect", {})).toThrow();
+    expect(() => validateSyncCommand("sync.vault.previewLink", { root: "/v", vaultId: "nope" })).toThrow();
+    expect(() => validateSyncCommand("sync.vault.confirmLink", { previewId: "../x" })).toThrow();
   });
 });
 
@@ -61,6 +69,57 @@ describe("C3 handlers resolve the host per call", () => {
     expect(await handlers["sync.brake.review"]!({})).toEqual({ vaultId: "v", state: "idle" });
     expect(await handlers["sync.brake.stop"]!({})).toEqual({ ok: true });
     expect(calls).toEqual(["stop"]);
+  });
+
+  it("detect refuses a path that is not the open vault", async () => {
+    const handlers = createC3Handlers({ setup: {} as never, publish: () => undefined, host: () => ({ detect: async () => ({ kind: "none" }) }) as never, currentRoot: () => "/open" });
+    await expect(handlers["sync.vault.detect"]!({ root: "/other" })).rejects.toMatchObject({ code: "vault_not_open" });
+    await expect(handlers["sync.vault.detect"]!({ root: "/open" })).resolves.toEqual({ kind: "none" });
+  });
+
+  it("creates the host when setup reaches ready mid-session", async () => {
+    let ensured = 0;
+    const handlers = createC3Handlers({
+      setup: { signIn: async () => ({ phase: "ready" }) } as never,
+      publish: () => undefined,
+      ensureHost: () => { ensured += 1; },
+    });
+    await handlers["sync.signIn"]!({});
+    expect(ensured).toBe(1);
+  });
+
+  it("sign-out clears a pending preview", async () => {
+    let runs = 0;
+    const host = { previewLinkFolder: async () => ({ summary: "1 file", execute: async () => { runs += 1; } }) };
+    const handlers = createC3Handlers({ setup: { signOut: async () => ({ phase: "signed-out" }) } as never, publish: () => undefined, host: () => host as never, currentRoot: () => "/vault" });
+    const preview = await handlers["sync.vault.previewLink"]!({ root: "/vault", vaultId: "22222222-2222-4222-8222-222222222222" }) as { previewId: string };
+    await handlers["sync.signOut"]!({});
+    await expect(handlers["sync.vault.confirmLink"]!({ previewId: preview.previewId })).rejects.toMatchObject({ code: "preview_expired" });
+    expect(runs).toBe(0);
+  });
+
+  it("confirmLink refuses a preview after the vault switched", async () => {
+    let root = "/a";
+    let runs = 0;
+    const host = { previewLinkFolder: async () => ({ summary: "1 file", execute: async () => { runs += 1; } }) };
+    const handlers = createC3Handlers({ setup: {} as never, publish: () => undefined, host: () => host as never, currentRoot: () => root });
+    const preview = await handlers["sync.vault.previewLink"]!({ root: "/a", vaultId: "22222222-2222-4222-8222-222222222222" }) as { previewId: string };
+    root = "/b";
+    await expect(handlers["sync.vault.confirmLink"]!({ previewId: preview.previewId })).rejects.toMatchObject({ code: "preview_expired" });
+    expect(runs).toBe(0);
+  });
+
+  it("confirmLink executes a preview exactly once", async () => {
+    let runs = 0;
+    const host = {
+      previewLinkFolder: async () => ({ summary: "1 file", execute: async () => { runs += 1; } }),
+    };
+    const handlers = createC3Handlers({ setup: {} as never, publish: () => undefined, host: () => host as never, currentRoot: () => "/vault" });
+    const preview = await handlers["sync.vault.previewLink"]!({ root: "/vault", vaultId: "22222222-2222-4222-8222-222222222222" }) as { previewId: string; summary: string };
+    expect(preview.summary).toBe("1 file");
+    await handlers["sync.vault.confirmLink"]!({ previewId: preview.previewId });
+    expect(runs).toBe(1);
+    await expect(handlers["sync.vault.confirmLink"]!({ previewId: preview.previewId })).rejects.toMatchObject({ code: "preview_expired" });
   });
 });
 

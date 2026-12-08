@@ -21,13 +21,21 @@ export type SyncCommandName =
   | "sync.brake.review"
   | "sync.brake.continue"
   | "sync.brake.stop"
-  | "sync.resume";
+  | "sync.resume"
+  | "sync.vault.detect"
+  | "sync.vault.turnOn"
+  | "sync.vault.previewLink"
+  | "sync.vault.confirmLink";
 
 export type SyncCommandArgs =
   | Record<string, never>
   | { code: string }
   | { words: [string, string] }
-  | { deviceId: string };
+  | { deviceId: string }
+  | { root: string }
+  | { root: string; confirmNotSynced?: boolean }
+  | { root: string; vaultId: string; confirmNotSynced?: boolean }
+  | { previewId: string };
 
 export interface SyncCommandError {
   error: "unknown_command" | "bad_arguments";
@@ -56,7 +64,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function validateSyncCommand(name: unknown, args: unknown): { command: SyncCommandName; args: SyncCommandArgs } {
   if (typeof name !== "string") throw bad("command name must be a string");
-  if (name !== "link.typeCode" && name !== "sync.confirmWords" && name !== "sync.revokeDevice" && !NO_ARGS.has(name as SyncCommandName)) {
+  if (name !== "link.typeCode" && name !== "sync.confirmWords" && name !== "sync.revokeDevice" && name !== "sync.vault.detect" && name !== "sync.vault.turnOn" && name !== "sync.vault.previewLink" && name !== "sync.vault.confirmLink" && !NO_ARGS.has(name as SyncCommandName)) {
     throw bad(`unknown command ${name}`);
   }
   const command = name as SyncCommandName;
@@ -82,6 +90,32 @@ export function validateSyncCommand(name: unknown, args: unknown): { command: Sy
     }
     if (Object.keys(record as object).some((key) => key !== "words")) throw bad("confirmWords takes only words");
     return { command, args: { words: [words[0].trim(), words[1].trim()] } };
+  }
+  if (command === "sync.vault.detect") {
+    const root = (record as { root?: unknown }).root;
+    if (typeof root !== "string" || root.length === 0 || root.length > 4096) throw bad("root must be a path");
+    if (Object.keys(record as object).some((key) => key !== "root")) throw bad("detect takes only root");
+    return { command, args: { root } };
+  }
+  if (command === "sync.vault.turnOn" || command === "sync.vault.previewLink") {
+    const root = (record as { root?: unknown }).root;
+    const confirm = (record as { confirmNotSynced?: unknown }).confirmNotSynced;
+    if (typeof root !== "string" || root.length === 0 || root.length > 4096) throw bad("root must be a path");
+    if (confirm !== undefined && typeof confirm !== "boolean") throw bad("confirmNotSynced must be boolean");
+    if (command === "sync.vault.turnOn") {
+      if (Object.keys(record as object).some((key) => key !== "root" && key !== "confirmNotSynced")) throw bad("turnOn takes root and confirmNotSynced");
+      return { command, args: { root, ...(confirm !== undefined ? { confirmNotSynced: confirm } : {}) } };
+    }
+    const vaultId = (record as { vaultId?: unknown }).vaultId;
+    if (typeof vaultId !== "string" || !UUID.test(vaultId)) throw bad("vaultId must be a uuid");
+    if (Object.keys(record as object).some((key) => key !== "root" && key !== "vaultId" && key !== "confirmNotSynced")) throw bad("previewLink takes root, vaultId and confirmNotSynced");
+    return { command, args: { root, vaultId, ...(confirm !== undefined ? { confirmNotSynced: confirm } : {}) } };
+  }
+  if (command === "sync.vault.confirmLink") {
+    const previewId = (record as { previewId?: unknown }).previewId;
+    if (typeof previewId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(previewId)) throw bad("previewId is invalid");
+    if (Object.keys(record as object).some((key) => key !== "previewId")) throw bad("confirmLink takes only previewId");
+    return { command, args: { previewId } };
   }
   const deviceId = (record as { deviceId?: unknown }).deviceId;
   if (typeof deviceId !== "string" || !UUID.test(deviceId)) throw bad("deviceId must be a uuid");

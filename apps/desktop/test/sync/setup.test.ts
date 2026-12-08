@@ -2,7 +2,7 @@
  * C3: the first-device setup sequence against a real in-process sync API
  * (PGlite) and the OIDC issuer double, with the safeStorage envelope faked.
  */
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
@@ -22,6 +22,8 @@ import { createLogger } from "../../../sync-api/src/logger.js";
 import { migrate } from "../../../sync-api/src/migrate.js";
 import { startSyncApi } from "../../../sync-api/src/start.js";
 import { createVaultsRepository } from "../../../sync-api/src/vaults.js";
+import { createBlobsRepository } from "../../../sync-api/src/vault-blobs.js";
+import { createBlobStore } from "../../../sync-api/src/blob-config.js";
 import { startTestIssuer } from "../../../sync-api/test/support/oidc-issuer.js";
 import { asSqlDatabase } from "../../../sync-api/test/support/pglite.js";
 import type { SafeStorageLike } from "../../src/sync-token-store.js";
@@ -29,7 +31,8 @@ import { SyncKeysStore } from "../../src/sync/keys-store.js";
 import { SyncSetup, type SyncAuthLike } from "../../src/sync/setup.js";
 import { SyncApiClient } from "../../src/sync/client.js";
 import { createEngineHost } from "../../src/sync/engine-host.js";
-import { saveBindings } from "../../src/sync/engine/onboarding.js";
+import { loadBindings, saveBindings } from "../../src/sync/engine/onboarding.js";
+import { turnedOffVault } from "../../src/sync/turned-off.js";
 import { VaultStore } from "../../../server/src/vault-store.js";
 
 const logger = createLogger({ level: "error", sink: () => undefined });
@@ -64,8 +67,9 @@ async function harness() {
   const keys = createKeysRepository({ db });
   const vaults = createVaultsRepository(db);
   const commits = createCommitsRepository(asSqlDatabase(db));
+  const blobs = createBlobsRepository({ db: asSqlDatabase(db), store: createBlobStore({ kind: "fs", dir: join(dir, "blobs") }) });
   const running = await startSyncApi({
-    config: { env: "test", host: "127.0.0.1", port: 0, databaseUrl: null, logLevel: "error", oidc: null },
+    config: { env: "test", host: "127.0.0.1", port: 0, databaseUrl: null, logLevel: "error", oidc: null, blobs: { kind: "fs", dir: join(dir, "blobs") } },
     deps: {
       logger,
       auth: {
@@ -78,6 +82,7 @@ async function harness() {
       keys,
       vaults,
       commits,
+      blobs,
     },
   });
   const baseUrl = `http://${running.host}:${running.port}`;
@@ -146,6 +151,99 @@ describe("first-device setup", () => {
       const material = await h.store.load();
       expect(material?.setupConfirmed).toBe(true);
       expect(material!.vaultKeys!["vault-race"]).toBeDefined();
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("turnOn stores the vault key before it resolves", { timeout: 30_000 }, async () => {
+    const h = await harness();
+    const vaultDir = join(h.dir, "new-vault");
+    let store!: VaultStore;
+    const stores = new Map<string, VaultStore>();
+    const storeFor = (root: string): VaultStore => {
+      let found = stores.get(root);
+      if (!found) {
+        found = new VaultStore(root);
+        stores.set(root, found);
+      }
+      return found;
+    };
+    try {
+      await h.setup.setup();
+      await mkdir(vaultDir, { recursive: true });
+      await writeFile(join(vaultDir, "Same.md"), "server text");
+      store = storeFor(vaultDir);
+      const material = (await h.store.load())!;
+      const account = await h.setup.accountKeyPair();
+      const engine = createEngineHost({
+        setup: h.setup,
+        keys: h.store,
+        storeFor,
+        author: { account: material.accountId, device: material.deviceId, deviceName: material.deviceName },
+        accountId: material.accountId,
+        account,
+        syncDir: join(h.dir, "sync"),
+      });
+      const result = await engine.turnOnFolder(vaultDir);
+      const keys = await h.store.vaultKeysFor(result.binding.vaultId);
+      expect(keys.get(result.epoch)).toEqual(result.vaultKey);
+      expect((await h.store.load())?.vaultKeys![result.binding.vaultId]).toBeDefined();
+
+      const secondDir = join(h.dir, "second-vault");
+      await mkdir(secondDir, { recursive: true });
+      await writeFile(join(secondDir, "Local.md"), "my local text");
+      await writeFile(join(secondDir, "Same.md"), "local text");
+      const preview = await engine.previewLinkFolder({ root: secondDir, vaultId: result.binding.vaultId, bindingId: "b2" });
+      expect(preview.summary).toContain("Linking:");
+      await preview.execute();
+      expect((await loadBindings(join(h.dir, "sync"))).bindings.some((binding) => binding.bindingId === "b2")).toBe(true);
+      expect((await h.store.vaultKeysFor(result.binding.vaultId)).has(1)).toBe(true);
+      expect(await readFile(join(secondDir, "Local.md"), "utf8")).toBe("my local text");
+      expect(await readFile(join(secondDir, "Same.md"), "utf8")).toBe("local text");
+      expect(preview.summary).toContain("1 differ (kept as copies)");
+      const linkNames = await readdir(secondDir);
+      const linkTexts = await Promise.all(linkNames.map((name) => readFile(join(secondDir, name), "utf8")));
+      expect(linkTexts).toContain("server text");
+      expect(await readFile(join(secondDir, "Same.md"), "utf8")).toBe("local text");
+      expect(await readFile(join(secondDir, "Local.md"), "utf8")).toBe("my local text");
+      const firstNames = await readdir(vaultDir);
+      const firstTexts = await Promise.all(firstNames.map((name) => readFile(join(vaultDir, name), "utf8")));
+      expect(firstTexts.filter((text) => text === "server text")).toHaveLength(1);
+
+      const fresh = new SyncKeysStore(join(h.dir, "fresh-keys.json"), fakeSafeStorage(), () => undefined, { allowPlainText: true, platform: "linux" });
+      await fresh.save({ ...material, vaultKeys: {} });
+      const thirdDir = join(h.dir, "third-vault");
+      const freshHost = createEngineHost({
+        setup: h.setup,
+        keys: fresh,
+        storeFor: () => new VaultStore(thirdDir),
+        author: { account: material.accountId, device: material.deviceId, deviceName: material.deviceName },
+        accountId: material.accountId,
+        account,
+        syncDir: join(h.dir, "sync"),
+      });
+      const freshPreview = await freshHost.previewLinkFolder({ root: thirdDir, vaultId: result.binding.vaultId, bindingId: "b3" });
+      await freshPreview.execute();
+      const freshKey = (await fresh.vaultKeysFor(result.binding.vaultId)).get(result.epoch);
+      expect(freshKey).toEqual(result.vaultKey);
+
+      const before = await h.db.query<{ count: number }>("select count(*)::int as count from vaults");
+      await engine.turnOff(result.binding);
+      await expect(engine.turnOnFolder(vaultDir)).rejects.toMatchObject({ code: "needs_linking" });
+      const after = await h.db.query<{ count: number }>("select count(*)::int as count from vaults");
+      expect(after.rows[0]!.count).toBe(before.rows[0]!.count);
+
+      const relink = await engine.previewLinkFolder({ root: vaultDir, vaultId: result.binding.vaultId, bindingId: "b4" });
+      await relink.execute();
+      expect(await turnedOffVault(join(h.dir, "sync"), vaultDir)).toBeUndefined();
+      await expect(engine.turnOnFolder(vaultDir)).rejects.not.toMatchObject({ code: "needs_linking" });
+
+      const otherVault = join(h.dir, "other-vault");
+      const other = await engine.turnOnFolder(otherVault);
+      const grown = await h.db.query<{ count: number }>("select count(*)::int as count from vaults");
+      expect(grown.rows[0]!.count).toBe(before.rows[0]!.count + 1);
+      expect(other.binding.vaultId).not.toBe(result.binding.vaultId);
     } finally {
       await h.close();
     }

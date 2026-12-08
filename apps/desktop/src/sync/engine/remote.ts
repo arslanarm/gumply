@@ -66,6 +66,13 @@ export function createHttpRemote(deps: SyncApiDeps): Remote {
       return body.id;
     },
 
+    async listVaults() {
+      const response = await request("/api/vaults");
+      const body = (await response.json().catch(() => null)) as { vaults?: Array<{ id?: unknown }>; error?: string } | null;
+      if (!response.ok) throw new SyncApiError(response.status, body?.error ?? "request_failed");
+      return (body?.vaults ?? []).map((vault) => vault.id).filter((id): id is string => typeof id === "string");
+    },
+
     async getVaultInfo(vaultId) {
       const response = await request(`/api/vaults/${vaultId}`);
       if (response.status === 404) return null;

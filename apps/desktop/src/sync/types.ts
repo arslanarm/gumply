@@ -2,7 +2,6 @@
 export type SyncPhase = "signed-out" | "needs-setup" | "awaiting-recovery-confirm" | "ready" | "needs-recovery";
 
 export interface SyncState {
-  kind?: "link";
   phase: SyncPhase;
   accountId?: string;
   deviceId?: string;
@@ -48,4 +47,12 @@ export interface SyncVaultState {
   error?: string;
 }
 
-export type SyncEvent = SyncState | SyncVaultState;
+export interface SyncLinkState {
+  kind: "link";
+  phase: "starting" | "waiting" | "commit" | "code" | "payload" | "linked" | "failed";
+  code?: string;
+  deviceName?: string;
+  failure?: string;
+}
+
+export type SyncEvent = SyncState | SyncVaultState | SyncLinkState;
