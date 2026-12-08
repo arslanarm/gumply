@@ -144,6 +144,9 @@ export async function applyDecision(
 ): Promise<ApplyResult> {
   const now = input.now ?? new Date();
   const device = input.remoteDeviceName;
+  /** In-place actions keep the observed spelling; a new file uses the NFC path. */
+  const inPlace = (remotePath: string): string =>
+    input.local && input.local.path.normalize("NFC") === remotePath.normalize("NFC") ? input.local.path : remotePath;
 
   switch (decision.action) {
     case "record-base":
@@ -156,7 +159,7 @@ export async function applyDecision(
 
     case "fast-forward": {
       const remote = decision.remote;
-      return writeIncoming(vault, remote.path, bytesOf(input.remoteBytes), remote.kind, "sync-before", device);
+      return writeIncoming(vault, inPlace(remote.path), bytesOf(input.remoteBytes), remote.kind, "sync-before", device);
     }
 
     case "merge": {
@@ -168,7 +171,7 @@ export async function applyDecision(
       // .gumply/conflicts/ and take R; page, board and base get a copy of R.
       if (decision.remote.kind === "settings" || decision.remote.kind === "ink" || decision.remote.kind === "obsidian") {
         const backup = input.local && input.localBytes ? await vault.writeConflictBackup(decision.remote.path, decision.remote.kind, input.localBytes, now) : undefined;
-        const written = await writeIncoming(vault, decision.remote.path, bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
+        const written = await writeIncoming(vault, inPlace(decision.remote.path), bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
         return backup ? { ...written, backup } : written;
       }
       return conflictCopy(vault, input.local?.path ?? decision.remote.path, bytesOf(input.remoteBytes), device, now);
@@ -182,7 +185,7 @@ export async function applyDecision(
 
     case "remote-wins-keep-local": {
       const backup = input.local && input.localBytes ? await vault.writeConflictBackup(decision.remote.path, decision.remote.kind, input.localBytes, now) : undefined;
-      const written = await writeIncoming(vault, decision.remote.path, bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
+      const written = await writeIncoming(vault, inPlace(decision.remote.path), bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
       return backup ? { ...written, backup } : written;
     }
 

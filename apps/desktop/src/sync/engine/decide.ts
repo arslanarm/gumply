@@ -51,6 +51,11 @@ export function isTrashPath(path: string): boolean {
   return path === ".trash" || path.startsWith(".trash/");
 }
 
+/** §6.3: Unicode form alone is not a path change; case still differs. */
+export function samePath(left: string, right: string): boolean {
+  return left.normalize("NFC") === right.normalize("NFC");
+}
+
 export function decide(input: DecideInput): Decision[] {
   if (!input.fileId) throw new EngineError("bad_file_id");
   const { base: b, local: l, remote: r } = input;
@@ -66,11 +71,10 @@ export function decide(input: DecideInput): Decision[] {
     if (!l && r) return [{ action: "download", remote: r }];
     // Both sides created this id: equal bytes mean nothing to do; a different
     // path/bytes is decided by the same-path helper at the caller.
-    if (l && r) return l.hash === r.hash && l.path === r.path ? [{ action: "record-base" }] : [{ action: "conflict-copy", remote: r }];
+    if (l && r) return l.hash === r.hash && samePath(l.path, r.path) ? [{ action: "record-base" }] : [{ action: "conflict-copy", remote: r }];
     return [];
   }
 
-  const samePath = (left: string, right: string) => left.normalize("NFC") === right.normalize("NFC");
   const localEdited = l ? l.hash !== b.hash : false;
   const remoteEdited = r ? r.hash !== b.hash : false;
   const localMoved = l ? !samePath(l.path, b.path) : false;
@@ -112,7 +116,7 @@ export function decide(input: DecideInput): Decision[] {
 
   if (localEdited && remoteEdited) {
     if (l.hash === r.hash) {
-      return l.path === r.path ? [{ action: "record-base" }] : [{ action: "move-to-remote", remote: r }];
+      return samePath(l.path, r.path) ? [{ action: "record-base" }] : [{ action: "move-to-remote", remote: r }];
     }
     if (l.kind === "obsidian" || r.kind === "obsidian") {
       return [{ action: "remote-wins-keep-local", remote: r }];
@@ -140,7 +144,7 @@ export function decide(input: DecideInput): Decision[] {
 
   // Path-only changes.
   if (localMoved && remoteMoved) {
-    return l.path === r.path ? [{ action: "record-base" }] : [{ action: "move-to-remote", remote: r }];
+    return samePath(l.path, r.path) ? [{ action: "record-base" }] : [{ action: "move-to-remote", remote: r }];
   }
   if (localMoved) return [{ action: "upload-move", base: b, path: l.path }];
   if (remoteMoved) return [{ action: "apply-move", remote: r }];

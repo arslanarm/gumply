@@ -15,6 +15,21 @@ const local = (hash: string, path = "A.md") => ({ hash, path, kind: "page" as co
 const base = (hash: string, path = "A.md") => ({ hash, path });
 
 describe("per-file decisions", () => {
+  it("treats NFD and NFC spellings as the same path in the three path compares", () => {
+    const nfd = "Cafe\u0301.md";
+    const nfc = "Caf\u00e9.md";
+    const hash = "a".repeat(64);
+    expect(
+      decide({ fileId: "f1", base: null, local: { hash, path: nfd, kind: "page" }, remote: remote(hash, nfc) }),
+    ).toEqual([{ action: "record-base" }]);
+    expect(
+      decide({ fileId: "f1", base: base("b"), local: local(hash, nfd), remote: remote(hash, nfc) }),
+    ).toEqual([{ action: "record-base" }]);
+    expect(
+      decide({ fileId: "f1", base: base("b", "Old.md"), local: local("b", nfd), remote: remote("b", nfc) }),
+    ).toEqual([{ action: "record-base" }]);
+  });
+
   it("after a Trash move, a remote remove gives apply-delete for the trash entry", () => {
     const hash = "a".repeat(64);
     const trash = ".trash/abc/Plan.md";
