@@ -36,6 +36,7 @@ class FakeVault implements SyncVaultPort {
   moves: Array<{ from: string; to: string; event: string }> = [];
   trashes: Array<{ from: string; to: string; fileId: string; source: string }> = [];
   removed: string[] = [];
+  dirs = new Set<string>();
   copies: Array<{ path: string; bytes: Uint8Array }> = [];
   backups: Array<{ path: string; kind: FileKind; bytes: Uint8Array }> = [];
 
@@ -74,6 +75,14 @@ class FakeVault implements SyncVaultPort {
   async remove(path: string): Promise<void> {
     this.removed.push(path);
     this.files.delete(path);
+  }
+
+  async mkdir(path: string): Promise<void> {
+    this.dirs.add(path);
+  }
+
+  async rmdir(path: string): Promise<void> {
+    this.dirs.delete(path);
   }
 
   async writeConflictCopy(path: string, bytes: Uint8Array): Promise<void> {

@@ -40,3 +40,47 @@ describe("scanVault (§6.1)", () => {
     expect(scan.tooLarge).toEqual(["big.bin"]);
   });
 });
+
+describe("scan hash reuse", () => {
+  it("reuses the hash when size and mtime are unchanged and the mtime is not racy", async () => {
+    const root = await vault({ "Plan.md": "same\n" });
+    const info = await (await import("node:fs/promises")).lstat(join(root, "Plan.md"));
+    let reads = 0;
+    const cache = new Map([["Plan.md", { size: info.size, mtimeMs: info.mtimeMs, hash: "cached", scanAt: info.mtimeMs - 10_000 }]]);
+    const scan = await scanVault(root, cache, info.mtimeMs, async () => {
+      reads += 1;
+      return Buffer.from("same\n");
+    });
+    expect(reads).toBe(0);
+    expect(scan.files[0]).toMatchObject({ path: "Plan.md", hash: "cached" });
+    expect(scan.files[0]!.bytes).toBeUndefined();
+  });
+
+  it("re-hashes a same-size edit with a new mtime", async () => {
+    const root = await vault({ "Plan.md": "aaaa" });
+    const old = await (await import("node:fs/promises")).lstat(join(root, "Plan.md"));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await writeFile(join(root, "Plan.md"), "bbbb");
+    let reads = 0;
+    const cache = new Map([["Plan.md", { size: old.size, mtimeMs: old.mtimeMs, hash: "cached", scanAt: old.mtimeMs - 10_000 }]]);
+    const scan = await scanVault(root, cache, Date.now(), async () => {
+      reads += 1;
+      return Buffer.from("bbbb");
+    });
+    expect(reads).toBe(1);
+    expect(scan.files[0]!.hash).not.toBe("cached");
+    expect(scan.files[0]!.bytes).toBeDefined();
+  });
+
+  it("re-hashes a racy-stat edit inside the 2 s window", async () => {
+    const root = await vault({ "Plan.md": "same\n" });
+    const info = await (await import("node:fs/promises")).lstat(join(root, "Plan.md"));
+    let reads = 0;
+    const cache = new Map([["Plan.md", { size: info.size, mtimeMs: info.mtimeMs, hash: "cached", scanAt: info.mtimeMs }]]);
+    await scanVault(root, cache, info.mtimeMs, async () => {
+      reads += 1;
+      return Buffer.from("same\n");
+    });
+    expect(reads).toBe(1);
+  });
+});

@@ -47,6 +47,8 @@ export interface SyncVaultPort {
   /** A delete into `.trash/`: the Trash entry, History `trash`, and the delete log. */
   trash(request: TrashRequest): Promise<void>;
   remove(path: string): Promise<void>;
+  mkdir(path: string): Promise<void>;
+  rmdir(path: string): Promise<void>;
   /** Write a conflict copy's bytes; it gets no History. */
   writeConflictCopy(path: string, bytes: Uint8Array): Promise<void>;
   /** `.gumply/conflicts/` with the store's existing naming, from the file's path. */

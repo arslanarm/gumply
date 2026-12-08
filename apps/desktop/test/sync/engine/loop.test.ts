@@ -462,3 +462,33 @@ describe("E7 name clashes", () => {
     }
   });
 });
+
+describe("E7 empty folders", () => {
+  it("an empty folder on A appears on B, and deleting it removes it on B", async () => {
+    const a = await device("A", {});
+    const b = await device("B", {});
+    await (await import("node:fs/promises")).mkdir(join(a.root, "Empty"));
+    await a.sync.run();
+    await b.sync.run();
+    expect(await (await import("node:fs/promises")).stat(join(b.root, "Empty"))).toBeTruthy();
+    await (await import("node:fs/promises")).rm(join(a.root, "Empty"), { recursive: true });
+    const pending = await a.sync.run();
+    if (pending.pending) await a.sync.continuePending();
+    await b.sync.run();
+    await expect((await import("node:fs/promises")).stat(join(b.root, "Empty"))).rejects.toThrow();
+  });
+
+  it("B keeps an empty folder that became non-empty when A deletes it", async () => {
+    const a = await device("A", {});
+    const b = await device("B", {});
+    await (await import("node:fs/promises")).mkdir(join(a.root, "Empty"));
+    await a.sync.run();
+    await b.sync.run();
+    await (await import("node:fs/promises")).writeFile(join(b.root, "Empty/keep.md"), "kept\n");
+    await (await import("node:fs/promises")).rm(join(a.root, "Empty"), { recursive: true });
+    const pending = await a.sync.run();
+    if (pending.pending) await a.sync.continuePending();
+    await b.sync.run();
+    expect(await readFile(join(b.root, "Empty/keep.md"), "utf8")).toBe("kept\n");
+  });
+});

@@ -1,6 +1,7 @@
 /** The vault tree E7 syncs (`spec/sync-manifest` §6.1, §9). Read-only. */
 import { createHash } from "node:crypto";
 import { lstat, readFile, readdir } from "node:fs/promises";
+import type { Buffer } from "node:buffer";
 import { join, relative, sep } from "node:path";
 import type { FileKind } from "./types.js";
 
@@ -12,7 +13,18 @@ export interface ScannedFile {
   kind: FileKind;
   hash: string;
   size: number;
-  bytes: Uint8Array;
+  mtimeMs: number;
+  /** When the hash was made (for the racy-stat window). */
+  scanAt: number;
+  /** Absent when the hash was reused from the index (bytes were not read). */
+  bytes?: Uint8Array;
+}
+
+export interface ScanCacheEntry {
+  size: number;
+  mtimeMs: number;
+  hash: string;
+  scanAt: number;
 }
 
 const GUMPLY_FILES = new Set(["graph.json", "types.json", "sync-dismissed.json", "rename-pending.json", "demo-seeded.json"]);
@@ -49,19 +61,31 @@ function allowed(path: string): boolean {
 
 export interface ScanResult {
   files: ScannedFile[];
+  /** Empty plain folders (§6.1). */
+  folders: Set<string>;
   tooLarge: string[];
 }
 
 /** Walk the vault, newest bytes per synced file; symlinks and the unsynced lists are skipped. */
-export async function scanVault(root: string): Promise<ScanResult> {
+export async function scanVault(
+  root: string,
+  cache: ReadonlyMap<string, ScanCacheEntry> = new Map(),
+  now = Date.now(),
+  readBytes: (path: string) => Promise<Buffer> = readFile,
+): Promise<ScanResult> {
   const files: ScannedFile[] = [];
+  const folders = new Set<string>();
   const tooLarge: string[] = [];
-  const walk = async (dir: string): Promise<void> => {
+  const walk = async (dir: string, prefix: string): Promise<void> => {
     let entries;
     try {
       entries = await readdir(dir, { withFileTypes: true });
     } catch {
       return;
+    }
+    const relDir = prefix;
+    if (relDir && entries.length === 0 && allowed(relDir) && !relDir.startsWith(".gumply") && !relDir.startsWith(".obsidian") && !relDir.startsWith(".trash")) {
+      folders.add(relDir);
     }
     for (const entry of entries) {
       const full = join(dir, entry.name);
@@ -69,7 +93,7 @@ export async function scanVault(root: string): Promise<ScanResult> {
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         if (!allowed(rel)) continue;
-        await walk(full);
+        await walk(full, rel);
         continue;
       }
       if (!entry.isFile() || !allowed(rel)) continue;
@@ -79,16 +103,24 @@ export async function scanVault(root: string): Promise<ScanResult> {
         tooLarge.push(rel);
         continue;
       }
-      const bytes = new Uint8Array(await readFile(full));
+      const last = cache.get(rel);
+      const reusable = last !== undefined && last.size === info.size && last.mtimeMs === info.mtimeMs && Math.abs(info.mtimeMs - last.scanAt) > 2000;
+      if (reusable) {
+        files.push({ path: rel, kind: kindOf(rel), hash: last.hash, size: info.size, mtimeMs: info.mtimeMs, scanAt: last.scanAt });
+        continue;
+      }
+      const bytes = new Uint8Array(await readBytes(full));
       files.push({
         path: rel,
         kind: kindOf(rel),
         hash: createHash("sha256").update(bytes).digest("hex"),
         size: bytes.length,
+        mtimeMs: info.mtimeMs,
+        scanAt: now,
         bytes,
       });
     }
   };
-  await walk(root);
-  return { files: files.sort((a, b) => a.path.localeCompare(b.path)), tooLarge };
+  await walk(root, "");
+  return { files: files.sort((a, b) => a.path.localeCompare(b.path)), folders, tooLarge };
 }

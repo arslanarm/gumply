@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants, existsSync, readdirSync, statSync, watch, type FSWatcher } from "node:fs";
-import { access, copyFile, link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { access, copyFile, link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, rmdir, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import {
   MAX_PASTE_OPTIONS,
@@ -8038,6 +8038,26 @@ export class VaultStore {
 
   syncTrash(input: { from: string; to: string; fileId: string; client: string }): Promise<void> {
     return this.enqueue(() => this.syncTrashNow(input));
+  }
+
+  syncMkdir(relPath: string): Promise<void> {
+    return this.enqueue(async () => {
+      const dir = resolve(this.root, relPath);
+      if (!dir.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
+      this.markOwnWrite(dir);
+      await mkdir(dir, { recursive: true });
+      await this.refreshFromDisk({ kind: "paths", paths: new Set([dir]) });
+    });
+  }
+
+  syncRmdir(relPath: string): Promise<void> {
+    return this.enqueue(async () => {
+      const dir = resolve(this.root, relPath);
+      if (!dir.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
+      this.markOwnWrite(dir);
+      await rmdir(dir);
+      await this.refreshFromDisk({ kind: "paths", paths: new Set([dir]) });
+    });
   }
 
   syncRemove(relPath: string): Promise<void> {

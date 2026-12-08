@@ -16,16 +16,24 @@ export interface IndexRow {
   blobId: string;
   /** Blob's vault-key epoch. */
   epoch: number;
+  /** Last scan: size, mtime and hash, so an unchanged file need not be re-read. */
+  scanSize?: number;
+  scanMtimeMs?: number;
+  scanHash?: string;
+  /** When those bytes were hashed (for the racy-stat window). */
+  scanAt?: number;
 }
 
 export interface LocalIndexData {
   v: 1;
   head: StoredHead | null;
   rows: IndexRow[];
+  /** The manifest's empty folders (base state, §6.1). */
+  folders?: string[];
 }
 
 export function emptyIndex(): LocalIndexData {
-  return { v: 1, head: null, rows: [] };
+  return { v: 1, head: null, rows: [], folders: [] };
 }
 
 function validRow(value: unknown): value is IndexRow {
@@ -38,7 +46,11 @@ function validRow(value: unknown): value is IndexRow {
     typeof row.kind === "string" &&
     (row.base === null || typeof row.base === "string") &&
     typeof row.blobId === "string" &&
-    Number.isSafeInteger(row.epoch)
+    Number.isSafeInteger(row.epoch) &&
+    (row.scanSize === undefined || Number.isFinite(row.scanSize)) &&
+    (row.scanMtimeMs === undefined || Number.isFinite(row.scanMtimeMs)) &&
+    (row.scanHash === undefined || typeof row.scanHash === "string") &&
+    (row.scanAt === undefined || Number.isFinite(row.scanAt))
   );
 }
 
@@ -63,9 +75,14 @@ export function parseIndex(raw: unknown): LocalIndexData {
       base: row.base,
       blobId: row.blobId,
       epoch: row.epoch,
+      ...(row.scanSize !== undefined ? { scanSize: row.scanSize } : {}),
+      ...(row.scanMtimeMs !== undefined ? { scanMtimeMs: row.scanMtimeMs } : {}),
+      ...(row.scanHash !== undefined ? { scanHash: row.scanHash } : {}),
+      ...(row.scanAt !== undefined ? { scanAt: row.scanAt } : {}),
     };
   });
-  return { v: 1, head: (head as StoredHead | null) ?? null, rows };
+  const folders = Array.isArray(data.folders) ? data.folders.filter((folder): folder is string => typeof folder === "string").map(manifestPath) : [];
+  return { v: 1, head: (head as StoredHead | null) ?? null, rows, folders };
 }
 
 export async function loadIndex(file: string): Promise<LocalIndexData> {
