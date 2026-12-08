@@ -85,8 +85,14 @@ describe("page merge properties", () => {
     const remote = `${[...lines.slice(0, -1), "last edited"].join("\n")}\n`;
     const started = performance.now();
     const result = mergePage(B(base), B(local), B(remote));
-    expect(result).toEqual({ ok: false });
     expect(performance.now() - started).toBeLessThan(2_000);
+    // Either a normal merge (prefix/suffix trim makes journals cheap) or a
+    // clean refusal; never a crash or an unbounded allocation.
+    if (result.ok) {
+      const out = text(result.bytes);
+      expect(out).toContain("line 0 edited");
+      expect(out).toContain("last edited");
+    }
   });
 
   it("refuses invalid UTF-8 instead of writing U+FFFD", () => {
@@ -113,12 +119,61 @@ describe("page merge properties", () => {
   });
 
   it("keeps Cyrillic and emoji byte-exact when the other side edits elsewhere", () => {
-    const base = "Привет 👋\nsecond\n";
-    const local = "Привет 👋 изменено\nsecond\n";
-    const remote = "Привет 👋\nSECOND\n";
+    const base = "Привет 👋\nsecond\nthird\n";
+    const local = "Привет 👋 изменено\nsecond\nthird\n";
+    const remote = "Привет 👋\nsecond\nTHIRD\n";
     const result = mergePage(B(base), B(local), B(remote));
     expect(result.ok).toBe(true);
-    if (result.ok) expect(text(result.bytes)).toBe("Привет 👋 изменено\nSECOND\n");
+    if (result.ok) expect(text(result.bytes)).toBe("Привет 👋 изменено\nsecond\nTHIRD\n");
+  });
+
+  it("treats adjacent replacements as a conflict", () => {
+    expect(mergePage(B("a\nb\nc\n"), B("A\nb\nc\n"), B("a\nB\nc\n"))).toEqual({ ok: false });
+  });
+
+  it("keeps an R-only frontmatter comment verbatim while L edits the body", () => {
+    const base = "---\n# keep R's comment\ntitle: Note\n---\n\nbody\n";
+    const local = "---\n# keep R's comment\ntitle: Note\n---\n\nbody local\n";
+    const remote = "---\n# R changed this comment\ntitle: Note\n---\n\nbody\n";
+    const result = mergePage(B(base), B(local), B(remote));
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(text(result.bytes)).toContain("# R changed this comment");
+      expect(text(result.bytes)).toContain("body local");
+    }
+  });
+
+  it("keeps a frontmatter block added by R verbatim (comment included) when L edits the body", () => {
+    const base = "body\n";
+    const local = "body local\n";
+    const remote = "---\n# added by R\ntitle: Note\n---\n\nbody\n";
+    const result = mergePage(B(base), B(local), B(remote));
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      const out = text(result.bytes);
+      expect(out).toContain("---\n# added by R\ntitle: Note\n---\n");
+      expect(out).toContain("body local");
+    }
+  });
+
+  it("merges different YAML lines and conflicts on the same YAML line", () => {
+    const base = "---\ntitle: Note\nicon: 📝\n---\n\nbody\n";
+    const local = "---\ntitle: Local\nicon: 📝\n---\n\nbody\n";
+    const remote = "---\ntitle: Note\nicon: 🌟\n---\n\nbody\n";
+    const merged = mergePage(B(base), B(local), B(remote));
+    expect(merged.ok).toBe(true);
+    if (merged.ok) {
+      const out = text(merged.bytes);
+      expect(out).toContain("title: Local");
+      expect(out).toContain("icon: 🌟");
+    }
+    expect(
+      mergePage(
+        B(base),
+        B("---\ntitle: A\nicon: 📝\n---\n\nbody\n"),
+        B("---\ntitle: B\nicon: 📝\n---\n\nbody\n"),
+      ),
+    ).toEqual({ ok: false });
   });
 
   it("keeps the bit-for-bit properties on the real format fixture corpus", () => {

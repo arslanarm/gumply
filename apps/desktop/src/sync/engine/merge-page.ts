@@ -3,12 +3,7 @@
  * body, key by key for frontmatter through core's byte-preserving writer.
  * Pure; fails with `{ok:false}` on a real conflict.
  */
-import {
-  parseFrontmatter,
-  parseNoteTemplate,
-  serializeNoteLike,
-  type Frontmatter,
-} from "@gumply/core";
+import { parseFrontmatter, parseNoteTemplate } from "@gumply/core";
 
 export type MergeResult = { ok: true; bytes: Uint8Array } | { ok: false };
 
@@ -40,13 +35,25 @@ export const MAX_DIFF_CELLS = 4_000_000;
 
 /** LCS-based diff: hunks replacing base[start,end) with target lines; null when too large. */
 export function diffHunks(base: readonly string[], target: readonly string[]): Hunk[] | null {
-  const n = base.length;
-  const m = target.length;
+  // Trim the common prefix/suffix so a few edits in a long journal stay cheap.
+  let prefix = 0;
+  while (prefix < base.length && prefix < target.length && base[prefix] === target[prefix]) prefix += 1;
+  let baseEnd = base.length;
+  let targetEnd = target.length;
+  while (baseEnd > prefix && targetEnd > prefix && base[baseEnd - 1] === target[targetEnd - 1]) {
+    baseEnd -= 1;
+    targetEnd -= 1;
+  }
+  const coreBase = base.slice(prefix, baseEnd);
+  const coreTarget = target.slice(prefix, targetEnd);
+  const n = coreBase.length;
+  const m = coreTarget.length;
   if ((n + 1) * (m + 1) > MAX_DIFF_CELLS) return null;
   const table: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
   for (let i = n - 1; i >= 0; i -= 1) {
     for (let j = m - 1; j >= 0; j -= 1) {
-      table[i]![j] = base[i] === target[j] ? table[i + 1]![j + 1]! + 1 : Math.max(table[i + 1]![j]!, table[i]![j + 1]!);
+      table[i]![j] =
+        coreBase[i] === coreTarget[j] ? table[i + 1]![j + 1]! + 1 : Math.max(table[i + 1]![j]!, table[i]![j + 1]!);
     }
   }
   const hunks: Hunk[] = [];
@@ -54,7 +61,7 @@ export function diffHunks(base: readonly string[], target: readonly string[]): H
   let j = 0;
   let open: Hunk | null = null;
   while (i < n || j < m) {
-    if (i < n && j < m && base[i] === target[j]) {
+    if (i < n && j < m && coreBase[i] === coreTarget[j]) {
       if (open) {
         hunks.push(open);
         open = null;
@@ -63,13 +70,13 @@ export function diffHunks(base: readonly string[], target: readonly string[]): H
       j += 1;
       continue;
     }
-    if (!open) open = { start: i, end: i, lines: [] };
+    if (!open) open = { start: prefix + i, end: prefix + i, lines: [] };
     if (j < m && (i >= n || table[i]![j + 1]! >= table[i + 1]![j]!)) {
-      open.lines.push(target[j]!);
+      open.lines.push(coreTarget[j]!);
       j += 1;
     } else {
       i += 1;
-      open.end = i;
+      open.end = prefix + i;
     }
   }
   if (open) hunks.push(open);
@@ -81,18 +88,24 @@ function sameLines(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /** Overlap, or an insertion touching another hunk's range, conflicts. */
-function hunksConflict(a: Hunk, b: Hunk): boolean {
+function hunksConflict(a: Hunk, b: Hunk, adjacentReplacementsConflict: boolean): boolean {
   const aInsert = a.start === a.end;
   const bInsert = b.start === b.end;
   if (a.start < b.end && b.start < a.end) return true;
   if (aInsert && bInsert) return a.start === b.start;
   if (aInsert) return a.start >= b.start && a.start <= b.end;
   if (bInsert) return b.start >= a.start && b.start <= a.end;
-  return false;
+  // Adjacent replacements conflict too: a merge is the only result nobody reviews.
+  return adjacentReplacementsConflict && (a.end === b.start || b.end === a.start);
 }
 
 /** Apply both sides' hunks to base; `null` on an overlapping conflicting edit. */
-export function diff3Lines(base: readonly string[], local: readonly string[], remote: readonly string[]): string[] | null {
+export function diff3Lines(
+  base: readonly string[],
+  local: readonly string[],
+  remote: readonly string[],
+  adjacentReplacementsConflict = true,
+): string[] | null {
   const localHunks = diffHunks(base, local);
   const remoteHunks = diffHunks(base, remote);
   if (localHunks === null || remoteHunks === null) return null;
@@ -129,7 +142,7 @@ export function diff3Lines(base: readonly string[], local: readonly string[], re
   const sorted = merged.sort((a, b) => a.start - b.start || a.end - b.end);
   // Adjacent replacements are fine; an insertion touching a range conflicts.
   for (let index = 1; index < sorted.length; index += 1) {
-    if (hunksConflict(sorted[index - 1]!, sorted[index]!)) return null;
+    if (hunksConflict(sorted[index - 1]!, sorted[index]!, adjacentReplacementsConflict)) return null;
   }
   const out: string[] = [];
   let cursor = 0;
@@ -141,42 +154,27 @@ export function diff3Lines(base: readonly string[], local: readonly string[], re
   return out;
 }
 
-function sameValue(a: unknown, b: unknown): boolean {
-  if (Array.isArray(a) || Array.isArray(b)) return JSON.stringify(a) === JSON.stringify(b);
-  return a === b;
+interface NoteEnvelope {
+  bom: string;
+  eol: string;
+  finalNewline: boolean;
+  blankLinesAfterFrontmatter?: number;
 }
 
-function hasKey(frontmatter: Frontmatter, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(frontmatter, key) && frontmatter[key] !== undefined;
+function yamlLines(yaml: string | null): string[] {
+  return yaml === null ? [] : yaml.replace(/\r\n/g, "\n").split("\n");
 }
 
-/** Key-level frontmatter merge; `null` on the same key changed differently. */
-export function mergeFrontmatter(
-  base: Frontmatter,
-  local: Frontmatter,
-  remote: Frontmatter,
-): { ok: true; merged: Frontmatter; changed: string[] } | { ok: false } {
-  const keys = new Set([...Object.keys(base), ...Object.keys(local), ...Object.keys(remote)]);
-  const merged: Frontmatter = {};
-  const changed: string[] = [];
-  for (const key of keys) {
-    const b = hasKey(base, key) ? base[key] : undefined;
-    const l = hasKey(local, key) ? local[key] : undefined;
-    const r = hasKey(remote, key) ? remote[key] : undefined;
-    const localSame = sameValue(l, b);
-    const remoteSame = sameValue(r, b);
-
-    let value: unknown;
-    if (localSame && remoteSame) value = b;
-    else if (localSame) value = r;
-    else if (remoteSame) value = l;
-    else if (sameValue(l, r)) value = l;
-    else return { ok: false };
-
-    if (!sameValue(value, l)) changed.push(key);
-    if (value !== undefined) merged[key] = value;
+function writeNoteLike(envelope: NoteEnvelope, yaml: string | null, body: string): string {
+  const eol = envelope.eol;
+  const bodyText = body.replace(/\r\n/g, "\n").replace(/\s+$/, "").replace(/\n/g, eol);
+  if (yaml === null || yaml.trim().length === 0) {
+    return `${envelope.bom}${bodyText}${envelope.finalNewline ? eol : ""}`;
   }
-  return { ok: true, merged, changed };
+  const block = `${envelope.bom}---${eol}${yaml.replace(/\r?\n/g, eol)}${yaml.endsWith("\n") ? "" : eol}---${eol}`;
+  if (bodyText.length === 0) return envelope.finalNewline ? block : block.slice(0, -eol.length);
+  const gap = eol.repeat(envelope.blankLinesAfterFrontmatter ?? 1);
+  return `${block}${gap}${bodyText}${envelope.finalNewline ? eol : ""}`;
 }
 
 /** Merge one page. Exact byte equality shortcuts keep both properties. */
@@ -200,9 +198,27 @@ export function mergePage(base: Uint8Array, local: Uint8Array, remote: Uint8Arra
   const baseNote = parseFrontmatter(baseText);
   const localNote = parseFrontmatter(localText);
   const remoteNote = parseFrontmatter(remoteText);
+  const baseTemplate = parseNoteTemplate(baseText);
+  const localTemplate = parseNoteTemplate(localText);
+  const remoteTemplate = parseNoteTemplate(remoteText);
 
-  const frontmatter = mergeFrontmatter(baseNote.frontmatter, localNote.frontmatter, remoteNote.frontmatter);
-  if (!frontmatter.ok) return { ok: false };
+  const baseYaml = baseTemplate.yaml;
+  const localYaml = localTemplate.yaml;
+  const remoteYaml = remoteTemplate.yaml;
+
+  let mergedYaml: string | null;
+  if (localYaml === baseYaml) {
+    // Only R changed the block: take it verbatim (comments and unknown keys too).
+    mergedYaml = remoteYaml;
+  } else if (remoteYaml === baseYaml) {
+    mergedYaml = localYaml;
+  } else {
+    // Both changed it: diff3 by YAML line (keys are one per line).
+    // Adjacent YAML keys are independent: only a same-line edit conflicts.
+    const yamlMerged = diff3Lines(yamlLines(baseYaml), yamlLines(localYaml), yamlLines(remoteYaml), false);
+    if (yamlMerged === null) return { ok: false };
+    mergedYaml = yamlMerged.join("\n");
+  }
 
   const body = diff3Lines(
     splitLines(baseNote.content),
@@ -211,7 +227,16 @@ export function mergePage(base: Uint8Array, local: Uint8Array, remote: Uint8Arra
   );
   if (body === null) return { ok: false };
 
-  const template = parseNoteTemplate(localText);
-  const text = serializeNoteLike(template, frontmatter.merged, body.join("\n"), frontmatter.changed, []);
+  const envelope: NoteEnvelope = {
+    bom: localTemplate.bom,
+    eol: localTemplate.eol,
+    finalNewline: localTemplate.finalNewline,
+    ...(localYaml === null && remoteYaml !== null
+      ? { blankLinesAfterFrontmatter: remoteTemplate.blankLinesAfterFrontmatter }
+      : localTemplate.blankLinesAfterFrontmatter !== undefined
+        ? { blankLinesAfterFrontmatter: localTemplate.blankLinesAfterFrontmatter }
+        : {}),
+  };
+  const text = writeNoteLike(envelope, mergedYaml, body.join("\n"));
   return { ok: true, bytes: encoder.encode(text) };
 }
