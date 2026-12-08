@@ -1,0 +1,97 @@
+import { expect, test } from './fixtures';
+
+/**
+ * U1/U2: turning sync on and linking, with a bridge double injected into the
+ * browser page. No keys or tokens cross this double.
+ */
+async function setup(page: import('@playwright/test').Page, scenario: Record<string, unknown>) {
+  await page.addInitScript((value) => {
+    const calls: Array<{ command: string; args?: unknown }> = [];
+    (window as any).__syncCalls = calls;
+    (window as any).__syncScenario = value;
+    (window as any).gumplySync = {
+      onState(callback: (state: unknown) => void) {
+        (window as any).__syncEmit = callback;
+        return () => undefined;
+      },
+      async command(command: string, args?: unknown) {
+        calls.push({ command, args });
+        const s = (window as any).__syncScenario;
+        if (command === 'sync.state') return { ok: true, result: { phase: 'ready', accountId: 'acct', deviceName: 'Laptop' } };
+        if (command === 'sync.listDevices') return { ok: true, result: [] };
+        if (command === 'sync.vault.detect') return { ok: true, result: s.detection ?? null };
+        if (command === 'sync.vault.list') return { ok: true, result: s.vaults ?? [] };
+        if (command === 'sync.vault.previewLink') return { ok: true, result: s.preview };
+        if (command === 'sync.vault.turnOn') {
+          if (s.turnOnError) return { error: s.turnOnError };
+          return { ok: true, result: {} };
+        }
+        if (command === 'sync.vault.confirmLink') return { ok: true, result: { ok: true } };
+        return { ok: true, result: null };
+      },
+    };
+  }, scenario);
+  await page.route('**/api/health', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ desktop: true, vaultPath: '/vault' }) }));
+}
+
+async function openSync(page: import('@playwright/test').Page) {
+  await page.getByTestId('settings-button').click();
+  await page.getByTestId('settings-sync').click();
+  await expect(page.getByTestId('sync-dialog')).toBeVisible();
+}
+
+test('U-1: a folder with no sync tool shows both choices', async ({ page }) => {
+  await setup(page, {});
+  await page.goto('/');
+  await openSync(page);
+  await page.getByTestId('sync-vault-start').click();
+  await expect(page.getByTestId('sync-vault-new')).toBeVisible();
+  await expect(page.getByTestId('sync-vault-link')).toBeVisible();
+});
+
+test('U-1: block has no way forward; warn needs the tick', async ({ page }) => {
+  await setup(page, { detection: { tool: 'syncthing', level: 'block', at: '/vault' } });
+  await page.goto('/');
+  await openSync(page);
+  await page.getByTestId('sync-vault-start').click();
+  await expect(page.getByTestId('sync-vault-blocked')).toBeVisible();
+  await expect(page.getByTestId('sync-vault-new')).toHaveCount(0);
+
+  await page.evaluate(() => { (window as any).__syncScenario.detection = { tool: 'dropbox', level: 'warn', at: '/vault' }; });
+  await page.getByTestId('sync-vault-start').click();
+  await expect(page.getByTestId('sync-vault-warn')).toBeVisible();
+  await expect(page.getByTestId('sync-vault-new')).toHaveCount(0);
+  await page.getByTestId('sync-vault-not-synced').check();
+  await expect(page.getByTestId('sync-vault-new')).toBeVisible();
+});
+
+test('U-2: link chooser rows, preview, Continue once and Cancel', async ({ page }) => {
+  await setup(page, {
+    vaults: [
+      { vaultId: 'v1', readable: true, deviceName: 'Laptop', createdAt: '2026-12-03T10:00:00Z', fileCount: 1204 },
+      { vaultId: 'v2', readable: true, deviceName: 'Desk', createdAt: '2026-12-04T10:00:00Z' },
+      { vaultId: 'v3', readable: false },
+    ],
+    preview: { previewId: 'p1', summary: '1,204 the same, 12 will download, 3 will upload, 5 differ (kept as copies)', files: ['A.md', 'B.md'] },
+  });
+  await page.goto('/');
+  await openSync(page);
+  await page.getByTestId('sync-vault-start').click();
+  await page.getByTestId('sync-vault-link').click();
+  await expect(page.getByTestId('sync-vault-v1')).toContainText('1,204 files');
+  await expect(page.getByTestId('sync-vault-v2')).not.toContainText('files');
+  await expect(page.getByTestId('sync-vault-v3')).toBeDisabled();
+  await page.getByTestId('sync-vault-v1').click();
+  await expect(page.getByTestId('sync-vault-preview')).toContainText('the same');
+  await page.getByTestId('sync-vault-toggle-files').click();
+  await expect(page.getByTestId('sync-vault-files')).toContainText('A.md');
+  await page.getByTestId('sync-vault-continue').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__syncCalls.filter((call: { command: string }) => call.command === 'sync.vault.confirmLink').length)).toBe(1);
+
+  await page.getByTestId('sync-vault-link').click();
+  await page.getByTestId('sync-vault-v1').click();
+  await page.getByTestId('sync-vault-cancel').click();
+  await expect(page.getByTestId('sync-vault-preview')).toHaveCount(0);
+  const confirms = await page.evaluate(() => (window as any).__syncCalls.filter((call: { command: string }) => call.command === 'sync.vault.confirmLink').length);
+  expect(confirms).toBe(1);
+});

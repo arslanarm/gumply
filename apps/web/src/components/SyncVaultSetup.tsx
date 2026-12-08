@@ -1,6 +1,6 @@
 /** U1: turn sync on for this vault, or link it to an existing synced vault. */
-import { useRef, useState } from "react";
-import { syncCommand } from "../lib/sync-bridge.js";
+import { useEffect, useRef, useState } from "react";
+import { syncBridge, syncCommand } from "../lib/sync-bridge.js";
 import { startupVaultPath } from "../lib/ui-state.js";
 import { useT } from "../i18n/index.js";
 import { canChoose } from "../lib/sync-vault-flow.js";
@@ -20,7 +20,17 @@ export function SyncVaultSetup() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showFiles, setShowFiles] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const confirming = useRef(false);
+  useEffect(() => {
+    const bridge = syncBridge();
+    if (!bridge) return;
+    return bridge.onState((next) => {
+      if (next.kind === "vault" && "progress" in next && next.progress) {
+        setProgress(next.progress as { done: number; total: number });
+      }
+    });
+  }, []);
 
   const fail = (failure: unknown) => {
     const code = (failure as { code?: string }).code;
@@ -101,7 +111,7 @@ export function SyncVaultSetup() {
     <section className="mcp-section" data-testid="sync-vault-setup">
       <h3>{t("settings.sync.vault.title")}</h3>
       {error ? <p className="mcp-error" role="alert" data-testid="sync-vault-error">{error}</p> : null}
-      {pending ? <p className="mcp-note" data-testid="sync-vault-progress">{t("settings.sync.vault.uploading")}</p> : null}
+      {pending ? <p className="mcp-note" data-testid="sync-vault-progress">{progress ? t("settings.sync.vault.progress", { done: progress.done, total: progress.total }) : t("settings.sync.vault.uploading")}</p> : null}
       {!detection ? (
         <button type="button" className="button-primary" data-testid="sync-vault-start" onClick={() => void detect()}>
           {t("settings.sync.vault.syncThisVault")}

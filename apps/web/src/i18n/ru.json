@@ -1202,7 +1202,8 @@
         "offline": "Похоже, нет соединения.",
         "rowNoCount": "Создан на {device}, {date}",
         "showFiles": "Показать файлы",
-        "hideFiles": "Скрыть файлы"
+        "hideFiles": "Скрыть файлы",
+        "progress": "Загружено {done} из {total} файлов"
       }
     },
     "appearance": "Внешний вид",
