@@ -11,6 +11,8 @@ export interface CommitUpload {
 
 export interface Remote {
   headBlob(vaultId: string, blobId: string): Promise<boolean>;
+  /** The container and the epoch header (§3.1); absent on write-only fakes. */
+  getBlob?(vaultId: string, blobId: string): Promise<{ container: Uint8Array; epoch: number }>;
   putBlob(vaultId: string, blobId: string, epoch: number, container: Uint8Array): Promise<void>;
   postCommit(vaultId: string, input: CommitUpload): Promise<{ seq: number }>;
   listCommits(vaultId: string, after: number, limit: number): Promise<{ commits: Array<{ seq: number; frame: string }>; head: number }>;
@@ -54,6 +56,14 @@ export function createHttpRemote(deps: SyncApiDeps): Remote {
       if (response.status === 404) return false;
       if (!response.ok) throw new SyncApiError(response.status, "request_failed");
       return true;
+    },
+
+    async getBlob(vaultId, blobId) {
+      const response = await request(`/api/vaults/${vaultId}/blobs/${blobId}`, { method: "GET" });
+      if (!response.ok) throw new SyncApiError(response.status, (await response.json().catch(() => null) as { error?: string } | null)?.error ?? "request_failed");
+      const epoch = Number(response.headers.get("x-gumply-epoch"));
+      if (!Number.isSafeInteger(epoch) || epoch < 1) throw new SyncApiError(500, "bad_response");
+      return { container: new Uint8Array(await response.arrayBuffer()), epoch };
     },
 
     async putBlob(vaultId, blobId, epoch, container) {

@@ -1,0 +1,512 @@
+/**
+ * E7: one per-vault sync round (`spec/sync-manifest` §4–§9): pull, fold,
+ * decide, brake, apply incoming, upload outgoing, record bases. App data lives
+ * in the binding directory; no sync state goes into the vault.
+ */
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import {
+  computeBlobId,
+  decryptCommit,
+  decryptSnapshot,
+  frameEpoch,
+  frameHash,
+  openBlob,
+} from "@gumply/sync-crypto";
+import { EngineError, type Change, type CommitIntent, type CommitPlaintext, type FileKind, type Manifest, type ManifestEntry, type StoredHead } from "./types.js";
+import { decide, type BaseVersion, type LocalVersion } from "./decide.js";
+import { applyDecision, type ApplyResult, type SyncNote, type SyncVaultPort } from "./apply.js";
+import { createVaultStoreSyncPort } from "./vault-store-port.js";
+import { assessRound, continueRound, pendingState, resume, stopRound, type BrakeRound, type BrakeState, type OutgoingChange } from "./brake.js";
+import { mergeByKind } from "./merge-by-kind.js";
+import { decodeSnapshot, foldCommits, manifestFromSnapshot, snapshotOf } from "./manifest.js";
+import { verifyCommit, verifyHead, verifySnapshot } from "./log.js";
+import { BaseCache, emptyIndex, loadIndex, removeRow, saveIndex, setHead, upsertRow, type IndexRow, type LocalIndexData } from "./local-index.js";
+import { uploadRound, maybeWriteSnapshot } from "./outgoing.js";
+import { resolveNameClashes } from "./names.js";
+import { scanVault, type ScannedFile } from "./scan.js";
+import type { Remote } from "./remote.js";
+import type { VaultStore } from "../../../../server/src/vault-store.js";
+
+export interface SyncState {
+  v: 1;
+  status: "running" | "paused" | "pending";
+  pending?: ReturnType<typeof pendingState> extends { pending: infer P } ? P : never;
+  longAbsent?: boolean;
+  commitsSinceSnapshot: number;
+  commitBytesSinceSnapshot: number;
+}
+
+export interface LoopParams {
+  root: string;
+  bindingDir: string;
+  vaultId: string;
+  remote: Remote;
+  store: VaultStore;
+  vaultKey: Uint8Array;
+  keysByEpoch: ReadonlyMap<number, Uint8Array>;
+  epoch: number;
+  author: CommitPlaintext["author"];
+  now?: () => Date;
+  log?: (event: string) => void;
+}
+
+export interface RoundOutcome {
+  applied: number;
+  notes: SyncNote[];
+  uploaded: number;
+  seq: number;
+  longAbsent: boolean;
+  pending?: BrakeState extends { status: "pending"; pending: infer P } ? P : never;
+  paused: boolean;
+  drained: boolean;
+}
+
+const emptyState = (): SyncState => ({ v: 1, status: "running", commitsSinceSnapshot: 0, commitBytesSinceSnapshot: 0 });
+
+function stateFile(bindingDir: string): string {
+  return join(bindingDir, "state.json");
+}
+function indexFile(bindingDir: string): string {
+  return join(bindingDir, "index.json");
+}
+function outboxFile(bindingDir: string): string {
+  return join(bindingDir, "outbox", "pending.json");
+}
+
+async function fsyncWrite(file: string, text: string): Promise<void> {
+  await mkdir(dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  const handle = await open(temp, "w", 0o600);
+  try {
+    await handle.writeFile(text, "utf8");
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  await rename(temp, file);
+  const dir = await open(dirname(file), "r");
+  try {
+    await dir.sync();
+  } finally {
+    await dir.close();
+  }
+}
+
+export async function loadState(bindingDir: string): Promise<SyncState> {
+  try {
+    const raw = JSON.parse(await readFile(stateFile(bindingDir), "utf8")) as Partial<SyncState>;
+    if (raw.v !== 1 || !["running", "paused", "pending"].includes(String(raw.status))) throw new EngineError("bad_state");
+    return {
+      v: 1,
+      status: raw.status as SyncState["status"],
+      ...(raw.pending ? { pending: raw.pending } : {}),
+      ...(raw.longAbsent ? { longAbsent: true } : {}),
+      commitsSinceSnapshot: Number(raw.commitsSinceSnapshot ?? 0),
+      commitBytesSinceSnapshot: Number(raw.commitBytesSinceSnapshot ?? 0),
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyState();
+    throw error;
+  }
+}
+
+export async function saveState(bindingDir: string, state: SyncState): Promise<void> {
+  await fsyncWrite(stateFile(bindingDir), JSON.stringify(state));
+}
+
+function idFor(file: ScannedFile): string {
+  if (file.kind === "page" && file.path.endsWith(".md")) return file.path.slice(0, -3);
+  return file.path;
+}
+
+function kindOfRow(row: IndexRow | undefined, file: ScannedFile | undefined): FileKind {
+  return row?.kind ?? file?.kind ?? "file";
+}
+
+function sha(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+async function readBlob(remote: Remote, vaultId: string, entry: ManifestEntry, keys: ReadonlyMap<number, Uint8Array>): Promise<Uint8Array> {
+  if (!remote.getBlob) throw new EngineError("no_blob_read");
+  const { container, epoch } = await remote.getBlob(vaultId, entry.blobId);
+  if (epoch !== entry.epoch) throw new EngineError("unknown_epoch");
+  return openBlob({ keysByEpoch: keys, epoch, vaultId, blobId: entry.blobId, container });
+}
+
+function intentOf(commits: readonly CommitPlaintext[]): CommitIntent {
+  if (commits.length > 0 && commits.every((commit) => commit.intent.kind === "initial")) return { kind: "initial" };
+  if (commits.length > 0 && commits.every((commit) => commit.intent.kind === "rotate")) return { kind: "rotate" };
+  return { kind: "edit" };
+}
+
+async function pull(params: LoopParams, index: LocalIndexData, state: SyncState): Promise<{ manifest: Manifest; commits: CommitPlaintext[]; head: StoredHead | null; longAbsent: boolean }> {
+  const after = index.head?.seq ?? 0;
+  try {
+    const listed = await params.remote.listCommits(params.vaultId, after, 500);
+    verifyHead(listed.head, index.head);
+    const commits: CommitPlaintext[] = [];
+    let head = index.head;
+    for (const item of listed.commits) {
+      const frame = new Uint8Array(Buffer.from(item.frame, "base64"));
+      const epoch = frameEpoch(frame);
+      const vaultKey = params.keysByEpoch.get(epoch);
+      if (!vaultKey) throw new EngineError("unknown_epoch");
+      const plaintext = await decryptCommit({ vaultKey, vaultId: params.vaultId, epoch, seq: item.seq, frame, plaintext: new Uint8Array() });
+      const commit = JSON.parse(Buffer.from(plaintext).toString("utf8")) as CommitPlaintext;
+      if (commit.v !== 1) throw new EngineError("bad_commit");
+      await verifyCommit({ seq: item.seq, prev: commit.prev, stored: head });
+      commits.push(commit);
+      head = { seq: item.seq, frameHash: await frameHash(frame) };
+    }
+    const base: Manifest = manifestBase(index);
+    const manifest = foldCommits(base, commits);
+    return { manifest, commits, head, longAbsent: false };
+  } catch (error) {
+    if (!(error instanceof Error && (error as { status?: number }).status === 410)) throw error;
+    const latest = await params.remote.latestSnapshot(params.vaultId);
+    if (!latest) throw error;
+    verifySnapshot(latest.seq, index.head);
+    const vaultKey = params.keysByEpoch.get(latest.epoch);
+    if (!vaultKey) throw new EngineError("unknown_epoch");
+    const plaintext = await decryptSnapshot({
+      vaultKey,
+      vaultId: params.vaultId,
+      epoch: latest.epoch,
+      seq: latest.seq,
+      container: new Uint8Array(Buffer.from(latest.container, "base64")),
+    });
+    const snapshot = decodeSnapshot(plaintext);
+    const manifest = manifestFromSnapshot(snapshot);
+    const head = snapshot.prev === null ? null : { seq: snapshot.seq, frameHash: snapshot.prev };
+    return { manifest, commits: [], head, longAbsent: true };
+  }
+}
+
+/** The base manifest is the index's rows (B for every file). */
+function manifestBase(index: LocalIndexData): Manifest {
+  const files = new Map<string, ManifestEntry>();
+  for (const row of index.rows) {
+    if (row.base === null) continue;
+    files.set(row.fileId, {
+      fileId: row.fileId,
+      path: row.path,
+      kind: row.kind,
+      hash: row.base,
+      size: 0,
+      blobId: row.blobId,
+      epoch: row.epoch,
+    });
+  }
+  return { files, folders: new Set() };
+}
+
+export class VaultSync {
+  private chain: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly params: LoopParams) {}
+
+  /** Any trigger goes through one per-vault queue; never two rounds at once. */
+  run(): Promise<RoundOutcome> {
+    const run = this.chain.then(() => this.round());
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  async continuePending(): Promise<RoundOutcome> {
+    const state = await loadState(this.params.bindingDir);
+    if (state.status !== "pending") return this.run();
+    return this.runWithPending(continueRound({ status: "pending", pending: state.pending! }).round);
+  }
+
+  async stop(): Promise<void> {
+    await saveState(this.params.bindingDir, { ...(await loadState(this.params.bindingDir)), ...stopRound() } as SyncState);
+  }
+
+  async resume(): Promise<void> {
+    await saveState(this.params.bindingDir, { ...(await loadState(this.params.bindingDir)), ...resume() } as SyncState);
+  }
+
+  private async round(): Promise<RoundOutcome> {
+    const state = await loadState(this.params.bindingDir);
+    if (state.status === "paused") return { applied: 0, notes: [], uploaded: 0, seq: (await loadIndex(indexFile(this.params.bindingDir))).head?.seq ?? 0, longAbsent: false, paused: true, drained: false };
+    if (state.status === "pending") return { applied: 0, notes: [], uploaded: 0, seq: (await loadIndex(indexFile(this.params.bindingDir))).head?.seq ?? 0, longAbsent: false, pending: state.pending, paused: false, drained: false };
+    return this.execute();
+  }
+
+  private async runWithPending(round: BrakeRound | undefined): Promise<RoundOutcome> {
+    if (!round) return this.execute();
+    return this.execute(round);
+  }
+
+  private async execute(pending?: BrakeRound): Promise<RoundOutcome> {
+    const params = this.params;
+    const now = params.now ?? (() => new Date());
+    let index = await loadIndex(indexFile(params.bindingDir));
+    let state = await loadState(params.bindingDir);
+    const pulled = await pull(params, index, state);
+    if (pulled.head) index = setHead(index, pulled.head);
+    const manifest = pulled.manifest;
+    const scanned = await scanVault(params.root);
+    const scannedByPath = new Map(scanned.map((file) => [file.path, file]));
+    const used = new Set<string>();
+    const localById = new Map<string, { file: ScannedFile; row?: IndexRow }>();
+    const rowById = new Map(index.rows.map((row) => [row.fileId, row]));
+    for (const row of index.rows) {
+      const file = scannedByPath.get(row.localPath) ?? scannedByPath.get(row.path);
+      if (file && !used.has(file.path)) {
+        used.add(file.path);
+        localById.set(row.fileId, { file, row });
+      }
+    }
+    for (const file of scanned) {
+      if (used.has(file.path)) continue;
+      // A rename keeps the bytes: match an unmoved row with the same hash.
+      const match = index.rows.find((row) => !localById.has(row.fileId) && row.base === file.hash);
+      if (match) localById.set(match.fileId, { file, row: match });
+      else localById.set(idFor(file), { file });
+    }
+    const ids = new Set<string>([...index.rows.map((row) => row.fileId), ...manifest.files.keys(), ...localById.keys()]);
+    const decisions = new Map<string, ReturnType<typeof decide>>();
+    const deviceById = new Map<string, string>();
+    for (const commit of pulled.commits) for (const change of commit.changes) if ("fileId" in change) deviceById.set(change.fileId, commit.author.deviceName);
+    for (const id of ids) {
+      const row = rowById.get(id);
+      const local = localById.get(id);
+      const remote = manifest.files.get(id);
+      const base: BaseVersion | null = row && row.base !== null ? { hash: row.base, path: row.path } : null;
+      const localVersion: LocalVersion | null = local ? { hash: local.file.hash, path: local.file.path, kind: local.file.kind } : null;
+      decisions.set(id, decide({ fileId: id, base, local: localVersion, remote: remote ?? null, longAbsent: pulled.longAbsent }));
+    }
+
+    const roundIntent: CommitIntent = index.rows.length === 0 && pulled.head === null && pulled.commits.length === 0 ? { kind: "initial" } : intentOf(pulled.commits);
+    // The brake runs before anything is applied or uploaded (§8).
+    if (!pending) {
+      const brakeOutgoing: OutgoingChange[] = [];
+      for (const [id, actions] of decisions) {
+        const local = localById.get(id)?.file;
+        for (const action of actions) {
+          if (action.action === "upload") {
+            brakeOutgoing.push({
+              fileId: id,
+              path: local?.path ?? action.path ?? "",
+              action: "replace",
+              byGumply: local ? params.store.isGumplysBytes(local.path, params.store.contentHash(local.bytes), "replace") : false,
+              device: params.author.deviceName,
+            });
+          } else if (action.action === "upload-move") {
+            brakeOutgoing.push({ fileId: id, path: action.path, action: action.path.startsWith(".trash/") ? "delete" : "move", byGumply: local ? params.store.isGumplysBytes(local.path, params.store.contentHash(local.bytes), "move") : true, device: params.author.deviceName });
+          } else if (action.action === "upload-delete") {
+            brakeOutgoing.push({ fileId: id, path: action.base.path, action: "delete", byGumply: true, device: params.author.deviceName });
+          } else if (action.action === "upload-remove") {
+            brakeOutgoing.push({ fileId: id, path: rowById.get(id)?.path ?? "", action: "remove", byGumply: true, device: params.author.deviceName });
+          } else if (action.action === "keep-local-new-id" || action.action === "conflict-copy") {
+            if (local) brakeOutgoing.push({ fileId: id, path: local.path, action: "replace", byGumply: params.store.isGumplysBytes(local.path, params.store.contentHash(local.bytes), "replace"), device: params.author.deviceName });
+          }
+        }
+      }
+      const brakeRound: BrakeRound = {
+        intent: roundIntent.kind,
+        commits: pulled.commits.map((commit) => ({ intent: commit.intent.kind, author: { deviceName: commit.author.deviceName }, changes: commit.changes })),
+        localFileIds: [...localById.keys()],
+        outgoing: brakeOutgoing,
+        syncedFiles: Math.max(manifest.files.size, scanned.length),
+        pathOf: (id) => rowById.get(id)?.path ?? manifest.files.get(id)?.path,
+      };
+      const assessment = assessRound(brakeRound);
+      if (assessment.trips) {
+        state = { ...state, ...(pendingState(brakeRound, assessment) as SyncState) };
+        await saveState(params.bindingDir, state);
+        return { applied: 0, notes: [], uploaded: 0, seq: pulled.head?.seq ?? 0, longAbsent: pulled.longAbsent, pending: (state as { pending?: never }).pending, paused: false, drained: false };
+      }
+    }
+
+    const port = createVaultStoreSyncPort(params.store);
+    const baseCache = new BaseCache(join(params.bindingDir, "base"));
+    const outgoing: Array<{ change: Change; bytes?: Uint8Array; base: string | null; row?: IndexRow; file?: ScannedFile; byGumply: boolean }> = [];
+    const notes: SyncNote[] = [];
+    const mergedById = new Map<string, Uint8Array>();
+    let applied = 0;
+
+    const remoteBytesFor = (entry: ManifestEntry) => readBlob(params.remote, params.vaultId, entry, params.keysByEpoch);
+
+    for (const [id, actions] of decisions) {
+      const row = rowById.get(id);
+      const local = localById.get(id);
+      const localBytes = local?.file.bytes;
+      const remote = manifest.files.get(id);
+      const remoteBytes = remote && actions.some((action) => ["download", "fast-forward", "merge", "conflict-copy", "remote-wins-keep-local", "restore-remote", "record-base"].includes(action.action))
+        ? await remoteBytesFor(remote)
+        : undefined;
+      for (const action of actions) {
+        let mergedBytes: Uint8Array | undefined;
+        if (action.action === "merge" && remote && local && localBytes && row?.base) {
+          const baseBytes = await baseCache.get(row.base);
+          if (baseBytes) {
+            const result = mergeByKind(remote.kind, remote.path, baseBytes, localBytes, remoteBytes!);
+            if (result.ok) {
+              mergedBytes = result.bytes;
+              mergedById.set(id, result.bytes);
+            }
+          }
+        }
+        const result = await applyDecision(port, action, {
+          fileId: id,
+          local: local ? { hash: local.file.hash, path: local.file.path, kind: local.file.kind } : null,
+          base: row && row.base !== null ? { hash: row.base, path: row.path } : null,
+          remote: remote ?? null,
+          remoteBytes,
+          mergedBytes,
+          localBytes,
+          remoteDeviceName: deviceById.get(id) ?? "remote",
+          now: now(),
+        });
+        if (result.recordBase || result.wrote || result.trash || result.conflictCopy) applied += 1;
+        if (result.note) notes.push(result.note);
+        if (remote && (result.recordBase || result.wrote || result.trash || result.conflictCopy)) {
+          index = upsertRow(index, {
+            fileId: id,
+            path: remote.path,
+            localPath: result.wrote ?? local?.file.path ?? remote.path,
+            kind: remote.kind,
+            base: mergedBytes ? row?.base ?? remote.hash : remote.hash,
+            blobId: remote.blobId,
+            epoch: remote.epoch,
+          });
+          if (remoteBytes) await baseCache.put(remote.kind, remoteBytes).catch(() => undefined);
+        }
+        if (!remote && result.recordBase) index = removeRow(index, id);
+      }
+
+      // Outgoing decisions.
+      for (const action of actions) {
+        const localFile = local?.file;
+        const merged = mergedById.get(id);
+        if (merged && localFile && remote) {
+          const file: ScannedFile = { path: localFile.path, kind: remote.kind, hash: sha(merged), size: merged.length, bytes: merged };
+          outgoing.push({ change: await putChange(params, file, id, remote.hash), bytes: merged, base: remote.hash, row, file, byGumply: true });
+        }
+        if (localFile && remote && ((action.action === "conflict-copy") || (action.action === "merge" && merged === undefined && ["page", "board", "base", "file"].includes(remote.kind)))) {
+          outgoing.push({ change: await putChange(params, localFile, id, remote.hash), bytes: localFile.bytes, base: remote.hash, row, file: localFile, byGumply: true });
+        }
+        if (action.action === "keep-local-new-id" && localFile) {
+          outgoing.push({ change: await putChange(params, localFile, idFor(localFile), null), bytes: localFile.bytes, base: null, file: localFile, byGumply: true });
+        }
+      }
+      if (!local || !localFileNeedsUpload(actions)) continue;
+      const file = local.file;
+      if (localFileNeedsUpload(actions)) {
+        const uploadAction = actions.find((action) => action.action === "upload" || action.action === "upload-move")!;
+        const base = uploadAction.action === "upload" ? uploadAction.base : uploadAction.base.hash;
+        if (file.kind !== "page" && file.kind !== "board" && file.kind !== "base" && file.kind !== "ink" && file.kind !== "settings" && file.kind !== "file") continue;
+        if (uploadAction.action === "upload-move") {
+          outgoing.push({ change: { op: "move", fileId: id, path: uploadAction.path }, base, row, file, byGumply: true });
+        } else {
+          outgoing.push({ change: await putChange(params, file, id, base), bytes: file.bytes, base, row, file, byGumply: params.store.isGumplysBytes(file.path, params.store.contentHash(file.bytes), "replace") });
+        }
+      }
+    }
+    // upload-delete / upload-remove local decisions.
+    for (const [id, actions] of decisions) {
+      for (const action of actions) {
+        if (action.action === "upload-remove") outgoing.push({ change: { op: "remove", fileId: id }, base: rowById.get(id)?.base ?? null, byGumply: true });
+        if (action.action === "upload-delete") {
+          const path = `.trash/${randomBytes(16).toString("hex")}/${action.base.path}`;
+          outgoing.push({ change: { op: "move", fileId: id, path }, base: action.base.hash, byGumply: true });
+        }
+      }
+    }
+
+    // Names first: rename local files before the POST (§6.3/E6).
+    const existingPaths = new Map([...manifest.files.values()].map((entry) => [entry.path.normalize("NFC").toLowerCase(), entry.fileId]));
+    const named = resolveNameClashes(outgoing.map((item) => item.change), existingPaths, params.author.deviceName, now());
+    for (const rename of named.renamed) await port.move(rename.from, rename.to, "rename");
+
+    let result = named.changes.length
+      ? await uploadRound({
+          remote: params.remote,
+          vaultId: params.vaultId,
+          epoch: params.epoch,
+          vaultKey: params.vaultKey,
+          seq: (pulled.head?.seq ?? 0) + 1,
+          prev: pulled.head?.frameHash ?? null,
+          author: params.author,
+          intent: roundIntent,
+          changes: named.changes,
+          outboxFile: outboxFile(params.bindingDir),
+          readBlob: async (change) => {
+            const item = outgoing.find((entry) => "fileId" in entry.change && entry.change.fileId === change.fileId && "path" in entry.change && entry.change.path === change.path);
+            if (!item?.file) throw new EngineError("missing_local_bytes");
+            return item.file.bytes;
+          },
+          existingPaths,
+          now,
+          log: params.log,
+        })
+      : { seq: pulled.head?.seq ?? 0, prev: pulled.head?.frameHash ?? null, commits: 0, uploadedBlobs: 0, tooLarge: [], renamed: [] };
+
+    if (result.drained) return this.execute();
+
+    // The base is recorded only after the server acknowledged the commit.
+    for (const item of outgoing) {
+      if (item.change.op === "move") {
+        const row = rowById.get(item.change.fileId);
+        if (row) index = upsertRow(index, { ...row, path: item.change.path, localPath: item.change.path });
+        continue;
+      }
+      if (item.change.op !== "put" || result.tooLarge.includes(item.change.path)) continue;
+      index = upsertRow(index, {
+        fileId: item.change.fileId,
+        path: item.change.path,
+        localPath: item.file?.path ?? item.change.path,
+        kind: item.change.kind,
+        base: item.change.hash,
+        blobId: item.change.blobId,
+        epoch: item.change.epoch,
+      });
+      if (item.bytes) await baseCache.put(item.change.kind, item.bytes).catch(() => undefined);
+    }
+    if (result.commits > 0 && result.prev !== null) index = setHead(index, { seq: result.seq - 1, frameHash: result.prev });
+    await saveIndex(indexFile(params.bindingDir), index);
+    await baseCache.prune(new Set(index.rows.map((row) => row.base).filter((hash): hash is string => hash !== null)));
+
+    const commitsSince = result.commits > 0 ? state.commitsSinceSnapshot + result.commits : state.commitsSinceSnapshot;
+    const bytesSince = state.commitBytesSinceSnapshot + (result.commits > 0 ? 0 : 0);
+    const wroteSnapshot = await maybeWriteSnapshot({
+      remote: params.remote,
+      vaultId: params.vaultId,
+      epoch: params.epoch,
+      vaultKey: params.vaultKey,
+      manifest,
+      seq: result.seq,
+      prev: result.prev,
+      commitsSinceSnapshot: commitsSince,
+      commitBytesSinceSnapshot: bytesSince,
+    });
+    state = { ...state, status: "running", commitsSinceSnapshot: wroteSnapshot ? 0 : commitsSince, commitBytesSinceSnapshot: 0, longAbsent: pulled.longAbsent };
+    if (pulled.longAbsent) state.longAbsent = true;
+    await saveState(params.bindingDir, state);
+    return { applied, notes, uploaded: result.commits, seq: result.seq, longAbsent: pulled.longAbsent, paused: false, drained: false };
+  }
+}
+
+function localFileNeedsUpload(actions: ReturnType<typeof decide>): boolean {
+  return actions.some((action) => action.action === "upload" || action.action === "upload-move");
+}
+
+async function putChange(params: LoopParams, file: ScannedFile, fileId: string, base: string | null): Promise<Extract<Change, { op: "put" }>> {
+  return {
+    op: "put",
+    fileId,
+    path: file.path,
+    kind: file.kind,
+    hash: file.hash,
+    size: file.size,
+    blobId: await computeBlobId(params.vaultKey, params.vaultId, file.bytes),
+    epoch: params.epoch,
+    base,
+  };
+}
+
