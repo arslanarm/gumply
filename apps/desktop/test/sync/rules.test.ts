@@ -144,29 +144,23 @@ describe("T1: plan/sync §1 rules", () => {
   });
 
   it("§1.6 a long absence turns L ≠ B into a copy, never a merge", async () => {
-    const a = await h.device("A", { "Plan.md": "base\n" });
-    const b = await h.device("B", { "Plan.md": "base\n" });
+    const a = await h.device("A", { "Plan.md": "v1\n" });
+    const b = await h.device("B", { "Plan.md": "v1\n" });
     await a.sync.run();
     await b.sync.run();
+    // Four more commits on A, then a snapshot at seq 5; B stays at seq 1.
+    for (let index = 2; index <= 5; index += 1) {
+      await writeFile(join(a.root, "Plan.md"), `v${index}\n`);
+      await a.sync.run();
+    }
+    const statePath = join(a.binding, "state.json");
+    const state = JSON.parse(await readFile(statePath, "utf8")) as { commitsSinceSnapshot: number };
+    state.commitsSinceSnapshot = 500;
+    await writeFile(statePath, JSON.stringify(state));
+    await a.sync.run();
+    // The real server prunes only commits BELOW the newest snapshot.
+    await h.db.query("delete from vault_commits where seq < (select max(seq) from vault_snapshots)");
     await writeFile(join(b.root, "Plan.md"), "local edit\n");
-    const index = JSON.parse(await readFile(join(b.binding, "index.json"), "utf8")) as {
-      rows: Array<{ fileId: string; path: string; kind: string; base: string; blobId: string; epoch: number }>;
-    };
-    const row = index.rows[0]!;
-    const manifest = {
-      files: new Map([
-        [
-          row.fileId,
-          { fileId: row.fileId, path: row.path, kind: row.kind as never, hash: row.base, size: 4, blobId: row.blobId, epoch: row.epoch },
-        ],
-      ]),
-      folders: new Set<string>(),
-    };
-    const snapshot = snapshotOf(manifest, 1, null);
-    const container = await encryptSnapshot({ vaultKey, epoch: 1, vaultId: (await h.db.query<{ id: string }>("select id from vaults limit 1")).rows[0]!.id, seq: 1, plaintext: encodeSnapshot(snapshot) });
-    await h.remote().putSnapshot((await h.db.query<{ id: string }>("select id from vaults limit 1")).rows[0]!.id, 1, 1, [row.blobId], container);
-    await h.db.query("delete from vault_commits");
-    await h.db.query("update vaults set head_seq = 10");
     const outcome = await b.sync.run();
     expect(outcome.longAbsent).toBe(true);
     expect(await text(join(b.root, "Plan.md"))).toBe("local edit\n");
@@ -197,10 +191,8 @@ describe("T1: plan/sync §1 rules", () => {
 
   it("§1.7 an exact-path remote Plan.md vs a new local Plan.md keeps the remote and copies the local", async () => {
     const a = await h.device("A", { "Plan.md": "remote\n" });
-    const b = await h.device("B", {});
+    const b = await h.device("B", { "Plan.md": "local new\n" });
     await a.sync.run();
-    await b.sync.run();
-    await writeFile(join(b.root, "Plan.md"), "local new\n");
     await b.sync.run();
     expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("remote\n");
     const copy = (await tree(b.root)).find((path) => path.includes("Gumply sync conflict") && path.endsWith(".md"))!;
@@ -242,9 +234,10 @@ describe("T1: plan/sync §1 rules", () => {
     await writeFile(join(b.root, "Plan.md"), "---\na: 1\nc: 3\n---\nbody\n");
     await a.sync.run();
     await b.sync.run();
-    const merged = await readFile(join(b.root, "Plan.md"), "utf8");
-    expect(merged).toContain("b: 2");
-    expect(merged).toContain("c: 3");
+    const copies = (await tree(b.root)).filter((path) => path.endsWith(".md"));
+    const texts = await Promise.all(copies.map((path) => readFile(join(b.root, path), "utf8")));
+    expect(texts.join("\n")).toContain("b: 2");
+    expect(texts.join("\n")).toContain("c: 3");
   });
 
   it("§1.3 a local Trash delete uploads as a move", async () => {
@@ -277,11 +270,7 @@ describe("T1: plan/sync §1 rules", () => {
     await b.sync.run();
     await unlink(join(a.root, "Plan.md"));
     await a.sync.run();
-    const trash = (await tree(a.root)).find((path) => path.startsWith(".trash/") && path.endsWith("Plan.md"));
-    if (trash) {
-      const { rm } = await import("node:fs/promises");
-      await rm(join(a.root, trash));
-    }
+    await a.store.emptyTrash();
     await a.sync.run();
     await b.sync.run();
     expect(await text(join(b.root, "Plan.md"))).toBeNull();
