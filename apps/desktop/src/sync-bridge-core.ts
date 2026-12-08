@@ -15,7 +15,13 @@ export type SyncCommandName =
   | "sync.confirmWords"
   | "sync.listDevices"
   | "sync.ensureDevice"
-  | "sync.revokeDevice";
+  | "sync.revokeDevice"
+  | "sync.vault.list"
+  | "sync.vault.turnOff"
+  | "sync.brake.review"
+  | "sync.brake.continue"
+  | "sync.brake.stop"
+  | "sync.resume";
 
 export type SyncCommandArgs =
   | Record<string, never>
@@ -39,6 +45,12 @@ const NO_ARGS = new Set<SyncCommandName>([
   "sync.setup",
   "sync.listDevices",
   "sync.ensureDevice",
+  "sync.vault.list",
+  "sync.vault.turnOff",
+  "sync.brake.review",
+  "sync.brake.continue",
+  "sync.brake.stop",
+  "sync.resume",
 ]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

@@ -4,6 +4,7 @@ import { SyncSetup } from "../../src/sync/setup.js";
 import { SyncKeysStore } from "../../src/sync/keys-store.js";
 import type { Binding } from "../../src/sync/engine/onboarding.js";
 import type { RoundOutcome } from "../../src/sync/engine/loop.js";
+import { loadBindings, saveBindings } from "../../src/sync/engine/onboarding.js";
 
 const binding: Binding = { localFolder: "/vault", vaultId: "v", accountId: "a", bindingId: "b" };
 const outcome = (overrides: Partial<RoundOutcome> = {}): RoundOutcome => ({
@@ -273,6 +274,36 @@ describe("W1: engine host", () => {
     });
     expect(engine).toBeInstanceOf(SyncEngineHost);
     expect(await engine.bindingFor("/none")).toBeUndefined();
+  });
+
+  it("turnOff removes the binding and app data but not the vault", async () => {
+    const { mkdtemp, mkdir, writeFile, stat } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = await mkdtemp(join(tmpdir(), "gumply-turnoff-"));
+    const vaultDir = join(dir, "vault");
+    await mkdir(vaultDir);
+    await writeFile(join(vaultDir, "note.md"), "keep me");
+    const syncDir = join(dir, "sync");
+    await mkdir(join(syncDir, "b1"), { recursive: true });
+    await writeFile(join(syncDir, "b1", "index.json"), "{}");
+    const binding = { localFolder: vaultDir, vaultId: "v", accountId: "a", bindingId: "b1" };
+    await saveBindings(syncDir, [binding]);
+    const { host: engine } = host({ syncDir });
+    await engine.turnOff(binding);
+    expect((await loadBindings(syncDir)).bindings).toHaveLength(0);
+    await expect(stat(join(syncDir, "b1"))).rejects.toBeTruthy();
+    expect(await (await import("node:fs/promises")).readFile(join(vaultDir, "note.md"), "utf8")).toBe("keep me");
+  });
+
+  it("publishes only public state, never key or token bytes", async () => {
+    const seen: string[] = [];
+    const { host: engine } = host({ onState: (state: unknown) => seen.push(JSON.stringify(state)) });
+    await engine.run(binding);
+    expect(seen.length).toBeGreaterThan(0);
+    for (const event of seen) {
+      expect(event).not.toMatch(/vaultKey|accessToken|devicePrivate|pkcs8|wrapped/i);
+    }
   });
 
   it("reports no_vault_key and 401/403 as refused states", async () => {

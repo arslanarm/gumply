@@ -11,7 +11,7 @@ describe("sync bridge command allowlist", () => {
       command: "link.typeCode",
       args: { code: "123456" },
     });
-    for (const name of ["sync.state", "sync.signIn", "sync.signOut", "sync.setup", "sync.listDevices", "sync.ensureDevice"] as const) {
+    for (const name of ["sync.state", "sync.signIn", "sync.signOut", "sync.setup", "sync.listDevices", "sync.ensureDevice", "sync.vault.list", "sync.vault.turnOff", "sync.brake.review", "sync.brake.continue", "sync.brake.stop", "sync.resume"] as const) {
       expect(validateSyncCommand(name, undefined)).toEqual({ command: name, args: {} });
     }
     expect(validateSyncCommand("sync.confirmWords", { words: [" abandon ", "ability"] })).toEqual({

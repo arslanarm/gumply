@@ -5,9 +5,10 @@
  */
 import type { SyncCommandHandler } from "../sync-bridge.js";
 import type { SyncSetup } from "./setup.js";
+import type { SyncEngineHost } from "./engine-host.js";
 import type { SyncState } from "./types.js";
 
-export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: SyncState) => void }): Record<string, SyncCommandHandler> {
+export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: SyncState) => void; host?: SyncEngineHost; currentRoot?: () => string | null }): Record<string, SyncCommandHandler> {
   const state = async () => {
     const next = await deps.setup.state();
     deps.publish(next);
@@ -50,5 +51,22 @@ export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: Sync
       await state();
       return { ok: true };
     },
+    "sync.brake.review": async () => {
+      const root = deps.currentRoot?.() ?? null;
+      const binding = root && deps.host ? await deps.host.bindingFor(root) : undefined;
+      return binding && deps.host ? deps.host.state(binding.vaultId) ?? null : null;
+    },
+    "sync.brake.continue": () => withBinding((binding) => deps.host!.continueBrake(binding)),
+    "sync.brake.stop": () => withBinding((binding) => deps.host!.stop(binding)),
+    "sync.resume": () => withBinding((binding) => deps.host!.resume(binding)),
+    "sync.vault.turnOff": () => withBinding((binding) => deps.host!.turnOff(binding)),
   };
+
+  async function withBinding(action: (binding: NonNullable<Awaited<ReturnType<SyncEngineHost["bindingFor"]>>>) => Promise<void>): Promise<{ ok: true }> {
+    const root = deps.currentRoot?.() ?? null;
+    const binding = root && deps.host ? await deps.host.bindingFor(root) : undefined;
+    if (!binding || !deps.host) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
+    await action(binding);
+    return { ok: true };
+  }
 }

@@ -46,6 +46,8 @@ import { installSyncBridge, publishSyncState } from "./sync-bridge.js";
 import { SafeStorageTokenStore } from "./sync-token-store.js";
 import { SyncKeysStore } from "./sync/keys-store.js";
 import { SyncSetup } from "./sync/setup.js";
+import { createEngineHost, type SyncEngineHost } from "./sync/engine-host.js";
+import { VaultStore } from "../../server/src/vault-store.js";
 import { createC3Handlers } from "./sync/bridge-handlers.js";
 import { createLinkHandlers } from "./sync/link-handlers.js";
 import { createSyncPorts } from "./sync/ports-impl.js";
@@ -769,6 +771,7 @@ function navigationScheme(target: string): string {
  * desktop e2e (the renderer has no preload and cannot reach it).
  */
 let desktopSync: SyncSetup | null = null;
+let syncHost: SyncEngineHost | null = null;
 
 function setUpSyncAuth(): void {
   if (!isDev || process.env.GUMPLY_SYNC_DEV !== "1") return;
@@ -823,6 +826,41 @@ function setUpSyncAuth(): void {
   logLine("sync-auth: dev sign-in enabled");
 }
 
+/** W3: run the approved engine for the vault open in the window. */
+function startSyncHost(publish: (state: SyncState) => void): void {
+  if (!desktopSync || !vaultPath) return;
+  const setup = desktopSync;
+  const root = vaultPath;
+  const store = new VaultStore(root);
+  void (async () => {
+    const material = await setup.keys.load();
+    if (!material) return;
+    let binding;
+    const host = createEngineHost({
+      setup,
+      keys: setup.keys,
+      storeFor: (folder) => (folder === root ? store : new VaultStore(folder)),
+      author: { account: material.accountId, device: material.deviceId, deviceName: material.deviceName },
+      accountId: material.accountId,
+      syncDir: join(app.getPath("userData"), "sync"),
+      isOpen: (folder) => folder === root,
+      onState: (state) => publish({ kind: "vault", ...state } as unknown as SyncState),
+    });
+    syncHost = host;
+    binding = await host.bindingFor(root);
+    if (!binding || binding.accountId !== material.accountId) return;
+    await host.run(binding);
+  })().catch((error: unknown) => logLine(`sync-host: ${errorTag(error)}`));
+}
+
+async function closeSyncHost(): Promise<void> {
+  const host = syncHost;
+  syncHost = null;
+  if (!host || !vaultPath) return;
+  const binding = await host.bindingFor(vaultPath).catch(() => undefined);
+  if (binding) await host.close(binding).catch(() => undefined);
+}
+
 /** C5: the dev-only sync bridge. Handlers are filled by C5/C3; the core is always safe. */
 function setUpSyncBridge(): void {
   if (!isDev || process.env.GUMPLY_SYNC_DEV !== "1") return;
@@ -866,10 +904,11 @@ function setUpSyncBridge(): void {
     });
   }
   app.once("will-quit", () => linkEvents?.stop());
+  startSyncHost(publish);
   installSyncBridge({
     appOrigin: () => (server ? new URL(server.url).origin : null),
     handlers: {
-      ...(desktopSync ? createC3Handlers({ setup: desktopSync, publish }) : {}),
+      ...(desktopSync ? createC3Handlers({ setup: desktopSync, publish, ...(syncHost ? { host: syncHost } : {}), currentRoot: () => vaultPath }) : {}),
       ...(linkHandlers
         ? {
             "link.start": () => linkHandlers.start(),
@@ -1902,6 +1941,7 @@ if (mcpMode) {
     closing = true;
     void (async () => {
       // Save the last edits while the server still runs (#3t6v62cb).
+      await closeSyncHost();
       const outcome = await settleBeforeExit("quit");
       if (outcome === "cancel") {
         closing = false;
