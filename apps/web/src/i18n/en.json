@@ -1182,6 +1182,15 @@
         "showFiles": "Show files",
         "hideFiles": "Hide files",
         "progress": "Uploading {{done}} of {{total}} files"
+      },
+      "brake": {
+        "title": "Sync wants to change {{count}} pages",
+        "group": "{{action}} ({{count}})",
+        "review": "Review",
+        "continue": "Continue",
+        "stop": "Stop",
+        "paused": "Sync is paused for this vault.",
+        "resume": "Resume"
       }
     },
     "appearance": "Appearance",

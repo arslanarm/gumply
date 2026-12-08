@@ -31,6 +31,7 @@ export interface HostState {
   backups?: string[];
   tooLarge?: string[];
   progress?: { done: number; total: number };
+  brake?: Array<{ fileId: string; path: string; action: string; device: string }>;
 }
 
 export interface EngineHostDeps {
@@ -172,6 +173,7 @@ export class SyncEngineHost {
         ...(outcome.conflictCopies ? { conflictCopies: outcome.conflictCopies } : {}),
         ...(outcome.backups ? { backups: outcome.backups } : {}),
         ...(outcome.tooLarge ? { tooLarge: outcome.tooLarge } : {}),
+        ...(outcome.pending ? { brake: (outcome.pending as { items: Array<{ fileId: string; path: string; action: string; device: string }> }).items } : {}),
       });
     } catch (error) {
       const status = error instanceof Error && "status" in error ? ((error as { status?: number }).status ?? 0) : 0;

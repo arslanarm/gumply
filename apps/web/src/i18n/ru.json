@@ -1204,6 +1204,15 @@
         "showFiles": "Показать файлы",
         "hideFiles": "Скрыть файлы",
         "progress": "Загружено {{done}} из {{total}} файлов"
+      },
+      "brake": {
+        "title": "Sync хочет изменить страниц: {{count}}",
+        "group": "{{action}}: файлов — {{count}}",
+        "review": "Просмотреть",
+        "continue": "Продолжить",
+        "stop": "Остановить",
+        "paused": "Sync приостановлен для этого vault.",
+        "resume": "Возобновить"
       }
     },
     "appearance": "Внешний вид",
