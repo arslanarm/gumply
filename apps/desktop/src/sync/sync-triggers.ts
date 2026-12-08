@@ -5,6 +5,8 @@ import WebSocket from "ws";
 export interface SyncTriggerDeps {
   root: () => string | null;
   vaultId: () => string | undefined;
+  appliedSeq?: () => Promise<number>;
+  onAuthError?: (error: "signed_out" | "not_allowlisted") => void;
   store: { onExternalActivity(listener: (path: string) => void): () => void };
   run: () => Promise<void>;
   baseUrl: () => string;
@@ -79,8 +81,13 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void } {
       });
       ws.on("message", (data) => {
         try {
-          const event = JSON.parse(String(data)) as { event?: string; vault?: string };
-          if (event.event === "vault.updated" && event.vault === deps.vaultId()) trigger();
+          const event = JSON.parse(String(data)) as { event?: string; vault?: string; seq?: number };
+          if (event.event === "vault.updated" && event.vault === deps.vaultId()) {
+            void (async () => {
+              const applied = deps.appliedSeq ? await deps.appliedSeq().catch(() => 0) : 0;
+              if (typeof event.seq !== "number" || event.seq > applied) trigger();
+            })();
+          }
         } catch {
           // Ignore non-JSON frames.
         }
@@ -101,6 +108,7 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void } {
             if (token) schedule();
             else {
               deps.log("sync_triggers_signed_out");
+              deps.onAuthError?.("signed_out");
               stopPoll();
             }
           });
@@ -108,11 +116,13 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void } {
         }
         if (res.statusCode === 401) {
           deps.log("sync_triggers_signed_out");
+          deps.onAuthError?.("signed_out");
           stopPoll();
           return;
         }
         if (res.statusCode === 403) {
           deps.log("sync_triggers_refused");
+          deps.onAuthError?.("not_allowlisted");
           stopPoll();
           return;
         }

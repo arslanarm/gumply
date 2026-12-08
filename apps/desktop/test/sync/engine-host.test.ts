@@ -220,6 +220,16 @@ describe("W1: engine host", () => {
     expect(engine.state("v")?.error).toBe("not_allowlisted");
   });
 
+  it("stopForAuth publishes signed_out and stops the vault", async () => {
+    let rounds = 0;
+    const { host: engine, states } = host({ runRound: async () => { rounds += 1; return outcome(); } });
+    engine.stopForAuth(binding, "signed_out");
+    await engine.run(binding);
+    expect(rounds).toBe(0);
+    expect(engine.state("v")?.error).toBe("signed_out");
+    expect(states.at(-1)).toBe("error");
+  });
+
   it("publishes pending and refuses an account mismatch", async () => {
     const pending = host();
     await pending.host.run({ ...binding, pending: true });

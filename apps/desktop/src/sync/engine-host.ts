@@ -11,6 +11,7 @@ import { loadBindings, previewLink, saveBindings, startFirstDevice, type FirstDe
 import { detectFolderSync } from "./engine/folder-sync.js";
 import { clearTurnedOff, markTurnedOff, turnedOffVault } from "./turned-off.js";
 import { VaultSync, type LoopParams, type RoundOutcome } from "./engine/loop.js";
+import { loadIndex } from "./engine/local-index.js";
 import { createHttpRemote, type Remote } from "./engine/remote.js";
 import { listVaultFacts, type VaultListItem } from "./vault-list.js";
 import type { CommitPlaintext } from "./engine/types.js";
@@ -313,6 +314,7 @@ export class SyncEngineHost {
       keysByEpoch: keys,
       epoch,
       author: this.deps.author,
+      ...(this.deps.now ? { now: this.deps.now } : {}),
       ...(input.confirmNotSynced ? { confirmNotSynced: true } : {}),
     };
     const preview = await previewLink(params);
@@ -331,6 +333,18 @@ export class SyncEngineHost {
     const result = await (this.deps.onboard ?? startFirstDevice)(params);
     await this.deps.keys.setVaultKey(result.binding.vaultId, result.epoch, result.vaultKey);
     return result;
+  }
+
+  /** W2b: the binding's applied head seq, for filtering vault.updated. */
+  async appliedSeq(binding: Binding): Promise<number> {
+    const index = await loadIndex(join(this.deps.syncDir, binding.bindingId, "index.json")).catch(() => null);
+    return index?.head?.seq ?? 0;
+  }
+
+  /** W2b: surface a socket auth stop in the vault state. */
+  stopForAuth(binding: Binding, error: "signed_out" | "not_allowlisted"): void {
+    this.lock(binding.vaultId).stopped = error === "signed_out" ? "signed_out" : "refused";
+    this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "error", error });
   }
 
   /** W-11: the account's server vaults with decrypted facts (or unreadable). */

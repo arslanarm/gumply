@@ -73,7 +73,7 @@ describe("W2 watcher trigger", () => {
 
   it("a sync write is not a trigger but an outside write is", async () => {
     const dir = await mkdtemp(join(tmpdir(), "gumply-w2-watch-"));
-    const store = new VaultStore(dir);
+    const store = new VaultStore(dir, { syncBurstEvents: 10 });
     const seen: string[] = [];
     const off = store.onExternalActivity((path) => seen.push(path));
     try {
@@ -85,11 +85,32 @@ describe("W2 watcher trigger", () => {
       await writeFile(join(dir, "edit.md"), "edit");
       await new Promise((resolve) => setTimeout(resolve, 250));
       expect(seen.some((path) => path.endsWith("edit.md"))).toBe(true);
-      for (let index = 0; index < 60; index += 1) {
+      for (let index = 0; index < 20; index += 1) {
         await store.syncWrite({ path: `burst-${index}.md`, bytes: new TextEncoder().encode("x"), kind: "page", history: "none", client: "Laptop" });
       }
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(store.syncing).toBe(false);
+    } finally {
+      off();
+      store.stopWatching();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("an in-app page save is a trigger", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-w2-appwrite-"));
+    const store = new VaultStore(dir);
+    const seen: string[] = [];
+    const off = store.onExternalActivity((path) => seen.push(path));
+    try {
+      await store.init();
+      const id = await store.seedDemoIfFirstRun("en");
+      if (!id) throw new Error("no demo page");
+      store.startWatching();
+      seen.length = 0;
+      await store.update(id, { content: "# changed\n" });
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(seen.length).toBeGreaterThan(0);
     } finally {
       off();
       store.stopWatching();
@@ -102,9 +123,11 @@ describe("W2 watcher trigger", () => {
     await new Promise<void>((resolve) => server.once("listening", () => resolve()));
     const port = (server.address() as { port: number }).port;
     const runs: number[] = [];
+    let applied = 5;
     const triggers = startSyncTriggers({
       root: () => "/vault",
       vaultId: () => "v-open",
+      appliedSeq: async () => applied,
       store: fakeStore(),
       run: async () => { runs.push(Date.now()); },
       baseUrl: () => `http://127.0.0.1:${port}`,
@@ -114,8 +137,9 @@ describe("W2 watcher trigger", () => {
     });
     try {
       await new Promise<void>((resolve) => server.once("connection", (socket) => {
-        socket.send(JSON.stringify({ event: "vault.updated", vault: "v-open", seq: 2 }));
-        socket.send(JSON.stringify({ event: "vault.updated", vault: "v-other", seq: 2 }));
+        socket.send(JSON.stringify({ event: "vault.updated", vault: "v-open", seq: 5 }));
+        socket.send(JSON.stringify({ event: "vault.updated", vault: "v-other", seq: 6 }));
+        socket.send(JSON.stringify({ event: "vault.updated", vault: "v-open", seq: 6 }));
         setTimeout(resolve, 100);
       }));
       expect(runs).toHaveLength(1);
@@ -213,6 +237,30 @@ describe("W2 watcher trigger", () => {
     } finally {
       triggers.stop();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("the 5-minute poll starts a round with fake timers", async () => {
+    vi.useFakeTimers();
+    try {
+      let runs = 0;
+      const triggers = startSyncTriggers({
+        root: () => "/vault",
+        vaultId: () => "v",
+        store: fakeStore(),
+        run: async () => { runs += 1; },
+        baseUrl: () => "http://127.0.0.1:1",
+        getAccessToken: async () => "token",
+        getDeviceSession: async () => { throw new Error("down"); },
+        log: () => undefined,
+        retryMs: 1_000_000,
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+      expect(runs).toBeGreaterThanOrEqual(1);
+      triggers.stop();
+    } finally {
+      vi.useRealTimers();
     }
   });
 

@@ -33,6 +33,7 @@ import { SyncApiClient } from "../../src/sync/client.js";
 import { createEngineHost } from "../../src/sync/engine-host.js";
 import { loadBindings, saveBindings } from "../../src/sync/engine/onboarding.js";
 import { turnedOffVault } from "../../src/sync/turned-off.js";
+import { conflictCopyName } from "../../src/sync/engine/conflict-copy.js";
 import { VaultStore } from "../../../server/src/vault-store.js";
 
 const logger = createLogger({ level: "error", sink: () => undefined });
@@ -176,6 +177,7 @@ describe("first-device setup", () => {
       store = storeFor(vaultDir);
       const material = (await h.store.load())!;
       const account = await h.setup.accountKeyPair();
+      const now = new Date("2026-12-08T10:00:00.000Z");
       const engine = createEngineHost({
         setup: h.setup,
         keys: h.store,
@@ -184,6 +186,7 @@ describe("first-device setup", () => {
         accountId: material.accountId,
         account,
         syncDir: join(h.dir, "sync"),
+        now: () => now,
       });
       const result = await engine.turnOnFolder(vaultDir);
       const keys = await h.store.vaultKeysFor(result.binding.vaultId);
@@ -202,9 +205,8 @@ describe("first-device setup", () => {
       expect(await readFile(join(secondDir, "Local.md"), "utf8")).toBe("my local text");
       expect(await readFile(join(secondDir, "Same.md"), "utf8")).toBe("local text");
       expect(preview.summary).toContain("1 differ (kept as copies)");
-      const linkNames = await readdir(secondDir);
-      const linkTexts = await Promise.all(linkNames.map((name) => readFile(join(secondDir, name), "utf8")));
-      expect(linkTexts).toContain("server text");
+      const copy = conflictCopyName("Same.md", material.deviceName, now, []);
+      expect(await readFile(join(secondDir, copy), "utf8")).toBe("server text");
       expect(await readFile(join(secondDir, "Same.md"), "utf8")).toBe("local text");
       expect(await readFile(join(secondDir, "Local.md"), "utf8")).toBe("my local text");
       const firstNames = await readdir(vaultDir);

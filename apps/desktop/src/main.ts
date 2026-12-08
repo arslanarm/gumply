@@ -887,6 +887,8 @@ async function runSyncHostForOpenVault(): Promise<void> {
   syncTriggers = startSyncTriggers({
     root: () => vaultPath,
     vaultId: () => binding.vaultId,
+    appliedSeq: () => host.appliedSeq(binding),
+    onAuthError: (error) => host.stopForAuth(binding, error),
     store,
     run: () => host.run(binding),
     baseUrl: () => setup.linkConnection().baseUrl(),

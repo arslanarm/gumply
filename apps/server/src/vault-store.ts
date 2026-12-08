@@ -1336,6 +1336,7 @@ export class VaultStore {
   /** Ids the last refresh added, changed or removed (the burst check reports them). */
   private lastRefreshChanges: PageId[] = [];
   private syncingUntil = 0;
+  private readonly syncBurstEvents: number;
   /**
    * #im3em6tq: paths Gumply itself just wrote or moved (absolute → until when).
    * Their watcher events still queue a re-read, but never count toward
@@ -1477,7 +1478,7 @@ export class VaultStore {
   /** Test counter (N11): kept frontmatter YAML blocks parsed for properties. */
   propertyYamlParses = 0;
 
-  constructor(root: string, options: { historySource?: HistorySource; sessionBytesCap?: number; instanceId?: string | InstanceId; racyStatMs?: number } = {}) {
+  constructor(root: string, options: { historySource?: HistorySource; sessionBytesCap?: number; instanceId?: string | InstanceId; racyStatMs?: number; syncBurstEvents?: number } = {}) {
     this.root = resolve(root);
     const instance = options.instanceId ?? "local";
     this.instance = typeof instance === "string" ? fixedInstanceId(instance) : instance;
@@ -1486,6 +1487,7 @@ export class VaultStore {
     this.historySource = options.historySource ?? "app";
     this.sessionBytesCap = options.sessionBytesCap ?? SESSION_BYTES_CAP;
     this.racyStatMs = options.racyStatMs ?? RACY_STAT_MS;
+    this.syncBurstEvents = options.syncBurstEvents ?? SYNC_BURST_EVENTS;
   }
 
   /**
@@ -1703,7 +1705,7 @@ export class VaultStore {
   private noteWatchEvent(now = Date.now()): void {
     this.watchEventTimes.push(now);
     while (this.watchEventTimes.length > 0 && now - this.watchEventTimes[0]! > SYNC_WINDOW_MS) this.watchEventTimes.shift();
-    if (this.watchEventTimes.length > SYNC_BURST_EVENTS) {
+    if (this.watchEventTimes.length > this.syncBurstEvents) {
       this.syncingUntil = now + SYNC_WINDOW_MS;
       this.armBurstCheck();
     }

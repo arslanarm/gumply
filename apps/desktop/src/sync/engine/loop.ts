@@ -817,6 +817,7 @@ export class VaultSync {
     const named = resolveNameClashes([...folderChanges, ...outgoing.map((item) => item.change)], existingPaths, params.author.deviceName, now());
     for (const rename of named.renamed) await port.move(rename.from, rename.to, "rename");
 
+    const preUploadRows = new Map(rowById);
     let result = named.changes.length
       ? await uploadRound({
           remote: params.remote,
@@ -850,6 +851,11 @@ export class VaultSync {
     // The base is recorded only after the server acknowledged the commit.
     const committedIds = new Set(result.committedChanges.map((change) => "fileId" in change ? change.fileId : undefined).filter((id): id is string => Boolean(id)));
     const committedDirs = new Set(result.committedChanges.flatMap((change) => change.op === "dir" ? [change.path] : change.op === "rmdir" ? [`!${change.path}`] : []));
+    if (result.stopped) {
+      for (const [fileId, row] of preUploadRows) {
+        if (!committedIds.has(fileId) && rowById.get(fileId) !== row) index = upsertRow(index, row);
+      }
+    }
     for (const item of outgoing) {
       if (item.change.op === "move") {
         if (result.stopped && !committedIds.has(item.change.fileId)) continue;

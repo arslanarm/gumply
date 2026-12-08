@@ -378,6 +378,28 @@ describe("E7 two-device outcomes", () => {
     expect(await readFile(join(a.root, ".trash", entry!), "utf8")).toContain("bytes");
   });
 
+  it("W-8: a stop before a phantom delete still reaches the server next round", { timeout: 60_000 }, async () => {
+    let blobFail = false;
+    const a = await device("A", { "pic.bin": "delete me" }, (base) => ({
+      ...base,
+      getBlob: async (...args: any[]) => {
+        if (blobFail) throw new Error("offline blob");
+        return (base as any).getBlob(...args);
+      },
+    }) as Remote);
+    const b = await device("B", { "pic.bin": "delete me" });
+    await a.sync.run();
+    await b.sync.run();
+    blobFail = true;
+    await rm(join(a.root, "pic.bin"));
+    const stopped = await a.restart({ shouldStop: () => true }).run();
+    expect(stopped.uploaded).toBe(0);
+    await a.restart({ shouldStop: () => false }).run();
+    await b.sync.run();
+    const trash = await readdir(join(b.root, ".trash"), { recursive: true });
+    expect(trash.some((name) => name.endsWith("pic.bin"))).toBe(true);
+  });
+
   it("B can restore an outside-deleted page from its Trash meta", { timeout: 60_000 }, async () => {
     const a = await device("A", { "Plan.md": "restore me\n" });
     const b = await device("B", { "Plan.md": "restore me\n" });
