@@ -599,6 +599,47 @@ describe("outgoing commits against the real API", () => {
   });
 });
 
+  it("W-8: a stop between parts keeps the uncommitted files for the next round", async () => {
+    const bytes = [new TextEncoder().encode("one"), new TextEncoder().encode("two"), new TextEncoder().encode("three")];
+    const changes = [await putChange("s1", "one.txt", bytes[0]!), await putChange("s2", "two.txt", bytes[1]!), await putChange("s3", "three.txt", bytes[2]!)];
+    let posts = 0;
+    let stop = false;
+    const inner = remote();
+    const wrapped = {
+      ...inner,
+      postCommit: async (...args: Parameters<typeof inner.postCommit>) => {
+        const result = await inner.postCommit(...args);
+        posts += 1;
+        if (posts === 1) stop = true;
+        return result;
+      },
+    } as typeof inner;
+    const params = {
+      remote: wrapped,
+      vaultId,
+      epoch: 1,
+      vaultKey,
+      seq: 1,
+      prev: null,
+      author,
+      intent: { kind: "edit" as const },
+      changes,
+      outboxFile: outbox,
+      readBlob: async (change: Extract<Change, { op: "put" }>) => bytes[Number(change.fileId.slice(1)) - 1]!,
+      existingPaths: new Map<string, string>(),
+      maxCommitBytes: 800,
+      shouldStop: () => stop,
+    };
+    const first = await uploadRound(params);
+    expect(first.commits).toBe(1);
+    expect(first.stopped).toBe(true);
+    stop = false;
+    const second = await uploadRound({ ...params, changes: changes.slice(first.committedChanges.length), seq: first.seq, prev: first.prev });
+    expect(second.commits + first.commits).toBe(3);
+    const rows = await db.query<{ id: string }>("select client_commit_id as id from vault_commits where vault_id = $1", [vaultId]);
+    expect(new Set(rows.rows.map((row) => row.id)).size).toBe(3);
+  });
+
 describe("names before commit", () => {
   it("renames portable clashes and reserved names to conflict copies", () => {
     const now = new Date(Date.UTC(2026, 0, 2, 3, 4, 5));
