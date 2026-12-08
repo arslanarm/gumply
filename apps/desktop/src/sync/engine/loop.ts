@@ -564,6 +564,24 @@ export class VaultSync {
     }
 
     const baseCache = new BaseCache(join(params.bindingDir, "base"));
+    const recoverBytes = async (row: IndexRow | undefined): Promise<Uint8Array | null> => {
+      let bytes = row?.base ? await baseCache.get(row.base) : null;
+      if (!bytes && row?.blobId && params.remote.getBlob) {
+        try {
+          const blob = await params.remote.getBlob(params.vaultId, row.blobId);
+          bytes = await openBlob({
+            keysByEpoch: params.keysByEpoch,
+            epoch: blob.epoch,
+            vaultId: params.vaultId,
+            blobId: row.blobId,
+            container: blob.container,
+          });
+        } catch {
+          bytes = null;
+        }
+      }
+      return bytes;
+    };
     const outgoing: Array<{ change: Change; bytes?: Uint8Array; base: string | null; row?: IndexRow; file?: ScannedFile; byGumply: boolean }> = [];
     const notes: SyncNote[] = [];
     const moveSourceFolders = new Set<string>();
@@ -700,21 +718,7 @@ export class VaultSync {
           if (row?.phantom && isTrashPath(row.localPath)) {
             // Retry the byte recovery on later rounds; clear the flag once it
             // works, so going offline does not leave a permanent hole.
-            let bytes = row.base ? await baseCache.get(row.base) : null;
-            if (!bytes && row.blobId && params.remote.getBlob) {
-              try {
-                const blob = await params.remote.getBlob(params.vaultId, row.blobId);
-                bytes = await openBlob({
-                  keysByEpoch: params.keysByEpoch,
-                  epoch: blob.epoch,
-                  vaultId: params.vaultId,
-                  blobId: row.blobId,
-                  container: blob.container,
-                });
-              } catch {
-                bytes = null;
-              }
-            }
+            const bytes = await recoverBytes(row);
             if (bytes) {
               await port.trashWrite({ to: row.localPath, bytes, fileId: id, client: params.author.deviceName });
               index = upsertRow(index, { ...row, phantom: false });
@@ -732,21 +736,7 @@ export class VaultSync {
           const row = rowById.get(id);
           // §6.4: the author downloads the last synced version into its Trash.
           // Base cache first (text kinds), then the still-live server blob.
-          let bytes = row?.base ? await baseCache.get(row.base) : null;
-          if (!bytes && row?.blobId && params.remote.getBlob) {
-            try {
-              const blob = await params.remote.getBlob(params.vaultId, row.blobId);
-              bytes = await openBlob({
-                keysByEpoch: params.keysByEpoch,
-                epoch: blob.epoch,
-                vaultId: params.vaultId,
-                blobId: row.blobId,
-                container: blob.container,
-              });
-            } catch {
-              bytes = null;
-            }
-          }
+          const bytes = await recoverBytes(row);
           if (bytes) {
             await port.trashWrite({ to: trashPath, bytes, fileId: id, client: params.author.deviceName });
           } else {
