@@ -131,6 +131,35 @@ describe("apply against a real VaultStore", () => {
     expect(history.find((version) => version.reason === "sync")).toMatchObject({ source: "sync", client: "Laptop" });
   });
 
+  it("isGumplysBytes matches the exact bytes Gumply wrote, and a moved-but-unwritten file", async () => {
+    const old = "old\n";
+    const { dir, store } = await vaultWith({ "Plan.md": old });
+    const port = createVaultStoreSyncPort(store);
+    await applyDecision(port, { action: "fast-forward", remote: entry("Plan.md", B("gumply\n")) }, input("Plan.md", B(old), B("gumply\n")));
+    expect(store.isGumplysBytes("Plan.md", store.contentHash(B("gumply\n")), "replace")).toBe(true);
+    expect(store.isGumplysBytes("Plan.md", store.contentHash(B("script\n")), "replace")).toBe(false);
+
+    // A page Gumply never wrote, renamed through the store: the move is ours.
+    const other = await vaultWith({ "Untouched.md": "same bytes\n" });
+    await other.store.update("Untouched", { title: "Moved" });
+    expect(other.store.isGumplysBytes("Moved.md", other.store.contentHash(B("same bytes\n")), "move")).toBe(true);
+    await writeFile(join(other.dir, "Moved.md"), "script\n");
+    await other.store.rescan();
+    expect(other.store.isGumplysBytes("Moved.md", other.store.contentHash(B("script\n")), "move")).toBe(false);
+
+    // Script overwrite, watcher re-read, then Gumply renames: the script's
+    // replace is not Gumply's, but the move is.
+    const moved = await vaultWith({ "P.md": "gumply\n" });
+    const movedPort = createVaultStoreSyncPort(moved.store);
+    await movedPort.write({ path: "P.md", bytes: B("gumply\n"), kind: "page", history: "none", client: "Laptop" });
+    await writeFile(join(moved.dir, "P.md"), "script\n");
+    await moved.store.rescan();
+    await moved.store.syncMove("P.md", "Q.md", "rename");
+    const scriptHash = moved.store.contentHash(B("script\n"));
+    expect(moved.store.isGumplysBytes("Q.md", scriptHash, "replace")).toBe(false);
+    expect(moved.store.isGumplysBytes("Q.md", scriptHash, "move")).toBe(true);
+  });
+
   it("downloads a new page with one sync version and the client", async () => {
     const { dir, store } = await vaultWith({});
     const port = createVaultStoreSyncPort(store);
