@@ -1,3 +1,4 @@
+import { removeScratch } from './support/teardown';
 /**
  * C3: first-device setup in the real desktop app, against a real sync API
  * (PGlite) and the issuer double. Run only via `npm run desktop:test` and only
@@ -90,7 +91,7 @@ test.afterEach(async () => {
   issuer = null;
   await db?.close().catch(() => undefined);
   db = null;
-  rmSync(scratch, { recursive: true, force: true });
+  removeScratch(scratch);
 });
 
 function isolatedEnv(): Record<string, string> {

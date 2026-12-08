@@ -47,7 +47,7 @@ export interface FrameContext {
 }
 
 function assertEpoch(epoch: number): void {
-  if (!Number.isInteger(epoch) || epoch < 0 || epoch > MAX_KEY_EPOCH) {
+  if (!Number.isInteger(epoch) || epoch < 1 || epoch > MAX_KEY_EPOCH) {
     throw new Error(`invalid key epoch: ${String(epoch)}`);
   }
 }
@@ -159,6 +159,28 @@ export async function decryptFrame(
       key,
       bs(cipher),
     ),
+  );
+}
+
+/** Frame-key derivation (`spec/sync-manifest` §2, B): HKDF(vault key, salt = vault id, info v1). */
+export const FRAME_KEY_CONTEXT = "gumply-sync/frame-key/v1";
+
+/** Derive the AES-GCM frame key from a raw vault key; never use the vault key raw. */
+export async function deriveFrameKey(vaultKey: Uint8Array, vaultId: string): Promise<CryptoKey> {
+  assertBytes(vaultKey, 32, "vault key");
+  if (typeof vaultId !== "string" || vaultId.length === 0) throw new Error("vaultId must be a non-empty string");
+  const ikm = await subtle().importKey("raw", bs(vaultKey), "HKDF", false, ["deriveKey"]);
+  return subtle().deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: bs(textEncoder.encode(vaultId)),
+      info: bs(textEncoder.encode(FRAME_KEY_CONTEXT)),
+    },
+    ikm,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
   );
 }
 

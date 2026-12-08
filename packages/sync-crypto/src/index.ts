@@ -11,9 +11,10 @@ export {
   frameEpoch,
   encryptFrame,
   decryptFrame,
-  importVaultKey,
   exportVaultKey,
   generateVaultKeyBytes,
+  deriveFrameKey,
+  FRAME_KEY_CONTEXT,
   type FrameContext,
 } from "./frames.js";
 
@@ -84,12 +85,45 @@ export {
   type LinkPayloadParams,
 } from "./device-link.js";
 
+export {
+  CONTAINER_VERSION,
+  CHUNK_BYTES,
+  COMMIT_OBJECT,
+  SNAPSHOT_OBJECT,
+  BLOB_OBJECT,
+  SyncObjectError,
+  splitChunks,
+  encodeContainer,
+  parseContainer,
+  containerFrameCount,
+  openBlob,
+  encryptCommit,
+  decryptCommit,
+  frameHash,
+  assertCommitPrev,
+  encryptSnapshot,
+  decryptSnapshot,
+  encryptBlob,
+  decryptBlob,
+  deriveBlobIdKey,
+  computeBlobId,
+  assertBlobId,
+  contentHash,
+  newClientCommitId,
+  type ParsedContainer,
+  type CommitFrameParams,
+  type SnapshotParams,
+  type BlobParams,
+  type OpenBlobParams,
+} from "./objects.js";
+
 export { BIP39_ENGLISH_WORDS } from "./wordlist.js";
 export { detectX25519, assertX25519 } from "./platform.js";
 export {
   toHex,
   fromHex,
   toBase64,
+  toBase64Url,
   fromBase64,
   constantTimeEqual,
 } from "./bytes.js";

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { _electron as electron, expect, test } from '@playwright/test';
+import { removeScratch } from './support/teardown';
 import { mcpLaunchCommand, userNamespacesWork } from '../src/mcp-mode.js';
 
 /**
@@ -33,7 +34,7 @@ test.beforeEach(() => {
   mkdirSync(vault);
   writeFileSync(join(vault, 'Plan.md'), '# Plan\n\nShip the export.\n');
 });
-test.afterEach(() => rmSync(scratch, { recursive: true, force: true }));
+test.afterEach(() => removeScratch(scratch));
 
 /** A scratch HOME and XDG dirs, the private bus, and no session variables (P11). */
 function isolatedEnv(): Record<string, string> {

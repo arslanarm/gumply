@@ -8,6 +8,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
+import { removeScratch } from './support/teardown';
 
 /**
  * spec/auto-update §8 (#a7qepp99): an update from N to N+1, end to end, with
@@ -338,7 +339,7 @@ test.afterEach(async ({}, testInfo) => {
 test.afterAll(async () => {
   killApp();
   await new Promise((done) => feed?.close(done));
-  rmSync(scratch, { recursive: true, force: true });
+  removeScratch(scratch);
 });
 
 test('Off: no request to the feed at all', async () => {

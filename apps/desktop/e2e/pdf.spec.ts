@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test } from '@playwright/test';
+import { removeScratch } from './support/teardown';
 
 /**
  * G2 (#dhf34uv5): File → Export as PDF… prints the open page in main
@@ -30,7 +31,7 @@ let scratch: string;
 test.beforeEach(() => {
   scratch = mkdtempSync(join(tmpdir(), 'gumply-desktop-pdf-'));
 });
-test.afterEach(() => rmSync(scratch, { recursive: true, force: true }));
+test.afterEach(() => removeScratch(scratch));
 
 function isolatedEnv(): Record<string, string> {
   const base: Record<string, string> = {};
