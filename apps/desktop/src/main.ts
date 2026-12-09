@@ -57,6 +57,7 @@ import { openVaultStore } from "./sync/open-vault-store.js";
 import { closeOpenBinding, runOpenVaultRound } from "./sync/host-start.js";
 import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
+import { plainTextStoreAllowed, resolveSyncConfig, syncConfigured, syncDisabledLogLine } from "./sync/server-config.js";
 
 /**
  * Launch phases with the process's age in ms (#tcw8r7vc), kept for the
@@ -115,11 +116,12 @@ const here = dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = join(here, "web");
 const isDev = !app.isPackaged;
 /**
- * Sync sign-in (C2) is a dev-only feature until phase 4. Tests that run without
- * a keyring ask for Chromium's `basic_text` store; every real build keeps the OS
- * keychain. The flag is checked again where the auth object is created.
+ * Sync sign-in (C2) uses the OS keychain in packaged builds. Dev/tests that run
+ * without a keyring ask for Chromium's `basic_text` store; the packaged branch
+ * never reaches this, and the flag is checked again where auth is created.
  */
-if (isDev && process.env.GUMPLY_SYNC_DEV === "1" && process.env.GUMPLY_SYNC_PASSWORD_STORE === "basic") {
+const allowPlainTextStore = plainTextStoreAllowed(isDev, process.env);
+if (allowPlainTextStore) {
   app.commandLine.appendSwitch("password-store", "basic");
 }
 
@@ -241,6 +243,13 @@ let restartAfterQuit = false;
 function logLine(message: string): void {
   logFile?.write(redactForLog(message, { vault: vaultPath, userData: appUserData, home: homedir() }));
 }
+
+/**
+ * L1: packaged builds resolve the production endpoints; dev keeps the env
+ * overrides. Until the deploy sets a client id, sync stays off in packaged builds.
+ */
+const syncConfig = resolveSyncConfig({ isDev, env: process.env });
+const syncEnabled = syncConfigured(syncConfig);
 
 /** An error as a fixed tag plus name/code: never its message or a stack with paths. */
 function errorTag(error: unknown): string {
@@ -792,21 +801,19 @@ let syncTriggers: { stop(): void } | null = null;
 let clearSyncPreviews: (() => void) | null = null;
 
 function setUpSyncAuth(): void {
-  if (!isDev || process.env.GUMPLY_SYNC_DEV !== "1") return;
-  const issuer = process.env.GUMPLY_SYNC_ISSUER;
-  if (!issuer) {
-    logLine("sync-auth: disabled (GUMPLY_SYNC_ISSUER is unset)");
+  if (!syncEnabled) {
+    // Written here, not at module load: the log file is opened before app ready.
+    logLine(syncDisabledLogLine(syncConfig));
     return;
   }
-  const apiUrl = process.env.GUMPLY_SYNC_API_URL;
-  const clientId = process.env.GUMPLY_SYNC_CLIENT_ID ?? "gumply-desktop";
-  // Dev/e2e without a keyring: Chromium's basic_text store is the only backend
-  // left. Real builds never reach this branch (they are packaged, so isDev is false).
-  if (process.env.GUMPLY_SYNC_PASSWORD_STORE === "basic") {
-    safeStorage.setUsePlainTextEncryption(true);
+  const { issuer, apiUrl, clientId, resource } = syncConfig;
+  if (!issuer) {
+    logLine("sync-auth: disabled (no issuer)");
+    return;
   }
-  const allowPlainText = process.env.GUMPLY_SYNC_PASSWORD_STORE === "basic";
-  const resource = process.env.GUMPLY_SYNC_RESOURCE;
+  // Dev/e2e without a keyring only; packaged builds never allow plain text.
+  const allowPlainText = allowPlainTextStore;
+  if (allowPlainText) safeStorage.setUsePlainTextEncryption(true);
   const auth = new SyncAuth({
     issuer,
     clientId,
@@ -912,7 +919,7 @@ async function closeSyncHost(): Promise<void> {
 
 /** C5: the dev-only sync bridge. Handlers are filled by C5/C3; the core is always safe. */
 function setUpSyncBridge(): void {
-  if (!isDev || process.env.GUMPLY_SYNC_DEV !== "1") return;
+  if (!syncEnabled || !desktopSync) return;
   const publish = (state: SyncEvent): void => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     // Never push to a window that navigated away from the app origin.
@@ -1041,9 +1048,7 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
       webSecurity: true,
       spellcheck: true,
       devTools: isDev,
-      ...(isDev && process.env.GUMPLY_SYNC_DEV === "1"
-        ? { preload: join(here, "preload-sync.cjs") }
-        : {}),
+      ...(syncEnabled ? { preload: join(here, "preload-sync.cjs") } : {}),
     },
   });
   windows.add(window);
