@@ -26,13 +26,6 @@ interface InitMessage {
   seedNotes?: number;
   /** `false` forces the IndexedDB fallback (B1-5). */
   opfs?: boolean;
-  /**
-   * Test-only (B1-4): when set, an OPFS write whose bytes contain this marker
-   * posts "test-write-paused" after flushing the temp and before the move.
-   * Set only through `?engine-test-pause-write=...`; a normal build never
-   * passes it.
-   */
-  testPauseWrite?: string;
 }
 
 interface RequestMessage {
@@ -57,19 +50,7 @@ function post(message: unknown, transfer: Transferable[] = []): void {
 async function chooseBackend(message: InitMessage): Promise<VaultStorageBackend> {
   if (message.opfs !== false && opfsSyncAccessSupported()) {
     try {
-      const pauseMarker = message.testPauseWrite;
-      const hooks = pauseMarker
-        ? {
-            beforeMove: async (data: Uint8Array, path: string) => {
-              // History snapshots also carry the text; pause on the user file.
-              if (path.startsWith(".gumply/")) return;
-              if (!new TextDecoder().decode(data).includes(pauseMarker)) return;
-              post({ type: "test-write-paused" });
-              await new Promise<void>(() => undefined); // the reload kills the Worker
-            },
-          }
-        : {};
-      const opfs = new OpfsBackend(ROOT, message.vaultId, hooks);
+      const opfs = new OpfsBackend(ROOT, message.vaultId);
       await opfs.init();
       return opfs;
     } catch (error) {

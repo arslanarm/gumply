@@ -22,6 +22,8 @@ export interface BootOptions {
 export interface EngineHandle {
   app: { fetch: (request: Request) => Response | Promise<Response> };
   store: VaultStore;
+  /** The persistence backend, exposed so tests can check what reached it. */
+  backend: VaultStorageBackend;
   backendKind: string;
   files: number;
   timings: Record<string, number>;
@@ -54,6 +56,7 @@ export async function bootEngine(options: BootOptions): Promise<EngineHandle> {
   return {
     app,
     store,
+    backend: options.backend,
     backendKind: backendKind() ?? options.backend.kind,
     files: fileCount(),
     timings: {

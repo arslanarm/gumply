@@ -75,6 +75,38 @@ describe("memfs persistence", () => {
     expect(readFileSync(`${ROOT}/Dir/B.md`, "utf8")).toBe("beta");
   });
 
+  it("resolves writeFile only after the backend has persisted the bytes", async () => {
+    const memory = new MemoryBackend();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const originalWrite = memory.write.bind(memory);
+    let started = false;
+    memory.write = async (path, file) => {
+      started = true;
+      await gate; // hold the persistence the way a slow OPFS write would
+      await originalWrite(path, file);
+    };
+    useBackend(memory);
+
+    const pending = writeFile(`${ROOT}/Slow.md`, "durable");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started).toBe(true);
+
+    let resolved = false;
+    void pending.then(() => {
+      resolved = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(resolved).toBe(false); // the API response waits for persistence
+
+    release();
+    await pending;
+    const stored = await memory.loadAll();
+    expect(stored.map((entry) => entry.path)).toContain(`${ROOT}/Slow.md`);
+  });
+
   it("mirrors async writes, renames and removals into the backend", async () => {
     await writeFile(`${ROOT}/A.md`, "alpha");
     let stored = await backend.loadAll();

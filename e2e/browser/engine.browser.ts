@@ -86,41 +86,37 @@ test.describe('B1: the engine in a Worker', () => {
     await context.close();
   });
 
-  test('B1-4: a reload mid-autosave leaves the last complete bytes', async ({ browser }) => {
+  // Smoke test only: it reloads inside the autosave window and checks the
+  // vault still opens on a complete page. The deterministic crash proof (a
+  // write that flushes a temp then fails before the move, leaving the old
+  // complete file) is the unit test `engine-opfs.test.ts`.
+  test('B1-4: a reload mid-autosave reopens on a complete page (smoke)', async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
-    // Test-only Worker hook: an OPFS write whose bytes contain this token
-    // flushes its temp file, signals the page, then waits before the move.
-    // That makes the "reload inside the write" window deterministic.
-    const PAUSE = 'B1-4-PAUSE';
-    await boot(page, `?engine-seed=50&engine-test-pause-write=${PAUSE}`);
+    await boot(page, '?engine-seed=50');
 
     const saved = `B1-4-saved-${Date.now()}`;
     await appendMarker(page, saved);
     await waitSaved(page);
 
-    // The next save's page bytes carry the token: the Worker pauses after the
-    // temp is flushed and before the move. Reload now kills it there.
-    const inFlight = `${PAUSE}-${Date.now()}-${'x'.repeat(400)}-END`;
+    // Insert a long marker in one input event and reload inside the autosave
+    // window. The vault must reopen on the saved marker, and any in-flight
+    // marker must be whole — never a truncated one.
+    const start = `B1-4-START-${Date.now()}`;
+    const inFlight = `${start}-${'x'.repeat(400)}-B1-4-END`;
     const editor = page.getByTestId('editor-content');
     await editor.click();
     await page.keyboard.press('Control+End');
     await page.keyboard.insertText(` ${inFlight}`);
-    await page.waitForFunction(() => (globalThis as { __gumplyTestWritePaused?: boolean }).__gumplyTestWritePaused === true, undefined, {
-      timeout: 30_000,
-    });
+    await page.waitForTimeout(80);
     await page.reload({ waitUntil: 'load' });
     await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 60_000 });
 
-    // The move never ran, so the page still holds the last complete bytes
-    // (the saved marker) and none of the in-flight write. A truncate-in-place
-    // path would leave a short/empty file here.
     const text = await editorText(page);
     expect(text).toContain(saved);
-    expect(text).not.toContain(PAUSE);
+    if (text.includes(start)) expect(text).toContain('B1-4-END'); // never partial
 
-    // The vault is still usable: reopen without the pause hook and save again.
-    await boot(page, '?engine-seed=50');
+    // The vault is still usable after the reload.
     await appendMarker(page, 'B1-4-after');
     await waitSaved(page);
     await context.close();

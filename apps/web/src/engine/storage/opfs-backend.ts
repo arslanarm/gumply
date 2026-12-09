@@ -1,16 +1,21 @@
 /**
  * The Origin Private File System backend (plan/web-app §2, B1).
  *
- * A write goes to a temp file first, is flushed, and is then `move()`d over the
- * target (an OPFS rename), so a tab killed mid-write leaves the previous
- * complete file, never a truncated one (B1-4). Where the engine has no
- * `move()` at all, this falls back to writing the target in place — best
- * effort, since an OS-level kill could split that.
+ * A write goes to a temp file in `<vault>/.gumply-tmp/`, is flushed, renamed to
+ * a "complete" temp, and only then `move()`d over the target (an OPFS rename).
+ * A tab killed mid-write leaves the previous complete file, never a truncated
+ * one (B1-4). Where the engine has no `move()` at all, this falls back to
+ * writing the target in place — best effort, since an OS-level kill could split
+ * that.
+ *
+ * Temp names carry a state letter, a unique id, and the encoded target path
+ * (`w|<id>|<path>` while writing, `c|<id>|<path>` once flushed). On `init`,
+ * complete temps whose target is missing are moved back into place (a crash
+ * after the flush but before the move), and everything else is cleared. So a
+ * crash can neither lose a flushed write nor leave stale temps to pile up.
  *
  * A vault is a directory under the OPFS root, `<opfsRoot>/<vaultId>/`, with the
  * desktop layout. Directories are created on demand; empty ones are harmless.
- * Temp files live in `<vault>/.gumply-tmp/`, are never loaded, and are cleared
- * on init so a crash cannot leave them to pile up.
  */
 
 import type { LoadedFile, StoredFile, VaultStorageBackend } from "./backend.js";
@@ -25,17 +30,20 @@ async function* entriesOf(dir: FileSystemDirectoryHandle): AsyncGenerator<[strin
   for await (const entry of (dir as IterableDirectoryHandle).entries()) yield entry;
 }
 
-/** DOM lib gap: an OPFS file handle that can rename itself (Chromium). */
+/** DOM lib gap: an OPFS file handle that can rename itself (Chromium/Firefox). */
 interface MoveCapableFileHandle extends FileSystemFileHandle {
   move?: (destination: FileSystemDirectoryHandle, newName: string) => Promise<void>;
 }
 
 const TMP_DIR = ".gumply-tmp";
+/** A separator `encodeURIComponent` never produces, so the parts split cleanly. */
+const TMP_SEP = "|";
 
-/** Test hooks; the Worker enables `beforeMove` only for its e2e pause test. */
-export interface OpfsWriteHooks {
-  /** Called after the temp file is flushed, before it is moved over the target. */
-  beforeMove?: (data: Uint8Array, path: string) => Promise<void>;
+/** A name that cannot collide with a leftover temp from an earlier session. */
+function tempId(): string {
+  const webCrypto = globalThis.crypto;
+  if (webCrypto && typeof webCrypto.randomUUID === "function") return webCrypto.randomUUID();
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
 /** True when this Worker can write OPFS files synchronously. */
@@ -48,12 +56,10 @@ export function opfsSyncAccessSupported(): boolean {
 export class OpfsBackend implements VaultStorageBackend {
   readonly kind = "opfs" as const;
   private root: FileSystemDirectoryHandle | null = null;
-  private tempCounter = 0;
 
   constructor(
     private readonly mount: string,
     private readonly vaultId: string,
-    private readonly hooks: OpfsWriteHooks = {},
   ) {}
 
   async init(): Promise<void> {
@@ -63,9 +69,7 @@ export class OpfsBackend implements VaultStorageBackend {
     } else {
       this.root = opfs;
     }
-    // A killed Worker may leave a flushed temp behind; it was never moved, so
-    // the target is intact. Drop the stale temp(s) rather than reuse names.
-    await this.root.removeEntry(TMP_DIR, { recursive: true }).catch(() => undefined);
+    await this.recoverTemps();
   }
 
   /** `/vault/Dir/Note.md` → `Dir/Note.md` (the store's mount prefix stripped). */
@@ -98,32 +102,95 @@ export class OpfsBackend implements VaultStorageBackend {
     }
   }
 
+  /**
+   * On boot: move a complete temp back if its target is missing (a crash after
+   * the flush but before the move), and drop every other temp (`w` = not
+   * flushed, or `c` whose target already landed).
+   */
+  private async recoverTemps(): Promise<void> {
+    const tempDir = await this.root!.getDirectoryHandle(TMP_DIR).catch(() => null);
+    if (!tempDir) return;
+    for await (const [name, handle] of entriesOf(tempDir)) {
+      if (handle.kind !== "file") {
+        await tempDir.removeEntry(name, { recursive: true }).catch(() => undefined);
+        continue;
+      }
+      const parts = name.split(TMP_SEP);
+      const state = parts[0];
+      const encoded = parts[2];
+      let target: string | null = null;
+      if (parts.length === 3 && state === "c" && encoded) {
+        try {
+          target = decodeURIComponent(encoded);
+        } catch {
+          target = null;
+        }
+      }
+      if (!target) {
+        await tempDir.removeEntry(name).catch(() => undefined);
+        continue;
+      }
+
+      const parent = await this.directoryFor(dirname(target), true);
+      const targetName = basename(target);
+      const exists = await parent
+        .getFileHandle(targetName)
+        .then(() => true)
+        .catch(() => false);
+      if (exists) {
+        await tempDir.removeEntry(name).catch(() => undefined);
+        continue;
+      }
+      try {
+        const movable = handle as MoveCapableFileHandle;
+        if (typeof movable.move === "function") {
+          await movable.move(parent, targetName);
+        } else {
+          const file = await (handle as FileSystemFileHandle).getFile();
+          const bytes = new Uint8Array((await file.arrayBuffer()) as ArrayBuffer);
+          await this.writeSync(await parent.getFileHandle(targetName, { create: true }), bytes);
+          await tempDir.removeEntry(name).catch(() => undefined);
+        }
+      } catch {
+        await tempDir.removeEntry(name).catch(() => undefined);
+      }
+    }
+  }
+
   private async writeRelative(relative: string, data: Uint8Array): Promise<void> {
     const parent = await this.directoryFor(dirname(relative), true);
     const name = basename(relative);
-
-    // Write to a temp file, then rename it over the target: a reload between
-    // the two leaves the old complete file, not a half-written one (B1-4).
     const tempDir = await this.root!.getDirectoryHandle(TMP_DIR, { create: true });
-    const tempName = `${this.tempCounter++}.tmp`;
-    const temp = await tempDir.getFileHandle(tempName, { create: true });
-    await this.writeSync(temp, data);
+    const id = tempId();
+    const encoded = encodeURIComponent(relative);
 
-    await this.hooks.beforeMove?.(data, relative);
+    // Write to a "w" temp (not recoverable: it may be a partial write).
+    const writingName = `w${TMP_SEP}${id}${TMP_SEP}${encoded}`;
+    const temp = await tempDir.getFileHandle(writingName, { create: true });
+    try {
+      await this.writeSync(temp, data);
+    } catch (error) {
+      await tempDir.removeEntry(writingName).catch(() => undefined);
+      throw error;
+    }
 
     const movable = temp as MoveCapableFileHandle;
-    if (!movable.move) {
+    if (typeof movable.move !== "function") {
       // Best effort where the engine has no move(): replace in place.
       await this.writeSync(await parent.getFileHandle(name, { create: true }), data);
-      await tempDir.removeEntry(tempName).catch(() => undefined);
+      await tempDir.removeEntry(writingName).catch(() => undefined);
       return;
     }
+
+    // Mark the temp complete, then move it over the target. A crash in between
+    // leaves a "c" temp that `recoverTemps` puts back on the next boot.
+    const completeName = `c${TMP_SEP}${id}${TMP_SEP}${encoded}`;
     try {
-      // Chromium and Firefox replace an existing file atomically here. On
-      // failure the old target is untouched; drop the temp and surface it.
+      await movable.move(tempDir, completeName);
       await movable.move(parent, name);
     } catch (error) {
-      await tempDir.removeEntry(tempName).catch(() => undefined);
+      await tempDir.removeEntry(writingName).catch(() => undefined);
+      await tempDir.removeEntry(completeName).catch(() => undefined);
       throw error;
     }
   }

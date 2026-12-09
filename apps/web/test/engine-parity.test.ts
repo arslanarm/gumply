@@ -82,6 +82,10 @@ describe("browser engine parity (B1-2)", () => {
     expect(shimResult.trash.count).toBe(1);
   });
 
+  it("answers the edit only after the bytes reached the backend", () => {
+    expect(shimResult.persistedEdit).toBe(true);
+  });
+
   it("ran on a 200-page invented vault", () => {
     expect(shimResult.pages).toHaveLength(NOTES + 1); // the pages plus "Big Vault"
   });

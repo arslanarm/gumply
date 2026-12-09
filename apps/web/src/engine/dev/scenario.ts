@@ -41,6 +41,8 @@ export interface ScenarioResult {
   edit: { status: number; persisted: boolean; historyKeys: string[]; historyCount: number };
   rename: { status: number; hasNew: boolean; hasOld: boolean; rewroteLink: boolean; oldLinkGone: boolean };
   trash: { titles: string[]; children: string[]; count: number };
+  /** Shim harness only: the edited page's bytes are in the storage backend. */
+  persistedEdit?: boolean;
 }
 
 export async function runScenario(app: FetchApp): Promise<ScenarioResult> {

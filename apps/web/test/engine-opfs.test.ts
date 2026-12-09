@@ -195,42 +195,57 @@ describe("OPFS backend atomic writes (B1-4)", () => {
     expect(tempDir.files.size).toBe(0); // the failed temp is removed, not left behind
   });
 
-  it("pauses after the temp flush, and a reload then sees the old complete file", async () => {
-    let seenPause!: () => void;
-    const paused = new Promise<void>((resolve) => {
-      seenPause = resolve;
-    });
-    let release!: () => void;
-    const backend = new OpfsBackend("/vault", "v1", {
-      beforeMove: async (data: Uint8Array) => {
-        if (!new TextDecoder().decode(data).includes("new-content")) return;
-        seenPause();
-        await new Promise<void>((resolve) => {
-          release = resolve;
-        });
-      },
-    });
+  it("uses a unique temp name for every write", async () => {
+    const backend = new OpfsBackend("/vault", "v1");
     await backend.init();
-    await backend.write("/vault/Note.md", { data: new TextEncoder().encode("old"), mtimeMs: 1, birthtimeMs: 1 });
+    await backend.write("/vault/A.md", { data: new TextEncoder().encode("a"), mtimeMs: 1, birthtimeMs: 1 });
 
-    const pending = backend.write("/vault/Note.md", {
-      data: new TextEncoder().encode("new-content"),
-      mtimeMs: 2,
-      birthtimeMs: 1,
-    });
-    await paused;
+    const tempDir = vaultDir().dirs.get(".gumply-tmp")!;
+    const names: string[] = [];
+    const original = tempDir.getFileHandle.bind(tempDir);
+    tempDir.getFileHandle = async (name: string, options?: { create?: boolean }) => {
+      if (name.startsWith("w|")) names.push(name);
+      return original(name, options);
+    };
 
-    // The moved target is the file a reload sees; it still holds the old bytes.
-    const reloaded = new OpfsBackend("/vault", "v1");
-    await reloaded.init();
-    const loaded = await reloaded.loadAll();
-    expect(new TextDecoder().decode(loaded[0]!.file.data)).toBe("old");
+    await backend.write("/vault/B.md", { data: new TextEncoder().encode("b"), mtimeMs: 1, birthtimeMs: 1 });
+    await backend.write("/vault/C.md", { data: new TextEncoder().encode("c"), mtimeMs: 1, birthtimeMs: 1 });
+    expect(names).toHaveLength(2);
+    expect(names[0]).not.toBe(names[1]);
+  });
 
-    release();
-    await pending;
-    // After the move the new bytes are in place (the vault stays usable).
-    const afterMove = await reloaded.loadAll();
-    expect(new TextDecoder().decode(afterMove[0]!.file.data)).toBe("new-content");
+  it("recovers a complete temp whose target is missing on init", async () => {
+    const backend = new OpfsBackend("/vault", "v1");
+    await backend.init();
+    const tempDir = await vaultDir().getDirectoryHandle(".gumply-tmp", { create: true });
+    const name = `c|recover-me|${encodeURIComponent("Dir/Note.md")}`;
+    await tempDir.getFileHandle(name, { create: true });
+    tempDir.files.get(name)!.data = new TextEncoder().encode("recovered");
+
+    const reopened = new OpfsBackend("/vault", "v1");
+    await reopened.init();
+    const loaded = await reopened.loadAll();
+    const recovered = loaded.find((entry) => entry.path === "/vault/Dir/Note.md");
+    expect(recovered).toBeDefined();
+    expect(new TextDecoder().decode(recovered!.file.data)).toBe("recovered");
+  });
+
+  it("clears an incomplete temp and a complete temp whose target already exists", async () => {
+    const backend = new OpfsBackend("/vault", "v1");
+    await backend.init();
+    await backend.write("/vault/Note.md", { data: new TextEncoder().encode("current"), mtimeMs: 1, birthtimeMs: 1 });
+    const tempDir = await vaultDir().getDirectoryHandle(".gumply-tmp", { create: true });
+    await tempDir.getFileHandle(`w|partial|${encodeURIComponent("Other.md")}`, { create: true });
+    const staleName = `c|stale|${encodeURIComponent("Note.md")}`;
+    await tempDir.getFileHandle(staleName, { create: true });
+    tempDir.files.get(staleName)!.data = new TextEncoder().encode("stale");
+
+    const reopened = new OpfsBackend("/vault", "v1");
+    await reopened.init();
+    const loaded = await reopened.loadAll();
+    expect(loaded).toHaveLength(1);
+    expect(new TextDecoder().decode(loaded[0]!.file.data)).toBe("current");
+    expect(vaultDir().dirs.get(".gumply-tmp")!.files.size).toBe(0);
   });
 
   it("clears stale temp files on init", async () => {
@@ -241,6 +256,6 @@ describe("OPFS backend atomic writes (B1-4)", () => {
 
     const reopened = new OpfsBackend("/vault", "v1");
     await reopened.init();
-    expect(vaultDir().dirs.has(".gumply-tmp")).toBe(false);
+    expect(vaultDir().dirs.get(".gumply-tmp")!.files.size).toBe(0);
   });
 });
