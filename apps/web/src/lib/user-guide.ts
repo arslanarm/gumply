@@ -10,3 +10,15 @@ export function userGuideUrl(language: string): string {
   const folder = language === "ru" ? "ru" : "en";
   return `${USER_GUIDE_BASE}/${folder}/README.md`;
 }
+
+/** Anchor slugs GitHub generates for the keychain section heading. */
+const KEYCHAIN_ANCHOR: Record<"en" | "ru", string> = {
+  en: "gumply-sync-and-your-keychain",
+  ru: "gumply-sync-и-связка-ключей",
+};
+
+/** L2 "Learn more": the getting-started page's keychain section, by language. */
+export function syncKeychainGuideUrl(language: string): string {
+  const folder = language === "ru" ? "ru" : "en";
+  return `${USER_GUIDE_BASE}/${folder}/getting-started.md#${KEYCHAIN_ANCHOR[folder]}`;
+}

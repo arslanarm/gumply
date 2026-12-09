@@ -17,7 +17,7 @@ import {
 } from "../lib/sync-bridge.js";
 import { useLanguage, useT } from "../i18n/index.js";
 import { syncErrorKey } from "../lib/sync-vault-flow.js";
-import { userGuideUrl } from "../lib/user-guide.js";
+import { syncKeychainGuideUrl } from "../lib/user-guide.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
 import { SyncVaultSetup } from "./SyncVaultSetup.js";
@@ -198,7 +198,7 @@ export function SyncDialog({
             {error.code === "storage_unavailable" ? (
               <>
                 {" "}
-                <a href={`${userGuideUrl(language)}#sync-keychain`} target="_blank" rel="noreferrer">
+                <a href={syncKeychainGuideUrl(language)} target="_blank" rel="noreferrer">
                   {t("settings.sync.learnMore")}
                 </a>
               </>

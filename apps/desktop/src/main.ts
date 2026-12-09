@@ -826,7 +826,7 @@ function setUpSyncAuth(): void {
     ...(resource ? { resource } : {}),
     openExternal: (url) => shell.openExternal(url),
     // Logged once at sign-in; never a secret.
-    storageBackend: () => safeStorage.getSelectedStorageBackend?.() ?? (process.platform === "linux" ? "unknown" : "os"),
+    storageBackend: () => (process.platform === "linux" ? safeStorage.getSelectedStorageBackend?.() ?? "unknown" : "os"),
     store: new SafeStorageTokenStore(join(app.getPath("userData"), "sync-session.json"), safeStorage, logLine, {
       // The plain-text fallback is reachable only through the dev/test env.
       allowPlainText,
