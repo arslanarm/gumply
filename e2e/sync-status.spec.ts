@@ -22,6 +22,7 @@ async function setup(page: import('@playwright/test').Page) {
 
 test('U-4: two notes toast once, persist in Recent notes, none after reload', async ({ page }) => {
   await setup(page);
+  await page.getByTestId('sidebar-toggle').click();
   await page.evaluate(() => (window as any).__emitStatus({ kind: 'vault', vaultId: 'v', state: 'idle', notes: [
     { kind: 'came-back', fileId: 'f1', path: 'A.md', device: 'Laptop' },
     { kind: 'came-back', fileId: 'f2', path: 'B.md', device: 'Desk' },

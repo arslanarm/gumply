@@ -1,55 +1,28 @@
-/** U4/U7: sidebar status and came-back toast, plus the recent-notes list. */
+/** U7: the sync status in the sidebar footer. */
 import { useEffect, useState } from "react";
 import { syncBridge, syncCommand, type SyncEvent } from "../lib/sync-bridge.js";
-import { statusLabel, type StoredNote, type VaultStatus } from "../lib/sync-status-flow.js";
+import { statusLabel, type VaultStatus } from "../lib/sync-status-flow.js";
 import { useT } from "../i18n/index.js";
-import { pageHash } from "../lib/routing.js";
-
 
 export function SyncStatus({ onOpen }: { onOpen: () => void }) {
   const t = useT();
   const [status, setStatus] = useState<VaultStatus | null>(null);
-  const [toasts, setToasts] = useState<StoredNote[]>([]);
 
   useEffect(() => {
     const bridge = syncBridge();
     if (!bridge) return;
-    void syncCommand<{ state?: string; vaultId?: string; lastSyncedAt?: string }>("sync.brake.review").then((current) => setStatus({ state: current?.state, ...(current?.lastSyncedAt ? { lastSyncedAt: current.lastSyncedAt } : {}) }), () => undefined);
+    void syncCommand<{ state?: string; vaultId?: string; lastSyncedAt?: string }>("sync.brake.review").then(
+      (current) => setStatus({ state: current?.state, ...(current?.lastSyncedAt ? { lastSyncedAt: current.lastSyncedAt } : {}) }),
+      () => undefined,
+    );
     return bridge.onState((next: SyncEvent) => {
-      if (next.kind !== "vault") return;
-      setStatus(next as VaultStatus);
-      if (next.notes?.length) {
-        setToasts((current) => {
-          const keys = new Set(current.map((note) => note.key));
-          const fresh = next.notes!
-            .map((note) => ({ key: note.key ?? `${note.fileId}-${note.device}`, path: note.path, device: note.device }))
-            .filter((note) => !keys.has(note.key));
-          return [...current, ...fresh];
-        });
-      }
+      if (next.kind === "vault") setStatus(next as VaultStatus);
     });
   }, []);
 
   return (
-    <>
-      <button type="button" className="sync-status" data-testid="sync-status" onClick={onOpen}>
-        {statusLabel(status, t)}
-      </button>
-      {toasts.length ? (
-        <div className="sync-toasts" data-testid="sync-toasts">
-          {toasts.map((note) => (
-            <div key={note.key} data-testid="sync-toast">
-              <span>{t("settings.sync.notes.cameBack", { path: note.path, device: note.device })}</span>
-              {note.path.endsWith(".md") ? (
-                <button type="button" onClick={() => { window.location.hash = pageHash(note.path.replace(/\.md$/, "")); setToasts((current) => current.filter((item) => item.key !== note.key)); }}>
-                  {t("settings.sync.notes.open")}
-                </button>
-              ) : null}
-              <button type="button" onClick={() => setToasts((current) => current.filter((item) => item.key !== note.key))}>{t("common.close")}</button>
-            </div>
-          ))}
-        </div>
-      ) : null}
-    </>
+    <button type="button" className="sync-status" data-testid="sync-status" onClick={onOpen}>
+      {statusLabel(status, t)}
+    </button>
   );
 }

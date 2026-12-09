@@ -125,6 +125,7 @@ import { SyncDialog, useDesktopSync } from "./components/SyncDialog.js";
 import { DeviceLinkDialog } from "./components/DeviceLinkDialog.js";
 import { SyncBrake } from "./components/SyncBrake.js";
 import { SyncStatus } from "./components/SyncStatus.js";
+import { SyncToasts } from "./components/SyncToasts.js";
 import { syncBridge } from "./lib/sync-bridge.js";
 import { NotionImportDialog } from "./components/NotionImportDialog.js";
 
@@ -3786,6 +3787,7 @@ export function App() {
 
       {deviceLinkMode ? <DeviceLinkDialog mode={deviceLinkMode} onClose={() => setDeviceLinkMode(null)} /> : null}
       <SyncBrake />
+      <SyncToasts />
 
       {shortcutsOpen ? <ShortcutsDialog onClose={() => setShortcutsOpen(false)} /> : null}
 
