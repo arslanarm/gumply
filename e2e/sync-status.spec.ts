@@ -3,10 +3,13 @@ import { expect, test } from './fixtures';
 async function setup(page: import('@playwright/test').Page, signedOut = false) {
   await page.addInitScript((signedOut) => {
     const listeners: Array<(state: unknown) => void> = [];
+    const calls: string[] = [];
+    (window as any).__statusCalls = calls;
     (window as any).__emitStatus = (state: unknown) => { for (const listener of listeners) listener(state); };
     (window as any).gumplySync = {
       onState(callback: (state: unknown) => void) { listeners.push(callback); return () => undefined; },
       async command(command: string) {
+        calls.push(command);
         if (command === 'sync.state') return { ok: true, result: signedOut ? { phase: 'signed-out' } : { phase: 'ready', accountId: 'a', deviceName: 'Laptop' } };
         if (command === 'sync.listDevices') return { ok: true, result: [] };
         if (command === 'sync.brake.review') return { ok: true, result: { state: 'idle', vaultId: 'v', lastSyncedAt: '2026-12-08T10:00:00Z' } };
@@ -64,5 +67,7 @@ test('U-7: status labels each state and opens the dialog', async ({ page }) => {
 
 test('U-7: no status when the bridge account is signed out', async ({ page }) => {
   await setup(page, true);
+  await expect(page.getByTestId('sidebar-footer')).toBeVisible();
+  await page.waitForFunction(() => (window as any).__statusCalls.includes('sync.state'));
   await expect(page.getByTestId('sync-status')).toHaveCount(0);
 });
