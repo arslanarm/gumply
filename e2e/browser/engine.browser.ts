@@ -122,3 +122,39 @@ test.describe('B1: the engine in a Worker', () => {
     await context.close();
   });
 });
+
+/**
+ * B2 measurement: the Worker's own JS heap at 10k invented notes, after open,
+ * a search and backlinks, with the graph closed. Chromium only (the Worker's
+ * `performance.memory` is non-standard); the target is < 400 MB (Q5).
+ */
+test('B2: heap at 10k notes stays under 400 MB with the graph closed', async ({ browser, browserName }) => {
+  test.skip(browserName !== 'chromium', 'performance.memory is Chromium-only');
+  test.setTimeout(240_000);
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await boot(page, '?engine-seed=10000');
+
+  const statuses = await page.evaluate(async () => {
+    const engineFetch = (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch!;
+    const search = await engineFetch('/api/search?q=Page%2042&limit=20');
+    const backlinks = await engineFetch('/api/pages/Page%201/backlinks');
+    return { search: search.status, backlinks: backlinks.status };
+  });
+  expect(statuses).toEqual({ search: 200, backlinks: 200 });
+
+  // `performance.memory` lags a little; take the largest of a few reads.
+  const readMemory = () =>
+    page.evaluate(() => (globalThis as { __gumplyEngineMemory?: () => Promise<{ usedJSHeapSize: number | null }> }).__gumplyEngineMemory!());
+  let used = 0;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const heap = await readMemory();
+    expect(heap.usedJSHeapSize).not.toBeNull();
+    used = Math.max(used, heap.usedJSHeapSize ?? 0);
+    await page.waitForTimeout(200);
+  }
+  test.info().annotations.push({ type: 'heap', description: `${Math.round(used / 1024 / 1024)} MB used` });
+  expect(used).toBeLessThan(400 * 1024 * 1024);
+
+  await context.close();
+});

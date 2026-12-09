@@ -46,6 +46,9 @@ export async function bootEngine(options: BootOptions): Promise<EngineHandle> {
 
   const store = new VaultStore(ROOT, {
     instanceId: options.instanceId ?? `browser-${options.backend.kind}-0001`,
+    // B2: the browser engine builds search/mention text on demand instead of
+    // warming every page at boot, so a 10k vault's index stays off the heap.
+    lazyIndex: true,
   });
   await store.init();
   const afterIndex = performance.now();

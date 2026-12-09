@@ -35,7 +35,19 @@ interface ResponseMessage {
   error?: string;
 }
 
-type WorkerReply = ReadyMessage | ResponseMessage;
+interface MemoryMessage {
+  type: "memory";
+  id: number;
+  usedJSHeapSize: number | null;
+  totalJSHeapSize: number | null;
+}
+
+type WorkerReply = ReadyMessage | ResponseMessage | MemoryMessage;
+
+export interface EngineHeap {
+  usedJSHeapSize: number | null;
+  totalJSHeapSize: number | null;
+}
 
 interface Pending {
   resolve: (response: Response) => void;
@@ -60,6 +72,7 @@ export class WorkerTransport {
   private worker: WorkerLike | null = null;
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
+  private readonly memoryPending = new Map<number, (heap: EngineHeap) => void>();
 
   constructor(private readonly options: WorkerTransportOptions) {}
 
@@ -80,6 +93,11 @@ export class WorkerTransport {
   private receive(message: WorkerReply): void {
     if (message.type === "ready") {
       (globalThis as { __gumplyEngineReady?: ReadyMessage }).__gumplyEngineReady = message;
+      return;
+    }
+    if (message.type === "memory") {
+      this.memoryPending.get(message.id)?.({ usedJSHeapSize: message.usedJSHeapSize, totalJSHeapSize: message.totalJSHeapSize });
+      this.memoryPending.delete(message.id);
       return;
     }
     const entry = this.pending.get(message.id);
@@ -128,6 +146,17 @@ export class WorkerTransport {
     });
   }
 
+  /** The Worker isolate's JS heap (Chromium's non-standard `performance.memory`). */
+  memory(): Promise<EngineHeap> {
+    const worker = this.ensureWorker();
+    const id = this.nextId;
+    this.nextId += 1;
+    return new Promise<EngineHeap>((resolve) => {
+      this.memoryPending.set(id, resolve);
+      worker.postMessage({ type: "memory", id });
+    });
+  }
+
   /** True when this URL should go to the Worker. */
   handles(url: string): boolean {
     return this.enabled && url.startsWith("/api");
@@ -170,6 +199,14 @@ function initFromLocation(): WorkerInit {
 
 const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
 const singleton = new WorkerTransport({ enabled: env?.VITE_GUMPLY_WORKER === "1", init: initFromLocation() });
+
+// Browser build only: let the B2 measurement (and any diagnostics) call the
+// Worker directly. It grants nothing the app doesn't already have.
+if (singleton.enabled) {
+  (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch = (url, init) =>
+    singleton.fetch(url, init);
+  (globalThis as { __gumplyEngineMemory?: () => Promise<EngineHeap> }).__gumplyEngineMemory = () => singleton.memory();
+}
 
 export function workerTransportEnabled(): boolean {
   return singleton.enabled;

@@ -37,7 +37,12 @@ interface RequestMessage {
   body?: ArrayBuffer | string;
 }
 
-type Incoming = InitMessage | RequestMessage;
+interface MemoryRequest {
+  type: "memory";
+  id: number;
+}
+
+type Incoming = InitMessage | RequestMessage | MemoryRequest;
 
 let engine: EngineHandle | null = null;
 let ready: Promise<EngineHandle> | null = null;
@@ -83,6 +88,18 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
   if (message.type === "init") {
     ready ??= boot(message);
     await ready;
+    return;
+  }
+  if (message.type === "memory") {
+    // Chromium exposes the non-standard `performance.memory` here; B2 uses it
+    // to measure the engine's own heap. Other engines answer null.
+    const memory = (performance as { memory?: { usedJSHeapSize: number; totalJSHeapSize: number } }).memory;
+    post({
+      type: "memory",
+      id: message.id,
+      usedJSHeapSize: memory?.usedJSHeapSize ?? null,
+      totalJSHeapSize: memory?.totalJSHeapSize ?? null,
+    });
     return;
   }
   if (message.type === "request") {
