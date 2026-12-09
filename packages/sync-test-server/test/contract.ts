@@ -20,9 +20,13 @@ import { connect } from "node:net";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  encodeContainer,
+  LIVE_KIND_AWARENESS,
+  LIVE_KIND_SNAPSHOT,
+  LIVE_KIND_Y_UPDATE,
   accountPublicKeyFromPrivateKey,
   computeEstablishmentProof,
+  encryptLiveFrame,
+  encodeContainer,
   importAccountPrivateKey,
 } from "@gumply/sync-crypto";
 
@@ -60,6 +64,10 @@ export interface ContractEnv {
   disallowedEmail: string;
   /** An email that belongs to no account (lookup → 404). */
   unknownEmail: string;
+  /** Advance the servers' injected clock (the live 24 h idle test). */
+  clock: { advance(ms: number): void };
+  /** Diagnostic: the vault's charged frame count for `epoch` (L-S1-4). */
+  frameCounter(vaultId: string, epoch: number): Promise<number>;
   close(): Promise<void>;
 }
 
@@ -243,9 +251,36 @@ function probeUpgrade(url: string, headers: Record<string, string>): Promise<num
 interface WsClient {
   /** Wait until a decoded JSON text frame satisfies `pred`. */
   waitFor(pred: (message: Record<string, unknown>) => boolean, timeoutMs?: number): Promise<Record<string, unknown>>;
+  /** Wait until a binary frame (a live message) satisfies `pred`. */
+  waitBinary(pred: (payload: Buffer) => boolean, timeoutMs?: number): Promise<Buffer>;
+  /** Send one binary WebSocket frame (masked, as a client must). */
+  sendBinary(payload: Uint8Array): void;
   /** Wait for the server's WebSocket close and return its code (null if none). */
   waitClose(timeoutMs?: number): Promise<number | null>;
   destroy(): void;
+}
+
+/** A client-to-server frame must be masked (RFC 6455). */
+function maskedWsFrame(opcode: number, payload: Buffer): Buffer {
+  const mask = randomBytes(4);
+  const length = payload.length;
+  let header: Buffer;
+  if (length < 126) {
+    header = Buffer.from([0x80 | opcode, 0x80 | length]);
+  } else if (length < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x80 | opcode;
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x80 | opcode;
+    header[1] = 0x80 | 127;
+    header.writeBigUInt64BE(BigInt(length), 2);
+  }
+  const masked = Buffer.from(payload);
+  for (let index = 0; index < masked.length; index += 1) masked[index] = masked[index]! ^ mask[index & 3]!;
+  return Buffer.concat([header, mask, masked]);
 }
 
 /**
@@ -275,6 +310,11 @@ function wsConnect(url: string, headers: Record<string, string>): WsClient {
     pred: (message: Record<string, unknown>) => boolean;
     resolve: (message: Record<string, unknown>) => void;
   }> = [];
+  const binaries: Buffer[] = [];
+  const binaryWaiters: Array<{
+    pred: (payload: Buffer) => boolean;
+    resolve: (payload: Buffer) => void;
+  }> = [];
   let closeCode: number | null = null;
   let closedResolved = false;
   let resolveClose: (code: number | null) => void = () => undefined;
@@ -296,6 +336,17 @@ function wsConnect(url: string, headers: Record<string, string>): WsClient {
         waiter.resolve(message);
       }
     }
+  };
+  const pushBinary = (payload: Buffer) => {
+    // Deliver to a waiting expectation, or queue it; a queued frame is consumed
+    // by the next match so a later re-join does not read an older `live.joined`.
+    const waiter = binaryWaiters.find((candidate) => candidate.pred(payload));
+    if (waiter) {
+      binaryWaiters.splice(binaryWaiters.indexOf(waiter), 1);
+      waiter.resolve(payload);
+      return;
+    }
+    binaries.push(payload);
   };
 
   socket.on("connect", () => socket.write(handshake));
@@ -332,8 +383,18 @@ function wsConnect(url: string, headers: Record<string, string>): WsClient {
         } catch {
           // Ignore non-JSON frames.
         }
+      } else if (opcode === 0x2) {
+        pushBinary(Buffer.from(payload));
       } else if (opcode === 0x8) {
         finishClose(payload.length >= 2 ? payload.readUInt16BE(0) : null);
+        // Complete the closing handshake so the server's own `close` fires
+        // (a live peer then sees `live.peer left`).
+        try {
+          socket.write(maskedWsFrame(0x8, Buffer.from(payload.subarray(0, Math.min(2, payload.length)))));
+        } catch {
+          // Already gone.
+        }
+        socket.end();
       }
     }
   });
@@ -361,6 +422,23 @@ function wsConnect(url: string, headers: Record<string, string>): WsClient {
           timer.unref?.();
         }),
       ]);
+    },
+    sendBinary(payload) {
+      socket.write(maskedWsFrame(0x2, Buffer.from(payload)));
+    },
+    waitBinary(pred, timeoutMs = 3000) {
+      const existing = binaries.findIndex((payload) => pred(payload));
+      if (existing >= 0) return Promise.resolve(binaries.splice(existing, 1)[0]!);
+      return new Promise((resolve, reject) => {
+        const waiter = { pred, resolve };
+        binaryWaiters.push(waiter);
+        const timer = setTimeout(() => {
+          const index = binaryWaiters.indexOf(waiter);
+          if (index >= 0) binaryWaiters.splice(index, 1);
+          reject(new Error("websocket binary wait timed out"));
+        }, timeoutMs);
+        timer.unref?.();
+      });
     },
     destroy() {
       socket.destroy();
@@ -1171,6 +1249,402 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         } finally {
           ownerSocket.destroy();
           pendingSocket.destroy();
+        }
+      });
+    });
+
+    describe("live rooms (L-S1)", () => {
+      const LIVE = {
+        join: 1,
+        update: 2,
+        awareness: 3,
+        leave: 4,
+        end: 5,
+        snapshot: 6,
+        joined: 101,
+        updateOut: 102,
+        awarenessOut: 103,
+        peer: 104,
+        ended: 105,
+        error: 200,
+      } as const;
+      const liveUrl = () => `${env.baseUrl}/api/ws`;
+      const HOUR = 60 * 60 * 1000;
+
+      function liveEncode(type: number, header: unknown, body?: Uint8Array): Buffer {
+        const json = Buffer.from(JSON.stringify(header));
+        const payload = body ? Buffer.from(body) : Buffer.alloc(0);
+        const out = Buffer.alloc(5 + json.length + payload.length);
+        out[0] = type;
+        out.writeUInt32BE(json.length, 1);
+        json.copy(out, 5);
+        payload.copy(out, 5 + json.length);
+        return out;
+      }
+      function liveDecode(bytes: Buffer): { type: number; header: Record<string, any>; body: Buffer } {
+        const type = bytes[0]!;
+        const length = bytes.readUInt32BE(1);
+        const header = JSON.parse(bytes.subarray(5, 5 + length).toString("utf8")) as Record<string, any>;
+        return { type, header, body: bytes.subarray(5 + length) };
+      }
+      async function liveKey(): Promise<CryptoKey> {
+        return crypto.subtle.importKey("raw", randomBytes(32), "AES-GCM", false, ["encrypt", "decrypt"]);
+      }
+      async function makeFrame(options: {
+        key: CryptoKey;
+        epoch: number;
+        account: string;
+        device: string;
+        vault: string;
+        file: string;
+        session: string;
+        counter: number;
+        kind: number;
+        payload?: Uint8Array;
+      }): Promise<Uint8Array> {
+        return encryptLiveFrame({
+          frameKey: options.key,
+          epoch: options.epoch,
+          sender: { account: options.account, device: options.device },
+          vaultId: options.vault,
+          fileId: options.file,
+          sessionId: options.session,
+          counter: options.counter,
+          kind: options.kind as 0 | 1 | 2 | 3,
+          payload: options.payload ?? new Uint8Array([1, 2, 3, 4]),
+        });
+      }
+      async function liveClient(token: string, session: string): Promise<WsClient> {
+        const client = wsConnect(liveUrl(), {
+          authorization: `Bearer ${token}`,
+          "x-gumply-device-session": session,
+        });
+        await client.waitFor((message) => message.status === "ok");
+        return client;
+      }
+      async function joinLive(client: WsClient, vault: string, fileId: string, sessionId?: string) {
+        client.sendBinary(liveEncode(LIVE.join, { vault, fileId, ...(sessionId ? { sessionId } : {}) }));
+        const payload = await client.waitBinary((bytes) => liveDecode(bytes).type === LIVE.joined);
+        return liveDecode(payload).header as {
+          sessionId: string;
+          seed: boolean;
+          updates: string[];
+          snapshot: string | null;
+        };
+      }
+      async function expectError(client: WsClient, status: number, error: string): Promise<void> {
+        const payload = await client.waitBinary((bytes) => liveDecode(bytes).type === LIVE.error);
+        expect(liveDecode(payload).header).toMatchObject({ status, error });
+      }
+      async function newVault(session: string): Promise<string> {
+        const created = await call(env.baseUrl, "/api/vaults", { method: "POST", token: env.token, session });
+        expect(created.status).toBe(201);
+        return created.body!.id as string;
+      }
+
+      it("L-S1-1 two devices join one file: one session, first seed, then the stored updates in order", async () => {
+        const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "live-a");
+        const b = await openDeviceAs(env.baseUrl, env.token, env.accountId, "live-b");
+        const vault = await newVault(a.session);
+        const file = "file-1";
+        const key = await liveKey();
+        const ca = await liveClient(env.token, a.session);
+        const cb = await liveClient(env.token, b.session);
+        try {
+          const ja = await joinLive(ca, vault, file);
+          expect(ja.seed).toBe(true);
+          const u1 = await makeFrame({ key, epoch: 1, account: env.accountId, device: a.deviceId, vault, file, session: ja.sessionId, counter: 0, kind: LIVE_KIND_Y_UPDATE });
+          const u2 = await makeFrame({ key, epoch: 1, account: env.accountId, device: a.deviceId, vault, file, session: ja.sessionId, counter: 1, kind: LIVE_KIND_Y_UPDATE });
+          ca.sendBinary(liveEncode(LIVE.update, { vault, sessionId: ja.sessionId }, u1));
+          ca.sendBinary(liveEncode(LIVE.update, { vault, sessionId: ja.sessionId }, u2));
+          const stored = await joinLive(ca, vault, file, ja.sessionId);
+          expect(stored.sessionId).toBe(ja.sessionId);
+          expect(stored.updates).toEqual([b64(u1), b64(u2)]);
+
+          const jb = await joinLive(cb, vault, file);
+          expect(jb.seed).toBe(false);
+          expect(jb.sessionId).toBe(ja.sessionId);
+          expect(jb.updates).toEqual([b64(u1), b64(u2)]);
+        } finally {
+          ca.destroy();
+          cb.destroy();
+        }
+      });
+
+      it("L-S1-2 updates and awareness fan out to others, never echo, and awareness is not stored", async () => {
+        const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "fan-a");
+        const b = await openDeviceAs(env.baseUrl, env.token, env.accountId, "fan-b");
+        const c = await openDeviceAs(env.baseUrl, env.token, env.accountId, "fan-c");
+        const vault = await newVault(a.session);
+        const file = "file-fan";
+        const key = await liveKey();
+        const ca = await liveClient(env.token, a.session);
+        const cb = await liveClient(env.token, b.session);
+        const cc = await liveClient(env.token, c.session);
+        try {
+          const ja = await joinLive(ca, vault, file);
+          await joinLive(cb, vault, file);
+
+          const u1 = await makeFrame({ key, epoch: 1, account: env.accountId, device: a.deviceId, vault, file, session: ja.sessionId, counter: 0, kind: LIVE_KIND_Y_UPDATE });
+          ca.sendBinary(liveEncode(LIVE.update, { vault, sessionId: ja.sessionId }, u1));
+          const echoed = await cb.waitBinary((bytes) => liveDecode(bytes).type === LIVE.updateOut);
+          expect(liveDecode(echoed).body.equals(Buffer.from(u1))).toBe(true);
+          await expect(
+            ca.waitBinary((bytes) => liveDecode(bytes).type === LIVE.updateOut, 300),
+          ).rejects.toThrow();
+
+          const awareness = await makeFrame({ key, epoch: 1, account: env.accountId, device: a.deviceId, vault, file, session: ja.sessionId, counter: 1, kind: LIVE_KIND_AWARENESS });
+          ca.sendBinary(liveEncode(LIVE.awareness, { vault, sessionId: ja.sessionId }, awareness));
+          const seen = await cb.waitBinary((bytes) => liveDecode(bytes).type === LIVE.awarenessOut);
+          expect(liveDecode(seen).body.equals(Buffer.from(awareness))).toBe(true);
+          await expect(
+            ca.waitBinary((bytes) => liveDecode(bytes).type === LIVE.awarenessOut, 300),
+          ).rejects.toThrow();
+
+          const jc = await joinLive(cc, vault, file);
+          expect(jc.updates).toEqual([b64(u1)]);
+        } finally {
+          ca.destroy();
+          cb.destroy();
+          cc.destroy();
+        }
+      });
+
+      it("L-S1-3 a read member cannot send, a non-member cannot join, a mismatched sender is refused", async () => {
+        // Non-member join → 404.
+        const owner = await openDeviceAs(env.baseUrl, env.token, env.accountId, "guard-owner");
+        const vault = await newVault(owner.session);
+        const outsider = await openDeviceAs(env.baseUrl, env.secondAccount.token, env.secondAccount.accountId, "outsider");
+        const co = await liveClient(env.secondAccount.token, outsider.session);
+        try {
+          co.sendBinary(liveEncode(LIVE.join, { vault, fileId: "nope" }));
+          await expectError(co, 404, "vault_not_found");
+        } finally {
+          co.destroy();
+        }
+
+        // A read member may join but not send.
+        const established = await ownerDevice(env);
+        const readVault = await newVault(established.session);
+        const invited = await call(env.baseUrl, `/api/vaults/${readVault}/invites`, {
+          method: "POST",
+          token: env.token,
+          session: established.session,
+          json: { accountId: env.secondAccount.accountId, role: "read" },
+        });
+        expect(invited.status).toBe(201);
+        const reader = await openDeviceAs(env.baseUrl, env.secondAccount.token, env.secondAccount.accountId, "reader");
+        await call(env.baseUrl, `/api/invites/${invited.body!.inviteId as string}/accept`, {
+          method: "POST",
+          token: env.secondAccount.token,
+          session: reader.session,
+        });
+        const cr = await liveClient(env.secondAccount.token, reader.session);
+        try {
+          const jr = await joinLive(cr, readVault, "file-read");
+          const key = await liveKey();
+          const send = await makeFrame({ key, epoch: 1, account: env.secondAccount.accountId, device: reader.deviceId, vault: readVault, file: "file-read", session: jr.sessionId, counter: 0, kind: LIVE_KIND_Y_UPDATE });
+          cr.sendBinary(liveEncode(LIVE.update, { vault: readVault, sessionId: jr.sessionId }, send));
+          await expectError(cr, 403, "vault_role_required");
+        } finally {
+          cr.destroy();
+        }
+
+        // A frame whose header sender isn't the socket's device → 403.
+        const mismatchVault = await newVault(owner.session);
+        const cm = await liveClient(env.token, owner.session);
+        try {
+          const jm = await joinLive(cm, mismatchVault, "file-mismatch");
+          const key = await liveKey();
+          const wrong = await makeFrame({ key, epoch: 1, account: env.accountId, device: "some-other-device", vault: mismatchVault, file: "file-mismatch", session: jm.sessionId, counter: 0, kind: LIVE_KIND_Y_UPDATE });
+          cm.sendBinary(liveEncode(LIVE.update, { vault: mismatchVault, sessionId: jm.sessionId }, wrong));
+          await expectError(cm, 403, "frame_sender_mismatch");
+        } finally {
+          cm.destroy();
+        }
+      });
+
+      it("L-S1-4 N updates add N to the vault's frame counter", async () => {
+        const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "counter-a");
+        const vault = await newVault(a.session);
+        const file = "file-counter";
+        const key = await liveKey();
+        const ca = await liveClient(env.token, a.session);
+        try {
+          const ja = await joinLive(ca, vault, file);
+          expect(await env.frameCounter(vault, 1)).toBe(0);
+          for (let counter = 0; counter < 4; counter += 1) {
+            const update = await makeFrame({ key, epoch: 1, account: env.accountId, device: a.deviceId, vault, file, session: ja.sessionId, counter, kind: LIVE_KIND_Y_UPDATE });
+            ca.sendBinary(liveEncode(LIVE.update, { vault, sessionId: ja.sessionId }, update));
+          }
+          const stored = await joinLive(ca, vault, file, ja.sessionId);
+          expect(stored.updates).toHaveLength(4);
+          expect(await env.frameCounter(vault, 1)).toBe(4);
+        } finally {
+          ca.destroy();
+        }
+      });
+
+      it("L-S1-3b a header id over the L-C1 128-byte cap is refused", async () => {
+        const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "cap-a");
+        const vault = await newVault(a.session);
+        const file = "file-cap";
+        const ca = await liveClient(env.token, a.session);
+        try {
+          const ja = await joinLive(ca, vault, file);
+          const account = Buffer.from(env.accountId, "utf8");
+          const device = Buffer.alloc(200, 0x61);
+          const header = Buffer.alloc(1 + 4 + 4 + account.length + 4 + device.length);
+          let offset = 0;
+          header[offset++] = 2; // LIVE_FRAME_MAGIC
+          header.writeUInt32BE(1, offset);
+          offset += 4;
+          header.writeUInt32BE(account.length, offset);
+          offset += 4;
+          account.copy(header, offset);
+          offset += account.length;
+          header.writeUInt32BE(device.length, offset);
+          offset += 4;
+          device.copy(header, offset);
+          const frame = Buffer.concat([header, Buffer.alloc(12), Buffer.alloc(16)]);
+          ca.sendBinary(liveEncode(LIVE.update, { vault, sessionId: ja.sessionId }, frame));
+          await expectError(ca, 403, "bad_live_frame");
+        } finally {
+          ca.destroy();
+        }
+      });
+
+      it("L-S1-5 live.end only accepts a commit by the ending device at or after the session start", async () => {
+        const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "end-a");
+        const b = await openDeviceAs(env.baseUrl, env.token, env.accountId, "end-b");
+        const vault = await newVault(a.session);
+        const file = "file-end";
+        const ca = await liveClient(env.token, a.session);
+        const cb = await liveClient(env.token, b.session);
+        try {
+          const ja = await joinLive(ca, vault, file);
+          await joinLive(cb, vault, file);
+
+          cb.sendBinary(liveEncode(LIVE.end, { vault, sessionId: ja.sessionId, seq: 1 }));
+          await expectError(cb, 403, "invalid_live_end");
+
+          const committed = await call(env.baseUrl, `/api/vaults/${vault}/commits`, {
+            method: "POST",
+            token: env.token,
+            session: a.session,
+            json: { seq: 1, epoch: 1, clientCommitId: "live-end-1", addsBlobs: [], frame: b64(frameFor(1)) },
+          });
+          expect(committed.status).toBe(201);
+
+          // The commit's author is A's device, so B may not end with it.
+          cb.sendBinary(liveEncode(LIVE.end, { vault, sessionId: ja.sessionId, seq: 1 }));
+          await expectError(cb, 403, "invalid_live_end");
+
+          ca.sendBinary(liveEncode(LIVE.end, { vault, sessionId: ja.sessionId, seq: 1 }));
+          const ended = await cb.waitBinary((bytes) => liveDecode(bytes).type === LIVE.ended);
+          expect(liveDecode(ended).header).toMatchObject({ sessionId: ja.sessionId, seq: 1 });
+
+          const fresh = await joinLive(cb, vault, file);
+          expect(fresh.seed).toBe(true);
+          expect(fresh.sessionId).not.toBe(ja.sessionId);
+          expect(fresh.updates).toEqual([]);
+        } finally {
+          ca.destroy();
+          cb.destroy();
+        }
+      });
+
+      it("L-S1-6 a 24 h idle session is dropped", async () => {
+        const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "idle-a");
+        const vault = await newVault(a.session);
+        const file = "file-idle";
+        const ca = await liveClient(env.token, a.session);
+        try {
+          const first = await joinLive(ca, vault, file);
+          expect(first.seed).toBe(true);
+          env.clock.advance(24 * HOUR + 60_000);
+          const second = await joinLive(ca, vault, file);
+          expect(second.seed).toBe(true);
+          expect(second.sessionId).not.toBe(first.sessionId);
+        } finally {
+          ca.destroy();
+        }
+      });
+
+      it("L-S1-7 a snapshot replaces the updates up to upTo for a late joiner", async () => {
+        const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "snap-a");
+        const b = await openDeviceAs(env.baseUrl, env.token, env.accountId, "snap-b");
+        const vault = await newVault(a.session);
+        const file = "file-snap";
+        const key = await liveKey();
+        const ca = await liveClient(env.token, a.session);
+        const cb = await liveClient(env.token, b.session);
+        try {
+          const ja = await joinLive(ca, vault, file);
+          for (let counter = 0; counter < 3; counter += 1) {
+            const update = await makeFrame({ key, epoch: 1, account: env.accountId, device: a.deviceId, vault, file, session: ja.sessionId, counter, kind: LIVE_KIND_Y_UPDATE });
+            ca.sendBinary(liveEncode(LIVE.update, { vault, sessionId: ja.sessionId }, update));
+          }
+          const snapshot = await makeFrame({ key, epoch: 1, account: env.accountId, device: a.deviceId, vault, file, session: ja.sessionId, counter: 3, kind: LIVE_KIND_SNAPSHOT, payload: new Uint8Array([9, 9, 9]) });
+          ca.sendBinary(liveEncode(LIVE.snapshot, { vault, sessionId: ja.sessionId, upTo: 3 }, snapshot));
+
+          const confirmed = await joinLive(ca, vault, file, ja.sessionId);
+          expect(confirmed.snapshot).toBe(b64(snapshot));
+          expect(confirmed.updates).toEqual([]);
+
+          const jb = await joinLive(cb, vault, file);
+          expect(jb.seed).toBe(false);
+          expect(jb.snapshot).toBe(b64(snapshot));
+          expect(jb.updates).toEqual([]);
+        } finally {
+          ca.destroy();
+          cb.destroy();
+        }
+      });
+
+      it("L-S1-8 a stale-epoch frame is refused", async () => {
+        const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "epoch-a");
+        const vault = await newVault(a.session);
+        const file = "file-epoch";
+        const key = await liveKey();
+        const ca = await liveClient(env.token, a.session);
+        try {
+          const ja = await joinLive(ca, vault, file);
+          const stale = await makeFrame({ key, epoch: 2, account: env.accountId, device: a.deviceId, vault, file, session: ja.sessionId, counter: 0, kind: LIVE_KIND_Y_UPDATE });
+          ca.sendBinary(liveEncode(LIVE.update, { vault, sessionId: ja.sessionId }, stale));
+          await expectError(ca, 409, "stale_epoch");
+        } finally {
+          ca.destroy();
+        }
+      });
+
+      it("L-S1-9 a revoked device's socket closes 4401 and leaves its sessions", async () => {
+        const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "revoke-a");
+        const b = await openDeviceAs(env.baseUrl, env.token, env.accountId, "revoke-b");
+        const vault = await newVault(a.session);
+        const file = "file-revoke";
+        const ca = await liveClient(env.token, a.session);
+        const cb = await liveClient(env.token, b.session);
+        try {
+          const ja = await joinLive(ca, vault, file);
+          await joinLive(cb, vault, file);
+          void ja;
+
+          const revoked = await call(env.baseUrl, `/api/devices/${b.deviceId}`, {
+            method: "DELETE",
+            token: env.token,
+            session: b.session,
+          });
+          expect(revoked.status).toBe(200);
+          expect(await cb.waitClose()).toBe(4401);
+          const left = await ca.waitBinary((bytes) => {
+            const message = liveDecode(bytes);
+            return message.type === LIVE.peer && message.header.event === "left";
+          });
+          expect(liveDecode(left).header.device).toBe(b.deviceId);
+        } finally {
+          ca.destroy();
+          cb.destroy();
         }
       });
     });
