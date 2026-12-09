@@ -13,7 +13,9 @@ import {
   LIVE_KIND_SNAPSHOT,
   LIVE_KIND_STATE_VECTOR,
   LIVE_KIND_Y_UPDATE,
+  LIVE_FRAME_MAGIC,
   LIVE_FRAME_MIN_BYTES,
+  LIVE_ID_MAX_BYTES,
   LIVE_PAYLOAD_VERSION,
   NONCE_BYTES,
   TAG_BYTES,
@@ -44,7 +46,7 @@ const CONTEXT: LiveFrameContext = {
 // Fixed vector: key = deriveFrameKey(00..1f, "vault-live"), nonce = c0..cb,
 // epoch 5, the context above, sender above; payload = {deviceName, body}.
 const FIXED_FRAME_HEX =
-  "01000000050000000a616363742d6f776e6572000000086465766963652d61c0c1c2c3c4c5c6c7c8c9cacb8cfb100355c05beb5f62b1f0957b5a7e4ca6c6b7a3d84a691cfafb6b719b958d5aa69d6f0492ee046bd8486870252d095c176a";
+  "02000000050000000a616363742d6f776e6572000000086465766963652d61c0c1c2c3c4c5c6c7c8c9cacb8cfb100355c05beb5f62b1f0957b5a7e4ca6c6b7a3d84a691cfafb6b719b958d5aa69d6f0492ee046bd8486870252d095c176a";
 
 function flip(bytes: Uint8Array, index: number): Uint8Array {
   const copy = bytes.slice();
@@ -66,16 +68,18 @@ async function fixedKey(): Promise<CryptoKey> {
 describe("live frames", () => {
   it("decrypts a fixed vector to its device name and body", async () => {
     const frame = fromHex(FIXED_FRAME_HEX);
+    expect(frame[0]).toBe(LIVE_FRAME_MAGIC);
     expect(liveFrameEpoch(frame)).toBe(EPOCH);
-    expect(frameEpoch(frame)).toBe(EPOCH);
+    // A live frame's distinct magic means the phase-1 reader refuses it.
+    expect(() => frameEpoch(frame)).toThrow(/bad frame magic/);
     expect(liveFrameSender(frame)).toEqual(SENDER);
-    const plain = await decryptLiveFrame({ vaultKey: await fixedKey(), epoch: EPOCH, frame, ...CONTEXT });
+    const plain = await decryptLiveFrame({ frameKey: await fixedKey(), epoch: EPOCH, frame, ...CONTEXT });
     expect(decodeLivePayload(plain)).toEqual({ deviceName: DEVICE_NAME, body: BODY });
   });
 
   it("encrypts the fixed vector byte for byte", async () => {
     const frame = await encryptLiveFrameWithNonceForTest(
-      { vaultKey: await fixedKey(), epoch: EPOCH, sender: SENDER, payload: PAYLOAD, ...CONTEXT },
+      { frameKey: await fixedKey(), epoch: EPOCH, sender: SENDER, payload: PAYLOAD, ...CONTEXT },
       NONCE,
     );
     expect(toHex(frame)).toBe(FIXED_FRAME_HEX);
@@ -83,7 +87,7 @@ describe("live frames", () => {
 
   it("reads the cleartext sender and epoch without a key", async () => {
     const frame = await encryptLiveFrame({
-      vaultKey: await fixedKey(),
+      frameKey: await fixedKey(),
       epoch: EPOCH,
       sender: SENDER,
       payload: PAYLOAD,
@@ -95,7 +99,7 @@ describe("live frames", () => {
 
   it("keeps the device name and body out of the cleartext header", async () => {
     const frame = await encryptLiveFrame({
-      vaultKey: await fixedKey(),
+      frameKey: await fixedKey(),
       epoch: EPOCH,
       sender: SENDER,
       payload: PAYLOAD,
@@ -111,7 +115,7 @@ describe("live frames", () => {
     expect(bytes).not.toContain(toHex(BODY));
     // But the receiver gets the name back from the decrypted payload.
     const plain = await decryptLiveFrame({
-      vaultKey: await fixedKey(),
+      frameKey: await fixedKey(),
       epoch: EPOCH,
       frame,
       ...CONTEXT,
@@ -123,7 +127,7 @@ describe("live frames", () => {
     const key = await fixedKey();
     for (const kind of [LIVE_KIND_Y_UPDATE, LIVE_KIND_STATE_VECTOR, LIVE_KIND_AWARENESS, LIVE_KIND_SNAPSHOT]) {
       const frame = await encryptLiveFrame({
-        vaultKey: key,
+        frameKey: key,
         epoch: EPOCH,
         sender: SENDER,
         payload: PAYLOAD,
@@ -131,9 +135,18 @@ describe("live frames", () => {
         kind,
       });
       expect(liveFrameEpoch(frame)).toBe(EPOCH);
-      const plain = await decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame, ...CONTEXT, kind });
+      const plain = await decryptLiveFrame({ frameKey: key, epoch: EPOCH, frame, ...CONTEXT, kind });
       expect(decodeLivePayload(plain)).toEqual({ deviceName: DEVICE_NAME, body: BODY });
     }
+  });
+
+  it("rejects invalid UTF-8 in a header id instead of replacing it", async () => {
+    const frame = fromHex(FIXED_FRAME_HEX);
+    const accountAt = indexOf(frame, new TextEncoder().encode(SENDER.account));
+    const broken = frame.slice();
+    broken[accountAt] = 0xff;
+    expect(() => liveFrameSender(broken)).toThrow();
+    expect(() => liveFrameEpoch(broken)).toThrow();
   });
 
   it("refuses a frame moved to another vault, file, session, counter or kind", async () => {
@@ -148,7 +161,7 @@ describe("live frames", () => {
     ];
     for (const change of moved) {
       await expect(
-        decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame, ...CONTEXT, ...change }),
+        decryptLiveFrame({ frameKey: key, epoch: EPOCH, frame, ...CONTEXT, ...change }),
       ).rejects.toThrow();
     }
   });
@@ -164,7 +177,7 @@ describe("live frames", () => {
       const tampered = flip(frame, at);
       // The AAD is taken from the header sender, so the tag check rejects it.
       await expect(
-        decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame: tampered, ...CONTEXT }),
+        decryptLiveFrame({ frameKey: key, epoch: EPOCH, frame: tampered, ...CONTEXT }),
       ).rejects.toThrow();
     }
   });
@@ -173,10 +186,10 @@ describe("live frames", () => {
     const key = await fixedKey();
     const frame = fromHex(FIXED_FRAME_HEX);
     await expect(
-      decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame, ...CONTEXT, sender: { ...SENDER, device: "device-b" } }),
+      decryptLiveFrame({ frameKey: key, epoch: EPOCH, frame, ...CONTEXT, sender: { ...SENDER, device: "device-b" } }),
     ).rejects.toThrow(/sender mismatch/);
     await expect(
-      decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame, ...CONTEXT, sender: { ...SENDER, account: "acct-evil" } }),
+      decryptLiveFrame({ frameKey: key, epoch: EPOCH, frame, ...CONTEXT, sender: { ...SENDER, account: "acct-evil" } }),
     ).rejects.toThrow(/sender mismatch/);
   });
 
@@ -184,11 +197,11 @@ describe("live frames", () => {
     const key = await fixedKey();
     const frame = flip(fromHex(FIXED_FRAME_HEX), 4);
     // Caller expects the original epoch but the header says another.
-    await expect(decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame, ...CONTEXT })).rejects.toThrow(
+    await expect(decryptLiveFrame({ frameKey: key, epoch: EPOCH, frame, ...CONTEXT })).rejects.toThrow(
       /epoch mismatch/,
     );
     // Relabelled epoch: frame and caller agree, but the AAD does not.
-    await expect(decryptLiveFrame({ vaultKey: key, epoch: EPOCH - 1, frame, ...CONTEXT })).rejects.toThrow();
+    await expect(decryptLiveFrame({ frameKey: key, epoch: EPOCH - 1, frame, ...CONTEXT })).rejects.toThrow();
   });
 
   it("refuses a tampered nonce or ciphertext, bad magic, or a truncated frame", async () => {
@@ -196,16 +209,16 @@ describe("live frames", () => {
     const frame = fromHex(FIXED_FRAME_HEX);
     const nonceOffset = frame.length - PAYLOAD.length - TAG_BYTES - NONCE_BYTES;
     await expect(
-      decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame: flip(frame, nonceOffset), ...CONTEXT }),
+      decryptLiveFrame({ frameKey: key, epoch: EPOCH, frame: flip(frame, nonceOffset), ...CONTEXT }),
     ).rejects.toThrow();
     await expect(
-      decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame: flip(frame, frame.length - TAG_BYTES - 1), ...CONTEXT }),
+      decryptLiveFrame({ frameKey: key, epoch: EPOCH, frame: flip(frame, frame.length - TAG_BYTES - 1), ...CONTEXT }),
     ).rejects.toThrow();
     await expect(
-      decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame: flip(frame, 0), ...CONTEXT }),
+      decryptLiveFrame({ frameKey: key, epoch: EPOCH, frame: flip(frame, 0), ...CONTEXT }),
     ).rejects.toThrow(/magic/);
     await expect(
-      decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame: frame.slice(0, LIVE_FRAME_MIN_BYTES - 1), ...CONTEXT }),
+      decryptLiveFrame({ frameKey: key, epoch: EPOCH, frame: frame.slice(0, LIVE_FRAME_MIN_BYTES - 1), ...CONTEXT }),
     ).rejects.toThrow(/short/);
   });
 
@@ -213,7 +226,7 @@ describe("live frames", () => {
     const key = await fixedKey();
     const secret = "SECRET-PARAGRAPH-42";
     const payload = encodeLivePayload(DEVICE_NAME, new TextEncoder().encode(secret));
-    const frame = await encryptLiveFrame({ vaultKey: key, epoch: EPOCH, sender: SENDER, payload, ...CONTEXT });
+    const frame = await encryptLiveFrame({ frameKey: key, epoch: EPOCH, sender: SENDER, payload, ...CONTEXT });
     const needle = new TextEncoder().encode(secret);
     expect(indexOf(frame, needle)).toBe(-1);
     expect(toHex(frame)).not.toContain(toHex(needle));
@@ -225,27 +238,27 @@ describe("live frames", () => {
     const rawKey = await importVaultKey(KEY_BYTES);
     const derived = await fixedKey();
     const frame = fromHex(FIXED_FRAME_HEX);
-    await expect(decryptLiveFrame({ vaultKey: rawKey, epoch: EPOCH, frame, ...CONTEXT })).rejects.toThrow();
+    await expect(decryptLiveFrame({ frameKey: rawKey, epoch: EPOCH, frame, ...CONTEXT })).rejects.toThrow();
     const rawFrame = await encryptLiveFrameWithNonceForTest(
-      { vaultKey: rawKey, epoch: EPOCH, sender: SENDER, payload: PAYLOAD, ...CONTEXT },
+      { frameKey: rawKey, epoch: EPOCH, sender: SENDER, payload: PAYLOAD, ...CONTEXT },
       NONCE,
     );
     await expect(
-      decryptLiveFrame({ vaultKey: derived, epoch: EPOCH, frame: rawFrame, ...CONTEXT }),
+      decryptLiveFrame({ frameKey: derived, epoch: EPOCH, frame: rawFrame, ...CONTEXT }),
     ).rejects.toThrow();
   });
 
   it("refuses the wrong key", async () => {
     const other = await deriveFrameKey(new Uint8Array(32).fill(9), CONTEXT.vaultId);
     await expect(
-      decryptLiveFrame({ vaultKey: other, epoch: EPOCH, frame: fromHex(FIXED_FRAME_HEX), ...CONTEXT }),
+      decryptLiveFrame({ frameKey: other, epoch: EPOCH, frame: fromHex(FIXED_FRAME_HEX), ...CONTEXT }),
     ).rejects.toThrow();
   });
 
   it("is exactly one frame, so the existing per-key counter charges one", async () => {
     const key = await fixedKey();
     const frame = await encryptLiveFrame({
-      vaultKey: key,
+      frameKey: key,
       epoch: EPOCH,
       sender: SENDER,
       payload: PAYLOAD,
@@ -261,7 +274,7 @@ describe("live frames", () => {
 
   it("validates the epoch, counter, kind, sender and context", async () => {
     const key = await fixedKey();
-    const base = { vaultKey: key, epoch: EPOCH, sender: SENDER, payload: PAYLOAD, ...CONTEXT };
+    const base = { frameKey: key, epoch: EPOCH, sender: SENDER, payload: PAYLOAD, ...CONTEXT };
     for (const epoch of [-1, 1.5, MAX_KEY_EPOCH + 1, Number.NaN]) {
       await expect(encryptLiveFrame({ ...base, epoch })).rejects.toThrow(/epoch/);
     }
@@ -275,6 +288,9 @@ describe("live frames", () => {
     await expect(encryptLiveFrame({ ...base, sender: { ...SENDER, account: "" } })).rejects.toThrow(/account/);
     await expect(encryptLiveFrame({ ...base, sender: { ...SENDER, device: "" } })).rejects.toThrow(/device/);
     await expect(encryptLiveFrame({ ...base, sender: undefined as never })).rejects.toThrow(/sender/);
+    const tooLong = "x".repeat(LIVE_ID_MAX_BYTES + 1);
+    await expect(encryptLiveFrame({ ...base, sender: { ...SENDER, account: tooLong } })).rejects.toThrow(/too long/);
+    await expect(encryptLiveFrame({ ...base, sender: { ...SENDER, device: tooLong } })).rejects.toThrow(/too long/);
     await expect(encryptLiveFrameWithNonceForTest(base, new Uint8Array(11))).rejects.toThrow(/nonce/);
   });
 
@@ -309,6 +325,10 @@ describe("live payload", () => {
 
   it("rejects an empty device name", () => {
     expect(() => encodeLivePayload("", BODY)).toThrow(/deviceName/);
+  });
+
+  it("rejects an over-long device name", () => {
+    expect(() => encodeLivePayload("x".repeat(LIVE_ID_MAX_BYTES + 1), BODY)).toThrow(/too long/);
   });
 
   it("carries a version byte first", () => {

@@ -1,22 +1,24 @@
 /**
  * Encrypted live-editing frames (`plan/sync` §15.2.4, §15.3 L-C1).
  *
- * A live frame uses the phase-1 frame primitives — magic, the key epoch, a
- * fresh random 96-bit nonce, AES-256-GCM with a 128-bit tag, and the vault's
- * derived frame key (`Kframe`) — but carries the sender's **account id and
- * device id in the clear** between the epoch and the nonce:
+ * A live frame reuses the phase-1 frame primitives — the key epoch, a fresh
+ * random 96-bit nonce, AES-256-GCM with a 128-bit tag, and the vault's derived
+ * frame key (`Kframe`) — but has its **own magic byte and its own layout**. The
+ * distinct magic (`LIVE_FRAME_MAGIC = 2`, next to phase-1's `FRAME_MAGIC = 1`)
+ * means a phase-1 parser (`parseContainer`, a keyless commit check) refuses a
+ * live frame instead of reading its header as a phase-1 nonce. The layout:
  *
- *   [magic:u8 = 1][epoch:u32 big-endian]
+ *   [magic:u8 = 2][epoch:u32 big-endian]
  *   [sender: lp(account) lp(device)]
  *   [nonce:12][AES-256-GCM ciphertext+tag:16]
  *
- * `lp(x)` is a u32 big-endian length followed by the UTF-8 bytes. Only those two
- * ids are cleartext: they are all the server needs to enforce per-message roles
- * (a `read` member may not send) and to check header sender = the socket's
- * authenticated account, without decrypting (`plan/sync` §15.6). The human
- * device name ("Anna's laptop") is personal and private: it rides **inside the
- * encrypted payload** (`encodeLivePayload`), and receivers read it after
- * decrypting, or fall back to their own device list.
+ * `lp(x)` is a u32 big-endian length followed by the UTF-8 bytes. Only the
+ * sender's account id and device id are cleartext: they are all the server needs
+ * to enforce per-message roles (a `read` member may not send) and to check
+ * header sender = the socket's authenticated account, without decrypting
+ * (`plan/sync` §15.6). The human device name ("Anna's laptop") is personal and
+ * private: it rides **inside the encrypted payload** (`encodeLivePayload`), and
+ * receivers read it after decrypting, or fall back to their own device list.
  *
  * The AAD binds the sender block together with the vault, file, session, a
  * per-device frame counter, the payload kind and the epoch, so neither a relay
@@ -26,9 +28,10 @@
  * protected by the same tag because it is in the encrypted payload.
  *
  * The counter is the sender's own monotonic per-session counter; it is not a
- * secret and may travel next to the frame in the `live.update` envelope. The
- * server counts frames per vault key with the existing S10 counter: a live
- * update is exactly one frame, so it adds one.
+ * secret and may travel next to the frame in the `live.update` envelope. Its
+ * replay check (a counter ≤ the last seen per session and device) belongs to the
+ * receiver's session layer (L-W1). The server counts frames per vault key with
+ * the existing S10 counter: a live update is exactly one frame, so it adds one.
  */
 
 import {
@@ -40,13 +43,10 @@ import {
   u32be,
 } from "./bytes.js";
 import { randomBytes, subtle } from "./env.js";
-import {
-  FRAME_MAGIC,
-  KEY_EPOCH_BYTES,
-  MAX_KEY_EPOCH,
-  NONCE_BYTES,
-  TAG_BYTES,
-} from "./frames.js";
+import { KEY_EPOCH_BYTES, MAX_KEY_EPOCH, NONCE_BYTES, TAG_BYTES } from "./frames.js";
+
+/** Live-frame magic, distinct from phase-1 `FRAME_MAGIC = 1` so the layouts cannot be confused. */
+export const LIVE_FRAME_MAGIC = 2;
 
 /** Payload kinds (`plan/sync` §15.3 L-C1). Stored updates are 0 and 3; 1 and 2 are relayed. */
 export const LIVE_KIND_Y_UPDATE = 0;
@@ -59,12 +59,15 @@ export type LiveFrameKind = 0 | 1 | 2 | 3;
 export const LIVE_FRAME_EPOCH_OFFSET = 1;
 /** The smallest live frame: magic + epoch + two length fields + nonce + tag. */
 export const LIVE_FRAME_MIN_BYTES = 1 + KEY_EPOCH_BYTES + 2 * 4 + NONCE_BYTES + TAG_BYTES;
+/** Cap on a cleartext header id or payload device name; ids are UUID-sized. */
+export const LIVE_ID_MAX_BYTES = 256;
 
 /** Payload format version; additive changes bump it. */
 export const LIVE_PAYLOAD_VERSION = 1;
 
 const MAX_U32 = 0xffffffff;
 const LIVE_AAD_PREFIX = "gumply-sync/live-frame-aad/v1";
+const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 /** The cleartext identity of a live message: the account and device that sent it. */
 export interface LiveSender {
@@ -86,7 +89,7 @@ export interface LiveFrameContext {
 
 export interface EncryptLiveFrameParams extends LiveFrameContext {
   /** The derived frame key (`deriveFrameKey`, Kframe); never the raw vault key. */
-  vaultKey: CryptoKey;
+  frameKey: CryptoKey;
   epoch: number;
   sender: LiveSender;
   payload: Uint8Array;
@@ -94,7 +97,7 @@ export interface EncryptLiveFrameParams extends LiveFrameContext {
 
 export interface DecryptLiveFrameParams extends LiveFrameContext {
   /** The derived frame key (`deriveFrameKey`, Kframe); never the raw vault key. */
-  vaultKey: CryptoKey;
+  frameKey: CryptoKey;
   epoch: number;
   frame: Uint8Array;
   /**
@@ -126,6 +129,9 @@ function assertCounter(counter: number): void {
 function assertText(name: string, value: unknown): asserts value is string {
   if (typeof value !== "string" || value.length === 0) {
     throw new Error(`live frame ${name} must be a non-empty string`);
+  }
+  if (textEncoder.encode(value).length > LIVE_ID_MAX_BYTES) {
+    throw new Error(`live frame ${name} is too long`);
   }
 }
 
@@ -169,15 +175,16 @@ export function liveFrameAad(epoch: number, context: LiveFrameContext, sender: L
 function assertFrameShape(frame: Uint8Array): void {
   if (!(frame instanceof Uint8Array)) throw new Error("frame must be a Uint8Array");
   if (frame.length < LIVE_FRAME_MIN_BYTES) throw new Error("frame is too short");
-  if (frame[0] !== FRAME_MAGIC) throw new Error("bad frame magic");
+  if (frame[0] !== LIVE_FRAME_MAGIC) throw new Error("bad live frame magic");
 }
 
 function readHeaderString(frame: Uint8Array, offset: number, name: string): { value: string; next: number } {
   if (offset + 4 > frame.length) throw new Error("frame is too short");
   const length = readU32be(frame, offset);
   offset += 4;
+  if (length > LIVE_ID_MAX_BYTES) throw new Error(`live frame ${name} is too long`);
   if (offset + length > frame.length) throw new Error("frame is too short");
-  const value = new TextDecoder().decode(frame.slice(offset, offset + length));
+  const value = utf8.decode(frame.slice(offset, offset + length));
   assertText(name, value);
   return { value, next: offset + length };
 }
@@ -205,7 +212,7 @@ function parseLiveHeader(frame: Uint8Array): LiveFrameHeader {
   };
 }
 
-/** Read the epoch without a key. The relay may route on it; it may not change it. */
+/** Read the epoch without a key. The server may route on it; it may not change it. */
 export function liveFrameEpoch(frame: Uint8Array): number {
   return parseLiveHeader(frame).epoch;
 }
@@ -228,7 +235,7 @@ function encodeSenderHeader(sender: LiveSender): Uint8Array {
 function withHeader(epoch: number, sender: LiveSender, nonce: Uint8Array, cipher: Uint8Array): Uint8Array {
   const senderBytes = encodeSenderHeader(sender);
   const frame = new Uint8Array(1 + KEY_EPOCH_BYTES + senderBytes.length + nonce.length + cipher.length);
-  frame[0] = FRAME_MAGIC;
+  frame[0] = LIVE_FRAME_MAGIC;
   frame.set(u32be(epoch), LIVE_FRAME_EPOCH_OFFSET);
   frame.set(senderBytes, LIVE_FRAME_EPOCH_OFFSET + KEY_EPOCH_BYTES);
   frame.set(nonce, LIVE_FRAME_EPOCH_OFFSET + KEY_EPOCH_BYTES + senderBytes.length);
@@ -249,7 +256,7 @@ export async function encryptLiveFrameWithNonceForTest(
   params: EncryptLiveFrameParams,
   nonce: Uint8Array,
 ): Promise<Uint8Array> {
-  const { vaultKey, epoch, sender, payload } = params;
+  const { frameKey, epoch, sender, payload } = params;
   assertEpoch(epoch);
   assertContext(params);
   assertSender(sender);
@@ -266,7 +273,7 @@ export async function encryptLiveFrameWithNonceForTest(
         additionalData: bs(liveFrameAad(epoch, params, sender)),
         tagLength: 128,
       },
-      vaultKey,
+      frameKey,
       bs(payload),
     ),
   );
@@ -281,7 +288,7 @@ export async function encryptLiveFrameWithNonceForTest(
  * the sender), nonce, ciphertext or the rest of the bound context.
  */
 export async function decryptLiveFrame(params: DecryptLiveFrameParams): Promise<Uint8Array> {
-  const { vaultKey, epoch, frame } = params;
+  const { frameKey, epoch, frame } = params;
   assertEpoch(epoch);
   assertContext(params);
 
@@ -306,7 +313,7 @@ export async function decryptLiveFrame(params: DecryptLiveFrameParams): Promise<
         additionalData: bs(liveFrameAad(epoch, params, header.sender)),
         tagLength: 128,
       },
-      vaultKey,
+      frameKey,
       bs(cipher),
     ),
   );
@@ -338,9 +345,10 @@ export function decodeLivePayload(payload: Uint8Array): DecodedLivePayload {
   if (!(payload instanceof Uint8Array) || payload.length < 1 + 4) throw new Error("short live payload");
   if (payload[0] !== LIVE_PAYLOAD_VERSION) throw new Error("bad live payload version");
   const length = readU32be(payload, 1);
+  if (length > LIVE_ID_MAX_BYTES) throw new Error("live frame payload.deviceName is too long");
   const start = 5;
   if (start + length > payload.length) throw new Error("short live payload");
-  const deviceName = new TextDecoder().decode(payload.slice(start, start + length));
+  const deviceName = utf8.decode(payload.slice(start, start + length));
   assertText("payload.deviceName", deviceName);
   return { deviceName, body: payload.slice(start + length) };
 }
