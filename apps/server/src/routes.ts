@@ -199,6 +199,9 @@ export function createApiRoutes(store: VaultStore, options: ApiRouteOptions = {}
     // v1.37 (#6iqdzmnp): the poll carries the gallery's version too, so the
     // gallery refetches only when what it shows actually changed.
     c.header("X-Gumply-Gallery", store.galleryVersion);
+    // plan/sync §13.3 U6: attachment copies + backup count for the sidebar, in the same poll
+    // so the Conflicts row never appears late and shifts the tree.
+    c.header("X-Gumply-Conflicts", String(await store.conflictFileCount()));
     // v1.35 (#xgnvipyd): renames whose link rewrite is still running, so a click on
     // an `[[Old]]` link not yet rewritten opens the renamed page (JSON, percent-encoded).
     const renames = store.renamesInProgress;

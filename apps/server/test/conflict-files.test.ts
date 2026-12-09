@@ -79,6 +79,15 @@ describe("POST /api/files/reveal", () => {
   });
 });
 
+describe("the page-list poll's conflict count (plan/sync §13.3 U6)", () => {
+  it("counts attachment copies and one-level backups, never possible copies", async () => {
+    const { app } = await vault();
+    const response = await app.request("/api/pages");
+    // attachments/photo (Gumply sync conflict …).png + .gumply/conflicts/settings-….json.
+    expect(response.headers.get("x-gumply-conflicts")).toBe("2");
+  });
+});
+
 describe("POST /api/files/trash", () => {
   it("moves an attachment copy through the Trash and logs source: conflict-copy", async () => {
     const { app, dir } = await vault();

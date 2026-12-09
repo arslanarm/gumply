@@ -1276,6 +1276,9 @@ export class VaultStore {
   readonly root: string;
 
   private readonly pages = new PageIndex();
+  /** plan/sync §13.3 U6: attachment-copy count for the pages header, cached per file index. */
+  private conflictAttachmentCountCache: { epoch: number; count: number } | null = null;
+
   /** The conflict-copy map of one `pages.generation` (D43). */
   private conflictCache: { generation: number; names: ReadonlyMap<PageId, { of: PageId | null; name: ConflictCopyName }>; copies: ReadonlySet<PageId> } | null = null;
   /**
@@ -8567,6 +8570,31 @@ export class VaultStore {
   }
 
   // --- sync conflict copies (spec/sync-conflicts, D43; spec/api v1.29) -------
+
+  /**
+   * plan/sync §13.3 U6: the non-page conflicts the sidebar counts — attachment
+   * copies plus `.gumply/conflicts/` backups. Cheap enough for the `/pages`
+   * poll: the attachment count is cached per file-index generation, and the
+   * backups are a small readdir. It never runs `possibleCopiesNow`.
+   */
+  async conflictFileCount(): Promise<number> {
+    let backups = 0;
+    try {
+      for (const name of await readdir(join(this.root, ".gumply", "conflicts"))) if (conflictBackupOf(name)) backups += 1;
+    } catch {
+      // No backups folder yet.
+    }
+    const epoch = this.fileIndexEpoch;
+    if (this.conflictAttachmentCountCache?.epoch === epoch) return this.conflictAttachmentCountCache.count + backups;
+    const files = new Set([...this.linkIndex.files(), ...(await this.attachmentFiles())]);
+    let attachments = 0;
+    for (const path of files) {
+      if (!existsSync(join(this.root, path))) continue;
+      if (conflictCopyOf(path.slice(path.lastIndexOf("/") + 1))) attachments += 1;
+    }
+    this.conflictAttachmentCountCache = { epoch, count: attachments };
+    return attachments + backups;
+  }
 
   /** Every conflict copy, attachment copy and possible copy in the vault. Reads only (D37). */
   conflicts(): Promise<ConflictsList> {

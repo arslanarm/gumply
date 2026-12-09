@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures';
@@ -25,6 +25,11 @@ async function rowInView(page: Page, id: string): Promise<boolean> {
 }
 
 test.describe('the sidebar follows the opened page', () => {
+  // This spec may add invented backup files; never leave them for later specs.
+  test.afterEach(() => {
+    rmSync(path.join(E2E_VAULT, '.gumply', 'conflicts'), { recursive: true, force: true });
+  });
+
   test.beforeEach(async ({ vault, page }) => {
     test.setTimeout(120_000);
     await vault.seed([{ title: 'Anchor' }]);
@@ -72,6 +77,24 @@ test.describe('the sidebar follows the opened page', () => {
     await expect(page.getByTestId('page-title').first()).toHaveText('Note 0997', { timeout: 20_000 });
     await page.waitForTimeout(300);
     expect(Math.abs((await rowTop()) - before)).toBeLessThanOrEqual(1);
+  });
+
+  test('a backup-backed Conflicts row appearing late never moves a revealed row', async ({ page }) => {
+    // The row's count comes with the page list now; a slow /api/conflicts must not
+    // make the row appear after the reveal and shrink the tree under it.
+    await page.route('**/api/conflicts*', async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      await route.continue();
+    });
+    const conflicts = path.join(E2E_VAULT, '.gumply', 'conflicts');
+    mkdirSync(conflicts, { recursive: true });
+    writeFileSync(path.join(conflicts, 'settings-1765180800000.json'), '{}');
+    await page.goto('/#/Big/Note 1950');
+    await page.getByTestId('page-title').first().waitFor({ timeout: 20_000 });
+    await expect.poll(() => rowInView(page, 'Big/Note 1950')).toBe(true);
+    await page.getByTestId('sidebar-conflicts').waitFor({ timeout: 20_000 });
+    await page.waitForTimeout(300);
+    expect(await rowInView(page, 'Big/Note 1950')).toBe(true);
   });
 });
 
