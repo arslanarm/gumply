@@ -20,7 +20,7 @@ import {
   type DeleteSource,
 } from "@gumply/core";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiRequestError, consumeNewVaultPage, fileUrl, isVaultSyncing, onLinksNotRewritten, renamedTargetFor, takeUnreachableSeen, type BaseDocument } from "./api/client.js";
+import { api, ApiRequestError, consumeNewVaultPage, fileUrl, isVaultSyncing, onFileIndexChanged, onLinksNotRewritten, renamedTargetFor, takeUnreachableSeen, type BaseDocument } from "./api/client.js";
 // Only the board's shell: the editor (React Flow) is code-split inside it.
 import { BoardView, type BoardViewControls } from "./board/BoardView.js";
 import { BacklinksPanel } from "./components/BacklinksPanel.js";
@@ -290,6 +290,8 @@ export function App() {
   const [conflictsStamp, setConflictsStamp] = useState(0);
   /** plan/sync §13.3 U6: attachment copies and `.gumply/conflicts/` backups (not pages, so not in `pages`). */
   const [otherConflicts, setOtherConflicts] = useState(0);
+  /** The linkable-files version: changes when a file is added/removed outside, not on every page save. */
+  const [fileIndexSignal, setFileIndexSignal] = useState(0);
   /** §8: a sync tool is changing many files ("Syncing changes…" in the sidebar). */
   const [vaultSyncing, setVaultSyncing] = useState(false);
   /** G1: the page "Export as HTML…" was picked for. */
@@ -2834,6 +2836,9 @@ export function App() {
     else navigate(null);
   }, [pages, navigate]);
 
+  // Only a vault-file change (or a resolve) needs the extra scan: not every `pages` update.
+  useEffect(() => onFileIndexChanged(() => setFileIndexSignal((value) => value + 1)), []);
+
   useEffect(() => {
     let live = true;
     api.conflicts().then(
@@ -2843,7 +2848,7 @@ export function App() {
     return () => {
       live = false;
     };
-  }, [conflictsStamp, pages]);
+  }, [conflictsStamp, fileIndexSignal, sync?.phase]);
 
   const showingPage = selectedId !== null && page !== null && page.id === selectedId;
   // D43 + plan/sync §13.3 U6: copies (orphans too), attachment copies and backups for the sidebar count.

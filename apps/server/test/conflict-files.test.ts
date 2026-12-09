@@ -20,7 +20,7 @@ const BACKUP = ".gumply/conflicts/settings-1765180800000.json";
 
 async function vault(): Promise<{ dir: string; store: VaultStore; app: ReturnType<typeof createApp>; revealed: string[] }> {
   const { dir } = await createTestServer();
-  for (const file of [ATTACHMENT, BACKUP, "Note.md"]) {
+  for (const file of [ATTACHMENT, "attachments/photo.png", BACKUP, ".gumply/conflicts/sub/x-1765180800000.json", ".gumply/conflicts/not-a-backup.txt", "Note.md"]) {
     await mkdir(join(dir, file, ".."), { recursive: true });
     await writeFile(join(dir, file), "bytes", "utf8");
   }
@@ -108,5 +108,19 @@ describe("POST /api/files/trash", () => {
     expect((await trash(app, "../outside.png")).status).toBe(400);
     expect((await trash(app, ".obsidian/app.json")).status).toBe(400);
     expect((await trash(app, "missing.png")).status).toBe(404);
+  });
+
+  it("only deletes a conflict copy or a one-level backup; pages, plain files and nested files are refused", async () => {
+    const { app, dir } = await vault();
+    // A page: must go through resolve, never this route (it would skip History/removeNow).
+    expect((await trash(app, "Note.md")).status).toBe(400);
+    expect(await readFile(join(dir, "Note.md"), "utf8")).toBe("bytes");
+    // A plain attachment is not a conflict copy.
+    expect((await trash(app, "attachments/photo.png")).status).toBe(400);
+    expect(await readFile(join(dir, "attachments/photo.png"), "utf8")).toBe("bytes");
+    // Backups are exactly `.gumply/conflicts/<name>`, never deeper.
+    expect((await trash(app, ".gumply/conflicts/sub/x-1765180800000.json")).status).toBe(400);
+    expect(await readFile(join(dir, ".gumply/conflicts/sub/x-1765180800000.json"), "utf8")).toBe("bytes");
+    expect((await trash(app, ".gumply/conflicts/not-a-backup.txt")).status).toBe(400);
   });
 });

@@ -8671,6 +8671,18 @@ export class VaultStore {
       const root = await realpath(this.root);
       const file = relative(root, real).split(sep).join("/");
       if (!file || file.startsWith("../") || file === "..") throw badRequest("Path is outside the vault");
+      // Only a copy the Conflicts view may delete: an attachment's conflict
+      // copy, or a backup exactly one level inside `.gumply/conflicts/`.
+      // Pages, boards and bases go through `/conflicts/:id/resolve` instead
+      // (Keep page/copy/both), so this route can never bypass removeNow.
+      const segments = file.split("/");
+      const backup = segments.length === 3 && segments[0] === ".gumply" && segments[1] === "conflicts" && conflictBackupOf(segments[2]!) !== null;
+      if (!backup) {
+        if (!conflictCopyOf(segments[segments.length - 1]!)) throw badRequest("Only a conflict copy or a backup can be deleted here");
+        const id = file.toLowerCase().endsWith(".md") ? file.slice(0, -3) : file;
+        if (this.pages.has(id) || this.pages.has(file)) throw badRequest("Resolve a page or board copy from the Conflicts view");
+        if (/\.(md|canvas|base)$/i.test(file)) throw badRequest("Resolve a page or board copy from the Conflicts view");
+      }
       const name = basename(file).replace(/^\.+/, "") || "file";
       const id = isValidPageId(name) ? name : "file";
       const trashId = await this.freeTrashId();
@@ -8687,6 +8699,8 @@ export class VaultStore {
       try {
         await mkdir(dirname(target), { recursive: true });
         await writeAtomic(join(trashDir, "meta.json"), JSON.stringify(manifest, null, 2));
+        // The move is Gumply's own: the watcher must not report it as an outside delete.
+        this.markOwnWrite(real);
         await rename(real, target);
       } catch (error) {
         await rm(trashDir, { recursive: true, force: true }).catch(() => undefined);
