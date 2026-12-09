@@ -424,7 +424,7 @@ async function chooseFirstVault(): Promise<string | null> {
 
 async function openVault(path: string): Promise<void> {
   const target = resolve(path);
-  // Most-recent-first puts the current vault first: Ctrl+Alt+1 must be a no-op, not a reload.
+  // Opening the vault that is already open is a no-op, not a flush/close/reload.
   if (vaultPath !== null && target === vaultPath) return;
   if (!isDirectory(target)) {
     await dialog.showMessageBox({ type: "warning", message: tr("vault.missing"), detail: target });
@@ -1000,12 +1000,6 @@ function setUpVaultBridge(): void {
       "vault.list": () => vaultRailPayload(),
       "vault.switch": async (args) => {
         await openVault(knownVault(String(args.path)));
-        return vaultRailPayload();
-      },
-      "vault.switchIndex": async (args) => {
-        const path = settings.recentVaults[Number(args.index)];
-        if (!path) throw Object.assign(new Error("unknown_vault"), { code: "unknown_vault" });
-        await openVault(path);
         return vaultRailPayload();
       },
       "vault.openDialog": async () => {

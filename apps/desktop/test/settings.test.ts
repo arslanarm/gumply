@@ -58,6 +58,8 @@ describe("desktop settings (D26)", () => {
     expect(opened.recentVaults).toEqual(["/b", "/a"]);
     expect(opened.lastVault).toBe("/a");
     expect(withOpenedVault(settings, "/c").recentVaults).toEqual(["/b", "/a", "/c"]);
+    // A differently spelled entry is the same folder, not a duplicate.
+    expect(withOpenedVault({ ...settings, recentVaults: ["/b/", "/a"] }, "/b").recentVaults).toEqual(["/b/", "/a"]);
     // A pinned list loaded from disk keeps the flag.
     expect(normaliseSettings({ ...settings, recentVaults: ["/b", "/a"] }).railOrderPinned).toBe(true);
   });
@@ -67,6 +69,8 @@ describe("desktop settings (D26)", () => {
     expect(withoutRecentVault(settings, "/b")).toMatchObject({ lastVault: null, recentVaults: ["/a"] });
     expect(withoutRecentVault(settings, "/a")).toMatchObject({ lastVault: "/b", recentVaults: ["/b"] });
     expect(withoutRecentVault(settings)).toMatchObject({ lastVault: "/b", recentVaults: [] });
+    // Clearing Recent also unpins the rail order.
+    expect(withoutRecentVault({ ...settings, railOrderPinned: true })).toMatchObject({ recentVaults: [], railOrderPinned: false });
   });
 
   it("survives a damaged or hand-edited file", () => {

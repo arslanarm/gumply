@@ -5,7 +5,6 @@
 export type VaultRailCommand =
   | "vault.list"
   | "vault.switch"
-  | "vault.switchIndex"
   | "vault.openDialog"
   | "vault.createDialog"
   | "vault.showInFolder"
@@ -15,7 +14,6 @@ export type VaultRailCommand =
 export type VaultRailArgs =
   | Record<string, never>
   | { path: string }
-  | { index: number }
   | { paths: string[] };
 
 const NO_ARGS = new Set<VaultRailCommand>(["vault.list", "vault.openDialog", "vault.createDialog"]);
@@ -32,7 +30,7 @@ function pathArg(value: unknown, field = "path"): string {
 }
 
 export function validateVaultRailCommand(name: unknown, args: unknown): { command: VaultRailCommand; args: VaultRailArgs } {
-  if (typeof name !== "string" || (!NO_ARGS.has(name as VaultRailCommand) && !PATH_COMMANDS.has(name as VaultRailCommand) && name !== "vault.reorder" && name !== "vault.switchIndex")) {
+  if (typeof name !== "string" || (!NO_ARGS.has(name as VaultRailCommand) && !PATH_COMMANDS.has(name as VaultRailCommand) && name !== "vault.reorder")) {
     throw bad("unknown command");
   }
   const command = name as VaultRailCommand;
@@ -41,12 +39,6 @@ export function validateVaultRailCommand(name: unknown, args: unknown): { comman
   if (NO_ARGS.has(command)) {
     if (Object.keys(record as object).length > 0) throw bad(`${command} takes no arguments`);
     return { command, args: {} };
-  }
-  if (command === "vault.switchIndex") {
-    const index = (record as { index?: unknown }).index;
-    if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index > 99) throw bad("index must be a small integer");
-    if (Object.keys(record as object).some((key) => key !== "index")) throw bad("switchIndex takes only index");
-    return { command, args: { index } };
   }
   if (command === "vault.reorder") {
     const paths = (record as { paths?: unknown }).paths;

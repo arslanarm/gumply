@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test';
 import { removeScratch, stopProcess } from './support/teardown';
 
-/** #5iyfksze: the desktop vault rail switches vaults, by click and by Ctrl/Cmd+Alt+N, and removes one. */
+/** #5iyfksze: the desktop vault rail switches vaults by click and from the palette, and removes one. */
 const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 test.skip(
@@ -82,12 +82,14 @@ test('switches vaults by rail click and the command palette, and removes one wit
     await editor.waitFor();
     await editor.click();
     await window.keyboard.type('Heading test');
+    // A page marker would be lost on a reload, so it also proves the chord didn't switch.
+    await window.evaluate(() => ((window as unknown as { __railMarker?: string }).__railMarker = 'kept'));
     await window.keyboard.press('Control+Alt+2');
     await expect(editor.locator('h2')).toContainText('Heading test');
     await expect.poll(() => window.title()).toContain('vault-a');
+    expect(await window.evaluate(() => (window as unknown as { __railMarker?: string }).__railMarker)).toBe('kept');
 
-    // Switching to the current vault is a no-op: a page marker survives both commands.
-    await window.evaluate(() => ((window as unknown as { __railMarker?: string }).__railMarker = 'kept'));
+    // Switching to the current vault is a no-op: the page marker survives the command.
     const command = (name: string, args: unknown) =>
       window.evaluate(
         async ([commandName, commandArgs]) =>
@@ -100,8 +102,6 @@ test('switches vaults by rail click and the command palette, and removes one wit
         [name, args] as const,
       );
     expect(await command('vault.switch', { path: vaultA })).toContain('"ok":true');
-    expect(await window.evaluate(() => (window as unknown as { __railMarker?: string }).__railMarker)).toBe('kept');
-    expect(await command('vault.switchIndex', { index: 0 })).toContain('"ok":true');
     expect(await window.evaluate(() => (window as unknown as { __railMarker?: string }).__railMarker)).toBe('kept');
 
     // The command palette lists one "Switch to vault: <name>" per known vault.

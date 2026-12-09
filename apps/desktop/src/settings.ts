@@ -4,7 +4,7 @@
  * Pure Node (no Electron import) so it is unit-tested directly.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { isUpdateMode, type UpdateMode } from "@gumply/core";
 import { normaliseUiState, type UiState } from "../../server/src/ui-state.js";
 
@@ -104,8 +104,8 @@ export function saveSettings(dir: string, settings: DesktopSettings): void {
 /** Open `vault`: it becomes the last vault and moves to the top of Recent. */
 export function withOpenedVault(settings: DesktopSettings, vault: string): DesktopSettings {
   if (settings.railOrderPinned) {
-    // Opening no longer reorders: Ctrl/Cmd+Alt+N must keep pointing at the same vault.
-    const known = settings.recentVaults.some((item) => item === vault);
+    // Opening no longer reorders: the palette's list order stays the user's.
+    const known = settings.recentVaults.some((item) => resolve(item) === resolve(vault));
     const recentVaults = known
       ? settings.recentVaults
       : settings.recentVaults.length >= MAX_RECENT_VAULTS
@@ -122,7 +122,8 @@ export function withOpenedVault(settings: DesktopSettings, vault: string): Deskt
 
 /** Forget one vault (it no longer exists), or clear Recent when `vault` is omitted. */
 export function withoutRecentVault(settings: DesktopSettings, vault?: string): DesktopSettings {
-  if (vault === undefined) return { ...settings, recentVaults: [] };
+  // Clearing Recent also unpins the rail order: a fresh list starts most-recent-first again.
+  if (vault === undefined) return { ...settings, recentVaults: [], railOrderPinned: false };
   return {
     ...settings,
     recentVaults: settings.recentVaults.filter((item) => item !== vault),
