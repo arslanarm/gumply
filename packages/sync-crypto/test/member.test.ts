@@ -26,6 +26,7 @@ describe("C1 member verification code", () => {
 
   it("C1-2 10,000 random key flips change the words and the QR, with no collision", { timeout: 120_000 }, async () => {
     const base = await memberFingerprint(KEY_A, KEY_B);
+    const seenWords = new Set<string>();
     const seenQr = new Set<string>();
     // Deterministic xorshift so the sample is reproducible; each draw is a
     // different 256-bit variant of one key (a random subset of bit flips).
@@ -37,20 +38,29 @@ describe("C1 member verification code", () => {
       return state & 0xff;
     };
     for (let index = 0; index < 10_000; index += 1) {
-      const whichA = index % 2 === 0;
+      const single = index < 512;
+      const whichA = single ? index < 256 : index % 2 === 0;
       const variant = (whichA ? KEY_A : KEY_B).slice();
-      let changed = false;
-      for (let byte = 0; byte < 32; byte += 1) {
-        const delta = nextByte();
-        if (delta !== 0) changed = true;
-        variant[byte]! ^= delta;
+      if (single) {
+        // A minimal change: one flipped bit, 256 per key.
+        const bit = index % 256;
+        variant[bit >> 3]! ^= 1 << (7 - (bit % 8));
+      } else {
+        let changed = false;
+        for (let byte = 0; byte < 32; byte += 1) {
+          const delta = nextByte();
+          if (delta !== 0) changed = true;
+          variant[byte]! ^= delta;
+        }
+        if (!changed) variant[0]! ^= 0x01;
       }
-      if (!changed) variant[0]! ^= 0x01;
       const next = await memberFingerprint(variant, whichA ? KEY_B : KEY_A);
       expect(next.words).not.toEqual(base.words);
       expect(next.qr).not.toBe(base.qr);
+      seenWords.add(next.words.join(" "));
       seenQr.add(next.qr);
     }
+    expect(seenWords.size).toBe(10_000);
     expect(seenQr.size).toBe(10_000);
   });
 
@@ -82,6 +92,25 @@ describe("C1 member verification code", () => {
       epoch: EPOCH,
     });
     expect(Array.from(got)).toEqual(Array.from(vaultKey));
+
+    // A wrapping from any other key pair is refused when the inviter is trusted.
+    const server = await generateAccountKeyPair();
+    const forged = await wrapVaultKey({
+      vaultKey,
+      sender: server,
+      recipientPublicKey: await exportAccountPublicKey(invitee),
+      vaultId: VAULT,
+      epoch: EPOCH,
+    });
+    await expect(
+      unwrapVaultKey({
+        wrapped: forged,
+        recipient: invitee,
+        trustedSenderPublicKey: await exportAccountPublicKey(inviter),
+        vaultId: VAULT,
+        epoch: EPOCH,
+      }),
+    ).rejects.toThrow(/untrusted sender/);
 
     const inviterKey = await exportAccountPublicKey(inviter);
     const inviteeKey = await exportAccountPublicKey(invitee);
