@@ -12,7 +12,10 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
   useEffect(() => {
     const bridge = syncBridge();
     if (!bridge) return;
-    setAvailable(true);
+    void syncCommand<{ phase?: string; accountId?: string }>("sync.state").then((account) => {
+      if (account?.phase === "signed-out" || !account?.accountId) return;
+      setAvailable(true);
+    }, () => undefined);
     void syncCommand<{ state?: string; vaultId?: string; lastSyncedAt?: string }>("sync.brake.review").then(
       (current) => setStatus({ state: current?.state, ...(current?.lastSyncedAt ? { lastSyncedAt: current.lastSyncedAt } : {}) }),
       () => undefined,

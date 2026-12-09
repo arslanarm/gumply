@@ -22,5 +22,10 @@ export async function appendNotes(syncDir: string, bindingId: string, seq: numbe
 }
 
 export async function listNotes(syncDir: string, bindingId: string): Promise<StoredSyncNote[]> {
-  try { return JSON.parse(await readFile(file(syncDir, bindingId), "utf8")) as StoredSyncNote[]; } catch { return []; }
+  try {
+    const value: unknown = JSON.parse(await readFile(file(syncDir, bindingId), "utf8"));
+    return Array.isArray(value) ? value as StoredSyncNote[] : [];
+  } catch {
+    return [];
+  }
 }

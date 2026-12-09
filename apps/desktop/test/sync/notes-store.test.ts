@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -14,6 +14,17 @@ describe("U-4 came-back notes in app data", () => {
       const all = await listNotes(dir, "b1");
       expect(all).toHaveLength(2);
       expect(new Set(all.map((item) => item.key)).size).toBe(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a corrupt non-array notes file reads as empty", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-notes-bad-"));
+    try {
+      await mkdir(join(dir, "b1"), { recursive: true });
+      await writeFile(join(dir, "b1", "notes.json"), JSON.stringify({ not: "an array" }));
+      expect(await listNotes(dir, "b1")).toEqual([]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
