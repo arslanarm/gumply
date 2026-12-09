@@ -126,7 +126,10 @@ export function createHttpRemote(deps: SyncApiDeps): Remote {
 
     async getBlobStream(vaultId, blobId) {
       const response = await request(`/api/vaults/${vaultId}/blobs/${blobId}`, { method: "GET" });
-      if (!response.ok || !response.body) throw new SyncApiError(response.status, "request_failed");
+      if (!response.ok || !response.body) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new SyncApiError(response.status, "request_failed");
+      }
       const epoch = Number(response.headers.get("x-gumply-epoch"));
       if (!Number.isSafeInteger(epoch) || epoch < 1) throw new SyncApiError(500, "bad_response");
       return { stream: Readable.fromWeb(response.body as never), epoch };

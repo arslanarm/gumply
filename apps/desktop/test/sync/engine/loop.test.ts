@@ -116,6 +116,34 @@ describe("E7 sync loop against the open test server", () => {
     expect(new Set(ids).size).toBe(3);
   });
 
+  it("a stop between the small and large halves keeps the large file for next round", { timeout: 120_000 }, async () => {
+    let posts = 0;
+    let stop = false;
+    const a = await device("A", { "Plan.md": "one\n" }, (base) => ({
+      ...base,
+      postCommit: async (...args: any[]) => {
+        const result = await (base as any).postCommit(...args);
+        posts += 1;
+        if (posts >= 2) stop = true;
+        return result;
+      },
+    }) as Remote);
+    await a.sync.run();
+    stop = false;
+    await writeFile(join(a.root, "Plan.md"), "two\n");
+    const big = Buffer.alloc(9 * 1024 * 1024, 9);
+    await writeFile(join(a.root, "big.bin"), big);
+    const stopped = await a.restart({ shouldStop: () => stop }).run();
+    expect(stopped.stopped).toBe(true);
+    const rows = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: Array<{ path: string }> };
+    expect(rows.rows.some((row) => row.path === "big.bin")).toBe(false);
+    stop = false;
+    await a.restart({ shouldStop: () => false }).run();
+    const after = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: Array<{ path: string }> };
+    expect(after.rows.some((row) => row.path === "big.bin")).toBe(true);
+    expect(Buffer.from(await readFile(join(a.root, "big.bin"))).equals(big)).toBe(true);
+  });
+
   it("serializes concurrent triggers into one round at a time", async () => {
     const a = await device("A", { "Plan.md": "one\n" });
     const [first, second] = await Promise.all([a.sync.run(), a.sync.run()]);
@@ -548,7 +576,10 @@ describe("E7 two-device outcomes", () => {
     const b = await device("B", {});
     await b.sync.run();
     expect(Buffer.from(await readFile(join(b.root, "big.bin"))).equals(bytes)).toBe(true);
-
+    const rows = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: Array<{ path: string; blobId: string }> };
+    expect(rows.rows.find((row) => row.path === "big.bin")?.blobId).toBe(
+      await computeBlobId(vaultKey, vaultId, new Uint8Array(bytes)),
+    );
   });
 
   it("a failed first Trash upload retries as one move, not a second entry", async () => {

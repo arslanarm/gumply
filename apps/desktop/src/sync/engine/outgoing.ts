@@ -156,6 +156,8 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
   const small = params.changes.filter((change) => change.op !== "put" || change.size <= STREAM_BLOB_BYTES);
   if (large.length > 0 && small.length > 0) {
     const first = await uploadRound({ ...params, changes: small, onProgress: undefined });
+    if (first.stopped || first.drained) return first;
+    if (params.shouldStop?.()) return { ...first, stopped: true };
     const second = await uploadRound({ ...params, changes: large, seq: first.seq, prev: first.prev, onProgress: undefined });
     for (const change of small) progress(change);
     for (const change of large) progress(change);
@@ -169,7 +171,8 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
       plaintextBytes: first.plaintextBytes + second.plaintextBytes,
       committedChanges: [...first.committedChanges, ...second.committedChanges],
       changed: [...first.changed, ...second.changed],
-      drained: first.drained || second.drained ? true : undefined,
+      ...(second.stopped ? { stopped: true } : {}),
+      drained: second.drained ? true : undefined,
     };
   }
 
