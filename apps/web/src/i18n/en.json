@@ -323,7 +323,8 @@
       "toggleOutline": "Toggle outline",
       "toggleOutlineFallback": "Toggle outline (if the browser keeps the first)",
       "toggle": "Toggle",
-      "resizeImage": "Resize the selected image"
+      "resizeImage": "Resize the selected image",
+      "switchVault": "Switch vault"
     },
     "introBefore": "Press ",
     "introAfter": " anywhere outside a text field or the editor to open this again."
@@ -1299,7 +1300,8 @@
       "licences": "Open-Source Licences",
       "checkUpdates": "Check for Updates…",
       "newWindow": "New Window",
-      "openLogs": "Open Logs Folder"
+      "openLogs": "Open Logs Folder",
+      "vaultRail": "Vault Rail"
     },
     "about": {
       "detail": "Notes as plain Markdown, with links, a graph and whiteboards."
@@ -2391,7 +2393,8 @@
       "tags": "Show tags",
       "sidebar": "Toggle sidebar",
       "search": "Search pages",
-      "gallery": "Open gallery"
+      "gallery": "Open gallery",
+      "vaultRail": "Vault rail"
     },
     "settings": {
       "themeSystem": "Theme: system",
@@ -2443,5 +2446,22 @@
     "linked": "Device added.",
     "cancel": "Cancel",
     "close": "Close"
+  },
+  "vaultRail": {
+    "label": "Vaults",
+    "status": {
+      "synced": "Synced",
+      "syncing": "Syncing",
+      "attention": "Needs attention",
+      "off": "Not synced"
+    },
+    "add": "Add a vault",
+    "open": "Open vault…",
+    "create": "Create vault…",
+    "openNewWindow": "Open in new window",
+    "showInFolder": "Show in folder",
+    "remove": "Remove from list",
+    "hide": "Hide vault rail",
+    "failed": "Couldn't switch vaults."
   }
 }

@@ -126,6 +126,8 @@ import { DeviceLinkDialog } from "./components/DeviceLinkDialog.js";
 import { SyncBrake } from "./components/SyncBrake.js";
 import { SyncStatus } from "./components/SyncStatus.js";
 import { SyncToasts } from "./components/SyncToasts.js";
+import { VaultRail } from "./components/VaultRail.js";
+import { switchVaultAt, vaultRailBridge } from "./lib/vault-rail.js";
 import { syncBridge } from "./lib/sync-bridge.js";
 import { NotionImportDialog } from "./components/NotionImportDialog.js";
 
@@ -365,6 +367,15 @@ export function App() {
   >(null);
   // The desktop app offers "Show in file manager" (GET /api/health, v1.9).
   const [desktop, setDesktop] = useState(false);
+  // #5iyfksze: the desktop vault rail's open state survives a relaunch.
+  const [vaultRailOpen, setVaultRailOpen] = useState(() => {
+    try {
+      return localStorage.getItem("gumply:vault-rail") !== "closed";
+    } catch {
+      return true;
+    }
+  });
+  const vaultRailVisible = desktop && Boolean(vaultRailBridge()) && vaultRailOpen;
   // spec/auto-update: the desktop app's update state (null in the browser).
   const [updates, setUpdates] = useDesktopUpdates(desktop);
   // C3 (dev flag): first-device setup and Settings → Devices.
@@ -630,6 +641,28 @@ export function App() {
       // storage unavailable: keep the in-memory state
     }
   }, [sidebarOpen]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("gumply:vault-rail", vaultRailOpen ? "open" : "closed");
+    } catch {
+      // storage unavailable: keep the in-memory state
+    }
+  }, [vaultRailOpen]);
+
+  // #5iyfksze: Ctrl/Cmd+Alt+1…9 switches to the Nth vault (the bridge is desktop-only;
+  // in a browser the call rejects and is ignored).
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || !event.altKey) return;
+      const digit = /^([1-9])$/.exec(event.key);
+      if (!digit) return;
+      event.preventDefault();
+      void switchVaultAt(Number(digit[1]) - 1).catch(() => undefined);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -2985,6 +3018,7 @@ export function App() {
       window.dispatchEvent(new Event(SHOW_TAGS_EVENT));
     },
     "view.sidebar": () => setSidebarOpen((open) => !open),
+    "view.vault-rail": () => setVaultRailOpen((open) => !open),
     "settings.theme-system": () => chooseTheme("system"),
     "settings.theme-light": () => chooseTheme("light"),
     "settings.theme-dark": () => chooseTheme("dark"),
@@ -3041,7 +3075,7 @@ export function App() {
         : t("sidebar.show");
 
   return (
-    <div className={`app${sidebarOpen ? "" : " sidebar-collapsed"}`}>
+    <div className={`app${sidebarOpen ? "" : " sidebar-collapsed"}${vaultRailVisible ? " has-vault-rail" : ""}`}>
       <header className="topbar">
         <button
           type="button"
@@ -3126,6 +3160,7 @@ export function App() {
       <div
         className={`layout${!graphOpen && showingPage && rightPanel ? " layout-with-panel" : ""}`}
       >
+        {vaultRailVisible ? <VaultRail onClose={() => setVaultRailOpen(false)} /> : null}
         <Sidebar
           footer={<><UpdateNotice state={updates} hidden={hiddenUpdate} onHide={setHiddenUpdate} /><SyncStatus onOpen={() => { setSyncOpen(true); refreshSync(); }} /></>}
           onCreateBoard={closingSidebar((parentId: PageId | null) => setGalleryParent({ parentId }))}

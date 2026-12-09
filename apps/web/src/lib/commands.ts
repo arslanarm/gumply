@@ -197,6 +197,7 @@ const OTHER_COMMANDS = {
   "view.conflicts": { group: "views", icon: "alert", label: "conflicts.command", words: "conflicts.commandWords", en: "conflicts show conflicts sync conflicts conflicted copy", testId: "search-conflicts" },
   "view.tags": { group: "views", icon: "tag", label: "commands.view.tags", en: "tags tag pane hashtags" },
   "view.sidebar": { group: "views", icon: "sidebar", label: "commands.view.sidebar", en: "toggle sidebar hide show", shortcut: "toggleSidebar" },
+  "view.vault-rail": { group: "views", icon: "folderOpen", label: "commands.view.vaultRail", en: "vault rail switch vaults sidebar desktop", when: (c) => c.desktop },
   // Settings
   "settings.theme-system": { group: "settings", icon: "monitor", label: "commands.settings.themeSystem", en: "theme system auto appearance" },
   "settings.theme-light": { group: "settings", icon: "sun", label: "commands.settings.themeLight", en: "theme light appearance" },

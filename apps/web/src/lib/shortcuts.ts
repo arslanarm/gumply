@@ -70,6 +70,7 @@ export function shortcutGroups(modifier: string): ShortcutGroup[] {
         { keys: written("openToday", modifier), label: t("shortcuts.labels.openToday") },
         { keys: written("toggleOutline", modifier), label: t("shortcuts.labels.toggleOutline") },
         { keys: `${modifier}+Alt+O`, label: t("shortcuts.labels.toggleOutlineFallback") },
+        { keys: `${modifier}+Alt+1…9`, label: t("shortcuts.labels.switchVault") },
       ],
     },
     {
