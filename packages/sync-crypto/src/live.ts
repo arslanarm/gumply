@@ -3,22 +3,27 @@
  *
  * A live frame uses the phase-1 frame primitives — magic, the key epoch, a
  * fresh random 96-bit nonce, AES-256-GCM with a 128-bit tag, and the vault's
- * derived frame key (`Kframe`) — but carries the message **author in the clear**
- * between the epoch and the nonce:
+ * derived frame key (`Kframe`) — but carries the sender's **account id and
+ * device id in the clear** between the epoch and the nonce:
  *
  *   [magic:u8 = 1][epoch:u32 big-endian]
- *   [author: lp(account) lp(device) lp(deviceName)]
+ *   [sender: lp(account) lp(device)]
  *   [nonce:12][AES-256-GCM ciphertext+tag:16]
  *
- * `lp(x)` is a u32 big-endian length followed by the UTF-8 bytes. The author is
- * cleartext so the server can enforce per-message roles (a `read` member may not
- * send) without decrypting, checking header author = the socket's authenticated
- * account (`plan/sync` §15.6). The AAD binds the whole author block together
- * with the vault, file, session, a per-device frame counter, the payload kind
- * and the epoch, so neither a relay nor a malicious server can change the
- * author, move a frame to another file or session, replay it as another device
- * or counter, or relabel an awareness frame as a document update: any such
- * change fails the GCM tag.
+ * `lp(x)` is a u32 big-endian length followed by the UTF-8 bytes. Only those two
+ * ids are cleartext: they are all the server needs to enforce per-message roles
+ * (a `read` member may not send) and to check header sender = the socket's
+ * authenticated account, without decrypting (`plan/sync` §15.6). The human
+ * device name ("Anna's laptop") is personal and private: it rides **inside the
+ * encrypted payload** (`encodeLivePayload`), and receivers read it after
+ * decrypting, or fall back to their own device list.
+ *
+ * The AAD binds the sender block together with the vault, file, session, a
+ * per-device frame counter, the payload kind and the epoch, so neither a relay
+ * nor a malicious server can change the sender, move a frame to another file or
+ * session, replay it as another device or counter, or relabel an awareness frame
+ * as a document update: any such change fails the GCM tag. The device name is
+ * protected by the same tag because it is in the encrypted payload.
  *
  * The counter is the sender's own monotonic per-session counter; it is not a
  * secret and may travel next to the frame in the `live.update` envelope. The
@@ -52,21 +57,21 @@ export type LiveFrameKind = 0 | 1 | 2 | 3;
 
 /** Offset of the epoch in every live frame header (right after the magic). */
 export const LIVE_FRAME_EPOCH_OFFSET = 1;
-/** The smallest live frame: magic + epoch + three empty-ish strings + nonce + tag. */
-export const LIVE_FRAME_MIN_BYTES =
-  1 + KEY_EPOCH_BYTES + 3 * 4 + NONCE_BYTES + TAG_BYTES;
+/** The smallest live frame: magic + epoch + two length fields + nonce + tag. */
+export const LIVE_FRAME_MIN_BYTES = 1 + KEY_EPOCH_BYTES + 2 * 4 + NONCE_BYTES + TAG_BYTES;
+
+/** Payload format version; additive changes bump it. */
+export const LIVE_PAYLOAD_VERSION = 1;
 
 const MAX_U32 = 0xffffffff;
 const LIVE_AAD_PREFIX = "gumply-sync/live-frame-aad/v1";
 
-/** The author of a live message; carried in the cleartext header and bound in the AAD. */
-export interface LiveAuthor {
+/** The cleartext identity of a live message: the account and device that sent it. */
+export interface LiveSender {
   /** Account id (phase 5: another person; today the owner). */
   account: string;
   /** Device id, the same id commits carry. */
   device: string;
-  /** Human device name, for the "Live with …" line and remote carets. */
-  deviceName: string;
 }
 
 /** The encrypted half of a live message: everything bound but sent under the tag. */
@@ -83,7 +88,7 @@ export interface EncryptLiveFrameParams extends LiveFrameContext {
   /** The derived frame key (`deriveFrameKey`, Kframe); never the raw vault key. */
   vaultKey: CryptoKey;
   epoch: number;
-  author: LiveAuthor;
+  sender: LiveSender;
   payload: Uint8Array;
 }
 
@@ -93,11 +98,11 @@ export interface DecryptLiveFrameParams extends LiveFrameContext {
   epoch: number;
   frame: Uint8Array;
   /**
-   * The author the caller expects from the session peer list. When set it must
-   * equal the cleartext header author; the AAD check alone already makes a
+   * The sender the caller expects from the session peer list. When set it must
+   * equal the cleartext header sender; the AAD check alone already makes a
    * tampered header fail.
    */
-  author?: LiveAuthor;
+  sender?: LiveSender;
 }
 
 function assertEpoch(epoch: number): void {
@@ -124,11 +129,10 @@ function assertText(name: string, value: unknown): asserts value is string {
   }
 }
 
-function assertAuthor(author: LiveAuthor | undefined): asserts author is LiveAuthor {
-  if (!author || typeof author !== "object") throw new Error("live frame author is required");
-  assertText("author.account", author.account);
-  assertText("author.device", author.device);
-  assertText("author.deviceName", author.deviceName);
+function assertSender(sender: LiveSender | undefined): asserts sender is LiveSender {
+  if (!sender || typeof sender !== "object") throw new Error("live frame sender is required");
+  assertText("sender.account", sender.account);
+  assertText("sender.device", sender.device);
 }
 
 function assertContext(context: LiveFrameContext): void {
@@ -141,22 +145,21 @@ function assertContext(context: LiveFrameContext): void {
 
 /**
  * Canonical, unambiguous AAD for one live frame. Every variable-length field,
- * the cleartext author included, is length-prefixed (as in `frameAad`), so
+ * the cleartext sender included, is length-prefixed (as in `frameAad`), so
  * splicing two fields is impossible; the counter, kind and epoch are
  * fixed-width and last.
  */
-export function liveFrameAad(epoch: number, context: LiveFrameContext, author: LiveAuthor): Uint8Array {
+export function liveFrameAad(epoch: number, context: LiveFrameContext, sender: LiveSender): Uint8Array {
   assertEpoch(epoch);
   assertContext(context);
-  assertAuthor(author);
+  assertSender(sender);
   return concatBytes([
     textEncoder.encode(`${LIVE_AAD_PREFIX}\n`),
     lengthPrefixed(context.vaultId),
     lengthPrefixed(context.fileId),
     lengthPrefixed(context.sessionId),
-    lengthPrefixed(author.account),
-    lengthPrefixed(author.device),
-    lengthPrefixed(author.deviceName),
+    lengthPrefixed(sender.account),
+    lengthPrefixed(sender.device),
     u32be(context.counter),
     new Uint8Array([context.kind]),
     u32be(epoch),
@@ -181,7 +184,7 @@ function readHeaderString(frame: Uint8Array, offset: number, name: string): { va
 
 interface LiveFrameHeader {
   epoch: number;
-  author: LiveAuthor;
+  sender: LiveSender;
   /** Offset of the nonce, i.e. the end of the cleartext header. */
   nonceOffset: number;
 }
@@ -190,16 +193,14 @@ function parseLiveHeader(frame: Uint8Array): LiveFrameHeader {
   assertFrameShape(frame);
   const epoch = readU32be(frame, LIVE_FRAME_EPOCH_OFFSET);
   let offset = LIVE_FRAME_EPOCH_OFFSET + KEY_EPOCH_BYTES;
-  const account = readHeaderString(frame, offset, "author.account");
+  const account = readHeaderString(frame, offset, "sender.account");
   offset = account.next;
-  const device = readHeaderString(frame, offset, "author.device");
+  const device = readHeaderString(frame, offset, "sender.device");
   offset = device.next;
-  const deviceName = readHeaderString(frame, offset, "author.deviceName");
-  offset = deviceName.next;
   if (offset + NONCE_BYTES + TAG_BYTES > frame.length) throw new Error("frame is too short");
   return {
     epoch,
-    author: { account: account.value, device: device.value, deviceName: deviceName.value },
+    sender: { account: account.value, device: device.value },
     nonceOffset: offset,
   };
 }
@@ -210,30 +211,27 @@ export function liveFrameEpoch(frame: Uint8Array): number {
 }
 
 /**
- * Read the cleartext author without a key. The server uses it to check the
+ * Read the cleartext sender without a key. The server uses it to check the
  * sender's role and that it matches the socket's authenticated account; the
  * receiver can compare it to the session peer list. It is authenticated by the
- * AAD, so a changed author fails decryption (`decryptLiveFrame`).
+ * AAD, so a changed sender fails decryption (`decryptLiveFrame`). The device
+ * name is not here; read it from the decrypted payload.
  */
-export function liveFrameAuthor(frame: Uint8Array): LiveAuthor {
-  return parseLiveHeader(frame).author;
+export function liveFrameSender(frame: Uint8Array): LiveSender {
+  return parseLiveHeader(frame).sender;
 }
 
-function encodeAuthorHeader(author: LiveAuthor): Uint8Array {
-  return concatBytes([
-    lengthPrefixed(author.account),
-    lengthPrefixed(author.device),
-    lengthPrefixed(author.deviceName),
-  ]);
+function encodeSenderHeader(sender: LiveSender): Uint8Array {
+  return concatBytes([lengthPrefixed(sender.account), lengthPrefixed(sender.device)]);
 }
 
-function withHeader(epoch: number, author: LiveAuthor, nonce: Uint8Array, cipher: Uint8Array): Uint8Array {
-  const authorBytes = encodeAuthorHeader(author);
-  const frame = new Uint8Array(1 + KEY_EPOCH_BYTES + authorBytes.length + nonce.length + cipher.length);
+function withHeader(epoch: number, sender: LiveSender, nonce: Uint8Array, cipher: Uint8Array): Uint8Array {
+  const senderBytes = encodeSenderHeader(sender);
+  const frame = new Uint8Array(1 + KEY_EPOCH_BYTES + senderBytes.length + nonce.length + cipher.length);
   frame[0] = FRAME_MAGIC;
   frame.set(u32be(epoch), LIVE_FRAME_EPOCH_OFFSET);
-  frame.set(authorBytes, LIVE_FRAME_EPOCH_OFFSET + KEY_EPOCH_BYTES);
-  frame.set(nonce, LIVE_FRAME_EPOCH_OFFSET + KEY_EPOCH_BYTES + authorBytes.length);
+  frame.set(senderBytes, LIVE_FRAME_EPOCH_OFFSET + KEY_EPOCH_BYTES);
+  frame.set(nonce, LIVE_FRAME_EPOCH_OFFSET + KEY_EPOCH_BYTES + senderBytes.length);
   frame.set(cipher, frame.length - cipher.length);
   return frame;
 }
@@ -251,10 +249,10 @@ export async function encryptLiveFrameWithNonceForTest(
   params: EncryptLiveFrameParams,
   nonce: Uint8Array,
 ): Promise<Uint8Array> {
-  const { vaultKey, epoch, author, payload } = params;
+  const { vaultKey, epoch, sender, payload } = params;
   assertEpoch(epoch);
   assertContext(params);
-  assertAuthor(author);
+  assertSender(sender);
   if (!(payload instanceof Uint8Array)) throw new Error("payload must be a Uint8Array");
   if (!(nonce instanceof Uint8Array) || nonce.length !== NONCE_BYTES) {
     throw new Error(`nonce must be ${NONCE_BYTES} bytes`);
@@ -265,22 +263,22 @@ export async function encryptLiveFrameWithNonceForTest(
       {
         name: "AES-GCM",
         iv: bs(nonce),
-        additionalData: bs(liveFrameAad(epoch, params, author)),
+        additionalData: bs(liveFrameAad(epoch, params, sender)),
         tagLength: 128,
       },
       vaultKey,
       bs(payload),
     ),
   );
-  return withHeader(epoch, author, nonce, cipher);
+  return withHeader(epoch, sender, nonce, cipher);
 }
 
 /**
- * Decrypt one live frame. The author is taken from the cleartext header, bound
- * into the AAD and therefore authenticated by the tag; `params.author`, when
+ * Decrypt one live frame. The sender is taken from the cleartext header, bound
+ * into the AAD and therefore authenticated by the tag; `params.sender`, when
  * given, must equal it. Refuses a frame whose magic or header epoch differs
  * from the caller's expectation, and any tampering with the header (including
- * the author), nonce, ciphertext or the rest of the bound context.
+ * the sender), nonce, ciphertext or the rest of the bound context.
  */
 export async function decryptLiveFrame(params: DecryptLiveFrameParams): Promise<Uint8Array> {
   const { vaultKey, epoch, frame } = params;
@@ -291,14 +289,10 @@ export async function decryptLiveFrame(params: DecryptLiveFrameParams): Promise<
   if (header.epoch !== epoch) {
     throw new Error(`key epoch mismatch: frame ${header.epoch}, expected ${epoch}`);
   }
-  if (params.author) {
-    assertAuthor(params.author);
-    if (
-      params.author.account !== header.author.account ||
-      params.author.device !== header.author.device ||
-      params.author.deviceName !== header.author.deviceName
-    ) {
-      throw new Error("live frame author mismatch");
+  if (params.sender) {
+    assertSender(params.sender);
+    if (params.sender.account !== header.sender.account || params.sender.device !== header.sender.device) {
+      throw new Error("live frame sender mismatch");
     }
   }
 
@@ -309,11 +303,44 @@ export async function decryptLiveFrame(params: DecryptLiveFrameParams): Promise<
       {
         name: "AES-GCM",
         iv: bs(nonce),
-        additionalData: bs(liveFrameAad(epoch, params, header.author)),
+        additionalData: bs(liveFrameAad(epoch, params, header.sender)),
         tagLength: 128,
       },
       vaultKey,
       bs(cipher),
     ),
   );
+}
+
+/**
+ * The encrypted body of a live message: the personal device name, then the
+ * opaque bytes (a Yjs update, a state vector, awareness, or a snapshot). Both
+ * are under the GCM tag, so a relay never learns the device name, and the
+ * receiver can show it without asking the server.
+ */
+export function encodeLivePayload(deviceName: string, body: Uint8Array): Uint8Array {
+  assertText("payload.deviceName", deviceName);
+  if (!(body instanceof Uint8Array)) throw new Error("payload body must be a Uint8Array");
+  return concatBytes([
+    new Uint8Array([LIVE_PAYLOAD_VERSION]),
+    lengthPrefixed(deviceName),
+    body,
+  ]);
+}
+
+export interface DecodedLivePayload {
+  deviceName: string;
+  body: Uint8Array;
+}
+
+/** Inverse of `encodeLivePayload`; rejects a wrong version or a malformed body. */
+export function decodeLivePayload(payload: Uint8Array): DecodedLivePayload {
+  if (!(payload instanceof Uint8Array) || payload.length < 1 + 4) throw new Error("short live payload");
+  if (payload[0] !== LIVE_PAYLOAD_VERSION) throw new Error("bad live payload version");
+  const length = readU32be(payload, 1);
+  const start = 5;
+  if (start + length > payload.length) throw new Error("short live payload");
+  const deviceName = new TextDecoder().decode(payload.slice(start, start + length));
+  assertText("payload.deviceName", deviceName);
+  return { deviceName, body: payload.slice(start + length) };
 }
