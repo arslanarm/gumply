@@ -295,7 +295,10 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
   await b.window.getByTestId("sync-brake-stop").click();
   await expect(b.window.getByTestId("sync-paused")).toBeVisible();
   await b.window.getByTestId("sync-resume").click();
-  await b.window.evaluate(() => (window as any).__emitBrake?.({ kind: "vault", vaultId: "", state: "brake" }));
   await expect(b.window.getByTestId("sync-brake")).toBeVisible({ timeout: 60_000 });
   await b.window.getByTestId("sync-brake-continue").click();
+  await expect.poll(async () => b.window.evaluate(async () => {
+    const items = (await (await fetch("/api/trash")).json()) as Array<{ title: string; children?: Array<{ title: string }> }>;
+    return items.some((item) => item.title.includes("Sync page") || item.children?.some((child) => child.title.includes("Sync page")));
+  }), { timeout: 90_000 }).toBe(true);
 });
