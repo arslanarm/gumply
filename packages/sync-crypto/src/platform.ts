@@ -29,3 +29,29 @@ export async function assertX25519(): Promise<void> {
     throw new Error("this platform's WebCrypto has no X25519 support; sync cannot run");
   }
 }
+
+/**
+ * True when `signature` is a valid Ed25519 signature of `message` under the raw
+ * 32-byte `publicKey`. A malformed key or signature yields false, never a throw.
+ * Shared by the sync server and the open test server so the device-session
+ * check has one implementation.
+ */
+export async function verifyEd25519(
+  publicKey: Uint8Array,
+  message: Uint8Array,
+  signature: Uint8Array,
+): Promise<boolean> {
+  try {
+    const key = await subtle().importKey("raw", publicKey as unknown as ArrayBuffer, { name: "Ed25519" }, false, [
+      "verify",
+    ]);
+    return await subtle().verify(
+      { name: "Ed25519" },
+      key,
+      signature as unknown as ArrayBuffer,
+      message as unknown as ArrayBuffer,
+    );
+  } catch {
+    return false;
+  }
+}

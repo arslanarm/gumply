@@ -17,6 +17,7 @@ import {
   frameEpoch,
   generateEstablishChallenge,
   parseContainer,
+  verifyEd25519,
   verifyEstablishmentProof,
 } from "@gumply/sync-crypto";
 
@@ -395,22 +396,6 @@ const view = (device: Device): DeviceView => ({
 
 function deviceSessionMessage(challenge: string, accountId: string, deviceId: string): Uint8Array {
   return new TextEncoder().encode(`gumply-device-session/v1\n${challenge}\n${accountId}\n${deviceId}`);
-}
-
-async function verifyEd25519(publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): Promise<boolean> {
-  try {
-    const key = await crypto.subtle.importKey("raw", publicKey as unknown as ArrayBuffer, { name: "Ed25519" }, false, [
-      "verify",
-    ]);
-    return await crypto.subtle.verify(
-      { name: "Ed25519" },
-      key,
-      signature as unknown as ArrayBuffer,
-      message as unknown as ArrayBuffer,
-    );
-  } catch {
-    return false;
-  }
 }
 
 /** A server-to-client frame (never masked). `opcode` is the low nibble. */

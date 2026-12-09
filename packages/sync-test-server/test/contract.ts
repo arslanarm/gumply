@@ -7,6 +7,13 @@
  *
  * Everything is driven over HTTP/WS with a real device challenge/session, so
  * the suite is server-agnostic: no SQL, no server imports.
+ *
+ * Known gaps (not reachable over HTTP alone):
+ * - `410 pruned{oldest}` needs the server's GC/time prune; covered by the
+ *   client's long-absence path in `apps/desktop/test/sync/rules.test.ts`.
+ * - Link rate rules (`429 link_rate_limited` for 3 open / 5 per hour, and
+ *   `429 link_locked` after 3 mismatches in 24 h) are covered directly against
+ *   the open server in `apps/desktop/test/sync/link-rate.test.ts`.
  */
 import { request as httpRequest } from "node:http";
 import { connect } from "node:net";
