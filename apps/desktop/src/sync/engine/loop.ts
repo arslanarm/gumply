@@ -4,10 +4,13 @@
  * in the binding directory; no sync state goes into the vault.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
+  CONTAINER_VERSION,
   computeBlobId,
+  createBlobIdHasher,
+  decryptBlobFrame,
   decryptCommit,
   decryptSnapshot,
   frameEpoch,
@@ -23,7 +26,7 @@ import { mergeByKind } from "./merge-by-kind.js";
 import { decodeSnapshot, foldCommits, manifestFromSnapshot, snapshotOf } from "./manifest.js";
 import { verifyCommit, verifyHead, verifySnapshot } from "./log.js";
 import { BaseCache, emptyIndex, loadIndex, removeRow, saveIndex, setHead, upsertRow, type IndexRow, type LocalIndexData } from "./local-index.js";
-import { uploadRound, maybeWriteSnapshot } from "./outgoing.js";
+import { uploadRound, maybeWriteSnapshot, STREAM_BLOB_BYTES } from "./outgoing.js";
 import { resolveNameClashes } from "./names.js";
 import { conflictCopyName } from "./conflict-copy.js";
 import { scanVault, type ScannedFile, type ScanCacheEntry } from "./scan.js";
@@ -196,6 +199,137 @@ async function readBlob(remote: Remote, vaultId: string, entry: ManifestEntry, k
   const { container, epoch } = await remote.getBlob(vaultId, entry.blobId);
   if (epoch !== entry.epoch) throw new EngineError("unknown_epoch");
   return openBlob({ keysByEpoch: keys, epoch, vaultId, blobId: entry.blobId, container });
+}
+
+/** The vault's dot-folder temp area for streaming downloads; never synced (§13.1). */
+function tmpDir(root: string): string {
+  return join(root, ".gumply", "tmp");
+}
+
+/** Remove streaming-download temps left by a crash or a killed previous round. */
+async function cleanTemps(root: string): Promise<void> {
+  const dir = tmpDir(root);
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  for (const name of names) await rm(join(dir, name), { recursive: true, force: true }).catch(() => undefined);
+}
+
+function u32(bytes: Uint8Array): number {
+  return ((bytes[0]! << 24) | (bytes[1]! << 16) | (bytes[2]! << 8) | bytes[3]!) >>> 0;
+}
+
+/** Pull exact byte counts out of a response stream without buffering the whole body. */
+class ByteSource {
+  private queue: Uint8Array[] = [];
+  private queued = 0;
+  private ended = false;
+  private readonly iterator: AsyncIterator<Uint8Array>;
+
+  constructor(stream: AsyncIterable<Uint8Array>) {
+    this.iterator = stream[Symbol.asyncIterator]();
+  }
+
+  private async ensure(count: number): Promise<boolean> {
+    while (this.queued < count && !this.ended) {
+      const next = await this.iterator.next();
+      if (next.done) {
+        this.ended = true;
+        break;
+      }
+      const chunk = next.value;
+      if (!chunk || chunk.length === 0) continue;
+      this.queue.push(chunk);
+      this.queued += chunk.length;
+    }
+    return this.queued >= count;
+  }
+
+  async read(count: number): Promise<Uint8Array> {
+    if (!(await this.ensure(count))) throw new EngineError("short_body");
+    const out = new Uint8Array(count);
+    let filled = 0;
+    while (filled < count) {
+      const head = this.queue[0]!;
+      const take = Math.min(head.length, count - filled);
+      out.set(head.subarray(0, take), filled);
+      filled += take;
+      this.queued -= take;
+      if (take === head.length) this.queue.shift();
+      else this.queue[0] = head.subarray(take);
+    }
+    return out;
+  }
+
+  async assertEnd(): Promise<void> {
+    if (this.queued > 0) throw new EngineError("bad_container_trailing");
+    if (!this.ended) {
+      const next = await this.iterator.next();
+      if (!next.done && (next.value?.length ?? 0) > 0) throw new EngineError("bad_container_trailing");
+    }
+  }
+}
+
+/**
+ * E9b: stream a downloaded blob's container frame by frame, decrypt each frame
+ * and append the plaintext to a temp file. The whole body's keyed blob id
+ * (HMAC) is checked before returning; any failure removes the temp.
+ */
+export async function streamBlobToTemp(
+  params: { root: string; vaultId: string; keysByEpoch: ReadonlyMap<number, Uint8Array> },
+  entry: { blobId: string; epoch: number },
+  remote: Remote,
+): Promise<{ path: string }> {
+  if (!remote.getBlobStream) throw new EngineError("no_blob_read");
+  const { stream, epoch } = await remote.getBlobStream(params.vaultId, entry.blobId);
+  let tempPath: string | null = null;
+  try {
+    if (epoch !== entry.epoch) throw new EngineError("unknown_epoch");
+    const vaultKey = params.keysByEpoch.get(epoch);
+    if (!vaultKey) throw new EngineError("unknown_epoch");
+    const dir = tmpDir(params.root);
+    await mkdir(dir, { recursive: true });
+    tempPath = join(dir, `${process.pid}.${randomBytes(12).toString("hex")}.tmp`);
+    const handle = await open(tempPath, "w", 0o600);
+    try {
+      const source = new ByteSource(stream);
+      const version = await source.read(1);
+      if (version[0] !== CONTAINER_VERSION) throw new EngineError("bad_container_version");
+      const count = u32(await source.read(4));
+      if (count === 0) throw new EngineError("bad_container");
+      const hasher = await createBlobIdHasher(vaultKey, params.vaultId);
+      for (let index = 0; index < count; index += 1) {
+        const length = u32(await source.read(4));
+        if (length < 1) throw new EngineError("bad_container");
+        const frame = await source.read(length);
+        const plaintext = await decryptBlobFrame({
+          vaultKey,
+          epoch,
+          vaultId: params.vaultId,
+          blobId: entry.blobId,
+          index,
+          count,
+          frame,
+        });
+        hasher.update(plaintext);
+        await handle.write(plaintext);
+      }
+      await source.assertEnd();
+      if (hasher.digest() !== entry.blobId) throw new EngineError("blob_id_mismatch");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    return { path: tempPath };
+  } catch (error) {
+    if (tempPath) await rm(tempPath, { force: true }).catch(() => undefined);
+    stream.destroy?.();
+    throw error;
+  }
 }
 
 function intentOf(commits: readonly CommitPlaintext[]): CommitIntent {
@@ -388,6 +522,7 @@ export class VaultSync {
   private async execute(pending?: PendingBrakeRound): Promise<RoundOutcome> {
     const params = this.params;
     const now = params.now ?? (() => new Date());
+    await cleanTemps(params.root);
     let index = await loadIndex(indexFile(params.bindingDir));
     let state = await loadState(params.bindingDir);
     const pulled = await pull(params, index, state);
@@ -610,7 +745,12 @@ export class VaultSync {
         return localBytes;
       };
       const remote = manifest.files.get(id);
-      const remoteBytes = remote && actions.some((action) => ["download", "fast-forward", "merge", "conflict-copy", "remote-wins-keep-local", "restore-remote", "record-base"].includes(action.action))
+      // E9b: a large incoming attachment is streamed to a temp file, never held whole.
+      const streamAction =
+        remote && remote.kind === "file" && remote.size > STREAM_BLOB_BYTES && params.remote.getBlobStream
+          ? actions.find((action) => action.action === "download" || action.action === "fast-forward")
+          : undefined;
+      const remoteBytes = remote && !streamAction && actions.some((action) => ["download", "fast-forward", "merge", "conflict-copy", "remote-wins-keep-local", "restore-remote", "record-base"].includes(action.action))
         ? await remoteBytesFor(remote)
         : undefined;
       const needsLocalBytes = actions.some((action) => ["merge", "conflict-copy", "remote-wins-keep-local"].includes(action.action));
@@ -632,17 +772,35 @@ export class VaultSync {
           const parent = local.file.path.includes("/") ? local.file.path.slice(0, local.file.path.lastIndexOf("/")) : "";
           if (parent) moveSourceFolders.add(parent);
         }
-        const result = await applyDecision(port, action, {
-          fileId: id,
-          local: local ? { hash: local.file.hash, path: local.file.path, kind: local.file.kind } : null,
-          base: row && row.base !== null ? { hash: row.base, path: row.path } : null,
-          remote: remote ?? null,
-          remoteBytes,
-          mergedBytes,
-          localBytes: ["merge", "conflict-copy", "remote-wins-keep-local"].includes(action.action) ? await bytesNow() : undefined,
-          remoteDeviceName: deviceById.get(id) ?? "remote",
-          now: now(),
-        });
+        let remoteFilePath: string | undefined;
+        if (streamAction && action === streamAction && remote) {
+          try {
+            remoteFilePath = (await streamBlobToTemp(params, remote, params.remote)).path;
+          } catch (error) {
+            // A-4: the target is untouched and the temp is gone; the round
+            // aborts before recording the head so the next round retries.
+            params.log?.(`download_failed:${id}:${(error as Error).message}`);
+            throw error;
+          }
+        }
+        let result: ApplyResult;
+        try {
+          result = await applyDecision(port, action, {
+            fileId: id,
+            local: local ? { hash: local.file.hash, path: local.file.path, kind: local.file.kind } : null,
+            base: row && row.base !== null ? { hash: row.base, path: row.path } : null,
+            remote: remote ?? null,
+            remoteBytes,
+            remoteFilePath,
+            mergedBytes,
+            localBytes: ["merge", "conflict-copy", "remote-wins-keep-local"].includes(action.action) ? await bytesNow() : undefined,
+            remoteDeviceName: deviceById.get(id) ?? "remote",
+            now: now(),
+          });
+        } catch (error) {
+          if (remoteFilePath) await rm(remoteFilePath, { force: true }).catch(() => undefined);
+          throw error;
+        }
         if (result.recordBase || result.wrote || result.trash || result.conflictCopy) applied += 1;
         if (result.note) notes.push(result.note);
         if (action.action === "download" && remote) {

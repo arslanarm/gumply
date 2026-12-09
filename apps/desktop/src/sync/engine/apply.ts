@@ -28,6 +28,16 @@ export interface WriteRequest {
   client: string;
 }
 
+/** E9b: write bytes already staged in a temp file onto the target, atomically. */
+export interface WriteFromFileRequest {
+  path: string;
+  /** A fully written temp file; the store renames it onto `path`. */
+  sourcePath: string;
+  kind: FileKind;
+  history: HistoryMode;
+  client: string;
+}
+
 export interface TrashRequest {
   from: string;
   to: string;
@@ -42,6 +52,8 @@ export interface TrashRequest {
 export interface SyncVaultPort {
   exists(path: string): Promise<boolean>;
   write(request: WriteRequest): Promise<void>;
+  /** E9b: rename a staged temp file onto the target through the store's writers. */
+  writeFromFile(request: WriteFromFileRequest): Promise<void>;
   /** A rename (same folder) or move; the History folder follows the id. */
   move(from: string, to: string, event: "rename" | "move"): Promise<void>;
   /** A delete into `.trash/`: the Trash entry, History `trash`, and the delete log. */
@@ -66,6 +78,8 @@ export interface ApplyInput {
   remote?: ManifestEntry | null;
   /** R's bytes (download, fast-forward, restore, conflict copy). */
   remoteBytes?: Uint8Array;
+  /** E9b: R's decrypted bytes staged in a temp file (a large attachment). */
+  remoteFilePath?: string;
   /** The merged bytes when E3/E4 succeeded. Absent means the merge failed. */
   mergedBytes?: Uint8Array;
   /** L's exact bytes for a `.gumply/conflicts/` backup. */
@@ -124,6 +138,18 @@ async function writeIncoming(
   return { recordBase: true, wrote: path };
 }
 
+async function writeIncomingFromFile(
+  vault: SyncVaultPort,
+  path: string,
+  sourcePath: string,
+  kind: FileKind,
+  mode: HistoryMode,
+  client: string,
+): Promise<ApplyResult> {
+  await vault.writeFromFile({ path, sourcePath, kind, history: historyFor(kind, mode), client });
+  return { recordBase: true, wrote: path };
+}
+
 async function conflictCopy(
   vault: SyncVaultPort,
   localPath: string,
@@ -158,11 +184,17 @@ export async function applyDecision(
 
     case "download": {
       const remote = entryOf(decision.remote);
+      if (input.remoteFilePath) {
+        return writeIncomingFromFile(vault, remote.path, input.remoteFilePath, remote.kind, "sync-new", device);
+      }
       return writeIncoming(vault, remote.path, bytesOf(input.remoteBytes), remote.kind, "sync-new", device);
     }
 
     case "fast-forward": {
       const remote = decision.remote;
+      if (input.remoteFilePath) {
+        return writeIncomingFromFile(vault, inPlace(remote.path), input.remoteFilePath, remote.kind, "sync-before", device);
+      }
       return writeIncoming(vault, inPlace(remote.path), bytesOf(input.remoteBytes), remote.kind, "sync-before", device);
     }
 

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readHistory, historyDir } from "../../../../server/src/history.js";
 import { computeBlobId, decryptCommit } from "@gumply/sync-crypto";
@@ -576,10 +577,169 @@ describe("E7 two-device outcomes", () => {
     const b = await device("B", {});
     await b.sync.run();
     expect(Buffer.from(await readFile(join(b.root, "big.bin"))).equals(bytes)).toBe(true);
+    const blobId = await computeBlobId(vaultKey, vaultId, new Uint8Array(bytes));
     const rows = JSON.parse(await readFile(join(dir, "A", "appdata", "index.json"), "utf8")) as { rows: Array<{ path: string; blobId: string }> };
-    expect(rows.rows.find((row) => row.path === "big.bin")?.blobId).toBe(
-      await computeBlobId(vaultKey, vaultId, new Uint8Array(bytes)),
+    expect(rows.rows.find((row) => row.path === "big.bin")?.blobId).toBe(blobId);
+    // B's index records the same blob id, and its copy is byte-identical.
+    const bRows = JSON.parse(await readFile(join(dir, "B", "appdata", "index.json"), "utf8")) as { rows: Array<{ path: string; blobId: string; base: string }> };
+    expect(bRows.rows.find((row) => row.path === "big.bin")?.blobId).toBe(blobId);
+    expect(bRows.rows.find((row) => row.path === "big.bin")?.base).toBe(createHash("sha256").update(bytes).digest("hex"));
+  });
+
+  it("A-2 a 90 MB download stays under size/4 + 32 MB of extra heap", { timeout: 180_000 }, async () => {
+    const size = 90 * 1024 * 1024;
+    const bound = size / 4 + 32 * 1024 * 1024;
+    const bytes = Buffer.alloc(size, 7);
+    const a = await device("A", {});
+    await writeFile(join(a.root, "big.bin"), bytes);
+    await a.sync.run();
+    const b = await device("B", {});
+    const v8 = await import("node:v8");
+    const vm = await import("node:vm");
+    v8.setFlagsFromString("--expose_gc");
+    const gc = vm.runInNewContext("gc") as () => void;
+    gc();
+    const base = process.memoryUsage();
+    const baseline = base.heapUsed + base.arrayBuffers;
+    let peak = 0;
+    const sample = () => {
+      gc();
+      const usage = process.memoryUsage();
+      peak = Math.max(peak, usage.heapUsed + usage.arrayBuffers - baseline);
+    };
+    const timer = setInterval(sample, 10);
+    try {
+      await b.sync.run();
+    } finally {
+      clearInterval(timer);
+    }
+    expect(Buffer.from(await readFile(join(b.root, "big.bin"))).equals(bytes)).toBe(true);
+    expect(peak).toBeLessThan(bound);
+  });
+
+  it("A-4 a tampered last frame or short body leaves the target untouched", { timeout: 120_000 }, async () => {
+    const size = 9 * 1024 * 1024;
+    const v1 = Buffer.alloc(size, 11);
+    const v2 = Buffer.alloc(size, 22);
+    const a = await device("A", {});
+    let mode: "pass" | "tamper" | "short" = "pass";
+    const logs: string[] = [];
+    const b2 = await device(
+      "B",
+      {},
+      (base) => ({
+        ...base,
+        getBlobStream: async (vault: string, blobId: string) => {
+          const real = await base.getBlobStream!(vault, blobId);
+          // A-4 only: hold the body so the last frame can be damaged.
+          const chunks: Uint8Array[] = [];
+          for await (const chunk of real.stream) chunks.push(chunk as Uint8Array);
+          let body = Buffer.concat(chunks);
+          if (mode === "tamper") {
+            body = Buffer.from(body);
+            body[body.length - 1] = body[body.length - 1]! ^ 0xff;
+          } else if (mode === "short") {
+            body = body.subarray(0, body.length - 10);
+          }
+          return { stream: Readable.from([body]), epoch: real.epoch };
+        },
+      }),
+      { log: (event: string) => logs.push(event) },
     );
+    await writeFile(join(a.root, "big.bin"), v1);
+    await a.sync.run();
+    await b2.sync.run();
+    expect(Buffer.from(await readFile(join(b2.root, "big.bin"))).equals(v1)).toBe(true);
+    await writeFile(join(a.root, "big.bin"), v2);
+    await a.sync.run();
+    const baseHref = createHash("sha256").update(v1).digest("hex");
+    for (const bad of ["tamper", "short"] as const) {
+      mode = bad;
+      await expect(b2.sync.run()).rejects.toThrow();
+      expect(Buffer.from(await readFile(join(b2.root, "big.bin"))).equals(v1)).toBe(true);
+      const rows = JSON.parse(await readFile(join(dir, "B", "appdata", "index.json"), "utf8")) as { rows: Array<{ path: string; base: string }> };
+      expect(rows.rows.find((row) => row.path === "big.bin")?.base).toBe(baseHref);
+      const temp = await readdir(join(b2.root, ".gumply", "tmp")).catch(() => [] as string[]);
+      expect(temp).toEqual([]);
+    }
+    expect(logs.some((event) => event.startsWith("download_failed:"))).toBe(true);
+    mode = "pass";
+    await b2.sync.run();
+    expect(Buffer.from(await readFile(join(b2.root, "big.bin"))).equals(v2)).toBe(true);
+  });
+
+  it("A-5 a crash before the rename keeps the old bytes; the next round retries", { timeout: 120_000 }, async () => {
+    const size = 9 * 1024 * 1024;
+    const v1 = Buffer.alloc(size, 33);
+    const v2 = Buffer.alloc(size, 44);
+    const a = await device("A", {});
+    const b = await device("B", {});
+    await writeFile(join(a.root, "big.bin"), v1);
+    await a.sync.run();
+    await b.sync.run();
+    expect(Buffer.from(await readFile(join(b.root, "big.bin"))).equals(v1)).toBe(true);
+    await writeFile(join(a.root, "big.bin"), v2);
+    await a.sync.run();
+    const original = b.store.syncWriteFromFile.bind(b.store);
+    b.store.syncWriteFromFile = async () => {
+      throw new Error("simulated crash before rename");
+    };
+    const logs: string[] = [];
+    const crashed = b.restart({ log: (event: string) => logs.push(event) });
+    let failed = false;
+    try {
+      await crashed.run();
+    } catch {
+      failed = true;
+    }
+    b.store.syncWriteFromFile = original;
+    expect(Buffer.from(await readFile(join(b.root, "big.bin"))).equals(v1)).toBe(true);
+    expect(failed || logs.some((event) => event.startsWith("download_failed:"))).toBe(true);
+    // A crash can leave a temp behind; the next start clears it and retries.
+    const tempDir = join(b.root, ".gumply", "tmp");
+    await mkdir(tempDir, { recursive: true });
+    await writeFile(join(tempDir, "stale.tmp"), "leftover");
+    await b.sync.run();
+    expect(Buffer.from(await readFile(join(b.root, "big.bin"))).equals(v2)).toBe(true);
+    expect(await readdir(tempDir)).toEqual([]);
+  });
+
+  it("A-8 two devices change the same attachment; both versions survive", { timeout: 60_000 }, async () => {
+    const v0 = Buffer.alloc(2048, 1);
+    const va = Buffer.alloc(2048, 2);
+    const vb = Buffer.alloc(2048, 3);
+    const a = await device("A", {});
+    const b = await device("B", {});
+    await writeFile(join(a.root, "doc.bin"), v0);
+    await a.sync.run();
+    await b.sync.run();
+    expect(Buffer.from(await readFile(join(b.root, "doc.bin"))).equals(v0)).toBe(true);
+    await writeFile(join(a.root, "doc.bin"), va);
+    await writeFile(join(b.root, "doc.bin"), vb);
+    await a.sync.run();
+    await b.sync.run();
+    for (let round = 0; round < 3; round += 1) {
+      await a.sync.run();
+      await b.sync.run();
+    }
+    const collect = async (root: string): Promise<Set<string>> => {
+      const found = new Set<string>();
+      for (const name of await readdir(root, { recursive: true })) {
+        if (name.startsWith(".gumply") || name.startsWith(".trash")) continue;
+        try {
+          const bytes = await readFile(join(root, name));
+          found.add(createHash("sha256").update(bytes).digest("hex"));
+        } catch {
+          // a directory
+        }
+      }
+      return found;
+    };
+    const hashes = [va, vb].map((bytes) => createHash("sha256").update(bytes).digest("hex"));
+    for (const root of [a.root, b.root]) {
+      const found = await collect(root);
+      for (const hash of hashes) expect(found.has(hash)).toBe(true);
+    }
   });
 
   it("a failed first Trash upload retries as one move, not a second entry", async () => {

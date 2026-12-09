@@ -44,6 +44,13 @@ class FakeVault implements SyncVaultPort {
     return this.files.has(path);
   }
 
+  async writeFromFile(request: { path: string; sourcePath: string; kind: FileKind; history: string; client: string }): Promise<void> {
+    const { readFile, rm } = await import("node:fs/promises");
+    const bytes = new Uint8Array(await readFile(request.sourcePath));
+    await rm(request.sourcePath, { force: true });
+    await this.write({ path: request.path, bytes, kind: request.kind, history: request.history as WriteRequest["history"], client: request.client });
+  }
+
   async write(request: WriteRequest): Promise<void> {
     const before = this.files.get(request.path);
     if (request.history !== "none") {

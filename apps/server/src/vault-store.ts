@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants as fsConstants, existsSync, readdirSync, statSync, watch, type FSWatcher } from "node:fs";
+import { constants as fsConstants, createReadStream, existsSync, readdirSync, statSync, watch, type FSWatcher } from "node:fs";
 import { access, copyFile, link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, rmdir, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import {
@@ -1014,6 +1014,13 @@ async function statAfterRename(path: string, temp: import("node:fs").Stats, writ
 /** #2wjvk3br: a file's exact bytes, for "only the stat moved" (never the record's parsed fields). */
 function bytesHash(bytes: string | Buffer): string {
   return createHash("sha256").update(bytes).digest("base64");
+}
+
+/** E9b: the same hash as `bytesHash`, streamed, so a large file is never held in memory. */
+async function hashFile(path: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  return hash.digest("base64");
 }
 
 /** D41 + N1 (#kw8th869): the kinds that have version history, and each one's file extension there. */
@@ -2345,6 +2352,18 @@ export class VaultStore {
     kept.push({ mtimeMs, hash });
     this.bytesAt.set(filePath, kept.slice(-3));
     return hash;
+  }
+
+  /** E9b: note bytes by a hash computed elsewhere (streamed), never a whole Buffer. */
+  private noteBytesHash(filePath: string, mtimeMs: number, hash: string, ours = false): void {
+    if (ours) {
+      this.ownBytes.set(filePath, hash);
+      this.movedByUs.delete(filePath);
+      this.writtenHashes.set(filePath, { hash, seq: ++this.hashSeq });
+    }
+    const kept = (this.bytesAt.get(filePath) ?? []).filter((entry) => entry.mtimeMs !== mtimeMs);
+    kept.push({ mtimeMs, hash });
+    this.bytesAt.set(filePath, kept.slice(-3));
   }
 
   /**
@@ -8061,6 +8080,17 @@ export class VaultStore {
     return this.enqueue(() => this.syncWriteNow(input));
   }
 
+  /** E9b: the same write, but the new bytes are staged in a temp file beside the vault and renamed in. */
+  syncWriteFromFile(input: {
+    path: string;
+    sourcePath: string;
+    kind: string;
+    history: "none" | "sync-before" | "sync-new" | "merge";
+    client: string;
+  }): Promise<void> {
+    return this.enqueue(() => this.syncWriteFromFileNow(input));
+  }
+
   syncMove(from: string, to: string, event: "rename" | "move"): Promise<void> {
     return this.enqueue(() => this.syncMoveNow(from, to, event));
   }
@@ -8216,6 +8246,84 @@ export class VaultStore {
           client: input.client,
         });
       }
+    }
+  }
+
+  /**
+   * E9b: the streaming-download write. Identical to `syncWriteNow` except the
+   * new bytes are already on disk (the caller's temp file) and are renamed onto
+   * the target atomically. The new bytes are never read wholly into memory: the
+   * content hash is computed by streaming the temp file for `noteBytes`.
+   */
+  private async syncWriteFromFileNow(input: {
+    path: string;
+    sourcePath: string;
+    kind: string;
+    history: "none" | "sync-before" | "sync-new" | "merge";
+    client: string;
+  }): Promise<void> {
+    const filePath = resolve(this.root, input.path);
+    if (!filePath.startsWith(`${this.root}${sep}`)) {
+      await rm(input.sourcePath, { force: true }).catch(() => undefined);
+      throw badRequest("Path escapes the vault");
+    }
+    try {
+      await assertWritable(filePath);
+      await mkdir(dirname(filePath), { recursive: true });
+      const before = this.syncRecordAt(filePath);
+      const old = await readFile(filePath).catch(() => null);
+      const mode = input.history;
+      if (mode !== "none" && before && old && mode !== "sync-new") {
+        const ext = historyExt(before.kind);
+        if (ext) {
+          const newest = await newestVersion(this.root, before.id);
+          if (!newest || newest.sha256 !== sha256(old)) {
+            await saveVersion(this.root, {
+              id: before.id,
+              ext,
+              bytes: old,
+              version: before.updated,
+              source: "sync",
+              reason: "before-sync",
+            });
+          }
+        }
+      }
+      const hash = await hashFile(input.sourcePath);
+      // A text kind could reach here via a future caller; only then do we need
+      // the new version's bytes, and it is small enough to hold for History.
+      const newBytes = mode !== "none" && input.kind !== "file" ? await readFile(input.sourcePath) : null;
+      this.markOwnWrite(filePath); this.markSyncWrite(filePath);
+      await rename(input.sourcePath, filePath);
+      const stats = await stat(filePath);
+      this.noteBytesHash(filePath, stats.mtimeMs, hash, true);
+      await this.refreshFromDisk({ kind: "paths", paths: new Set([filePath]) });
+      const after = this.syncRecordAt(filePath);
+      const ext = after ? historyExt(after.kind) : undefined;
+      if (mode !== "none" && after && ext && newBytes) {
+        const reason = mode === "merge" ? "merge" : "sync";
+        const newest = await newestVersion(this.root, after.id);
+        const coalesce =
+          reason === "sync" &&
+          newest !== undefined &&
+          newest.source === "sync" &&
+          newest.client === input.client &&
+          Date.now() - Date.parse(newest.at) < HISTORY_COALESCE_MS;
+        if (!coalesce) {
+          await saveVersion(this.root, {
+            id: after.id,
+            ext,
+            bytes: newBytes,
+            version: after.updated,
+            source: "sync",
+            reason,
+            client: input.client,
+          });
+        }
+      }
+    } catch (error) {
+      await rm(input.sourcePath, { force: true }).catch(() => undefined);
+      throw error;
     }
   }
 
