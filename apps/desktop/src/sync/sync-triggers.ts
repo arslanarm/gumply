@@ -11,7 +11,7 @@ export interface SyncTriggerDeps {
   run: () => Promise<void>;
   baseUrl: () => string;
   getAccessToken: () => Promise<string | null>;
-  getDeviceSession: () => Promise<string>;
+  getDeviceSession: (force?: boolean) => Promise<string>;
   log: (code: string) => void;
   watcherMs?: number;
   pollMs?: number;
@@ -28,6 +28,7 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void } {
   let retryDelay = deps.retryMs ?? 1000;
   let everConnected = false;
   let refreshed401 = false;
+  let refreshedSession = false;
 
   const trigger = () => {
     if (!stopped) void deps.run().catch(() => undefined);
@@ -100,8 +101,35 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void } {
       ws.on("error", () => deps.log("sync_triggers_socket_error"));
       ws.on("unexpected-response", (_req, res) => {
         deps.log(`sync_triggers_rejected_${res.statusCode ?? 0}`);
-        res.resume();
         socket = null;
+        if (res.statusCode === 403) {
+          let raw = "";
+          res.on("data", (chunk) => { raw += String(chunk); });
+          res.on("end", () => {
+            let code = "";
+            try { code = String((JSON.parse(raw) as { error?: unknown }).error ?? ""); } catch { code = ""; }
+            if (code === "device_session_required" && !refreshedSession) {
+              refreshedSession = true;
+              void deps.getDeviceSession(true).then(() => schedule(), () => {
+                deps.log("sync_triggers_signed_out");
+                deps.onAuthError?.("signed_out");
+                stopPoll();
+              });
+              return;
+            }
+            if (code === "device_session_required") {
+              deps.log("sync_triggers_signed_out");
+              deps.onAuthError?.("signed_out");
+              stopPoll();
+              return;
+            }
+            deps.log("sync_triggers_refused");
+            deps.onAuthError?.("not_allowlisted");
+            stopPoll();
+          });
+          return;
+        }
+        res.resume();
         if (res.statusCode === 401 && !refreshed401) {
           refreshed401 = true;
           void deps.getAccessToken().then((token) => {
@@ -117,12 +145,6 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void } {
         if (res.statusCode === 401) {
           deps.log("sync_triggers_signed_out");
           deps.onAuthError?.("signed_out");
-          stopPoll();
-          return;
-        }
-        if (res.statusCode === 403) {
-          deps.log("sync_triggers_refused");
-          deps.onAuthError?.("not_allowlisted");
           stopPoll();
           return;
         }

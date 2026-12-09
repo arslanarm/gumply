@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { VaultStore } from "../../../server/src/vault-store.js";
 import { WebSocketServer } from "ws";
 import { startTestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
+import { createServer } from "node:http";
 import { startSyncTriggers } from "../../src/sync/sync-triggers.js";
 
 function fakeStore() {
@@ -305,6 +306,38 @@ describe("W2 watcher trigger", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("a stale device session is refreshed, not treated as not allowlisted", async () => {
+    const body = JSON.stringify({ error: "device_session_required" });
+    const server = createServer();
+    server.on("upgrade", (_req, socket) => {
+      socket.write(`HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\n\r\n${body}`);
+      socket.destroy();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const logs: string[] = [];
+    let sessionForces = 0;
+    const triggers = startSyncTriggers({
+      root: () => "/vault",
+      vaultId: () => "v",
+      store: fakeStore(),
+      run: async () => undefined,
+      baseUrl: () => `http://127.0.0.1:${port}`,
+      getAccessToken: async () => "token",
+      getDeviceSession: async (force) => { sessionForces += force ? 1 : 0; return "session"; },
+      log: (code) => logs.push(code),
+      retryMs: 10,
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(sessionForces).toBeGreaterThan(0);
+      expect(logs).not.toContain("sync_triggers_refused");
+    } finally {
+      triggers.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });
 
 /**
@@ -348,7 +381,7 @@ describe("live relay rejects a stale device session", () => {
     return opened.token;
   }
 
-  it.fails("refreshes on 403 device_session_required instead of stopping as not_allowlisted", async () => {
+  it("refreshes on 403 device_session_required instead of stopping as not_allowlisted", async () => {
     const server = await startTestSyncServer();
     try {
       const session = await staleSession(server.baseUrl, server.accountId);
