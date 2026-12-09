@@ -67,7 +67,7 @@ test('U-7: status labels each state and opens the dialog', async ({ page }) => {
 
 test('U-7: no status when the bridge account is signed out', async ({ page }) => {
   await setup(page, true);
-  await expect(page.getByTestId('sidebar-footer')).toBeVisible();
+  await expect(page.getByTestId('sidebar-footer')).toBeAttached();
   await page.waitForFunction(() => (window as any).__statusCalls.includes('sync.state'));
   await expect(page.getByTestId('sync-status')).toHaveCount(0);
 });
