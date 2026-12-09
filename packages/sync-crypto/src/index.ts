@@ -19,6 +19,32 @@ export {
 } from "./frames.js";
 
 export {
+  LIVE_FRAME_MAGIC,
+  LIVE_FRAME_EPOCH_OFFSET,
+  LIVE_FRAME_MIN_BYTES,
+  LIVE_ID_MAX_BYTES,
+  LIVE_DEVICE_NAME_MAX_BYTES,
+  LIVE_KIND_Y_UPDATE,
+  LIVE_KIND_STATE_VECTOR,
+  LIVE_KIND_AWARENESS,
+  LIVE_KIND_SNAPSHOT,
+  LIVE_PAYLOAD_VERSION,
+  liveFrameAad,
+  liveFrameSender,
+  liveFrameEpoch,
+  encryptLiveFrame,
+  decryptLiveFrame,
+  encodeLivePayload,
+  decodeLivePayload,
+  type LiveFrameKind,
+  type LiveSender,
+  type LiveFrameContext,
+  type EncryptLiveFrameParams,
+  type DecryptLiveFrameParams,
+  type DecodedLivePayload,
+} from "./live.js";
+
+export {
   WRAPPED_VAULT_KEY_BYTES,
   generateAccountKeyPair,
   exportAccountPublicKey,
