@@ -1,5 +1,7 @@
 /** U1: turn sync on for this vault, or link it to an existing synced vault. */
 import { useEffect, useRef, useState } from "react";
+import { api } from "../api/client.js";
+import { isDesktopApp } from "../lib/desktop-app.js";
 import { syncBridge, syncCommand } from "../lib/sync-bridge.js";
 import { startupVaultPath } from "../lib/ui-state.js";
 import { useT } from "../i18n/index.js";
@@ -26,6 +28,7 @@ export function SyncVaultSetup() {
   const [tooLarge, setTooLarge] = useState<string[]>([]);
   const [recent, setRecent] = useState<StoredNote[]>([]);
   const [showTooLarge, setShowTooLarge] = useState(false);
+  const desktop = isDesktopApp();
   const confirming = useRef(false);
   const selectedVault = useRef<string | null>(null);
   const flow = useRef(createVaultFlow((command, args) => syncCommand(command, args), root));
@@ -49,6 +52,16 @@ export function SyncVaultSetup() {
   const fail = (failure: unknown) => {
     const code = (failure as { code?: string }).code;
     setError(code === "offline" ? t("settings.sync.vault.offline") : code === "signed_out" ? t("settings.sync.signedOut") : t("settings.sync.error"));
+  };
+
+  /** U5b: show a too-large file in the file manager (the desktop only; the browser gets `revealed:false`). */
+  const revealTooLarge = async (path: string) => {
+    setError(null);
+    try {
+      await api.revealFile(path);
+    } catch (failure) {
+      fail(failure);
+    }
   };
 
   const detect = async () => {
@@ -131,7 +144,20 @@ export function SyncVaultSetup() {
       {tooLargeLine({ tooLarge }, t) ? (
         <div data-testid="sync-too-large">
           <button type="button" className="button-secondary" onClick={() => setShowTooLarge((value) => !value)}>{tooLargeLine({ tooLarge }, t)}</button>
-          {showTooLarge ? <ul>{tooLarge.map((path) => <li key={path}>{path}</li>)}</ul> : null}
+          {showTooLarge ? (
+            <ul data-testid="sync-too-large-list">
+              {tooLarge.map((path) => (
+                <li key={path}>
+                  <span>{path}</span>
+                  {desktop ? (
+                    <button type="button" className="button-secondary" data-testid="sync-too-large-reveal" onClick={() => void revealTooLarge(path)}>
+                      {t("settings.sync.tooLarge.show")}
+                    </button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </div>
       ) : null}
       {recent.length ? (

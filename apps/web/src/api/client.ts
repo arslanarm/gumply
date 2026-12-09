@@ -794,7 +794,7 @@ export const api = {
     mutate(() => request(`/conflicts/${encodeURIComponent(copyId)}/dismiss`, { method: dismissed ? "POST" : "DELETE" })),
 
   /** plan/sync §13.3 U6: show a conflict copy or a `.gumply/conflicts/` backup in the file manager (desktop only). */
-  revealVaultFile: (path: string): Promise<{ revealed: boolean; path: string }> =>
+  revealFile: (path: string): Promise<{ revealed: boolean; path: string }> =>
     request("/files/reveal", { method: "POST", body: JSON.stringify({ path }) }),
 
   /** plan/sync §13.3 U6: move a conflict copy or backup to the Trash (never a raw delete). */

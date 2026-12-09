@@ -4,7 +4,7 @@ import { expect, test } from './fixtures';
  * U1/U2: turning sync on and linking, with a bridge double injected into the
  * browser page. No keys or tokens cross this double.
  */
-async function setup(page: import('@playwright/test').Page, scenario: Record<string, unknown>) {
+async function setup(page: import('@playwright/test').Page, scenario: Record<string, unknown>, options: { desktop?: boolean } = {}) {
   await page.addInitScript((value) => {
     const calls: Array<{ command: string; args?: unknown }> = [];
     (window as any).__syncCalls = calls;
@@ -25,6 +25,7 @@ async function setup(page: import('@playwright/test').Page, scenario: Record<str
           return { ok: true, result: s.vaults ?? [] };
         }
         if (command === 'sync.vault.previewLink') return { ok: true, result: s.preview };
+        if (command === 'sync.brake.review') return { ok: true, result: { tooLarge: s.tooLarge ?? [] } };
         if (command === 'sync.vault.turnOn') {
           if (s.turnOnError) return { error: s.turnOnError.code, ...(s.turnOnError.vaultId ? { vaultId: s.turnOnError.vaultId } : {}) };
           return { ok: true, result: {} };
@@ -37,7 +38,7 @@ async function setup(page: import('@playwright/test').Page, scenario: Record<str
       },
     };
   }, scenario);
-  await page.route('**/api/health', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ desktop: true, vaultPath: '/vault' }) }));
+  await page.route('**/api/health', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ desktop: options.desktop !== false, vaultPath: '/vault' }) }));
 }
 
 async function openSync(page: import('@playwright/test').Page) {
@@ -150,4 +151,30 @@ test('U-1: signed-out list error', async ({ page }) => {
   await page.getByTestId('sync-vault-link').click();
   await expect(page.getByTestId('sync-vault-error')).toBeVisible();
   await expect(page.getByTestId('sync-vault-error')).not.toContainText('offline');
+});
+
+test('U-5b: each too-large file has Show in folder, which calls reveal with that path', async ({ page }) => {
+  const revealed: string[] = [];
+  await page.route('**/api/files/reveal', async (route) => {
+    const body = route.request().postDataJSON() as { path: string };
+    revealed.push(body.path);
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ revealed: true, path: body.path }) });
+  });
+  await setup(page, { tooLarge: ['attachments/huge.bin', '.gumply/graph.json'] });
+  await page.goto('/');
+  await openSync(page);
+  await page.getByTestId('sync-too-large').getByRole('button').first().click();
+  const rows = page.getByTestId('sync-too-large-list').locator('li');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.getByTestId('sync-too-large-reveal')).toHaveCount(2);
+  await rows.filter({ hasText: 'attachments/huge.bin' }).getByTestId('sync-too-large-reveal').click();
+  await expect.poll(() => revealed).toEqual(['attachments/huge.bin']);
+});
+
+test('U-5b: outside the desktop app the Sync panel (and so Show in folder) is not offered', async ({ page }) => {
+  await setup(page, { tooLarge: ['attachments/huge.bin'] }, { desktop: false });
+  await page.goto('/');
+  await page.getByTestId('settings-button').click();
+  await expect(page.getByTestId('settings-sync')).toHaveCount(0);
+  await expect(page.getByTestId('sync-too-large-reveal')).toHaveCount(0);
 });

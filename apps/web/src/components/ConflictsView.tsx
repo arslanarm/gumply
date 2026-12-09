@@ -75,7 +75,7 @@ export function ConflictsView({ pages, refreshKey, desktop, onOpen, onCompare, o
     }
   };
 
-  const reveal = (path: string) => act(path, async () => void (await api.revealVaultFile(path)));
+  const reveal = (path: string) => act(path, async () => void (await api.revealFile(path)));
 
   const backupKind = (backup: ConflictBackup) =>
     t(`conflicts.backupKind${backup.kind === "page" ? "Page" : backup.kind === "board" ? "Board" : backup.kind === "base" ? "Base" : "File"}` as const);
