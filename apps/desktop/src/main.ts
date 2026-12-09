@@ -57,6 +57,7 @@ import { openVaultStore } from "./sync/open-vault-store.js";
 import { closeOpenBinding, runOpenVaultRound } from "./sync/host-start.js";
 import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
+import { linuxPasswordStoreSwitch } from "./sync/password-store.js";
 import { plainTextStoreAllowed, resolveSyncConfig, syncConfigured, syncDisabledLogLine } from "./sync/server-config.js";
 
 /**
@@ -123,6 +124,11 @@ const isDev = !app.isPackaged;
 const allowPlainTextStore = plainTextStoreAllowed(isDev, process.env);
 if (allowPlainTextStore) {
   app.commandLine.appendSwitch("password-store", "basic");
+} else {
+  // L2: Linux desktops outside GNOME/KDE need libsecret named explicitly, or
+  // Chromium falls back to basic_text even with a Secret Service running.
+  const store = linuxPasswordStoreSwitch({ platform: process.platform, env: process.env, argv: process.argv });
+  if (store) app.commandLine.appendSwitch("password-store", store);
 }
 
 /**
@@ -819,6 +825,8 @@ function setUpSyncAuth(): void {
     clientId,
     ...(resource ? { resource } : {}),
     openExternal: (url) => shell.openExternal(url),
+    // Logged once at sign-in; never a secret.
+    storageBackend: () => safeStorage.getSelectedStorageBackend?.() ?? (process.platform === "linux" ? "unknown" : "os"),
     store: new SafeStorageTokenStore(join(app.getPath("userData"), "sync-session.json"), safeStorage, logLine, {
       // The plain-text fallback is reachable only through the dev/test env.
       allowPlainText,

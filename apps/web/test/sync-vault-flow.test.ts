@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canChoose, createVaultFlow, vaultRow } from "../src/lib/sync-vault-flow.js";
+import { canChoose, createVaultFlow, syncErrorKey, vaultRow } from "../src/lib/sync-vault-flow.js";
 
 describe("U-1: detection gates turning on", () => {
   it("block has no way forward, warn needs the not-synced tick", () => {
@@ -36,5 +36,15 @@ describe("U-2: link preview and confirm", () => {
     cancelFlow.cancel();
     expect(await cancelFlow.confirm()).toBe(false);
     expect(cancelCalls).not.toContain("sync.vault.confirmLink");
+  });
+});
+
+describe("L2: a missing keychain has its own message", () => {
+  it("storage_unavailable is not the generic error", () => {
+    expect(syncErrorKey("storage_unavailable")).toBe("settings.sync.storageUnavailable");
+    expect(syncErrorKey("recovery_mismatch")).toBe("settings.sync.recovery.mismatch");
+    expect(syncErrorKey("needs_recovery")).toBe("settings.sync.needsRecovery");
+    expect(syncErrorKey("something_else")).toBe("settings.sync.error");
+    expect(syncErrorKey(undefined)).toBe("settings.sync.error");
   });
 });

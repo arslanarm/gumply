@@ -1145,6 +1145,8 @@
       "account": "Account",
       "signOut": "Sign out",
       "error": "Something went wrong. Try again.",
+      "storageUnavailable": "Gumply couldn't find a secure keychain on this computer to keep your sync sign-in. On Linux, start a keyring (e.g. GNOME Keyring or KeePassXC with Secret Service) and try again.",
+      "learnMore": "Learn more",
       "recovery": {
         "title": "Your recovery key",
         "warning": "If you lose every device and this recovery key, nobody — including us — can decrypt the data on the server. The vault folders on your disks are unaffected.",

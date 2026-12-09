@@ -121,6 +121,16 @@ Gumply keeps its own data (version history, conflict backups) in a `.gumply` fol
 - **`?`** shows every keyboard shortcut.
 - **The gear** at the top right opens Settings: language, theme, AI apps, version history and updates.
 
+## Gumply Sync and your keychain
+
+Sync is available to invited accounts. Gumply keeps your sync sign-in in the operating system's encrypted keychain; it never stores tokens or keys in plain text.
+
+- **macOS and Windows** use the system keychain (Keychain / Credential Manager) with no setup.
+- **Linux** needs a running Secret Service: GNOME Keyring (GNOME, and most desktops with it installed) or KeePassXC with "Secret Service integration" enabled. Gumply asks for `gnome-libsecret` on desktops outside KDE, so sway, Hyprland, i3 and similar work too. KDE uses KWallet.
+
+<a id="sync-keychain"></a>
+If sign-in says Gumply couldn't find a secure keychain, start a keyring (GNOME Keyring or KeePassXC with Secret Service) and try again. Gumply never falls back to plain text in a release build.
+
 ## Next
 
 - [Pages and blocks](pages-and-blocks.md)

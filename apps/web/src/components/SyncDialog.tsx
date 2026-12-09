@@ -15,7 +15,9 @@ import {
   type SyncState,
   type SyncEvent,
 } from "../lib/sync-bridge.js";
-import { useT } from "../i18n/index.js";
+import { useLanguage, useT } from "../i18n/index.js";
+import { syncErrorKey } from "../lib/sync-vault-flow.js";
+import { userGuideUrl } from "../lib/user-guide.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
 import { SyncVaultSetup } from "./SyncVaultSetup.js";
@@ -64,10 +66,11 @@ export function SyncDialog({
   const modalRef = useRef<HTMLDivElement | null>(null);
   useModal(modalRef);
   const t = useT();
+  const language = useLanguage();
   const id = useId();
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ code?: string; text: string } | null>(null);
   const [recovery, setRecovery] = useState<SyncRecovery | null>(null);
   const [qr, setQr] = useState<string | null>(null);
   const [confirmWords, setConfirmWords] = useState<string[]>(["", ""]);
@@ -121,7 +124,7 @@ export function SyncDialog({
       onChange(await work());
     } catch (failure) {
       const code = (failure as { code?: string }).code;
-      setError(code === "recovery_mismatch" ? t("settings.sync.recovery.mismatch") : t("settings.sync.error"));
+      setError({ code, text: t(syncErrorKey(code)) });
     } finally {
       setBusy(false);
     }
@@ -139,7 +142,7 @@ export function SyncDialog({
       }
     } catch (failure) {
       const code = (failure as { code?: string }).code;
-      setError(code === "needs_recovery" ? t("settings.sync.needsRecovery") : t("settings.sync.error"));
+      setError({ code, text: t(syncErrorKey(code)) });
     } finally {
       setBusy(false);
     }
@@ -153,7 +156,7 @@ export function SyncDialog({
       setRecovery(null);
       onChange(next);
     } catch {
-      setError(t("settings.sync.recovery.mismatch"));
+      setError({ text: t("settings.sync.recovery.mismatch") });
     } finally {
       setBusy(false);
     }
@@ -166,7 +169,7 @@ export function SyncDialog({
       await syncCommand("sync.revokeDevice", { deviceId });
       loadDevices();
     } catch {
-      setError(t("settings.sync.error"));
+      setError({ text: t("settings.sync.error") });
     } finally {
       setRevoking(null);
     }
@@ -191,7 +194,15 @@ export function SyncDialog({
         </div>
         {error ? (
           <p className="mcp-error" role="alert" data-testid="sync-error">
-            {error}
+            {error.text}
+            {error.code === "storage_unavailable" ? (
+              <>
+                {" "}
+                <a href={`${userGuideUrl(language)}#sync-keychain`} target="_blank" rel="noreferrer">
+                  {t("settings.sync.learnMore")}
+                </a>
+              </>
+            ) : null}
           </p>
         ) : null}
 
