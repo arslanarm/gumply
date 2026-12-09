@@ -8699,8 +8699,10 @@ export class VaultStore {
       try {
         await mkdir(dirname(target), { recursive: true });
         await writeAtomic(join(trashDir, "meta.json"), JSON.stringify(manifest, null, 2));
-        // The move is Gumply's own: the watcher must not report it as an outside delete.
-        this.markOwnWrite(real);
+        // The move is Gumply's own: the watcher must not report it as an outside
+        // delete. Mark both spellings: the real path and `this.root` as opened
+        // (a symlinked vault puts the watcher's paths on the latter).
+        this.markOwnWrite(real, join(this.root, file));
         await rename(real, target);
       } catch (error) {
         await rm(trashDir, { recursive: true, force: true }).catch(() => undefined);

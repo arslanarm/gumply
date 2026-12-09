@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -13,6 +13,10 @@ import { cleanupVaults, createTestServer, jsonRequest } from "./helpers";
  * `source: "conflict-copy"`, never a raw unlink.
  */
 
+const extraDirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(extraDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
 afterEach(cleanupVaults);
 
 const ATTACHMENT = "attachments/photo (Gumply sync conflict 2026-12-08 101500 Laptop).png";
@@ -126,15 +130,25 @@ describe("POST /api/files/trash", () => {
 
   it("records the move as Gumply's own write (isOwnWrite), not an unmarked change", async () => {
     const { app, store, dir } = await vault();
-    const internals = store as unknown as { onWatchEvent(dir: string, name: string): void; scheduleRescan(): void; isOwnWrite(path: string): boolean };
-    store.stopWatching();
-    internals.scheduleRescan = () => {};
-    const oldPath = join(dir, "attachments", basename(ATTACHMENT));
+    expect((await trash(app, ATTACHMENT)).status).toBe(200);
+    expect((store as unknown as { isOwnWrite(path: string): boolean }).isOwnWrite(join(dir, ATTACHMENT))).toBe(true);
+  });
+
+  it("marks both the real and the symlinked spelling of the vault path", async () => {
+    const target = await mkdtemp(join(tmpdir(), "gumply-real-"));
+    const linkParent = await mkdtemp(join(tmpdir(), "gumply-link-"));
+    extraDirs.push(target, linkParent);
+    const linkRoot = join(linkParent, "vault");
+    await symlink(target, linkRoot, "dir");
+    await mkdir(join(target, "attachments"), { recursive: true });
+    await writeFile(join(target, ATTACHMENT), "bytes", "utf8");
+    const store = new VaultStore(linkRoot);
+    await store.init();
+    const app = createApp({ vaultPath: linkRoot, store });
 
     expect((await trash(app, ATTACHMENT)).status).toBe(200);
-    // The watcher still announces the change (a sync round has to learn about the
-    // delete); "Gumply's own" is the own-write mark the store's own moves use.
-    internals.onWatchEvent(join(dir, "attachments"), basename(ATTACHMENT));
-    expect(internals.isOwnWrite(oldPath)).toBe(true);
+    // The store is opened through a symlink, so the watcher's paths spell the
+    // vault as `linkRoot`, while the file operation sees the real path.
+    expect((store as unknown as { isOwnWrite(path: string): boolean }).isOwnWrite(join(linkRoot, ATTACHMENT))).toBe(true);
   });
 });
