@@ -20,8 +20,8 @@ const repoRoot = resolve(webRoot, "..", "..");
 const engine = resolve(webRoot, "src", "engine");
 
 const shims = {
-  "node:fs": resolve(engine, "vault", "fs-sync.ts"),
-  "node:fs/promises": resolve(engine, "vault", "fs-promises.ts"),
+  "node:fs": resolve(engine, "storage", "fs-sync.ts"),
+  "node:fs/promises": resolve(engine, "storage", "fs-promises.ts"),
   "node:path": resolve(engine, "shims", "path.ts"),
   "node:crypto": resolve(engine, "shims", "crypto.ts"),
   "node:url": resolve(engine, "shims", "url.ts"),

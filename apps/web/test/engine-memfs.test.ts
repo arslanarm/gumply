@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { MemoryBackend } from "../src/engine/vault/memory-backend.js";
+import { MemoryBackend } from "../src/engine/storage/memory-backend.js";
 import {
   existsSync,
   fileCount,
@@ -15,8 +15,8 @@ import {
   useBackend,
   writeFile,
   writeFileSync,
-} from "../src/engine/vault/memfs.js";
-import { ROOT } from "../src/engine/vault/paths.js";
+} from "../src/engine/storage/memfs.js";
+import { ROOT } from "../src/engine/storage/paths.js";
 
 /** The synchronous POSIX core `VaultStore` relies on, plus backend round-trips. */
 

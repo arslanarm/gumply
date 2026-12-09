@@ -7,8 +7,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createBrowserApp } from "../../server/src/browser-app.js";
 import { VaultStore } from "../../server/src/vault-store.js";
 import { runScenario, type FetchApp, type ScenarioResult } from "../src/engine/dev/scenario.js";
-import { fixtureFiles } from "../src/engine/vault/fixtures.js";
-import { ROOT } from "../src/engine/vault/paths.js";
+import { fixtureFiles } from "../src/engine/storage/fixtures.js";
+import { ROOT } from "../src/engine/storage/paths.js";
 
 /**
  * B1-2: the same operations on the same invented vault give the same results

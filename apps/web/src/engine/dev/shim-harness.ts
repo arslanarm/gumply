@@ -7,7 +7,7 @@
  */
 
 import { bootEngine } from "../bootstrap.js";
-import { MemoryBackend } from "../vault/memory-backend.js";
+import { MemoryBackend } from "../storage/memory-backend.js";
 import { runScenario } from "./scenario.js";
 
 async function main(): Promise<void> {

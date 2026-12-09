@@ -14,11 +14,11 @@
  */
 
 import { bootEngine, type EngineHandle } from "./bootstrap.js";
-import type { VaultStorageBackend } from "./vault/backend.js";
-import { IndexedDbBackend } from "./vault/idb-backend.js";
-import { MemoryBackend } from "./vault/memory-backend.js";
-import { OpfsBackend, opfsSyncAccessSupported } from "./vault/opfs-backend.js";
-import { ROOT } from "./vault/paths.js";
+import type { VaultStorageBackend } from "./storage/backend.js";
+import { IndexedDbBackend } from "./storage/idb-backend.js";
+import { MemoryBackend } from "./storage/memory-backend.js";
+import { OpfsBackend, opfsSyncAccessSupported } from "./storage/opfs-backend.js";
+import { ROOT } from "./storage/paths.js";
 
 interface InitMessage {
   type: "init";

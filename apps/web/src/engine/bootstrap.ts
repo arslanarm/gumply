@@ -6,10 +6,10 @@
 
 import { createBrowserApp } from "../../../server/src/browser-app.js";
 import { VaultStore } from "../../../server/src/vault-store.js";
-import type { VaultStorageBackend } from "./vault/backend.js";
-import { fixtureFiles } from "./vault/fixtures.js";
-import { backendKind, fileCount, loadFromBackend, persistAll, seedFiles, useBackend } from "./vault/memfs.js";
-import { ROOT } from "./vault/paths.js";
+import type { VaultStorageBackend } from "./storage/backend.js";
+import { fixtureFiles } from "./storage/fixtures.js";
+import { backendKind, fileCount, loadFromBackend, persistAll, seedFiles, useBackend } from "./storage/memfs.js";
+import { ROOT } from "./storage/paths.js";
 
 export interface BootOptions {
   backend: VaultStorageBackend;
