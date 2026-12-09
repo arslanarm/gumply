@@ -319,6 +319,30 @@ test('a slow New website creation does not hand focus back to the button or reop
   await expect(page.getByTestId('page-title-input')).toBeFocused();
 });
 
+test('a failed New website creation still moves focus into the main region, never body', async ({ page }) => {
+  await page.route('**/api/pages', async (route) => {
+    if (route.request().method() === 'POST') {
+      await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'boom' }) });
+      return;
+    }
+    await route.continue();
+  });
+  await page.goto('/');
+  await page.getByTestId('new-website-button').click();
+  const dialog = page.getByTestId('web-embed-url-dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.locator('input').fill('https://site.web-embed.invalid/fail');
+  await dialog.locator('input').press('Enter');
+  await expect(dialog).toHaveCount(0);
+  const active = () =>
+    page.evaluate(() => {
+      const element = document.activeElement;
+      return element instanceof HTMLElement ? (element.dataset.testid ?? element.tagName) : "";
+    });
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect.poll(active).not.toBe('BODY');
+});
+
 test('Show a website adds one gumply-web line and Show as normal restores the bytes', async ({ page, vault }) => {
   void vault;
   const original = '---\n# keep this comment\nzz-custom: 1\n---\nBody text.\n';
