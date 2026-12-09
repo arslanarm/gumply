@@ -304,7 +304,7 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
   const [editId] = await createPages(a.window, 1, "Edited page");
   await a.window.evaluate(async (id) => {
     const response = await fetch(`/api/pages/${encodeURIComponent(id)}`, {
-      method: "PATCH",
+      method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ content: "edited on A\n" }),
     });
