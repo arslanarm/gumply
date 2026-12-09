@@ -86,6 +86,13 @@ describe("the page-list poll's conflict count (plan/sync §13.3 U6)", () => {
     // attachments/photo (Gumply sync conflict …).png + .gumply/conflicts/settings-….json.
     expect(response.headers.get("x-gumply-conflicts")).toBe("2");
   });
+
+  it("drops the count at once after trashing an attachment copy", async () => {
+    const { app } = await vault();
+    expect((await app.request("/api/pages")).headers.get("x-gumply-conflicts")).toBe("2");
+    expect((await trash(app, ATTACHMENT)).status).toBe(200);
+    expect((await app.request("/api/pages")).headers.get("x-gumply-conflicts")).toBe("1");
+  });
 });
 
 describe("POST /api/files/trash", () => {

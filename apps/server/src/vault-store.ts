@@ -8732,6 +8732,8 @@ export class VaultStore {
         // (a symlinked vault puts the watcher's paths on the latter).
         this.markOwnWrite(real, join(this.root, file));
         await rename(real, target);
+        // The page-list header's cached attachment count is stale now.
+        this.conflictAttachmentCountCache = null;
       } catch (error) {
         await rm(trashDir, { recursive: true, force: true }).catch(() => undefined);
         throw error;
