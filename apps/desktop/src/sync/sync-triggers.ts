@@ -125,6 +125,12 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void } {
               stopPoll();
               return;
             }
+            if (code === "unknown_account") {
+              deps.log("sync_triggers_signed_out");
+              deps.onAuthError?.("signed_out");
+              stopPoll();
+              return;
+            }
             deps.log("sync_triggers_refused");
             deps.onAuthError?.("not_allowlisted");
             stopPoll();

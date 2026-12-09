@@ -9,6 +9,7 @@ describe("U-7 status label", () => {
     expect(statusLabel({ state: "offline" }, t)).toBe("settings.sync.status.offline");
     expect(statusLabel({ state: "paused" }, t)).toBe("settings.sync.status.paused");
     expect(statusLabel({ state: "brake" }, t)).toBe("settings.sync.status.attention");
+    expect(statusLabel({ state: "error", error: "device_removed" }, t)).toBe("settings.sync.status.deviceRemoved");
     expect(statusLabel({ state: "idle", lastSyncedAt: "2026-12-08T10:00:00Z" }, t)).toContain("settings.sync.status.syncedAt");
   });
 });
