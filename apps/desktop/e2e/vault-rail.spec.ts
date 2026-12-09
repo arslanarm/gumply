@@ -37,7 +37,7 @@ function isolatedEnv(scratch: string): Record<string, string> {
   return { ...base, ...dirs };
 }
 
-test('switches vaults by click and shortcut, and removes one from the list without deleting it', async () => {
+test('switches vaults by rail click and the command palette, and removes one without deleting it', async () => {
   test.setTimeout(180_000);
   const scratch = mkdtempSync(join(tmpdir(), 'gumply-vault-rail-'));
   const vaultA = join(scratch, 'vault-a');
@@ -83,17 +83,47 @@ test('switches vaults by click and shortcut, and removes one from the list witho
     await editor.click();
     await window.keyboard.type('Heading test');
     await window.keyboard.press('Control+Alt+2');
+    await expect(editor.locator('h2')).toContainText('Heading test');
     await expect.poll(() => window.title()).toContain('vault-a');
 
-    // Click the other vault: same window, new server.
-    await itemFor(vaultB).click();
+    // Switching to the current vault is a no-op: a page marker survives both commands.
+    await window.evaluate(() => ((window as unknown as { __railMarker?: string }).__railMarker = 'kept'));
+    const command = (name: string, args: unknown) =>
+      window.evaluate(
+        async ([commandName, commandArgs]) =>
+          JSON.stringify(
+            await (window as unknown as { gumplyVaults: { command(n: string, a?: unknown): Promise<unknown> } }).gumplyVaults.command(
+              commandName as string,
+              commandArgs,
+            ),
+          ),
+        [name, args] as const,
+      );
+    expect(await command('vault.switch', { path: vaultA })).toContain('"ok":true');
+    expect(await window.evaluate(() => (window as unknown as { __railMarker?: string }).__railMarker)).toBe('kept');
+    expect(await command('vault.switchIndex', { index: 0 })).toContain('"ok":true');
+    expect(await window.evaluate(() => (window as unknown as { __railMarker?: string }).__railMarker)).toBe('kept');
+
+    // The command palette lists one "Switch to vault: <name>" per known vault.
+    await window.getByTestId('page-item-A').click();
+    await window.keyboard.press('Control+k');
+    await window.keyboard.type('switch to vault');
+    await window.getByTestId('command-vault-switch-0').waitFor();
+    await expect(window.getByTestId('command-vault-switch-1')).toBeVisible();
+    await window.getByTestId('command-vault-switch-1').click();
     await expect.poll(() => window.title()).toContain('vault-b');
     await expect(itemFor(vaultB)).toHaveAttribute('aria-selected', 'true');
-    await expect(window.getByTestId('page-item-B')).toBeVisible();
 
-    // Opening B moved it to the front: Ctrl+Alt+2 goes back to A.
-    await window.keyboard.press('Control+Alt+2');
+    // A rail click switches back in the same window.
+    await itemFor(vaultA).click();
     await expect.poll(() => window.title()).toContain('vault-a');
+
+    // The first drag pins the order: opening a vault no longer reorders the list.
+    expect(await command('vault.reorder', { paths: [vaultB, vaultA] })).toContain('"ok":true');
+    await expect(items.nth(0)).toHaveAttribute('data-vault-path', vaultB);
+    await itemFor(vaultA).click();
+    await expect.poll(() => window.title()).toContain('vault-a');
+    await expect(items.nth(0)).toHaveAttribute('data-vault-path', vaultB);
 
     // Remove B from the list: the folder is untouched.
     await itemFor(vaultB).click({ button: 'right' });

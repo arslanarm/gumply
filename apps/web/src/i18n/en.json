@@ -323,8 +323,7 @@
       "toggleOutline": "Toggle outline",
       "toggleOutlineFallback": "Toggle outline (if the browser keeps the first)",
       "toggle": "Toggle",
-      "resizeImage": "Resize the selected image",
-      "switchVault": "Switch vault"
+      "resizeImage": "Resize the selected image"
     },
     "introBefore": "Press ",
     "introAfter": " anywhere outside a text field or the editor to open this again."
@@ -2394,7 +2393,8 @@
       "sidebar": "Toggle sidebar",
       "search": "Search pages",
       "gallery": "Open gallery",
-      "vaultRail": "Vault rail"
+      "vaultRail": "Vault rail",
+      "switchVault": "Switch to vault: {{name}}"
     },
     "settings": {
       "themeSystem": "Theme: system",
@@ -2458,7 +2458,6 @@
     "add": "Add a vault",
     "open": "Open vault…",
     "create": "Create vault…",
-    "openNewWindow": "Open in new window",
     "showInFolder": "Show in folder",
     "remove": "Remove from list",
     "hide": "Hide vault rail",

@@ -11,7 +11,7 @@
  *   a vault.
  */
 import { appendFileSync, createReadStream, createWriteStream, existsSync, fstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { homedir, hostname, tmpdir } from "node:os";
 import { randomBytes, X509Certificate } from "node:crypto";
 import { dirname, join, resolve, sep } from "node:path";
@@ -161,14 +161,6 @@ const appUserData = app.getPath("userData");
 // The first user argument: after the executable when packaged, after the app folder in development.
 const mcpMode = mcpModeArgs(process.argv, app.isPackaged ? 1 : 2);
 
-/** `--vault <path>`: a second instance asks for one vault (#5iyfksze's "Open in new window"). */
-function vaultArgument(argv: readonly string[]): string | null {
-  const at = argv.indexOf("--vault");
-  const value = at >= 0 ? argv[at + 1] : undefined;
-  return value && !value.startsWith("-") ? value : null;
-}
-/** A GUI launch may bypass the single-instance lock only to open a named vault. */
-const requestedVaultArg = mcpMode ? null : vaultArgument(process.argv);
 // GUMPLY_MCP_TRACE=<file>: the --mcp support trace (docs/mcp.md), a no-op when unset.
 const trace = mcpTracer(process.env.GUMPLY_MCP_TRACE, appendFileSync);
 if (mcpMode && process.env.GUMPLY_MCP_TRACE) {
@@ -999,18 +991,6 @@ function knownVault(path: string): string {
   return found;
 }
 
-/** #5iyfksze: a second Gumply instance on another vault (single-vault-per-process today). */
-function openVaultInNewWindow(path: string): void {
-  const target = resolve(path);
-  const args = app.isPackaged ? ["--vault", target] : [app.getAppPath(), "--vault", target];
-  // The child gets its own server port and uses --vault, not the env overrides.
-  const env = { ...process.env };
-  delete env.GUMPLY_DESKTOP_PORT;
-  delete env.GUMPLY_DESKTOP_VAULT;
-  const child = spawn(process.execPath, args, { detached: true, stdio: "ignore", env });
-  child.unref();
-}
-
 /** #5iyfksze: the renderer's fixed rail channel; the window never sees a vault path it may not open. */
 function setUpVaultBridge(): void {
   installVaultBridge({
@@ -1036,10 +1016,6 @@ function setUpVaultBridge(): void {
         await openVaultFromMenu("create");
         return vaultRailPayload();
       },
-      "vault.newWindow": (args) => {
-        openVaultInNewWindow(knownVault(String(args.path)));
-        return { opened: true };
-      },
       "vault.showInFolder": (args) => {
         shell.showItemInFolder(knownVault(String(args.path)));
         return { shown: true };
@@ -1054,7 +1030,7 @@ function setUpVaultBridge(): void {
         const paths = settings.recentVaults.map((item) => item);
         const next = reorderRecentVaults(paths, (args.paths as string[]).map((item) => knownVault(item)));
         // From the first drag on, the order is the user's: opening a vault no longer reorders it.
-        persist({ ...settings, recentVaults: next, vaultOrderPinned: true });
+        persist({ ...settings, recentVaults: next, railOrderPinned: true });
         buildMenu();
         broadcastVaultRail();
         return vaultRailPayload();
@@ -2051,7 +2027,7 @@ function runMcpMode(args: McpModeArgs): void {
 
 if (mcpMode) {
   runMcpMode(mcpMode);
-} else if (!requestedVaultArg && !app.requestSingleInstanceLock()) {
+} else if (!app.requestSingleInstanceLock()) {
   // #yw65mcv9: the running instance owns the log; this one leaves one line and goes.
   noteSecondLaunch();
   app.quit();
@@ -2175,13 +2151,12 @@ if (mcpMode) {
     await setUpUpdates().catch((error: unknown) => console.error("[gumply] updates unavailable:", error));
 
     const fromEnv = process.env.GUMPLY_DESKTOP_VAULT;
-    const fromArg = fromEnv ? null : requestedVaultArg;
-    let vault: string | null = fromEnv ? resolve(fromEnv) : fromArg ? resolve(fromArg) : settings.lastVault;
-    if (vault && !fromEnv && !fromArg && !isDirectory(vault)) {
+    let vault: string | null = fromEnv ? resolve(fromEnv) : settings.lastVault;
+    if (vault && !fromEnv && !isDirectory(vault)) {
       persist(withoutRecentVault(settings, vault));
       vault = null;
     }
-    if (fromEnv || fromArg) mkdirSync(vault!, { recursive: true });
+    if (fromEnv) mkdirSync(vault!, { recursive: true });
     vault ??= await chooseFirstVault();
     if (!vault) {
       app.quit();

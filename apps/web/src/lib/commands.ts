@@ -197,7 +197,7 @@ const OTHER_COMMANDS = {
   "view.conflicts": { group: "views", icon: "alert", label: "conflicts.command", words: "conflicts.commandWords", en: "conflicts show conflicts sync conflicts conflicted copy", testId: "search-conflicts" },
   "view.tags": { group: "views", icon: "tag", label: "commands.view.tags", en: "tags tag pane hashtags" },
   "view.sidebar": { group: "views", icon: "sidebar", label: "commands.view.sidebar", en: "toggle sidebar hide show", shortcut: "toggleSidebar" },
-  "view.vault-rail": { group: "views", icon: "folderOpen", label: "commands.view.vaultRail", en: "vault rail switch vaults sidebar desktop", when: (c) => c.desktop },
+  "view.vault-rail": { group: "views", icon: "folderOpen", label: "commands.view.vaultRail", en: "vault rail switch vaults sidebar desktop", when: (c) => c.desktop || isDesktopApp() },
   // Settings
   "settings.theme-system": { group: "settings", icon: "monitor", label: "commands.settings.themeSystem", en: "theme system auto appearance" },
   "settings.theme-light": { group: "settings", icon: "sun", label: "commands.settings.themeLight", en: "theme light appearance" },
@@ -295,13 +295,33 @@ export function shortcutKeys(id: ShortcutId, modifier: string): string[] {
 /** Every command that applies in `context`, in group order. */
 export function availableCommands(
   context: CommandContext,
-  families: { modifier: string; insert?: readonly EditorEntry[]; turnInto?: readonly EditorEntry[]; boardTools?: readonly EditorEntry[] },
+  families: {
+    modifier: string;
+    insert?: readonly EditorEntry[];
+    turnInto?: readonly EditorEntry[];
+    boardTools?: readonly EditorEntry[];
+    /** #5iyfksze: one "Switch to vault: <name>" entry per known desktop vault. */
+    vaults?: readonly { path: string; name: string }[];
+  },
 ): Command[] {
   const out: Command[] = [];
   for (const id of STATIC_COMMAND_IDS) {
     const spec = STATIC_COMMANDS[id];
     if (spec.hidden || (spec.when && !spec.when(context))) continue;
     out.push(staticCommand(id, families.modifier));
+  }
+  if (context.desktop || isDesktopApp()) {
+    for (const [index, vault] of (families.vaults ?? []).entries()) {
+      const label = t("commands.view.switchVault", { name: vault.name });
+      out.push({
+        id: `vault.switch:${vault.path}`,
+        group: "views",
+        icon: "folderOpen",
+        label,
+        words: [...new Set([...split(label), ...split(tEnglish("commands.view.switchVault")), "vault", "switch", ...split(vault.name)])],
+        testId: `command-vault-switch-${index}`,
+      });
+    }
   }
   if (context.editor) {
     for (const item of families.insert ?? []) {

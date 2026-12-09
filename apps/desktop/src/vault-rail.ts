@@ -53,7 +53,3 @@ export function vaultRailStatus(state: string | undefined, bound: boolean): Vaul
   return "synced";
 }
 
-/** What a rail entry's accessible/tooltip text adds to its folder name. */
-export function vaultRailStatusKey(status: VaultRailStatus): string {
-  return `vaultRail.status.${status}`;
-}

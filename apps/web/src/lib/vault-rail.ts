@@ -37,8 +37,3 @@ export function vaultRailInitial(name: string): string {
   return first ? first.toUpperCase() : "•";
 }
 
-/** The Nth vault (0-based) by Ctrl/Cmd+Alt+1…9; main resolves the index atomically. */
-export async function switchVaultAt(index: number): Promise<boolean> {
-  await vaultRailCommand("vault.switchIndex", { index });
-  return true;
-}

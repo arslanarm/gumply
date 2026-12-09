@@ -164,9 +164,6 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
       ) : null}
       {menu ? (
         <div className="vault-rail-menu" role="menu" style={{ left: menu.x, top: menu.y }} onPointerDown={(event) => event.stopPropagation()}>
-          <button type="button" role="menuitem" data-testid="vault-rail-open-new-window" onClick={() => void run(vaultRailCommand("vault.newWindow", { path: menu.path }))}>
-            {t("vaultRail.openNewWindow")}
-          </button>
           <button type="button" role="menuitem" data-testid="vault-rail-show-in-folder" onClick={() => void run(vaultRailCommand("vault.showInFolder", { path: menu.path }))}>
             {t("vaultRail.showInFolder")}
           </button>

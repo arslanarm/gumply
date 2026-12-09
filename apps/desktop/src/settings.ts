@@ -38,7 +38,7 @@ export interface DesktopSettings {
   /** Present only once something about updates was saved. */
   updates?: UpdateSettings;
   /** The user dragged the vault rail: keep that order when a vault is opened (#5iyfksze). */
-  vaultOrderPinned?: boolean;
+  railOrderPinned?: boolean;
 }
 
 function normaliseUpdates(raw: unknown): UpdateSettings | undefined {
@@ -80,8 +80,8 @@ export function normaliseSettings(raw: unknown): DesktopSettings {
     }
   }
   const updates = normaliseUpdates(data.updates);
-  const vaultOrderPinned = data.vaultOrderPinned === true;
-  return { lastVault, recentVaults, window, uiState: normaliseUiState(data.uiState), ...(updates ? { updates } : {}), ...(vaultOrderPinned ? { vaultOrderPinned: true } : {}) };
+  const railOrderPinned = data.railOrderPinned === true;
+  return { lastVault, recentVaults, window, uiState: normaliseUiState(data.uiState), ...(updates ? { updates } : {}), ...(railOrderPinned ? { railOrderPinned: true } : {}) };
 }
 
 export function loadSettings(dir: string): DesktopSettings {
@@ -103,7 +103,7 @@ export function saveSettings(dir: string, settings: DesktopSettings): void {
 
 /** Open `vault`: it becomes the last vault and moves to the top of Recent. */
 export function withOpenedVault(settings: DesktopSettings, vault: string): DesktopSettings {
-  if (settings.vaultOrderPinned) {
+  if (settings.railOrderPinned) {
     // Opening no longer reorders: Ctrl/Cmd+Alt+N must keep pointing at the same vault.
     const known = settings.recentVaults.some((item) => item === vault);
     const recentVaults = known

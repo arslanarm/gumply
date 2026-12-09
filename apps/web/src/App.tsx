@@ -127,7 +127,7 @@ import { SyncBrake } from "./components/SyncBrake.js";
 import { SyncStatus } from "./components/SyncStatus.js";
 import { SyncToasts } from "./components/SyncToasts.js";
 import { VaultRail } from "./components/VaultRail.js";
-import { switchVaultAt, vaultRailBridge } from "./lib/vault-rail.js";
+import { vaultRailBridge, vaultRailCommand, type VaultRailEntry } from "./lib/vault-rail.js";
 import { syncBridge } from "./lib/sync-bridge.js";
 import { NotionImportDialog } from "./components/NotionImportDialog.js";
 
@@ -376,6 +376,25 @@ export function App() {
     }
   });
   const vaultRailVisible = desktop && Boolean(vaultRailBridge()) && vaultRailOpen;
+  /** #5iyfksze: known vaults for the palette's "Switch to vault: <name>" rows. */
+  const [paletteVaults, setPaletteVaults] = useState<VaultRailEntry[]>([]);
+  useEffect(() => {
+    if (!desktop) return;
+    const bridge = vaultRailBridge();
+    if (!bridge) return;
+    let live = true;
+    vaultRailCommand("vault.list").then(
+      (result) => live && setPaletteVaults(result.vaults),
+      () => undefined,
+    );
+    const off = bridge.onChanged((payload) => {
+      if (live && Array.isArray(payload?.vaults)) setPaletteVaults(payload.vaults);
+    });
+    return () => {
+      live = false;
+      off?.();
+    };
+  }, [desktop]);
   // spec/auto-update: the desktop app's update state (null in the browser).
   const [updates, setUpdates] = useDesktopUpdates(desktop);
   // C3 (dev flag): first-device setup and Settings → Devices.
@@ -649,23 +668,6 @@ export function App() {
       // storage unavailable: keep the in-memory state
     }
   }, [vaultRailOpen]);
-
-  // #5iyfksze: Ctrl/Cmd+Alt+1…9 switches to the Nth vault (the bridge is desktop-only;
-  // in a browser the call rejects and is ignored).
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || !event.altKey) return;
-      // Ctrl/Cmd+Alt+1…6 are tiptap's heading keys while the caret is in a page, and
-      // an already-handled chord must never also switch vaults.
-      if (event.defaultPrevented || isTypingTarget(event.target)) return;
-      const digit = /^([1-9])$/.exec(event.key);
-      if (!digit) return;
-      event.preventDefault();
-      void switchVaultAt(Number(digit[1]) - 1).catch(() => undefined);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -3046,6 +3048,10 @@ export function App() {
   };
   /** Run a command by id: a registry id, a desktop menu's older id, or a family member. */
   const runCommand = (id: string) => {
+    if (id.startsWith("vault.switch:")) {
+      void vaultRailCommand("vault.switch", { path: id.slice("vault.switch:".length) }).catch(() => undefined);
+      return;
+    }
     const known = isStaticCommandId(id) ? id : LEGACY_DESKTOP_IDS[id];
     if (known) {
       commandHandlers[known]();
@@ -3062,6 +3068,7 @@ export function App() {
         insert: SLASH_ITEMS.map((item) => ({ key: item.key, label: item.title, keywords: item.keywords })),
         turnInto: TURN_INTO.map((item) => ({ key: item.kind, label: item.label })),
         boardTools: BOARD_TOOLS.map((item) => ({ key: item.tool, label: t(`board.tools.${item.tool}`) })),
+        vaults: paletteVaults.map((vault) => ({ path: vault.path, name: vault.name })),
       })
     : [];
 

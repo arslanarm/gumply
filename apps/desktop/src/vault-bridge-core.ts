@@ -8,7 +8,6 @@ export type VaultRailCommand =
   | "vault.switchIndex"
   | "vault.openDialog"
   | "vault.createDialog"
-  | "vault.newWindow"
   | "vault.showInFolder"
   | "vault.remove"
   | "vault.reorder";
@@ -20,7 +19,7 @@ export type VaultRailArgs =
   | { paths: string[] };
 
 const NO_ARGS = new Set<VaultRailCommand>(["vault.list", "vault.openDialog", "vault.createDialog"]);
-const PATH_COMMANDS = new Set<VaultRailCommand>(["vault.switch", "vault.newWindow", "vault.showInFolder", "vault.remove"]);
+const PATH_COMMANDS = new Set<VaultRailCommand>(["vault.switch", "vault.showInFolder", "vault.remove"]);
 
 function bad(detail: string): Error {
   return Object.assign(new Error(detail), { error: "bad_arguments" as const, detail });
