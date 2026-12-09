@@ -5,6 +5,8 @@ import {
   encodeLivePayload,
   decodeLivePayload,
   encryptLiveFrame,
+  encodeContainer,
+  parseContainer,
   frameEpoch,
   liveFrameAad,
   liveFrameSender,
@@ -145,8 +147,16 @@ describe("live frames", () => {
     const accountAt = indexOf(frame, new TextEncoder().encode(SENDER.account));
     const broken = frame.slice();
     broken[accountAt] = 0xff;
-    expect(() => liveFrameSender(broken)).toThrow();
-    expect(() => liveFrameEpoch(broken)).toThrow();
+    expect(() => liveFrameSender(broken)).toThrow(/not valid UTF-8/);
+    expect(() => liveFrameEpoch(broken)).toThrow(/not valid UTF-8/);
+  });
+
+  it("is refused by the phase-1 container parser (distinct magic)", () => {
+    const frame = fromHex(FIXED_FRAME_HEX);
+    // A phase-1 container can hold any bytes; its keyless parser then rejects
+    // the live frame's magic instead of reading the sender block as a nonce.
+    const container = encodeContainer([frame]);
+    expect(() => parseContainer(container, EPOCH)).toThrow(/magic/);
   });
 
   it("refuses a frame moved to another vault, file, session, counter or kind", async () => {

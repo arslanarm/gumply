@@ -60,7 +60,7 @@ export const LIVE_FRAME_EPOCH_OFFSET = 1;
 /** The smallest live frame: magic + epoch + two length fields + nonce + tag. */
 export const LIVE_FRAME_MIN_BYTES = 1 + KEY_EPOCH_BYTES + 2 * 4 + NONCE_BYTES + TAG_BYTES;
 /** Cap on a cleartext header id or payload device name; ids are UUID-sized. */
-export const LIVE_ID_MAX_BYTES = 256;
+export const LIVE_ID_MAX_BYTES = 128;
 
 /** Payload format version; additive changes bump it. */
 export const LIVE_PAYLOAD_VERSION = 1;
@@ -68,6 +68,14 @@ export const LIVE_PAYLOAD_VERSION = 1;
 const MAX_U32 = 0xffffffff;
 const LIVE_AAD_PREFIX = "gumply-sync/live-frame-aad/v1";
 const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+function decodeUtf8(bytes: Uint8Array, name: string): string {
+  try {
+    return utf8.decode(bytes);
+  } catch {
+    throw new Error(`live frame ${name} is not valid UTF-8`);
+  }
+}
 
 /** The cleartext identity of a live message: the account and device that sent it. */
 export interface LiveSender {
@@ -184,7 +192,7 @@ function readHeaderString(frame: Uint8Array, offset: number, name: string): { va
   offset += 4;
   if (length > LIVE_ID_MAX_BYTES) throw new Error(`live frame ${name} is too long`);
   if (offset + length > frame.length) throw new Error("frame is too short");
-  const value = utf8.decode(frame.slice(offset, offset + length));
+  const value = decodeUtf8(frame.slice(offset, offset + length), name);
   assertText(name, value);
   return { value, next: offset + length };
 }
@@ -348,7 +356,7 @@ export function decodeLivePayload(payload: Uint8Array): DecodedLivePayload {
   if (length > LIVE_ID_MAX_BYTES) throw new Error("live frame payload.deviceName is too long");
   const start = 5;
   if (start + length > payload.length) throw new Error("short live payload");
-  const deviceName = utf8.decode(payload.slice(start, start + length));
+  const deviceName = decodeUtf8(payload.slice(start, start + length), "payload.deviceName");
   assertText("payload.deviceName", deviceName);
   return { deviceName, body: payload.slice(start + length) };
 }
