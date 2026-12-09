@@ -316,6 +316,34 @@ export function watch(_path: string, _listener?: (...args: unknown[]) => void): 
 
 export const constants = { W_OK: 2, R_OK: 4, COPYFILE_EXCL: 1, F_OK: 0 };
 
+/**
+ * `node:fs.createReadStream`, for `for await` consumers (`VaultStore` hashes a
+ * file in chunks so a large one is not held whole). The bytes are already in
+ * memory, so this yields them in 64 KiB Buffers.
+ */
+export function createReadStream(path: string): {
+  [Symbol.asyncIterator](): AsyncIterator<Buffer>;
+  close(): void;
+  destroy(): void;
+} {
+  const file = findFile(path);
+  if (!file) throw enoent(path);
+  const data = file.data;
+  const chunkSize = 64 * 1024;
+  let offset = 0;
+  return {
+    async *[Symbol.asyncIterator]() {
+      while (offset < data.length) {
+        const end = Math.min(offset + chunkSize, data.length);
+        yield Buffer.from(data.subarray(offset, end));
+        offset = end;
+      }
+    },
+    close: () => undefined,
+    destroy: () => undefined,
+  };
+}
+
 // --------------------------------------------------------------- async API
 
 export async function readFile(path: string, encoding?: string | { encoding?: string }): Promise<string | Buffer> {

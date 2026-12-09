@@ -40,7 +40,7 @@ class FakeFileHandle {
 
   constructor(
     private readonly file: FakeFile,
-    private readonly dir: FakeDir,
+    private dir: FakeDir,
     name: string,
   ) {
     this.name = name;

@@ -1,5 +1,6 @@
 export {
   constants,
+  createReadStream,
   existsSync,
   readdirSync,
   statSync,
