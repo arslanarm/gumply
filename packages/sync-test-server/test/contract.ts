@@ -1446,6 +1446,9 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
           const send = await makeFrame({ key, epoch: 1, account: env.secondAccount.accountId, device: reader.deviceId, vault: readVault, file: "file-read", session: jr.sessionId, counter: 0, kind: LIVE_KIND_Y_UPDATE });
           cr.sendBinary(liveEncode(LIVE.update, { vault: readVault, sessionId: jr.sessionId }, send));
           await expectError(cr, 403, "vault_role_required");
+          const presence = await makeFrame({ key, epoch: 1, account: env.secondAccount.accountId, device: reader.deviceId, vault: readVault, file: "file-read", session: jr.sessionId, counter: 1, kind: LIVE_KIND_AWARENESS });
+          cr.sendBinary(liveEncode(LIVE.awareness, { vault: readVault, sessionId: jr.sessionId }, presence));
+          await expectError(cr, 403, "vault_role_required");
         } finally {
           cr.destroy();
         }

@@ -542,7 +542,7 @@ function handleLiveFrameMessage(
   if (!session) throw new ApiError(404, "session_not_found");
   const role = roleOf(state, vaultId, identity.account);
   if (!role) throw new ApiError(404, "vault_not_found");
-  if (mode !== "awareness" && ROLE_RANK[role] < ROLE_RANK.edit) throw new ApiError(403, "vault_role_required");
+  if (ROLE_RANK[role] < ROLE_RANK.edit) throw new ApiError(403, "vault_role_required");
 
   const frame = new Uint8Array(body);
   let sender: { account: string; device: string };
