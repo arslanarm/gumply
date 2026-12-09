@@ -8,9 +8,12 @@
  * Everything is driven over HTTP/WS with a real device challenge/session, so
  * the suite is server-agnostic: no SQL, no server imports.
  *
- * Known gap (not reachable over HTTP alone):
+ * Known gaps (not reachable over HTTP alone):
  * - `410 pruned{oldest}` needs the server's GC/time prune; exercised instead by
  *   the client's long-absence path in `apps/desktop/test/sync/rules.test.ts`.
+ * - The 5-per-hour link-create limit depends on a wall clock; it is implemented
+ *   in the open server but not asserted here (the contract has no injectable
+ *   clock, and the real server's clock is SQL `now()`).
  */
 import { request as httpRequest } from "node:http";
 import { connect } from "node:net";
