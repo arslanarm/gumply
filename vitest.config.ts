@@ -16,6 +16,11 @@ export default defineConfig({
         replacement: fileURLToPath(new URL("./packages/sync-crypto/src/index.ts", import.meta.url)),
       },
       {
+        // Subpaths first so the root alias below does not swallow them.
+        find: /^@gumply\/sync-engine\/(.+)$/,
+        replacement: `${fileURLToPath(new URL("./packages/sync-engine/src/", import.meta.url))}$1`,
+      },
+      {
         find: "@gumply/sync-engine",
         replacement: fileURLToPath(new URL("./packages/sync-engine/src/index.ts", import.meta.url)),
       },

@@ -13,6 +13,9 @@
       ],
       "@gumply/sync-engine": [
         "../../packages/sync-engine/src/index.ts"
+      ],
+      "@gumply/sync-engine/*": [
+        "../../packages/sync-engine/src/*"
       ]
     },
     "lib": [
