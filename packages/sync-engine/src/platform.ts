@@ -41,8 +41,21 @@ export interface EnginePlatform {
 
 let current: EnginePlatform | null = null;
 
+/**
+ * Install the platform for this process/module graph. A second install with a
+ * **different** platform is refused: B9b's browser platform must never silently
+ * replace the Node one (or vice versa). Re-installing the same object is a no-op.
+ */
 export function configurePlatform(platform: EnginePlatform): void {
+  if (current && current !== platform) {
+    throw new Error("sync-engine: platform already configured with a different implementation");
+  }
   current = platform;
+}
+
+/** Test-only: forget the installed platform so a fresh install can be checked. */
+export function resetPlatformForTests(): void {
+  current = null;
 }
 
 export function platform(): EnginePlatform {
