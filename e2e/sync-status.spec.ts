@@ -1,20 +1,20 @@
 import { expect, test } from './fixtures';
 
-async function setup(page: import('@playwright/test').Page) {
-  await page.addInitScript(() => {
+async function setup(page: import('@playwright/test').Page, signedOut = false) {
+  await page.addInitScript((signedOut) => {
     const listeners: Array<(state: unknown) => void> = [];
     (window as any).__emitStatus = (state: unknown) => { for (const listener of listeners) listener(state); };
     (window as any).gumplySync = {
       onState(callback: (state: unknown) => void) { listeners.push(callback); return () => undefined; },
       async command(command: string) {
-        if (command === 'sync.state') return { ok: true, result: { phase: 'ready', accountId: 'a', deviceName: 'Laptop' } };
+        if (command === 'sync.state') return { ok: true, result: signedOut ? { phase: 'signed-out' } : { phase: 'ready', accountId: 'a', deviceName: 'Laptop' } };
         if (command === 'sync.listDevices') return { ok: true, result: [] };
         if (command === 'sync.brake.review') return { ok: true, result: { state: 'idle', vaultId: 'v', lastSyncedAt: '2026-12-08T10:00:00Z' } };
         if (command === 'sync.notes.list') return { ok: true, result: [{ key: '1-f1', fileId: 'f1', path: 'A.md', device: 'Laptop', seq: 1 }, { key: '1-f2', fileId: 'f2', path: 'B.md', device: 'Desk', seq: 1 }] };
         return { ok: true, result: { ok: true } };
       },
     };
-  });
+  }, signedOut);
   await page.route('**/api/health', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ desktop: true, vaultPath: '/vault' }) }));
   await page.goto('/');
   await page.waitForFunction(() => Boolean((window as any).__emitStatus));
@@ -60,4 +60,9 @@ test('U-7: status labels each state and opens the dialog', async ({ page }) => {
   await expect(page.getByTestId('sync-status')).toContainText('attention');
   await page.getByTestId('sync-status').click();
   await expect(page.getByTestId('sync-dialog')).toBeVisible();
+});
+
+test('U-7: no status when the bridge account is signed out', async ({ page }) => {
+  await setup(page, true);
+  await expect(page.getByTestId('sync-status')).toHaveCount(0);
 });
