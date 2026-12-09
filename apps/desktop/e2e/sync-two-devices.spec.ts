@@ -1,7 +1,7 @@
 import { removeScratch } from './support/teardown';
 /**
- * C5: two real desktop instances link a new device by approval, against the real
- * sync API (PGlite) and the issuer double. Run only via `npm run desktop:test`.
+ * U-E2E: two real desktop instances sync one vault, edit, and brake, against
+ * the open test server and the issuer double. Run via `npm run desktop:test`.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,7 +30,7 @@ let accountId = "";
 const apps: ElectronApplication[] = [];
 
 test.beforeEach(async () => {
-  scratch = mkdtempSync(join(tmpdir(), "gumply-sync-link-e2e-"));
+  scratch = mkdtempSync(join(tmpdir(), "gumply-sync-two-devices-e2e-"));
   issuer = await startTestIssuer();
   server = await startTestSyncServer();
   accountId = server.accountId;
@@ -308,8 +308,9 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
   for (let round = 0; round < 10; round += 1) {
     await expect(b.window.getByTestId("sync-brake")).toBeVisible({ timeout: 90_000 });
     const heading = await b.window.getByTestId("sync-brake").innerText();
-    const listed = Number(heading.match(/change (\d+) pages/)?.[1] ?? "0");
-    expect(listed).toBeLessThanOrEqual(60);
+    const match = heading.match(/change (\d+) pages/);
+    expect(match).not.toBeNull();
+    expect(Number(match![1])).toBeLessThanOrEqual(60);
     await b.window.getByTestId("sync-brake-continue").click();
     await b.window.waitForTimeout(500);
     const trash = await titles(b.window, "/api/trash");
