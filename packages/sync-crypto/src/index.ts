@@ -19,6 +19,26 @@ export {
 } from "./frames.js";
 
 export {
+  LIVE_KIND_Y_UPDATE,
+  LIVE_KIND_STATE_VECTOR,
+  LIVE_KIND_AWARENESS,
+  LIVE_KIND_SNAPSHOT,
+  LIVE_PAYLOAD_VERSION,
+  liveFrameAad,
+  encryptLiveFrame,
+  decryptLiveFrame,
+  encodeLivePayload,
+  decodeLivePayload,
+  type LiveFrameKind,
+  type LiveAuthor,
+  type LiveFrameContext,
+  type LiveFrameParams,
+  type EncryptLiveFrameParams,
+  type DecryptLiveFrameParams,
+  type DecodedLivePayload,
+} from "./live.js";
+
+export {
   WRAPPED_VAULT_KEY_BYTES,
   generateAccountKeyPair,
   exportAccountPublicKey,
