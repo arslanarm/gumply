@@ -464,6 +464,8 @@ async function openVault(path: string): Promise<void> {
         : {}),
     }),
     printToken,
+    // plan/sync §13.3 U6: "Show in folder" for a conflict copy or backup.
+    revealFile: (absolutePath) => shell.showItemInFolder(absolutePath),
     log: (message) => console.log(message),
   }).catch((error: unknown) => {
     vaultPath = previousVaultPath;

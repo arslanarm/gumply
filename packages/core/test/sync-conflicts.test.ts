@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { conflictCopyOf, possibleCopyOf, sharedRatio } from "../src/sync-conflicts";
+import { conflictBackupOf, conflictCopyOf, possibleCopyOf, sharedRatio } from "../src/sync-conflicts";
 
 /** spec/sync-conflicts §1.1, §3, §11 (D43). */
 
@@ -11,6 +11,10 @@ describe("conflictCopyOf: certain copies, by name", () => {
     ["photo.sync-conflict-20261122-143005-ABCDEFG.png", { tool: "syncthing", originalName: "photo.png", device: "ABCDEFG", at: "2026-11-22T14:30:05" }],
     ["archive.tar.sync-conflict-20261122-143005-ABCDEFG.gz", { tool: "syncthing", originalName: "archive.tar.gz", device: "ABCDEFG", at: "2026-11-22T14:30:05" }],
     ["README.sync-conflict-20261122-143005-ABCDEFG", { tool: "syncthing", originalName: "README", device: "ABCDEFG", at: "2026-11-22T14:30:05" }],
+    ["Note (Gumply sync conflict 2026-12-08 101500 Laptop).md", { tool: "gumply", originalName: "Note.md", device: "Laptop", at: "2026-12-08T10:15:00" }],
+    ["Board (Gumply sync conflict 2026-12-08 101500 Phone).canvas", { tool: "gumply", originalName: "Board.canvas", device: "Phone", at: "2026-12-08T10:15:00" }],
+    ["Tasks (Gumply sync conflict 2026-12-08 101500).base", { tool: "gumply", originalName: "Tasks.base", at: "2026-12-08T10:15:00" }],
+    ["photo (Gumply sync conflict 2026-12-08 101500 Laptop).png", { tool: "gumply", originalName: "photo.png", device: "Laptop", at: "2026-12-08T10:15:00" }],
     ["Note (conflicted copy 2026-11-22 143005).md", { tool: "nextcloud", originalName: "Note.md", at: "2026-11-22T14:30:05" }],
     ["Note (conflicted copy ann 2026-11-22 143005).md", { tool: "nextcloud", originalName: "Note.md", device: "ann", at: "2026-11-22T14:30:05" }],
     ["Note_conflict-20261122-143005.md", { tool: "nextcloud", originalName: "Note.md", at: "2026-11-22T14:30:05" }],
@@ -100,5 +104,23 @@ describe("sharedRatio", () => {
     const original = ["1", "2", "3", "4", "5"];
     expect(sharedRatio(original, ["1", "2", "3", "x", "y"])).toBeCloseTo(0.6);
     expect(sharedRatio(original, ["1", "2", "x", "y", "z"])).toBeCloseTo(0.4);
+  });
+});
+
+
+describe("conflictBackupOf: .gumply/conflicts backups (§6)", () => {
+  it("reads the kind and time the store writes", () => {
+    expect(conflictBackupOf("Note-1765180800000.md")).toEqual({ kind: "page", originalName: "Note.md", at: "2025-12-08T08:00:00.000Z" });
+    expect(conflictBackupOf("Board-1765180800000.canvas")).toEqual({ kind: "board", originalName: "Board.canvas", at: "2025-12-08T08:00:00.000Z" });
+    expect(conflictBackupOf("Tasks-1765180800000.base")).toEqual({ kind: "base", originalName: "Tasks.base", at: "2025-12-08T08:00:00.000Z" });
+    expect(conflictBackupOf("settings-1765180800000.json")).toEqual({ kind: "file", originalName: "settings.json", at: "2025-12-08T08:00:00.000Z" });
+    // A same-millisecond clash gets `-2` before the extension (§3.3).
+    expect(conflictBackupOf("Note-1765180800000-2.md")).toEqual({ kind: "page", originalName: "Note.md", at: "2025-12-08T08:00:00.000Z" });
+  });
+
+  it("ignores names that aren't backups", () => {
+    expect(conflictBackupOf("Note.md")).toBeNull();
+    expect(conflictBackupOf("Note.sync-conflict-20261122-143005-ABCDEFG.md")).toBeNull();
+    expect(conflictBackupOf("Note-abc.md")).toBeNull();
   });
 });

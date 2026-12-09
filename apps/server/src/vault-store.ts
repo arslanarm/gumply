@@ -132,6 +132,7 @@ import {
   type TrashedDocument,
   type TrashedPage,
   type TrashItem,
+  conflictBackupOf,
   conflictCopyOf,
   possibleCopyOf,
   sharedRatio,
@@ -1284,6 +1285,9 @@ export class VaultStore {
   syncReadOldBytes = 0;
 
   private readonly pages = new PageIndex();
+  /** plan/sync §13.3 U6: attachment-copy count for the pages header, cached per file index. */
+  private conflictAttachmentCountCache: { epoch: number; count: number } | null = null;
+
   /** The conflict-copy map of one `pages.generation` (D43). */
   private conflictCache: { generation: number; names: ReadonlyMap<PageId, { of: PageId | null; name: ConflictCopyName }>; copies: ReadonlySet<PageId> } | null = null;
   /**
@@ -8679,6 +8683,31 @@ export class VaultStore {
 
   // --- sync conflict copies (spec/sync-conflicts, D43; spec/api v1.29) -------
 
+  /**
+   * plan/sync §13.3 U6: the non-page conflicts the sidebar counts — attachment
+   * copies plus `.gumply/conflicts/` backups. Cheap enough for the `/pages`
+   * poll: the attachment count is cached per file-index generation, and the
+   * backups are a small readdir. It never runs `possibleCopiesNow`.
+   */
+  async conflictFileCount(): Promise<number> {
+    let backups = 0;
+    try {
+      for (const name of await readdir(join(this.root, ".gumply", "conflicts"))) if (conflictBackupOf(name)) backups += 1;
+    } catch {
+      // No backups folder yet.
+    }
+    const epoch = this.fileIndexEpoch;
+    if (this.conflictAttachmentCountCache?.epoch === epoch) return this.conflictAttachmentCountCache.count + backups;
+    const files = new Set([...this.linkIndex.files(), ...(await this.attachmentFiles())]);
+    let attachments = 0;
+    for (const path of files) {
+      if (!existsSync(join(this.root, path))) continue;
+      if (conflictCopyOf(path.slice(path.lastIndexOf("/") + 1))) attachments += 1;
+    }
+    this.conflictAttachmentCountCache = { epoch, count: attachments };
+    return attachments + backups;
+  }
+
   /** Every conflict copy, attachment copy and possible copy in the vault. Reads only (D37). */
   conflicts(): Promise<ConflictsList> {
     return this.enqueue(async () => {
@@ -8702,6 +8731,8 @@ export class VaultStore {
       const files = new Set([...this.linkIndex.files(), ...(await this.attachmentFiles())]);
       const attachments: ConflictAttachment[] = [];
       for (const path of [...files].sort()) {
+        // A path the last index walk knew may be gone (a copy trashed a moment ago): ask the disk.
+        if (!existsSync(join(this.root, path))) continue;
         const slash = path.lastIndexOf("/");
         const name = conflictCopyOf(path.slice(slash + 1));
         if (!name) continue;
@@ -8714,7 +8745,111 @@ export class VaultStore {
           ...(name.at ? { at: name.at } : {}),
         });
       }
-      return { copies: copies.sort((a, b) => a.copyId.localeCompare(b.copyId)), attachments, possible: await this.possibleCopiesNow() };
+      // `.gumply/conflicts/` backups: settings, ink, or a file sync replaced.
+      const backups: import("@gumply/core").ConflictBackup[] = [];
+      const backupDir = join(this.root, ".gumply", "conflicts");
+      try {
+        for (const name of await readdir(backupDir)) {
+          const parsed = conflictBackupOf(name);
+          if (!parsed) continue;
+          backups.push({ path: `.gumply/conflicts/${name}`, kind: parsed.kind, originalName: parsed.originalName, ...(parsed.at ? { at: parsed.at } : {}) });
+        }
+      } catch {
+        // No backups folder yet.
+      }
+      return {
+        copies: copies.sort((a, b) => a.copyId.localeCompare(b.copyId)),
+        attachments,
+        possible: await this.possibleCopiesNow(),
+        backups: backups.sort((a, b) => a.path.localeCompare(b.path)),
+      };
+    });
+  }
+
+  /**
+   * A file inside the vault, for "Show in folder" (plan/sync §13.3 U6): the
+   * path is vault-relative and may name a conflict copy anywhere, or a backup
+   * in `.gumply/conflicts/`. Everything else is refused: `..`, absolute paths,
+   * a dot-folder other than the backups' own, and symlinks or real paths that
+   * leave the vault (the real path is checked, not just the spelling).
+   */
+  async revealableVaultFile(vaultPath: unknown): Promise<string> {
+    if (typeof vaultPath !== "string" || vaultPath.length === 0 || vaultPath.length > 1024) throw badRequest("path is required");
+    if (vaultPath.includes("\0") || vaultPath.includes("\\")) throw badRequest("Invalid path");
+    if (vaultPath.startsWith("/")) throw badRequest("Path must be vault-relative");
+    const segments = vaultPath.split("/");
+    if (segments.some((segment) => segment.length === 0 || segment === "." || segment === "..")) throw badRequest("Invalid path");
+    const firstDot = segments.findIndex((segment) => segment.startsWith("."));
+    if (firstDot !== -1) {
+      const isBackup = firstDot === 0 && segments[0] === ".gumply" && segments[1] === "conflicts" && segments.length >= 3;
+      if (!isBackup) throw badRequest("Path is outside the vault's files");
+    }
+    const root = await realpath(this.root);
+    const absolute = resolve(root, ...segments);
+    if (!absolute.startsWith(`${root}${sep}`)) throw badRequest("Path is outside the vault");
+    let info;
+    try {
+      info = await lstat(absolute);
+    } catch {
+      throw notFound("File not found");
+    }
+    // Never follow a link out of the vault (or reveal one): only a plain file.
+    if (info.isSymbolicLink() || !info.isFile()) throw badRequest("Not a file");
+    const real = await realpath(absolute);
+    if (!real.startsWith(`${root}${sep}`)) throw badRequest("Path is outside the vault");
+    return real;
+  }
+
+  /**
+   * Delete a conflict copy or a backup by moving it through Gumply's Trash
+   * (D11, plan/sync §13.3 U6): never a raw unlink. It gets a `meta.json` and a
+   * `source: "conflict-copy"` delete-log line, as a page copy does.
+   */
+  trashVaultFile(vaultPath: unknown): Promise<{ path: string; trashId: string }> {
+    return this.enqueue(async () => {
+      const real = await this.revealableVaultFile(vaultPath);
+      const root = await realpath(this.root);
+      const file = relative(root, real).split(sep).join("/");
+      if (!file || file.startsWith("../") || file === "..") throw badRequest("Path is outside the vault");
+      // Only a copy the Conflicts view may delete: an attachment's conflict
+      // copy, or a backup exactly one level inside `.gumply/conflicts/`.
+      // Pages, boards and bases go through `/conflicts/:id/resolve` instead
+      // (Keep page/copy/both), so this route can never bypass removeNow.
+      const segments = file.split("/");
+      const backup = segments.length === 3 && segments[0] === ".gumply" && segments[1] === "conflicts" && conflictBackupOf(segments[2]!) !== null;
+      if (!backup) {
+        if (!conflictCopyOf(segments[segments.length - 1]!)) throw badRequest("Only a conflict copy or a backup can be deleted here");
+        const id = file.toLowerCase().endsWith(".md") ? file.slice(0, -3) : file;
+        if (this.pages.has(id) || this.pages.has(file)) throw badRequest("Resolve a page or board copy from the Conflicts view");
+        if (/\.(md|canvas|base)$/i.test(file)) throw badRequest("Resolve a page or board copy from the Conflicts view");
+      }
+      const name = basename(file).replace(/^\.+/, "") || "file";
+      const id = isValidPageId(name) ? name : "file";
+      const trashId = await this.freeTrashId();
+      const trashDir = join(this.trashRoot, trashId);
+      const target = join(trashDir, file);
+      const manifest: TrashManifest = {
+        id,
+        trashId,
+        deleted: [id],
+        deletedAt: new Date().toISOString(),
+        file,
+        kind: "file",
+      };
+      try {
+        await mkdir(dirname(target), { recursive: true });
+        await writeAtomic(join(trashDir, "meta.json"), JSON.stringify(manifest, null, 2));
+        // The move is Gumply's own: the watcher must not report it as an outside
+        // delete. Mark both spellings: the real path and `this.root` as opened
+        // (a symlinked vault puts the watcher's paths on the latter).
+        this.markOwnWrite(real, join(this.root, file));
+        await rename(real, target);
+      } catch (error) {
+        await rm(trashDir, { recursive: true, force: true }).catch(() => undefined);
+        throw error;
+      }
+      await this.logDelete(id, file, trashId, "conflict-copy");
+      return { path: file, trashId };
     });
   }
 

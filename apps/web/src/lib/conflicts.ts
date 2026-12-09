@@ -31,6 +31,12 @@ export function conflictTime(at: string | undefined): string | null {
  */
 export function conflictSource(copy: Pick<ConflictCopy, "tool" | "device" | "at">): string {
   const tool = conflictToolName(copy.tool);
+  // Gumply Sync writes the date and time in UTC (§6), so it isn't "time on <device>".
+  if (copy.tool === "gumply") {
+    const time = gumplyTime(copy.at);
+    const who = copy.device ? `${tool} ${copy.device}` : tool;
+    return time ? `${who}, ${t("conflicts.utcTime", { date: time })}` : who;
+  }
   const time = conflictTime(copy.at);
   // #f5n87bfd: `(копия с компьютера X)`: a computer, and no date in the name.
   if (copy.tool === "yandex") return copy.device ? `${tool}, ${t("conflicts.computerCopy", { who: copy.device })}` : tool;
@@ -41,6 +47,14 @@ export function conflictSource(copy: Pick<ConflictCopy, "tool" | "device" | "at"
   if (!time) return who;
   const hasClock = (copy.at ?? "").length > 10;
   return `${who}, ${hasClock && copy.device ? t("conflicts.localTime", { date: time, device: copy.device }) : time}`;
+}
+
+/** Gumply Sync's name carries UTC (§6), so show it in UTC, not as the device's clock. */
+function gumplyTime(at: string | undefined): string | null {
+  if (!at) return null;
+  const date = new Date(/[zZ]$|[+-]\d{2}:\d{2}$/.test(at) ? at : `${at}Z`);
+  if (Number.isNaN(date.getTime())) return at;
+  return dateFormat({ dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(date);
 }
 
 /** The toast after a resolve, and what its Undo puts back. */

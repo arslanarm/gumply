@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { conflictCopyOf, type ConflictCopy, type ConflictKeep, type ConflictsList, type PageMeta, type PossibleCopy } from "@gumply/core";
+import { conflictCopyOf, type ConflictBackup, type ConflictCopy, type ConflictKeep, type ConflictsList, type PageMeta, type PossibleCopy } from "@gumply/core";
 import { api } from "../api/client.js";
 import { useT } from "../i18n/index.js";
-import { conflictSource } from "../lib/conflicts.js";
+import { conflictSource, conflictTime } from "../lib/conflicts.js";
 import { errorMessage } from "../lib/errors.js";
 import type { CompareTarget } from "./ConflictCompareDialog.js";
 import { Icon } from "./Icon.js";
@@ -26,21 +26,26 @@ export interface ConflictsViewProps {
   pages: readonly PageMeta[];
   /** Changes whenever a resolve or a rescan may have changed the list. */
   refreshKey: number;
+  /** The desktop app offers "Show in folder" for files and backups (plan/sync §13.3 U6). */
+  desktop: boolean;
   onOpen: (id: string) => void;
   onCompare: (target: CompareTarget) => void;
   onResolve: (copy: ConflictCopy, keep: ConflictKeep) => Promise<void>;
   onNotACopy: (possible: PossibleCopy) => Promise<void>;
+  onTrashFile: (path: string) => Promise<void>;
 }
 
 /**
  * D43 / spec/sync-conflicts §4.2: every conflict copy with its actions, the
  * attachment copies to sort out by hand, and the possible copies (collapsed).
  */
-export function ConflictsView({ pages, refreshKey, onOpen, onCompare, onResolve, onNotACopy }: ConflictsViewProps) {
+export function ConflictsView({ pages, refreshKey, desktop, onOpen, onCompare, onResolve, onNotACopy, onTrashFile }: ConflictsViewProps) {
   const t = useT();
   const [list, setList] = useState<ConflictsList | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
   const titleOf = (id: string | null) => pages.find((page) => page.id === id)?.title ?? id ?? "";
 
   useEffect(() => {
@@ -56,16 +61,24 @@ export function ConflictsView({ pages, refreshKey, onOpen, onCompare, onResolve,
     return () => {
       live = false;
     };
-  }, [refreshKey]);
+  }, [refreshKey, reload]);
 
   const act = async (key: string, action: () => Promise<void>) => {
     setBusy(key);
+    setActionError(null);
     try {
       await action();
+    } catch (failure) {
+      setActionError(errorMessage(failure));
     } finally {
       setBusy(null);
     }
   };
+
+  const reveal = (path: string) => act(path, async () => void (await api.revealVaultFile(path)));
+
+  const backupKind = (backup: ConflictBackup) =>
+    t(`conflicts.backupKind${backup.kind === "page" ? "Page" : backup.kind === "board" ? "Board" : backup.kind === "base" ? "Base" : "File"}` as const);
 
   const copyRow = (copy: ConflictCopy) => (
     <li key={copy.copyId} className="conflict-row" data-testid={`conflict-row-${copy.copyId}`}>
@@ -119,13 +132,18 @@ export function ConflictsView({ pages, refreshKey, onOpen, onCompare, onResolve,
         <h1 className="page-title">{t("conflicts.title")}</h1>
         <p className="trash-intro">{t("conflicts.intro")}</p>
       </header>
+      {actionError ? (
+        <p className="history-muted" role="alert" data-testid="conflicts-action-error">
+          {t("conflicts.failed")} {actionError}
+        </p>
+      ) : null}
       {error ? (
         <p className="history-muted" role="alert">
           {t("conflicts.failed")} {error}
         </p>
       ) : !list ? (
         <p className="history-muted">{t("conflicts.loading")}</p>
-      ) : list.copies.length === 0 && list.attachments.length === 0 && list.possible.length === 0 ? (
+      ) : list.copies.length === 0 && list.attachments.length === 0 && list.backups.length === 0 && list.possible.length === 0 ? (
         <div className="empty-state" data-testid="conflicts-empty">
           <span className="empty-state-icon" aria-hidden="true">
             <Icon name="circleCheck" size={26} />
@@ -155,6 +173,50 @@ export function ConflictsView({ pages, refreshKey, onOpen, onCompare, onResolve,
                       <code>{file.path}</code>
                       <span className="conflict-row-meta">{file.originalPath ? `${file.originalPath} · ${conflictSource(file)}` : conflictSource(file)}</span>
                     </div>
+                    <div className="conflict-row-actions">
+                      {desktop ? (
+                        <button type="button" className="button-secondary" disabled={busy !== null} data-testid="conflict-file-reveal" onClick={() => void reveal(file.path)}>
+                          {t("conflicts.showInFolder")}
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="button-secondary"
+                        disabled={busy !== null}
+                        data-testid="conflict-file-delete"
+                        onClick={() => void act(file.path, () => onTrashFile(file.path))}
+                      >
+                        {t("conflicts.deleteCopy")}
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+          {list.backups.length > 0 ? (
+            <section aria-labelledby="conflicts-backups">
+              <h2 id="conflicts-backups" className="conflict-section-title">
+                {t("conflicts.sectionBackups")}
+              </h2>
+              <p className="history-muted">{t("conflicts.backupHint")}</p>
+              <ul className="conflict-list">
+                {list.backups.map((backup) => (
+                  <li key={backup.path} className="conflict-row" data-testid={`conflict-backup-${backup.path}`}>
+                    <div className="conflict-row-text">
+                      <code>{backup.originalName}</code>
+                      <span className="conflict-row-meta">
+                        {backupKind(backup)}
+                        {backup.at ? ` · ${conflictTime(backup.at)}` : ""}
+                      </span>
+                    </div>
+                    {desktop ? (
+                      <div className="conflict-row-actions">
+                        <button type="button" className="button-secondary" disabled={busy !== null} data-testid="conflict-backup-reveal" onClick={() => void reveal(backup.path)}>
+                          {t("conflicts.showInFolder")}
+                        </button>
+                      </div>
+                    ) : null}
                   </li>
                 ))}
               </ul>

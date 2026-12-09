@@ -281,3 +281,33 @@ describe("resolving a copy (§4.4)", () => {
     expect((await resolve(app, "Note 2", { keep: "page", expected: { copy: "x", page: "y" } })).status).toBe(400);
   });
 });
+
+describe("Gumply Sync copies (plan/sync §13.3 U6)", () => {
+  it("carries the tool, device and time from the name, and resolves like any other copy", async () => {
+    const copy = "Note (Gumply sync conflict 2026-12-08 101500 Laptop)";
+    const { app } = await vault({ "Note.md": "Mine.\n", [`${copy}.md`]: "Theirs.\n" });
+    const list = await getJson<ConflictsList>(app, "/api/conflicts");
+    const entry = list.copies.find((item) => item.copyId === copy);
+    expect(entry).toMatchObject({ tool: "gumply", device: "Laptop", at: "2026-12-08T10:15:00", originalId: "Note" });
+
+    const response = await resolve(app, copy, { keep: "both", expected: { copy: entry!.copyUpdated, page: entry!.originalUpdated } });
+    expect(response.status).toBe(200);
+    const result = (await response.json()) as ConflictResolveResult;
+    expect(result.renamedTo).toContain("Note (copy");
+  });
+});
+
+describe("conflict backups (§6)", () => {
+  it("lists .gumply/conflicts backups with their kind and time", async () => {
+    const { dir, app } = await vault({ "Note.md": "Note.\n" });
+    await mkdir(join(dir, ".gumply", "conflicts"), { recursive: true });
+    await writeFile(join(dir, ".gumply", "conflicts", "Note-1765180800000.md"), "old bytes");
+    await writeFile(join(dir, ".gumply", "conflicts", "settings-1765180800000.json"), "{}");
+    await writeFile(join(dir, ".gumply", "conflicts", "not-a-backup.txt"), "x");
+    const list = await getJson<ConflictsList>(app, "/api/conflicts");
+    expect(list.backups).toEqual([
+      { path: ".gumply/conflicts/Note-1765180800000.md", kind: "page", originalName: "Note.md", at: "2025-12-08T08:00:00.000Z" },
+      { path: ".gumply/conflicts/settings-1765180800000.json", kind: "file", originalName: "settings.json", at: "2025-12-08T08:00:00.000Z" },
+    ]);
+  });
+});

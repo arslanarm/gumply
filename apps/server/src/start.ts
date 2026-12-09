@@ -41,6 +41,8 @@ export interface StartOptions {
   mcpCommand?: McpLaunchCommand;
   /** Desktop only (spec/auto-update): the update controller behind `/api/desktop/updates`. */
   updates?: DesktopUpdates;
+  /** Desktop only (plan/sync §13.3 U6): reveal a validated vault file in the file manager. */
+  revealFile?: (absolutePath: string) => void;
   log?: (message: string) => void;
   /** Tests: how long close() waits for the history flush (default {@link HISTORY_FLUSH_TIMEOUT_MS}). */
   historyFlushTimeoutMs?: number;
@@ -115,6 +117,7 @@ export async function startGumplyServer(options: StartOptions): Promise<RunningS
     ...(options.uiState ? { uiState: options.uiState } : {}),
     ...(options.mcpCommand ? { mcpCommand: options.mcpCommand } : {}),
     ...(options.updates ? { updates: options.updates } : {}),
+    ...(options.revealFile ? { revealFile: options.revealFile } : {}),
     ...(options.printToken ? { printToken: options.printToken } : {}),
   });
 

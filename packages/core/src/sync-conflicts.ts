@@ -152,3 +152,33 @@ export function sharedRatio(a: readonly string[], b: readonly string[]): number 
 
 /** D43: possible copies share at least this much with their original. */
 export const POSSIBLE_COPY_MIN_SHARED = 0.6;
+
+
+/** What a `.gumply/conflicts/` backup holds, as far as its name says. */
+export type ConflictBackupKind = "page" | "board" | "base" | "file";
+
+export interface ConflictBackupName {
+  kind: ConflictBackupKind;
+  /** The original file's name, with its extension (`Note.md`). */
+  originalName: string;
+  /** When it was made: the store appends the epoch ms to the name. */
+  at?: string;
+}
+
+/**
+ * A backup in `.gumply/conflicts/` (spec/sync-conflicts §6, #reynggre): the
+ * store names it `<stem>-<epoch ms><ext>`. The stem is a sanitised page id or
+ * file path, so only the kind and time are read from it.
+ */
+export function conflictBackupOf(fileName: string): ConflictBackupName | null {
+  // A same-millisecond clash gets `-2`, `-3`… before the extension (§3.3).
+  const match = /^(.+)-(\d{10,13})(?:-(\d+))?(\.[A-Za-z0-9]+)?$/.exec(fileName);
+  if (!match) return null;
+  const ms = Number(match[2]);
+  if (!Number.isFinite(ms)) return null;
+  const extension = match[4] ?? "";
+  const lower = extension.toLowerCase();
+  const kind: ConflictBackupKind =
+    lower === ".md" ? "page" : lower === ".canvas" ? "board" : lower === ".base" ? "base" : "file";
+  return { kind, originalName: `${match[1]}${extension}`, at: new Date(ms).toISOString() };
+}

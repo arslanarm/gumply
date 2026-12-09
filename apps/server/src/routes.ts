@@ -158,8 +158,13 @@ async function listVaultFiles(store: VaultStore, keep: (path: string) => boolean
     .map(({ path, time }) => ({ path, name: path.slice(path.lastIndexOf("/") + 1), modified: new Date(time).toISOString() }));
 }
 
+export interface ApiRouteOptions {
+  /** Desktop only (plan/sync §13.3 U6): reveal a validated vault file in the file manager. */
+  revealFile?: (absolutePath: string) => void;
+}
+
 /** All `/api` routes; mounted by `createApp`. */
-export function createApiRoutes(store: VaultStore): Hono {
+export function createApiRoutes(store: VaultStore, options: ApiRouteOptions = {}): Hono {
   const bases = new BaseQueries(store);
   const imports = new NotionImports(store);
   const galleryFiles = new GalleryFiles(store.root);
@@ -194,6 +199,9 @@ export function createApiRoutes(store: VaultStore): Hono {
     // v1.37 (#6iqdzmnp): the poll carries the gallery's version too, so the
     // gallery refetches only when what it shows actually changed.
     c.header("X-Gumply-Gallery", store.galleryVersion);
+    // plan/sync §13.3 U6: attachment copies + backup count for the sidebar, in the same poll
+    // so the Conflicts row never appears late and shifts the tree.
+    c.header("X-Gumply-Conflicts", String(await store.conflictFileCount()));
     // v1.35 (#xgnvipyd): renames whose link rewrite is still running, so a click on
     // an `[[Old]]` link not yet rewritten opens the renamed page (JSON, percent-encoded).
     const renames = store.renamesInProgress;
@@ -799,6 +807,20 @@ export function createApiRoutes(store: VaultStore): Hono {
     if (!link.trim() || link.length > 1024) throw badRequest("link is required");
     const from = c.req.query("from");
     return c.json<{ path: string | null }>({ path: store.resolveFileLink(link, from && from.length <= 1024 ? from : null) });
+  });
+
+  // plan/sync §13.3 U6: a conflict copy or a `.gumply/conflicts/` backup.
+  // Both take a vault-relative path and refuse anything outside the vault.
+  api.post("/files/reveal", async (c) => {
+    const body = await readJson(c);
+    const path = await store.revealableVaultFile(body.path);
+    options.revealFile?.(path);
+    return c.json({ revealed: options.revealFile !== undefined, path });
+  });
+
+  api.post("/files/trash", async (c) => {
+    const body = await readJson(c);
+    return c.json(await store.trashVaultFile(body.path));
   });
 
   api.get("/files/*", async (c) => {

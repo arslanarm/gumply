@@ -431,10 +431,22 @@ export interface PossibleCopy {
   similarity: number;
 }
 
+/** A backup in `.gumply/conflicts/` (spec/sync-conflicts §6): settings, ink, a replaced file. */
+export interface ConflictBackup {
+  /** Vault-relative path, `.gumply/conflicts/<name>`. */
+  path: string;
+  kind: "page" | "board" | "base" | "file";
+  /** The original file's name, from the backup name. */
+  originalName: string;
+  /** When the store made it (from the name's epoch ms). */
+  at?: string;
+}
+
 export interface ConflictsList {
   copies: ConflictCopy[];
   attachments: ConflictAttachment[];
   possible: PossibleCopy[];
+  backups: ConflictBackup[];
 }
 
 export type ConflictKeep = "page" | "copy" | "both" | "delete" | "as-original";

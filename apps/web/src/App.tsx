@@ -20,7 +20,7 @@ import {
   type DeleteSource,
 } from "@gumply/core";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiRequestError, consumeNewVaultPage, fileUrl, isVaultSyncing, onLinksNotRewritten, renamedTargetFor, takeUnreachableSeen, type BaseDocument } from "./api/client.js";
+import { api, ApiRequestError, consumeNewVaultPage, fileUrl, getConflictFileCount, isVaultSyncing, onLinksNotRewritten, renamedTargetFor, takeUnreachableSeen, type BaseDocument } from "./api/client.js";
 // Only the board's shell: the editor (React Flow) is code-split inside it.
 import { BoardView, type BoardViewControls } from "./board/BoardView.js";
 import { BacklinksPanel } from "./components/BacklinksPanel.js";
@@ -288,6 +288,8 @@ export function App() {
   const [conflictsOpen, setConflictsOpen] = useState(() => isConflictsHash(window.location.hash));
   const [compareTarget, setCompareTarget] = useState<CompareTarget | null>(null);
   const [conflictsStamp, setConflictsStamp] = useState(0);
+  /** plan/sync §13.3 U6: attachment copies and `.gumply/conflicts/` backups, from the page-list poll. */
+  const [otherConflicts, setOtherConflicts] = useState(0);
   /** §8: a sync tool is changing many files ("Syncing changes…" in the sidebar). */
   const [vaultSyncing, setVaultSyncing] = useState(false);
   /** G1: the page "Export as HTML…" was picked for. */
@@ -656,6 +658,7 @@ export function App() {
     try {
       const list = await api.listPages();
       setPages(list);
+      setOtherConflicts(getConflictFileCount());
       setListStatus("ready");
       setListError(null);
       return list;
@@ -851,6 +854,17 @@ export function App() {
       }
     },
     [loadPages, navigate, requestPageReload, t],
+  );
+
+  /** plan/sync §13.3 U6: an attachment copy or a `.gumply/conflicts/` backup goes to the Trash. */
+  const handleTrashConflictFile = useCallback(
+    async (path: string) => {
+      await api.trashVaultFile(path);
+      await loadPages();
+      setConflictsStamp((value) => value + 1);
+      setToast({ message: t("conflicts.removed"), icon: "info" });
+    },
+    [loadPages, t],
   );
 
   const handleNotACopy = useCallback(
@@ -1052,6 +1066,7 @@ export function App() {
       return;
     }
     setVaultSyncing(isVaultSyncing());
+    setOtherConflicts(getConflictFileCount());
     // #2xx3uae4: the server answers again. A page that couldn't be fetched loads now,
     // and a failed save is tried again (with growing gaps). A conflict (409) waits
     // for the user's choice: only the "Couldn't save" state retries by itself.
@@ -2823,8 +2838,11 @@ export function App() {
   }, [pages, navigate]);
 
   const showingPage = selectedId !== null && page !== null && page.id === selectedId;
-  // D43: copies (orphans too) for the sidebar count, and the open item's own entry.
-  const conflictCount = useMemo(() => pages.filter((item) => item.conflictOf !== undefined).length, [pages]);
+  // D43 + plan/sync §13.3 U6: copies (orphans too), attachment copies and backups for the sidebar count.
+  const conflictCount = useMemo(
+    () => pages.filter((item) => item.conflictOf !== undefined).length + otherConflicts,
+    [pages, otherConflicts],
+  );
   const selectedMeta = useMemo(() => (selectedId ? (pages.find((item) => item.id === selectedId) ?? null) : null), [pages, selectedId]);
   const showingCopy = showingPage && typeof selectedMeta?.conflictOf === "string";
   const showingBoard = showingPage && isBoardId(page.id) && boardDoc !== null;
@@ -3190,10 +3208,12 @@ export function App() {
               <ConflictsView
                 pages={pages}
                 refreshKey={conflictsStamp}
+                desktop={desktop}
                 onOpen={handleOpen}
                 onCompare={setCompareTarget}
                 onResolve={handleResolveConflict}
                 onNotACopy={handleNotACopy}
+                onTrashFile={handleTrashConflictFile}
               />
             </div>
           ) : trashRoute?.trashId ? (
