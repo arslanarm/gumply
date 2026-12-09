@@ -1,11 +1,11 @@
 /**
- * C3: the first-device setup sequence against a real in-process sync API
- * (PGlite) and the OIDC issuer double, with the safeStorage envelope faked.
+ * C3: the first-device setup sequence against the open in-process sync test
+ * server, with the safeStorage envelope faked.
  */
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
 import {
   deriveRecoveryAesKey,
@@ -14,18 +14,8 @@ import {
   unwrapAccountPrivateKey,
   type AccountBinding,
 } from "@gumply/sync-crypto";
-import { createTokenVerifier } from "../../../sync-api/src/auth.js";
-import { createCommitsRepository } from "../../../sync-api/src/commits.js";
-import { createDevicesRepository } from "../../../sync-api/src/devices.js";
-import { createKeysRepository } from "../../../sync-api/src/keys.js";
-import { createLogger } from "../../../sync-api/src/logger.js";
-import { migrate } from "../../../sync-api/src/migrate.js";
-import { startSyncApi } from "../../../sync-api/src/start.js";
-import { createVaultsRepository } from "../../../sync-api/src/vaults.js";
-import { createBlobsRepository } from "../../../sync-api/src/vault-blobs.js";
-import { createBlobStore } from "../../../sync-api/src/blob-config.js";
-import { startTestIssuer } from "../../../sync-api/test/support/oidc-issuer.js";
-import { asSqlDatabase } from "../../../sync-api/test/support/pglite.js";
+import { startTestSyncServer, type TestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
+import { createJwtVerifier, startTestIssuer } from "../../e2e/support/oidc-issuer.js";
 import type { SafeStorageLike } from "../../src/sync-token-store.js";
 import { SyncKeysStore } from "../../src/sync/keys-store.js";
 import { SyncSetup, type SyncAuthLike } from "../../src/sync/setup.js";
@@ -36,7 +26,6 @@ import { turnedOffVault } from "../../src/sync/turned-off.js";
 import { conflictCopyName } from "../../src/sync/engine/conflict-copy.js";
 import { VaultStore } from "../../../server/src/vault-store.js";
 
-const logger = createLogger({ level: "error", sink: () => undefined });
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 
 function fakeSafeStorage(): SafeStorageLike {
@@ -54,39 +43,20 @@ function fakeSafeStorage(): SafeStorageLike {
 
 async function harness() {
   const dir = await mkdtemp(join(tmpdir(), "gumply-sync-setup-"));
-  const db = new PGlite();
-  await migrate(db);
+  // Real JWT verification against the issuer double's JWKS, as the server does.
   const issuer = await startTestIssuer();
-  const { rows: accounts } = await db.query<{ id: string }>(
-    "insert into accounts (oidc_issuer, oidc_subject) values ($1, $2) returning id",
-    [issuer.issuer, "account-ada"],
-  );
-  const accountId = accounts[0]!.id;
-  const token = await issuer.issueIdToken("account-ada");
-  const verify = createTokenVerifier({ issuer: issuer.issuer, audience: issuer.audience, jwksUri: issuer.jwksUri });
-  const devices = createDevicesRepository({ db });
-  const keys = createKeysRepository({ db });
-  const vaults = createVaultsRepository(db);
-  const commits = createCommitsRepository(asSqlDatabase(db));
-  const blobs = createBlobsRepository({ db: asSqlDatabase(db), store: createBlobStore({ kind: "fs", dir: join(dir, "blobs") }) });
-  const running = await startSyncApi({
-    config: { env: "test", host: "127.0.0.1", port: 0, databaseUrl: null, logLevel: "error", oidc: null, blobs: { kind: "fs", dir: join(dir, "blobs") } },
-    deps: {
-      logger,
-      auth: {
-        logger,
-        verify,
-        resolveAccount: async () => ({ id: accountId }),
-      },
+  const accountId = randomUUID();
+  const verify = createJwtVerifier({ issuer: issuer.issuer, audience: issuer.audience, jwksUri: issuer.jwksUri });
+  const server = await startTestSyncServer({
+    accountId,
+    auth: {
+      verify: (token) => verify(token),
+      resolveAccount: async () => ({ id: accountId }),
       isAllowlisted: async () => true,
-      devices,
-      keys,
-      vaults,
-      commits,
-      blobs,
     },
   });
-  const baseUrl = `http://${running.host}:${running.port}`;
+  const token = await issuer.issueIdToken("account-ada");
+  const baseUrl = server.baseUrl;
   const store = new SyncKeysStore(join(dir, "sync-keys.json"), fakeSafeStorage(), () => undefined, {
     allowPlainText: true,
     platform: "linux",
@@ -98,23 +68,30 @@ async function harness() {
     getAccessToken: async () => token,
   };
   const setup = new SyncSetup({ auth, keys: store, deviceName: "Test laptop", baseUrl: () => baseUrl });
-  return {
+  const handle: {
+    dir: string;
+    server: TestSyncServer;
+    token: string;
+    baseUrl: string;
+    accountId: string;
+    store: SyncKeysStore;
+    setup: SyncSetup;
+    close(): Promise<void>;
+  } = {
     dir,
-    db,
-    issuer,
-    running,
+    server,
     token,
     baseUrl,
     accountId,
     store,
     setup,
     async close() {
-      await running.close();
+      await server.close();
       await issuer.close();
-      await db.close();
       await rm(dir, { recursive: true, force: true });
     },
   };
+  return handle;
 }
 
 describe("first-device setup", () => {
@@ -230,11 +207,11 @@ describe("first-device setup", () => {
       const freshKey = (await fresh.vaultKeysFor(result.binding.vaultId)).get(result.epoch);
       expect(freshKey).toEqual(result.vaultKey);
 
-      const before = await h.db.query<{ count: number }>("select count(*)::int as count from vaults");
+      const before = h.server.vaultCount();
       await engine.turnOff(result.binding);
       await expect(engine.turnOnFolder(vaultDir)).rejects.toMatchObject({ code: "needs_linking" });
-      const after = await h.db.query<{ count: number }>("select count(*)::int as count from vaults");
-      expect(after.rows[0]!.count).toBe(before.rows[0]!.count);
+      const after = h.server.vaultCount();
+      expect(after).toBe(before);
 
       const relink = await engine.previewLinkFolder({ root: vaultDir, vaultId: result.binding.vaultId, bindingId: "b4" });
       await relink.execute();
@@ -243,8 +220,7 @@ describe("first-device setup", () => {
 
       const otherVault = join(h.dir, "other-vault");
       const other = await engine.turnOnFolder(otherVault);
-      const grown = await h.db.query<{ count: number }>("select count(*)::int as count from vaults");
-      expect(grown.rows[0]!.count).toBe(before.rows[0]!.count + 1);
+      expect(h.server.vaultCount()).toBe(before + 1);
       expect(other.binding.vaultId).not.toBe(result.binding.vaultId);
     } finally {
       await h.close();
@@ -257,9 +233,7 @@ describe("first-device setup", () => {
     const store = new VaultStore(vaultDir);
     try {
       await h.setup.setup();
-      const vault = await h.db.query<{ id: string }>("insert into vaults default values returning id");
-      const vaultId = vault.rows[0]!.id;
-      await h.db.query("insert into vault_members (vault_id, account_id, role) values ($1, $2, 'owner')", [vaultId, h.accountId]);
+      const vaultId = h.server.createVault(h.accountId);
       await h.store.setVaultKey(vaultId, 1, new Uint8Array(32).fill(4));
       const binding = { localFolder: vaultDir, vaultId, accountId: h.accountId, bindingId: "b1" };
       await saveBindings(join(h.dir, "sync"), [binding]);
@@ -293,27 +267,20 @@ describe("first-device setup", () => {
       for (const index of indices) expect(index).toBeGreaterThanOrEqual(1), expect(index).toBeLessThanOrEqual(12);
 
       // Server state: a device, established, and the three account key kinds.
-      const device = await h.db.query<{ established_at: string | null }>(
-        "select established_at from devices where account_id = $1",
-        [h.accountId],
-      );
-      expect(device.rows).toHaveLength(1);
-      expect(device.rows[0]!.established_at).not.toBeNull();
-      const kinds = await h.db.query<{ kind: string }>(
-        "select kind from account_keys where account_id = $1 order by kind",
-        [h.accountId],
-      );
-      expect(kinds.rows.map((row) => row.kind)).toEqual(["account_public", "device"]);
+      const serverDevices = h.server.devices(h.accountId);
+      expect(serverDevices).toHaveLength(1);
+      expect(serverDevices[0]!.establishedAt).not.toBeNull();
+      expect(h.server.accountKeys(h.accountId).map((row) => row.kind).sort()).toEqual(["account_public", "device"]);
 
       // A wrong confirmation is refused and stores nothing.
       await expect(h.setup.confirmRecovery(["wrong", "words"])).rejects.toMatchObject({ code: "recovery_mismatch" });
       const typed = indices.map((index) => result.recovery!.words[index - 1]!);
       await expect(h.setup.confirmRecovery(typed)).resolves.toMatchObject({ phase: "ready" });
-      const afterConfirm = await h.db.query<{ kind: string }>(
-        "select kind from account_keys where account_id = $1 order by kind",
-        [h.accountId],
-      );
-      expect(afterConfirm.rows.map((row) => row.kind)).toEqual(["account_public", "device", "recovery"]);
+      expect(h.server.accountKeys(h.accountId).map((row) => row.kind).sort()).toEqual([
+        "account_public",
+        "device",
+        "recovery",
+      ]);
 
       // The recovery wrapping unwraps to this device's account private key.
       const material = await h.store.load();
@@ -322,15 +289,12 @@ describe("first-device setup", () => {
         accountId: h.accountId,
         accountPublicKey: fromBase64(material!.accountPublicKey!),
       };
-      const recoveryBlob = await h.db.query<{ wrapped_key: Buffer }>(
-        "select wrapped_key from account_keys where account_id = $1 and kind = 'recovery'",
-        [h.accountId],
-      );
+      const recoveryBlob = h.server.accountKeys(h.accountId).find((row) => row.kind === "recovery")!.wrappedKey!;
       const entropy = await recoveryWordsToEntropy(result.recovery!.words);
       const aesKey = await deriveRecoveryAesKey(entropy, account);
       const recovered = await unwrapAccountPrivateKey(
         aesKey,
-        new Uint8Array(recoveryBlob.rows[0]!.wrapped_key),
+        new Uint8Array(recoveryBlob),
         account,
       );
       expect(Buffer.from(recovered).toString("base64")).toBe(material!.accountPrivatePkcs8!);
@@ -411,12 +375,8 @@ describe("first-device setup", () => {
     try {
       // Seed a server-side account public key, then start with an empty device store.
       const accountPublic = new Uint8Array(32).fill(9);
-      const { rows: vaultRows } = await h.db.query<{ id: string }>("select id from accounts where id = $1", [h.accountId]);
-      expect(vaultRows).toHaveLength(1);
-      await h.db.query(
-        "insert into account_keys (account_id, kind, public_key) values ($1, 'account_public', $2)",
-        [h.accountId, Buffer.from(accountPublic)],
-      );
+      expect(h.server.accounts()).toContain(h.accountId);
+      h.server.putAccountPublic(h.accountId, accountPublic);
       await expect(h.setup.setup()).rejects.toMatchObject({ code: "needs_recovery" });
     } finally {
       await h.close();

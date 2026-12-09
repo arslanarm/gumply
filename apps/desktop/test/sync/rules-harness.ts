@@ -1,26 +1,26 @@
-/** Shared two-device harness for the T1 rule suite (E7's loop, real API). */
+/** Shared two-device harness for the T1 rule suite (E7's loop, open test server). */
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PGlite } from "@electric-sql/pglite";
+import { startTestSyncServer, type TestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
 import { VaultStore } from "../../../server/src/vault-store.js";
-import type { SyncDatabase } from "../../../sync-api/src/database.js";
-import { migrate } from "../../../sync-api/src/migrate.js";
-import { startSyncApi, type RunningSyncApi } from "../../../sync-api/src/start.js";
-import { asSqlDatabase } from "../../../sync-api/test/support/pglite.js";
 import { createHttpRemote, type Remote } from "../../src/sync/engine/remote.js";
 import { VaultSync } from "../../src/sync/engine/loop.js";
 import type { CommitPlaintext } from "../../src/sync/engine/types.js";
 
 export const accountId = "00000000-0000-4000-8000-000000000001";
-export const deviceId = "00000000-0000-4000-8000-000000000002";
 export const vaultKey = new Uint8Array(32).map((_, index) => index + 1);
+
+/** A stable device id for a name, so the injected session and author agree. */
+const deviceIdFor = (name: string): string =>
+  `00000000-0000-4000-8000-${Buffer.from(name).toString("hex").padEnd(12, "0").slice(0, 12)}`;
 
 export interface RuleHarness {
   dir: string;
-  db: ReturnType<typeof asSqlDatabase>;
-  raw: PGlite;
-  running: RunningSyncApi;
+  server: TestSyncServer;
+  vaultId: string;
+  head(): number;
+  pruneCommitsBeforeSnapshot(): void;
   remote(): Remote;
   device(name: string, files?: Record<string, string>, options?: { now?: () => Date; wrapRemote?: (base: Remote) => Remote }): Promise<Device>;
   close(): Promise<void>;
@@ -35,54 +35,30 @@ export interface Device {
 }
 
 export async function createRuleHarness(): Promise<RuleHarness> {
-  const raw = new PGlite();
-  const db = asSqlDatabase(raw);
-  await migrate(db);
-  await db.query("insert into accounts (id, oidc_issuer, oidc_subject) values ($1, 'https://issuer.test', 'ada')", [accountId]);
-  const vault = await db.query<{ id: string }>("insert into vaults default values returning id");
-  const vaultId = vault.rows[0]!.id;
-  await db.query("insert into vault_members (vault_id, account_id, role) values ($1, $2, 'owner')", [vaultId, accountId]);
   const dir = await mkdtemp(join(tmpdir(), "gumply-rules-"));
-  const running = await startSyncApi({
-    config: {
-      env: "test",
-      host: "127.0.0.1",
-      port: 0,
-      databaseUrl: null,
-      logLevel: "error",
-      oidc: null,
-      blobs: { kind: "fs", dir: join(dir, "blobs") },
-    },
-    gcIntervalMs: 60_000,
-    database: { ...db, close: async () => undefined } as unknown as SyncDatabase,
-    deps: {
-      checkDatabase: async () => true,
-      auth: {
-        logger: undefined as never,
-        verify: async () => ({ issuer: "https://issuer.test", subject: "ada" }),
-        resolveAccount: async () => ({ id: accountId }),
-      },
-      isAllowlisted: async () => true,
-      deviceSession: async (c: any, next: any) => {
-        const token = c.req.header("x-gumply-device-session") ?? "";
-        const name = token.startsWith("session-") ? token.slice("session-".length) : "A";
-        c.set("deviceId", `00000000-0000-4000-8000-${Buffer.from(name).toString("hex").padEnd(12, "0").slice(0, 12)}`);
-        await next();
-      },
+  const server = await startTestSyncServer({
+    accountId,
+    deviceSession: (req) => {
+      const header = req.headers["x-gumply-device-session"];
+      const token = typeof header === "string" ? header : "";
+      const name = token.startsWith("session-") ? token.slice("session-".length) : "A";
+      return deviceIdFor(name);
     },
   });
+  const vaultId = server.createVault(accountId);
   const remoteFor = (name: string) =>
     createHttpRemote({
-      baseUrl: () => `http://127.0.0.1:${running.port}`,
+      baseUrl: () => server.baseUrl,
       getAccessToken: async () => "token",
       getDeviceSession: async () => `session-${name}`,
     });
 
   return {
     dir,
-    db,
-    raw,
-    running,
+    server,
+    vaultId,
+    head: () => server.headSeq(vaultId),
+    pruneCommitsBeforeSnapshot: () => server.pruneCommitsBeforeSnapshot(vaultId),
     remote: () => remoteFor("A"),
     async device(name, files = {}, options = {}) {
       const root = join(dir, name, "vault");
@@ -107,7 +83,7 @@ export async function createRuleHarness(): Promise<RuleHarness> {
         epoch: 1,
         author: {
           account: accountId,
-          device: `00000000-0000-4000-8000-${Buffer.from(name).toString("hex").padEnd(12, "0").slice(0, 12)}`,
+          device: deviceIdFor(name),
           deviceName: name,
         } satisfies CommitPlaintext["author"],
         now: options.now ?? (() => new Date()),
@@ -115,8 +91,7 @@ export async function createRuleHarness(): Promise<RuleHarness> {
       return { name, root, binding, store, sync: new VaultSync(params) };
     },
     async close() {
-      await running.close();
-      await raw.close();
+      await server.close();
       await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     },
   };

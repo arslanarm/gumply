@@ -1,20 +1,14 @@
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PGlite } from "@electric-sql/pglite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readHistory, historyDir } from "../../../../server/src/history.js";
 import { VaultStore } from "../../../../server/src/vault-store.js";
-import type { SyncDatabase } from "../../../../sync-api/src/database.js";
-import { migrate } from "../../../../sync-api/src/migrate.js";
-import { startSyncApi, type RunningSyncApi } from "../../../../sync-api/src/start.js";
-import { asSqlDatabase } from "../../../../sync-api/test/support/pglite.js";
+import { startTestSyncServer, type TestSyncServer } from "../../../../../packages/sync-test-server/src/index.js";
 import { createHttpRemote, type Remote } from "../../../src/sync/engine/remote.js";
 import { assertCommitRevives, cameBackApplies, VaultSync } from "../../../src/sync/engine/loop.js";
 
-let raw: PGlite;
-let db: ReturnType<typeof asSqlDatabase>;
-let running: RunningSyncApi | null = null;
+let server: TestSyncServer | null = null;
 let vaultId = "";
 let dir = "";
 const accountId = "00000000-0000-4000-8000-000000000001";
@@ -22,52 +16,20 @@ const deviceId = "00000000-0000-4000-8000-000000000002";
 const vaultKey = new Uint8Array(32).map((_, index) => index + 1);
 
 beforeEach(async () => {
-  raw = new PGlite();
-  db = asSqlDatabase(raw);
-  await migrate(db);
-  await db.query("insert into accounts (id, oidc_issuer, oidc_subject) values ($1, 'https://issuer.test', 'ada')", [accountId]);
-  const vault = await db.query<{ id: string }>("insert into vaults default values returning id");
-  vaultId = vault.rows[0]!.id;
-  await db.query("insert into vault_members (vault_id, account_id, role) values ($1, $2, 'owner')", [vaultId, accountId]);
   dir = await mkdtemp(join(tmpdir(), "gumply-loop-"));
-  running = await startSyncApi({
-    config: {
-      env: "test",
-      host: "127.0.0.1",
-      port: 0,
-      databaseUrl: null,
-      logLevel: "error",
-      oidc: null,
-      blobs: { kind: "fs", dir: join(dir, "blobs") },
-    },
-    gcIntervalMs: 60_000,
-    database: { ...db, close: async () => undefined } as unknown as SyncDatabase,
-    deps: {
-      checkDatabase: async () => true,
-      auth: {
-        logger: undefined as never,
-        verify: async () => ({ issuer: "https://issuer.test", subject: "ada" }),
-        resolveAccount: async () => ({ id: accountId }),
-      },
-      isAllowlisted: async () => true,
-      deviceSession: async (c: any, next: any) => {
-        c.set("deviceId", deviceId);
-        await next();
-      },
-    },
-  });
+  server = await startTestSyncServer({ accountId, deviceSession: () => deviceId });
+  vaultId = server.createVault(accountId);
 });
 
 afterEach(async () => {
-  await running?.close();
-  running = null;
-  await raw.close();
+  await server?.close();
+  server = null;
   await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 const remote = () =>
   createHttpRemote({
-    baseUrl: () => `http://127.0.0.1:${running!.port}`,
+    baseUrl: () => server!.baseUrl,
     getAccessToken: async () => "token",
     getDeviceSession: async () => "session",
   });
@@ -109,7 +71,7 @@ async function device(name: string, files: Record<string, string> = {}, wrapRemo
   return { root, binding, store, remote: transport, sync: new VaultSync(params), restart: (overrides = {}) => new VaultSync({ ...params, ...overrides }) };
 }
 
-describe("E7 sync loop against the real sync-api", () => {
+describe("E7 sync loop against the open test server", () => {
   it("uploads an initial page and delivers a later edit with before-sync/sync History", async () => {
     const a = await device("A", { "Plan.md": "one\n" });
     const b = await device("B", { "Plan.md": "one\n" });
@@ -148,8 +110,8 @@ describe("E7 sync loop against the real sync-api", () => {
     stop = false;
     await a.restart({ shouldStop: () => false }).run();
     expect(posts).toBe(3);
-    const rows = await db.query<{ id: string }>("select client_commit_id as id from vault_commits where vault_id = $1", [vaultId]);
-    expect(new Set(rows.rows.map((row) => row.id)).size).toBe(3);
+    const ids = server!.commits(vaultId).map((row) => row.clientCommitId);
+    expect(new Set(ids).size).toBe(3);
   });
 
   it("serializes concurrent triggers into one round at a time", async () => {
@@ -574,8 +536,8 @@ describe("E7 two-device outcomes", () => {
     });
     const files = decodeSnapshot(plain).files;
     expect(files.map((file) => file.path)).toEqual(["Plan.md"]);
-    const live = await db.query<{ live_blobs: string[] }>("select live_blobs from vault_snapshots where seq = $1", [latest!.seq]);
-    expect(live.rows[0]!.live_blobs).toEqual([files[0]!.blobId]);
+    const live = server!.snapshots(vaultId).find((row) => row.seq === latest!.seq)!;
+    expect(live.liveBlobs).toEqual([files[0]!.blobId]);
   });
 
   it("delivers A's rename to B", async () => {

@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test';
 import { removeScratch } from './support/teardown';
-import { DESKTOP_CLIENT_ID, startTestIssuer, type TestIssuer } from '../../sync-api/test/support/oidc-issuer';
+import { DESKTOP_CLIENT_ID, startTestIssuer, type TestIssuer } from './support/oidc-issuer';
 
 const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 

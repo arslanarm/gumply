@@ -1,0 +1,632 @@
+/**
+ * The sync HTTP/WS contract, run against any server that implements it.
+ *
+ * Parameterised by a launcher so the same suite runs against the open test
+ * server (here) and once against the real `apps/sync-api` before it moves to
+ * the private repo. After the split the private repo imports this same suite.
+ *
+ * Everything is driven over HTTP/WS with a real device challenge/session, so
+ * the suite is server-agnostic: no SQL, no server imports.
+ *
+ * Known gap (not reachable over HTTP alone):
+ * - `410 pruned{oldest}` needs the server's GC/time prune; exercised instead by
+ *   the client's long-absence path in `apps/desktop/test/sync/rules.test.ts`.
+ */
+import { request as httpRequest } from "node:http";
+import { connect } from "node:net";
+import { randomBytes } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { encodeContainer } from "@gumply/sync-crypto";
+
+export interface ContractEnv {
+  baseUrl: string;
+  /** The account id the valid token resolves to (`/api/me` must return it). */
+  accountId: string;
+  /** A valid, allowlisted bearer. */
+  token: string;
+  tokenThatFailsVerification: string;
+  tokenForUnknownAccount: string;
+  tokenForDisallowedAccount: string;
+  close(): Promise<void>;
+}
+
+const b64 = (bytes: Uint8Array | Buffer) => Buffer.from(bytes).toString("base64");
+
+/** A frame whose header says `epoch` (the server only checks the opaque header). */
+function frameFor(epoch: number): Buffer {
+  const frame = Buffer.alloc(40);
+  frame[0] = 1; // FRAME_MAGIC
+  frame.writeUInt32BE(epoch, 1);
+  return frame;
+}
+
+/** A container parseable by `parseContainer(_, epoch)`. */
+function containerFor(epoch: number): Buffer {
+  return Buffer.from(encodeContainer([new Uint8Array(frameFor(epoch))]));
+}
+
+function deviceSessionMessage(challenge: string, accountId: string, deviceId: string): Uint8Array {
+  return new TextEncoder().encode(`gumply-device-session/v1\n${challenge}\n${accountId}\n${deviceId}`);
+}
+
+interface Reply {
+  status: number;
+  body: Record<string, unknown> | null;
+  headers: Headers;
+}
+
+async function call(
+  baseUrl: string,
+  path: string,
+  options: {
+    method?: string;
+    token?: string | null;
+    session?: string;
+    json?: unknown;
+    raw?: Buffer;
+    headers?: Record<string, string>;
+  } = {},
+): Promise<Reply> {
+  const headers: Record<string, string> = { ...options.headers };
+  if (options.token !== null) headers.authorization = `Bearer ${options.token ?? ""}`;
+  if (options.session) headers["x-gumply-device-session"] = options.session;
+  let body: BodyInit | undefined;
+  if (options.raw) {
+    body = options.raw as unknown as BodyInit;
+  } else if (options.json !== undefined) {
+    headers["content-type"] = "application/json";
+    body = JSON.stringify(options.json);
+  }
+  const response = await fetch(`${baseUrl}${path}`, { method: options.method ?? "GET", headers, body });
+  const text = await response.text();
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    parsed = text ? (JSON.parse(text) as Record<string, unknown>) : null;
+  } catch {
+    parsed = null;
+  }
+  return { status: response.status, body: parsed, headers: response.headers };
+}
+
+/** Register a device over HTTP, prove the Ed25519 auth key, and open a session. */
+async function openDevice(
+  env: ContractEnv,
+  name: string,
+): Promise<{ deviceId: string; session: string }> {
+  const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const authPublicKey = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+  const registered = await call(env.baseUrl, "/api/devices", {
+    method: "POST",
+    token: env.token,
+    json: { name, publicKey: b64(new Uint8Array(32).fill(7)), authPublicKey: b64(authPublicKey) },
+  });
+  expect(registered.status).toBe(201);
+  const deviceId = registered.body!.id as string;
+  const challenged = await call(env.baseUrl, `/api/devices/${deviceId}/challenge`, { method: "POST", token: env.token });
+  expect(challenged.status).toBe(200);
+  const challenge = challenged.body!.challenge as string;
+  const signature = new Uint8Array(
+    await crypto.subtle.sign({ name: "Ed25519" }, pair.privateKey, deviceSessionMessage(challenge, env.accountId, deviceId)),
+  );
+  const opened = await call(env.baseUrl, `/api/devices/${deviceId}/session`, {
+    method: "POST",
+    token: env.token,
+    json: { challenge, signature: b64(signature) },
+  });
+  expect(opened.status).toBe(200);
+  return { deviceId, session: opened.body!.token as string };
+}
+
+/**
+ * Send a raw WebSocket upgrade and read the HTTP status line straight off the
+ * TCP socket. Using `net` (not `http.request`) avoids the client's own
+ * upgrade/response race and is deterministic for both 101 and error statuses.
+ */
+function probeUpgrade(url: string, headers: Record<string, string>): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url.replace(/^http/, "ws"));
+    const lines = [
+      `GET ${target.pathname} HTTP/1.1`,
+      `host: ${target.hostname}:${target.port}`,
+      "connection: Upgrade",
+      "upgrade: websocket",
+      `sec-websocket-key: ${b64(randomBytes(16))}`,
+      "sec-websocket-version: 13",
+      ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`),
+      "",
+      "",
+    ];
+    const socket = connect(Number(target.port), target.hostname, () => socket.write(lines.join("\r\n")));
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error("upgrade probe timed out"));
+    }, 3000);
+    timer.unref?.();
+    let buffer = "";
+    socket.on("data", (chunk: Buffer) => {
+      buffer += chunk.toString("latin1");
+      const match = buffer.match(/^HTTP\/1\.1 (\d{3})/);
+      if (match) {
+        clearTimeout(timer);
+        socket.destroy();
+        resolve(Number(match[1]));
+      }
+    });
+    socket.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
+
+interface WsClient {
+  /** Wait until a decoded JSON text frame satisfies `pred`. */
+  waitFor(pred: (message: Record<string, unknown>) => boolean, timeoutMs?: number): Promise<Record<string, unknown>>;
+  /** Wait for the server's WebSocket close and return its code (null if none). */
+  waitClose(timeoutMs?: number): Promise<number | null>;
+  destroy(): void;
+}
+
+/**
+ * A tiny WebSocket client over `net`: handshake, then read server frames
+ * (unmasked) — text (JSON) and close. Enough to observe `vault.updated` and the
+ * 4401 close without a third-party client dependency.
+ */
+function wsConnect(url: string, headers: Record<string, string>): WsClient {
+  const target = new URL(url.replace(/^http/, "ws"));
+  const socket = connect(Number(target.port), target.hostname);
+  const handshake = [
+    `GET ${target.pathname} HTTP/1.1`,
+    `host: ${target.hostname}:${target.port}`,
+    "connection: Upgrade",
+    "upgrade: websocket",
+    `sec-websocket-key: ${b64(randomBytes(16))}`,
+    "sec-websocket-version: 13",
+    ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`),
+    "",
+    "",
+  ].join("\r\n");
+
+  let buffer = Buffer.alloc(0);
+  let headersDone = false;
+  const messages: Array<Record<string, unknown>> = [];
+  const messageWaiters: Array<{
+    pred: (message: Record<string, unknown>) => boolean;
+    resolve: (message: Record<string, unknown>) => void;
+  }> = [];
+  let closeCode: number | null = null;
+  let closedResolved = false;
+  let resolveClose: (code: number | null) => void = () => undefined;
+  const closed = new Promise<number | null>((resolve) => {
+    resolveClose = resolve;
+  });
+
+  const finishClose = (code: number | null) => {
+    if (closedResolved) return;
+    closedResolved = true;
+    closeCode = code;
+    resolveClose(code);
+  };
+  const push = (message: Record<string, unknown>) => {
+    messages.push(message);
+    for (const waiter of [...messageWaiters]) {
+      if (waiter.pred(message)) {
+        messageWaiters.splice(messageWaiters.indexOf(waiter), 1);
+        waiter.resolve(message);
+      }
+    }
+  };
+
+  socket.on("connect", () => socket.write(handshake));
+  socket.on("error", () => undefined);
+  socket.on("close", () => finishClose(closeCode));
+  socket.on("data", (chunk: Buffer) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    if (!headersDone) {
+      const end = buffer.indexOf("\r\n\r\n");
+      if (end === -1) return;
+      buffer = buffer.subarray(end + 4);
+      headersDone = true;
+    }
+    for (;;) {
+      if (buffer.length < 2) return;
+      const opcode = buffer[0]! & 0x0f;
+      let length = buffer[1]! & 0x7f;
+      let offset = 2;
+      if (length === 126) {
+        if (buffer.length < 4) return;
+        length = buffer.readUInt16BE(2);
+        offset = 4;
+      } else if (length === 127) {
+        if (buffer.length < 10) return;
+        length = Number(buffer.readBigUInt64BE(2));
+        offset = 10;
+      }
+      if (buffer.length < offset + length) return;
+      const payload = buffer.subarray(offset, offset + length);
+      buffer = buffer.subarray(offset + length);
+      if (opcode === 0x1) {
+        try {
+          push(JSON.parse(payload.toString("utf8")) as Record<string, unknown>);
+        } catch {
+          // Ignore non-JSON frames.
+        }
+      } else if (opcode === 0x8) {
+        finishClose(payload.length >= 2 ? payload.readUInt16BE(0) : null);
+      }
+    }
+  });
+
+  return {
+    waitFor(pred, timeoutMs = 3000) {
+      const existing = messages.find((message) => pred(message));
+      if (existing) return Promise.resolve(existing);
+      return new Promise((resolve, reject) => {
+        const waiter = { pred, resolve };
+        messageWaiters.push(waiter);
+        const timer = setTimeout(() => {
+          const index = messageWaiters.indexOf(waiter);
+          if (index >= 0) messageWaiters.splice(index, 1);
+          reject(new Error("websocket message wait timed out"));
+        }, timeoutMs);
+        timer.unref?.();
+      });
+    },
+    waitClose(timeoutMs = 3000) {
+      return Promise.race([
+        closed,
+        new Promise<number | null>((_resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("websocket close wait timed out")), timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    },
+    destroy() {
+      socket.destroy();
+    },
+  };
+}
+
+async function freshVault(env: ContractEnv, name: string): Promise<{ deviceId: string; session: string; vaultId: string }> {
+  const device = await openDevice(env, name);
+  const vault = await call(env.baseUrl, "/api/vaults", { method: "POST", token: env.token, session: device.session });
+  expect(vault.status).toBe(201);
+  return { ...device, vaultId: vault.body!.id as string };
+}
+
+export function runSyncContract(label: string, start: () => Promise<ContractEnv>): void {
+  describe(`${label}: sync API contract`, () => {
+    let env: ContractEnv;
+    beforeAll(async () => {
+      env = await start();
+    });
+    afterAll(async () => {
+      await env?.close();
+    });
+
+    describe("account auth", () => {
+      it("accepts a valid token and reports the account", async () => {
+        const me = await call(env.baseUrl, "/api/me", { token: env.token });
+        expect(me.status).toBe(200);
+        expect(me.body).toEqual({ accountId: env.accountId });
+      });
+
+      it("rejects a token that fails verification with 401", async () => {
+        const me = await call(env.baseUrl, "/api/me", { token: env.tokenThatFailsVerification });
+        expect(me.status).toBe(401);
+        expect(me.body?.error).toBe("unauthorized");
+      });
+
+      it("rejects a verified token with no account as 403 unknown_account", async () => {
+        const me = await call(env.baseUrl, "/api/me", { token: env.tokenForUnknownAccount });
+        expect(me.status).toBe(403);
+        expect(me.body?.error).toBe("unknown_account");
+      });
+
+      it("rejects a non-allowlisted account as 403 sync_not_allowed", async () => {
+        const me = await call(env.baseUrl, "/api/me", { token: env.tokenForDisallowedAccount });
+        expect(me.status).toBe(403);
+        expect(me.body?.error).toBe("sync_not_allowed");
+      });
+
+      it("rejects a missing bearer as 401", async () => {
+        const me = await call(env.baseUrl, "/api/me", { token: null });
+        expect(me.status).toBe(401);
+      });
+    });
+
+    describe("commit log", () => {
+      it("enforces seq/epoch/blob/client-id rules", async () => {
+        const { session, vaultId } = await freshVault(env, "commit-device");
+        const post = (body: Record<string, unknown>) =>
+          call(env.baseUrl, `/api/vaults/${vaultId}/commits`, { method: "POST", token: env.token, session, json: body });
+
+        const first = await post({ seq: 1, epoch: 1, clientCommitId: "c1", addsBlobs: [], frame: b64(frameFor(1)) });
+        expect(first.status).toBe(201);
+        expect(first.body).toEqual({ seq: 1 });
+
+        const stale = await post({ seq: 1, epoch: 1, clientCommitId: "c2", addsBlobs: [], frame: b64(frameFor(1)) });
+        expect(stale.status).toBe(409);
+        expect(stale.body?.error).toBe("stale");
+        expect(stale.body?.head).toBe(1);
+
+        const staleEpoch = await post({ seq: 2, epoch: 2, clientCommitId: "c3", addsBlobs: [], frame: b64(frameFor(2)) });
+        expect(staleEpoch.status).toBe(409);
+        expect(staleEpoch.body?.error).toBe("stale_epoch");
+
+        const missing = await post({ seq: 2, epoch: 1, clientCommitId: "c4", addsBlobs: [`b${"a".repeat(43)}`], frame: b64(frameFor(1)) });
+        expect(missing.status).toBe(409);
+        expect(missing.body?.error).toBe("missing_blob");
+
+        // Same client id, same epoch header, different frame bytes → id reuse is refused.
+        const reusedFrame = frameFor(1);
+        reusedFrame[39] = 9;
+        const reused = await post({ seq: 2, epoch: 1, clientCommitId: "c1", addsBlobs: [], frame: b64(reusedFrame) });
+        expect(reused.status).toBe(409);
+        expect(reused.body?.error).toBe("client_commit_id_reused");
+      });
+    });
+
+    describe("snapshots", () => {
+      it("stores one snapshot per seq and refuses a conflicting one", async () => {
+        const { session, vaultId } = await freshVault(env, "snapshot-device");
+        await call(env.baseUrl, `/api/vaults/${vaultId}/commits`, {
+          method: "POST",
+          token: env.token,
+          session,
+          json: { seq: 1, epoch: 1, clientCommitId: "s1", addsBlobs: [], frame: b64(frameFor(1)) },
+        });
+        const put = (seq: number, container: Buffer) =>
+          call(env.baseUrl, `/api/vaults/${vaultId}/snapshots/${seq}`, {
+            method: "PUT",
+            token: env.token,
+            session,
+            json: { epoch: 1, liveBlobs: [], container: b64(container) },
+          });
+        const created = await put(1, containerFor(1));
+        expect(created.status).toBe(201);
+        const other = containerFor(1);
+        other[other.length - 1] = 3;
+        const exists = await put(1, other);
+        expect(exists.status).toBe(409);
+        expect(exists.body?.error).toBe("snapshot_exists");
+        const beyond = await put(5, containerFor(1));
+        expect(beyond.status).toBe(409);
+        expect(beyond.body?.error).toBe("stale");
+      });
+    });
+
+    describe("blobs", () => {
+      it("stores a container, refuses a different payload under the same id", async () => {
+        const { session, vaultId } = await freshVault(env, "blob-device");
+        const blobId = `b${"x".repeat(43)}`;
+        const put = (container: Buffer) =>
+          call(env.baseUrl, `/api/vaults/${vaultId}/blobs/${blobId}`, {
+            method: "PUT",
+            token: env.token,
+            session,
+            headers: { "content-type": "application/octet-stream", "x-gumply-epoch": "1" },
+            raw: container,
+          });
+        expect((await put(containerFor(1))).status).toBe(201);
+        const different = containerFor(1);
+        different[different.length - 1] = 5;
+        const clash = await put(different);
+        expect(clash.status).toBe(409);
+        expect(clash.body?.error).toBe("blob_exists");
+      });
+
+      it("rejects a bad container and a bad epoch header", async () => {
+        const { session, vaultId } = await freshVault(env, "blob-bad-device");
+        const bad = await call(env.baseUrl, `/api/vaults/${vaultId}/blobs/b${"y".repeat(43)}`, {
+          method: "PUT",
+          token: env.token,
+          session,
+          headers: { "content-type": "application/octet-stream", "x-gumply-epoch": "1" },
+          raw: Buffer.from("not a container"),
+        });
+        expect(bad.status).toBe(400);
+        expect(bad.body?.error).toBe("bad_container");
+        const badEpoch = await call(env.baseUrl, `/api/vaults/${vaultId}/blobs/b${"z".repeat(43)}`, {
+          method: "PUT",
+          token: env.token,
+          session,
+          headers: { "content-type": "application/octet-stream", "x-gumply-epoch": "0" },
+          raw: containerFor(1),
+        });
+        expect(badEpoch.status).toBe(400);
+        expect(badEpoch.body?.error).toBe("bad_epoch");
+      });
+
+      it("rejects a body over the 100 MB cap with 413", async () => {
+        const { session, vaultId } = await freshVault(env, "blob-large-device");
+        const status = await new Promise<number>((resolve, reject) => {
+          const target = new URL(`${env.baseUrl}/api/vaults/${vaultId}/blobs/b${"w".repeat(43)}`);
+          const probe = httpRequest(
+            {
+              host: target.hostname,
+              port: target.port,
+              path: target.pathname,
+              method: "PUT",
+              headers: {
+                authorization: `Bearer ${env.token}`,
+                "x-gumply-device-session": session,
+                "content-type": "application/octet-stream",
+                "x-gumply-epoch": "1",
+                "content-length": String(100 * 1024 * 1024 + 1),
+              },
+            },
+            (response) => {
+              resolve(response.statusCode ?? 0);
+              response.resume();
+            },
+          );
+          probe.on("error", reject);
+          probe.end();
+        });
+        expect(status).toBe(413);
+      });
+    });
+
+    describe("device revocation", () => {
+      it("drops the revoked device's session", async () => {
+        const { deviceId, session } = await openDevice(env, "revoked-device");
+        const before = await call(env.baseUrl, "/api/vaults", { method: "POST", token: env.token, session });
+        expect(before.status).toBe(201);
+        const revoked = await call(env.baseUrl, `/api/devices/${deviceId}`, { method: "DELETE", token: env.token, session });
+        expect(revoked.status).toBe(200);
+        const after = await call(env.baseUrl, "/api/vaults", { method: "POST", token: env.token, session });
+        expect(after.status).toBe(403);
+        expect(after.body?.error).toBe("device_session_required");
+      });
+    });
+
+    describe("live relay upgrade", () => {
+      const ws = () => `${env.baseUrl}/api/ws`;
+      it("answers 401 without a token", async () => {
+        expect(await probeUpgrade(ws(), {})).toBe(401);
+      });
+      it("answers 401 for a token that fails verification", async () => {
+        expect(await probeUpgrade(ws(), { authorization: `Bearer ${env.tokenThatFailsVerification}` })).toBe(401);
+      });
+      it("answers 403 unknown_account", async () => {
+        expect(await probeUpgrade(ws(), { authorization: `Bearer ${env.tokenForUnknownAccount}` })).toBe(403);
+      });
+      it("answers 403 sync_not_allowed", async () => {
+        expect(await probeUpgrade(ws(), { authorization: `Bearer ${env.tokenForDisallowedAccount}` })).toBe(403);
+      });
+      it("answers 403 device_session_required without a device session", async () => {
+        expect(await probeUpgrade(ws(), { authorization: `Bearer ${env.token}` })).toBe(403);
+      });
+      it("accepts a valid token and session", async () => {
+        const { session } = await openDevice(env, "ws-device");
+        expect(
+          await probeUpgrade(ws(), { authorization: `Bearer ${env.token}`, "x-gumply-device-session": session }),
+        ).toBe(101);
+      });
+    });
+
+    describe("live relay messages", () => {
+      const wsUrl = () => `${env.baseUrl}/api/ws`;
+
+      it("closes a revoked device's socket with 4401", async () => {
+        const { deviceId, session } = await openDevice(env, "revoke-live");
+        const client = wsConnect(wsUrl(), {
+          authorization: `Bearer ${env.token}`,
+          "x-gumply-device-session": session,
+        });
+        try {
+          await client.waitFor((message) => message.status === "ok");
+          const revoked = await call(env.baseUrl, `/api/devices/${deviceId}`, {
+            method: "DELETE",
+            token: env.token,
+            session,
+          });
+          expect(revoked.status).toBe(200);
+          expect(await client.waitClose()).toBe(4401);
+        } finally {
+          client.destroy();
+        }
+      });
+
+      it("sends vault.updated {event, vault, seq} on a commit", async () => {
+        const { session, vaultId } = await freshVault(env, "relay-commit");
+        const client = wsConnect(wsUrl(), {
+          authorization: `Bearer ${env.token}`,
+          "x-gumply-device-session": session,
+        });
+        try {
+          await client.waitFor((message) => message.status === "ok");
+          const committed = await call(env.baseUrl, `/api/vaults/${vaultId}/commits`, {
+            method: "POST",
+            token: env.token,
+            session,
+            json: { seq: 1, epoch: 1, clientCommitId: "relay-1", addsBlobs: [], frame: b64(frameFor(1)) },
+          });
+          expect(committed.status).toBe(201);
+          const update = await client.waitFor((message) => message.event === "vault.updated");
+          expect(update).toEqual({ event: "vault.updated", vault: vaultId, seq: 1 });
+        } finally {
+          client.destroy();
+        }
+      });
+    });
+
+    describe("commit log paging", () => {
+      it("returns {head, commits:[{seq,epoch,author,frame}]} and pages with after/limit", async () => {
+        const { deviceId, session, vaultId } = await freshVault(env, "paging-device");
+        for (let seq = 1; seq <= 3; seq += 1) {
+          const committed = await call(env.baseUrl, `/api/vaults/${vaultId}/commits`, {
+            method: "POST",
+            token: env.token,
+            session,
+            json: { seq, epoch: 1, clientCommitId: `page-${seq}`, addsBlobs: [], frame: b64(frameFor(1)) },
+          });
+          expect(committed.status).toBe(201);
+        }
+        const first = await call(env.baseUrl, `/api/vaults/${vaultId}/commits?after=0&limit=2`, {
+          token: env.token,
+          session,
+        });
+        expect(first.status).toBe(200);
+        expect(first.body?.head).toBe(3);
+        const pageOne = first.body?.commits as Array<Record<string, unknown>>;
+        expect(pageOne.map((commit) => commit.seq)).toEqual([1, 2]);
+        expect(pageOne[0]).toMatchObject({
+          seq: 1,
+          epoch: 1,
+          author: { account: env.accountId, device: deviceId },
+        });
+        expect(typeof pageOne[0]!.frame).toBe("string");
+
+        const second = await call(env.baseUrl, `/api/vaults/${vaultId}/commits?after=2&limit=2`, {
+          token: env.token,
+          session,
+        });
+        expect(second.status).toBe(200);
+        expect(second.body?.head).toBe(3);
+        const pageTwo = second.body?.commits as Array<Record<string, unknown>>;
+        expect(pageTwo.map((commit) => commit.seq)).toEqual([3]);
+
+        // After seq 1, one at a time: seq 2 only, while head stays at 3.
+        const middle = await call(env.baseUrl, `/api/vaults/${vaultId}/commits?after=1&limit=1`, {
+          token: env.token,
+          session,
+        });
+        expect(middle.status).toBe(200);
+        expect(middle.body?.head).toBe(3);
+        expect((middle.body?.commits as Array<Record<string, unknown>>).map((commit) => commit.seq)).toEqual([2]);
+      });
+    });
+
+    describe("device links", () => {
+      it("locks approval after three mismatches (429 link_locked)", async () => {
+        const { session } = await openDevice(env, "mismatch-device");
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const created = await call(env.baseUrl, "/api/link", {
+            method: "POST",
+            token: env.token,
+            session,
+            json: { pkN: b64(new Uint8Array(32).fill(attempt + 1)) },
+          });
+          expect(created.status).toBe(201);
+          const cancelled = await call(env.baseUrl, `/api/link/${created.body!.rid as string}/cancel`, {
+            method: "POST",
+            token: env.token,
+            session,
+            json: { reason: "mismatch" },
+          });
+          expect(cancelled.status).toBe(200);
+        }
+        const locked = await call(env.baseUrl, "/api/link", {
+          method: "POST",
+          token: env.token,
+          session,
+          json: { pkN: b64(new Uint8Array(32).fill(9)) },
+        });
+        expect(locked.status).toBe(429);
+        expect(locked.body?.error).toBe("link_locked");
+      });
+    });
+  });
+}

@@ -1,6 +1,6 @@
 /**
  * The two main-process interfaces the link handlers use. C3 implements them in
- * the real app (`keys-store.ts`, the sync-api client); tests use in-memory fakes.
+ * the real app (`keys-store.ts`, the sync server client); tests use in-memory fakes.
  * Nothing here crosses the bridge: only the public state does.
  */
 import type { LinkView } from "./device-link.js";

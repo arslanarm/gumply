@@ -118,7 +118,7 @@ export {
 } from "./objects.js";
 
 export { BIP39_ENGLISH_WORDS } from "./wordlist.js";
-export { detectX25519, assertX25519 } from "./platform.js";
+export { detectX25519, assertX25519, verifyEd25519 } from "./platform.js";
 export {
   toHex,
   fromHex,
