@@ -21,7 +21,13 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
       () => undefined,
     );
     return bridge.onState((next: SyncEvent) => {
-      if (next.kind === "vault") setStatus(next as VaultStatus);
+      if (next.kind === "vault") {
+        setStatus(next as VaultStatus);
+        return;
+      }
+      if ("phase" in next) {
+        setAvailable(next.phase !== "signed-out" && Boolean(next.accountId));
+      }
     });
   }, []);
 
