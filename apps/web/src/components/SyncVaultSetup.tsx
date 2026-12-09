@@ -31,13 +31,13 @@ export function SyncVaultSetup() {
   const flow = useRef(createVaultFlow((command, args) => syncCommand(command, args), root));
   useEffect(() => {
     const bridge = syncBridge();
-    void syncCommand<StoredNote[]>("sync.notes.list").then(setRecent, () => undefined);
+    void syncCommand<StoredNote[]>("sync.notes.list").then((list) => setRecent(list ?? []), () => undefined);
     void syncCommand<{ tooLarge?: string[] }>("sync.brake.review").then((current) => setTooLarge(current?.tooLarge ?? []), () => undefined);
     if (!bridge) return;
     return bridge.onState((next) => {
       if (next.kind === "vault") {
         if ("tooLarge" in next) setTooLarge((next.tooLarge as string[] | undefined) ?? []);
-        if ("notes" in next) void syncCommand<StoredNote[]>("sync.notes.list").then(setRecent, () => undefined);
+        if ("notes" in next) void syncCommand<StoredNote[]>("sync.notes.list").then((list) => setRecent(list ?? []), () => undefined);
       }
       if (next.kind === "vault" && "vaultId" in next && next.vaultId === selectedVault.current) {
         if ("state" in next && typeof next.state === "string") setVaultState(next.state);

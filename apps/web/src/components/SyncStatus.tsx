@@ -7,10 +7,12 @@ import { useT } from "../i18n/index.js";
 export function SyncStatus({ onOpen }: { onOpen: () => void }) {
   const t = useT();
   const [status, setStatus] = useState<VaultStatus | null>(null);
+  const [available, setAvailable] = useState(false);
 
   useEffect(() => {
     const bridge = syncBridge();
     if (!bridge) return;
+    setAvailable(true);
     void syncCommand<{ state?: string; vaultId?: string; lastSyncedAt?: string }>("sync.brake.review").then(
       (current) => setStatus({ state: current?.state, ...(current?.lastSyncedAt ? { lastSyncedAt: current.lastSyncedAt } : {}) }),
       () => undefined,
@@ -20,6 +22,7 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
     });
   }, []);
 
+  if (!available) return null;
   return (
     <button type="button" className="sync-status" data-testid="sync-status" onClick={onOpen}>
       {statusLabel(status, t)}
