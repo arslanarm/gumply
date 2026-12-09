@@ -57,7 +57,7 @@ export interface EngineHostDeps {
 }
 
 interface Lock {
-  running: Promise<void> | null;
+  running: Promise<{ retryAt?: string }> | null;
   again: boolean;
   stopped?: "closed" | "signed_out" | "refused";
 }
@@ -86,11 +86,13 @@ export class SyncEngineHost {
     return lock;
   }
 
-  /** Start one round; a trigger while a round runs asks for exactly one more. */
-  run(binding: Binding): Promise<void> {
+  /** Start one round; a trigger while a round runs asks for exactly one more.
+   * Resolves with the last round's wait deadline (§8.1) so the host's triggers
+   * can retry without a socket event. */
+  run(binding: Binding): Promise<{ retryAt?: string }> {
     const lock = this.lock(binding.vaultId);
-    if (lock.stopped) return Promise.resolve();
-    if (this.deps.isOpen && !this.deps.isOpen(binding.localFolder)) return Promise.resolve();
+    if (lock.stopped) return Promise.resolve({});
+    if (this.deps.isOpen && !this.deps.isOpen(binding.localFolder)) return Promise.resolve({});
     if (lock.running) {
       lock.again = true;
       return lock.running;
@@ -102,11 +104,13 @@ export class SyncEngineHost {
     return running;
   }
 
-  private async roundLoop(binding: Binding, lock: Lock): Promise<void> {
+  private async roundLoop(binding: Binding, lock: Lock): Promise<{ retryAt?: string }> {
+    let retryAt: string | undefined;
     do {
       lock.again = false;
-      await this.round(binding);
+      retryAt = (await this.round(binding))?.retryAt;
     } while (lock.again && !lock.stopped);
+    return retryAt ? { retryAt } : {};
   }
 
   private async paramsFor(binding: Binding): Promise<LoopParams> {
@@ -155,7 +159,7 @@ export class SyncEngineHost {
     };
   }
 
-  private async round(binding: Binding): Promise<void> {
+  private async round(binding: Binding): Promise<RoundOutcome | undefined> {
     const base: HostState = {
       bindingId: binding.bindingId,
       vaultId: binding.vaultId,
@@ -169,7 +173,7 @@ export class SyncEngineHost {
       this.publish({
         bindingId: binding.bindingId,
         vaultId: binding.vaultId,
-        state: outcome.pending ? "brake" : outcome.paused ? "paused" : "idle",
+        state: outcome.pending ? "brake" : outcome.paused ? "paused" : outcome.waiting ? "syncing" : "idle",
         lastSyncedAt: (this.deps.now?.() ?? new Date()).toISOString(),
         ...(freshNotes.length ? { notes: freshNotes.map((note) => ({ kind: "came-back" as const, key: note.key, fileId: note.fileId, path: note.path, device: note.device })) } : {}),
         ...(outcome.conflictCopies ? { conflictCopies: outcome.conflictCopies } : {}),
@@ -177,6 +181,7 @@ export class SyncEngineHost {
         ...(outcome.tooLarge ? { tooLarge: outcome.tooLarge } : {}),
         ...(outcome.pending ? { brake: (outcome.pending as { items: Array<{ fileId: string; path: string; action: string; device: string }> }).items } : {}),
       });
+      return outcome;
     } catch (error) {
       const status = error instanceof Error && "status" in error ? ((error as { status?: number }).status ?? 0) : 0;
       const rawCode = error instanceof Error && "code" in error ? String((error as { code?: unknown }).code) : "";
@@ -200,14 +205,18 @@ export class SyncEngineHost {
       if (status === 401) this.lock(binding.vaultId).stopped = "signed_out";
       else if (deviceRemoved) this.lock(binding.vaultId).stopped = "closed";
       else if (status === 403) this.lock(binding.vaultId).stopped = "refused";
+      return undefined;
     }
   }
 
   private async lockedAction(binding: Binding, action: () => Promise<void>): Promise<void> {
     const lock = this.lock(binding.vaultId);
     if (lock.stopped === "closed") return;
-    const previous = lock.running ?? Promise.resolve();
-    const run = previous.then(action);
+    const previous = lock.running ?? Promise.resolve<{ retryAt?: string }>({});
+    const run = previous.then(async () => {
+      await action();
+      return {};
+    });
     lock.running = run;
     try {
       await run;

@@ -280,6 +280,36 @@ describe("W2 watcher trigger", () => {
     }
   });
 
+  it("S-8 a waiting outcome schedules one round at retryAt without a socket event", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = fakeStore();
+      let runs = 0;
+      const triggers = startSyncTriggers({
+        root: () => "/vault",
+        vaultId: () => "v",
+        store,
+        run: async () => {
+          runs += 1;
+          return runs === 1 ? { retryAt: new Date(Date.now() + 120_000).toISOString() } : {};
+        },
+        baseUrl: () => "http://127.0.0.1:1",
+        getAccessToken: async () => null,
+        getDeviceSession: async () => "s",
+        log: () => undefined,
+        retryMs: 1_000_000,
+      });
+      store.emit("/vault/Note.md");
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(runs).toBe(1);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(runs).toBe(2);
+      triggers.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("falls back to the poll while the socket is down", async () => {
     const server = new WebSocketServer({ port: 0 });
     await new Promise<void>((resolve) => server.once("listening", () => resolve()));

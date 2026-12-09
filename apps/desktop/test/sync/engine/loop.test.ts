@@ -9,7 +9,7 @@ import { computeBlobId, decryptCommit } from "@gumply/sync-crypto";
 import { VaultStore } from "../../../../server/src/vault-store.js";
 import { startTestSyncServer, type TestSyncServer } from "../../../../../packages/sync-test-server/src/index.js";
 import { createHttpRemote, type Remote } from "../../../src/sync/engine/remote.js";
-import { assertCommitRevives, cameBackApplies, VaultSync } from "../../../src/sync/engine/loop.js";
+import { assertCommitRevives, cameBackApplies, PART_WAIT_CAP_MS, VaultSync } from "../../../src/sync/engine/loop.js";
 
 let server: TestSyncServer | null = null;
 let vaultId = "";
@@ -72,6 +72,40 @@ async function device(name: string, files: Record<string, string> = {}, wrapRemo
     ...overrides,
   };
   return { root, binding, store, remote: transport, sync: new VaultSync(params), restart: (overrides = {}) => new VaultSync({ ...params, ...overrides }) };
+}
+
+function manyPages(count: number): Record<string, string> {
+  const files: Record<string, string> = {};
+  for (let index = 0; index < count; index += 1) files[`n${index}.md`] = `page ${index}\n`;
+  return files;
+}
+
+function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+/** 8000 bytes per part splits a 60-page delete (move + meta put per page) into 3 parts. */
+const SPLIT_BYTES = 8300;
+
+/** Wrap A's transport so its first delete part is held until B has run. */
+function gatedRemote(hooks: { onFirstPart: () => void; release: Promise<void>; armed: () => boolean }): (base: Remote) => Remote {
+  let posts = 0;
+  return (base) => ({
+    ...base,
+    postCommit: async (...args: Parameters<Remote["postCommit"]>) => {
+      const result = await base.postCommit(...args);
+      if (hooks.armed()) {
+        posts += 1;
+        if (posts === 1) {
+          hooks.onFirstPart();
+          await hooks.release;
+        }
+      }
+      return result;
+    },
+  });
 }
 
 describe("E7 sync loop against the open test server", () => {
@@ -1142,5 +1176,288 @@ describe("E7 empty folders", () => {
     if (pending.pending) await a.sync.continuePending();
     await b.sync.run();
     expect(await readFile(join(b.root, "Empty/keep.md"), "utf8")).toBe("kept\n");
+  });
+});
+
+describe("§8.1 one incoming brake per split round", () => {
+  const headSeq = async (device: string): Promise<number> => {
+    const index = JSON.parse(await readFile(join(dir, device, "appdata", "index.json"), "utf8")) as { head?: { seq: number } };
+    return index.head?.seq ?? 0;
+  };
+  const trashCount = async (root: string, suffix = ".md"): Promise<number> =>
+    (await readdir(join(root, ".trash"), { recursive: true })).filter((name) => name.endsWith(suffix)).length;
+
+  it("S-1 a 3-part delete round gives B one brake with the full count", { timeout: 120_000 }, async () => {
+    const files = manyPages(60);
+    const a = await device("A", files);
+    const b = await device("B");
+    await a.sync.run();
+    await b.sync.run();
+    const before = await headSeq("B");
+    for (const name of Object.keys(files)) await rm(join(a.root, name));
+
+    // A's own 60 deletes trip the outgoing brake first; Continue uploads them.
+    const aPending = await a.sync.run();
+    expect((aPending.pending as { items: unknown[] } | undefined)?.items).toHaveLength(60);
+    const firstPart = deferred();
+    const release = deferred();
+    let armed = true;
+    const aSync = a.restart({
+      maxCommitBytes: SPLIT_BYTES,
+      remote: gatedRemote({ onFirstPart: () => firstPart.resolve(), release: release.promise, armed: () => armed })(a.remote),
+    });
+    const aRun = aSync.continuePending();
+    await firstPart.promise;
+    const waiting = await b.sync.run();
+    expect(waiting.waiting).toBeDefined();
+    expect(waiting.waiting?.n).toBe(3);
+    expect(waiting.pending).toBeUndefined();
+    expect(waiting.applied).toBe(0);
+    expect(await headSeq("B")).toBe(before);
+    armed = false;
+    release.resolve();
+    await aRun;
+
+    const braked = await b.sync.run();
+    expect((braked.pending as { items: unknown[] } | undefined)?.items).toHaveLength(60);
+    expect(braked.waiting).toBeUndefined();
+    await b.sync.continuePending();
+    expect(await trashCount(b.root)).toBe(60);
+  });
+
+  it("S-2 B pulls only after all 3 parts: one brake of 60, no wait", { timeout: 120_000 }, async () => {
+    const files = manyPages(60);
+    const a = await device("A", files);
+    const b = await device("B");
+    await a.sync.run();
+    await b.sync.run();
+    for (const name of Object.keys(files)) await rm(join(a.root, name));
+    const aPending = await a.sync.run();
+    expect((aPending.pending as { items: unknown[] } | undefined)?.items).toHaveLength(60);
+    await a.restart({ maxCommitBytes: SPLIT_BYTES }).continuePending();
+    const braked = await b.sync.run();
+    expect(braked.waiting).toBeUndefined();
+    expect((braked.pending as { items: unknown[] } | undefined)?.items).toHaveLength(60);
+  });
+
+  it("S-3 an interrupted sender waits, then falls back per part after 2 minutes", { timeout: 120_000 }, async () => {
+    const files = manyPages(60);
+    let clock = new Date("2026-12-08T04:30:05Z");
+    const a = await device("A", files);
+    const b = await device("B", {}, undefined, { now: () => clock });
+    await a.sync.run();
+    await b.sync.run();
+    for (const name of Object.keys(files)) await rm(join(a.root, name));
+    const aPending = await a.sync.run();
+    expect((aPending.pending as { items: unknown[] } | undefined)?.items).toHaveLength(60);
+    let stop = false;
+    let posts = 0;
+    const aSync = a.restart({
+      maxCommitBytes: SPLIT_BYTES,
+      shouldStop: () => stop,
+      remote: {
+        ...a.remote,
+        postCommit: async (...args: Parameters<Remote["postCommit"]>) => {
+          const result = await a.remote.postCommit(...args);
+          posts += 1;
+          if (posts === 2) stop = true;
+          return result;
+        },
+      },
+    });
+    const stopped = await aSync.continuePending();
+    expect(stopped.stopped).toBe(true);
+
+    const waiting = await b.sync.run();
+    expect(waiting.waiting).toBeDefined();
+    expect(waiting.waiting?.n).toBe(3);
+    expect(waiting.waiting?.partsSeen).toBe(2);
+    clock = new Date(clock.getTime() + 120_001);
+    const fallback = await b.sync.run();
+    expect(fallback.waiting).toBeUndefined();
+    expect((fallback.pending as { items: unknown[] } | undefined)?.items).toHaveLength(40);
+    await b.sync.continuePending();
+
+    const rest = await a.sync.run();
+    if (rest.pending) await a.sync.continuePending();
+    const last = await b.sync.run();
+    expect(last.waiting).toBeUndefined();
+    expect(await trashCount(b.root)).toBe(60);
+  });
+
+  it("S-4 a trailing commit closes the group: B runs at once with parts 1-2 plus the edit", { timeout: 120_000 }, async () => {
+    const files = manyPages(60);
+    let cClock = new Date("2026-12-08T04:30:05Z");
+    const a = await device("A", files);
+    const b = await device("B");
+    const c = await device("C", files, undefined, { now: () => cClock });
+    await a.sync.run();
+    await b.sync.run();
+    await c.sync.run();
+    for (const name of Object.keys(files)) await rm(join(a.root, name));
+    const aPending = await a.sync.run();
+    expect((aPending.pending as { items: unknown[] } | undefined)?.items).toHaveLength(60);
+    let stop = false;
+    let posts = 0;
+    const aSync = a.restart({
+      maxCommitBytes: SPLIT_BYTES,
+      shouldStop: () => stop,
+      remote: {
+        ...a.remote,
+        postCommit: async (...args: Parameters<Remote["postCommit"]>) => {
+          const result = await a.remote.postCommit(...args);
+          posts += 1;
+          if (posts === 2) stop = true;
+          return result;
+        },
+      },
+    });
+    expect((await aSync.continuePending()).stopped).toBe(true);
+    await writeFile(join(c.root, "n59.md"), "edited by C\n");
+    // C waits too; advancing its clock past the idle limit makes it fall back
+    // before it uploads the edit, so the edit lands after parts 1-2.
+    expect((await c.sync.run()).waiting).toBeDefined();
+    cClock = new Date(cClock.getTime() + 120_001);
+    const cFallback = await c.sync.run();
+    if (cFallback.pending) await c.sync.continuePending();
+    const braked = await b.sync.run();
+    expect(braked.waiting).toBeUndefined();
+    // 40 deletes from parts 1-2 plus C's replace of n59.
+    expect((braked.pending as { items: unknown[] } | undefined)?.items).toHaveLength(41);
+  });
+
+  it("S-5 a part group of new-file puts only never waits", { timeout: 120_000 }, async () => {
+    const a = await device("A", {});
+    const b = await device("B", {});
+    await a.sync.run();
+    await b.sync.run();
+    for (let index = 0; index < 9; index += 1) await writeFile(join(a.root, `new${index}.md`), `new ${index}\n`);
+    const firstPart = deferred();
+    const release = deferred();
+    const aRun = a.restart({
+      maxCommitBytes: 1300,
+      remote: gatedRemote({ onFirstPart: () => firstPart.resolve(), release: release.promise, armed: () => true })(a.remote),
+    }).run();
+    await firstPart.promise;
+    const first = await b.sync.run();
+    expect(first.waiting).toBeUndefined();
+    expect(first.applied).toBeGreaterThan(0);
+    release.resolve();
+    await aRun;
+    const rest = await b.sync.run();
+    expect(rest.waiting).toBeUndefined();
+    expect((await readdir(b.root)).filter((name) => name.startsWith("new")).length).toBe(9);
+  });
+
+  it("S-6 the 10-minute cap ends a steady stream of parts", { timeout: 120_000 }, async () => {
+    const files = manyPages(30);
+    let clock = new Date("2026-12-08T04:30:05Z");
+    const a = await device("A", files);
+    const b = await device("B", {}, undefined, { now: () => clock });
+    await a.sync.run();
+    await b.sync.run();
+    for (const name of Object.keys(files)) await rm(join(a.root, name));
+    const aPending = await a.sync.run();
+    expect((aPending.pending as { items: unknown[] } | undefined)?.items).toHaveLength(30);
+    const first = deferred();
+    const eighth = deferred();
+    const releaseFirst = deferred();
+    const releaseEighth = deferred();
+    let posts = 0;
+    const aSync = a.restart({
+      maxCommitBytes: 1300,
+      remote: {
+        ...a.remote,
+        postCommit: async (...args: Parameters<Remote["postCommit"]>) => {
+          const result = await a.remote.postCommit(...args);
+          posts += 1;
+          clock = new Date(clock.getTime() + 90_000);
+          if (posts === 1) {
+            first.resolve();
+            await releaseFirst.promise;
+          }
+          if (posts === 8) {
+            eighth.resolve();
+            await releaseEighth.promise;
+          }
+          return result;
+        },
+      },
+    });
+    const aRun = aSync.continuePending();
+    await first.promise;
+    const early = await b.sync.run();
+    expect(early.waiting).toBeDefined();
+    releaseFirst.resolve();
+    await eighth.promise;
+    const capped = await b.sync.run();
+    expect(capped.waiting).toBeUndefined();
+    const cappedItems = (capped.pending as { items: unknown[] } | undefined)?.items.length ?? capped.applied;
+    expect(cappedItems).toBeGreaterThan(0);
+    releaseEighth.resolve();
+    await aRun;
+  });
+
+  it("S-7 a local edit while waiting is not uploaded until the group ends", { timeout: 120_000 }, async () => {
+    const files = { ...manyPages(60), "keep.md": "original\n" };
+    const a = await device("A", files);
+    const b = await device("B");
+    await a.sync.run();
+    await b.sync.run();
+    for (const name of Object.keys(files)) if (name !== "keep.md") await rm(join(a.root, name));
+    const aPending = await a.sync.run();
+    expect((aPending.pending as { items: unknown[] } | undefined)?.items).toHaveLength(60);
+    const firstPart = deferred();
+    const release = deferred();
+    let armed = true;
+    const aSync = a.restart({
+      maxCommitBytes: SPLIT_BYTES,
+      remote: gatedRemote({ onFirstPart: () => firstPart.resolve(), release: release.promise, armed: () => armed })(a.remote),
+    });
+    const aRun = aSync.continuePending();
+    await firstPart.promise;
+    const before = await headSeq("B");
+    await writeFile(join(b.root, "keep.md"), "edited while waiting\n");
+    const whileWaiting = await b.sync.run();
+    expect(whileWaiting.waiting).toBeDefined();
+    expect(whileWaiting.applied).toBe(0);
+    expect(await headSeq("B")).toBe(before);
+    armed = false;
+    release.resolve();
+    await aRun;
+    const braked = await b.sync.run();
+    expect((braked.pending as { items: unknown[] } | undefined)?.items.length).toBeGreaterThanOrEqual(60);
+    await b.sync.continuePending();
+    await b.sync.run();
+    await a.sync.run();
+    expect(await readFile(join(a.root, "keep.md"), "utf8")).toBe("edited while waiting\n");
+  });
+
+  it("S-8b the waiting state survives a restart and the cap still holds", { timeout: 120_000 }, async () => {
+    const files = manyPages(60);
+    let clock = new Date("2026-12-08T04:30:05Z");
+    const a = await device("A", files);
+    const b = await device("B", {}, undefined, { now: () => clock });
+    await a.sync.run();
+    await b.sync.run();
+    for (const name of Object.keys(files)) await rm(join(a.root, name));
+    const aPending = await a.sync.run();
+    expect((aPending.pending as { items: unknown[] } | undefined)?.items).toHaveLength(60);
+    const firstPart = deferred();
+    const release = deferred();
+    let armed = true;
+    const aSync = a.restart({
+      maxCommitBytes: SPLIT_BYTES,
+      remote: gatedRemote({ onFirstPart: () => firstPart.resolve(), release: release.promise, armed: () => armed })(a.remote),
+    });
+    const aRun = aSync.continuePending();
+    await firstPart.promise;
+    expect((await b.sync.run()).waiting).toBeDefined();
+    clock = new Date(clock.getTime() + PART_WAIT_CAP_MS + 1);
+    const capped = await b.restart({ now: () => clock }).run();
+    expect(capped.waiting).toBeUndefined();
+    armed = false;
+    release.resolve();
+    await aRun;
   });
 });
