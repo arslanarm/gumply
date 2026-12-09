@@ -1,0 +1,31 @@
+/** Public entry of @gumply/sync-engine (Node platform; plan/web-app §8 B9). */
+import "./node-platform.js";
+
+export * from "./apply.js";
+export * from "./brake.js";
+export * from "./client.js";
+export * from "./commit.js";
+export * from "./conflict-copy.js";
+export * from "./decide.js";
+export * from "./folder-sync.js";
+export * from "./link-plan.js";
+export * from "./local-index.js";
+export * from "./log.js";
+export * from "./loop.js";
+export * from "./manifest.js";
+export * from "./merge-base.js";
+export * from "./merge-board.js";
+export * from "./merge-by-kind.js";
+export * from "./merge-ink.js";
+export * from "./merge-page.js";
+export * from "./merge-settings.js";
+export * from "./merge-support.js";
+export * from "./names.js";
+export * from "./onboarding.js";
+export * from "./outbox.js";
+export * from "./outgoing.js";
+export * from "./remote.js";
+export * from "./scan.js";
+export * from "./types.js";
+export * from "./vault-port.js";
+export { configurePlatform, platform, type EnginePlatform } from "./platform.js";

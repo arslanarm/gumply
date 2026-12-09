@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "types": ["node"],
+    "lib": ["ES2022", "DOM"],
+    "paths": {
+      "@gumply/sync-crypto": ["../sync-crypto/src/index.ts"],
+      "@gumply/core": ["../core/src/index.ts"]
+    }
+  },
+  "include": ["src"]
+}

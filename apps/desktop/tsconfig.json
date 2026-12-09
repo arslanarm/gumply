@@ -10,6 +10,9 @@
     "paths": {
       "@gumply/core": [
         "../../packages/core/src/index.ts"
+      ],
+      "@gumply/sync-engine": [
+        "../../packages/sync-engine/src/index.ts"
       ]
     },
     "lib": [

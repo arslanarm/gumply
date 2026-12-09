@@ -15,6 +15,10 @@ export default defineConfig({
         find: "@gumply/sync-crypto",
         replacement: fileURLToPath(new URL("./packages/sync-crypto/src/index.ts", import.meta.url)),
       },
+      {
+        find: "@gumply/sync-engine",
+        replacement: fileURLToPath(new URL("./packages/sync-engine/src/index.ts", import.meta.url)),
+      },
       // The markdown-it the editor ships (see apps/web/markdown-it-path.ts).
       markdownItAlias,
     ],

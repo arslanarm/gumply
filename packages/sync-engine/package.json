@@ -1,0 +1,27 @@
+{
+  "name": "@gumply/sync-engine",
+  "version": "1.1.0-rc.2",
+  "private": true,
+  "description": "The Gumply sync engine, extracted from the desktop main process behind platform ports (plan/web-app §8 B9).",
+  "license": "MIT",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./*": {
+      "types": "./src/*.ts",
+      "default": "./src/*.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@gumply/core": "*",
+    "@gumply/sync-crypto": "*"
+  }
+}

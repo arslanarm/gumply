@@ -52,6 +52,7 @@ await build({
   alias: {
     "@gumply/core": join(repo, "packages/core/src/index.ts"),
     "@gumply/sync-crypto": join(repo, "packages/sync-crypto/src/index.ts"),
+    "@gumply/sync-engine": join(repo, "packages/sync-engine/src/index.ts"),
   },
   // Bundled CommonJS dependencies may still call require().
   banner: { js: "import { createRequire as __gumplyRequire } from 'node:module'; const require = __gumplyRequire(import.meta.url);" },
