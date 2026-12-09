@@ -65,6 +65,8 @@ export interface SyncAuthOptions {
   callbackTimeoutMs?: number;
   /** Receives short event codes only. */
   log?: (code: string) => void;
+  /** L2: the OS keyring backend's name, logged once at sign-in (no secrets). */
+  storageBackend?: () => string;
 }
 
 export interface Discovery {
@@ -378,6 +380,7 @@ export class SyncAuth {
   private readonly now: () => number;
   private readonly callbackTimeoutMs: number;
   private readonly log: (code: string) => void;
+  private readonly storageBackend: (() => string) | undefined;
   private discovery: Discovery | null = null;
   private refreshInFlight: Promise<StoredSession> | null = null;
 
@@ -394,6 +397,7 @@ export class SyncAuth {
     this.now = options.now ?? Date.now;
     this.callbackTimeoutMs = options.callbackTimeoutMs ?? 5 * 60 * 1000;
     this.log = options.log ?? (() => undefined);
+    this.storageBackend = options.storageBackend;
   }
 
   private async endpoints(): Promise<Discovery> {
@@ -403,6 +407,7 @@ export class SyncAuth {
 
   /** Run the full Authorization Code + PKCE flow, persist the session, return the status. */
   async signIn(): Promise<SyncStatus> {
+    this.log(`storage backend ${this.storageBackend?.() ?? "unknown"}`);
     try {
       const discovery = await this.endpoints();
       const pkce = createPkce();

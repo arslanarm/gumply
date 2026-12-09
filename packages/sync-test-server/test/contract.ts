@@ -19,7 +19,24 @@ import { request as httpRequest } from "node:http";
 import { connect } from "node:net";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { encodeContainer } from "@gumply/sync-crypto";
+import {
+  encodeContainer,
+  accountPublicKeyFromPrivateKey,
+  computeEstablishmentProof,
+  importAccountPrivateKey,
+} from "@gumply/sync-crypto";
+
+/** A second (or third) account the sharing tests drive. */
+export interface ContractAccount {
+  accountId: string;
+  email: string;
+  /** A valid, allowlisted bearer for this account. */
+  token: string;
+  /** Raw X25519 account public key (base64), as the server holds it. */
+  publicKey: string;
+  /** PKCS#8 account private key (base64), so the contract can establish a device. */
+  privateKey: string;
+}
 
 export interface ContractEnv {
   baseUrl: string;
@@ -30,6 +47,19 @@ export interface ContractEnv {
   tokenThatFailsVerification: string;
   tokenForUnknownAccount: string;
   tokenForDisallowedAccount: string;
+  /** The primary account's key pair, for establishing an owner device. */
+  accountKeys: { publicKey: string; privateKey: string };
+  /** The primary account's email (shown as the inviter in invite views). */
+  accountEmail: string;
+  /** A second allowlisted account with a key and an email (invite/accept). */
+  secondAccount: ContractAccount;
+  /** An allowlisted account with an email but no account key (lookup → 404). */
+  keylessAccount: { accountId: string; email: string; token: string };
+  /** A not-allowlisted account's id and email (lookup and invite → 404). */
+  disallowedAccountId: string;
+  disallowedEmail: string;
+  /** An email that belongs to no account (lookup → 404). */
+  unknownEmail: string;
   close(): Promise<void>;
 }
 
@@ -92,32 +122,80 @@ async function call(
 }
 
 /** Register a device over HTTP, prove the Ed25519 auth key, and open a session. */
-async function openDevice(
-  env: ContractEnv,
+async function openDeviceAs(
+  baseUrl: string,
+  token: string,
+  accountId: string,
   name: string,
 ): Promise<{ deviceId: string; session: string }> {
   const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
   const authPublicKey = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
-  const registered = await call(env.baseUrl, "/api/devices", {
+  const registered = await call(baseUrl, "/api/devices", {
     method: "POST",
-    token: env.token,
+    token,
     json: { name, publicKey: b64(new Uint8Array(32).fill(7)), authPublicKey: b64(authPublicKey) },
   });
   expect(registered.status).toBe(201);
   const deviceId = registered.body!.id as string;
-  const challenged = await call(env.baseUrl, `/api/devices/${deviceId}/challenge`, { method: "POST", token: env.token });
+  const challenged = await call(baseUrl, `/api/devices/${deviceId}/challenge`, { method: "POST", token });
   expect(challenged.status).toBe(200);
   const challenge = challenged.body!.challenge as string;
   const signature = new Uint8Array(
-    await crypto.subtle.sign({ name: "Ed25519" }, pair.privateKey, deviceSessionMessage(challenge, env.accountId, deviceId)),
+    await crypto.subtle.sign({ name: "Ed25519" }, pair.privateKey, deviceSessionMessage(challenge, accountId, deviceId)),
   );
-  const opened = await call(env.baseUrl, `/api/devices/${deviceId}/session`, {
+  const opened = await call(baseUrl, `/api/devices/${deviceId}/session`, {
     method: "POST",
-    token: env.token,
+    token,
     json: { challenge, signature: b64(signature) },
   });
   expect(opened.status).toBe(200);
   return { deviceId, session: opened.body!.token as string };
+}
+
+async function openDevice(env: ContractEnv, name: string): Promise<{ deviceId: string; session: string }> {
+  return openDeviceAs(env.baseUrl, env.token, env.accountId, name);
+}
+
+const bytesOf = (value: string) => new Uint8Array(Buffer.from(value, "base64"));
+
+/** Prove the device holds the account private key (the "established device" gate). */
+async function establishDevice(
+  baseUrl: string,
+  token: string,
+  accountId: string,
+  privateKey: string,
+  deviceId: string,
+  session: string,
+): Promise<void> {
+  const challenge = await call(baseUrl, `/api/devices/${deviceId}/establish/challenge`, {
+    method: "POST",
+    token,
+    session,
+  });
+  expect(challenge.status).toBe(200);
+  const proof = await computeEstablishmentProof({
+    accountPrivateKey: await importAccountPrivateKey(bytesOf(privateKey)),
+    accountPublicKey: await accountPublicKeyFromPrivateKey(bytesOf(privateKey)),
+    serverPublicKey: bytesOf(challenge.body!.serverEphemeralPub as string),
+    accountId,
+    deviceId,
+    nonce: bytesOf(challenge.body!.nonce as string),
+    challengeId: challenge.body!.challengeId as string,
+  });
+  const proven = await call(baseUrl, `/api/devices/${deviceId}/establish/proof`, {
+    method: "POST",
+    token,
+    session,
+    json: { challengeId: challenge.body!.challengeId, response: b64(proof) },
+  });
+  expect(proven.status).toBe(200);
+}
+
+/** An established device for the primary (owner) account. */
+async function ownerDevice(env: ContractEnv): Promise<{ deviceId: string; session: string }> {
+  const device = await openDevice(env, "owner-device");
+  await establishDevice(env.baseUrl, env.token, env.accountId, env.accountKeys.privateKey, device.deviceId, device.session);
+  return device;
 }
 
 /**
@@ -629,6 +707,471 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         });
         expect(locked.status).toBe(429);
         expect(locked.body?.error).toBe("link_locked");
+      });
+    });
+
+    describe("membership API (M1)", () => {
+      const blob = (n: number) => b64(new Uint8Array([n]));
+
+      async function createVault(session: string): Promise<string> {
+        const created = await call(env.baseUrl, "/api/vaults", { method: "POST", token: env.token, session });
+        expect(created.status).toBe(201);
+        return created.body!.id as string;
+      }
+
+      async function invite(ownerSession: string, vaultId: string, accountId: string, role: "edit" | "read") {
+        return call(env.baseUrl, `/api/vaults/${vaultId}/invites`, {
+          method: "POST",
+          token: env.token,
+          session: ownerSession,
+          json: { accountId, role },
+        });
+      }
+
+      async function secondDevice() {
+        return openDeviceAs(env.baseUrl, env.secondAccount.token, env.secondAccount.accountId, "second-device");
+      }
+
+      it("M1-1 lookup gives the same 404 for unknown, not-allowlisted and keyless accounts", async () => {
+        const owner = await ownerDevice(env);
+        await createVault(owner.session);
+        const found = await call(
+          env.baseUrl,
+          `/api/accounts/lookup?email=${encodeURIComponent(env.secondAccount.email)}`,
+          { token: env.token, session: owner.session },
+        );
+        expect(found.status).toBe(200);
+        expect(found.body).toEqual({
+          accountId: env.secondAccount.accountId,
+          publicKey: env.secondAccount.publicKey,
+        });
+        for (const email of [env.unknownEmail, env.disallowedEmail, env.keylessAccount.email]) {
+          const miss = await call(env.baseUrl, `/api/accounts/lookup?email=${encodeURIComponent(email)}`, {
+            token: env.token,
+            session: owner.session,
+          });
+          expect(miss.status, email).toBe(404);
+          expect(miss.body).toEqual({ error: "account_not_found" });
+        }
+      });
+
+      it("M1-1b an invite to an unknown, not-allowlisted or keyless account gives the same 404 and leaves nothing", async () => {
+        const owner = await ownerDevice(env);
+        const vaultId = await createVault(owner.session);
+        for (const accountId of [crypto.randomUUID(), env.disallowedAccountId, env.keylessAccount.accountId]) {
+          const refused = await invite(owner.session, vaultId, accountId, "edit");
+          expect(refused.status, accountId).toBe(404);
+          expect(refused.body).toEqual({ error: "account_not_found" });
+        }
+        const members = await call(env.baseUrl, `/api/vaults/${vaultId}/members`, {
+          token: env.token,
+          session: owner.session,
+        });
+        expect((members.body?.members as Array<{ accountId: string }>).map((row) => row.accountId)).toEqual([
+          env.accountId,
+        ]);
+      });
+
+      it("M1-2 only the owner invites, writes another member's wrapping, changes roles and removes", async () => {
+        const owner = await ownerDevice(env);
+        const vaultId = await createVault(owner.session);
+        const invited = await invite(owner.session, vaultId, env.secondAccount.accountId, "edit");
+        expect(invited.status).toBe(201);
+        const inviteId = invited.body!.inviteId as string;
+        const b = await secondDevice();
+        const accepted = await call(env.baseUrl, `/api/invites/${inviteId}/accept`, {
+          method: "POST",
+          token: env.secondAccount.token,
+          session: b.session,
+        });
+        expect(accepted.status).toBe(200);
+
+        const ownerWrap = await call(env.baseUrl, `/api/vaults/${vaultId}/wrappings/1/${env.secondAccount.accountId}`, {
+          method: "PUT",
+          token: env.token,
+          session: owner.session,
+          json: { blob: blob(1) },
+        });
+        expect(ownerWrap.status).toBe(200);
+        const ownerPatch = await call(env.baseUrl, `/api/vaults/${vaultId}/members/${env.secondAccount.accountId}`, {
+          method: "PATCH",
+          token: env.token,
+          session: owner.session,
+          json: { role: "read" },
+        });
+        expect(ownerPatch.status).toBe(200);
+
+        const forbidden: Array<[string, string, unknown]> = [
+          ["POST", `/api/vaults/${vaultId}/invites`, { accountId: env.keylessAccount.accountId, role: "read" }],
+          ["PUT", `/api/vaults/${vaultId}/wrappings/1/${env.secondAccount.accountId}`, { blob: blob(2) }],
+          ["PATCH", `/api/vaults/${vaultId}/members/${env.secondAccount.accountId}`, { role: "edit" }],
+          ["DELETE", `/api/vaults/${vaultId}/members/${env.accountId}`, undefined],
+        ];
+        for (const [method, path, json] of forbidden) {
+          const refused = await call(env.baseUrl, path, {
+            method,
+            token: env.secondAccount.token,
+            session: b.session,
+            json,
+          });
+          expect(refused.status, `${method} ${path}`).toBe(403);
+          expect(refused.body?.error).toBe("vault_role_required");
+        }
+
+        const removed = await call(env.baseUrl, `/api/vaults/${vaultId}/members/${env.secondAccount.accountId}`, {
+          method: "DELETE",
+          token: env.token,
+          session: owner.session,
+        });
+        expect(removed.status).toBe(200);
+      });
+
+      it("M1-3 a pending member reads only its own wrappings", async () => {
+        const owner = await ownerDevice(env);
+        const vaultId = await createVault(owner.session);
+        const invited = await invite(owner.session, vaultId, env.secondAccount.accountId, "read");
+        expect(invited.status).toBe(201);
+        const wrap = await call(env.baseUrl, `/api/vaults/${vaultId}/wrappings/1/${env.secondAccount.accountId}`, {
+          method: "PUT",
+          token: env.token,
+          session: owner.session,
+          json: { blob: blob(7) },
+        });
+        expect(wrap.status).toBe(200);
+
+        const b = await secondDevice();
+        const own = await call(env.baseUrl, `/api/vaults/${vaultId}/wrappings/1`, {
+          token: env.secondAccount.token,
+          session: b.session,
+        });
+        expect(own.status).toBe(200);
+        expect(own.body).toEqual({ blob: blob(7) });
+
+        const refused: Array<[string, string]> = [
+          ["GET", `/api/vaults/${vaultId}`],
+          ["GET", `/api/vaults/${vaultId}/commits?after=0&limit=1`],
+          ["GET", `/api/vaults/${vaultId}/snapshots/latest`],
+          ["GET", `/api/vaults/${vaultId}/blobs/b${"a".repeat(43)}`],
+        ];
+        for (const [method, path] of refused) {
+          const response = await call(env.baseUrl, path, { method, token: env.secondAccount.token, session: b.session });
+          expect(response.status, `${method} ${path}`).toBe(404);
+          expect(response.body?.error).toBe("vault_not_found");
+        }
+        const pendingCommit = await call(env.baseUrl, `/api/vaults/${vaultId}/commits`, {
+          method: "POST",
+          token: env.secondAccount.token,
+          session: b.session,
+          json: { seq: 1, epoch: 1, clientCommitId: "pending-1", addsBlobs: [], frame: b64(frameFor(1)) },
+        });
+        expect(pendingCommit.status).toBe(404);
+        expect(pendingCommit.body?.error).toBe("vault_not_found");
+
+        const list = await call(env.baseUrl, "/api/vaults", { token: env.secondAccount.token, session: b.session });
+        expect(list.body?.vaults).toEqual([]);
+      });
+
+      it("M1-4a accepting turns the invite into an active membership", async () => {
+        const owner = await ownerDevice(env);
+        const vaultId = await createVault(owner.session);
+        const invited = await invite(owner.session, vaultId, env.secondAccount.accountId, "edit");
+        const inviteId = invited.body!.inviteId as string;
+        const b = await secondDevice();
+
+        const pending = await call(env.baseUrl, "/api/invites", { token: env.secondAccount.token, session: b.session });
+        const pendingRow = (pending.body?.invites as Array<{ id: string; inviterEmail: string | null }>).find(
+          (row) => row.id === inviteId,
+        );
+        expect(pendingRow?.inviterEmail).toBe(env.accountEmail);
+        const before = await call(env.baseUrl, "/api/vaults", { token: env.secondAccount.token, session: b.session });
+        expect(before.body?.vaults).toEqual([]);
+
+        const accepted = await call(env.baseUrl, `/api/invites/${inviteId}/accept`, {
+          method: "POST",
+          token: env.secondAccount.token,
+          session: b.session,
+        });
+        expect(accepted.status).toBe(200);
+        expect(accepted.body).toEqual({ vaultId, role: "edit" });
+        const after = await call(env.baseUrl, "/api/vaults", { token: env.secondAccount.token, session: b.session });
+        expect(after.body?.vaults).toEqual([{ id: vaultId, role: "edit", keyEpoch: 1 }]);
+      });
+
+      it("M1-4b declining deletes the invite and its wrappings", async () => {
+        const owner = await ownerDevice(env);
+        const vaultId = await createVault(owner.session);
+        const invited = await invite(owner.session, vaultId, env.secondAccount.accountId, "read");
+        const inviteId = invited.body!.inviteId as string;
+        await call(env.baseUrl, `/api/vaults/${vaultId}/wrappings/1/${env.secondAccount.accountId}`, {
+          method: "PUT",
+          token: env.token,
+          session: owner.session,
+          json: { blob: blob(3) },
+        });
+        const b = await secondDevice();
+        const declined = await call(env.baseUrl, `/api/invites/${inviteId}/decline`, {
+          method: "POST",
+          token: env.secondAccount.token,
+          session: b.session,
+        });
+        expect(declined.status).toBe(200);
+        const wrap = await call(env.baseUrl, `/api/vaults/${vaultId}/wrappings/1`, {
+          token: env.secondAccount.token,
+          session: b.session,
+        });
+        expect(wrap.status).toBe(404);
+        const invites = await call(env.baseUrl, "/api/invites", { token: env.secondAccount.token, session: b.session });
+        expect((invites.body?.invites as Array<{ id: string }>).map((row) => row.id)).not.toContain(inviteId);
+        const vaults = await call(env.baseUrl, "/api/vaults", { token: env.secondAccount.token, session: b.session });
+        expect((vaults.body?.vaults as Array<{ id: string }>).map((row) => row.id)).not.toContain(vaultId);
+      });
+
+      it("M1-4c the owner revoking an invite deletes the invite and its wrappings", async () => {
+        const owner = await ownerDevice(env);
+        const vaultId = await createVault(owner.session);
+        const invited = await invite(owner.session, vaultId, env.secondAccount.accountId, "edit");
+        const inviteId = invited.body!.inviteId as string;
+        await call(env.baseUrl, `/api/vaults/${vaultId}/wrappings/1/${env.secondAccount.accountId}`, {
+          method: "PUT",
+          token: env.token,
+          session: owner.session,
+          json: { blob: blob(4) },
+        });
+        const revoked = await call(env.baseUrl, `/api/vaults/${vaultId}/invites/${inviteId}`, {
+          method: "DELETE",
+          token: env.token,
+          session: owner.session,
+        });
+        expect(revoked.status).toBe(200);
+        const b = await secondDevice();
+        const wrap = await call(env.baseUrl, `/api/vaults/${vaultId}/wrappings/1`, {
+          token: env.secondAccount.token,
+          session: b.session,
+        });
+        expect(wrap.status).toBe(404);
+        const invites = await call(env.baseUrl, "/api/invites", { token: env.secondAccount.token, session: b.session });
+        expect((invites.body?.invites as Array<{ id: string }>).map((row) => row.id)).not.toContain(inviteId);
+      });
+
+      it("M1-5 a read member reads but cannot commit, snapshot or upload", async () => {
+        const owner = await ownerDevice(env);
+        const vaultId = await createVault(owner.session);
+        const invited = await invite(owner.session, vaultId, env.secondAccount.accountId, "read");
+        const inviteId = invited.body!.inviteId as string;
+        await call(env.baseUrl, `/api/vaults/${vaultId}/wrappings/1/${env.secondAccount.accountId}`, {
+          method: "PUT",
+          token: env.token,
+          session: owner.session,
+          json: { blob: blob(5) },
+        });
+        const b = await secondDevice();
+        await call(env.baseUrl, `/api/invites/${inviteId}/accept`, {
+          method: "POST",
+          token: env.secondAccount.token,
+          session: b.session,
+        });
+
+        const commit = await call(env.baseUrl, `/api/vaults/${vaultId}/commits`, {
+          method: "POST",
+          token: env.secondAccount.token,
+          session: b.session,
+          json: { seq: 1, epoch: 1, clientCommitId: "read-1", addsBlobs: [], frame: b64(frameFor(1)) },
+        });
+        expect(commit.status).toBe(403);
+        expect(commit.body?.error).toBe("vault_role_required");
+
+        const snapshot = await call(env.baseUrl, `/api/vaults/${vaultId}/snapshots/1`, {
+          method: "PUT",
+          token: env.secondAccount.token,
+          session: b.session,
+          json: { epoch: 1, liveBlobs: [], container: b64(containerFor(1)) },
+        });
+        expect(snapshot.status).toBe(403);
+        expect(snapshot.body?.error).toBe("vault_role_required");
+
+        const upload = await call(env.baseUrl, `/api/vaults/${vaultId}/blobs/b${"r".repeat(43)}`, {
+          method: "PUT",
+          token: env.secondAccount.token,
+          session: b.session,
+          headers: { "content-type": "application/octet-stream", "x-gumply-epoch": "1" },
+          raw: containerFor(1),
+        });
+        expect(upload.status).toBe(403);
+        expect(upload.body?.error).toBe("vault_role_required");
+
+        const reads = await call(env.baseUrl, `/api/vaults/${vaultId}/commits?after=0&limit=1`, {
+          token: env.secondAccount.token,
+          session: b.session,
+        });
+        expect(reads.status).toBe(200);
+        const vault = await call(env.baseUrl, `/api/vaults/${vaultId}`, {
+          token: env.secondAccount.token,
+          session: b.session,
+        });
+        expect(vault.status).toBe(200);
+        expect(vault.body).toEqual({ id: vaultId, role: "read", keyEpoch: 1 });
+      });
+
+      it("M1-6 removal closes the socket, deletes wrappings and keeps old commits' author", async () => {
+        const owner = await ownerDevice(env);
+        const vaultId = await createVault(owner.session);
+        const invited = await invite(owner.session, vaultId, env.secondAccount.accountId, "edit");
+        const inviteId = invited.body!.inviteId as string;
+        await call(env.baseUrl, `/api/vaults/${vaultId}/wrappings/1/${env.secondAccount.accountId}`, {
+          method: "PUT",
+          token: env.token,
+          session: owner.session,
+          json: { blob: blob(6) },
+        });
+        const b = await secondDevice();
+        await call(env.baseUrl, `/api/invites/${inviteId}/accept`, {
+          method: "POST",
+          token: env.secondAccount.token,
+          session: b.session,
+        });
+        const committed = await call(env.baseUrl, `/api/vaults/${vaultId}/commits`, {
+          method: "POST",
+          token: env.secondAccount.token,
+          session: b.session,
+          json: { seq: 1, epoch: 1, clientCommitId: "removed-commit", addsBlobs: [], frame: b64(frameFor(1)) },
+        });
+        expect(committed.status).toBe(201);
+
+        const client = wsConnect(`${env.baseUrl}/api/ws`, {
+          authorization: `Bearer ${env.secondAccount.token}`,
+          "x-gumply-device-session": b.session,
+        });
+        try {
+          await client.waitFor((message) => message.status === "ok");
+          const removed = await call(env.baseUrl, `/api/vaults/${vaultId}/members/${env.secondAccount.accountId}`, {
+            method: "DELETE",
+            token: env.token,
+            session: owner.session,
+          });
+          expect(removed.status).toBe(200);
+          expect(await client.waitClose()).toBe(4403);
+        } finally {
+          client.destroy();
+        }
+
+        const vault = await call(env.baseUrl, `/api/vaults/${vaultId}`, {
+          token: env.secondAccount.token,
+          session: b.session,
+        });
+        expect(vault.status).toBe(404);
+        const wrap = await call(env.baseUrl, `/api/vaults/${vaultId}/wrappings/1`, {
+          token: env.secondAccount.token,
+          session: b.session,
+        });
+        expect(wrap.status).toBe(404);
+
+        const log = await call(env.baseUrl, `/api/vaults/${vaultId}/commits?after=0&limit=10`, {
+          token: env.token,
+          session: owner.session,
+        });
+        expect(log.status).toBe(200);
+        const rows = log.body?.commits as Array<{ seq: number; author: { account: string; device: string } }>;
+        expect(rows.find((row) => row.seq === 1)?.author).toEqual({
+          account: env.secondAccount.accountId,
+          device: b.deviceId,
+        });
+      });
+
+      it("M1-6b a member leaving ends its own access", async () => {
+        const owner = await ownerDevice(env);
+        const vaultId = await createVault(owner.session);
+        const invited = await invite(owner.session, vaultId, env.secondAccount.accountId, "edit");
+        const inviteId = invited.body!.inviteId as string;
+        const b = await secondDevice();
+        await call(env.baseUrl, `/api/invites/${inviteId}/accept`, {
+          method: "POST",
+          token: env.secondAccount.token,
+          session: b.session,
+        });
+        const left = await call(env.baseUrl, `/api/vaults/${vaultId}/members/${env.secondAccount.accountId}`, {
+          method: "DELETE",
+          token: env.secondAccount.token,
+          session: b.session,
+        });
+        expect(left.status).toBe(200);
+        const vault = await call(env.baseUrl, `/api/vaults/${vaultId}`, {
+          token: env.secondAccount.token,
+          session: b.session,
+        });
+        expect(vault.status).toBe(404);
+      });
+
+      it("M1-7 rotate requires a wrapping for active and pending members", async () => {
+        const owner = await ownerDevice(env);
+        const vaultId = await createVault(owner.session);
+        await invite(owner.session, vaultId, env.secondAccount.accountId, "edit");
+
+        const incomplete = await call(env.baseUrl, `/api/vaults/${vaultId}/rotate`, {
+          method: "POST",
+          token: env.token,
+          session: owner.session,
+          json: {
+            from: 1,
+            wrappings: [{ member: env.accountId, blob: blob(11) }],
+          },
+        });
+        expect(incomplete.status).toBe(400);
+        expect(incomplete.body?.error).toBe("wrappings_incomplete");
+
+        const rotated = await call(env.baseUrl, `/api/vaults/${vaultId}/rotate`, {
+          method: "POST",
+          token: env.token,
+          session: owner.session,
+          json: {
+            from: 1,
+            wrappings: [
+              { member: env.accountId, blob: blob(11) },
+              { member: env.secondAccount.accountId, blob: blob(12) },
+            ],
+          },
+        });
+        expect(rotated.status).toBe(200);
+        expect(rotated.body).toEqual({ id: vaultId, keyEpoch: 2 });
+      });
+
+      it("M1-8 vault.updated reaches active members' devices and no pending one", async () => {
+        const owner = await ownerDevice(env);
+        const vaultId = await createVault(owner.session);
+        await invite(owner.session, vaultId, env.secondAccount.accountId, "read");
+
+        const pendingDevice = await openDeviceAs(
+          env.baseUrl,
+          env.secondAccount.token,
+          env.secondAccount.accountId,
+          "pending-device",
+        );
+        const ownerSocket = wsConnect(`${env.baseUrl}/api/ws`, {
+          authorization: `Bearer ${env.token}`,
+          "x-gumply-device-session": owner.session,
+        });
+        const pendingSocket = wsConnect(`${env.baseUrl}/api/ws`, {
+          authorization: `Bearer ${env.secondAccount.token}`,
+          "x-gumply-device-session": pendingDevice.session,
+        });
+        try {
+          await ownerSocket.waitFor((message) => message.status === "ok");
+          await pendingSocket.waitFor((message) => message.status === "ok");
+          const committed = await call(env.baseUrl, `/api/vaults/${vaultId}/commits`, {
+            method: "POST",
+            token: env.token,
+            session: owner.session,
+            json: { seq: 1, epoch: 1, clientCommitId: "active-only", addsBlobs: [], frame: b64(frameFor(1)) },
+          });
+          expect(committed.status).toBe(201);
+          const update = await ownerSocket.waitFor((message) => message.event === "vault.updated");
+          expect(update).toEqual({ event: "vault.updated", vault: vaultId, seq: 1 });
+          await expect(
+            pendingSocket.waitFor((message) => message.event === "vault.updated", 400),
+          ).rejects.toThrow();
+        } finally {
+          ownerSocket.destroy();
+          pendingSocket.destroy();
+        }
       });
     });
   });

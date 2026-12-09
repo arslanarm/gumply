@@ -134,12 +134,14 @@ export class SyncKeysStore {
   }
 
   private async saveNow(material: SyncKeyMaterial): Promise<void> {
-    if (!this.safeStorage.isEncryptionAvailable()) throw new Error("storage_unavailable: encryption is unavailable");
-    if ((this.options.platform ?? process.platform) === "linux") {
-      const backend = this.safeStorage.getSelectedStorageBackend?.();
-      if (!this.options.allowPlainText && (backend === "basic_text" || backend === "unknown")) {
-        throw new Error("storage_unavailable: no OS keyring (safeStorage fell back to basic_text)");
-      }
+    const available = this.safeStorage.isEncryptionAvailable();
+    const linux = (this.options.platform ?? process.platform) === "linux";
+    const backend = linux ? (this.safeStorage.getSelectedStorageBackend?.() ?? "unknown") : "os";
+    // L2: log which check failed, so a locked/absent wallet is distinguishable.
+    const refuse = !available || (linux && !this.options.allowPlainText && (backend === "basic_text" || backend === "unknown"));
+    if (refuse) {
+      this.log(`storage_unavailable: isEncryptionAvailable=${available} backend=${backend}`);
+      throw new Error(available ? "storage_unavailable: no OS keyring (safeStorage fell back to basic_text)" : "storage_unavailable: encryption is unavailable");
     }
     const data = this.safeStorage.encryptString(JSON.stringify(material)).toString("base64");
     await mkdir(dirname(this.filePath), { recursive: true });

@@ -22,6 +22,8 @@ import {
 } from "@gumply/sync-crypto";
 
 export type VaultRole = "read" | "edit" | "owner";
+export type MemberState = "active" | "pending";
+type InviteRole = "edit" | "read";
 type LinkStep = "started" | "committed" | "nonce" | "revealed" | "payload";
 type LinkOutcome = "linked" | "cancelled" | "mismatch" | "expired";
 
@@ -93,6 +95,8 @@ export interface TestSyncServer {
   ): string;
   setVaultEpoch(vaultId: string, epoch: number): void;
   putAccountPublic(accountId: string, publicKey: Uint8Array): void;
+  /** The account's email, for the sharing lookup (M1). */
+  setAccountEmail(accountId: string, email: string): void;
 
   // ---- diagnostics (the ported tests used to query the SQL schema) ----
   accounts(): string[];
@@ -206,6 +210,15 @@ interface Socket {
   on(event: string, listener: (...args: any[]) => void): void;
 }
 
+interface Invite {
+  id: string;
+  vaultId: string;
+  accountId: string;
+  role: InviteRole;
+  invitedBy: string;
+  createdAt: string;
+}
+
 interface State {
   accountId: string;
   auth?: AuthHooks;
@@ -229,8 +242,11 @@ interface State {
     }
   >;
   keys: Map<string, AccountKeys>;
+  emails: Map<string, string>;
   vaults: Map<string, Vault>;
   members: Map<string, Map<string, VaultRole>>;
+  memberStates: Map<string, Map<string, MemberState>>;
+  invites: Map<string, Invite>;
   wrappings: Map<string, Buffer>;
   commits: Map<string, CommitRow[]>;
   frameCounters: Map<string, number>;
@@ -259,8 +275,61 @@ function membersOf(state: State, vaultId: string): string[] {
   return [...(state.members.get(vaultId)?.keys() ?? [])].sort();
 }
 
+function activeMembersOf(state: State, vaultId: string): string[] {
+  const states = state.memberStates.get(vaultId);
+  return [...(state.members.get(vaultId)?.keys() ?? [])]
+    .filter((accountId) => states?.get(accountId) === "active")
+    .sort();
+}
+
+function memberStateOf(state: State, vaultId: string, accountId: string): MemberState | null {
+  return state.memberStates.get(vaultId)?.get(accountId) ?? null;
+}
+
 function roleOf(state: State, vaultId: string, accountId: string): VaultRole | null {
+  if (memberStateOf(state, vaultId, accountId) !== "active") return null;
   return state.members.get(vaultId)?.get(accountId) ?? null;
+}
+
+function setMember(state: State, vaultId: string, accountId: string, role: VaultRole, memberState: MemberState): void {
+  let roles = state.members.get(vaultId);
+  if (!roles) {
+    roles = new Map();
+    state.members.set(vaultId, roles);
+  }
+  roles.set(accountId, role);
+  let states = state.memberStates.get(vaultId);
+  if (!states) {
+    states = new Map();
+    state.memberStates.set(vaultId, states);
+  }
+  states.set(accountId, memberState);
+}
+
+function dropMember(state: State, vaultId: string, accountId: string): void {
+  state.members.get(vaultId)?.delete(accountId);
+  state.memberStates.get(vaultId)?.delete(accountId);
+  for (const [key] of [...state.wrappings]) {
+    if (key.startsWith(`${vaultId}:`) && key.endsWith(`:${accountId}`)) state.wrappings.delete(key);
+  }
+  for (const [id, invite] of [...state.invites]) {
+    if (invite.vaultId === vaultId && invite.accountId === accountId) state.invites.delete(id);
+  }
+}
+
+function ownsAnyVault(state: State, accountId: string): boolean {
+  for (const [vaultId, roles] of state.members) {
+    if (roles.get(accountId) === "owner" && memberStateOf(state, vaultId, accountId) === "active") return true;
+  }
+  return false;
+}
+
+function closeAccountSockets(state: State, accountId: string): void {
+  for (const socket of state.socketsByAccount.get(accountId) ?? []) {
+    safeWrite(socket, wsCloseFrame(4403));
+    socket.end?.();
+  }
+  state.socketsByAccount.delete(accountId);
 }
 
 function requireRole(state: State, vaultId: string, accountId: string, min: VaultRole): void {
@@ -781,6 +850,66 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
     }
   }
 
+  // ---- /api/accounts... (M1 lookup) ----
+  if (seg[0] === "accounts" && seg[1] === "lookup" && method === "GET") {
+    sessionDevice(state, req, accountId);
+    if (!ownsAnyVault(state, accountId)) throw new ApiError(403, "vault_role_required");
+    const email = url.searchParams.get("email");
+    if (!email || email.length > 320) throw new ApiError(400, "bad_request");
+    for (const candidate of state.accounts) {
+      const candidateEmail = state.emails.get(candidate);
+      if (!candidateEmail || candidateEmail.toLowerCase() !== email.toLowerCase()) continue;
+      const allowed = state.auth?.isAllowlisted ? await state.auth.isAllowlisted(candidate) : true;
+      const publicKey = keysFor(state, candidate).accountPublic;
+      if (allowed && publicKey) return json(res, 200, { accountId: candidate, publicKey: b64(publicKey) });
+    }
+    throw new ApiError(404, "account_not_found");
+  }
+
+  // ---- /api/invites... (M1) ----
+  if (seg[0] === "invites") {
+    if (seg.length === 1 && method === "GET") {
+      sessionDevice(state, req, accountId);
+      const invites = [...state.invites.values()]
+        .filter((invite) => invite.accountId === accountId)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+        .map((invite) => {
+          const publicKey = keysFor(state, invite.invitedBy).accountPublic;
+          return {
+            id: invite.id,
+            vaultId: invite.vaultId,
+            accountId: invite.accountId,
+            role: invite.role,
+            invitedBy: invite.invitedBy,
+            inviterEmail: state.emails.get(invite.invitedBy) ?? null,
+            inviterPublicKey: publicKey ? b64(publicKey) : null,
+            createdAt: invite.createdAt,
+          };
+        });
+      return json(res, 200, { invites });
+    }
+    const inviteId = seg[1] ?? "";
+    if (seg[2] === "accept" && method === "POST") {
+      sessionDevice(state, req, accountId);
+      const invite = state.invites.get(inviteId);
+      if (!invite || invite.accountId !== accountId) throw new ApiError(404, "invite_not_found");
+      state.memberStates.get(invite.vaultId)?.set(accountId, "active");
+      state.invites.delete(inviteId);
+      for (const member of activeMembersOf(state, invite.vaultId)) {
+        notify(state, member, { event: "vault.members", vault: invite.vaultId });
+      }
+      return json(res, 200, { vaultId: invite.vaultId, role: invite.role });
+    }
+    if (seg[2] === "decline" && method === "POST") {
+      sessionDevice(state, req, accountId);
+      const invite = state.invites.get(inviteId);
+      if (!invite || invite.accountId !== accountId) throw new ApiError(404, "invite_not_found");
+      dropMember(state, invite.vaultId, accountId);
+      notify(state, accountId, { event: "invite.revoked", inviteId });
+      return json(res, 200, { ok: true });
+    }
+  }
+
   // ---- /api/devices... ----
   if (seg[0] === "devices") {
     if (seg.length === 1) {
@@ -939,13 +1068,13 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
         sessionDevice(state, req, accountId);
         const id = randomUUID();
         state.vaults.set(id, { id, currentKeyEpoch: 1, headSeq: 0 });
-        state.members.set(id, new Map([[accountId, "owner"]]));
+        setMember(state, id, accountId, "owner", "active");
         state.commits.set(id, []);
         return json(res, 201, { id, role: "owner", keyEpoch: 1 });
       }
       if (method === "GET") {
         const vaults = [...state.vaults.values()]
-          .filter((vault) => state.members.get(vault.id)?.has(accountId))
+          .filter((vault) => memberStateOf(state, vault.id, accountId) === "active")
           .map((vault) => ({ id: vault.id, role: roleOf(state, vault.id, accountId), keyEpoch: vault.currentKeyEpoch }));
         return json(res, 200, { vaults });
       }
@@ -994,9 +1123,21 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
     if (seg[2] === "wrappings") {
       const epoch = Number(seg[3]);
       if (!Number.isInteger(epoch) || epoch < 1) throw new ApiError(400, "bad_request");
+      const member = seg[4];
+      if (member !== undefined && method === "PUT") {
+        // Owner writes another (active or pending) member's wrapping.
+        const deviceId = sessionDevice(state, req, accountId);
+        requireRole(state, vaultId, accountId, "owner");
+        if (!isEstablished(state, accountId, deviceId)) throw new ApiError(403, "device_not_established");
+        if (!memberStateOf(state, vaultId, member)) throw new ApiError(404, "member_not_found");
+        const body = await readJson(req);
+        state.wrappings.set(`${vaultId}:${epoch}:${member}`, base64Bytes(body.blob, 1, 4096, "wrapping"));
+        return json(res, 200, { ok: true });
+      }
       if (method === "GET") {
         sessionDevice(state, req, accountId);
-        requireRole(state, vaultId, accountId, "read");
+        // A pending invitee may read only its own wrapping; an active member needs 'read'.
+        if (!memberStateOf(state, vaultId, accountId)) throw new ApiError(404, "vault_not_found");
         const blob = state.wrappings.get(`${vaultId}:${epoch}:${accountId}`);
         return json(res, 200, { blob: blob ? b64(blob) : null });
       }
@@ -1028,7 +1169,7 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
           frame,
         });
         if (!result.repeated) {
-          for (const member of membersOf(state, vaultId)) {
+          for (const member of activeMembersOf(state, vaultId)) {
             notify(state, member, { event: "vault.updated", vault: vaultId, seq: result.seq });
           }
         }
@@ -1124,6 +1265,90 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
         return;
       }
     }
+    if (seg[2] === "invites") {
+      const inviteId = seg[3];
+      if (!inviteId && method === "POST") {
+        const deviceId = sessionDevice(state, req, accountId);
+        requireRole(state, vaultId, accountId, "owner");
+        if (!isEstablished(state, accountId, deviceId)) throw new ApiError(403, "device_not_established");
+        const body = await readJson(req);
+        if (typeof body.accountId !== "string" || body.accountId.length === 0) throw new ApiError(400, "bad_request");
+        if (body.role !== "edit" && body.role !== "read") throw new ApiError(400, "bad_request");
+        const invitee = body.accountId;
+        // Same predicate as lookup: allowlisted, with a key; one identical 404 otherwise.
+        const allowed = state.auth?.isAllowlisted ? await state.auth.isAllowlisted(invitee) : true;
+        if (!state.accounts.has(invitee) || !allowed || !keysFor(state, invitee).accountPublic) {
+          throw new ApiError(404, "account_not_found");
+        }
+        if (state.members.get(vaultId)?.has(invitee)) throw new ApiError(409, "already_member");
+        setMember(state, vaultId, invitee, body.role, "pending");
+        const id = randomUUID();
+        state.invites.set(id, {
+          id,
+          vaultId,
+          accountId: invitee,
+          role: body.role,
+          invitedBy: accountId,
+          createdAt: state.now().toISOString(),
+        });
+        notify(state, invitee, { event: "invite.created", inviteId: id });
+        return json(res, 201, { inviteId: id });
+      }
+      if (inviteId && method === "DELETE") {
+        sessionDevice(state, req, accountId);
+        requireRole(state, vaultId, accountId, "owner");
+        const invite = state.invites.get(inviteId);
+        if (!invite || invite.vaultId !== vaultId) throw new ApiError(404, "invite_not_found");
+        dropMember(state, vaultId, invite.accountId);
+        notify(state, invite.accountId, { event: "invite.revoked", inviteId });
+        return json(res, 200, { ok: true });
+      }
+    }
+    if (seg[2] === "members") {
+      const member = seg[3];
+      if (!member && method === "GET") {
+        sessionDevice(state, req, accountId);
+        requireRole(state, vaultId, accountId, "read");
+        const members = [...(state.members.get(vaultId)?.entries() ?? [])].map(([account, role]) => ({
+          accountId: account,
+          role,
+          state: memberStateOf(state, vaultId, account),
+          email: state.emails.get(account) ?? null,
+        }));
+        return json(res, 200, { members });
+      }
+      if (member && method === "PATCH") {
+        sessionDevice(state, req, accountId);
+        requireRole(state, vaultId, accountId, "owner");
+        const body = await readJson(req);
+        if (body.role !== "edit" && body.role !== "read") throw new ApiError(400, "bad_request");
+        if (state.members.get(vaultId)?.get(member) === undefined) throw new ApiError(404, "member_not_found");
+        if (state.members.get(vaultId)?.get(member) === "owner") throw new ApiError(404, "member_not_found");
+        if (memberStateOf(state, vaultId, member) !== "active") throw new ApiError(404, "member_not_found");
+        state.members.get(vaultId)!.set(member, body.role);
+        for (const m of activeMembersOf(state, vaultId)) notify(state, m, { event: "vault.members", vault: vaultId });
+        return json(res, 200, { ok: true });
+      }
+      if (member && method === "DELETE") {
+        sessionDevice(state, req, accountId);
+        const callerRole = roleOf(state, vaultId, accountId);
+        if (!callerRole) throw new ApiError(404, "vault_not_found");
+        if (callerRole === "owner") {
+          if (member === accountId) throw new ApiError(400, "owner_cannot_leave");
+        } else if (member !== accountId) {
+          throw new ApiError(403, "vault_role_required");
+        }
+        const targetRole = state.members.get(vaultId)?.get(member);
+        const targetState = memberStateOf(state, vaultId, member);
+        if (!targetRole || targetRole === "owner" || !targetState) throw new ApiError(404, "member_not_found");
+        const inviteId = [...state.invites.values()].find((i) => i.vaultId === vaultId && i.accountId === member)?.id ?? null;
+        dropMember(state, vaultId, member);
+        if (targetState === "pending" && inviteId) notify(state, member, { event: "invite.revoked", inviteId });
+        closeAccountSockets(state, member);
+        for (const m of activeMembersOf(state, vaultId)) notify(state, m, { event: "vault.members", vault: vaultId });
+        return json(res, 200, { ok: true });
+      }
+    }
   }
 
   // ---- /api/link... ----
@@ -1195,8 +1420,11 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
     deviceSessions: new Map(),
     deviceKeyChallenges: new Map(),
     keys: new Map(),
+    emails: new Map(),
     vaults: new Map(),
     members: new Map(),
+    memberStates: new Map(),
+    invites: new Map(),
     wrappings: new Map(),
     commits: new Map(),
     frameCounters: new Map(),
@@ -1332,7 +1560,7 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
     createVault(owner = accountId) {
       const id = randomUUID();
       state.vaults.set(id, { id, currentKeyEpoch: 1, headSeq: 0 });
-      state.members.set(id, new Map([[owner, "owner"]]));
+      setMember(state, id, owner, "owner", "active");
       state.commits.set(id, []);
       return id;
     },
@@ -1359,6 +1587,10 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
 
     putAccountPublic(owner, publicKey) {
       keysFor(state, owner).accountPublic = Buffer.from(publicKey);
+    },
+
+    setAccountEmail(owner, email) {
+      state.emails.set(owner, email);
     },
 
     accounts() {

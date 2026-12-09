@@ -51,6 +51,8 @@ export const DESKTOP_CLIENT_ID = "gumply-desktop";
 
 const ACCOUNTS: Record<string, { admin: boolean }> = {
   "account-ada": { admin: false },
+  "account-bob": { admin: false },
+  "account-carol": { admin: false },
   "account-admin": { admin: true },
   // A validly-signed token whose subject the API maps to no account.
   "account-ghost": { admin: false },
