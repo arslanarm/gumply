@@ -174,6 +174,14 @@ async function setupFirstDevice(window: Page): Promise<void> {
   await expect(window.getByTestId("sync-recovery")).toHaveCount(0);
 }
 
+async function resetVault(window: Page): Promise<void> {
+  await window.evaluate(async () => {
+    const pages = (await (await fetch("/api/pages")).json()) as Array<{ id: string }>;
+    for (const page of pages) await fetch(`/api/pages/${encodeURIComponent(page.id)}`, { method: "DELETE" });
+    await fetch("/api/trash", { method: "DELETE" });
+  });
+}
+
 async function turnOn(window: Page): Promise<void> {
   await window.getByTestId("sync-vault-start").click();
   await window.getByTestId("sync-vault-new").click();
@@ -231,6 +239,7 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
   await signIn(a.app);
   await openSync(a.window);
   await setupFirstDevice(a.window);
+  await resetVault(a.window);
   await turnOn(a.window);
   await a.window.locator(".sync-dialog .icon-button").click();
 
