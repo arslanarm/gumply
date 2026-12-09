@@ -227,11 +227,6 @@ async function titles(window: Page, path: string): Promise<string[]> {
   }, path);
 }
 
-async function deletePages(window: Page, ids: string[]): Promise<void> {
-  await window.evaluate(async (list) => {
-    for (const id of list) await fetch(`/api/pages/${encodeURIComponent(id)}`, { method: "DELETE" });
-  }, ids);
-}
 
 test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async () => {
   test.setTimeout(300_000);
@@ -282,7 +277,7 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
     }, editId);
     return page.includes("edited on A");
   }, { timeout: 120_000 }).toBe(true);
-  const ids = await createPages(a.window, 60, "Brake page");
+  await createPages(a.window, 60, "Brake page");
   await expect.poll(async () => {
     const pages = await titles(b.window, "/api/pages");
     return pages.filter((title) => title.startsWith("Brake page")).length;
@@ -293,7 +288,7 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
 
   // §8: every outgoing delete trips the brake on the device that made it.
   await expect(a.window.getByTestId("sync-brake")).toBeVisible({ timeout: 90_000 });
-  await expect(a.window.getByTestId("sync-brake")).toContainText("60");
+  await expect(a.window.getByTestId("sync-brake")).toContainText(/\b60\b/);
   await a.window.getByTestId("sync-brake-continue").click();
   for (let round = 0; round < 10; round += 1) {
     await a.window.waitForTimeout(500);
@@ -305,11 +300,16 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
   await expect(b.window.getByTestId("sync-brake")).toBeVisible({ timeout: 90_000 });
   await b.window.getByTestId("sync-brake-stop").click();
   await expect(b.window.getByTestId("sync-paused")).toBeVisible();
+  const held = await titles(b.window, "/api/pages");
+  expect(held.filter((title) => title.startsWith("Brake page")).length).toBeGreaterThanOrEqual(60);
   await b.window.getByTestId("sync-resume").click();
 
   // B may brake once per pulled part in phase 2; Continue until all 60 land.
   for (let round = 0; round < 10; round += 1) {
     await expect(b.window.getByTestId("sync-brake")).toBeVisible({ timeout: 90_000 });
+    const heading = await b.window.getByTestId("sync-brake").innerText();
+    const listed = Number(heading.match(/change (\d+) pages/)?.[1] ?? "0");
+    expect(listed).toBeLessThanOrEqual(60);
     await b.window.getByTestId("sync-brake-continue").click();
     await b.window.waitForTimeout(500);
     const trash = await titles(b.window, "/api/trash");

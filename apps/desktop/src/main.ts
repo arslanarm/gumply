@@ -934,7 +934,7 @@ function setUpSyncBridge(): void {
               if (!material) return;
               await keeper.ensure(material.accountId, Boolean(material.accountPublicKey && material.accountPrivatePkcs8));
               await runSyncHostForOpenVault();
-            })();
+            })().catch((error: unknown) => logLine(`sync-host: ${errorTag(error)}`));
           }
         },
       })
