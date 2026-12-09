@@ -3,7 +3,10 @@
  * The outbox is written before the first POST and retried with the same frame
  * and `clientCommitId`; snapshots compact the log.
  */
-import { computeBlobId, encryptBlob, encryptCommit, encryptSnapshot, frameHash } from "@gumply/sync-crypto";
+import { createReadStream } from "node:fs";
+import { open, stat } from "node:fs/promises";
+import { Readable } from "node:stream";
+import { CHUNK_BYTES, computeBlobId, createBlobIdHasher, encryptBlob, encryptBlobFrame, encryptCommit, encryptSnapshot, frameHash } from "@gumply/sync-crypto";
 import { EngineError, type Change, type CommitIntent, type CommitPlaintext, type Manifest } from "./types.js";
 import { buildCommit, addsBlobs, splitCommitChanges, plaintextBytes, MAX_COMMIT_PLAINTEXT_BYTES } from "./commit.js";
 import { encodeSnapshot, snapshotOf } from "./manifest.js";
@@ -12,6 +15,8 @@ import { newClientCommitId, saveOutbox, loadOutbox, clearOutbox, type OutboxEntr
 import type { Remote } from "./remote.js";
 
 export const MAX_BLOB_BYTES = 100 * 1024 * 1024;
+export const STREAM_BLOB_BYTES = 8 * 1024 * 1024;
+const FRAME_OVERHEAD = 33;
 export const SNAPSHOT_EVERY_COMMITS = 500;
 export const SNAPSHOT_EVERY_BYTES = 4 * 1024 * 1024;
 
@@ -28,6 +33,8 @@ export interface UploadRoundParams {
   changes: readonly Change[];
   outboxFile: string;
   readBlob(change: Extract<Change, { op: "put" }>): Promise<Uint8Array>;
+  /** Files above STREAM_BLOB_BYTES are read twice from disk and streamed. */
+  blobFile?(change: Extract<Change, { op: "put" }>): { path: string; size: number } | null;
   /** Folded manifest path -> file id; required so §6.3 cannot be skipped. */
   existingPaths: ReadonlyMap<string, string>;
   now?: () => Date;
@@ -38,7 +45,7 @@ export interface UploadRoundParams {
   log?: (event: string) => void;
   /** W-8: stop between upload commits; the outbox keeps the next one. */
   shouldStop?: () => boolean;
-  onProgress?: (done: number, total: number) => void;
+  onProgress?: (bytesDone: number, bytesTotal: number) => void;
 }
 
 export interface UploadRoundResult {
@@ -57,6 +64,8 @@ export interface UploadRoundResult {
   committedChanges: Change[];
   /** W-8: shouldStop fired between parts. */
   stopped?: boolean;
+  /** Files that changed while being read; they wait for the next round. */
+  changed: string[];
 }
 
 function codeOf(error: unknown): string | null {
@@ -73,6 +82,7 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
   const retries = params.retries ?? 3;
   const now = params.now ?? (() => new Date());
   const tooLarge: string[] = [];
+  const changed: string[] = [];
   let plaintextBytes = 0;
   const committedChanges: Change[] = [];
   let seq = params.seq;
@@ -128,16 +138,120 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
       // E7 re-pull and re-decide instead of building against a stale base.
       seq = pending.seq + 1;
       prev = await frameHash(frame);
-      return { seq, prev, commits: 0, uploadedBlobs: 0, tooLarge, renamed: [], drained: true, plaintextBytes, committedChanges };
+      return { seq, prev, commits: 0, uploadedBlobs: 0, tooLarge, renamed: [], drained: true, plaintextBytes, committedChanges, changed: [] };
     }
     // An older pending entry that is accepted now means the caller is ahead;
     // keep its seq/prev and never rewind them.
   }
 
+  const bytesTotal = params.changes.reduce((total, change) => total + (change.op === "put" ? change.size : 0), 0);
+  let bytesDone = 0;
+  params.onProgress?.(0, bytesTotal);
+  const progress = (change: Change) => {
+    bytesDone += change.op === "put" ? change.size : 0;
+    params.onProgress?.(bytesDone, bytesTotal);
+  };
+
+  const large = params.changes.filter((change) => change.op === "put" && change.size > STREAM_BLOB_BYTES);
+  const small = params.changes.filter((change) => change.op !== "put" || change.size <= STREAM_BLOB_BYTES);
+  if (large.length > 0 && small.length > 0) {
+    const first = await uploadRound({ ...params, changes: small, onProgress: undefined });
+    if (first.stopped || first.drained) return first;
+    if (params.shouldStop?.()) return { ...first, stopped: true };
+    const second = await uploadRound({ ...params, changes: large, seq: first.seq, prev: first.prev, onProgress: undefined });
+    for (const change of small) progress(change);
+    for (const change of large) progress(change);
+    return {
+      seq: second.seq,
+      prev: second.prev,
+      commits: first.commits + second.commits,
+      uploadedBlobs: first.uploadedBlobs + second.uploadedBlobs,
+      tooLarge: [...first.tooLarge, ...second.tooLarge],
+      renamed: [...first.renamed, ...second.renamed],
+      plaintextBytes: first.plaintextBytes + second.plaintextBytes,
+      committedChanges: [...first.committedChanges, ...second.committedChanges],
+      changed: [...first.changed, ...second.changed],
+      ...(second.stopped ? { stopped: true } : {}),
+      drained: second.drained ? true : undefined,
+    };
+  }
+
   const named = resolveNameClashes(params.changes, params.existingPaths, params.author.deviceName, now());
   const changes: Change[] = [];
 
-  const uploadOne = async (change: Extract<Change, { op: "put" }>, bytes: Uint8Array): Promise<Change> => {
+  const readChunks = async function* (path: string, size: number, chunkBytes: number) {
+    const handle = await open(path, "r");
+    try {
+      let offset = 0;
+      while (offset < size) {
+        const want = Math.min(chunkBytes, size - offset);
+        const buffer = Buffer.allocUnsafe(want);
+        const { bytesRead } = await handle.read(buffer, 0, want, offset);
+        if (bytesRead !== want) throw new EngineError("scan_changed");
+        offset += want;
+        yield new Uint8Array(buffer.subarray(0, bytesRead));
+      }
+    } finally {
+      await handle.close();
+    }
+  };
+
+  const uploadStreamed = async (change: Extract<Change, { op: "put" }>, file: { path: string; size: number }): Promise<Change> => {
+    if (!params.remote.putBlobStream) throw new EngineError("no_streams");
+    const count = Math.max(1, Math.ceil(file.size / CHUNK_BYTES));
+    const hasher = await createBlobIdHasher(params.vaultKey, params.vaultId);
+    let seen = 0;
+    for await (const chunk of readChunks(file.path, file.size, 1024 * 1024)) {
+      seen += chunk.length;
+      hasher.update(chunk);
+    }
+    if (seen !== file.size || hasher.digest() !== change.blobId) throw new EngineError("scan_changed");
+
+    let index = 0;
+    let secondSeen = 0;
+    const second = await createBlobIdHasher(params.vaultKey, params.vaultId);
+    const container = Readable.from(
+      (async function* () {
+        yield Buffer.from([1, (count >>> 24) & 255, (count >>> 16) & 255, (count >>> 8) & 255, count & 255]);
+        for await (const chunk of readChunks(file.path, file.size, CHUNK_BYTES)) {
+          secondSeen += chunk.length;
+          if (secondSeen > file.size) throw new EngineError("scan_changed");
+          second.update(chunk);
+          if (secondSeen === file.size) {
+            const current = await stat(file.path).catch(() => null);
+            if (!current || current.size !== file.size || second.digest() !== change.blobId) {
+              throw new EngineError("scan_changed");
+            }
+          }
+          const frame = await encryptBlobFrame({
+            vaultKey: params.vaultKey,
+            epoch: change.epoch,
+            vaultId: params.vaultId,
+            blobId: change.blobId,
+            index,
+            count,
+            plaintext: chunk,
+          });
+          index += 1;
+          yield Buffer.concat([Buffer.from([(frame.length >>> 24) & 255, (frame.length >>> 16) & 255, (frame.length >>> 8) & 255, frame.length & 255]), Buffer.from(frame)]);
+        }
+        if (secondSeen !== file.size) throw new EngineError("scan_changed");
+      })(),
+    );
+    const length = 5 + count * 4 + file.size + count * FRAME_OVERHEAD;
+    try {
+      await params.remote.putBlobStream(params.vaultId, change.blobId, change.epoch, container, length);
+    } catch (error) {
+      const cause = (error as { cause?: unknown }).cause;
+      if ((error as Error)?.message === "scan_changed" || (cause as Error)?.message === "scan_changed") {
+        throw new EngineError("scan_changed");
+      }
+      throw error;
+    }
+    return change;
+  };
+
+  const uploadOne = async (change: Extract<Change, { op: "put" }>, bytes: Uint8Array): Promise<Change | null> => {
     let current = change;
     if (await params.remote.headBlob(params.vaultId, current.blobId)) return current;
     if (current.epoch !== params.epoch) {
@@ -160,15 +274,48 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
       changes.push(change);
       continue;
     }
-    const bytes = await params.readBlob(change);
+    const file = change.size > STREAM_BLOB_BYTES && change.epoch === params.epoch ? params.blobFile?.(change) ?? null : null;
+    if (file && params.remote.putBlobStream) {
+      if (await params.remote.headBlob(params.vaultId, change.blobId)) {
+        changes.push(change);
+        progress(change);
+        continue;
+      }
+      try {
+        const uploaded = await uploadStreamed(change, file);
+        changes.push(uploaded);
+        progress(uploaded);
+      } catch (error) {
+        if (codeOf(error) === "scan_changed" || (error as Error)?.message === "scan_changed") {
+          changed.push(change.path);
+          continue;
+        }
+        throw error;
+      }
+      continue;
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = await params.readBlob(change);
+    } catch (error) {
+      if (codeOf(error) === "scan_changed" || (error as Error)?.message === "scan_changed") {
+        changed.push(change.path);
+        continue;
+      }
+      throw error;
+    }
     if (bytes.length > maxBlobBytes) {
       tooLarge.push(change.path);
       continue;
     }
-    changes.push(await uploadOne(change, bytes));
+    const uploaded = await uploadOne(change, bytes);
+    if (uploaded) {
+      changes.push(uploaded);
+      progress(uploaded);
+    }
   }
   if (changes.length === 0) {
-    return { seq, prev, commits: 0, uploadedBlobs: 0, tooLarge, renamed: named.renamed, plaintextBytes, committedChanges };
+    return { seq, prev, commits: 0, uploadedBlobs: 0, tooLarge, renamed: named.renamed, plaintextBytes, committedChanges, changed };
   }
 
   const parts = splitCommitChanges(changes, maxCommitBytes);
@@ -268,7 +415,7 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
     uploadedBlobs += entry.blobIds.length;
     plaintextBytes += plaintext.length;
   }
-  return { seq, prev, commits: committedParts, uploadedBlobs, tooLarge, renamed: named.renamed, plaintextBytes, committedChanges, ...(stopped ? { stopped: true } : {}) };
+  return { seq, prev, commits: committedParts, uploadedBlobs, tooLarge, renamed: named.renamed, plaintextBytes, committedChanges, changed, ...(stopped ? { stopped: true } : {}) };
 }
 
 export interface SnapshotParamsIn {

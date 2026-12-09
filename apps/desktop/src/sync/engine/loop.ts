@@ -72,6 +72,8 @@ export interface RoundOutcome {
   conflictCopies: string[];
   backups: string[];
   tooLarge: string[];
+  changed?: string[];
+  stopped?: boolean;
   uploaded: number;
   seq: number;
   longAbsent: boolean;
@@ -378,8 +380,8 @@ export class VaultSync {
 
   private async round(): Promise<RoundOutcome> {
     const state = await loadState(this.params.bindingDir);
-    if (state.status === "paused") return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], uploaded: 0, seq: (await loadIndex(indexFile(this.params.bindingDir))).head?.seq ?? 0, longAbsent: false, paused: true, drained: false };
-    if (state.status === "pending") return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], uploaded: 0, seq: (await loadIndex(indexFile(this.params.bindingDir))).head?.seq ?? 0, longAbsent: false, pending: state.pending, paused: false, drained: false };
+    if (state.status === "paused") return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], uploaded: 0, seq: (await loadIndex(indexFile(this.params.bindingDir))).head?.seq ?? 0, longAbsent: false, paused: true, drained: false, changed: [] };
+    if (state.status === "pending") return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], uploaded: 0, seq: (await loadIndex(indexFile(this.params.bindingDir))).head?.seq ?? 0, longAbsent: false, pending: state.pending, paused: false, drained: false, changed: [] };
     return this.execute();
   }
 
@@ -514,7 +516,7 @@ export class VaultSync {
       if (unreviewed) {
         state = { ...state, ...(pendingState(brakeRound, assessment) as SyncState) };
         await saveState(params.bindingDir, state);
-        return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: scan.tooLarge, uploaded: 0, seq: pulled.head?.seq ?? 0, longAbsent: pulled.longAbsent, pending: (state as { pending?: never }).pending, paused: false, drained: false };
+        return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: scan.tooLarge, uploaded: 0, seq: pulled.head?.seq ?? 0, longAbsent: pulled.longAbsent, pending: (state as { pending?: never }).pending, paused: false, drained: false, changed: [] };
       }
     }
 
@@ -835,6 +837,10 @@ export class VaultSync {
           intent: roundIntent,
           changes: named.changes,
           outboxFile: outboxFile(params.bindingDir),
+          blobFile: (change) => {
+            const item = outgoing.find((entry) => "fileId" in entry.change && entry.change.fileId === change.fileId);
+            return item?.file ? { path: join(params.root, item.file.path), size: item.file.size } : null;
+          },
           readBlob: async (change) => {
             const item = outgoing.find((entry) => "fileId" in entry.change && entry.change.fileId === change.fileId);
             if (item?.bytes) return item.bytes;
@@ -850,7 +856,7 @@ export class VaultSync {
           ...(params.maxCommitBytes ? { maxCommitBytes: params.maxCommitBytes } : {}),
           ...(params.onProgress ? { onProgress: params.onProgress } : {}),
         })
-      : { seq: pulled.head?.seq ?? 0, prev: pulled.head?.frameHash ?? null, commits: 0, uploadedBlobs: 0, tooLarge: [] as string[], renamed: [], plaintextBytes: 0, committedChanges: [] as Change[] };
+      : { seq: pulled.head?.seq ?? 0, prev: pulled.head?.frameHash ?? null, commits: 0, uploadedBlobs: 0, tooLarge: [] as string[], renamed: [], plaintextBytes: 0, committedChanges: [] as Change[], changed: [] as string[] };
 
     if (result.drained) return this.execute();
 
@@ -884,6 +890,11 @@ export class VaultSync {
       }
       if (item.change.op !== "put" || result.tooLarge.includes(item.change.path)) continue;
       if (result.stopped && !committedIds.has(item.change.fileId)) continue;
+      if (result.changed.includes(item.change.path)) {
+        // Keep the previous row untouched; the next scan sees the new bytes
+        // against the old base and uploads them under the same id.
+        continue;
+      }
       index = upsertRow(index, {
         fileId: item.change.fileId,
         path: item.change.path,
@@ -936,7 +947,7 @@ export class VaultSync {
     if (pulled.longAbsent) state.longAbsent = true;
     await saveState(params.bindingDir, state);
     if (!result.stopped) await clearBindingPending(params);
-    return { applied, notes, conflictCopies, backups, tooLarge: [...new Set([...scan.tooLarge, ...result.tooLarge])], uploaded: result.commits, seq: result.seq, longAbsent: pulled.longAbsent, paused: false, drained: false, ...(result.stopped ? { stopped: true } : {}) };
+    return { applied, notes, conflictCopies, backups, tooLarge: [...new Set([...scan.tooLarge, ...result.tooLarge])], uploaded: result.commits, seq: result.seq, longAbsent: pulled.longAbsent, paused: false, drained: false, changed: result.changed, ...(result.stopped ? { stopped: true } : {}) };
   }
 }
 
@@ -956,8 +967,16 @@ function localFileNeedsUpload(actions: ReturnType<typeof decide>): boolean {
 }
 
 async function putChange(params: LoopParams, file: ScannedFile, fileId: string, base: string | null): Promise<Extract<Change, { op: "put" }>> {
-  const bytes = await bytesOf(params, file);
-  if (bytes === null) throw new EngineError("scan_changed");
+  let blobId: string;
+  if (file.bytes) {
+    blobId = await computeBlobId(params.vaultKey, params.vaultId, file.bytes);
+  } else {
+    const { createBlobIdHasher } = await import("@gumply/sync-crypto");
+    const { createReadStream } = await import("node:fs");
+    const hasher = await createBlobIdHasher(params.vaultKey, params.vaultId);
+    for await (const chunk of createReadStream(join(params.root, file.path))) hasher.update(chunk as Uint8Array);
+    blobId = hasher.digest();
+  }
   return {
     op: "put",
     fileId,
@@ -965,7 +984,7 @@ async function putChange(params: LoopParams, file: ScannedFile, fileId: string, 
     kind: file.kind,
     hash: file.hash,
     size: file.size,
-    blobId: await computeBlobId(params.vaultKey, params.vaultId, bytes),
+    blobId,
     epoch: params.epoch,
     base,
   };
