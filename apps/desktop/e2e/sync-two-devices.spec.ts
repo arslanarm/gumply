@@ -304,18 +304,11 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
   expect(held.filter((title) => title.startsWith("Brake page")).length).toBeGreaterThanOrEqual(60);
   await b.window.getByTestId("sync-resume").click();
 
-  // B may brake once per pulled part in phase 2; Continue until all 60 land.
-  for (let round = 0; round < 10; round += 1) {
-    await expect(b.window.getByTestId("sync-brake")).toBeVisible({ timeout: 90_000 });
-    const heading = await b.window.getByTestId("sync-brake").innerText();
-    const match = heading.match(/change (\d+) pages/);
-    expect(match).not.toBeNull();
-    expect(Number(match![1])).toBeLessThanOrEqual(60);
-    await b.window.getByTestId("sync-brake-continue").click();
-    await b.window.waitForTimeout(500);
-    const trash = await titles(b.window, "/api/trash");
-    if (new Set(trash.filter((title) => title.startsWith("Brake page"))).size >= 60) break;
-  }
+  // §8.1: B waits for every part of the split round, then shows one brake
+  // with the full count. Continue once and all 60 land in Trash.
+  await expect(b.window.getByTestId("sync-brake")).toBeVisible({ timeout: 90_000 });
+  await expect(b.window.getByTestId("sync-brake")).toContainText(/\b60\b/);
+  await b.window.getByTestId("sync-brake-continue").click();
   await expect.poll(async () => {
     const trash = await titles(b.window, "/api/trash");
     return new Set(trash.filter((title) => title.startsWith("Brake page"))).size;

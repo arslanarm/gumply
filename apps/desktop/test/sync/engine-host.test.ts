@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createEngineHost, SyncEngineHost } from "../../src/sync/engine-host.js";
 import { SyncSetup } from "../../src/sync/setup.js";
 import { SyncKeysStore } from "../../src/sync/keys-store.js";
@@ -406,6 +406,35 @@ describe("W1: engine host", () => {
       expect(event).not.toContain(keyB64);
       expect(event).not.toContain("test-access-token");
       expect(event).not.toMatch(/vaultKey|accessToken|devicePrivate|pkcs8|wrapped/i);
+    }
+  });
+
+  it("S-8 a Continue that ends in waiting schedules one round at retryAt", async () => {
+    vi.useFakeTimers();
+    try {
+      let rounds = 0;
+      const waiting = { device: "d", firstSeq: 1, n: 3, partsSeen: 1, firstSeenAt: new Date(Date.now()).toISOString(), lastPartAt: new Date(Date.now()).toISOString() };
+      const retryAt = new Date(Date.now() + 120_000).toISOString();
+      const { host: engine } = host({
+        runRound: async () => { rounds += 1; return outcome(); },
+        syncFor: () => ({
+          run: async () => outcome(),
+          stop: async () => undefined,
+          resume: async () => undefined,
+          continuePending: async () => outcome({ waiting, retryAt }),
+        }),
+      });
+      await engine.continueBrake(binding);
+      expect(rounds).toBe(0);
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(rounds).toBe(0);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(rounds).toBe(1);
+      // exactly one round follows, not a repeating timer
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(rounds).toBe(1);
+    } finally {
+      vi.useRealTimers();
     }
   });
 

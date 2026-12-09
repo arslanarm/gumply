@@ -8,7 +8,7 @@ export interface SyncTriggerDeps {
   appliedSeq?: () => Promise<number>;
   onAuthError?: (error: "signed_out" | "not_allowlisted" | "device_removed") => void;
   store: { onExternalActivity(listener: (path: string) => void): () => void };
-  run: () => Promise<void>;
+  run: () => Promise<{ retryAt?: string } | void>;
   baseUrl: () => string;
   getAccessToken: () => Promise<string | null>;
   getDeviceSession: (force?: boolean) => Promise<string>;

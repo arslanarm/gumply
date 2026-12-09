@@ -33,11 +33,22 @@ import { scanVault, type ScannedFile, type ScanCacheEntry } from "./scan.js";
 import type { Remote } from "./remote.js";
 import type { VaultStore } from "../../../../server/src/vault-store.js";
 
+/** A split-round part group the receiver has seen but not yet applied (§8.1). */
+export interface WaitingState {
+  device: string;
+  firstSeq: number;
+  n: number;
+  partsSeen: number;
+  firstSeenAt: string;
+  lastPartAt: string;
+}
+
 export interface SyncState {
   v: 1;
   status: "running" | "paused" | "pending";
   pending?: ReturnType<typeof pendingState> extends { pending: infer P } ? P : never;
   longAbsent?: boolean;
+  waiting?: WaitingState;
   commitsSinceSnapshot: number;
   commitBytesSinceSnapshot: number;
 }
@@ -83,7 +94,15 @@ export interface RoundOutcome {
   pending?: BrakeState extends { status: "pending"; pending: infer P } ? P : never;
   paused: boolean;
   drained: boolean;
+  /** S-1/S-3: the round deferred its brake until an open split-round group ends. */
+  waiting?: WaitingState;
+  /** When the host should retry a waiting round (the earlier wait deadline). */
+  retryAt?: string;
 }
+
+/** Wait limits for an open part group (§8.1 rule 3c/3d), on the receiver's clock. */
+export const PART_WAIT_IDLE_MS = 2 * 60 * 1000;
+export const PART_WAIT_CAP_MS = 10 * 60 * 1000;
 
 const emptyState = (): SyncState => ({ v: 1, status: "running", commitsSinceSnapshot: 0, commitBytesSinceSnapshot: 0 });
 
@@ -125,6 +144,7 @@ export async function loadState(bindingDir: string): Promise<SyncState> {
       status: raw.status as SyncState["status"],
       ...(raw.pending ? { pending: raw.pending } : {}),
       ...(raw.longAbsent ? { longAbsent: true } : {}),
+      ...(raw.waiting && typeof raw.waiting === "object" ? { waiting: raw.waiting } : {}),
       commitsSinceSnapshot: Number(raw.commitsSinceSnapshot ?? 0),
       commitBytesSinceSnapshot: Number(raw.commitBytesSinceSnapshot ?? 0),
     };
@@ -338,6 +358,59 @@ function intentOf(commits: readonly CommitPlaintext[]): CommitIntent {
   return { kind: "edit" };
 }
 
+/**
+ * §8.1 rule 1: the open part group at the tail of a pull. A group is open only
+ * when it starts at part 1 within this pull and ends before part n; a run that
+ * starts above 1 is a final per-part fallback and is never deferred.
+ */
+export interface OpenPartGroup {
+  device: string;
+  firstSeq: number;
+  n: number;
+  partsSeen: number;
+  commits: CommitPlaintext[];
+}
+
+export function openPartGroup(commits: readonly CommitPlaintext[], headSeq: number): OpenPartGroup | null {
+  if (commits.length === 0) return null;
+  const last = commits[commits.length - 1]!;
+  const part = last.intent.part;
+  if (!part || part[0] >= part[1]) return null;
+  const n = part[1];
+  const device = last.author.device;
+  let index = commits.length - 1;
+  let expected = part[0];
+  while (index >= 0) {
+    const commit = commits[index]!;
+    const current = commit.intent.part;
+    if (!current || current[0] !== expected || current[1] !== n || commit.author.device !== device) return null;
+    if (expected === 1) break;
+    expected -= 1;
+    index -= 1;
+  }
+  if (index < 0) return null;
+  const partsSeen = commits.length - index;
+  return { device, firstSeq: headSeq - partsSeen + 1, n, partsSeen, commits: commits.slice(index) };
+}
+
+/** §8.1 rule 2: the group counts as a brake only if §8 would count at least one item. */
+function groupCountedItems(
+  group: OpenPartGroup,
+  localFileIds: readonly string[],
+  syncedFiles: number,
+  pathOf: (fileId: string) => string | undefined,
+): number {
+  const round: BrakeRound = {
+    intent: intentOf(group.commits).kind,
+    commits: group.commits.map((commit) => ({ intent: commit.intent.kind, author: { deviceName: commit.author.deviceName }, changes: commit.changes })),
+    localFileIds,
+    outgoing: [],
+    syncedFiles,
+    pathOf,
+  };
+  return assessRound(round).items.length;
+}
+
 async function pull(params: LoopParams, index: LocalIndexData, state: SyncState): Promise<{ manifest: Manifest; commits: CommitPlaintext[]; head: StoredHead | null; longAbsent: boolean }> {
   const after = index.head?.seq ?? 0;
   try {
@@ -526,6 +599,7 @@ export class VaultSync {
     let index = await loadIndex(indexFile(params.bindingDir));
     let state = await loadState(params.bindingDir);
     const pulled = await pull(params, index, state);
+    const baseHeadSeq = index.head?.seq ?? 0;
     if (pulled.head) index = setHead(index, pulled.head);
     const manifest = pulled.manifest;
     const revives = new Map<string, { oldId: string; device: string }>();
@@ -568,6 +642,34 @@ export class VaultSync {
       const match = index.rows.find((row) => !localById.has(row.fileId) && row.base === file.hash);
       if (match) localById.set(match.fileId, { file, row: match });
       else localById.set(newFileId(), { file });
+    }
+
+    // §8.1: defer the brake while a pull ends in an open part group that holds
+    // items §8 counts. Nothing is applied or uploaded and the head is not saved,
+    // so the next pull sees the whole group and brakes once with its full count.
+    if (!pulled.longAbsent) {
+      const group = openPartGroup(pulled.commits, pulled.head?.seq ?? baseHeadSeq);
+      const counted = group
+        ? groupCountedItems(group, [...localById.keys()], Math.max(manifest.files.size, scanned.length), (fileId) => rowById.get(fileId)?.path ?? manifest.files.get(fileId)?.path)
+        : 0;
+      if (group && counted > 0) {
+        const at = now();
+        const previous = state.waiting;
+        const same = !!previous && previous.device === group.device && previous.firstSeq === group.firstSeq && previous.n === group.n;
+        const firstSeenAt = same ? previous!.firstSeenAt : at.toISOString();
+        const lastPartAt = same && group.partsSeen > previous!.partsSeen ? at.toISOString() : same ? previous!.lastPartAt : at.toISOString();
+        const idleAt = Date.parse(lastPartAt) + PART_WAIT_IDLE_MS;
+        const capAt = Date.parse(firstSeenAt) + PART_WAIT_CAP_MS;
+        if (at.getTime() < idleAt && at.getTime() < capAt) {
+          const waiting: WaitingState = { device: group.device, firstSeq: group.firstSeq, n: group.n, partsSeen: group.partsSeen, firstSeenAt, lastPartAt };
+          // A Continue can end in a wait; drop the pending brake it carried so
+          // state.json is wholly running (the next round re-brakes in full).
+          state = { ...state, status: "running", waiting } as SyncState;
+          delete (state as { pending?: unknown }).pending;
+          await saveState(params.bindingDir, state);
+          return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: scan.tooLarge, uploaded: 0, seq: baseHeadSeq, longAbsent: false, paused: false, drained: false, changed: [], waiting, retryAt: new Date(Math.min(idleAt, capAt)).toISOString() };
+        }
+      }
     }
     const ids = new Set<string>([...index.rows.map((row) => row.fileId), ...manifest.files.keys(), ...localById.keys()]);
     const decisions = new Map<string, ReturnType<typeof decide>>();
@@ -1109,6 +1211,8 @@ export class VaultSync {
     });
     state = { ...state, status: "running", commitsSinceSnapshot: wroteSnapshot ? 0 : commitsSince, commitBytesSinceSnapshot: wroteSnapshot ? 0 : bytesSince, longAbsent: pulled.longAbsent };
     if (pulled.longAbsent) state.longAbsent = true;
+    // The group is applied (or gone); a later group is judged on its own.
+    delete (state as { waiting?: WaitingState }).waiting;
     await saveState(params.bindingDir, state);
     if (!result.stopped) await clearBindingPending(params);
     return { applied, notes, conflictCopies, backups, tooLarge: [...new Set([...scan.tooLarge, ...result.tooLarge])], uploaded: result.commits, seq: result.seq, longAbsent: pulled.longAbsent, paused: false, drained: false, changed: result.changed, ...(result.stopped ? { stopped: true } : {}) };
