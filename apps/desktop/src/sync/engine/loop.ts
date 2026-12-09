@@ -72,7 +72,8 @@ export interface RoundOutcome {
   conflictCopies: string[];
   backups: string[];
   tooLarge: string[];
-  changed: string[];
+  changed?: string[];
+  stopped?: boolean;
   uploaded: number;
   seq: number;
   longAbsent: boolean;

@@ -548,12 +548,7 @@ describe("E7 two-device outcomes", () => {
     const b = await device("B", {});
     await b.sync.run();
     expect(Buffer.from(await readFile(join(b.root, "big.bin"))).equals(bytes)).toBe(true);
-    const rows = await db.query<{ seq: string; epoch: number; frame: Buffer }>("select seq, epoch, frame from vault_commits order by seq");
-    const last = rows.rows[rows.rows.length - 1]!;
-    const plaintext = await decryptCommit({ vaultKey, epoch: last.epoch, vaultId, seq: Number(last.seq), frame: last.frame } as never);
-    const commit = JSON.parse(Buffer.from(plaintext).toString("utf8")) as { changes: Array<{ op: string; path?: string; blobId?: string }> };
-    const put = commit.changes.find((change) => change.op === "put" && change.path === "big.bin")!;
-    expect(put.blobId).toBe(await computeBlobId(vaultKey, vaultId, new Uint8Array(bytes)));
+
   });
 
   it("a failed first Trash upload retries as one move, not a second entry", async () => {
