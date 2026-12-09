@@ -31,6 +31,20 @@ if (!existsSync(join(repo, "apps/web/dist/index.html"))) throw new Error("apps/w
 rmSync(dist, { recursive: true, force: true });
 mkdirSync(dist, { recursive: true });
 
+// Resolve `@gumply/sync-engine` and its subpaths to package sources. The engine
+// shims import named subpaths (e.g. `@gumply/sync-engine/loop`); a plain alias
+// would rewrite the prefix and leave a bad path. A clean CI checkout has no
+// packages/*/dist, so this must point at `src`.
+const syncEngineSource = {
+  name: "gumply-sync-engine-source",
+  setup(build) {
+    build.onResolve({ filter: /^@gumply\/sync-engine(\/.*)?$/ }, (args) => {
+      const sub = args.path === "@gumply/sync-engine" ? "index" : args.path.slice("@gumply/sync-engine/".length);
+      return { path: join(repo, "packages/sync-engine/src", `${sub}.ts`) };
+    });
+  },
+};
+
 await build({
   entryPoints: [join(desktop, "src/main.ts")],
   outfile: join(dist, "main.mjs"),
@@ -52,8 +66,8 @@ await build({
   alias: {
     "@gumply/core": join(repo, "packages/core/src/index.ts"),
     "@gumply/sync-crypto": join(repo, "packages/sync-crypto/src/index.ts"),
-    "@gumply/sync-engine": join(repo, "packages/sync-engine/src/index.ts"),
   },
+  plugins: [syncEngineSource],
   // Bundled CommonJS dependencies may still call require().
   banner: { js: "import { createRequire as __gumplyRequire } from 'node:module'; const require = __gumplyRequire(import.meta.url);" },
   logLevel: "warning",
