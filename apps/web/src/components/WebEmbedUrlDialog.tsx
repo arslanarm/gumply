@@ -6,11 +6,11 @@ import { useModal } from "../lib/modal.js";
 
 export function WebEmbedUrlDialog({
   onDone,
-  returnFocusOnSubmit = false,
+  skipFocusReturnOnSubmit = false,
 }: {
   onDone: (url: string | null) => void;
   /** A submit starts a slower creation: don't hand focus back to the trigger meanwhile. */
-  returnFocusOnSubmit?: boolean;
+  skipFocusReturnOnSubmit?: boolean;
 }) {
   const t = useT();
   const [value, setValue] = useState("");
@@ -18,7 +18,7 @@ export function WebEmbedUrlDialog({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const submitted = useRef(false);
-  useModal(dialogRef, { returnFocus: () => !(returnFocusOnSubmit && submitted.current) });
+  useModal(dialogRef, { returnFocus: () => !(skipFocusReturnOnSubmit && submitted.current) });
 
   useEffect(() => {
     inputRef.current?.focus();

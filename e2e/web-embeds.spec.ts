@@ -289,6 +289,36 @@ test('New website page creates gumply-web and the switch shows the notes', async
   void vault;
 });
 
+test('a slow New website creation does not hand focus back to the button or reopen the dialog', async ({ page }) => {
+  // Hold the create open, as a loaded server does, so the focus hand-back window is visible.
+  await page.route('**/api/pages', async (route) => {
+    if (route.request().method() === 'POST') await new Promise((resolve) => setTimeout(resolve, 1000));
+    await route.continue();
+  });
+  await page.goto('/');
+  await page.getByTestId('new-website-button').click();
+  const dialog = page.getByTestId('web-embed-url-dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.locator('input').fill('https://site.web-embed.invalid/slow');
+  await dialog.locator('input').press('Enter');
+  await expect(dialog).toHaveCount(0);
+
+  const active = () =>
+    page.evaluate(() => {
+      const element = document.activeElement;
+      return element instanceof HTMLElement ? (element.dataset.testid ?? element.tagName) : "";
+    });
+  // The trigger must not get focus back while the page is still being created,
+  // and keyboard focus must not be stranded on <body> (#fw97pkjh).
+  await expect.poll(active).not.toBe('new-website-button');
+  await expect.poll(active).not.toBe('BODY');
+  // A quick Enter must not re-open the URL dialog; check once creation has finished.
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('website-page')).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId('page-title-input')).toBeFocused();
+});
+
 test('Show a website adds one gumply-web line and Show as normal restores the bytes', async ({ page, vault }) => {
   void vault;
   const original = '---\n# keep this comment\nzz-custom: 1\n---\nBody text.\n';

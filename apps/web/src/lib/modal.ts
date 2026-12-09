@@ -246,7 +246,8 @@ export function useModal(
     return () => {
       // Runs before React removes the dialog: focus is still where the user left it.
       const focus = document.activeElement;
-      const handBack = (returnFocusRef.current?.() ?? true) && (!focus || focus === document.body || dialog.contains(focus));
+      const skipReturn = returnFocusRef.current?.() === false;
+      const handBack = !skipReturn && (!focus || focus === document.body || dialog.contains(focus));
       undoInert();
       if (modal) {
         for (let at = stack.length - 1; at >= 0; at--) {
@@ -256,7 +257,18 @@ export function useModal(
         }
         if (stack.length === 0) document.removeEventListener("keydown", onKeyDown, true);
       }
-      if (!handBack) return;
+      if (!handBack) {
+        // A dialog that deliberately skipped the return still must not strand
+        // keyboard focus on <body> (#fw97pkjh): fall back to the main region
+        // only if nothing else took focus meanwhile.
+        if (skipReturn) {
+          queueMicrotask(() => {
+            const active = document.activeElement;
+            if (!active || active === document.body || dialog.contains(active)) focusMainRegion();
+          });
+        }
+        return;
+      }
       const target = returnTarget(opener, history, (item) => dialog.contains(item) || item.closest("[inert]") !== null);
       if (target) target.focus({ preventScroll: true });
       // Nothing to go back to (opened with focus on <body>, or its opener is gone): the main
