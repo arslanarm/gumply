@@ -112,6 +112,13 @@ jobs:
       - name: Build the app (web + desktop main process)
         run: npm run build -w @gumply/desktop
 
+      # The desktop sync smoke tests start the open test server, which loads
+      # @gumply/sync-crypto from its dist (the app bundle itself compiles it
+      # from source). A clean runner has no dist yet.
+      - name: Build sync-crypto for the smoke tests
+        if: runner.os == 'Linux'
+        run: npm run build -w @gumply/sync-crypto
+
       - name: Desktop smoke tests (Linux, virtual display)
         if: runner.os == 'Linux'
         run: |
