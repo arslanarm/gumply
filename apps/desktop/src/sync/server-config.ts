@@ -15,8 +15,8 @@ export interface SyncServerConfig {
 export const PRODUCTION_SYNC_CONFIG: Readonly<SyncServerConfig> = Object.freeze({
   issuer: "https://auth.gumply.plony.kz",
   apiUrl: "https://gumply.plony.kz",
-  // Set this to the Zitadel app's client id at deploy; empty keeps sync off.
-  clientId: "",
+  // The Zitadel app's public OAuth client id (not a secret).
+  clientId: "403246021825593348",
 });
 
 /** The dev sign-in's long-standing default when the env does not name one. */

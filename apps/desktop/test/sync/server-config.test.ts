@@ -22,6 +22,7 @@ describe("L1 sync server config", () => {
     expect(config).toEqual({ ...PRODUCTION_SYNC_CONFIG });
     expect(config.issuer).toBe("https://auth.gumply.plony.kz");
     expect(config.apiUrl).toBe("https://gumply.plony.kz");
+    expect(config.clientId).toBe(PRODUCTION_SYNC_CONFIG.clientId);
   });
 
   it("dev honours the GUMPLY_SYNC_* env overrides", () => {
@@ -48,16 +49,19 @@ describe("L1 sync server config", () => {
     expect(syncConfigured(config)).toBe(true);
   });
 
-  it("an empty client id keeps a packaged build's sync disabled", () => {
+  it("packaged builds resolve sync enabled now that a client id is set", () => {
     const config = resolveSyncConfig({ isDev: false, env: {} });
-    expect(config.clientId).toBe("");
-    expect(syncConfigured(config)).toBe(false);
+    expect(config.clientId).toBe("403246021825593348");
+    expect(syncConfigured(config)).toBe(true);
   });
 
-  it("a packaged build with no client id logs the missing-client-id line", () => {
-    const config = resolveSyncConfig({ isDev: false, env: {} });
-    expect(syncDisabledLogLine(config)).toBe("sync: disabled (no client id)");
-    expect(syncDisabledLogLine({ ...config, clientId: "set" })).toBe("sync: disabled (incomplete server config)");
+  it("an empty client id still disables sync", () => {
+    expect(syncConfigured({ ...PRODUCTION_SYNC_CONFIG, clientId: "" })).toBe(false);
+  });
+
+  it("an empty client id logs the missing-client-id line", () => {
+    expect(syncDisabledLogLine({ ...PRODUCTION_SYNC_CONFIG, clientId: "" })).toBe("sync: disabled (no client id)");
+    expect(syncDisabledLogLine(PRODUCTION_SYNC_CONFIG)).toBe("sync: disabled (incomplete server config)");
   });
 
   it("packaged builds never allow the plain-text store; dev does when asked", () => {
