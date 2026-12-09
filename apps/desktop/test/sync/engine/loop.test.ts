@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -801,6 +801,43 @@ describe("E7 two-device outcomes", () => {
     // whole into syncWriteConflictCopy.
     expect(wholeCopies).toBe(0);
     expect(copyStreams).toBeGreaterThan(0);
+  });
+
+  it("a restore-remote of a large attachment streams on the restoring device", { timeout: 120_000 }, async () => {
+    const size = 9 * 1024 * 1024;
+    const v0 = Buffer.alloc(size, 1);
+    const v1 = Buffer.alloc(size, 2);
+    let streams = 0;
+    let wholeWrites = 0;
+    const a = await device("A", {}, (base) => ({
+      ...base,
+      getBlobStream: async (...args: Parameters<NonNullable<Remote["getBlobStream"]>>) => {
+        streams += 1;
+        return base.getBlobStream!(...args);
+      },
+    }));
+    const originalWrite = a.store.syncWrite.bind(a.store);
+    a.store.syncWrite = async (request) => {
+      if (request.bytes.length > 8 * 1024 * 1024) wholeWrites += 1;
+      return originalWrite(request);
+    };
+    const b = await device("B", {});
+    await writeFile(join(a.root, "doc.bin"), v0);
+    await writeFile(join(b.root, "doc.bin"), v0);
+    await a.sync.run();
+    await b.sync.run();
+    // A moves its copy to Trash without syncing; B edits the live file.
+    await mkdir(join(a.root, ".trash", "manual"), { recursive: true });
+    await rename(join(a.root, "doc.bin"), join(a.root, ".trash", "manual", "doc.bin"));
+    await writeFile(join(b.root, "doc.bin"), v1);
+    await b.sync.run();
+    streams = 0;
+    wholeWrites = 0;
+    const outcome = await a.sync.run();
+    expect(Buffer.from(await readFile(join(a.root, "doc.bin"))).equals(v1)).toBe(true);
+    expect(outcome.notes.some((note) => note.kind === "came-back")).toBe(true);
+    expect(wholeWrites).toBe(0);
+    expect(streams).toBeGreaterThan(0);
   });
 
   it("a failed first Trash upload retries as one move, not a second entry", async () => {

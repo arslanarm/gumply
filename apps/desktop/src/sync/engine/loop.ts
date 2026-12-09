@@ -756,9 +756,11 @@ export class VaultSync {
         // A large attachment is never merged (both versions are kept), so any
         // action that consumes the remote bytes streams them to the temp file.
         const streamThis =
-          largeFile && ["download", "fast-forward", "conflict-copy", "merge"].includes(action.action);
+          largeFile && ["download", "fast-forward", "conflict-copy", "merge", "restore-remote"].includes(action.action);
+        // decide returns one action per id today; this fetch is per action, so
+        // a split action would fetch the same blob twice (harmless for now).
         const remoteBytes =
-          remote && !streamThis && ["download", "fast-forward", "merge", "conflict-copy", "remote-wins-keep-local", "restore-remote", "record-base"].includes(action.action)
+          remote && !streamThis && !(largeFile && action.action === "record-base") && ["download", "fast-forward", "merge", "conflict-copy", "remote-wins-keep-local", "restore-remote", "record-base"].includes(action.action)
             ? await remoteBytesFor(remote)
             : undefined;
         if (action.action === "merge" && remote && local && row?.base && !streamThis) {

@@ -261,7 +261,9 @@ export async function applyDecision(
 
     case "restore-remote": {
       const remote = decision.remote;
-      const result = await writeIncoming(vault, remote.path, bytesOf(input.remoteBytes), remote.kind, "sync-new", device);
+      const result = input.remoteFilePath
+        ? await writeIncomingFromFile(vault, remote.path, input.remoteFilePath, remote.kind, "sync-new", device)
+        : await writeIncoming(vault, remote.path, bytesOf(input.remoteBytes), remote.kind, "sync-new", device);
       return {
         ...result,
         note: { kind: "came-back", fileId: input.fileId, path: remote.path, device },
