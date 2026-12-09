@@ -1,4 +1,4 @@
-import { removeScratch } from './support/teardown';
+import { removeScratch, stopProcess } from './support/teardown';
 /**
  * U-E2E: two real desktop instances sync one vault, edit, and brake, against
  * the real sync API (PGlite) and the issuer double. Run via `npm run desktop:test`.
@@ -70,7 +70,14 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  while (apps.length > 0) await apps.pop()!.close().catch(() => undefined);
+  while (apps.length > 0) {
+    const app = apps.pop()!;
+    try {
+      await app.close();
+    } catch {
+      await stopProcess(app.process());
+    }
+  }
   await syncApi?.close().catch(() => undefined);
   syncApi = null;
   await issuer?.close().catch(() => undefined);
@@ -304,11 +311,6 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
     }, editId);
     return page.includes("edited on A");
   }, { timeout: 60_000 }).toBe(true);
-  await a.window.evaluate(async (id) => {
-    const page = (await (await fetch(`/api/pages/${encodeURIComponent(id)}`)).json()) as { content?: string };
-    if (!(page.content ?? "").includes("edited on A")) throw new Error("edit did not reach A");
-  }, editId);
-
   const ids = await createPages(a.window, 60, "Brake page");
   await expect.poll(async () => {
     const pages = await titles(b.window, "/api/pages");
