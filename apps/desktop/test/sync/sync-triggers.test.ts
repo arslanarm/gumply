@@ -347,6 +347,45 @@ describe("W2 watcher trigger", () => {
     }
   });
 
+  it("a later expiry refreshes again after a successful open", async () => {
+    const raw = createServer();
+    const wss = new WebSocketServer({ noServer: true });
+    let upgrades = 0;
+    raw.on("upgrade", (req, socket, head) => {
+      upgrades += 1;
+      if (upgrades % 2 === 1) {
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          wss.emit("connection", ws, req);
+          setTimeout(() => ws.terminate(), 30);
+        });
+        return;
+      }
+      const body = JSON.stringify({ error: "device_session_required" });
+      socket.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\n\r\n${body}`);
+    });
+    await new Promise<void>((resolve) => raw.listen(0, "127.0.0.1", () => resolve()));
+    const port = (raw.address() as { port: number }).port;
+    const errors: string[] = [];
+    let sessionForces = 0;
+    const triggers = startSyncTriggers({
+      root: () => "/vault", vaultId: () => "v",
+      store: fakeStore(), run: async () => undefined,
+      baseUrl: () => `http://127.0.0.1:${port}`,
+      getAccessToken: async () => "token",
+      getDeviceSession: async (force?: boolean) => { sessionForces += force ? 1 : 0; return "session"; },
+      onAuthError: (error) => errors.push(error),
+      log: () => undefined,
+      retryMs: 10,
+    });
+    try {
+      await expect.poll(() => sessionForces, { timeout: 2000 }).toBeGreaterThanOrEqual(2);
+      expect(errors).toEqual([]);
+    } finally {
+      triggers.stop();
+      await new Promise<void>((resolve) => raw.close(() => resolve()));
+    }
+  });
+
   it("a second device_session_required means the device was removed", async () => {
     const body = JSON.stringify({ error: "device_session_required" });
     const server = createServer();
