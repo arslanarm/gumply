@@ -67,7 +67,10 @@ export class OpfsBackend implements VaultStorageBackend {
 
   private async directoryFor(relative: string, create: boolean): Promise<FileSystemDirectoryHandle> {
     let dir = this.root!;
-    for (const segment of relative.split("/").filter(Boolean)) {
+    // `dirname("Note.md")` is "." — the root, not a directory named "." (OPFS
+    // rejects that name).
+    for (const segment of relative.split("/")) {
+      if (!segment || segment === "." || segment === "..") continue;
       dir = await dir.getDirectoryHandle(segment, { create });
     }
     return dir;

@@ -37,7 +37,7 @@ export default defineConfig({
     { name: 'webkit', use: { ...devices['Desktop Safari'] } },
   ],
   webServer: {
-    command: `node apps/web/scripts/build-engine-worker.mjs && VITE_GUMPLY_WORKER=1 npx vite apps/web --port ${WEB_PORT} --strictPort`,
+    command: `node apps/web/scripts/build-engine-worker.mjs && VITE_GUMPLY_WORKER=1 npx vite apps/web --host 127.0.0.1 --port ${WEB_PORT} --strictPort`,
     cwd: repoRoot,
     url: BASE_URL,
     reuseExistingServer: false,

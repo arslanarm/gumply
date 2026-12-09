@@ -73,6 +73,7 @@ class FakeDir {
   readonly dirs = new Map<string, FakeDir>();
 
   async getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<FakeDir> {
+    if (!name || name === "." || name === ".." || name.includes("/")) throw new TypeError("Name is not allowed.");
     let dir = this.dirs.get(name);
     if (!dir) {
       if (!options?.create) throw Object.assign(new Error("NotFound"), { name: "NotFoundError" });
@@ -83,6 +84,7 @@ class FakeDir {
   }
 
   async getFileHandle(name: string, options?: { create?: boolean }): Promise<FakeFileHandle> {
+    if (!name || name === "." || name === ".." || name.includes("/")) throw new TypeError("Name is not allowed.");
     let file = this.files.get(name);
     if (!file) {
       if (!options?.create) throw Object.assign(new Error("NotFound"), { name: "NotFoundError" });

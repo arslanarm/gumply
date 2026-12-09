@@ -72,7 +72,8 @@ test.describe('B1: the engine in a Worker', () => {
     const workerRequests: string[] = [];
     page.on('request', (request) => {
       const url = request.url();
-      if (/\/api(\/|$)/.test(new URL(url).pathname)) apiRequests.push(url);
+      const pathname = new URL(url).pathname;
+      if (pathname === '/api' || pathname.startsWith('/api/')) apiRequests.push(url);
       if (url.endsWith('/engine-worker.js')) workerRequests.push(url);
     });
 
@@ -94,17 +95,23 @@ test.describe('B1: the engine in a Worker', () => {
     await appendMarker(page, saved);
     await waitSaved(page);
 
-    // A long marker makes a torn write visible; reload without waiting for the save.
-    const inFlight = `B1-4-${'x'.repeat(400)}-${Date.now()}`;
-    const saveRequest = page.waitForRequest((request) => request.method() === 'PUT' && request.url().includes('/api/pages/'));
-    await appendMarker(page, inFlight);
-    await saveRequest;
+    // Insert a long marker in one input event, then reload inside the autosave
+    // window (debounce/write). The Worker is killed mid-flight; the vault must
+    // reopen on a complete version — the saved one, or the whole new marker,
+    // never a truncated one.
+    const start = `B1-4-START-${Date.now()}`;
+    const inFlight = `${start}-${'x'.repeat(400)}-B1-4-END`;
+    const editor = page.getByTestId('editor-content');
+    await editor.click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.insertText(` ${inFlight}`);
+    await page.waitForTimeout(80);
     await page.reload({ waitUntil: 'load' });
     await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 60_000 });
 
     const text = await editorText(page);
     expect(text).toContain(saved);
-    if (text.includes('B1-4-x')) expect(text).toContain(inFlight); // never a partial marker
+    if (text.includes(start)) expect(text).toContain('B1-4-END'); // never a partial marker
 
     // The vault is still usable after the crash.
     await appendMarker(page, 'B1-4-after');
