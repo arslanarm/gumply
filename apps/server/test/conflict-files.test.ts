@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
 import { VaultStore } from "../src/vault-store";
@@ -122,5 +122,19 @@ describe("POST /api/files/trash", () => {
     expect((await trash(app, ".gumply/conflicts/sub/x-1765180800000.json")).status).toBe(400);
     expect(await readFile(join(dir, ".gumply/conflicts/sub/x-1765180800000.json"), "utf8")).toBe("bytes");
     expect((await trash(app, ".gumply/conflicts/not-a-backup.txt")).status).toBe(400);
+  });
+
+  it("records the move as Gumply's own write (isOwnWrite), not an unmarked change", async () => {
+    const { app, store, dir } = await vault();
+    const internals = store as unknown as { onWatchEvent(dir: string, name: string): void; scheduleRescan(): void; isOwnWrite(path: string): boolean };
+    store.stopWatching();
+    internals.scheduleRescan = () => {};
+    const oldPath = join(dir, "attachments", basename(ATTACHMENT));
+
+    expect((await trash(app, ATTACHMENT)).status).toBe(200);
+    // The watcher still announces the change (a sync round has to learn about the
+    // delete); "Gumply's own" is the own-write mark the store's own moves use.
+    internals.onWatchEvent(join(dir, "attachments"), basename(ATTACHMENT));
+    expect(internals.isOwnWrite(oldPath)).toBe(true);
   });
 });
