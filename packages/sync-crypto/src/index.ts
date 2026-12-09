@@ -86,6 +86,17 @@ export {
 } from "./device-link.js";
 
 export {
+  MEMBER_KEY_BYTES,
+  MEMBER_WORD_COUNT,
+  MEMBER_CODE_BITS,
+  MEMBER_QR_PREFIX,
+  memberDigest,
+  memberFingerprint,
+  parseMemberQr,
+  type MemberFingerprint,
+} from "./member.js";
+
+export {
   CONTAINER_VERSION,
   CHUNK_BYTES,
   COMMIT_OBJECT,
