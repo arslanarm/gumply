@@ -427,6 +427,15 @@ function wsCloseFrame(code: number): Buffer {
   return wsFrame(0x8, payload);
 }
 
+/** Write, ignoring a socket that is already gone (its close event follows). */
+function safeWrite(socket: Socket | Duplex, frame: Buffer): void {
+  try {
+    socket.write(frame);
+  } catch {
+    // Gone.
+  }
+}
+
 /** Answer a WebSocket upgrade with an HTTP error, as the real server does. */
 function wsReject(socket: Duplex, status: number, code: string): void {
   const body = JSON.stringify({ error: code });
@@ -914,7 +923,7 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
       const sockets = state.socketsByDevice.get(deviceId);
       if (sockets) {
         for (const socket of sockets) {
-          socket.write(wsCloseFrame(4401));
+          safeWrite(socket, wsCloseFrame(4401));
           socket.end?.();
         }
         state.socketsByDevice.delete(deviceId);
@@ -1262,29 +1271,32 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
         }
         deviceSockets.add(ws);
       }
-      ws.on("close", () => {
+      const forget = () => {
         sockets?.delete(ws);
         if (sockets?.size === 0) state.socketsByAccount.delete(account);
         if (deviceSockets) {
           deviceSockets.delete(ws);
           if (deviceSockets.size === 0 && deviceId) state.socketsByDevice.delete(deviceId);
         }
-      });
+      };
+      // A peer that goes away mid-write must not raise an unhandled EPIPE.
+      ws.on("error", forget);
+      ws.on("close", forget);
       // Answer a client close (echo) and a ping (pong) so close() is prompt.
       ws.on("data", (chunk: Buffer) => {
         if (chunk.length === 0) return;
         const opcode = chunk[0]! & 0x0f;
         if (opcode === 0x8) {
-          ws.write(wsCloseFrame(1000));
+          safeWrite(ws, wsCloseFrame(1000));
           ws.end?.();
         } else if (opcode === 0x9) {
-          ws.write(wsFrame(0xa, Buffer.alloc(0)));
+          safeWrite(ws, wsFrame(0xa, Buffer.alloc(0)));
         }
       });
       if (entry) {
         const delay = Math.max(0, entry.expiresAt - state.now().getTime());
         const timer = setTimeout(() => {
-          ws.write(wsCloseFrame(4401));
+          safeWrite(ws, wsCloseFrame(4401));
           ws.end?.();
         }, delay);
         timer.unref?.();

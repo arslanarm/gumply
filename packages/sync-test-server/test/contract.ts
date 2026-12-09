@@ -8,12 +8,9 @@
  * Everything is driven over HTTP/WS with a real device challenge/session, so
  * the suite is server-agnostic: no SQL, no server imports.
  *
- * Known gaps (not reachable over HTTP alone):
- * - `410 pruned{oldest}` needs the server's GC/time prune; covered by the
- *   client's long-absence path in `apps/desktop/test/sync/rules.test.ts`.
- * - Link rate rules (`429 link_rate_limited` for 3 open / 5 per hour, and
- *   `429 link_locked` after 3 mismatches in 24 h) are covered directly against
- *   the open server in `apps/desktop/test/sync/link-rate.test.ts`.
+ * Known gap (not reachable over HTTP alone):
+ * - `410 pruned{oldest}` needs the server's GC/time prune; exercised instead by
+ *   the client's long-absence path in `apps/desktop/test/sync/rules.test.ts`.
  */
 import { request as httpRequest } from "node:http";
 import { connect } from "node:net";
@@ -160,6 +157,134 @@ function probeUpgrade(url: string, headers: Record<string, string>): Promise<num
       reject(error);
     });
   });
+}
+
+interface WsClient {
+  /** Wait until a decoded JSON text frame satisfies `pred`. */
+  waitFor(pred: (message: Record<string, unknown>) => boolean, timeoutMs?: number): Promise<Record<string, unknown>>;
+  /** Wait for the server's WebSocket close and return its code (null if none). */
+  waitClose(timeoutMs?: number): Promise<number | null>;
+  destroy(): void;
+}
+
+/**
+ * A tiny WebSocket client over `net`: handshake, then read server frames
+ * (unmasked) — text (JSON) and close. Enough to observe `vault.updated` and the
+ * 4401 close without a third-party client dependency.
+ */
+function wsConnect(url: string, headers: Record<string, string>): WsClient {
+  const target = new URL(url.replace(/^http/, "ws"));
+  const socket = connect(Number(target.port), target.hostname);
+  const handshake = [
+    `GET ${target.pathname} HTTP/1.1`,
+    `host: ${target.hostname}:${target.port}`,
+    "connection: Upgrade",
+    "upgrade: websocket",
+    `sec-websocket-key: ${b64(randomBytes(16))}`,
+    "sec-websocket-version: 13",
+    ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`),
+    "",
+    "",
+  ].join("\r\n");
+
+  let buffer = Buffer.alloc(0);
+  let headersDone = false;
+  const messages: Array<Record<string, unknown>> = [];
+  const messageWaiters: Array<{
+    pred: (message: Record<string, unknown>) => boolean;
+    resolve: (message: Record<string, unknown>) => void;
+  }> = [];
+  let closeCode: number | null = null;
+  let closedResolved = false;
+  let resolveClose: (code: number | null) => void = () => undefined;
+  const closed = new Promise<number | null>((resolve) => {
+    resolveClose = resolve;
+  });
+
+  const finishClose = (code: number | null) => {
+    if (closedResolved) return;
+    closedResolved = true;
+    closeCode = code;
+    resolveClose(code);
+  };
+  const push = (message: Record<string, unknown>) => {
+    messages.push(message);
+    for (const waiter of [...messageWaiters]) {
+      if (waiter.pred(message)) {
+        messageWaiters.splice(messageWaiters.indexOf(waiter), 1);
+        waiter.resolve(message);
+      }
+    }
+  };
+
+  socket.on("connect", () => socket.write(handshake));
+  socket.on("error", () => undefined);
+  socket.on("close", () => finishClose(closeCode));
+  socket.on("data", (chunk: Buffer) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    if (!headersDone) {
+      const end = buffer.indexOf("\r\n\r\n");
+      if (end === -1) return;
+      buffer = buffer.subarray(end + 4);
+      headersDone = true;
+    }
+    for (;;) {
+      if (buffer.length < 2) return;
+      const opcode = buffer[0]! & 0x0f;
+      let length = buffer[1]! & 0x7f;
+      let offset = 2;
+      if (length === 126) {
+        if (buffer.length < 4) return;
+        length = buffer.readUInt16BE(2);
+        offset = 4;
+      } else if (length === 127) {
+        if (buffer.length < 10) return;
+        length = Number(buffer.readBigUInt64BE(2));
+        offset = 10;
+      }
+      if (buffer.length < offset + length) return;
+      const payload = buffer.subarray(offset, offset + length);
+      buffer = buffer.subarray(offset + length);
+      if (opcode === 0x1) {
+        try {
+          push(JSON.parse(payload.toString("utf8")) as Record<string, unknown>);
+        } catch {
+          // Ignore non-JSON frames.
+        }
+      } else if (opcode === 0x8) {
+        finishClose(payload.length >= 2 ? payload.readUInt16BE(0) : null);
+      }
+    }
+  });
+
+  return {
+    waitFor(pred, timeoutMs = 3000) {
+      const existing = messages.find((message) => pred(message));
+      if (existing) return Promise.resolve(existing);
+      return new Promise((resolve, reject) => {
+        const waiter = { pred, resolve };
+        messageWaiters.push(waiter);
+        const timer = setTimeout(() => {
+          const index = messageWaiters.indexOf(waiter);
+          if (index >= 0) messageWaiters.splice(index, 1);
+          reject(new Error("websocket message wait timed out"));
+        }, timeoutMs);
+        timer.unref?.();
+      });
+    },
+    waitClose(timeoutMs = 3000) {
+      return Promise.race([
+        closed,
+        new Promise<number | null>((_resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("websocket close wait timed out")), timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    },
+    destroy() {
+      socket.destroy();
+    },
+  };
 }
 
 async function freshVault(env: ContractEnv, name: string): Promise<{ deviceId: string; session: string; vaultId: string }> {
@@ -378,6 +503,120 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         expect(
           await probeUpgrade(ws(), { authorization: `Bearer ${env.token}`, "x-gumply-device-session": session }),
         ).toBe(101);
+      });
+    });
+
+    describe("live relay messages", () => {
+      const wsUrl = () => `${env.baseUrl}/api/ws`;
+
+      it("closes a revoked device's socket with 4401", async () => {
+        const { deviceId, session } = await openDevice(env, "revoke-live");
+        const client = wsConnect(wsUrl(), {
+          authorization: `Bearer ${env.token}`,
+          "x-gumply-device-session": session,
+        });
+        try {
+          await client.waitFor((message) => message.status === "ok");
+          const revoked = await call(env.baseUrl, `/api/devices/${deviceId}`, {
+            method: "DELETE",
+            token: env.token,
+            session,
+          });
+          expect(revoked.status).toBe(200);
+          expect(await client.waitClose()).toBe(4401);
+        } finally {
+          client.destroy();
+        }
+      });
+
+      it("sends vault.updated {event, vault, seq} on a commit", async () => {
+        const { session, vaultId } = await freshVault(env, "relay-commit");
+        const client = wsConnect(wsUrl(), {
+          authorization: `Bearer ${env.token}`,
+          "x-gumply-device-session": session,
+        });
+        try {
+          await client.waitFor((message) => message.status === "ok");
+          const committed = await call(env.baseUrl, `/api/vaults/${vaultId}/commits`, {
+            method: "POST",
+            token: env.token,
+            session,
+            json: { seq: 1, epoch: 1, clientCommitId: "relay-1", addsBlobs: [], frame: b64(frameFor(1)) },
+          });
+          expect(committed.status).toBe(201);
+          const update = await client.waitFor((message) => message.event === "vault.updated");
+          expect(update).toEqual({ event: "vault.updated", vault: vaultId, seq: 1 });
+        } finally {
+          client.destroy();
+        }
+      });
+    });
+
+    describe("commit log paging", () => {
+      it("returns {head, commits:[{seq,epoch,author,frame}]} and pages with after/limit", async () => {
+        const { deviceId, session, vaultId } = await freshVault(env, "paging-device");
+        for (let seq = 1; seq <= 3; seq += 1) {
+          const committed = await call(env.baseUrl, `/api/vaults/${vaultId}/commits`, {
+            method: "POST",
+            token: env.token,
+            session,
+            json: { seq, epoch: 1, clientCommitId: `page-${seq}`, addsBlobs: [], frame: b64(frameFor(1)) },
+          });
+          expect(committed.status).toBe(201);
+        }
+        const first = await call(env.baseUrl, `/api/vaults/${vaultId}/commits?after=0&limit=2`, {
+          token: env.token,
+          session,
+        });
+        expect(first.status).toBe(200);
+        expect(first.body?.head).toBe(3);
+        const pageOne = first.body?.commits as Array<Record<string, unknown>>;
+        expect(pageOne.map((commit) => commit.seq)).toEqual([1, 2]);
+        expect(pageOne[0]).toMatchObject({
+          seq: 1,
+          epoch: 1,
+          author: { account: env.accountId, device: deviceId },
+        });
+        expect(typeof pageOne[0]!.frame).toBe("string");
+
+        const second = await call(env.baseUrl, `/api/vaults/${vaultId}/commits?after=2&limit=2`, {
+          token: env.token,
+          session,
+        });
+        expect(second.status).toBe(200);
+        expect(second.body?.head).toBe(3);
+        const pageTwo = second.body?.commits as Array<Record<string, unknown>>;
+        expect(pageTwo.map((commit) => commit.seq)).toEqual([3]);
+      });
+    });
+
+    describe("device links", () => {
+      it("locks approval after three mismatches (429 link_locked)", async () => {
+        const { session } = await openDevice(env, "mismatch-device");
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const created = await call(env.baseUrl, "/api/link", {
+            method: "POST",
+            token: env.token,
+            session,
+            json: { pkN: b64(new Uint8Array(32).fill(attempt + 1)) },
+          });
+          expect(created.status).toBe(201);
+          const cancelled = await call(env.baseUrl, `/api/link/${created.body!.rid as string}/cancel`, {
+            method: "POST",
+            token: env.token,
+            session,
+            json: { reason: "mismatch" },
+          });
+          expect(cancelled.status).toBe(200);
+        }
+        const locked = await call(env.baseUrl, "/api/link", {
+          method: "POST",
+          token: env.token,
+          session,
+          json: { pkN: b64(new Uint8Array(32).fill(9)) },
+        });
+        expect(locked.status).toBe(429);
+        expect(locked.body?.error).toBe("link_locked");
       });
     });
   });
