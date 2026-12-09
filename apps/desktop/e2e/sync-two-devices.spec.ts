@@ -1,7 +1,7 @@
 import { removeScratch } from './support/teardown';
 /**
- * C5: two real desktop instances link a new device by approval, against the real
- * sync API (PGlite) and the issuer double. Run only via `npm run desktop:test`.
+ * U-E2E: two real desktop instances sync one vault, edit, and brake, against
+ * the real sync API (PGlite) and the issuer double. Run via `npm run desktop:test`.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,7 +39,7 @@ let accountId = "";
 const apps: ElectronApplication[] = [];
 
 test.beforeEach(async () => {
-  scratch = mkdtempSync(join(tmpdir(), "gumply-sync-link-e2e-"));
+  scratch = mkdtempSync(join(tmpdir(), "gumply-sync-two-devices-e2e-"));
   db = new PGlite();
   await migrate(db);
   issuer = await startTestIssuer();
@@ -225,20 +225,32 @@ async function linkFolder(window: Page): Promise<void> {
   await expect(window.getByTestId("sync-vault-preview")).toHaveCount(0, { timeout: 30_000 });
 }
 
-async function createPages(window: Page, count: number): Promise<string[]> {
-  return window.evaluate(async (n) => {
+async function createPages(window: Page, count: number, prefix: string): Promise<string[]> {
+  return window.evaluate(async ({ n, prefix }) => {
     const ids: string[] = [];
     for (let index = 0; index < n; index += 1) {
       const response = await fetch("/api/pages", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ title: `Sync page ${index}` }),
+        body: JSON.stringify({ title: `${prefix} ${index}` }),
       });
       const page = (await response.json()) as { id: string };
       ids.push(page.id);
     }
     return ids;
-  }, count);
+  }, { n: count, prefix });
+}
+
+async function titles(window: Page, path: string): Promise<string[]> {
+  return window.evaluate(async (path) => {
+    const items = (await (await fetch(path)).json()) as Array<{ title: string; children?: Array<{ title: string }> }>;
+    const all: string[] = [];
+    for (const item of items) {
+      all.push(item.title);
+      for (const child of item.children ?? []) all.push(child.title);
+    }
+    return all;
+  }, path);
 }
 
 async function deletePages(window: Page, ids: string[]): Promise<void> {
@@ -274,12 +286,7 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
   await linkFolder(b.window);
   await b.window.locator(".sync-dialog .icon-button").click();
 
-  await createPages(a.window, 1);
-  const [editId] = await a.window.evaluate(async () => {
-    const response = await fetch("/api/pages");
-    const pages = (await response.json()) as Array<{ id: string }>;
-    return [pages[0]!.id];
-  });
+  const [editId] = await createPages(a.window, 1, "Edited page");
   await a.window.evaluate(async (id) => {
     await fetch(`/api/pages/${encodeURIComponent(id)}`, {
       method: "PATCH",
@@ -287,23 +294,38 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
       body: JSON.stringify({ content: "edited on A\n" }),
     });
   }, editId);
-  await expect.poll(async () => b.window.evaluate(async () => (await (await fetch("/api/pages")).json() as Array<{ id: string }>).length), { timeout: 60_000 }).toBeGreaterThan(0);
+  await expect.poll(async () => {
+    const page = await b.window.evaluate(async (id) => {
+      const pages = (await (await fetch("/api/pages")).json()) as Array<{ id: string; title: string }>;
+      const found = pages.find((item) => item.id === id || item.title.startsWith("Edited page"));
+      if (!found) return "";
+      const full = (await (await fetch(`/api/pages/${encodeURIComponent(found.id)}`)).json()) as { content?: string };
+      return full.content ?? "";
+    }, editId);
+    return page.includes("edited on A");
+  }, { timeout: 60_000 }).toBe(true);
+  await a.window.evaluate(async (id) => {
+    const page = (await (await fetch(`/api/pages/${encodeURIComponent(id)}`)).json()) as { content?: string };
+    if (!(page.content ?? "").includes("edited on A")) throw new Error("edit did not reach A");
+  }, editId);
 
-  const ids = await createPages(a.window, 60);
+  const ids = await createPages(a.window, 60, "Brake page");
+  await expect.poll(async () => {
+    const pages = await titles(b.window, "/api/pages");
+    return pages.filter((title) => title.startsWith("Brake page")).length;
+  }, { timeout: 90_000 }).toBeGreaterThanOrEqual(60);
   await deletePages(a.window, ids);
   await expect(b.window.getByTestId("sync-brake")).toBeVisible({ timeout: 60_000 });
+  await expect(b.window.getByTestId("sync-brake")).toContainText("60");
   await b.window.getByTestId("sync-brake-stop").click();
   await expect(b.window.getByTestId("sync-paused")).toBeVisible();
   await b.window.getByTestId("sync-resume").click();
   await expect(b.window.getByTestId("sync-brake")).toBeVisible({ timeout: 60_000 });
   await b.window.getByTestId("sync-brake-continue").click();
-  await expect.poll(async () => b.window.evaluate(async () => {
-    const items = (await (await fetch("/api/trash")).json()) as Array<{ title: string; children?: Array<{ title: string }> }>;
-    const titles = new Set<string>();
-    for (const item of items) {
-      if (item.title.startsWith("Sync page")) titles.add(item.title);
-      for (const child of item.children ?? []) if (child.title.startsWith("Sync page")) titles.add(child.title);
-    }
-    return titles.size;
-  }), { timeout: 120_000 }).toBeGreaterThanOrEqual(60);
+  await expect.poll(async () => {
+    const trash = await titles(b.window, "/api/trash");
+    return new Set(trash.filter((title) => title.startsWith("Brake page"))).size;
+  }, { timeout: 120_000 }).toBe(60);
+  const remaining = await titles(b.window, "/api/pages");
+  expect(remaining.filter((title) => title.startsWith("Brake page"))).toHaveLength(0);
 });
