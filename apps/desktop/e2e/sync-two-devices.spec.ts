@@ -327,7 +327,11 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
     return pages.filter((title) => title.startsWith("Brake page")).length;
   }, { timeout: 90_000 }).toBeGreaterThanOrEqual(60);
   await deletePages(a.window, ids);
-  await expect(b.window.getByTestId("sync-brake")).toBeVisible({ timeout: 60_000 });
+  await a.window.waitForTimeout(3000);
+  if (await a.window.getByTestId("sync-brake").isVisible().catch(() => false)) {
+    throw new Error("A tripped on its own in-app deletes; B never sees them");
+  }
+  await expect(b.window.getByTestId("sync-brake")).toBeVisible({ timeout: 90_000 });
   await b.window.getByTestId("sync-brake-stop").click();
   await expect(b.window.getByTestId("sync-paused")).toBeVisible();
   await b.window.getByTestId("sync-resume").click();
