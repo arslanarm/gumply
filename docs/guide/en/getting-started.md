@@ -126,10 +126,11 @@ Gumply keeps its own data (version history, conflict backups) in a `.gumply` fol
 Sync is available to invited accounts. Gumply keeps your sync sign-in in the operating system's encrypted keychain; it never stores tokens or keys in plain text.
 
 - **macOS and Windows** use the system keychain (Keychain / Credential Manager) with no setup.
-- **Linux** needs a running Secret Service: GNOME Keyring (GNOME, and most desktops with it installed) or KeePassXC with "Secret Service integration" enabled. Gumply asks for `gnome-libsecret` on desktops outside KDE, so sway, Hyprland, i3 and similar work too. KDE uses KWallet.
+- **Linux** uses a running Secret Service when one is available: GNOME Keyring, KDE Wallet (through ksecretd), or KeePassXC with "Secret Service integration" enabled. Gumply asks the session bus what is running or can be started, so sway, Hyprland, i3 and other desktops work too.
+- **KDE Wallet:** if the first-run dialog asks, choose **Classic** unless you already have a GPG key to use.
 
 <a id="sync-keychain"></a>
-If sign-in says Gumply couldn't find a secure keychain, start a keyring (GNOME Keyring or KeePassXC with Secret Service) and try again. Gumply never falls back to plain text in a release build.
+If sign-in says Gumply couldn't find a usable keychain, create or unlock your keyring (KDE Wallet or GNOME Keyring, or KeePassXC with Secret Service) and try again. A wallet that exists but is locked, or has not been created yet, gives the same message. Gumply never falls back to plain text in a release build.
 
 ## Next
 
