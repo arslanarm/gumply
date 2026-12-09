@@ -6,7 +6,7 @@ export interface SyncTriggerDeps {
   root: () => string | null;
   vaultId: () => string | undefined;
   appliedSeq?: () => Promise<number>;
-  onAuthError?: (error: "signed_out" | "not_allowlisted") => void;
+  onAuthError?: (error: "signed_out" | "not_allowlisted" | "device_removed") => void;
   store: { onExternalActivity(listener: (path: string) => void): () => void };
   run: () => Promise<void>;
   baseUrl: () => string;
@@ -76,6 +76,8 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void } {
       socket = ws;
       ws.on("open", () => {
         retryDelay = deps.retryMs ?? 1000;
+        refreshed401 = false;
+        refreshedSession = false;
         stopPoll();
         if (everConnected) trigger();
         everConnected = true;
@@ -118,8 +120,8 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void } {
               return;
             }
             if (code === "device_session_required") {
-              deps.log("sync_triggers_signed_out");
-              deps.onAuthError?.("signed_out");
+              deps.log("sync_triggers_device_removed");
+              deps.onAuthError?.("device_removed");
               stopPoll();
               return;
             }

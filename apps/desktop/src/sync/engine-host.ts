@@ -357,8 +357,8 @@ export class SyncEngineHost {
   }
 
   /** W2b: surface a socket auth stop in the vault state. */
-  stopForAuth(binding: Binding, error: "signed_out" | "not_allowlisted"): void {
-    this.lock(binding.vaultId).stopped = error === "signed_out" ? "signed_out" : "refused";
+  stopForAuth(binding: Binding, error: "signed_out" | "not_allowlisted" | "device_removed"): void {
+    this.lock(binding.vaultId).stopped = error === "signed_out" ? "signed_out" : error === "device_removed" ? "closed" : "refused";
     this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "error", error });
   }
 
@@ -379,7 +379,7 @@ export class SyncEngineHost {
 
 /** W1/M4: bind the host to the app's real session, remote, keys store and vaults. */
 export function createEngineHost(options: {
-  setup: { linkConnection(): { baseUrl: () => string; getAccessToken: () => Promise<string | null>; getDeviceSession: () => Promise<string> } };
+  setup: { linkConnection(): { baseUrl: () => string; getAccessToken: () => Promise<string | null>; getDeviceSession: (force?: boolean) => Promise<string> } };
   keys: SyncKeysStore;
   storeFor: (root: string) => Promise<VaultStore> | VaultStore;
   author: CommitPlaintext["author"];

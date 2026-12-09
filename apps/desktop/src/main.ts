@@ -893,7 +893,7 @@ async function runSyncHostForOpenVault(): Promise<void> {
     run: () => host.run(binding),
     baseUrl: () => setup.linkConnection().baseUrl(),
     getAccessToken: () => setup.linkConnection().getAccessToken(),
-    getDeviceSession: () => setup.linkConnection().getDeviceSession(),
+    getDeviceSession: (force?: boolean) => setup.linkConnection().getDeviceSession(force),
     log: (code) => logLine(code),
   });
 }
@@ -926,7 +926,17 @@ function setUpSyncBridge(): void {
   const linkHandlers = desktopSync
     ? createLinkHandlers({
         ports: createSyncPorts(desktopSync),
-        onState: (state) => publish({ kind: "link", ...state }),
+        onState: (state) => {
+          publish({ kind: "link", ...state });
+          if (state.phase === "linked") {
+            void (async () => {
+              const material = await desktopSync?.keys.load();
+              if (!material) return;
+              await keeper.ensure(material.accountId, Boolean(material.accountPublicKey && material.accountPrivatePkcs8));
+              await runSyncHostForOpenVault();
+            })();
+          }
+        },
       })
     : null;
   let linkEvents: { stop(): void } | null = null;
