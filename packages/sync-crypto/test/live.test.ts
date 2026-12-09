@@ -18,6 +18,7 @@ import {
   LIVE_FRAME_MAGIC,
   LIVE_FRAME_MIN_BYTES,
   LIVE_ID_MAX_BYTES,
+  LIVE_DEVICE_NAME_MAX_BYTES,
   LIVE_PAYLOAD_VERSION,
   NONCE_BYTES,
   TAG_BYTES,
@@ -337,8 +338,36 @@ describe("live payload", () => {
     expect(() => encodeLivePayload("", BODY)).toThrow(/deviceName/);
   });
 
-  it("rejects an over-long device name", () => {
-    expect(() => encodeLivePayload("x".repeat(LIVE_ID_MAX_BYTES + 1), BODY)).toThrow(/too long/);
+  it("round-trips a 100-character Cyrillic name", () => {
+    const name = "я".repeat(100);
+    expect(new TextEncoder().encode(name).length).toBe(200);
+    const payload = encodeLivePayload(name, BODY);
+    expect(decodeLivePayload(payload)).toEqual({ deviceName: name, body: BODY });
+  });
+
+  it("round-trips a 100-emoji name", async () => {
+    const name = "😀".repeat(100);
+    expect(new TextEncoder().encode(name).length).toBe(400);
+    const payload = encodeLivePayload(name, BODY);
+    expect(decodeLivePayload(payload)).toEqual({ deviceName: name, body: BODY });
+    // And it survives a real encrypt/decrypt frame.
+    const frame = await encryptLiveFrame({
+      frameKey: await fixedKey(),
+      epoch: EPOCH,
+      sender: SENDER,
+      payload,
+      ...CONTEXT,
+    });
+    const plain = await decryptLiveFrame({ frameKey: await fixedKey(), epoch: EPOCH, frame, ...CONTEXT });
+    expect(decodeLivePayload(plain).deviceName).toBe(name);
+  });
+
+  it("rejects an over-long device name (over 400 UTF-8 bytes)", () => {
+    expect(() => encodeLivePayload("x".repeat(LIVE_DEVICE_NAME_MAX_BYTES + 1), BODY)).toThrow(/too long/);
+    // 101 emoji = 404 bytes, one past the cap.
+    expect(() => encodeLivePayload("😀".repeat(101), BODY)).toThrow(/too long/);
+    // 129-byte (ASCII) names are fine; only the header ids keep the 128 cap.
+    expect(() => encodeLivePayload("x".repeat(LIVE_ID_MAX_BYTES + 1), BODY)).not.toThrow();
   });
 
   it("carries a version byte first", () => {

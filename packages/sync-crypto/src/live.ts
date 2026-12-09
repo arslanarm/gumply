@@ -59,8 +59,15 @@ export type LiveFrameKind = 0 | 1 | 2 | 3;
 export const LIVE_FRAME_EPOCH_OFFSET = 1;
 /** The smallest live frame: magic + epoch + two length fields + nonce + tag. */
 export const LIVE_FRAME_MIN_BYTES = 1 + KEY_EPOCH_BYTES + 2 * 4 + NONCE_BYTES + TAG_BYTES;
-/** Cap on a cleartext header id or payload device name; ids are UUID-sized. */
+/**
+ * Cap on a cleartext header id (sender account, device) and on the context ids
+ * bound in the AAD (vault, file, session). Those are UUIDs or 22-char base64url
+ * ids, so 128 UTF-8 bytes is generous. The human device name in the payload is
+ * *not* an id and has its own, larger cap below.
+ */
 export const LIVE_ID_MAX_BYTES = 128;
+/** Device names are hostnames cut at 100 characters; 100 code points are at most 400 UTF-8 bytes. */
+export const LIVE_DEVICE_NAME_MAX_BYTES = 400;
 
 /** Payload format version; additive changes bump it. */
 export const LIVE_PAYLOAD_VERSION = 1;
@@ -134,12 +141,12 @@ function assertCounter(counter: number): void {
   }
 }
 
-function assertText(name: string, value: unknown): asserts value is string {
+function assertText(name: string, value: unknown, maxBytes = LIVE_ID_MAX_BYTES): asserts value is string {
   if (typeof value !== "string" || value.length === 0) {
     throw new Error(`live frame ${name} must be a non-empty string`);
   }
-  if (textEncoder.encode(value).length > LIVE_ID_MAX_BYTES) {
-    throw new Error(`live frame ${name} is too long`);
+  if (textEncoder.encode(value).length > maxBytes) {
+    throw new Error(`live frame ${name} is too long (max ${maxBytes} UTF-8 bytes)`);
   }
 }
 
@@ -334,7 +341,7 @@ export async function decryptLiveFrame(params: DecryptLiveFrameParams): Promise<
  * receiver can show it without asking the server.
  */
 export function encodeLivePayload(deviceName: string, body: Uint8Array): Uint8Array {
-  assertText("payload.deviceName", deviceName);
+  assertText("payload.deviceName", deviceName, LIVE_DEVICE_NAME_MAX_BYTES);
   if (!(body instanceof Uint8Array)) throw new Error("payload body must be a Uint8Array");
   return concatBytes([
     new Uint8Array([LIVE_PAYLOAD_VERSION]),
@@ -353,10 +360,10 @@ export function decodeLivePayload(payload: Uint8Array): DecodedLivePayload {
   if (!(payload instanceof Uint8Array) || payload.length < 1 + 4) throw new Error("short live payload");
   if (payload[0] !== LIVE_PAYLOAD_VERSION) throw new Error("bad live payload version");
   const length = readU32be(payload, 1);
-  if (length > LIVE_ID_MAX_BYTES) throw new Error("live frame payload.deviceName is too long");
+  if (length > LIVE_DEVICE_NAME_MAX_BYTES) throw new Error("live frame payload.deviceName is too long");
   const start = 5;
   if (start + length > payload.length) throw new Error("short live payload");
   const deviceName = decodeUtf8(payload.slice(start, start + length), "payload.deviceName");
-  assertText("payload.deviceName", deviceName);
+  assertText("payload.deviceName", deviceName, LIVE_DEVICE_NAME_MAX_BYTES);
   return { deviceName, body: payload.slice(start + length) };
 }
