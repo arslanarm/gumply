@@ -2,6 +2,23 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.1.0-rc.2: website pages, Gumply Sync for invited testers (2026-12-09)
+
+The second test version of Gumply 1.1.
+
+**New**
+- **Website pages.** A page can show a whole website instead of text: **New website page** (sidebar or command palette), or **Show a website on this page** in a page's menu. A **Website | Notes** switch keeps your own notes about the site on the same page; **Show as a normal page** turns it back. In the file it's an ordinary page with a `gumply-web` property; export prints the title, a link card and the notes.
+- **Gumply Sync (invited testers only).** Keep a vault in sync between your computers, end-to-end encrypted. In **Settings → Sync…**, sign in, choose **Sync this vault** on the first computer and link the others. During testing only invited accounts can use it; for everyone else nothing changes.
+  - Attachments up to 100 MB are sent and received in pieces, so they don't fill memory.
+  - If many pages would be deleted at once, sync stops and asks first (**Continue** or **Stop**). Deleted pages go to Trash.
+  - When a page was changed on two computers, you keep yours and the other version arrives as a copy. The **Conflicts** view lists Gumply Sync copies (with the device they came from) and sync's backups, with **Show in folder**.
+
+**Updating**
+- Test versions are offered only to test-version installs. Your notes and settings don't change.
+
+**Quality**
+- Typecheck clean; 3,631 unit tests and 68 desktop tests pass, and all 1,312 end-to-end tests pass.
+
 ## 1.1.0-rc.1: web pages inside notes, calmer big graphs (2026-12-08)
 
 The first test version of Gumply 1.1.
