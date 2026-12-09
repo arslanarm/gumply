@@ -268,7 +268,12 @@ test('New website page creates gumply-web and the switch shows the notes', async
 
   await expect(page.getByTestId('website-page')).toBeVisible();
   // The new page's host title opens for naming; commit it before using the bar.
-  await page.keyboard.press('Enter');
+  // Wait for that input: under load a blind Enter can still hit the sidebar's
+  // "New website page" button and reopen the empty URL dialog instead.
+  const titleInput = page.getByTestId('page-title-input');
+  await titleInput.waitFor();
+  await expect(titleInput).toBeFocused();
+  await titleInput.press('Enter');
   const file = path.join(E2E_VAULT, 'site.web-embed.invalid.md');
   await expect.poll(async () => fs.readFile(file, 'utf8').catch(() => '')).toContain('gumply-web: https://site.web-embed.invalid/page');
 
@@ -282,6 +287,72 @@ test('New website page creates gumply-web and the switch shows the notes', async
   expect(saved).toContain('gumply-web: https://site.web-embed.invalid/page');
   expect(saved).toContain('Notes about the site.');
   void vault;
+});
+
+test('a slow New website creation does not hand focus back to the button or reopen the dialog', async ({ page }) => {
+  // Hold the create open on a promise the test controls, so the focus hand-back window is deterministic.
+  let releaseCreate!: () => void;
+  const heldCreate = new Promise<void>((resolve) => {
+    releaseCreate = resolve;
+  });
+  await page.route('**/api/pages', async (route) => {
+    if (route.request().method() === 'POST') await heldCreate;
+    await route.continue();
+  });
+  await page.goto('/');
+  await page.getByTestId('new-website-button').click();
+  const dialog = page.getByTestId('web-embed-url-dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.locator('input').fill('https://site.web-embed.invalid/slow');
+  await dialog.locator('input').press('Enter');
+  await expect(dialog).toHaveCount(0);
+
+  // One frame after the dialog closed: its fallback microtask has run, the page
+  // is still not created (the POST is held). Read focus once, don't poll.
+  const active = await page.evaluate(
+    () =>
+      new Promise<string>((resolve) => {
+        requestAnimationFrame(() => {
+          const element = document.activeElement;
+          resolve(element instanceof HTMLElement ? (element.dataset.testid ?? element.tagName) : "");
+        });
+      }),
+  );
+  // The trigger must not get focus back, and keyboard focus must not be stranded on <body> (#fw97pkjh).
+  expect(active).not.toBe('new-website-button');
+  expect(active).not.toBe('BODY');
+
+  // Enter while the POST is still held must not re-open the URL dialog.
+  await page.keyboard.press('Enter');
+  await expect(dialog).toHaveCount(0);
+
+  releaseCreate();
+  await expect(page.getByTestId('website-page')).toBeVisible();
+  await expect(page.getByTestId('page-title-input')).toBeFocused();
+});
+
+test('a failed New website creation still moves focus into the main region, never body', async ({ page }) => {
+  await page.route('**/api/pages', async (route) => {
+    if (route.request().method() === 'POST') {
+      await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'boom' }) });
+      return;
+    }
+    await route.continue();
+  });
+  await page.goto('/');
+  await page.getByTestId('new-website-button').click();
+  const dialog = page.getByTestId('web-embed-url-dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.locator('input').fill('https://site.web-embed.invalid/fail');
+  await dialog.locator('input').press('Enter');
+  await expect(dialog).toHaveCount(0);
+  const active = () =>
+    page.evaluate(() => {
+      const element = document.activeElement;
+      return element instanceof HTMLElement ? (element.dataset.testid ?? element.tagName) : "";
+    });
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect.poll(active).not.toBe('BODY');
 });
 
 test('Show a website adds one gumply-web line and Show as normal restores the bytes', async ({ page, vault }) => {
