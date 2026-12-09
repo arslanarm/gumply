@@ -461,6 +461,21 @@ describe("SafeStorageTokenStore", () => {
     }
   });
 
+  it("logs which keychain check failed and never a token", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-sync-token-"));
+    try {
+      const file = join(dir, "sync-session.json");
+      const lines: string[] = [];
+      const store = new SafeStorageTokenStore(file, fakeSafeStorage(true, "basic_text"), (code) => lines.push(code), { platform: "linux" });
+      await expect(store.save(SESSION)).rejects.toThrow(/storage_unavailable/);
+      const log = lines.join("\n");
+      expect(log).toContain("storage_unavailable: isEncryptionAvailable=true backend=basic_text");
+      expect(log).not.toContain(SESSION.accessToken);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("does not ask for the Linux-only backend on macOS or Windows", async () => {
     const dir = await mkdtemp(join(tmpdir(), "gumply-sync-token-"));
     try {

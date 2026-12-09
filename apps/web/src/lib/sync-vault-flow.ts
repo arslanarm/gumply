@@ -12,6 +12,14 @@ export function canChoose(detection: VaultDetection | "none" | null, notSynced: 
 
 type Translate = (key: any, args?: Record<string, string | number>) => string;
 
+/** L2: a failed sync command's own message, never the generic one. */
+export function syncErrorKey(code: string | undefined): "settings.sync.storageUnavailable" | "settings.sync.recovery.mismatch" | "settings.sync.needsRecovery" | "settings.sync.error" {
+  if (code === "storage_unavailable") return "settings.sync.storageUnavailable";
+  if (code === "recovery_mismatch") return "settings.sync.recovery.mismatch";
+  if (code === "needs_recovery") return "settings.sync.needsRecovery";
+  return "settings.sync.error";
+}
+
 export function vaultRow(vault: VaultFact, t: Translate, locale?: string): string {
   const device = vault.deviceName ?? t("settings.sync.vault.unknownDevice");
   const date = vault.createdAt ? new Date(vault.createdAt).toLocaleDateString(locale) : "";
