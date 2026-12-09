@@ -184,12 +184,12 @@ describe("T1: plan/sync §1 rules", () => {
     await a.sync.run();
     await b.sync.run();
     expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("edited\n");
-    const headBefore = (await h.db.query<{ head: string }>("select head_seq::text as head from vaults limit 1")).rows[0]!.head;
+    const headBefore = h.head();
     const { utimes } = await import("node:fs/promises");
     await utimes(join(a.root, "Plan.md"), new Date(), new Date());
     const touched = await a.sync.run();
     expect(touched.uploaded).toBe(0);
-    expect((await h.db.query<{ head: string }>("select head_seq::text as head from vaults limit 1")).rows[0]!.head).toBe(headBefore);
+    expect(h.head()).toBe(headBefore);
   });
 
   it("§1.6 a long absence turns L ≠ B into a copy, never a merge", async () => {
@@ -210,7 +210,7 @@ describe("T1: plan/sync §1 rules", () => {
     await writeFile(join(a.root, "Other.md"), "other v2\n");
     await a.sync.run();
     // The real server prunes only commits BELOW the newest snapshot.
-    await h.db.query("delete from vault_commits where seq < (select max(seq) from vault_snapshots)");
+    h.pruneCommitsBeforeSnapshot();
     await writeFile(join(b.root, "Plan.md"), "local edit\n");
     const outcome = await b.sync.run();
     expect(outcome.longAbsent).toBe(true);
@@ -230,8 +230,7 @@ describe("T1: plan/sync §1 rules", () => {
     expect((await tree(a.root)).some((path) => path.includes("Gumply sync conflict"))).toBe(false);
     expect((await tree(b.root)).some((path) => path.includes("Gumply sync conflict"))).toBe(false);
     expect((await tree(a.root)).includes("Cafe\u0301.md")).toBe(true);
-    const manifest = await h.db.query<{ count: string }>("select count(*)::text as count from vault_commits");
-    expect(Number(manifest.rows[0]!.count)).toBe(1);
+    expect(h.server.commits(h.vaultId)).toHaveLength(1);
     await writeFile(join(a.root, "Cafe\u0301.md"), "edited\n");
     await a.sync.run();
     await b.sync.run();
@@ -387,11 +386,11 @@ describe("T1: plan/sync §1 rules", () => {
     const a = await h.device("A", files);
     await a.sync.run();
     const { rm } = await import("node:fs/promises");
-    const headBefore = (await h.db.query<{ head: string }>("select head_seq::text as head from vaults limit 1")).rows[0]!.head;
+    const headBefore = h.head();
     await rm(join(a.root, "Folder"), { recursive: true });
     const outcome = await a.sync.run();
     expect(outcome.paused || outcome.pending).toBeTruthy();
-    expect((await h.db.query<{ head: string }>("select head_seq::text as head from vaults limit 1")).rows[0]!.head).toBe(headBefore);
+    expect(h.head()).toBe(headBefore);
   });
 
   it("§1.4 a script moving 60 files trips the brake", { timeout: 30_000 }, async () => {

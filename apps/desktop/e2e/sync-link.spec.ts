@@ -7,17 +7,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PGlite } from "@electric-sql/pglite";
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
-import { createTokenVerifier } from "../../sync-api/src/auth.js";
-import { createDevicesRepository } from "../../sync-api/src/devices.js";
-import { createKeysRepository } from "../../sync-api/src/keys.js";
-import { createLinksRepository } from "../../sync-api/src/links.js";
-import { createLogger } from "../../sync-api/src/logger.js";
-import { migrate } from "../../sync-api/src/migrate.js";
-import { startSyncApi } from "../../sync-api/src/start.js";
-import { createVaultsRepository } from "../../sync-api/src/vaults.js";
-import { DESKTOP_CLIENT_ID, startTestIssuer, type TestIssuer } from "../../sync-api/test/support/oidc-issuer";
+import { startTestSyncServer, type TestSyncServer } from "../../../packages/sync-test-server/src/index.js";
+import { DESKTOP_CLIENT_ID, startTestIssuer, type TestIssuer } from "./support/oidc-issuer";
 
 const appDir = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SESSION_VARS = new Set([
@@ -32,51 +24,25 @@ test.skip(
 
 let scratch: string;
 let issuer: TestIssuer | null = null;
-let db: PGlite | null = null;
-let syncApi: Awaited<ReturnType<typeof startSyncApi>> | null = null;
+let server: TestSyncServer | null = null;
 let syncApiUrl = "";
 let accountId = "";
 const apps: ElectronApplication[] = [];
 
 test.beforeEach(async () => {
   scratch = mkdtempSync(join(tmpdir(), "gumply-sync-link-e2e-"));
-  db = new PGlite();
-  await migrate(db);
   issuer = await startTestIssuer();
-  const { rows } = await db.query<{ id: string }>(
-    "insert into accounts (oidc_issuer, oidc_subject) values ($1, $2) returning id",
-    [issuer.issuer, "account-ada"],
-  );
-  accountId = rows[0]!.id;
-  const logger = createLogger({ level: "error", sink: () => undefined });
-  const links = createLinksRepository({ db });
-  syncApi = await startSyncApi({
-    config: { env: "test", host: "127.0.0.1", port: 0, databaseUrl: null, logLevel: "error", oidc: null },
-    deps: {
-      logger,
-      auth: {
-        logger,
-        verify: createTokenVerifier({ issuer: issuer.issuer, audience: DESKTOP_CLIENT_ID, jwksUri: issuer.jwksUri }),
-        resolveAccount: async () => ({ id: accountId }),
-      },
-      isAllowlisted: async () => true,
-      devices: createDevicesRepository({ db }),
-      keys: createKeysRepository({ db }),
-      vaults: createVaultsRepository(db),
-      links,
-    },
-  });
-  syncApiUrl = `http://${syncApi.host}:${syncApi.port}`;
+  server = await startTestSyncServer();
+  accountId = server.accountId;
+  syncApiUrl = server.baseUrl;
 });
 
 test.afterEach(async () => {
   while (apps.length > 0) await apps.pop()!.close().catch(() => undefined);
-  await syncApi?.close().catch(() => undefined);
-  syncApi = null;
+  await server?.close().catch(() => undefined);
+  server = null;
   await issuer?.close().catch(() => undefined);
   issuer = null;
-  await db?.close().catch(() => undefined);
-  db = null;
   removeScratch(scratch);
 });
 

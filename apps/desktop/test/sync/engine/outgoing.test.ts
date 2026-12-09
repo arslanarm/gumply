@@ -1,13 +1,9 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PGlite } from "@electric-sql/pglite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { computeBlobId, decryptCommit, encryptCommit, frameHash } from "@gumply/sync-crypto";
-import type { SyncDatabase } from "../../../../sync-api/src/database.js";
-import { migrate } from "../../../../sync-api/src/migrate.js";
-import { startSyncApi, type RunningSyncApi } from "../../../../sync-api/src/start.js";
-import { asSqlDatabase } from "../../../../sync-api/test/support/pglite.js";
+import { startTestSyncServer, type TestSyncServer } from "../../../../../packages/sync-test-server/src/index.js";
 import { SyncApiError } from "../../../src/sync/client.js";
 import { buildCommit, addsBlobs } from "../../../src/sync/engine/commit.js";
 import { loadOutbox, newClientCommitId, saveOutbox } from "../../../src/sync/engine/outbox.js";
@@ -16,9 +12,7 @@ import { maybeWriteSnapshot, uploadRound } from "../../../src/sync/engine/outgoi
 import { createHttpRemote } from "../../../src/sync/engine/remote.js";
 import type { Change } from "../../../src/sync/engine/types.js";
 
-let raw: PGlite;
-let db: ReturnType<typeof asSqlDatabase>;
-let running: RunningSyncApi | null = null;
+let server: TestSyncServer | null = null;
 let vaultId = "";
 let dir = "";
 let outbox = "";
@@ -27,52 +21,20 @@ const deviceId = "00000000-0000-4000-8000-000000000002";
 const vaultKey = new Uint8Array(32).map((_, index) => index + 1);
 
 beforeEach(async () => {
-  raw = new PGlite();
-  db = asSqlDatabase(raw);
-  await migrate(db);
-  await db.query("insert into accounts (id, oidc_issuer, oidc_subject) values ($1, 'https://issuer.test', 'ada')", [accountId]);
-  const vault = await db.query<{ id: string }>("insert into vaults default values returning id");
-  vaultId = vault.rows[0]!.id;
-  await db.query("insert into vault_members (vault_id, account_id, role) values ($1, $2, 'owner')", [vaultId, accountId]);
   dir = await mkdtemp(join(tmpdir(), "gumply-outgoing-"));
   outbox = join(dir, "outbox.json");
-  running = await startSyncApi({
-    config: {
-      env: "test",
-      host: "127.0.0.1",
-      port: 0,
-      databaseUrl: null,
-      logLevel: "error",
-      oidc: null,
-      blobs: { kind: "fs", dir: join(dir, "blobs") },
-    },
-    gcIntervalMs: 60_000,
-    database: { ...db, close: async () => undefined } as unknown as SyncDatabase,
-    deps: {
-      checkDatabase: async () => true,
-      auth: {
-        logger: undefined as never,
-        verify: async () => ({ issuer: "https://issuer.test", subject: "ada" }),
-        resolveAccount: async () => ({ id: accountId }),
-      },
-      isAllowlisted: async () => true,
-      deviceSession: async (c: any, next: any) => {
-        c.set("deviceId", deviceId);
-        await next();
-      },
-    },
-  });
+  server = await startTestSyncServer({ accountId, deviceSession: () => deviceId });
+  vaultId = server.createVault(accountId);
 });
 afterEach(async () => {
-  await running?.close();
-  running = null;
-  await raw.close();
+  await server?.close();
+  server = null;
   await rm(dir, { recursive: true, force: true });
 });
 
 function remote() {
   return createHttpRemote({
-    baseUrl: () => `http://127.0.0.1:${running!.port}`,
+    baseUrl: () => server!.baseUrl,
     getAccessToken: async () => "token",
     getDeviceSession: async () => "session",
   });
@@ -114,8 +76,8 @@ describe("outgoing commits against the real API", () => {
     });
     expect(result.commits).toBe(1);
     expect(result.uploadedBlobs).toBe(1);
-    const row = await db.query<{ adds_blobs: string[] }>("select adds_blobs from vault_commits where vault_id = $1", [vaultId]);
-    expect(row.rows[0]!.adds_blobs).toEqual([change.op === "put" ? change.blobId : ""]);
+    const commits = server!.commits(vaultId);
+    expect(commits[0]!.addsBlobs).toEqual([change.op === "put" ? change.blobId : ""]);
     expect(await remote().headBlob(vaultId, change.op === "put" ? change.blobId : "")).toBe(true);
   });
 
@@ -141,14 +103,10 @@ describe("outgoing commits against the real API", () => {
       maxCommitBytes: 1_200,
     });
     expect(result.commits).toBeGreaterThan(1);
-    const rows = await db.query<{ seq: string; adds_blobs: string[] }>(
-      "select seq, adds_blobs from vault_commits where vault_id = $1 order by seq",
-      [vaultId],
-    );
-    expect(rows.rows.map((row) => Number(row.seq))).toEqual(Array.from({ length: result.commits }, (_, index) => index + 1));
-    const counters = await db.query<{ frames: string }>("select frames from vault_frame_counters where vault_id = $1 and epoch = 1", [vaultId]);
+    const rows = server!.commits(vaultId);
+    expect(rows.map((row) => row.seq)).toEqual(Array.from({ length: result.commits }, (_, index) => index + 1));
     // one blob (1 frame) plus one frame per commit
-    expect(Number(counters.rows[0]!.frames)).toBe(result.commits + 1);
+    expect(server!.frameCounter(vaultId, 1)).toBe(result.commits + 1);
   });
 
   it("retries the same frame and clientCommitId after a lost ack", async () => {
@@ -188,8 +146,7 @@ describe("outgoing commits against the real API", () => {
       sleep: async () => undefined,
     });
     expect(result.commits).toBe(1);
-    const rows = await db.query<{ count: string }>("select count(*)::text as count from vault_commits where vault_id = $1", [vaultId]);
-    expect(rows.rows[0]!.count).toBe("1");
+    expect(server!.commits(vaultId)).toHaveLength(1);
   });
 
   it("drains a crash-left outbox before committing the new round", async () => {
@@ -246,13 +203,10 @@ describe("outgoing commits against the real API", () => {
       readBlob: async () => secondBytes,
     });
     expect(third.commits).toBe(1);
-    const rows = await db.query<{ seq: string; epoch: number; frame: Buffer }>(
-      "select seq, epoch, frame from vault_commits where vault_id = $1 order by seq",
-      [vaultId],
-    );
-    expect(rows.rows).toHaveLength(2);
+    const rows = server!.commits(vaultId);
+    expect(rows).toHaveLength(2);
     const paths: string[] = [];
-    for (const row of rows.rows) {
+    for (const row of rows) {
       const plaintext = await decryptCommit({
         vaultKey,
         epoch: row.epoch,
@@ -285,13 +239,13 @@ describe("outgoing commits against the real API", () => {
     });
     expect(result.renamed).toHaveLength(1);
     const renamedTo = result.renamed[0]!.to;
-    const row = await db.query<{ seq: string; epoch: number; frame: Buffer }>("select seq, epoch, frame from vault_commits where vault_id = $1", [vaultId]);
+    const row = server!.commits(vaultId)[0]!;
     const plaintext = await decryptCommit({
       vaultKey,
-      epoch: row.rows[0]!.epoch,
+      epoch: row.epoch,
       vaultId,
-      seq: Number(row.rows[0]!.seq),
-      frame: row.rows[0]!.frame,
+      seq: row.seq,
+      frame: row.frame,
     } as never);
     const commit = JSON.parse(Buffer.from(plaintext).toString("utf8")) as { changes: Array<{ path: string }> };
     expect(commit.changes[0]!.path).toBe(renamedTo);
@@ -371,8 +325,8 @@ describe("outgoing commits against the real API", () => {
     });
     expect(result.commits).toBe(1);
     expect(result.seq).toBe(5);
-    const row = await db.query<{ frame: Buffer; epoch: number }>("select frame, epoch from vault_commits where vault_id = $1 and seq = 4", [vaultId]);
-    const plaintext = await decryptCommit({ vaultKey, epoch: row.rows[0]!.epoch, vaultId, seq: 4, frame: row.rows[0]!.frame } as never);
+    const row = server!.commits(vaultId).find((item) => item.seq === 4)!;
+    const plaintext = await decryptCommit({ vaultKey, epoch: row.epoch, vaultId, seq: 4, frame: row.frame } as never);
     const commit = JSON.parse(Buffer.from(plaintext).toString("utf8")) as { prev: string };
     expect(commit.prev).toBe(third.hash);
   });
@@ -418,8 +372,7 @@ describe("outgoing commits against the real API", () => {
     });
     expect(result.commits).toBe(1);
     expect(await loadOutbox(outbox)).toBeNull();
-    const rows = await db.query<{ count: string }>("select count(*)::text as count from vault_commits where vault_id = $1", [vaultId]);
-    expect(rows.rows[0]!.count).toBe("1");
+    expect(server!.commits(vaultId)).toHaveLength(1);
   });
 
   it("re-uploads an old-epoch blob under the current epoch with a new id", async () => {
@@ -429,7 +382,7 @@ describe("outgoing commits against the real API", () => {
     const oldBlobId = await computeBlobId(oldKey, vaultId, bytes);
     const newBlobId = await computeBlobId(newKey, vaultId, bytes);
     expect(newBlobId).not.toBe(oldBlobId);
-    await db.query("update vaults set current_key_epoch = 2 where id = $1", [vaultId]);
+    server!.setVaultEpoch(vaultId, 2);
     const result = await uploadRound({
       remote: remote(),
       vaultId,
@@ -447,8 +400,7 @@ describe("outgoing commits against the real API", () => {
       existingPaths: new Map(),
     });
     expect(result.commits).toBe(1);
-    const row = await db.query<{ adds_blobs: string[] }>("select adds_blobs from vault_commits where vault_id = $1", [vaultId]);
-    expect(row.rows[0]!.adds_blobs).toEqual([newBlobId]);
+    expect(server!.commits(vaultId)[0]!.addsBlobs).toEqual([newBlobId]);
   });
 
   it("logs and skips a corrupt outbox, then commits the round", async () => {
@@ -493,7 +445,7 @@ describe("outgoing commits against the real API", () => {
     };
     await uploadRound(base);
     await expect(uploadRound({ ...base, outboxFile: join(dir, "stale.json") })).rejects.toMatchObject({ code: "stale" });
-    await db.query("update vaults set current_key_epoch = 2 where id = $1", [vaultId]);
+    server!.setVaultEpoch(vaultId, 2);
     await expect(
       uploadRound({ ...base, seq: 2, prev: "abc", outboxFile: join(dir, "epoch.json") }),
     ).rejects.toMatchObject({ code: "stale_epoch" });
@@ -571,8 +523,7 @@ describe("outgoing commits against the real API", () => {
     };
     expect(await maybeWriteSnapshot(params)).toBe(true);
     expect(await remote().latestSnapshot(vaultId)).toMatchObject({ seq: 1, epoch: 1 });
-    const row = await db.query<{ live_blobs: string[] }>("select live_blobs from vault_snapshots where vault_id = $1", [vaultId]);
-    expect(row.rows[0]!.live_blobs).toEqual([blobId]);
+    expect(server!.snapshots(vaultId)[0]!.liveBlobs).toEqual([blobId]);
     expect(await maybeWriteSnapshot(params)).toBe(false);
   });
 
@@ -636,8 +587,8 @@ describe("outgoing commits against the real API", () => {
     stop = false;
     const second = await uploadRound({ ...params, changes: changes.slice(first.committedChanges.length), seq: first.seq, prev: first.prev });
     expect(second.commits + first.commits).toBe(3);
-    const rows = await db.query<{ id: string }>("select client_commit_id as id from vault_commits where vault_id = $1", [vaultId]);
-    expect(new Set(rows.rows.map((row) => row.id)).size).toBe(3);
+    const ids = server!.commits(vaultId).map((row) => row.clientCommitId);
+    expect(new Set(ids).size).toBe(3);
   });
 
 describe("names before commit", () => {

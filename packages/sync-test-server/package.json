@@ -1,0 +1,22 @@
+{
+  "name": "@gumply/sync-test-server",
+  "version": "1.1.0-rc.1",
+  "private": true,
+  "description": "Open, in-memory implementation of the Gumply Sync HTTP/WS API, for client tests. It is not the production server: just enough of the contract the desktop client exercises.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@gumply/sync-crypto": "*"
+  }
+}

@@ -1,0 +1,1231 @@
+/**
+ * An open, in-memory implementation of the Gumply Sync HTTP/WS API.
+ *
+ * This is NOT the production server. It implements exactly the contract the
+ * desktop client exercises (spec/sync-*), so the client's tests keep testing
+ * the same behaviours now that the real server lives in a private repo.
+ *
+ * Storage is in-memory. Nothing here is tuned for production: no GC, no S3, no
+ * multi-node locking. Sequence/epoch/frame/snapshot rules follow the spec so a
+ * client that works against this server works against the real one.
+ */
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { Duplex } from "node:stream";
+import {
+  frameEpoch,
+  generateEstablishChallenge,
+  parseContainer,
+  verifyEstablishmentProof,
+} from "@gumply/sync-crypto";
+
+export type VaultRole = "read" | "edit" | "owner";
+type LinkStep = "started" | "committed" | "nonce" | "revealed" | "payload";
+type LinkOutcome = "linked" | "cancelled" | "mismatch" | "expired";
+
+export interface DeviceView {
+  id: string;
+  name: string;
+  publicKey: string;
+  authPublicKey: string;
+  createdAt: string;
+}
+
+export interface CommitRow {
+  seq: number;
+  epoch: number;
+  author: { account: string; device: string };
+  clientCommitId: string;
+  addsBlobs: string[];
+  frame: Buffer;
+}
+
+export interface SnapshotRow {
+  seq: number;
+  epoch: number;
+  container: Buffer;
+  liveBlobs: string[];
+}
+
+export interface BlobRow {
+  blobId: string;
+  epoch: number;
+  size: number;
+  frames: number;
+  digest: string;
+}
+
+export interface AccountKeyRow {
+  kind: "account_public" | "recovery" | "device";
+  deviceId: string | null;
+  publicKey: Buffer | null;
+  wrappedKey: Buffer | null;
+}
+
+export interface LinkTransport {
+  start(pkN: Uint8Array): Promise<{ rid: string }>;
+  view(rid: string): Promise<unknown>;
+  commit(rid: string, pkE: Uint8Array, commitment: Uint8Array): Promise<void>;
+  nonce(rid: string, nN: Uint8Array): Promise<void>;
+  reveal(rid: string, nE: Uint8Array): Promise<void>;
+  payload(rid: string, ct: Uint8Array): Promise<void>;
+  done(rid: string): Promise<void>;
+  cancel(rid: string, reason: "mismatch" | "cancelled"): Promise<void>;
+}
+
+export interface TestSyncServer {
+  host: string;
+  port: number;
+  baseUrl: string;
+  accountId: string;
+  close(): Promise<void>;
+
+  /** Create an account and return its id (default: the server's own account). */
+  createAccount(id?: string): string;
+  /** Create a vault owned by `accountId` and return its id. */
+  createVault(accountId?: string): string;
+  /** Add a device row; `established` marks it as having proven its key. */
+  registerDevice(
+    accountId: string,
+    input?: { name?: string; publicKey?: Uint8Array; authPublicKey?: Uint8Array; established?: boolean },
+  ): string;
+  setVaultEpoch(vaultId: string, epoch: number): void;
+  putAccountPublic(accountId: string, publicKey: Uint8Array): void;
+
+  // ---- diagnostics (the ported tests used to query the SQL schema) ----
+  accounts(): string[];
+  vaultCount(): number;
+  commits(vaultId: string): CommitRow[];
+  frameCounter(vaultId: string, epoch: number): number;
+  snapshots(vaultId: string): SnapshotRow[];
+  headSeq(vaultId: string): number;
+  /** Simulate the server's §4.1 prune: drop commits below the newest snapshot. */
+  pruneCommitsBeforeSnapshot(vaultId: string): void;
+  blobRows(vaultId: string): BlobRow[];
+  devices(accountId: string): Array<DeviceView & { establishedAt: string | null }>;
+  accountKeys(accountId: string): AccountKeyRow[];
+  /** The device-link transport bound to a device, for the link state-machine tests. */
+  linkTransport(accountId: string, deviceId: string): LinkTransport;
+}
+
+export interface TestServerOptions {
+  accountId?: string;
+  /**
+   * When set, every session-gated route uses this device id instead of a real
+   * device session (the injected-middleware mode the engine tests use).
+   * Return null to reject with `device_session_required`.
+   */
+  deviceSession?: (req: IncomingMessage) => string | null;
+  /** Injectable clock (tests). */
+  now?: () => Date;
+}
+
+const ROLE_RANK: Record<VaultRole, number> = { read: 1, edit: 2, owner: 3 };
+const FRAME_CAP = 2 ** 32 - 2 ** 24;
+const MAX_COMMIT_FRAME = 4 * 1024 * 1024 + 64 * 1024;
+const MAX_SNAPSHOT = 64 * 1024 * 1024;
+const MAX_BLOB_BYTES = 100 * 1024 * 1024;
+const CHALLENGE_MS = 60 * 1000;
+const SESSION_MS = 60 * 60 * 1000;
+const LINK_DEADLINE_MS = 5 * 60 * 1000;
+
+class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly details?: Record<string, unknown>,
+  ) {
+    super(code);
+  }
+}
+
+interface Device {
+  id: string;
+  accountId: string;
+  name: string;
+  publicKey: Buffer;
+  authPublicKey: Buffer;
+  createdAt: string;
+  establishedAt: string | null;
+}
+
+interface AccountKeys {
+  accountPublic?: Buffer;
+  recovery?: Buffer;
+  device: Map<string, Buffer>;
+}
+
+interface Vault {
+  id: string;
+  currentKeyEpoch: number;
+  headSeq: number;
+}
+
+interface LinkRow {
+  rid: string;
+  accountId: string;
+  newDeviceId: string;
+  existingDeviceId: string | null;
+  pkN: Buffer;
+  pkE: Buffer | null;
+  commitment: Buffer | null;
+  nN: Buffer | null;
+  nE: Buffer | null;
+  ct: Buffer | null;
+  step: LinkStep;
+  expiresAt: number;
+}
+
+interface Socket {
+  write(chunk: Buffer): void;
+  destroy(): void;
+  on(event: "close", listener: () => void): void;
+}
+
+interface State {
+  accountId: string;
+  deviceSession?: (req: IncomingMessage) => string | null;
+  now: () => Date;
+  accounts: Set<string>;
+  devices: Map<string, Device>;
+  deviceChallenges: Map<string, { deviceId: string; accountId: string; expiresAt: number }>;
+  deviceSessions: Map<string, { deviceId: string; accountId: string; expiresAt: number }>;
+  deviceKeyChallenges: Map<
+    string,
+    {
+      deviceId: string;
+      accountId: string;
+      serverPrivateKey: Uint8Array;
+      serverPublicKey: Uint8Array;
+      nonce: Uint8Array;
+      expiresAt: number;
+    }
+  >;
+  keys: Map<string, AccountKeys>;
+  vaults: Map<string, Vault>;
+  members: Map<string, Map<string, VaultRole>>;
+  wrappings: Map<string, Buffer>;
+  commits: Map<string, CommitRow[]>;
+  frameCounters: Map<string, number>;
+  snapshots: Map<string, Map<number, SnapshotRow>>;
+  blobs: Map<string, Map<string, { epoch: number; size: number; frames: number; digest: string; bytes: Buffer }>>;
+  links: Map<string, LinkRow>;
+  socketsByAccount: Map<string, Set<Socket>>;
+}
+
+const b64 = (value: Uint8Array | Buffer) => Buffer.from(value).toString("base64");
+const sha256Hex = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
+
+function keysFor(state: State, accountId: string): AccountKeys {
+  let entry = state.keys.get(accountId);
+  if (!entry) {
+    entry = { device: new Map() };
+    state.keys.set(accountId, entry);
+  }
+  return entry;
+}
+
+function membersOf(state: State, vaultId: string): string[] {
+  return [...(state.members.get(vaultId)?.keys() ?? [])].sort();
+}
+
+function roleOf(state: State, vaultId: string, accountId: string): VaultRole | null {
+  return state.members.get(vaultId)?.get(accountId) ?? null;
+}
+
+function requireRole(state: State, vaultId: string, accountId: string, min: VaultRole): void {
+  const role = roleOf(state, vaultId, accountId);
+  if (!role) throw new ApiError(404, "vault_not_found");
+  if (ROLE_RANK[role] < ROLE_RANK[min]) throw new ApiError(403, "vault_role_required");
+}
+
+function isEstablished(state: State, accountId: string, deviceId: string): boolean {
+  const device = state.devices.get(deviceId);
+  return Boolean(device && device.accountId === accountId && device.establishedAt !== null);
+}
+
+function reserveFrames(state: State, vaultId: string, epoch: number, add: number): number {
+  const key = `${vaultId}:${epoch}`;
+  const next = (state.frameCounters.get(key) ?? 0) + add;
+  if (next > FRAME_CAP) throw new ApiError(409, "epoch_exhausted");
+  state.frameCounters.set(key, next);
+  return next;
+}
+
+function json(res: ServerResponse, status: number, body: unknown): void {
+  const data = Buffer.from(JSON.stringify(body));
+  res.writeHead(status, { "content-type": "application/json", "content-length": String(data.length) });
+  res.end(data);
+}
+
+function base64Bytes(value: unknown, min: number, max: number, what: string): Buffer {
+  if (typeof value !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new ApiError(400, "bad_request");
+  const bytes = Buffer.from(value, "base64");
+  if (bytes.length < min || bytes.length > max) throw new ApiError(400, `bad_${what}`);
+  return bytes;
+}
+
+function positive(value: unknown, what: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) throw new ApiError(400, `bad_${what}`);
+  return value;
+}
+
+function ids(value: unknown, what: string): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 1_000_000) throw new ApiError(400, `bad_${what}`);
+  return value.map((item) => {
+    if (typeof item !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(item)) throw new ApiError(400, `bad_${what}`);
+    return item;
+  });
+}
+
+function readBody(req: IncomingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const raw = await readBody(req);
+  try {
+    const body = JSON.parse(raw.toString("utf8")) as unknown;
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("not an object");
+    return body as Record<string, unknown>;
+  } catch {
+    throw new ApiError(400, "bad_request");
+  }
+}
+
+function bearer(req: IncomingMessage): string | null {
+  const header = req.headers.authorization ?? "";
+  return header.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : null;
+}
+
+function requireAccount(req: IncomingMessage): void {
+  if (!bearer(req)) throw new ApiError(401, "unauthorized");
+}
+
+function sessionDevice(state: State, req: IncomingMessage): string {
+  if (state.deviceSession) {
+    const id = state.deviceSession(req);
+    if (!id) throw new ApiError(403, "device_session_required");
+    return id;
+  }
+  const header = req.headers["x-gumply-device-session"];
+  const token = typeof header === "string" ? header : "";
+  const raw = Buffer.from(token, "base64");
+  if (raw.length !== 32) throw new ApiError(403, "device_session_required");
+  const session = state.deviceSessions.get(sha256Hex(raw));
+  if (!session || session.expiresAt <= state.now().getTime()) throw new ApiError(403, "device_session_required");
+  return session.deviceId;
+}
+
+const view = (device: Device): DeviceView => ({
+  id: device.id,
+  name: device.name,
+  publicKey: b64(device.publicKey),
+  authPublicKey: b64(device.authPublicKey),
+  createdAt: device.createdAt,
+});
+
+function deviceSessionMessage(challenge: string, accountId: string, deviceId: string): Uint8Array {
+  return new TextEncoder().encode(`gumply-device-session/v1\n${challenge}\n${accountId}\n${deviceId}`);
+}
+
+async function verifyEd25519(publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): Promise<boolean> {
+  try {
+    const key = await crypto.subtle.importKey("raw", publicKey as unknown as ArrayBuffer, { name: "Ed25519" }, false, [
+      "verify",
+    ]);
+    return await crypto.subtle.verify(
+      { name: "Ed25519" },
+      key,
+      signature as unknown as ArrayBuffer,
+      message as unknown as ArrayBuffer,
+    );
+  } catch {
+    return false;
+  }
+}
+
+function toSocketText(payload: string): Buffer {
+  const data = Buffer.from(payload);
+  const len = data.length;
+  if (len < 126) return Buffer.concat([Buffer.from([0x81, len]), data]);
+  if (len < 65536) {
+    const header = Buffer.alloc(4);
+    header[0] = 0x81;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+    return Buffer.concat([header, data]);
+  }
+  const header = Buffer.alloc(10);
+  header[0] = 0x81;
+  header[1] = 127;
+  header.writeBigUInt64BE(BigInt(len), 2);
+  return Buffer.concat([header, data]);
+}
+
+function notify(state: State, accountId: string, event: unknown): void {
+  const sockets = state.socketsByAccount.get(accountId);
+  if (!sockets) return;
+  const frame = toSocketText(JSON.stringify(event));
+  for (const socket of sockets) {
+    try {
+      socket.write(frame);
+    } catch {
+      // A dead socket is dropped on its close event.
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Commit / blob / snapshot rules (spec/sync-manifest §3–§5).
+// ---------------------------------------------------------------------------
+
+interface CommitInput {
+  seq: number;
+  epoch: number;
+  clientCommitId: string;
+  addsBlobs: string[];
+  frame: Buffer;
+}
+
+function commit(state: State, vaultId: string, accountId: string, deviceId: string, input: CommitInput): { seq: number; repeated: boolean } {
+  const vault = state.vaults.get(vaultId);
+  if (!vault) throw new ApiError(404, "vault_not_found");
+  const rows = state.commits.get(vaultId) ?? [];
+  const repeated = rows.find((row) => row.clientCommitId === input.clientCommitId);
+  if (repeated) {
+    if (Buffer.compare(repeated.frame, input.frame) !== 0) throw new ApiError(409, "client_commit_id_reused");
+    return { seq: repeated.seq, repeated: true };
+  }
+  if (input.epoch !== vault.currentKeyEpoch) throw new ApiError(409, "stale_epoch");
+  try {
+    if (frameEpoch(input.frame) !== input.epoch) throw new Error("epoch mismatch");
+  } catch {
+    throw new ApiError(400, "bad_frame");
+  }
+  const adds = [...new Set(input.addsBlobs)];
+  const vaultBlobs = state.blobs.get(vaultId) ?? new Map();
+  for (const blobId of adds) if (!vaultBlobs.has(blobId)) throw new ApiError(409, "missing_blob");
+  if (input.seq !== vault.headSeq + 1) throw new ApiError(409, "stale", { head: vault.headSeq });
+  reserveFrames(state, vaultId, input.epoch, 1);
+  rows.push({
+    seq: input.seq,
+    epoch: input.epoch,
+    author: { account: accountId, device: deviceId },
+    clientCommitId: input.clientCommitId,
+    addsBlobs: input.addsBlobs,
+    frame: Buffer.from(input.frame),
+  });
+  state.commits.set(vaultId, rows);
+  vault.headSeq = input.seq;
+  return { seq: input.seq, repeated: false };
+}
+
+function listCommits(state: State, vaultId: string, after: number, limit: number) {
+  const bounded = Math.min(500, Math.max(1, limit));
+  const rows = (state.commits.get(vaultId) ?? []).filter((row) => row.seq > after).sort((a, b) => a.seq - b.seq).slice(0, bounded);
+  const head = state.vaults.get(vaultId)?.headSeq ?? 0;
+  const all = state.commits.get(vaultId) ?? [];
+  const oldest = all.length === 0 ? head + 1 : Math.min(...all.map((row) => row.seq));
+  if (after < oldest - 1) throw new ApiError(410, "pruned", { oldest });
+  return {
+    head,
+    commits: rows.map((row) => ({ seq: row.seq, epoch: row.epoch, author: row.author, frame: b64(row.frame) })),
+  };
+}
+
+function putSnapshot(
+  state: State,
+  vaultId: string,
+  seq: number,
+  input: { epoch: number; liveBlobs: string[]; container: Buffer },
+): { created: boolean } {
+  const vault = state.vaults.get(vaultId);
+  if (!vault) throw new ApiError(404, "vault_not_found");
+  let frames: number;
+  try {
+    frames = parseContainer(input.container, input.epoch).frames.length;
+  } catch {
+    throw new ApiError(400, "bad_container");
+  }
+  if (seq > vault.headSeq) throw new ApiError(409, "stale", { head: vault.headSeq });
+  const bySeq = state.snapshots.get(vaultId) ?? new Map<number, SnapshotRow>();
+  const existing = bySeq.get(seq);
+  if (existing) {
+    if (Buffer.compare(existing.container, input.container) !== 0) throw new ApiError(409, "snapshot_exists");
+    return { created: false };
+  }
+  if (input.epoch !== vault.currentKeyEpoch) throw new ApiError(409, "stale_epoch");
+  reserveFrames(state, vaultId, input.epoch, frames);
+  bySeq.set(seq, { seq, epoch: input.epoch, container: Buffer.from(input.container), liveBlobs: [...new Set(input.liveBlobs)] });
+  const kept = [...bySeq.keys()].sort((a, b) => b - a).slice(0, 3);
+  for (const key of [...bySeq.keys()]) if (!kept.includes(key)) bySeq.delete(key);
+  state.snapshots.set(vaultId, bySeq);
+  return { created: true };
+}
+
+function latestSnapshot(state: State, vaultId: string): SnapshotRow | null {
+  const bySeq = state.snapshots.get(vaultId);
+  if (!bySeq || bySeq.size === 0) return null;
+  const seq = Math.max(...bySeq.keys());
+  return bySeq.get(seq) ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Device-link relay (spec/sync-device-link §3).
+// ---------------------------------------------------------------------------
+
+function linkRow(state: State, accountId: string, rid: string, missingStatus: 404 | 409 = 409): LinkRow {
+  const row = state.links.get(rid);
+  if (!row || row.accountId !== accountId) {
+    throw new ApiError(missingStatus, missingStatus === 404 ? "link_not_found" : "link_step_conflict");
+  }
+  if (row.expiresAt <= state.now().getTime()) {
+    state.links.delete(rid);
+    notify(state, accountId, { event: "link.updated", rid, step: row.step, outcome: "expired" });
+    throw new ApiError(409, "link_expired");
+  }
+  return row;
+}
+
+function requireStep(row: LinkRow, step: LinkStep): void {
+  if (row.step !== step) throw new ApiError(409, "link_step_conflict");
+}
+
+function toLinkView(row: LinkRow) {
+  const maybe = (value: Buffer | null) => (value ? b64(value) : null);
+  return {
+    rid: row.rid,
+    step: row.step,
+    newDeviceId: row.newDeviceId,
+    pkN: maybe(row.pkN),
+    pkE: maybe(row.pkE),
+    commitment: maybe(row.commitment),
+    nN: maybe(row.nN),
+    nE: maybe(row.nE),
+    ct: maybe(row.ct),
+    expiresAt: new Date(row.expiresAt).toISOString(),
+  };
+}
+
+/** The link repository used both by the HTTP routes and the state-machine tests. */
+function createLinkRepository(state: State, accountId: string) {
+  const deviceInAccount = (deviceId: string) => state.devices.get(deviceId)?.accountId === accountId;
+  return {
+    create(newDeviceId: string, pkN: Uint8Array): { rid: string } {
+      if (!deviceInAccount(newDeviceId)) throw new ApiError(404, "device_not_found");
+      if (keysFor(state, accountId).device.has(newDeviceId)) throw new ApiError(409, "device_already_wrapped");
+      const open = [...state.links.values()].filter((row) => row.accountId === accountId);
+      if (open.some((row) => row.newDeviceId === newDeviceId)) throw new ApiError(429, "link_rate_limited");
+      if (open.length >= 3) throw new ApiError(429, "link_rate_limited");
+      const rid = randomUUID();
+      const row: LinkRow = {
+        rid,
+        accountId,
+        newDeviceId,
+        existingDeviceId: null,
+        pkN: Buffer.from(pkN),
+        pkE: null,
+        commitment: null,
+        nN: null,
+        nE: null,
+        ct: null,
+        step: "started",
+        expiresAt: state.now().getTime() + LINK_DEADLINE_MS,
+      };
+      state.links.set(rid, row);
+      notify(state, accountId, { event: "link.updated", rid, step: "started" });
+      return { rid };
+    },
+    commit(rid: string, deviceId: string, pkE: Uint8Array, commitment: Uint8Array): void {
+      const row = linkRow(state, accountId, rid);
+      if (!deviceInAccount(deviceId)) throw new ApiError(404, "device_not_found");
+      if (deviceId === row.newDeviceId) throw new ApiError(409, "link_step_conflict");
+      if (!isEstablished(state, accountId, deviceId)) throw new ApiError(403, "device_not_established");
+      requireStep(row, "started");
+      row.existingDeviceId = deviceId;
+      row.pkE = Buffer.from(pkE);
+      row.commitment = Buffer.from(commitment);
+      row.step = "committed";
+      notify(state, accountId, { event: "link.updated", rid, step: "committed" });
+    },
+    nonce(rid: string, deviceId: string, nN: Uint8Array): void {
+      const row = linkRow(state, accountId, rid);
+      if (row.newDeviceId !== deviceId) throw new ApiError(409, "link_step_conflict");
+      requireStep(row, "committed");
+      row.nN = Buffer.from(nN);
+      row.step = "nonce";
+      notify(state, accountId, { event: "link.updated", rid, step: "nonce" });
+    },
+    reveal(rid: string, deviceId: string, nE: Uint8Array): void {
+      const row = linkRow(state, accountId, rid);
+      if (row.existingDeviceId !== deviceId) throw new ApiError(409, "link_step_conflict");
+      requireStep(row, "nonce");
+      row.nE = Buffer.from(nE);
+      row.step = "revealed";
+      notify(state, accountId, { event: "link.updated", rid, step: "revealed" });
+    },
+    payload(rid: string, deviceId: string, ct: Uint8Array): void {
+      const row = linkRow(state, accountId, rid);
+      if (row.existingDeviceId !== deviceId) throw new ApiError(409, "link_step_conflict");
+      requireStep(row, "revealed");
+      row.ct = Buffer.from(ct);
+      row.step = "payload";
+      notify(state, accountId, { event: "link.updated", rid, step: "payload" });
+    },
+    done(rid: string, deviceId: string): void {
+      const row = linkRow(state, accountId, rid);
+      if (row.newDeviceId !== deviceId) throw new ApiError(409, "link_step_conflict");
+      requireStep(row, "payload");
+      state.links.delete(rid);
+      notify(state, accountId, { event: "link.updated", rid, step: row.step, outcome: "linked" });
+    },
+    cancel(rid: string, deviceId: string, reason: "mismatch" | "cancelled"): void {
+      const row = linkRow(state, accountId, rid);
+      const participant = deviceId === row.newDeviceId || deviceId === row.existingDeviceId;
+      const mayRefuse = row.step === "started" && deviceInAccount(deviceId) && isEstablished(state, accountId, deviceId);
+      if (!participant && !mayRefuse) throw new ApiError(404, "link_not_found");
+      state.links.delete(rid);
+      notify(state, accountId, { event: "link.updated", rid, step: row.step, outcome: reason });
+    },
+    view(rid: string, deviceId: string): unknown {
+      const row = linkRow(state, accountId, rid, 404);
+      if (!deviceInAccount(deviceId)) throw new ApiError(404, "link_not_found");
+      return toLinkView(row);
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// HTTP routing.
+// ---------------------------------------------------------------------------
+
+async function handle(state: State, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  const segments = url.pathname.split("/").filter(Boolean);
+  const method = req.method ?? "GET";
+  const accountId = state.accountId;
+
+  if (segments[0] === "healthz") return json(res, 200, { status: "ok" });
+  if (segments[0] === "readyz") return json(res, 200, { status: "ready" });
+
+  if (segments[0] !== "api") throw new ApiError(404, "not_found");
+  requireAccount(req);
+  const seg = segments.slice(1);
+
+  // ---- /api/me ----
+  if (seg.length === 1 && seg[0] === "me") return json(res, 200, { accountId });
+
+  // ---- /api/account/... ----
+  if (seg[0] === "account") {
+    const keys = keysFor(state, accountId);
+    if (seg[1] === "public-key") {
+      if (method === "GET") return json(res, 200, { publicKey: keys.accountPublic ? b64(keys.accountPublic) : null });
+      if (method === "PUT") {
+        const deviceId = sessionDevice(state, req);
+        void deviceId;
+        const body = await readJson(req);
+        const publicKey = base64Bytes(body.publicKey, 32, 32, "public_key");
+        if (keys.accountPublic) {
+          if (Buffer.compare(keys.accountPublic, publicKey) !== 0) throw new ApiError(409, "account_key_exists");
+        } else {
+          keys.accountPublic = publicKey;
+        }
+        return json(res, 200, { ok: true });
+      }
+    }
+    if (seg[1] === "recovery") {
+      if (method === "GET") return json(res, 200, { blob: keys.recovery ? b64(keys.recovery) : null });
+      if (method === "PUT") {
+        const deviceId = sessionDevice(state, req);
+        const body = await readJson(req);
+        const blob = base64Bytes(body.blob, 1, 4096, "wrapping");
+        if (keys.recovery !== undefined && !isEstablished(state, accountId, deviceId)) {
+          throw new ApiError(403, "device_not_established");
+        }
+        if (keys.recovery === undefined && keys.accountPublic === undefined) {
+          throw new ApiError(409, "account_public_key_required");
+        }
+        keys.recovery = blob;
+        return json(res, 200, { ok: true });
+      }
+    }
+  }
+
+  // ---- /api/devices... ----
+  if (seg[0] === "devices") {
+    if (seg.length === 1) {
+      if (method === "POST") {
+        const body = await readJson(req);
+        if (typeof body.name !== "string" || body.name.length === 0 || body.name.length > 200) {
+          throw new ApiError(400, "bad_request");
+        }
+        const publicKey = base64Bytes(body.publicKey, 1, 128, "public_key");
+        const authPublicKey = base64Bytes(body.authPublicKey, 32, 32, "auth_public_key");
+        const device: Device = {
+          id: randomUUID(),
+          accountId,
+          name: body.name,
+          publicKey,
+          authPublicKey,
+          createdAt: state.now().toISOString(),
+          establishedAt: null,
+        };
+        state.devices.set(device.id, device);
+        return json(res, 201, view(device));
+      }
+      if (method === "GET") {
+        sessionDevice(state, req);
+        const devices = [...state.devices.values()]
+          .filter((device) => device.accountId === accountId)
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+        return json(res, 200, { devices: devices.map(view) });
+      }
+    }
+    const deviceId = seg[1] ?? "";
+    const device = state.devices.get(deviceId);
+    // challenge + session do not need an existing session, only the account.
+    if (seg[2] === "challenge" && method === "POST") {
+      if (!device || device.accountId !== accountId || device.authPublicKey.length === 0) throw new ApiError(404, "device_not_found");
+      const challenge = randomBytes(32);
+      const expiresAt = state.now().getTime() + CHALLENGE_MS;
+      state.deviceChallenges.set(b64(challenge), { deviceId, accountId, expiresAt });
+      return json(res, 200, { challenge: b64(challenge), expiresAt: new Date(expiresAt).toISOString() });
+    }
+    if (seg[2] === "session" && method === "POST") {
+      if (!device || device.accountId !== accountId) throw new ApiError(401, "invalid_device_signature");
+      const body = await readJson(req);
+      if (typeof body.challenge !== "string") throw new ApiError(400, "bad_request");
+      const signature = base64Bytes(body.signature, 1, 256, "signature");
+      const challenge = state.deviceChallenges.get(body.challenge);
+      if (!challenge || challenge.deviceId !== deviceId || challenge.expiresAt <= state.now().getTime()) {
+        throw new ApiError(401, "invalid_device_signature");
+      }
+      state.deviceChallenges.delete(body.challenge);
+      const ok = await verifyEd25519(device.authPublicKey, deviceSessionMessage(body.challenge, accountId, deviceId), signature);
+      if (!ok) throw new ApiError(401, "invalid_device_signature");
+      const token = randomBytes(32);
+      const expiresAt = state.now().getTime() + SESSION_MS;
+      state.deviceSessions.set(sha256Hex(token), { deviceId, accountId, expiresAt });
+      return json(res, 200, { token: b64(token), expiresAt: new Date(expiresAt).toISOString() });
+    }
+    if (seg[2] === "establish" && seg[3] === "challenge" && method === "POST") {
+      sessionDevice(state, req);
+      if (!device || device.accountId !== accountId) throw new ApiError(404, "device_not_found");
+      const publicKey = keysFor(state, accountId).accountPublic;
+      if (!publicKey) throw new ApiError(404, "device_not_found");
+      const challenge = await generateEstablishChallenge();
+      const serverPrivate = new Uint8Array(await crypto.subtle.exportKey("pkcs8", challenge.serverPrivateKey as never));
+      const challengeId = randomUUID();
+      const expiresAt = state.now().getTime() + CHALLENGE_MS;
+      state.deviceKeyChallenges.set(challengeId, {
+        deviceId,
+        accountId,
+        serverPrivateKey: serverPrivate,
+        serverPublicKey: challenge.serverPublicKey,
+        nonce: challenge.nonce,
+        expiresAt,
+      });
+      return json(res, 200, {
+        challengeId,
+        serverEphemeralPub: b64(challenge.serverPublicKey),
+        nonce: b64(challenge.nonce),
+      });
+    }
+    if (seg[2] === "establish" && seg[3] === "proof" && method === "POST") {
+      sessionDevice(state, req);
+      const body = await readJson(req);
+      if (typeof body.challengeId !== "string") throw new ApiError(400, "bad_request");
+      const response = base64Bytes(body.response, 1, 128, "response");
+      const challenge = state.deviceKeyChallenges.get(body.challengeId);
+      if (!challenge || challenge.deviceId !== deviceId || challenge.accountId !== accountId || challenge.expiresAt <= state.now().getTime()) {
+        throw new ApiError(401, "invalid_key_proof");
+      }
+      state.deviceKeyChallenges.delete(body.challengeId);
+      const accountPublicKey = keysFor(state, accountId).accountPublic;
+      if (!accountPublicKey) throw new ApiError(401, "invalid_key_proof");
+      const serverPrivate = await crypto.subtle.importKey(
+        "pkcs8",
+        challenge.serverPrivateKey as unknown as ArrayBuffer,
+        { name: "X25519" },
+        false,
+        ["deriveBits"],
+      );
+      const valid = await verifyEstablishmentProof({
+        serverPrivateKey: serverPrivate,
+        serverPublicKey: challenge.serverPublicKey,
+        accountPublicKey,
+        accountId,
+        deviceId,
+        nonce: challenge.nonce,
+        challengeId: body.challengeId,
+        proof: response,
+      });
+      if (!valid) throw new ApiError(401, "invalid_key_proof");
+      if (device) device.establishedAt = state.now().toISOString();
+      return json(res, 200, { established: true });
+    }
+    if (seg[2] === "wrapping") {
+      const sessionId = sessionDevice(state, req);
+      if (deviceId !== sessionId) throw new ApiError(403, "device_wrapping_own_only");
+      const keys = keysFor(state, accountId);
+      if (method === "GET") return json(res, 200, { blob: keys.device.get(deviceId) ? b64(keys.device.get(deviceId)!) : null });
+      if (method === "PUT") {
+        if (!isEstablished(state, accountId, deviceId)) throw new ApiError(403, "device_not_established");
+        const body = await readJson(req);
+        keys.device.set(deviceId, base64Bytes(body.blob, 1, 4096, "wrapping"));
+        return json(res, 200, { ok: true });
+      }
+    }
+    if (seg.length === 2 && method === "DELETE") {
+      const sessionId = sessionDevice(state, req);
+      if (deviceId !== sessionId && !isEstablished(state, accountId, sessionId)) {
+        throw new ApiError(403, "device_not_established");
+      }
+      if (!device || device.accountId !== accountId) throw new ApiError(404, "device_not_found");
+      state.devices.delete(deviceId);
+      return json(res, 200, { ok: true });
+    }
+  }
+
+  // ---- /api/vaults... ----
+  if (seg[0] === "vaults") {
+    if (seg.length === 1) {
+      if (method === "POST") {
+        sessionDevice(state, req);
+        const id = randomUUID();
+        state.vaults.set(id, { id, currentKeyEpoch: 1, headSeq: 0 });
+        state.members.set(id, new Map([[accountId, "owner"]]));
+        state.commits.set(id, []);
+        return json(res, 201, { id, role: "owner", keyEpoch: 1 });
+      }
+      if (method === "GET") {
+        const vaults = [...state.vaults.values()]
+          .filter((vault) => state.members.get(vault.id)?.has(accountId))
+          .map((vault) => ({ id: vault.id, role: roleOf(state, vault.id, accountId), keyEpoch: vault.currentKeyEpoch }));
+        return json(res, 200, { vaults });
+      }
+    }
+    const vaultId = seg[1] ?? "";
+    if (seg.length === 2 && method === "GET") {
+      requireRole(state, vaultId, accountId, "read");
+      const vault = state.vaults.get(vaultId)!;
+      return json(res, 200, { id: vault.id, role: roleOf(state, vaultId, accountId), keyEpoch: vault.currentKeyEpoch });
+    }
+    if (seg[2] === "rotate" && method === "POST") {
+      const deviceId = sessionDevice(state, req);
+      requireRole(state, vaultId, accountId, "owner");
+      if (!isEstablished(state, accountId, deviceId)) throw new ApiError(403, "device_not_established");
+      const body = await readJson(req);
+      const from = body.from;
+      if (typeof from !== "number" || !Number.isInteger(from) || from < 1) throw new ApiError(400, "bad_request");
+      if (!Array.isArray(body.wrappings)) throw new ApiError(400, "bad_request");
+      const wrappings = body.wrappings.map((item) => {
+        const row = item as { member?: unknown; blob?: unknown };
+        if (typeof row.member !== "string") throw new ApiError(400, "bad_request");
+        return { member: row.member, blob: base64Bytes(row.blob, 1, 4096, "wrapping") };
+      });
+      const vault = state.vaults.get(vaultId);
+      if (!vault) throw new ApiError(404, "vault_not_found");
+      if (vault.currentKeyEpoch !== from) throw new ApiError(409, "epoch_conflict");
+      const members = membersOf(state, vaultId);
+      const supplied = new Set(wrappings.map((row) => row.member));
+      if (supplied.size !== wrappings.length || supplied.size !== members.length || !members.every((member) => supplied.has(member))) {
+        throw new ApiError(400, "wrappings_incomplete");
+      }
+      vault.currentKeyEpoch = from + 1;
+      for (const item of wrappings) {
+        state.wrappings.set(`${vaultId}:${vault.currentKeyEpoch}:${item.member}`, item.blob);
+      }
+      return json(res, 200, { id: vaultId, keyEpoch: vault.currentKeyEpoch });
+    }
+    if (seg[2] === "wrappings") {
+      const epoch = Number(seg[3]);
+      if (!Number.isInteger(epoch) || epoch < 1) throw new ApiError(400, "bad_request");
+      if (method === "GET") {
+        requireRole(state, vaultId, accountId, "read");
+        const blob = state.wrappings.get(`${vaultId}:${epoch}:${accountId}`);
+        return json(res, 200, { blob: blob ? b64(blob) : null });
+      }
+      if (method === "PUT") {
+        const deviceId = sessionDevice(state, req);
+        requireRole(state, vaultId, accountId, "edit");
+        if (!isEstablished(state, accountId, deviceId)) throw new ApiError(403, "device_not_established");
+        const body = await readJson(req);
+        state.wrappings.set(`${vaultId}:${epoch}:${accountId}`, base64Bytes(body.blob, 1, 4096, "wrapping"));
+        return json(res, 200, { ok: true });
+      }
+    }
+    if (seg[2] === "commits") {
+      if (method === "POST") {
+        const deviceId = sessionDevice(state, req);
+        requireRole(state, vaultId, accountId, "edit");
+        const body = await readJson(req);
+        const seq = positive(body.seq, "seq");
+        const epoch = positive(body.epoch, "epoch");
+        if (typeof body.clientCommitId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(body.clientCommitId)) {
+          throw new ApiError(400, "bad_client_commit_id");
+        }
+        const frame = base64Bytes(body.frame, 1, MAX_COMMIT_FRAME, "frame");
+        const result = commit(state, vaultId, accountId, deviceId, {
+          seq,
+          epoch,
+          clientCommitId: body.clientCommitId,
+          addsBlobs: ids(body.addsBlobs, "adds_blobs"),
+          frame,
+        });
+        if (!result.repeated) {
+          for (const member of membersOf(state, vaultId)) {
+            notify(state, member, { event: "vault.updated", vault: vaultId, seq: result.seq });
+          }
+        }
+        return json(res, result.repeated ? 200 : 201, { seq: result.seq });
+      }
+      if (method === "GET") {
+        requireRole(state, vaultId, accountId, "read");
+        const after = Number(url.searchParams.get("after") ?? "0");
+        const limit = Number(url.searchParams.get("limit") ?? "500");
+        if (!Number.isInteger(after) || after < 0 || !Number.isInteger(limit) || limit < 1) {
+          throw new ApiError(400, "bad_request");
+        }
+        return json(res, 200, listCommits(state, vaultId, after, limit));
+      }
+    }
+    if (seg[2] === "snapshots") {
+      if (seg[3] === "latest" && method === "GET") {
+        requireRole(state, vaultId, accountId, "read");
+        const snapshot = latestSnapshot(state, vaultId);
+        if (!snapshot) throw new ApiError(404, "snapshot_not_found");
+        return json(res, 200, { seq: snapshot.seq, epoch: snapshot.epoch, container: b64(snapshot.container) });
+      }
+      if (seg[3] !== "latest" && method === "PUT") {
+        sessionDevice(state, req);
+        requireRole(state, vaultId, accountId, "edit");
+        const seq = positive(Number(seg[3]), "seq");
+        const body = await readJson(req);
+        const epoch = positive(body.epoch, "epoch");
+        const container = base64Bytes(body.container, 1, MAX_SNAPSHOT, "container");
+        const result = putSnapshot(state, vaultId, seq, { epoch, liveBlobs: ids(body.liveBlobs, "live_blobs"), container });
+        return json(res, result.created ? 201 : 200, { seq });
+      }
+    }
+    if (seg[2] === "blobs") {
+      const blobId = seg[3] ?? "";
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(blobId)) throw new ApiError(400, "bad_blob_id");
+      if (method === "PUT") {
+        sessionDevice(state, req);
+        requireRole(state, vaultId, accountId, "edit");
+        const rawEpoch = req.headers["x-gumply-epoch"];
+        const epoch = Number(typeof rawEpoch === "string" ? rawEpoch : "");
+        if (!Number.isInteger(epoch) || epoch < 1) throw new ApiError(400, "bad_epoch");
+        const contentLengthRaw = req.headers["content-length"];
+        const contentLength = contentLengthRaw === undefined ? undefined : Number(contentLengthRaw);
+        if (contentLength !== undefined && (!Number.isInteger(contentLength) || contentLength < 0)) {
+          throw new ApiError(400, "bad_request");
+        }
+        if (contentLength !== undefined && contentLength > MAX_BLOB_BYTES) throw new ApiError(413, "blob_too_large");
+        const bytes = await readBody(req);
+        if (bytes.length > MAX_BLOB_BYTES) throw new ApiError(413, "blob_too_large");
+        let frames: number;
+        try {
+          frames = parseContainer(bytes, epoch).frames.length;
+        } catch {
+          throw new ApiError(400, "bad_container");
+        }
+        const digest = sha256Hex(bytes);
+        const vaultBlobs = state.blobs.get(vaultId) ?? new Map();
+        state.blobs.set(vaultId, vaultBlobs);
+        const existing = vaultBlobs.get(blobId);
+        if (existing) {
+          if (existing.digest !== digest || existing.size !== bytes.length) throw new ApiError(409, "blob_exists");
+          return json(res, 200, { size: bytes.length, frames });
+        }
+        const vault = state.vaults.get(vaultId);
+        if (!vault) throw new ApiError(404, "vault_not_found");
+        if (epoch !== vault.currentKeyEpoch) throw new ApiError(409, "stale_epoch");
+        if ((state.frameCounters.get(`${vaultId}:${epoch}`) ?? 0) + frames > FRAME_CAP) {
+          throw new ApiError(409, "epoch_exhausted");
+        }
+        vaultBlobs.set(blobId, { epoch, size: bytes.length, frames, digest, bytes: Buffer.from(bytes) });
+        reserveFrames(state, vaultId, epoch, frames);
+        return json(res, 201, { size: bytes.length, frames });
+      }
+      if (method === "GET" || method === "HEAD") {
+        requireRole(state, vaultId, accountId, "read");
+        const existing = state.blobs.get(vaultId)?.get(blobId);
+        if (!existing) throw new ApiError(404, "blob_not_found");
+        if (method === "HEAD") {
+          res.writeHead(200, { "content-length": String(existing.size), "x-gumply-epoch": String(existing.epoch) });
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          "content-type": "application/octet-stream",
+          "content-length": String(existing.size),
+          "x-gumply-epoch": String(existing.epoch),
+        });
+        res.end(existing.bytes);
+        return;
+      }
+    }
+  }
+
+  // ---- /api/link... ----
+  if (seg[0] === "link") {
+    const deviceId = sessionDevice(state, req);
+    const links = createLinkRepository(state, accountId);
+    if (seg.length === 1 && method === "POST") {
+      const body = await readJson(req);
+      const pkN = base64Bytes(body.pkN, 32, 32, "public_key");
+      return json(res, 201, links.create(deviceId, pkN));
+    }
+    const rid = seg[1] ?? "";
+    if (seg.length === 2 && method === "GET") return json(res, 200, links.view(rid, deviceId));
+    const action = seg[2];
+    if (method === "POST") {
+      if (action === "commit") {
+        const body = await readJson(req);
+        links.commit(rid, deviceId, base64Bytes(body.pkE, 32, 32, "public_key"), base64Bytes(body.C, 32, 32, "commitment"));
+        return json(res, 200, { ok: true });
+      }
+      if (action === "nonce") {
+        const body = await readJson(req);
+        links.nonce(rid, deviceId, base64Bytes(body.nN, 32, 32, "nonce"));
+        return json(res, 200, { ok: true });
+      }
+      if (action === "reveal") {
+        const body = await readJson(req);
+        links.reveal(rid, deviceId, base64Bytes(body.nE, 32, 32, "nonce"));
+        return json(res, 200, { ok: true });
+      }
+      if (action === "payload") {
+        const body = await readJson(req);
+        links.payload(rid, deviceId, base64Bytes(body.ct, 1, 4096, "payload"));
+        return json(res, 200, { ok: true });
+      }
+      if (action === "done") {
+        links.done(rid, deviceId);
+        return json(res, 200, { ok: true });
+      }
+      if (action === "cancel") {
+        const body = await readJson(req);
+        const reason = body.reason === "mismatch" ? "mismatch" : body.reason === "cancelled" ? "cancelled" : null;
+        if (!reason) throw new ApiError(400, "bad_request");
+        links.cancel(rid, deviceId, reason);
+        return json(res, 200, { ok: true });
+      }
+    }
+  }
+
+  throw new ApiError(404, "not_found");
+}
+
+// ---------------------------------------------------------------------------
+// Lifecycle + public helpers.
+// ---------------------------------------------------------------------------
+
+export async function startTestSyncServer(options: TestServerOptions = {}): Promise<TestSyncServer> {
+  const accountId = options.accountId ?? randomUUID();
+  const state: State = {
+    accountId,
+    deviceSession: options.deviceSession,
+    now: options.now ?? (() => new Date()),
+    accounts: new Set([accountId]),
+    devices: new Map(),
+    deviceChallenges: new Map(),
+    deviceSessions: new Map(),
+    deviceKeyChallenges: new Map(),
+    keys: new Map(),
+    vaults: new Map(),
+    members: new Map(),
+    wrappings: new Map(),
+    commits: new Map(),
+    frameCounters: new Map(),
+    snapshots: new Map(),
+    blobs: new Map(),
+    links: new Map(),
+    socketsByAccount: new Map(),
+  };
+
+  const server = createServer((req, res) => {
+    void handle(state, req, res).catch((error: unknown) => {
+      if (error instanceof ApiError) return json(res, error.status, { error: error.code, ...(error.details ?? {}) });
+      json(res, 500, { error: "internal" });
+    });
+  });
+
+  server.on("upgrade", (req: IncomingMessage, socket: Duplex) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (url.pathname !== "/api/ws" || !bearer(req)) {
+      socket.destroy();
+      return;
+    }
+    const key = req.headers["sec-websocket-key"];
+    if (typeof key !== "string") {
+      socket.destroy();
+      return;
+    }
+    const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+    socket.write(
+      "HTTP/1.1 101 Switching Protocols\r\n" +
+        "Upgrade: websocket\r\n" +
+        "Connection: Upgrade\r\n" +
+        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    const ws: Socket = socket;
+    let sockets = state.socketsByAccount.get(accountId);
+    if (!sockets) {
+      sockets = new Set();
+      state.socketsByAccount.set(accountId, sockets);
+    }
+    sockets.add(ws);
+    ws.on("close", () => {
+      sockets?.delete(ws);
+      if (sockets?.size === 0) state.socketsByAccount.delete(accountId);
+    });
+    ws.write(toSocketText(JSON.stringify({ status: "ok" })));
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("listening", () => resolve());
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1");
+  });
+  const address = server.address() as AddressInfo;
+
+  const api: TestSyncServer = {
+    host: "127.0.0.1",
+    port: address.port,
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    accountId,
+
+    async close() {
+      for (const sockets of state.socketsByAccount.values()) for (const socket of sockets) socket.destroy();
+      state.socketsByAccount.clear();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+
+    createAccount(id = randomUUID()) {
+      state.accounts.add(id);
+      return id;
+    },
+
+    createVault(owner = accountId) {
+      const id = randomUUID();
+      state.vaults.set(id, { id, currentKeyEpoch: 1, headSeq: 0 });
+      state.members.set(id, new Map([[owner, "owner"]]));
+      state.commits.set(id, []);
+      return id;
+    },
+
+    registerDevice(owner, input = {}) {
+      const device: Device = {
+        id: randomUUID(),
+        accountId: owner,
+        name: input.name ?? "device",
+        publicKey: Buffer.from(input.publicKey ?? new Uint8Array(32).fill(1)),
+        authPublicKey: Buffer.from(input.authPublicKey ?? new Uint8Array(32).fill(2)),
+        createdAt: state.now().toISOString(),
+        establishedAt: input.established ? state.now().toISOString() : null,
+      };
+      state.devices.set(device.id, device);
+      return device.id;
+    },
+
+    setVaultEpoch(vaultId, epoch) {
+      const vault = state.vaults.get(vaultId);
+      if (!vault) throw new Error("vault not found");
+      vault.currentKeyEpoch = epoch;
+    },
+
+    putAccountPublic(owner, publicKey) {
+      keysFor(state, owner).accountPublic = Buffer.from(publicKey);
+    },
+
+    accounts() {
+      return [...state.accounts];
+    },
+
+    vaultCount() {
+      return state.vaults.size;
+    },
+
+    commits(vaultId) {
+      return (state.commits.get(vaultId) ?? []).slice().sort((a, b) => a.seq - b.seq);
+    },
+
+    frameCounter(vaultId, epoch) {
+      return state.frameCounters.get(`${vaultId}:${epoch}`) ?? 0;
+    },
+
+    snapshots(vaultId) {
+      return [...(state.snapshots.get(vaultId)?.values() ?? [])].sort((a, b) => a.seq - b.seq);
+    },
+
+    headSeq(vaultId) {
+      return state.vaults.get(vaultId)?.headSeq ?? 0;
+    },
+
+    pruneCommitsBeforeSnapshot(vaultId) {
+      const bySeq = state.snapshots.get(vaultId);
+      if (!bySeq || bySeq.size === 0) return;
+      const newest = Math.max(...bySeq.keys());
+      const rows = (state.commits.get(vaultId) ?? []).filter((row) => row.seq >= newest);
+      state.commits.set(vaultId, rows);
+    },
+
+    blobRows(vaultId) {
+      return [...(state.blobs.get(vaultId)?.entries() ?? [])].map(([blobId, row]) => ({
+        blobId,
+        epoch: row.epoch,
+        size: row.size,
+        frames: row.frames,
+        digest: row.digest,
+      }));
+    },
+
+    devices(owner) {
+      return [...state.devices.values()]
+        .filter((device) => device.accountId === owner)
+        .map((device) => ({ ...view(device), establishedAt: device.establishedAt }));
+    },
+
+    accountKeys(owner) {
+      const keys = keysFor(state, owner);
+      const rows: AccountKeyRow[] = [];
+      if (keys.accountPublic) {
+        rows.push({ kind: "account_public", deviceId: null, publicKey: keys.accountPublic, wrappedKey: null });
+      }
+      if (keys.recovery) {
+        rows.push({ kind: "recovery", deviceId: null, publicKey: null, wrappedKey: keys.recovery });
+      }
+      for (const [deviceId, wrapped] of keys.device) {
+        rows.push({ kind: "device", deviceId, publicKey: null, wrappedKey: wrapped });
+      }
+      return rows;
+    },
+
+    linkTransport(owner, deviceId) {
+      const links = createLinkRepository(state, owner);
+      return {
+        start: async (pkN) => links.create(deviceId, pkN),
+        view: async (rid) => links.view(rid, deviceId),
+        commit: async (rid, pkE, commitment) => links.commit(rid, deviceId, pkE, commitment),
+        nonce: async (rid, nN) => links.nonce(rid, deviceId, nN),
+        reveal: async (rid, nE) => links.reveal(rid, deviceId, nE),
+        payload: async (rid, ct) => links.payload(rid, deviceId, ct),
+        done: async (rid) => links.done(rid, deviceId),
+        cancel: async (rid, reason) => links.cancel(rid, deviceId, reason),
+      };
+    },
+  };
+
+  return api;
+}

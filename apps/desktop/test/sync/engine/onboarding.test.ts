@@ -1,52 +1,31 @@
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PGlite } from "@electric-sql/pglite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { decryptCommit, exportAccountPublicKey, generateAccountKeyPair, generateVaultKeyBytes, unwrapVaultKey, wrapVaultKey } from "@gumply/sync-crypto";
 import { VaultStore } from "../../../../server/src/vault-store.js";
-import type { SyncDatabase } from "../../../../sync-api/src/database.js";
-import { migrate } from "../../../../sync-api/src/migrate.js";
-import { startSyncApi, type RunningSyncApi } from "../../../../sync-api/src/start.js";
-import { asSqlDatabase } from "../../../../sync-api/test/support/pglite.js";
+import { startTestSyncServer, type TestSyncServer } from "../../../../../packages/sync-test-server/src/index.js";
 import { createHttpRemote } from "../../../src/sync/engine/remote.js";
 import { addBinding, previewLink, startFirstDevice } from "../../../src/sync/engine/onboarding.js";
 import { VaultSync } from "../../../src/sync/engine/loop.js";
 
-let raw: PGlite;
-let db: ReturnType<typeof asSqlDatabase>;
-let running: RunningSyncApi | null = null;
+let server: TestSyncServer | null = null;
 let dir = "";
 const accountId = "00000000-0000-4000-8000-000000000001";
 const deviceId = "00000000-0000-4000-8000-000000000002";
 
 beforeEach(async () => {
-  raw = new PGlite();
-  db = asSqlDatabase(raw);
-  await migrate(db);
-  await db.query("insert into accounts (id, oidc_issuer, oidc_subject) values ($1, 'https://issuer.test', 'ada')", [accountId]);
   dir = await mkdtemp(join(tmpdir(), "gumply-onboarding-"));
-  running = await startSyncApi({
-    config: { env: "test", host: "127.0.0.1", port: 0, databaseUrl: null, logLevel: "error", oidc: null, blobs: { kind: "fs", dir: join(dir, "blobs") } },
-    gcIntervalMs: 60_000,
-    database: { ...db, close: async () => undefined } as unknown as SyncDatabase,
-    deps: {
-      checkDatabase: async () => true,
-      auth: { logger: undefined as never, verify: async () => ({ issuer: "https://issuer.test", subject: "ada" }), resolveAccount: async () => ({ id: accountId }) },
-      isAllowlisted: async () => true,
-      deviceSession: async (c: any, next: any) => { c.set("deviceId", deviceId); await next(); },
-    },
-  });
+  server = await startTestSyncServer({ accountId, deviceSession: () => deviceId });
 });
 afterEach(async () => {
-  await running?.close();
-  running = null;
-  await raw.close();
+  await server?.close();
+  server = null;
   await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 const remote = () => {
-  const base = createHttpRemote({ baseUrl: () => `http://127.0.0.1:${running!.port}`, getAccessToken: async () => "token", getDeviceSession: async () => "session" });
+  const base = createHttpRemote({ baseUrl: () => server!.baseUrl, getAccessToken: async () => "token", getDeviceSession: async () => "session" });
   return { ...base, putWrapping: async () => undefined };
 };
 
@@ -128,8 +107,7 @@ describe("E10b: first device and linking", () => {
       syncDir: join(dir, "A", "appdata"), root: a.root, remote: crashing, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" }, vaultId, vaultKey,
     })).rejects.toThrow("lost ack");
-    const commits = await db.query<{ count: string }>("select count(*)::text as count from vault_commits where vault_id = $1", [vaultId]);
-    expect(commits.rows[0]!.count).toBe("1");
+    expect(server!.commits(vaultId)).toHaveLength(1);
     const bindingFile = JSON.parse(await readFile(join(dir, "A", "appdata", "vaults.json"), "utf8")) as { bindings: Array<{ bindingId: string; pending?: boolean }> };
     const binding = bindingFile.bindings[0]!;
     expect(binding.pending).toBe(true);
@@ -147,8 +125,7 @@ describe("E10b: first device and linking", () => {
       author: { account: accountId, device: deviceId, deviceName: "A" },
     });
     await resumes.run();
-    const after = await db.query<{ count: string }>("select count(*)::text as count from vault_commits where vault_id = $1", [vaultId]);
-    expect(after.rows[0]!.count).toBe("1");
+    expect(server!.commits(vaultId)).toHaveLength(1);
     const cleared = JSON.parse(await readFile(join(dir, "A", "appdata", "vaults.json"), "utf8")) as { bindings: Array<{ pending?: boolean }> };
     expect(cleared.bindings[0]!.pending).toBe(false);
   });
