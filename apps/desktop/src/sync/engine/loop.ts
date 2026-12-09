@@ -746,18 +746,22 @@ export class VaultSync {
       };
       const remote = manifest.files.get(id);
       // E9b: a large incoming attachment is streamed to a temp file, never held whole.
-      const streamAction =
-        remote && remote.kind === "file" && remote.size > STREAM_BLOB_BYTES && params.remote.getBlobStream
-          ? actions.find((action) => action.action === "download" || action.action === "fast-forward")
-          : undefined;
-      const remoteBytes = remote && !streamAction && actions.some((action) => ["download", "fast-forward", "merge", "conflict-copy", "remote-wins-keep-local", "restore-remote", "record-base"].includes(action.action))
-        ? await remoteBytesFor(remote)
-        : undefined;
+      const largeFile =
+        !!remote && remote.kind === "file" && remote.size > STREAM_BLOB_BYTES && !!params.remote.getBlobStream;
       const needsLocalBytes = actions.some((action) => ["merge", "conflict-copy", "remote-wins-keep-local"].includes(action.action));
-      if (needsLocalBytes && local && !(await bytesNow())) continue;
+      // Item 3: a large attachment's conflict-copy never reads the local bytes whole.
+      if (needsLocalBytes && local && !largeFile && !(await bytesNow())) continue;
       for (const action of actions) {
         let mergedBytes: Uint8Array | undefined;
-        if (action.action === "merge" && remote && local && row?.base) {
+        // A large attachment is never merged (both versions are kept), so any
+        // action that consumes the remote bytes streams them to the temp file.
+        const streamThis =
+          largeFile && ["download", "fast-forward", "conflict-copy", "merge"].includes(action.action);
+        const remoteBytes =
+          remote && !streamThis && ["download", "fast-forward", "merge", "conflict-copy", "remote-wins-keep-local", "restore-remote", "record-base"].includes(action.action)
+            ? await remoteBytesFor(remote)
+            : undefined;
+        if (action.action === "merge" && remote && local && row?.base && !streamThis) {
           const localNow = await bytesNow();
           const baseBytes = await baseCache.get(row.base);
           if (baseBytes) {
@@ -773,7 +777,7 @@ export class VaultSync {
           if (parent) moveSourceFolders.add(parent);
         }
         let remoteFilePath: string | undefined;
-        if (streamAction && action === streamAction && remote) {
+        if (streamThis && remote) {
           try {
             remoteFilePath = (await streamBlobToTemp(params, remote, params.remote)).path;
           } catch (error) {
@@ -793,7 +797,7 @@ export class VaultSync {
             remoteBytes,
             remoteFilePath,
             mergedBytes,
-            localBytes: ["merge", "conflict-copy", "remote-wins-keep-local"].includes(action.action) ? await bytesNow() : undefined,
+            localBytes: !streamThis && ["merge", "conflict-copy", "remote-wins-keep-local"].includes(action.action) ? await bytesNow() : undefined,
             remoteDeviceName: deviceById.get(id) ?? "remote",
             now: now(),
           });

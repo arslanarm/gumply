@@ -718,6 +718,7 @@ describe("E7 two-device outcomes", () => {
     await a.sync.run();
     const original = b.store.syncWriteFromFile.bind(b.store);
     b.store.syncWriteFromFile = async () => {
+      // Stand-in for a crash between the temp write and the rename.
       throw new Error("simulated crash before rename");
     };
     const logs: string[] = [];
@@ -745,12 +746,27 @@ describe("E7 two-device outcomes", () => {
     const v0 = Buffer.alloc(size, 1);
     const va = Buffer.alloc(size, 2);
     const vb = Buffer.alloc(size, 3);
+    let copyStreams = 0;
+    let wholeCopies = 0;
     const a = await device("A", {});
-    const b = await device("B", {});
+    const b = await device("B", {}, (base) => ({
+      ...base,
+      getBlobStream: async (...args: Parameters<NonNullable<Remote["getBlobStream"]>>) => {
+        copyStreams += 1;
+        return base.getBlobStream!(...args);
+      },
+    }));
+    const originalCopy = b.store.syncWriteConflictCopy.bind(b.store);
+    b.store.syncWriteConflictCopy = async (path, bytes) => {
+      if (bytes.length > 8 * 1024 * 1024) wholeCopies += 1;
+      return originalCopy(path, bytes);
+    };
     await writeFile(join(a.root, "doc.bin"), v0);
     await a.sync.run();
     await b.sync.run();
     expect(Buffer.from(await readFile(join(b.root, "doc.bin"))).equals(v0)).toBe(true);
+    copyStreams = 0;
+    wholeCopies = 0;
     await writeFile(join(a.root, "doc.bin"), va);
     await writeFile(join(b.root, "doc.bin"), vb);
     await a.sync.run();
@@ -781,6 +797,10 @@ describe("E7 two-device outcomes", () => {
       const copies = await Promise.all(names.map(async (name) => createHash("sha256").update(await readFile(join(root, name))).digest("hex")));
       expect(copies.some((hash) => hashes.includes(hash))).toBe(true);
     }
+    // The copying device streams the large remote version; it never buffers it
+    // whole into syncWriteConflictCopy.
+    expect(wholeCopies).toBe(0);
+    expect(copyStreams).toBeGreaterThan(0);
   });
 
   it("a failed first Trash upload retries as one move, not a second entry", async () => {

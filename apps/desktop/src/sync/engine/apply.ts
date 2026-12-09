@@ -155,7 +155,7 @@ async function writeIncomingFromFile(
 async function conflictCopy(
   vault: SyncVaultPort,
   localPath: string,
-  bytes: Uint8Array,
+  bytes: Uint8Array | undefined,
   deviceName: string,
   now: Date,
   sourcePath?: string,
@@ -167,7 +167,7 @@ async function conflictCopy(
     path = conflictCopyName(localPath, deviceName, now, taken);
   }
   if (sourcePath && vault.writeConflictCopyFromFile) await vault.writeConflictCopyFromFile(path, sourcePath);
-  else await vault.writeConflictCopy(path, bytes);
+  else await vault.writeConflictCopy(path, bytesOf(bytes));
   return { recordBase: true, conflictCopy: path };
 }
 
@@ -214,13 +214,13 @@ export async function applyDecision(
         const written = await writeIncoming(vault, inPlace(decision.remote.path), bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
         return backup ? { ...written, backup } : written;
       }
-      return conflictCopy(vault, input.local?.path ?? decision.remote.path, bytesOf(input.remoteBytes), device, now, input.remoteFilePath);
+      return conflictCopy(vault, input.local?.path ?? decision.remote.path, input.remoteBytes, device, now, input.remoteFilePath);
     }
 
     case "conflict-copy": {
       const local = input.local;
       if (!local) throw new Error("sync_apply_missing_local");
-      return conflictCopy(vault, local.path, bytesOf(input.remoteBytes), device, now, input.remoteFilePath);
+      return conflictCopy(vault, local.path, input.remoteBytes, device, now, input.remoteFilePath);
     }
 
     case "remote-wins-keep-local": {
