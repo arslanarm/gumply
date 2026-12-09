@@ -268,7 +268,12 @@ test('New website page creates gumply-web and the switch shows the notes', async
 
   await expect(page.getByTestId('website-page')).toBeVisible();
   // The new page's host title opens for naming; commit it before using the bar.
-  await page.keyboard.press('Enter');
+  // Wait for that input: under load a blind Enter can still hit the sidebar's
+  // "New website page" button and reopen the empty URL dialog instead.
+  const titleInput = page.getByTestId('page-title-input');
+  await titleInput.waitFor();
+  await expect(titleInput).toBeFocused();
+  await titleInput.press('Enter');
   const file = path.join(E2E_VAULT, 'site.web-embed.invalid.md');
   await expect.poll(async () => fs.readFile(file, 'utf8').catch(() => '')).toContain('gumply-web: https://site.web-embed.invalid/page');
 
