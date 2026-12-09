@@ -3,7 +3,7 @@ import { removeScratch } from './support/teardown';
  * C5: two real desktop instances link a new device by approval, against the real
  * sync API (PGlite) and the issuer double. Run only via `npm run desktop:test`.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,7 +65,7 @@ function isolatedEnv(name: string): Record<string, string> {
   return { ...base, ...dirs };
 }
 
-async function launch(name: string): Promise<{ app: ElectronApplication; window: Page; userData: string }> {
+async function launch(name: string): Promise<{ app: ElectronApplication; window: Page; userData: string; vault: string }> {
   const userData = join(scratch, name, "user-data");
   const vault = join(scratch, name, "vault");
   mkdirSync(userData, { recursive: true });
@@ -88,7 +88,7 @@ async function launch(name: string): Promise<{ app: ElectronApplication; window:
   apps.push(app);
   const window = await app.firstWindow({ timeout: 60_000 });
   await window.waitForLoadState("domcontentloaded");
-  return { app, window, userData };
+  return { app, window, userData, vault };
 }
 
 class Cookies {
@@ -277,7 +277,9 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
     const pages = await titles(b.window, "/api/pages");
     return pages.filter((title) => title.startsWith("Brake page")).length;
   }, { timeout: 90_000 }).toBeGreaterThanOrEqual(60);
-  await deletePages(a.window, ids);
+  for (const name of readdirSync(a.vault)) {
+    if (name.startsWith("Brake page") && name.endsWith(".md")) rmSync(join(a.vault, name));
+  }
 
   // §8: every outgoing delete trips the brake on the device that made it.
   await expect(a.window.getByTestId("sync-brake")).toBeVisible({ timeout: 90_000 });
