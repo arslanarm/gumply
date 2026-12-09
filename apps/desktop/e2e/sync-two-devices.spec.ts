@@ -299,6 +299,11 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
   await b.window.getByTestId("sync-brake-continue").click();
   await expect.poll(async () => b.window.evaluate(async () => {
     const items = (await (await fetch("/api/trash")).json()) as Array<{ title: string; children?: Array<{ title: string }> }>;
-    return items.some((item) => item.title.includes("Sync page") || item.children?.some((child) => child.title.includes("Sync page")));
-  }), { timeout: 90_000 }).toBe(true);
+    const titles = new Set<string>();
+    for (const item of items) {
+      if (item.title.startsWith("Sync page")) titles.add(item.title);
+      for (const child of item.children ?? []) if (child.title.startsWith("Sync page")) titles.add(child.title);
+    }
+    return titles.size;
+  }), { timeout: 120_000 }).toBeGreaterThanOrEqual(60);
 });
