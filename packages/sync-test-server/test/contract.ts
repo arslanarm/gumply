@@ -1647,6 +1647,46 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
           cb.destroy();
         }
       });
+      it("L-S1-10 removing a shared member (M1's 4403) ends its live session", async () => {
+        const owner = await ownerDevice(env);
+        const vault = await newVault(owner.session);
+        const invited = await call(env.baseUrl, `/api/vaults/${vault}/invites`, {
+          method: "POST",
+          token: env.token,
+          session: owner.session,
+          json: { accountId: env.secondAccount.accountId, role: "edit" },
+        });
+        expect(invited.status).toBe(201);
+        const member = await openDeviceAs(env.baseUrl, env.secondAccount.token, env.secondAccount.accountId, "live-member");
+        await call(env.baseUrl, `/api/invites/${invited.body!.inviteId as string}/accept`, {
+          method: "POST",
+          token: env.secondAccount.token,
+          session: member.session,
+        });
+        const file = "file-remove";
+        const co = await liveClient(env.token, owner.session);
+        const cm = await liveClient(env.secondAccount.token, member.session);
+        try {
+          const jo = await joinLive(co, vault, file);
+          await joinLive(cm, vault, file);
+
+          const removed = await call(env.baseUrl, `/api/vaults/${vault}/members/${env.secondAccount.accountId}`, {
+            method: "DELETE",
+            token: env.token,
+            session: owner.session,
+          });
+          expect(removed.status).toBe(200);
+          expect(await cm.waitClose()).toBe(4403);
+          const left = await co.waitBinary((bytes) => {
+            const message = liveDecode(bytes);
+            return message.type === LIVE.peer && message.header.event === "left";
+          });
+          expect(liveDecode(left).header).toMatchObject({ sessionId: jo.sessionId, device: member.deviceId });
+        } finally {
+          co.destroy();
+          cm.destroy();
+        }
+      });
     });
   });
 }
