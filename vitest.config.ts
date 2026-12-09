@@ -26,6 +26,9 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["packages/*/test/**/*.test.ts", "apps/*/test/**/*.test.ts", "e2e/support/*.test.ts", "scripts/*.test.ts"],
+    // Install the Node platform once per test file before any engine call. A
+    // missing install is loud: `platform()` throws instead of silently working.
+    setupFiles: [fileURLToPath(new URL("./packages/sync-engine/src/node-platform.ts", import.meta.url))],
     reporters: "default",
   },
 });
