@@ -24,6 +24,9 @@ interface InitMessage {
   type: "init";
   vaultId: string;
   seedNotes?: number;
+  fixture?: "small" | "realistic";
+  /** `false` forces the eager index (B2's comparison). */
+  lazyIndex?: boolean;
   /** `false` forces the IndexedDB fallback (B1-5). */
   opfs?: boolean;
 }
@@ -72,6 +75,8 @@ async function boot(message: InitMessage): Promise<EngineHandle> {
   engine = await bootEngine({
     backend,
     seedNotes: message.seedNotes,
+    fixture: message.fixture,
+    lazyIndex: message.lazyIndex,
     instanceId: `browser-${message.vaultId || "default"}-0001`,
   });
   post({ type: "ready", backend: engine.backendKind, timings: engine.timings, files: engine.files });

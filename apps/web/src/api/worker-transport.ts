@@ -16,6 +16,8 @@ export interface WorkerInit {
   vaultId: string;
   seedNotes?: number;
   opfs?: boolean;
+  fixture?: "small" | "realistic";
+  lazyIndex?: boolean;
 }
 
 interface ReadyMessage {
@@ -165,15 +167,19 @@ function initFromLocation(): WorkerInit {
     vaultId: params.get("engine-vault") ?? "default",
     ...(Number.isInteger(seed) && seed > 0 ? { seedNotes: seed } : {}),
     ...(params.get("engine-opfs") === "0" ? { opfs: false } : {}),
+    ...(params.get("engine-fixture") === "realistic" ? { fixture: "realistic" as const } : {}),
+    ...(params.get("engine-index") === "eager" ? { lazyIndex: false } : {}),
   };
 }
 
 const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
 const singleton = new WorkerTransport({ enabled: env?.VITE_GUMPLY_WORKER === "1", init: initFromLocation() });
 
-// Browser build only: let the B2 measurement call the Worker directly. It
-// grants nothing the app doesn't already have.
-if (singleton.enabled) {
+// Browser build only, and only in an e2e build that asks for it
+// (`?engine-test-api=1`): let the B2 measurement call the Worker directly. It
+// grants nothing the app doesn't already have, but it must not ship exposed.
+const testApi = urlParams().get("engine-test-api") === "1";
+if (singleton.enabled && testApi) {
   (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch = (url, init) =>
     singleton.fetch(url, init);
 }

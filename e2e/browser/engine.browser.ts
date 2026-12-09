@@ -124,89 +124,111 @@ test.describe('B1: the engine in a Worker', () => {
 });
 
 /**
- * B2 measurement: the Worker's own JS heap at 10k invented notes, after open,
- * a search and backlinks, with the graph closed. Chromium only (the Worker's
- * `performance.memory` is non-standard); the target is < 400 MB (Q5).
+ * B2 measurement: the Worker's own heap and request latency at 10k notes from
+ * the **realistic** fixture (median ~2–3 KB notes, a 5% 20–50 KB tail), with
+ * the graph closed. Heap counts the V8 heap plus ArrayBuffer backing stores
+ * (the vault bytes live off-heap). Lazy vs eager are measured on the same
+ * vault. Chromium only (CDP on the worker target).
  */
-test('B2: heap at 10k notes stays under 400 MB with the graph closed', async ({ browser, browserName }) => {
+test('B2: heap and latency at 10k realistic notes (lazy vs eager)', async ({ browser, browserName }) => {
   test.skip(browserName !== 'chromium', 'the worker-heap CDP measurement needs Chromium');
-  test.setTimeout(240_000);
+  test.setTimeout(600_000);
   const context = await browser.newContext();
   const page = await context.newPage();
-  await boot(page, '?engine-seed=10000');
 
-  // B2 latency: median and p95 in the Worker for search, backlinks and
-  // mentions (each lazy search/mentions scans every page, so this is the real
-  // cost). The first run of each is a warm-up and is dropped.
-  const raw = await page.evaluate(async () => {
-    const engineFetch = (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch!;
-    async function timed(url: string, runs: number): Promise<{ times: number[]; status: number }> {
-      const times: number[] = [];
-      let status = 0;
-      for (let index = 0; index < runs; index += 1) {
-        const started = performance.now();
-        const response = await engineFetch(url);
-        status = response.status;
-        await response.text(); // include the body work
-        times.push(performance.now() - started);
-      }
-      return { times, status };
-    }
-    return {
-      search: await timed('/api/search?q=Page%2042&limit=20', 9),
-      backlinks: await timed('/api/pages/Page%201/backlinks', 9),
-      mentions: await timed('/api/pages/Page%201/mentions', 9),
-    };
-  });
-  for (const value of Object.values(raw)) expect(value.status).toBe(200);
-
-  function stats(times: number[]): { median: number; p95: number } {
-    const sorted = [...times.slice(1)].sort((a, b) => a - b);
-    const median = sorted[Math.floor((sorted.length - 1) / 2)]!;
-    const p95 = sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)]!;
-    return { median: Math.round(median), p95: Math.round(p95) };
-  }
-  const latency = { search: stats(raw.search.times), backlinks: stats(raw.backlinks.times), mentions: stats(raw.mentions.times) };
-  test.info().annotations.push({ type: 'latency', description: JSON.stringify(latency) });
-  console.log('[B2 latency ms]', JSON.stringify(latency));
-  expect(latency.search.p95).toBeLessThanOrEqual(500);
-
-  // The Worker's own V8 heap, via CDP `Runtime.getHeapUsage` on the worker
-  // target (in-page `performance.memory` does not cover a Worker isolate).
   const cdp = await browser.newBrowserCDPSession();
-  const targetInfos = (await cdp.send("Target.getTargets" as never)).targetInfos as Array<{ targetId: string; type: string; url: string }>;
-  const worker = targetInfos.find((target) => target.type === "worker" && target.url.includes("engine-worker.js"));
-  expect(worker).toBeTruthy();
-  const { sessionId } = (await cdp.send("Target.attachToTarget" as never, { targetId: worker!.targetId, flatten: false } as never)) as { sessionId: string };
   let childMessageId = 0;
-  const childCall = (method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> => {
+  const childCall = (sessionId: string, method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> => {
     const id = (childMessageId += 1);
     return new Promise((resolve, reject) => {
       const onMessage = (event: { sessionId: string; message: string }) => {
         if (event.sessionId !== sessionId) return;
         const data = JSON.parse(event.message) as { id: number; result?: Record<string, unknown>; error?: { message: string } };
         if (data.id !== id) return;
-        cdp.off("Target.receivedMessageFromTarget", onMessage as never);
+        cdp.off('Target.receivedMessageFromTarget', onMessage as never);
         if (data.error) reject(new Error(data.error.message));
         else resolve(data.result ?? {});
       };
-      cdp.on("Target.receivedMessageFromTarget", onMessage as never);
-      void cdp.send("Target.sendMessageToTarget" as never, { sessionId, message: JSON.stringify({ id, method, params }) } as never);
+      cdp.on('Target.receivedMessageFromTarget', onMessage as never);
+      void cdp.send('Target.sendMessageToTarget' as never, { sessionId, message: JSON.stringify({ id, method, params }) } as never);
     });
   };
-  await childCall("Runtime.enable");
 
-  // Take the largest of a few reads (the heap lags a little).
-  let used = 0;
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const heap = (await childCall("Runtime.getHeapUsage")) as { usedSize?: number };
-    expect(typeof heap.usedSize).toBe("number");
-    used = Math.max(used, heap.usedSize ?? 0);
-    await page.waitForTimeout(200);
+  async function workerSession(): Promise<string> {
+    const targetInfos = (await cdp.send('Target.getTargets' as never)).targetInfos as Array<{ targetId: string; type: string; url: string }>;
+    const worker = targetInfos.find((target) => target.type === 'worker' && target.url.includes('engine-worker.js'));
+    expect(worker).toBeTruthy();
+    const { sessionId } = (await cdp.send('Target.attachToTarget' as never, { targetId: worker!.targetId, flatten: false } as never)) as { sessionId: string };
+    await childCall(sessionId, 'Runtime.enable');
+    return sessionId;
   }
-  test.info().annotations.push({ type: "heap", description: `${Math.round(used / 1024 / 1024)} MB used` });
-  console.log("[B2 worker heap MB]", Math.round(used / 1024 / 1024));
-  expect(used).toBeLessThan(400 * 1024 * 1024);
+
+  async function measure(): Promise<{ latency: Record<string, { median: number; p95: number }>; heapUsed: number; heapBacking: number }> {
+    const raw = await page.evaluate(async () => {
+      const engineFetch = (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch!;
+      async function timed(url: string, runs: number): Promise<{ times: number[]; status: number }> {
+        const times: number[] = [];
+        let status = 0;
+        for (let index = 0; index < runs; index += 1) {
+          const started = performance.now();
+          const response = await engineFetch(url);
+          status = response.status;
+          await response.text();
+          times.push(performance.now() - started);
+        }
+        return { times, status };
+      }
+      return {
+        search: await timed('/api/search?q=Page%2042&limit=20', 9),
+        backlinks: await timed('/api/pages/Page%201/backlinks', 9),
+        mentions: await timed('/api/pages/Page%201/mentions', 9),
+      };
+    });
+    for (const value of Object.values(raw)) expect(value.status).toBe(200);
+
+    const stats = (times: number[]): { median: number; p95: number } => {
+      const sorted = [...times.slice(1)].sort((a, b) => a - b);
+      const median = sorted[Math.floor((sorted.length - 1) / 2)]!;
+      const p95 = sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)]!;
+      return { median: Math.round(median), p95: Math.round(p95) };
+    };
+    const latency = { search: stats(raw.search.times), backlinks: stats(raw.backlinks.times), mentions: stats(raw.mentions.times) };
+
+    const session = await workerSession();
+    let heapUsed = 0;
+    let heapBacking = 0;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const heap = (await childCall(session, 'Runtime.getHeapUsage')) as { usedSize?: number; backingStorageSize?: number };
+      expect(typeof heap.usedSize).toBe('number');
+      heapUsed = Math.max(heapUsed, heap.usedSize ?? 0);
+      heapBacking = Math.max(heapBacking, heap.backingStorageSize ?? 0);
+      await page.waitForTimeout(200);
+    }
+    return { latency, heapUsed, heapBacking };
+  }
+
+  await boot(page, '?engine-seed=10000&engine-fixture=realistic&engine-test-api=1');
+  const lazy = await measure();
+
+  // Same vault, eager index: no engine-seed, so it opens the seeded vault.
+  await boot(page, '?engine-fixture=realistic&engine-test-api=1&engine-index=eager');
+  const eager = await measure();
+
+  const summary = (name: string, result: Awaited<ReturnType<typeof measure>>) => ({
+    index: name,
+    heapUsedMB: Math.round(result.heapUsed / 1024 / 1024),
+    heapBackingMB: Math.round(result.heapBacking / 1024 / 1024),
+    heapTotalMB: Math.round((result.heapUsed + result.heapBacking) / 1024 / 1024),
+    heapBackingReported: result.heapBacking > 0,
+    latency: result.latency,
+  });
+  const report = [summary('lazy', lazy), summary('eager', eager)];
+  test.info().annotations.push({ type: 'b2', description: JSON.stringify(report) });
+  console.log('[B2]', JSON.stringify(report));
+
+  const lazyTotal = lazy.heapUsed + lazy.heapBacking;
+  expect(lazyTotal).toBeLessThan(400 * 1024 * 1024);
+  expect(lazy.latency.search.p95).toBeLessThanOrEqual(500);
 
   await cdp.detach();
   await context.close();

@@ -27,6 +27,7 @@ async function makeVault(): Promise<string> {
       "",
       `Alpha beta gamma. Page ${index} is mentioned by the previous note.`,
       index % 3 === 0 ? "This one says Page 1 in plain text." : "",
+      index === 2 ? "Café-Résumé is cited here." : "",
       `Related: [[Page ${next}]]`,
       "",
       "#seed",
@@ -34,9 +35,10 @@ async function makeVault(): Promise<string> {
     ]
       .filter((line) => line !== "")
       .join("\n");
-    const frontmatter = index % 5 === 0 ? `---\naliases: [Alias ${index}]\n---\n` : "";
+    const frontmatter = index % 5 === 0 ? `---\nstatus: open\naliases: [Alias ${index}]\n---\n` : "";
     await writeFile(join(dir, `Page ${index}.md`), frontmatter + body);
   }
+  await writeFile(join(dir, "Café-Résumé.md"), "# Café-Résumé\n\nA summary of the trip.\n");
   return dir;
 }
 
@@ -53,6 +55,7 @@ interface Snapshot {
   backlinks: unknown;
   graph: unknown;
   mentions: unknown;
+  mentionsAccent: unknown;
 }
 
 async function snapshot(store: VaultStore): Promise<Snapshot> {
@@ -61,6 +64,7 @@ async function snapshot(store: VaultStore): Promise<Snapshot> {
     backlinks: store.backlinks("Page 1"),
     graph: store.graph(),
     mentions: await store.mentions("Page 1"),
+    mentionsAccent: await store.mentions("Café-Résumé"),
   };
 }
 
@@ -94,11 +98,21 @@ describe("B2: lazy index parity", () => {
     expect(internals.mentionWordsByPage.size).toBe(0);
   });
 
+  it("builds properties on demand from the scan's YAML, not a file read per page", async () => {
+    const dir = await makeVault();
+    const lazy = await open(dir, true);
+    const internals = lazy as unknown as { propertyFileReads: number };
+    internals.propertyFileReads = 0;
+    const properties = await lazy.pageProperties("Page 5");
+    expect(properties.find((property) => property.key === "status")).toMatchObject({ value: "open" });
+    expect(internals.propertyFileReads).toBe(0);
+  });
+
   it("still warms everything in the default (eager) mode", async () => {
     const dir = await makeVault();
     const eager = await open(dir, false);
     const internals = eager as unknown as { searchTexts: Map<string, unknown>; mentionPostings: Map<string, unknown> };
-    expect(internals.searchTexts.size).toBe(PAGES);
+    expect(internals.searchTexts.size).toBe(PAGES + 1); // the pages plus Café-Résumé
     expect(internals.mentionPostings.size).toBeGreaterThan(0);
   });
 });

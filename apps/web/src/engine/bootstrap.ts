@@ -7,7 +7,7 @@
 import { createBrowserApp } from "../../../server/src/browser-app.js";
 import { VaultStore } from "../../../server/src/vault-store.js";
 import type { VaultStorageBackend } from "./storage/backend.js";
-import { fixtureFiles } from "./storage/fixtures.js";
+import { fixtureFiles, realisticFixtureFiles, type FixtureKind } from "./storage/fixtures.js";
 import { backendKind, fileCount, loadFromBackend, persistAll, seedFiles, useBackend } from "./storage/memfs.js";
 import { ROOT } from "./storage/paths.js";
 
@@ -15,6 +15,10 @@ export interface BootOptions {
   backend: VaultStorageBackend;
   /** Seed this many invented pages when the vault is empty (tests and the demo). */
   seedNotes?: number;
+  /** Which invented shape to seed: `small` (B1 parity) or `realistic` (B2). */
+  fixture?: FixtureKind;
+  /** B2: false forces the eager index (the measurement compares both). */
+  lazyIndex?: boolean;
   /** A stable id for the store's History/instance identity. */
   instanceId?: string;
 }
@@ -38,7 +42,8 @@ export async function bootEngine(options: BootOptions): Promise<EngineHandle> {
 
   let seeded = false;
   if (loaded === 0 && (options.seedNotes ?? 0) > 0) {
-    seedFiles(fixtureFiles(options.seedNotes!));
+    const generator = options.fixture === "realistic" ? realisticFixtureFiles : fixtureFiles;
+    seedFiles(generator(options.seedNotes!));
     await persistAll();
     seeded = true;
   }
@@ -48,7 +53,8 @@ export async function bootEngine(options: BootOptions): Promise<EngineHandle> {
     instanceId: options.instanceId ?? `browser-${options.backend.kind}-0001`,
     // B2: the browser engine builds search/mention text on demand instead of
     // warming every page at boot, so a 10k vault's index stays off the heap.
-    lazyIndex: true,
+    // `lazyIndex: false` is the measurement's eager control.
+    lazyIndex: options.lazyIndex !== false,
   });
   await store.init();
   const afterIndex = performance.now();
