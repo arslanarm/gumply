@@ -395,6 +395,8 @@ describe("W2 watcher trigger", () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
     const port = (server.address() as { port: number }).port;
     const errors: string[] = [];
+    let upgrades = 0;
+    server.on("upgrade", () => { upgrades += 1; });
     const triggers = startSyncTriggers({
       root: () => "/vault", vaultId: () => "v",
       store: fakeStore(), run: async () => undefined,
@@ -408,6 +410,37 @@ describe("W2 watcher trigger", () => {
     try {
       await expect.poll(() => errors, { timeout: 1000 }).toContain("device_removed");
       expect(errors).not.toContain("not_allowlisted");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const settled = upgrades;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(upgrades).toBe(settled);
+    } finally {
+      triggers.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("unknown_account signs out", async () => {
+    const body = JSON.stringify({ error: "unknown_account" });
+    const server = createServer();
+    server.on("upgrade", (_req, socket) => {
+      socket.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\n\r\n${body}`);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const errors: string[] = [];
+    const triggers = startSyncTriggers({
+      root: () => "/vault", vaultId: () => "v",
+      store: fakeStore(), run: async () => undefined,
+      baseUrl: () => `http://127.0.0.1:${port}`,
+      getAccessToken: async () => "token",
+      getDeviceSession: async () => "session",
+      onAuthError: (error) => errors.push(error),
+      log: () => undefined,
+      retryMs: 10,
+    });
+    try {
+      await expect.poll(() => errors, { timeout: 1000 }).toContain("signed_out");
     } finally {
       triggers.stop();
       await new Promise<void>((resolve) => server.close(() => resolve()));

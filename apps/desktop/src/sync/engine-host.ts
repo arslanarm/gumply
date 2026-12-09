@@ -189,14 +189,16 @@ export class SyncEngineHost {
           (error as Error)?.name === "AbortError" || (error as Error)?.name === "TimeoutError" ||
           ["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT"].includes(causeCode) ||
           /timeout/i.test(message0) && status === 0);
+      const deviceRemoved = status === 403 && code === "device_session_required";
       const state: HostStateName = status === 401 || status === 403 ? "error" : status >= 500 || network ? "offline" : "error";
       this.publish({
         bindingId: binding.bindingId,
         vaultId: binding.vaultId,
         state,
-        error: status === 401 ? "signed_out" : status === 403 ? code : status >= 500 || network ? "offline" : code,
+        error: status === 401 ? "signed_out" : deviceRemoved ? "device_removed" : status === 403 ? code : status >= 500 || network ? "offline" : code,
       });
       if (status === 401) this.lock(binding.vaultId).stopped = "signed_out";
+      else if (deviceRemoved) this.lock(binding.vaultId).stopped = "closed";
       else if (status === 403) this.lock(binding.vaultId).stopped = "refused";
     }
   }
