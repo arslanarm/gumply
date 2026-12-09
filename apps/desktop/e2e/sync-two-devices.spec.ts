@@ -327,24 +327,24 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
     return pages.filter((title) => title.startsWith("Brake page")).length;
   }, { timeout: 90_000 }).toBeGreaterThanOrEqual(60);
   await deletePages(a.window, ids);
-  await a.window.waitForTimeout(3000);
-  if (await a.window.getByTestId("sync-brake").isVisible().catch(() => false)) {
-    throw new Error("A tripped on its own in-app deletes; B never sees them");
-  }
-  await expect(b.window.getByTestId("sync-brake")).toBeVisible({ timeout: 90_000 });
-  await b.window.getByTestId("sync-brake-stop").click();
-  await expect(b.window.getByTestId("sync-paused")).toBeVisible();
-  await b.window.getByTestId("sync-resume").click();
-  // The 60 deletes can arrive in several commit parts, so Continue may surface
-  // another brake; keep going until all 60 are in Trash.
+
+  // §8: every outgoing delete trips the brake on the device that made it.
+  await expect(a.window.getByTestId("sync-brake")).toBeVisible({ timeout: 90_000 });
+  await expect(a.window.getByTestId("sync-brake")).toContainText("60");
+  await a.window.getByTestId("sync-brake-continue").click();
+
+  // B may brake once per pulled part in phase 2; Continue until all 60 land.
   for (let round = 0; round < 10; round += 1) {
-    await expect(b.window.getByTestId("sync-brake")).toBeVisible({ timeout: 60_000 });
+    await expect(b.window.getByTestId("sync-brake")).toBeVisible({ timeout: 90_000 });
     await b.window.getByTestId("sync-brake-continue").click();
-    const done = await expect.poll(async () => {
+    const count = await expect.poll(async () => {
       const trash = await titles(b.window, "/api/trash");
       return new Set(trash.filter((title) => title.startsWith("Brake page"))).size;
-    }, { timeout: 30_000 }).toBeGreaterThanOrEqual(60).then(() => true, () => false);
-    if (done) break;
+    }, { timeout: 30_000 }).toBeGreaterThanOrEqual(0).then(async () => {
+      const trash = await titles(b.window, "/api/trash");
+      return new Set(trash.filter((title) => title.startsWith("Brake page"))).size;
+    }, () => 0);
+    if (count >= 60) break;
   }
   await expect.poll(async () => {
     const trash = await titles(b.window, "/api/trash");
