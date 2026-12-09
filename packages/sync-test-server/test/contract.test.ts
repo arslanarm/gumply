@@ -73,6 +73,7 @@ runSyncContract("open test server", async () => {
     tokenForUnknownAccount: UNKNOWN,
     tokenForDisallowedAccount: TOKEN_ADMIN,
     accountKeys: { publicKey: publicA, privateKey: privateA },
+    accountEmail: EMAIL_A,
     secondAccount: {
       accountId: SECOND,
       email: EMAIL_B,
@@ -81,6 +82,7 @@ runSyncContract("open test server", async () => {
       privateKey: privateB,
     },
     keylessAccount: { accountId: KEYLESS, email: EMAIL_KEYLESS, token: TOKEN_KEYLESS },
+    disallowedAccountId: ADMIN,
     disallowedEmail: EMAIL_ADMIN,
     unknownEmail: UNKNOWN_EMAIL,
     close: () => server.close(),

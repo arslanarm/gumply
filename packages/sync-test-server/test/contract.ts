@@ -49,11 +49,14 @@ export interface ContractEnv {
   tokenForDisallowedAccount: string;
   /** The primary account's key pair, for establishing an owner device. */
   accountKeys: { publicKey: string; privateKey: string };
+  /** The primary account's email (shown as the inviter in invite views). */
+  accountEmail: string;
   /** A second allowlisted account with a key and an email (invite/accept). */
   secondAccount: ContractAccount;
   /** An allowlisted account with an email but no account key (lookup → 404). */
   keylessAccount: { accountId: string; email: string; token: string };
-  /** A not-allowlisted account's email (lookup → 404). */
+  /** A not-allowlisted account's id and email (lookup and invite → 404). */
+  disallowedAccountId: string;
   disallowedEmail: string;
   /** An email that belongs to no account (lookup → 404). */
   unknownEmail: string;
@@ -752,6 +755,23 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         }
       });
 
+      it("M1-1b an invite to an unknown, not-allowlisted or keyless account gives the same 404 and leaves nothing", async () => {
+        const owner = await ownerDevice(env);
+        const vaultId = await createVault(owner.session);
+        for (const accountId of [crypto.randomUUID(), env.disallowedAccountId, env.keylessAccount.accountId]) {
+          const refused = await invite(owner.session, vaultId, accountId, "edit");
+          expect(refused.status, accountId).toBe(404);
+          expect(refused.body).toEqual({ error: "account_not_found" });
+        }
+        const members = await call(env.baseUrl, `/api/vaults/${vaultId}/members`, {
+          token: env.token,
+          session: owner.session,
+        });
+        expect((members.body?.members as Array<{ accountId: string }>).map((row) => row.accountId)).toEqual([
+          env.accountId,
+        ]);
+      });
+
       it("M1-2 only the owner invites, writes another member's wrapping, changes roles and removes", async () => {
         const owner = await ownerDevice(env);
         const vaultId = await createVault(owner.session);
@@ -859,7 +879,10 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         const b = await secondDevice();
 
         const pending = await call(env.baseUrl, "/api/invites", { token: env.secondAccount.token, session: b.session });
-        expect((pending.body?.invites as Array<{ id: string }>).map((row) => row.id)).toContain(inviteId);
+        const pendingRow = (pending.body?.invites as Array<{ id: string; inviterEmail: string | null }>).find(
+          (row) => row.id === inviteId,
+        );
+        expect(pendingRow?.inviterEmail).toBe(env.accountEmail);
         const before = await call(env.baseUrl, "/api/vaults", { token: env.secondAccount.token, session: b.session });
         expect(before.body?.vaults).toEqual([]);
 
@@ -1082,7 +1105,6 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         const owner = await ownerDevice(env);
         const vaultId = await createVault(owner.session);
         await invite(owner.session, vaultId, env.secondAccount.accountId, "edit");
-        await invite(owner.session, vaultId, env.keylessAccount.accountId, "read");
 
         const incomplete = await call(env.baseUrl, `/api/vaults/${vaultId}/rotate`, {
           method: "POST",
@@ -1090,10 +1112,7 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
           session: owner.session,
           json: {
             from: 1,
-            wrappings: [
-              { member: env.accountId, blob: blob(11) },
-              { member: env.secondAccount.accountId, blob: blob(12) },
-            ],
+            wrappings: [{ member: env.accountId, blob: blob(11) }],
           },
         });
         expect(incomplete.status).toBe(400);
@@ -1108,7 +1127,6 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
             wrappings: [
               { member: env.accountId, blob: blob(11) },
               { member: env.secondAccount.accountId, blob: blob(12) },
-              { member: env.keylessAccount.accountId, blob: blob(13) },
             ],
           },
         });
@@ -1119,16 +1137,21 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
       it("M1-8 vault.updated reaches active members' devices and no pending one", async () => {
         const owner = await ownerDevice(env);
         const vaultId = await createVault(owner.session);
-        await invite(owner.session, vaultId, env.keylessAccount.accountId, "read");
+        await invite(owner.session, vaultId, env.secondAccount.accountId, "read");
 
-        const c = await openDeviceAs(env.baseUrl, env.keylessAccount.token, env.keylessAccount.accountId, "pending-device");
+        const pendingDevice = await openDeviceAs(
+          env.baseUrl,
+          env.secondAccount.token,
+          env.secondAccount.accountId,
+          "pending-device",
+        );
         const ownerSocket = wsConnect(`${env.baseUrl}/api/ws`, {
           authorization: `Bearer ${env.token}`,
           "x-gumply-device-session": owner.session,
         });
         const pendingSocket = wsConnect(`${env.baseUrl}/api/ws`, {
-          authorization: `Bearer ${env.keylessAccount.token}`,
-          "x-gumply-device-session": c.session,
+          authorization: `Bearer ${env.secondAccount.token}`,
+          "x-gumply-device-session": pendingDevice.session,
         });
         try {
           await ownerSocket.waitFor((message) => message.status === "ok");

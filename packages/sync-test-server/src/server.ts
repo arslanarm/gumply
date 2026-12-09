@@ -881,6 +881,7 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
             accountId: invite.accountId,
             role: invite.role,
             invitedBy: invite.invitedBy,
+            inviterEmail: state.emails.get(invite.invitedBy) ?? null,
             inviterPublicKey: publicKey ? b64(publicKey) : null,
             createdAt: invite.createdAt,
           };
@@ -1274,7 +1275,11 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
         if (typeof body.accountId !== "string" || body.accountId.length === 0) throw new ApiError(400, "bad_request");
         if (body.role !== "edit" && body.role !== "read") throw new ApiError(400, "bad_request");
         const invitee = body.accountId;
-        if (!state.accounts.has(invitee)) throw new ApiError(404, "account_not_found");
+        // Same predicate as lookup: allowlisted, with a key; one identical 404 otherwise.
+        const allowed = state.auth?.isAllowlisted ? await state.auth.isAllowlisted(invitee) : true;
+        if (!state.accounts.has(invitee) || !allowed || !keysFor(state, invitee).accountPublic) {
+          throw new ApiError(404, "account_not_found");
+        }
         if (state.members.get(vaultId)?.has(invitee)) throw new ApiError(409, "already_member");
         setMember(state, vaultId, invitee, body.role, "pending");
         const id = randomUUID();
