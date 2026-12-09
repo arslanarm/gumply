@@ -46,8 +46,13 @@ await build({
   // A map file for local debugging, but no `sourceMappingURL` in the shipped
   // bundle: the map itself is never packaged.
   sourcemap: "external",
-  // Core and server from source: no separate build step, one file to ship.
-  alias: { "@gumply/core": join(repo, "packages/core/src/index.ts") },
+  // Core, sync-crypto and server from source: no separate build step, one file
+  // to ship. A clean CI checkout has no packages/*/dist, so every workspace
+  // package the main process imports needs an alias here.
+  alias: {
+    "@gumply/core": join(repo, "packages/core/src/index.ts"),
+    "@gumply/sync-crypto": join(repo, "packages/sync-crypto/src/index.ts"),
+  },
   // Bundled CommonJS dependencies may still call require().
   banner: { js: "import { createRequire as __gumplyRequire } from 'node:module'; const require = __gumplyRequire(import.meta.url);" },
   logLevel: "warning",
