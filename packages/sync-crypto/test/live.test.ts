@@ -2,17 +2,17 @@ import { describe, expect, it } from "vitest";
 import {
   decryptLiveFrame,
   deriveFrameKey,
-  encodeLivePayload,
-  decodeLivePayload,
   encryptLiveFrame,
   frameEpoch,
   liveFrameAad,
+  liveFrameAuthor,
+  liveFrameEpoch,
   LIVE_KIND_AWARENESS,
   LIVE_KIND_SNAPSHOT,
   LIVE_KIND_STATE_VECTOR,
   LIVE_KIND_Y_UPDATE,
-  LIVE_PAYLOAD_VERSION,
-  FRAME_HEADER_BYTES,
+  LIVE_FRAME_MIN_BYTES,
+  NONCE_BYTES,
   TAG_BYTES,
   MAX_KEY_EPOCH,
   toHex,
@@ -26,22 +26,23 @@ import { importVaultKey } from "../src/frames.js";
 const KEY_BYTES = new Uint8Array(32).map((_, i) => i);
 const NONCE = new Uint8Array(12).map((_, i) => 0xc0 + i);
 const AUTHOR: LiveAuthor = { account: "acct-owner", device: "device-a", deviceName: "Laptop" };
-const BODY = new TextEncoder().encode("hello live gumply");
-const PAYLOAD = encodeLivePayload(AUTHOR, BODY);
+const PAYLOAD = new TextEncoder().encode("hello live gumply");
 const EPOCH = 5;
 const CONTEXT: LiveFrameContext = {
   vaultId: "vault-live",
   fileId: "page-abc",
   sessionId: "session-1",
-  device: "device-a",
   counter: 7,
   kind: LIVE_KIND_Y_UPDATE,
 };
 
 // Fixed vector: key = deriveFrameKey(00..1f, "vault-live"), nonce = c0..cb,
-// epoch 5 and the context above; payload = {author, "hello live gumply"}.
+// epoch 5, the context above and the author above; body "hello live gumply".
 const FIXED_FRAME_HEX =
-  "0100000005c0c1c2c3c4c5c6c7c8c9cacb8cfb100352e056e64a68ada7977f580a23d6a6b6aac24c2a15beec0e51fce6ac4bba907220a566cce3e40e93feae62f826fa3a9a2db089d2f373576c8bb790da87fc683d17ad";
+  "01000000050000000a616363742d6f776e6572000000086465766963652d61000000064c6170746f70c0c1c2c3c4c5c6c7c8c9cacbe59e7c6f37a159ec4820e2b78c775a665a20e88175dabe0d49d7f8aa7fd18ba1e5";
+
+// Cleartext header: [magic][epoch:4][accountLen:4][account]…; the account bytes start here.
+const ACCOUNT_OFFSET = 1 + 4 + 4;
 
 function flip(bytes: Uint8Array, index: number): Uint8Array {
   const copy = bytes.slice();
@@ -54,40 +55,74 @@ async function fixedKey(): Promise<CryptoKey> {
 }
 
 describe("live frames", () => {
-  it("decrypts a fixed vector to its author and body", async () => {
+  it("decrypts a fixed vector to its body", async () => {
     const frame = fromHex(FIXED_FRAME_HEX);
+    expect(liveFrameEpoch(frame)).toBe(EPOCH);
     expect(frameEpoch(frame)).toBe(EPOCH);
+    expect(liveFrameAuthor(frame)).toEqual(AUTHOR);
     const plain = await decryptLiveFrame({ vaultKey: await fixedKey(), epoch: EPOCH, frame, ...CONTEXT });
     expect(plain).toEqual(PAYLOAD);
-    expect(decodeLivePayload(plain)).toEqual({ author: AUTHOR, body: BODY });
   });
 
   it("encrypts the fixed vector byte for byte", async () => {
     const frame = await encryptLiveFrameWithNonceForTest(
-      { vaultKey: await fixedKey(), epoch: EPOCH, payload: PAYLOAD, ...CONTEXT },
+      { vaultKey: await fixedKey(), epoch: EPOCH, author: AUTHOR, payload: PAYLOAD, ...CONTEXT },
       NONCE,
     );
     expect(toHex(frame)).toBe(FIXED_FRAME_HEX);
   });
 
+  it("reads the cleartext author and epoch without a key", async () => {
+    const frame = await encryptLiveFrame({
+      vaultKey: await fixedKey(),
+      epoch: EPOCH,
+      author: AUTHOR,
+      payload: PAYLOAD,
+      ...CONTEXT,
+    });
+    expect(liveFrameAuthor(frame)).toEqual(AUTHOR);
+    expect(liveFrameEpoch(frame)).toBe(EPOCH);
+  });
+
+  it("keeps the body out of the cleartext header but the author in it", async () => {
+    const frame = await encryptLiveFrame({
+      vaultKey: await fixedKey(),
+      epoch: EPOCH,
+      author: AUTHOR,
+      payload: PAYLOAD,
+      ...CONTEXT,
+    });
+    const bytes = toHex(frame);
+    expect(bytes).toContain(toHex(new TextEncoder().encode(AUTHOR.account)));
+    expect(bytes).toContain(toHex(new TextEncoder().encode(AUTHOR.device)));
+    expect(bytes).toContain(toHex(new TextEncoder().encode(AUTHOR.deviceName)));
+    expect(bytes).not.toContain(toHex(PAYLOAD));
+  });
+
   it("round-trips every kind on a fresh random frame", async () => {
     const key = await fixedKey();
     for (const kind of [LIVE_KIND_Y_UPDATE, LIVE_KIND_STATE_VECTOR, LIVE_KIND_AWARENESS, LIVE_KIND_SNAPSHOT]) {
-      const frame = await encryptLiveFrame({ vaultKey: key, epoch: EPOCH, payload: PAYLOAD, ...CONTEXT, kind });
-      expect(frameEpoch(frame)).toBe(EPOCH);
+      const frame = await encryptLiveFrame({
+        vaultKey: key,
+        epoch: EPOCH,
+        author: AUTHOR,
+        payload: PAYLOAD,
+        ...CONTEXT,
+        kind,
+      });
+      expect(liveFrameEpoch(frame)).toBe(EPOCH);
       const plain = await decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame, ...CONTEXT, kind });
       expect(Array.from(plain)).toEqual(Array.from(PAYLOAD));
     }
   });
 
-  it("refuses a frame moved to another vault, file, session, device, counter or kind", async () => {
+  it("refuses a frame moved to another vault, file, session, counter or kind", async () => {
     const key = await fixedKey();
     const frame = fromHex(FIXED_FRAME_HEX);
     const moved: Array<Partial<LiveFrameContext>> = [
       { vaultId: "vault-other" },
       { fileId: "page-other" },
       { sessionId: "session-2" },
-      { device: "device-b" },
       { counter: 8 },
       { kind: LIVE_KIND_AWARENESS },
     ];
@@ -96,6 +131,28 @@ describe("live frames", () => {
         decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame, ...CONTEXT, ...change }),
       ).rejects.toThrow();
     }
+  });
+
+  it("fails decryption when the cleartext header author is changed", async () => {
+    const key = await fixedKey();
+    const frame = fromHex(FIXED_FRAME_HEX);
+    const tampered = flip(frame, ACCOUNT_OFFSET);
+    // The AAD is taken from the header author, so the tag check rejects it.
+    expect(liveFrameAuthor(tampered)).not.toEqual(AUTHOR);
+    await expect(
+      decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame: tampered, ...CONTEXT }),
+    ).rejects.toThrow();
+  });
+
+  it("refuses a frame claiming another author through the expected peer", async () => {
+    const key = await fixedKey();
+    const frame = fromHex(FIXED_FRAME_HEX);
+    await expect(
+      decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame, ...CONTEXT, author: { ...AUTHOR, device: "device-b" } }),
+    ).rejects.toThrow(/author mismatch/);
+    await expect(
+      decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame, ...CONTEXT, author: { ...AUTHOR, account: "acct-evil" } }),
+    ).rejects.toThrow(/author mismatch/);
   });
 
   it("binds the epoch in both the header and the AAD", async () => {
@@ -109,28 +166,34 @@ describe("live frames", () => {
     await expect(decryptLiveFrame({ vaultKey: key, epoch: EPOCH - 1, frame, ...CONTEXT })).rejects.toThrow();
   });
 
-  it("refuses a tampered nonce, ciphertext, magic or a truncated frame", async () => {
+  it("refuses a tampered nonce or ciphertext, bad magic, or a truncated frame", async () => {
     const key = await fixedKey();
     const frame = fromHex(FIXED_FRAME_HEX);
+    const nonceOffset = frame.length - PAYLOAD.length - TAG_BYTES - NONCE_BYTES;
     await expect(
-      decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame: flip(frame, FRAME_HEADER_BYTES - 1), ...CONTEXT }),
+      decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame: flip(frame, nonceOffset), ...CONTEXT }),
     ).rejects.toThrow();
     await expect(
-      decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame: flip(frame, FRAME_HEADER_BYTES + 2), ...CONTEXT }),
+      decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame: flip(frame, frame.length - TAG_BYTES - 1), ...CONTEXT }),
     ).rejects.toThrow();
     await expect(
       decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame: flip(frame, 0), ...CONTEXT }),
     ).rejects.toThrow(/magic/);
     await expect(
-      decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame: frame.slice(0, FRAME_HEADER_BYTES), ...CONTEXT }),
+      decryptLiveFrame({ vaultKey: key, epoch: EPOCH, frame: frame.slice(0, LIVE_FRAME_MIN_BYTES - 1), ...CONTEXT }),
     ).rejects.toThrow(/short/);
   });
 
-  it("never leaks page text to the relay (relay-capture test)", async () => {
+  it("never leaks the body text to the relay (relay-capture test)", async () => {
     const key = await fixedKey();
     const secret = "SECRET-PARAGRAPH-42";
-    const payload = encodeLivePayload(AUTHOR, new TextEncoder().encode(secret));
-    const frame = await encryptLiveFrame({ vaultKey: key, epoch: EPOCH, payload, ...CONTEXT });
+    const frame = await encryptLiveFrame({
+      vaultKey: key,
+      epoch: EPOCH,
+      author: AUTHOR,
+      payload: new TextEncoder().encode(secret),
+      ...CONTEXT,
+    });
     const needle = new TextEncoder().encode(secret);
     let found = false;
     for (let i = 0; i + needle.length <= frame.length; i += 1) {
@@ -141,6 +204,8 @@ describe("live frames", () => {
     }
     expect(found).toBe(false);
     expect(toHex(frame)).not.toContain(toHex(needle));
+    // The author is deliberately cleartext so the server can check roles.
+    expect(toHex(frame)).toContain(toHex(new TextEncoder().encode(AUTHOR.account)));
   });
 
   it("uses the frame key, not the raw vault key", async () => {
@@ -149,7 +214,7 @@ describe("live frames", () => {
     const frame = fromHex(FIXED_FRAME_HEX);
     await expect(decryptLiveFrame({ vaultKey: rawKey, epoch: EPOCH, frame, ...CONTEXT })).rejects.toThrow();
     const rawFrame = await encryptLiveFrameWithNonceForTest(
-      { vaultKey: rawKey, epoch: EPOCH, payload: PAYLOAD, ...CONTEXT },
+      { vaultKey: rawKey, epoch: EPOCH, author: AUTHOR, payload: PAYLOAD, ...CONTEXT },
       NONCE,
     );
     await expect(
@@ -164,18 +229,27 @@ describe("live frames", () => {
     ).rejects.toThrow();
   });
 
-  it("is exactly one phase-1 frame, so the existing per-key counter charges one", async () => {
+  it("is exactly one frame, so the existing per-key counter charges one", async () => {
     const key = await fixedKey();
-    const frame = await encryptLiveFrame({ vaultKey: key, epoch: EPOCH, payload: PAYLOAD, ...CONTEXT });
-    // One frame: header + ciphertext + GCM tag. The server's S10 counter counts
-    // frames (as containerFrameCount does for blobs), so N live updates add N.
-    expect(frame.length).toBe(FRAME_HEADER_BYTES + PAYLOAD.length + TAG_BYTES);
-    expect(frameEpoch(frame)).toBe(EPOCH);
+    const frame = await encryptLiveFrame({
+      vaultKey: key,
+      epoch: EPOCH,
+      author: AUTHOR,
+      payload: PAYLOAD,
+      ...CONTEXT,
+    });
+    const authorBytes =
+      4 + AUTHOR.account.length + 4 + AUTHOR.device.length + 4 + AUTHOR.deviceName.length;
+    // One frame: magic + epoch + cleartext author + nonce + ciphertext + GCM tag.
+    // The server's S10 counter counts frames (as containerFrameCount does for
+    // blobs), so N live updates add N.
+    expect(frame.length).toBe(1 + 4 + authorBytes + NONCE_BYTES + PAYLOAD.length + TAG_BYTES);
+    expect(liveFrameEpoch(frame)).toBe(EPOCH);
   });
 
-  it("validates the epoch, counter, kind and context", async () => {
+  it("validates the epoch, counter, kind, author and context", async () => {
     const key = await fixedKey();
-    const base = { vaultKey: key, epoch: EPOCH, payload: PAYLOAD, ...CONTEXT };
+    const base = { vaultKey: key, epoch: EPOCH, author: AUTHOR, payload: PAYLOAD, ...CONTEXT };
     for (const epoch of [-1, 1.5, MAX_KEY_EPOCH + 1, Number.NaN]) {
       await expect(encryptLiveFrame({ ...base, epoch })).rejects.toThrow(/epoch/);
     }
@@ -186,43 +260,23 @@ describe("live frames", () => {
       await expect(encryptLiveFrame({ ...base, kind: kind as never })).rejects.toThrow(/kind/);
     }
     await expect(encryptLiveFrame({ ...base, vaultId: "" })).rejects.toThrow(/vaultId/);
-    await expect(encryptLiveFrame({ ...base, device: "" })).rejects.toThrow(/device/);
+    await expect(encryptLiveFrame({ ...base, author: { ...AUTHOR, account: "" } })).rejects.toThrow(/account/);
+    await expect(encryptLiveFrame({ ...base, author: { ...AUTHOR, device: "" } })).rejects.toThrow(/device/);
+    await expect(encryptLiveFrame({ ...base, author: { ...AUTHOR, deviceName: "" } })).rejects.toThrow(
+      /deviceName/,
+    );
+    await expect(encryptLiveFrame({ ...base, author: undefined as never })).rejects.toThrow(/author/);
     await expect(
       encryptLiveFrameWithNonceForTest(base, new Uint8Array(11)),
     ).rejects.toThrow(/nonce/);
   });
 
-  it("builds an unambiguous AAD", () => {
-    const aad = liveFrameAad(EPOCH, CONTEXT);
-    const swapped = liveFrameAad(EPOCH, { ...CONTEXT, vaultId: CONTEXT.fileId, fileId: CONTEXT.vaultId });
+  it("builds an unambiguous AAD that includes the author", () => {
+    const aad = liveFrameAad(EPOCH, CONTEXT, AUTHOR);
+    const swapped = liveFrameAad(EPOCH, { ...CONTEXT, vaultId: CONTEXT.fileId, fileId: CONTEXT.vaultId }, AUTHOR);
+    const otherAuthor = liveFrameAad(EPOCH, CONTEXT, { ...AUTHOR, device: "device-b" });
     expect(toHex(aad)).not.toBe(toHex(swapped));
-    expect(toHex(liveFrameAad(EPOCH + 1, CONTEXT))).not.toBe(toHex(aad));
-  });
-});
-
-describe("live payload", () => {
-  it("round-trips the author and the body", () => {
-    expect(decodeLivePayload(PAYLOAD)).toEqual({ author: AUTHOR, body: BODY });
-  });
-
-  it("handles an empty body", () => {
-    const payload = encodeLivePayload(AUTHOR, new Uint8Array(0));
-    expect(decodeLivePayload(payload)).toEqual({ author: AUTHOR, body: new Uint8Array(0) });
-  });
-
-  it("rejects an unknown version and a short payload", () => {
-    expect(() => decodeLivePayload(flip(PAYLOAD, 0))).toThrow(/version/);
-    expect(() => decodeLivePayload(new Uint8Array(0))).toThrow(/short/);
-    expect(() => decodeLivePayload(PAYLOAD.slice(0, 3))).toThrow(/short/);
-  });
-
-  it("rejects an empty author field", () => {
-    expect(() => encodeLivePayload({ ...AUTHOR, account: "" }, BODY)).toThrow(/account/);
-    expect(() => encodeLivePayload({ ...AUTHOR, device: "" }, BODY)).toThrow(/device/);
-    expect(() => encodeLivePayload({ ...AUTHOR, deviceName: "" }, BODY)).toThrow(/deviceName/);
-  });
-
-  it("carries a version byte first", () => {
-    expect(PAYLOAD[0]).toBe(LIVE_PAYLOAD_VERSION);
+    expect(toHex(aad)).not.toBe(toHex(otherAuthor));
+    expect(toHex(liveFrameAad(EPOCH + 1, CONTEXT, AUTHOR))).not.toBe(toHex(aad));
   });
 });

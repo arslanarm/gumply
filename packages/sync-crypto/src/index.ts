@@ -23,19 +23,18 @@ export {
   LIVE_KIND_STATE_VECTOR,
   LIVE_KIND_AWARENESS,
   LIVE_KIND_SNAPSHOT,
-  LIVE_PAYLOAD_VERSION,
+  LIVE_FRAME_EPOCH_OFFSET,
+  LIVE_FRAME_MIN_BYTES,
   liveFrameAad,
+  liveFrameAuthor,
+  liveFrameEpoch,
   encryptLiveFrame,
   decryptLiveFrame,
-  encodeLivePayload,
-  decodeLivePayload,
   type LiveFrameKind,
   type LiveAuthor,
   type LiveFrameContext,
-  type LiveFrameParams,
   type EncryptLiveFrameParams,
   type DecryptLiveFrameParams,
-  type DecodedLivePayload,
 } from "./live.js";
 
 export {
