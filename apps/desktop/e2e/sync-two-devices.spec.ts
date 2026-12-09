@@ -240,6 +240,7 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
   await openSync(a.window);
   await setupFirstDevice(a.window);
   await resetVault(a.window);
+  rmSync(join(a.vault, ".gumply"), { recursive: true, force: true });
   await turnOn(a.window);
   await a.window.locator(".sync-dialog .icon-button").click();
 
