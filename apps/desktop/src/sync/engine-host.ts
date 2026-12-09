@@ -65,8 +65,28 @@ interface Lock {
 export class SyncEngineHost {
   private readonly locks = new Map<string, Lock>();
   private readonly states = new Map<string, HostState>();
+  /** §8.1 rule 4: one retry timer per binding, for any round that waits. */
+  private readonly waits = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(private readonly deps: EngineHostDeps) {}
+
+  private clearWait(binding: Binding): void {
+    const timer = this.waits.get(binding.vaultId);
+    if (timer !== undefined) clearTimeout(timer);
+    this.waits.delete(binding.vaultId);
+  }
+
+  private scheduleWait(binding: Binding, retryAt?: string): void {
+    this.clearWait(binding);
+    if (retryAt === undefined) return;
+    const delay = Math.max(0, Date.parse(retryAt) - Date.now());
+    const timer = setTimeout(() => {
+      this.waits.delete(binding.vaultId);
+      void this.run(binding).catch(() => undefined);
+    }, delay);
+    timer.unref?.();
+    this.waits.set(binding.vaultId, timer);
+  }
 
   state(vaultId: string): HostState | undefined {
     return this.states.get(vaultId);
@@ -160,6 +180,7 @@ export class SyncEngineHost {
   }
 
   private async round(binding: Binding): Promise<RoundOutcome | undefined> {
+    this.clearWait(binding);
     const base: HostState = {
       bindingId: binding.bindingId,
       vaultId: binding.vaultId,
@@ -181,6 +202,7 @@ export class SyncEngineHost {
         ...(outcome.tooLarge ? { tooLarge: outcome.tooLarge } : {}),
         ...(outcome.pending ? { brake: (outcome.pending as { items: Array<{ fileId: string; path: string; action: string; device: string }> }).items } : {}),
       });
+      this.scheduleWait(binding, outcome.retryAt);
       return outcome;
     } catch (error) {
       const status = error instanceof Error && "status" in error ? ((error as { status?: number }).status ?? 0) : 0;
@@ -209,12 +231,14 @@ export class SyncEngineHost {
     }
   }
 
-  private async lockedAction(binding: Binding, action: () => Promise<void>): Promise<void> {
+  private async lockedAction(binding: Binding, action: () => Promise<RoundOutcome | undefined>): Promise<void> {
     const lock = this.lock(binding.vaultId);
     if (lock.stopped === "closed") return;
+    this.clearWait(binding);
     const previous = lock.running ?? Promise.resolve<{ retryAt?: string }>({});
+    let outcome: RoundOutcome | undefined;
     const run = previous.then(async () => {
-      await action();
+      outcome = await action();
       return {};
     });
     lock.running = run;
@@ -223,6 +247,7 @@ export class SyncEngineHost {
     } finally {
       if (lock.running === run) lock.running = null;
     }
+    this.scheduleWait(binding, outcome?.retryAt);
     const again = lock.again;
     lock.again = false;
     if (again && !lock.stopped) await this.run(binding);
@@ -234,21 +259,21 @@ export class SyncEngineHost {
   }
 
   continueBrake(binding: Binding): Promise<void> {
-    return this.lockedAction(binding, async () => {
-      await (await this.syncFor(binding)).continuePending();
-    });
+    return this.lockedAction(binding, async () => (await this.syncFor(binding)).continuePending());
   }
 
   stop(binding: Binding): Promise<void> {
     return this.lockedAction(binding, async () => {
       await (await this.syncFor(binding)).stop();
       this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "paused" });
+      return undefined;
     });
   }
 
   async resume(binding: Binding): Promise<void> {
     await this.lockedAction(binding, async () => {
       await (await this.syncFor(binding)).resume();
+      return undefined;
     });
     this.lock(binding.vaultId).stopped = undefined;
     await this.run(binding);
@@ -256,6 +281,7 @@ export class SyncEngineHost {
 
   /** Remove the local binding only; the vault and the server copy stay. */
   async turnOff(binding: Binding): Promise<void> {
+    this.clearWait(binding);
     this.lock(binding.vaultId).stopped = "closed";
     await this.locks.get(binding.vaultId)?.running?.catch(() => undefined);
     const { bindings } = await loadBindings(this.deps.syncDir);
@@ -267,6 +293,7 @@ export class SyncEngineHost {
 
   /** Stop the host for a vault; waits for the running round (outbox stays). */
   async close(binding: Binding): Promise<void> {
+    this.clearWait(binding);
     const lock = this.lock(binding.vaultId);
     lock.stopped = "closed";
     await lock.running?.catch(() => undefined);
@@ -369,6 +396,7 @@ export class SyncEngineHost {
 
   /** W2b: surface a socket auth stop in the vault state. */
   stopForAuth(binding: Binding, error: "signed_out" | "not_allowlisted" | "device_removed"): void {
+    this.clearWait(binding);
     this.lock(binding.vaultId).stopped = error === "signed_out" ? "signed_out" : error === "device_removed" ? "closed" : "refused";
     this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "error", error });
   }

@@ -24,30 +24,14 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void } {
   let debounce: ReturnType<typeof setTimeout> | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
   let poll: ReturnType<typeof setInterval> | null = null;
-  let wait: ReturnType<typeof setTimeout> | null = null;
   let socket: WebSocket | null = null;
   let retryDelay = deps.retryMs ?? 1000;
   let everConnected = false;
   let refreshed401 = false;
   let refreshedSession = false;
 
-  // §8.1 rule 4: a deferred round asks for one retry at its wait deadline, so
-  // an interrupted sender resolves without waiting for a socket event or poll.
-  const scheduleWait = (retryAt?: string) => {
-    if (wait) clearTimeout(wait);
-    wait = null;
-    if (stopped || !retryAt) return;
-    const delay = Math.max(0, Date.parse(retryAt) - Date.now());
-    wait = setTimeout(() => {
-      wait = null;
-      trigger();
-    }, delay);
-    wait.unref?.();
-  };
-
   const trigger = () => {
-    if (stopped) return;
-    void deps.run().then((result) => scheduleWait(result?.retryAt)).catch(() => undefined);
+    if (!stopped) void deps.run().catch(() => undefined);
   };
 
   const off = deps.store.onExternalActivity((path) => {
@@ -189,8 +173,6 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void } {
       off();
       if (debounce) clearTimeout(debounce);
       if (retry) clearTimeout(retry);
-      if (wait) clearTimeout(wait);
-      wait = null;
       stopPoll();
       socket?.close();
       socket = null;

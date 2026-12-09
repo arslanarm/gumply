@@ -662,7 +662,10 @@ export class VaultSync {
         const capAt = Date.parse(firstSeenAt) + PART_WAIT_CAP_MS;
         if (at.getTime() < idleAt && at.getTime() < capAt) {
           const waiting: WaitingState = { device: group.device, firstSeq: group.firstSeq, n: group.n, partsSeen: group.partsSeen, firstSeenAt, lastPartAt };
+          // A Continue can end in a wait; drop the pending brake it carried so
+          // state.json is wholly running (the next round re-brakes in full).
           state = { ...state, status: "running", waiting } as SyncState;
+          delete (state as { pending?: unknown }).pending;
           await saveState(params.bindingDir, state);
           return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: scan.tooLarge, uploaded: 0, seq: baseHeadSeq, longAbsent: false, paused: false, drained: false, changed: [], waiting, retryAt: new Date(Math.min(idleAt, capAt)).toISOString() };
         }
