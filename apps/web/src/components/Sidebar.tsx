@@ -662,7 +662,7 @@ export function Sidebar(props: SidebarProps) {
             ? t("conflicts.syncing")
             : null}
       </div>
-      {props.footer ?? null}
+      <div data-testid="sidebar-footer">{props.footer ?? null}</div>
     </aside>
   );
 }

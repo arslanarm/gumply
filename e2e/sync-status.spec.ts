@@ -52,7 +52,7 @@ test('U-5: too-large line follows the last round', async ({ page }) => {
 test('U-7: status labels each state and opens the dialog', async ({ page }) => {
   await setup(page);
   await page.evaluate(() => (window as any).__emitStatus({ kind: 'vault', vaultId: 'v', state: 'paused' }));
-  await expect(page.getByTestId('sync-status')).toContainText('paused');
+  await expect(page.getByTestId('sidebar-footer').getByTestId('sync-status')).toContainText('paused');
   await page.evaluate(() => (window as any).__emitStatus({ kind: 'vault', vaultId: 'v', state: 'offline' }));
   await expect(page.getByTestId('sync-status')).toContainText('Offline');
   await page.evaluate(() => (window as any).__emitStatus({ kind: 'vault', vaultId: 'v', state: 'brake' }));

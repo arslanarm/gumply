@@ -225,7 +225,6 @@ describe("W1: engine host", () => {
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
     const syncDir = await mkdtemp(join(tmpdir(), "gumply-notes-host-"));
-    const notes: unknown[] = [];
     const seen: string[] = [];
     const { host: engine } = host({
       syncDir,
@@ -235,7 +234,6 @@ describe("W1: engine host", () => {
     await engine.run(binding);
     await engine.run(binding);
     expect(seen).toHaveLength(1);
-    void notes;
   });
 
   it("publishes increasing upload progress up to the total", async () => {
