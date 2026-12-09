@@ -282,6 +282,21 @@ describe("resolving a copy (§4.4)", () => {
   });
 });
 
+describe("Gumply Sync copies (plan/sync §13.3 U6)", () => {
+  it("carries the tool, device and time from the name, and resolves like any other copy", async () => {
+    const copy = "Note (Gumply sync conflict 2026-12-08 101500 Laptop)";
+    const { app } = await vault({ "Note.md": "Mine.\n", [`${copy}.md`]: "Theirs.\n" });
+    const list = await getJson<ConflictsList>(app, "/api/conflicts");
+    const entry = list.copies.find((item) => item.copyId === copy);
+    expect(entry).toMatchObject({ tool: "gumply", device: "Laptop", at: "2026-12-08T10:15:00", originalId: "Note" });
+
+    const response = await resolve(app, copy, { keep: "both", expected: { copy: entry!.copyUpdated, page: entry!.originalUpdated } });
+    expect(response.status).toBe(200);
+    const result = (await response.json()) as ConflictResolveResult;
+    expect(result.renamedTo).toContain("Note (copy");
+  });
+});
+
 describe("conflict backups (§6)", () => {
   it("lists .gumply/conflicts backups with their kind and time", async () => {
     const { dir, app } = await vault({ "Note.md": "Note.\n" });

@@ -288,6 +288,8 @@ export function App() {
   const [conflictsOpen, setConflictsOpen] = useState(() => isConflictsHash(window.location.hash));
   const [compareTarget, setCompareTarget] = useState<CompareTarget | null>(null);
   const [conflictsStamp, setConflictsStamp] = useState(0);
+  /** plan/sync §13.3 U6: attachment copies and `.gumply/conflicts/` backups (not pages, so not in `pages`). */
+  const [otherConflicts, setOtherConflicts] = useState(0);
   /** §8: a sync tool is changing many files ("Syncing changes…" in the sidebar). */
   const [vaultSyncing, setVaultSyncing] = useState(false);
   /** G1: the page "Export as HTML…" was picked for. */
@@ -851,6 +853,16 @@ export function App() {
       }
     },
     [loadPages, navigate, requestPageReload, t],
+  );
+
+  /** plan/sync §13.3 U6: an attachment copy or a `.gumply/conflicts/` backup goes to the Trash. */
+  const handleTrashConflictFile = useCallback(
+    async (path: string) => {
+      await api.trashVaultFile(path);
+      setConflictsStamp((value) => value + 1);
+      setToast({ message: t("conflicts.removed"), icon: "info" });
+    },
+    [t],
   );
 
   const handleNotACopy = useCallback(
@@ -2822,9 +2834,23 @@ export function App() {
     else navigate(null);
   }, [pages, navigate]);
 
+  useEffect(() => {
+    let live = true;
+    api.conflicts().then(
+      (list) => live && setOtherConflicts(list.attachments.length + list.backups.length),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [conflictsStamp, pages]);
+
   const showingPage = selectedId !== null && page !== null && page.id === selectedId;
-  // D43: copies (orphans too) for the sidebar count, and the open item's own entry.
-  const conflictCount = useMemo(() => pages.filter((item) => item.conflictOf !== undefined).length, [pages]);
+  // D43 + plan/sync §13.3 U6: copies (orphans too), attachment copies and backups for the sidebar count.
+  const conflictCount = useMemo(
+    () => pages.filter((item) => item.conflictOf !== undefined).length + otherConflicts,
+    [pages, otherConflicts],
+  );
   const selectedMeta = useMemo(() => (selectedId ? (pages.find((item) => item.id === selectedId) ?? null) : null), [pages, selectedId]);
   const showingCopy = showingPage && typeof selectedMeta?.conflictOf === "string";
   const showingBoard = showingPage && isBoardId(page.id) && boardDoc !== null;
@@ -3190,10 +3216,12 @@ export function App() {
               <ConflictsView
                 pages={pages}
                 refreshKey={conflictsStamp}
+                desktop={desktop}
                 onOpen={handleOpen}
                 onCompare={setCompareTarget}
                 onResolve={handleResolveConflict}
                 onNotACopy={handleNotACopy}
+                onTrashFile={handleTrashConflictFile}
               />
             </div>
           ) : trashRoute?.trashId ? (

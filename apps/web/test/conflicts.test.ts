@@ -26,4 +26,12 @@ describe("conflictSource", () => {
     expect(conflictSource({ tool: "nextcloud", device: "ann", at: "2026-11-22" })).not.toContain("time on");
     expect(conflictSource({ tool: "nextcloud", at: "2026-11-22T14:30:05" })).not.toContain("time on");
   });
+
+  it("Gumply Sync: the tool and the device from the name, with the time in UTC (§13.3 U6)", () => {
+    const text = conflictSource({ tool: "gumply", device: "Laptop", at: "2026-12-08T10:15:00" });
+    expect(text).toMatch(/^Gumply Sync Laptop, /);
+    expect(text).toContain("(UTC)");
+    expect(text).not.toContain("time on");
+    expect(conflictSource({ tool: "gumply", at: "2026-12-08T10:15:00" })).toMatch(/^Gumply Sync, /);
+  });
 });

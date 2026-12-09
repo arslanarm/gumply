@@ -28,6 +28,8 @@ export interface AppOptions {
   mcpCommand?: McpLaunchCommand;
   /** Desktop only (spec/auto-update): serve `/api/desktop/updates` from this controller. */
   updates?: DesktopUpdates;
+  /** Desktop only (plan/sync §13.3 U6): reveal a validated vault file in the file manager. */
+  revealFile?: (absolutePath: string) => void;
 }
 
 /**
@@ -73,7 +75,7 @@ export function createApp(options: AppOptions): Hono {
   // A3 (spec/api-mcp-settings): Settings → MCP.
   app.route("/api/mcp", mcpSettingsRoutes(options.vaultPath, options.mcpCommand));
 
-  app.route("/api", createApiRoutes(options.store));
+  app.route("/api", createApiRoutes(options.store, { ...(options.revealFile ? { revealFile: options.revealFile } : {}) }));
 
   if (options.webRoot) app.use("*", serveWebApp(options.webRoot));
 

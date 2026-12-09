@@ -171,11 +171,12 @@ export interface ConflictBackupName {
  * file path, so only the kind and time are read from it.
  */
 export function conflictBackupOf(fileName: string): ConflictBackupName | null {
-  const match = /^(.+)-(\d{10,13})(\.[A-Za-z0-9]+)?$/.exec(fileName);
+  // A same-millisecond clash gets `-2`, `-3`… before the extension (§3.3).
+  const match = /^(.+)-(\d{10,13})(?:-(\d+))?(\.[A-Za-z0-9]+)?$/.exec(fileName);
   if (!match) return null;
   const ms = Number(match[2]);
   if (!Number.isFinite(ms)) return null;
-  const extension = match[3] ?? "";
+  const extension = match[4] ?? "";
   const lower = extension.toLowerCase();
   const kind: ConflictBackupKind =
     lower === ".md" ? "page" : lower === ".canvas" ? "board" : lower === ".base" ? "base" : "file";

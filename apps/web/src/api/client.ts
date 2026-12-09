@@ -785,6 +785,14 @@ export const api = {
   dismissPossibleCopy: (copyId: PageId, dismissed: boolean): Promise<{ dismissed: boolean }> =>
     mutate(() => request(`/conflicts/${encodeURIComponent(copyId)}/dismiss`, { method: dismissed ? "POST" : "DELETE" })),
 
+  /** plan/sync §13.3 U6: show a conflict copy or a `.gumply/conflicts/` backup in the file manager (desktop only). */
+  revealVaultFile: (path: string): Promise<{ revealed: boolean; path: string }> =>
+    request("/files/reveal", { method: "POST", body: JSON.stringify({ path }) }),
+
+  /** plan/sync §13.3 U6: move a conflict copy or backup to the Trash (never a raw delete). */
+  trashVaultFile: (path: string): Promise<{ path: string; trashId: string }> =>
+    mutate(() => request("/files/trash", { method: "POST", body: JSON.stringify({ path }) })),
+
   // --- version history (spec/api v1.28, spec/api-version-history) ---
 
   /** A page's or board's versions, newest first. */

@@ -8591,6 +8591,8 @@ export class VaultStore {
       const files = new Set([...this.linkIndex.files(), ...(await this.attachmentFiles())]);
       const attachments: ConflictAttachment[] = [];
       for (const path of [...files].sort()) {
+        // A path the last index walk knew may be gone (a copy trashed a moment ago): ask the disk.
+        if (!existsSync(join(this.root, path))) continue;
         const slash = path.lastIndexOf("/");
         const name = conflictCopyOf(path.slice(slash + 1));
         if (!name) continue;
@@ -8621,6 +8623,77 @@ export class VaultStore {
         possible: await this.possibleCopiesNow(),
         backups: backups.sort((a, b) => a.path.localeCompare(b.path)),
       };
+    });
+  }
+
+  /**
+   * A file inside the vault, for "Show in folder" (plan/sync §13.3 U6): the
+   * path is vault-relative and may name a conflict copy anywhere, or a backup
+   * in `.gumply/conflicts/`. Everything else is refused: `..`, absolute paths,
+   * a dot-folder other than the backups' own, and symlinks or real paths that
+   * leave the vault (the real path is checked, not just the spelling).
+   */
+  async revealableVaultFile(vaultPath: unknown): Promise<string> {
+    if (typeof vaultPath !== "string" || vaultPath.length === 0 || vaultPath.length > 1024) throw badRequest("path is required");
+    if (vaultPath.includes("\0") || vaultPath.includes("\\")) throw badRequest("Invalid path");
+    if (vaultPath.startsWith("/")) throw badRequest("Path must be vault-relative");
+    const segments = vaultPath.split("/");
+    if (segments.some((segment) => segment.length === 0 || segment === "." || segment === "..")) throw badRequest("Invalid path");
+    const firstDot = segments.findIndex((segment) => segment.startsWith("."));
+    if (firstDot !== -1) {
+      const isBackup = firstDot === 0 && segments[0] === ".gumply" && segments[1] === "conflicts" && segments.length >= 3;
+      if (!isBackup) throw badRequest("Path is outside the vault's files");
+    }
+    const root = await realpath(this.root);
+    const absolute = resolve(root, ...segments);
+    if (!absolute.startsWith(`${root}${sep}`)) throw badRequest("Path is outside the vault");
+    let info;
+    try {
+      info = await lstat(absolute);
+    } catch {
+      throw notFound("File not found");
+    }
+    // Never follow a link out of the vault (or reveal one): only a plain file.
+    if (info.isSymbolicLink() || !info.isFile()) throw badRequest("Not a file");
+    const real = await realpath(absolute);
+    if (!real.startsWith(`${root}${sep}`)) throw badRequest("Path is outside the vault");
+    return real;
+  }
+
+  /**
+   * Delete a conflict copy or a backup by moving it through Gumply's Trash
+   * (D11, plan/sync §13.3 U6): never a raw unlink. It gets a `meta.json` and a
+   * `source: "conflict-copy"` delete-log line, as a page copy does.
+   */
+  trashVaultFile(vaultPath: unknown): Promise<{ path: string; trashId: string }> {
+    return this.enqueue(async () => {
+      const real = await this.revealableVaultFile(vaultPath);
+      const root = await realpath(this.root);
+      const file = relative(root, real).split(sep).join("/");
+      if (!file || file.startsWith("../") || file === "..") throw badRequest("Path is outside the vault");
+      const name = basename(file).replace(/^\.+/, "") || "file";
+      const id = isValidPageId(name) ? name : "file";
+      const trashId = await this.freeTrashId();
+      const trashDir = join(this.trashRoot, trashId);
+      const target = join(trashDir, file);
+      const manifest: TrashManifest = {
+        id,
+        trashId,
+        deleted: [id],
+        deletedAt: new Date().toISOString(),
+        file,
+        kind: "file",
+      };
+      try {
+        await mkdir(dirname(target), { recursive: true });
+        await writeAtomic(join(trashDir, "meta.json"), JSON.stringify(manifest, null, 2));
+        await rename(real, target);
+      } catch (error) {
+        await rm(trashDir, { recursive: true, force: true }).catch(() => undefined);
+        throw error;
+      }
+      await this.logDelete(id, file, trashId, "conflict-copy");
+      return { path: file, trashId };
     });
   }
 

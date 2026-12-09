@@ -29,8 +29,22 @@ export function conflictTime(at: string | undefined): string | null {
  * - Dropbox: "Dropbox, Ann's copy, 21 Nov 2026": a person or computer and a date only, never a time;
  * - Yandex Disk's `(копия с компьютера X)`: "Yandex Disk, from computer X", no date (the name has none).
  */
+/** Gumply Sync's name carries UTC (§6), so show it in UTC, not as the device's clock. */
+function gumplyTime(at: string | undefined): string | null {
+  if (!at) return null;
+  const date = new Date(/[zZ]$|[+-]\d{2}:\d{2}$/.test(at) ? at : `${at}Z`);
+  if (Number.isNaN(date.getTime())) return at;
+  return dateFormat({ dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(date);
+}
+
 export function conflictSource(copy: Pick<ConflictCopy, "tool" | "device" | "at">): string {
   const tool = conflictToolName(copy.tool);
+  // Gumply Sync writes the date and time in UTC (§6), so it isn't "time on <device>".
+  if (copy.tool === "gumply") {
+    const time = gumplyTime(copy.at);
+    const who = copy.device ? `${tool} ${copy.device}` : tool;
+    return time ? `${who}, ${t("conflicts.utcTime", { date: time })}` : who;
+  }
   const time = conflictTime(copy.at);
   // #f5n87bfd: `(копия с компьютера X)`: a computer, and no date in the name.
   if (copy.tool === "yandex") return copy.device ? `${tool}, ${t("conflicts.computerCopy", { who: copy.device })}` : tool;
