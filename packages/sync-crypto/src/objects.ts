@@ -14,6 +14,7 @@ import {
   toHex,
   u32be,
 } from "./bytes.js";
+import { createHmac } from "node:crypto";
 import { randomBytes, subtle } from "./env.js";
 import {
   decryptFrame,
@@ -373,6 +374,64 @@ export async function deriveBlobIdKey(vaultKey: Uint8Array, vaultId: string): Pr
     false,
     ["sign"],
   );
+}
+
+/** Incremental keyed blob id for large files (E9); raw Kid stays inside. */
+export async function createBlobIdHasher(vaultKey: Uint8Array, vaultId: string): Promise<{ update(chunk: Uint8Array): void; digest(): string }> {
+  assertBytes(vaultKey, 32, "vault key");
+  assertVault(vaultId);
+  const ikm = await subtle().importKey("raw", bs(vaultKey), "HKDF", false, ["deriveBits"]);
+  const raw = new Uint8Array(
+    await subtle().deriveBits(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: bs(textEncoder.encode(vaultId)),
+        info: bs(textEncoder.encode(BLOB_ID_CONTEXT)),
+      },
+      ikm,
+      256,
+    ),
+  );
+  const hmac = createHmac("sha256", raw);
+  return {
+    update: (chunk) => hmac.update(chunk),
+    digest: () => `b${toBase64Url(new Uint8Array(hmac.digest()))}`,
+  };
+}
+
+/** Encrypt one blob chunk with the same AAD as `encryptBlob` (E9 streaming). */
+export async function encryptBlobFrame(params: {
+  vaultKey: Uint8Array;
+  epoch: number;
+  vaultId: string;
+  blobId: string;
+  index: number;
+  count: number;
+  plaintext: Uint8Array;
+}): Promise<Uint8Array> {
+  if (!Number.isSafeInteger(params.index) || params.index < 0 || params.index >= params.count) {
+    throw new SyncObjectError("bad_chunk_index");
+  }
+  const key = await deriveFrameKey(params.vaultKey, params.vaultId);
+  return encryptFrame(key, params.epoch, blobContext(params.vaultId, params.blobId, params.index, params.count), params.plaintext);
+}
+
+/** Decrypt one blob chunk with the same AAD as `encryptBlob` (E9 streaming). */
+export async function decryptBlobFrame(params: {
+  vaultKey: Uint8Array;
+  epoch: number;
+  vaultId: string;
+  blobId: string;
+  index: number;
+  count: number;
+  frame: Uint8Array;
+}): Promise<Uint8Array> {
+  if (!Number.isSafeInteger(params.index) || params.index < 0 || params.index >= params.count) {
+    throw new SyncObjectError("bad_chunk_index");
+  }
+  const key = await deriveFrameKey(params.vaultKey, params.vaultId);
+  return decryptFrame(key, params.epoch, blobContext(params.vaultId, params.blobId, params.index, params.count), params.frame);
 }
 
 /** `"b" + base64url(HMAC-SHA256(Kid, plaintext))`, unpadded. */

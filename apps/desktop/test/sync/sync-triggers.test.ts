@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { VaultStore } from "../../../server/src/vault-store.js";
 import { WebSocketServer } from "ws";
 import { startTestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
+import { createServer } from "node:http";
 import { startSyncTriggers } from "../../src/sync/sync-triggers.js";
 
 function fakeStore() {
@@ -305,6 +306,174 @@ describe("W2 watcher trigger", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("a stale device session is refreshed, then the socket reconnects", async () => {
+    const raw = createServer();
+    const wss = new WebSocketServer({ noServer: true });
+    let upgrades = 0;
+    raw.on("upgrade", (req, socket, head) => {
+      upgrades += 1;
+      if (upgrades === 1) {
+        const body = JSON.stringify({ error: "device_session_required" });
+        socket.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\n\r\n${body}`);
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+    });
+    await new Promise<void>((resolve) => raw.listen(0, "127.0.0.1", () => resolve()));
+    const port = (raw.address() as { port: number }).port;
+    const errors: string[] = [];
+    const logs: string[] = [];
+    let sessionForces = 0;
+    const triggers = startSyncTriggers({
+      root: () => "/vault", vaultId: () => "v",
+      store: fakeStore(), run: async () => undefined,
+      baseUrl: () => `http://127.0.0.1:${port}`,
+      getAccessToken: async () => "token",
+      getDeviceSession: async (force?: boolean) => { sessionForces += force ? 1 : 0; return "session"; },
+      onAuthError: (error) => errors.push(error),
+      log: (code) => logs.push(code),
+      retryMs: 10,
+    });
+    try {
+      await expect.poll(() => upgrades, { timeout: 1000 }).toBeGreaterThanOrEqual(2);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(sessionForces).toBe(1);
+      expect(errors).toEqual([]);
+      expect(logs).not.toContain("sync_triggers_refused");
+    } finally {
+      triggers.stop();
+      await new Promise<void>((resolve) => raw.close(() => resolve()));
+    }
+  });
+
+  it("a later expiry refreshes again after a successful open", async () => {
+    const raw = createServer();
+    const wss = new WebSocketServer({ noServer: true });
+    let upgrades = 0;
+    raw.on("upgrade", (req, socket, head) => {
+      upgrades += 1;
+      if (upgrades % 2 === 1) {
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          wss.emit("connection", ws, req);
+          setTimeout(() => ws.terminate(), 30);
+        });
+        return;
+      }
+      const body = JSON.stringify({ error: "device_session_required" });
+      socket.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\n\r\n${body}`);
+    });
+    await new Promise<void>((resolve) => raw.listen(0, "127.0.0.1", () => resolve()));
+    const port = (raw.address() as { port: number }).port;
+    const errors: string[] = [];
+    let sessionForces = 0;
+    const triggers = startSyncTriggers({
+      root: () => "/vault", vaultId: () => "v",
+      store: fakeStore(), run: async () => undefined,
+      baseUrl: () => `http://127.0.0.1:${port}`,
+      getAccessToken: async () => "token",
+      getDeviceSession: async (force?: boolean) => { sessionForces += force ? 1 : 0; return "session"; },
+      onAuthError: (error) => errors.push(error),
+      log: () => undefined,
+      retryMs: 10,
+    });
+    try {
+      await expect.poll(() => sessionForces, { timeout: 2000 }).toBeGreaterThanOrEqual(2);
+      expect(errors).toEqual([]);
+    } finally {
+      triggers.stop();
+      await new Promise<void>((resolve) => raw.close(() => resolve()));
+    }
+  });
+
+  it("a second device_session_required means the device was removed", async () => {
+    const body = JSON.stringify({ error: "device_session_required" });
+    const server = createServer();
+    server.on("upgrade", (_req, socket) => {
+      socket.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\n\r\n${body}`);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const errors: string[] = [];
+    let upgrades = 0;
+    server.on("upgrade", () => { upgrades += 1; });
+    const triggers = startSyncTriggers({
+      root: () => "/vault", vaultId: () => "v",
+      store: fakeStore(), run: async () => undefined,
+      baseUrl: () => `http://127.0.0.1:${port}`,
+      getAccessToken: async () => "token",
+      getDeviceSession: async () => "session",
+      onAuthError: (error) => errors.push(error),
+      log: () => undefined,
+      retryMs: 10,
+    });
+    try {
+      await expect.poll(() => errors, { timeout: 1000 }).toContain("device_removed");
+      expect(errors).not.toContain("not_allowlisted");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const settled = upgrades;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(upgrades).toBe(settled);
+    } finally {
+      triggers.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("unknown_account signs out", async () => {
+    const body = JSON.stringify({ error: "unknown_account" });
+    const server = createServer();
+    server.on("upgrade", (_req, socket) => {
+      socket.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\n\r\n${body}`);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const errors: string[] = [];
+    const triggers = startSyncTriggers({
+      root: () => "/vault", vaultId: () => "v",
+      store: fakeStore(), run: async () => undefined,
+      baseUrl: () => `http://127.0.0.1:${port}`,
+      getAccessToken: async () => "token",
+      getDeviceSession: async () => "session",
+      onAuthError: (error) => errors.push(error),
+      log: () => undefined,
+      retryMs: 10,
+    });
+    try {
+      await expect.poll(() => errors, { timeout: 1000 }).toContain("signed_out");
+    } finally {
+      triggers.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("sync_not_allowed is still not_allowlisted", async () => {
+    const body = JSON.stringify({ error: "sync_not_allowed" });
+    const server = createServer();
+    server.on("upgrade", (_req, socket) => {
+      socket.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\n\r\n${body}`);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const errors: string[] = [];
+    const triggers = startSyncTriggers({
+      root: () => "/vault", vaultId: () => "v",
+      store: fakeStore(), run: async () => undefined,
+      baseUrl: () => `http://127.0.0.1:${port}`,
+      getAccessToken: async () => "token",
+      getDeviceSession: async () => "session",
+      onAuthError: (error) => errors.push(error),
+      log: () => undefined,
+      retryMs: 10,
+    });
+    try {
+      await expect.poll(() => errors, { timeout: 1000 }).toContain("not_allowlisted");
+    } finally {
+      triggers.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
 });
 
 /**
@@ -348,7 +517,7 @@ describe("live relay rejects a stale device session", () => {
     return opened.token;
   }
 
-  it.fails("refreshes on 403 device_session_required instead of stopping as not_allowlisted", async () => {
+  it("refreshes on 403 device_session_required instead of stopping as not_allowlisted", async () => {
     const server = await startTestSyncServer();
     try {
       const session = await staleSession(server.baseUrl, server.accountId);

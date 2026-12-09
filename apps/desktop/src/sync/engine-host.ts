@@ -189,14 +189,16 @@ export class SyncEngineHost {
           (error as Error)?.name === "AbortError" || (error as Error)?.name === "TimeoutError" ||
           ["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT"].includes(causeCode) ||
           /timeout/i.test(message0) && status === 0);
+      const deviceRemoved = status === 403 && code === "device_session_required";
       const state: HostStateName = status === 401 || status === 403 ? "error" : status >= 500 || network ? "offline" : "error";
       this.publish({
         bindingId: binding.bindingId,
         vaultId: binding.vaultId,
         state,
-        error: status === 401 ? "signed_out" : status === 403 ? code : status >= 500 || network ? "offline" : code,
+        error: status === 401 ? "signed_out" : deviceRemoved ? "device_removed" : status === 403 ? code : status >= 500 || network ? "offline" : code,
       });
       if (status === 401) this.lock(binding.vaultId).stopped = "signed_out";
+      else if (deviceRemoved) this.lock(binding.vaultId).stopped = "closed";
       else if (status === 403) this.lock(binding.vaultId).stopped = "refused";
     }
   }
@@ -357,8 +359,8 @@ export class SyncEngineHost {
   }
 
   /** W2b: surface a socket auth stop in the vault state. */
-  stopForAuth(binding: Binding, error: "signed_out" | "not_allowlisted"): void {
-    this.lock(binding.vaultId).stopped = error === "signed_out" ? "signed_out" : "refused";
+  stopForAuth(binding: Binding, error: "signed_out" | "not_allowlisted" | "device_removed"): void {
+    this.lock(binding.vaultId).stopped = error === "signed_out" ? "signed_out" : error === "device_removed" ? "closed" : "refused";
     this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "error", error });
   }
 
@@ -379,7 +381,7 @@ export class SyncEngineHost {
 
 /** W1/M4: bind the host to the app's real session, remote, keys store and vaults. */
 export function createEngineHost(options: {
-  setup: { linkConnection(): { baseUrl: () => string; getAccessToken: () => Promise<string | null>; getDeviceSession: () => Promise<string> } };
+  setup: { linkConnection(): { baseUrl: () => string; getAccessToken: () => Promise<string | null>; getDeviceSession: (force?: boolean) => Promise<string> } };
   keys: SyncKeysStore;
   storeFor: (root: string) => Promise<VaultStore> | VaultStore;
   author: CommitPlaintext["author"];

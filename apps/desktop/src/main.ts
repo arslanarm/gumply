@@ -926,7 +926,17 @@ function setUpSyncBridge(): void {
   const linkHandlers = desktopSync
     ? createLinkHandlers({
         ports: createSyncPorts(desktopSync),
-        onState: (state) => publish({ kind: "link", ...state }),
+        onState: (state) => {
+          publish({ kind: "link", ...state });
+          if (state.phase === "linked") {
+            void (async () => {
+              const material = await desktopSync?.keys.load();
+              if (!material) return;
+              await keeper.ensure(material.accountId, Boolean(material.accountPublicKey && material.accountPrivatePkcs8));
+              await runSyncHostForOpenVault();
+            })().catch((error: unknown) => logLine(`sync-host: ${errorTag(error)}`));
+          }
+        },
       })
     : null;
   let linkEvents: { stop(): void } | null = null;
