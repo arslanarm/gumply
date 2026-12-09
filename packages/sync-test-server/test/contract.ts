@@ -255,6 +255,8 @@ interface WsClient {
   waitBinary(pred: (payload: Buffer) => boolean, timeoutMs?: number): Promise<Buffer>;
   /** Send one binary WebSocket frame (masked, as a client must). */
   sendBinary(payload: Uint8Array): void;
+  /** Start a clean closing handshake; resolves once the server has closed its side. */
+  close(): Promise<void>;
   /** Wait for the server's WebSocket close and return its code (null if none). */
   waitClose(timeoutMs?: number): Promise<number | null>;
   destroy(): void;
@@ -425,6 +427,14 @@ function wsConnect(url: string, headers: Record<string, string>): WsClient {
     },
     sendBinary(payload) {
       socket.write(maskedWsFrame(0x2, Buffer.from(payload)));
+    },
+    close() {
+      try {
+        socket.write(maskedWsFrame(0x8, Buffer.from([0x03, 0xe8]))); // code 1000
+      } catch {
+        // Already gone.
+      }
+      return closed.then(() => undefined);
     },
     waitBinary(pred, timeoutMs = 3000) {
       const existing = binaries.findIndex((payload) => pred(payload));
@@ -1467,6 +1477,25 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         }
       });
 
+      it("L-S1-3c a connection that did not join the session cannot send to it", async () => {
+        const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "unjoined-a");
+        const b = await openDeviceAs(env.baseUrl, env.token, env.accountId, "unjoined-b");
+        const vault = await newVault(a.session);
+        const file = "file-unjoined";
+        const key = await liveKey();
+        const ca = await liveClient(env.token, a.session);
+        const cb = await liveClient(env.token, b.session);
+        try {
+          const ja = await joinLive(ca, vault, file);
+          const frame = await makeFrame({ key, epoch: 1, account: env.accountId, device: b.deviceId, vault, file, session: ja.sessionId, counter: 0, kind: LIVE_KIND_Y_UPDATE });
+          cb.sendBinary(liveEncode(LIVE.update, { vault, sessionId: ja.sessionId }, frame));
+          await expectError(cb, 403, "not_joined");
+        } finally {
+          ca.destroy();
+          cb.destroy();
+        }
+      });
+
       it("L-S1-4 N updates add N to the vault's frame counter", async () => {
         const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "counter-a");
         const vault = await newVault(a.session);
@@ -1557,24 +1586,45 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         }
       });
 
-      it("L-S1-6 a 24 h idle session is dropped", async () => {
+      it("L-S1-6 connected idle devices keep a session alive; an empty one is dropped after 24 h", async () => {
         const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "idle-a");
+        const b = await openDeviceAs(env.baseUrl, env.token, env.accountId, "idle-b");
+        const c = await openDeviceAs(env.baseUrl, env.token, env.accountId, "idle-c");
         const vault = await newVault(a.session);
         const file = "file-idle";
         const ca = await liveClient(env.token, a.session);
+        const cb = await liveClient(env.token, b.session);
+        const cc = await liveClient(env.token, c.session);
+        let first = { sessionId: "", seed: false };
         try {
-          const first = await joinLive(ca, vault, file);
-          expect(first.seed).toBe(true);
-          env.clock.advance(24 * HOUR + 60_000);
-          const second = await joinLive(ca, vault, file);
-          expect(second.seed).toBe(true);
-          expect(second.sessionId).not.toBe(first.sessionId);
+          first = await joinLive(ca, vault, file);
+          await joinLive(cb, vault, file);
+          env.clock.advance(25 * HOUR);
+          // Two idle but connected devices: a third joins the SAME session.
+          const third = await joinLive(cc, vault, file);
+          expect(third.seed).toBe(false);
+          expect(third.sessionId).toBe(first.sessionId);
         } finally {
-          ca.destroy();
+          await cc.close();
+          await ca.close();
+          await cb.close();
+        }
+
+        // The room is now empty. Let every server close handler run, then 25 h
+        // later a new join must get a fresh session.
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        env.clock.advance(25 * HOUR);
+        const d = await openDeviceAs(env.baseUrl, env.token, env.accountId, "idle-d");
+        const cd = await liveClient(env.token, d.session);
+        try {
+          const fresh = await joinLive(cd, vault, file);
+          expect(fresh.seed).toBe(true);
+        } finally {
+          cd.destroy();
         }
       });
 
-      it("L-S1-7 a snapshot replaces the updates up to upTo for a late joiner", async () => {
+      it("L-S1-7 snapshots use absolute indices, so racing compaction loses no update", async () => {
         const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "snap-a");
         const b = await openDeviceAs(env.baseUrl, env.token, env.accountId, "snap-b");
         const vault = await newVault(a.session);
@@ -1584,20 +1634,38 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         const cb = await liveClient(env.token, b.session);
         try {
           const ja = await joinLive(ca, vault, file);
-          for (let counter = 0; counter < 3; counter += 1) {
+          for (let counter = 0; counter < 10; counter += 1) {
             const update = await makeFrame({ key, epoch: 1, account: env.accountId, device: a.deviceId, vault, file, session: ja.sessionId, counter, kind: LIVE_KIND_Y_UPDATE });
             ca.sendBinary(liveEncode(LIVE.update, { vault, sessionId: ja.sessionId }, update));
           }
-          const snapshot = await makeFrame({ key, epoch: 1, account: env.accountId, device: a.deviceId, vault, file, session: ja.sessionId, counter: 3, kind: LIVE_KIND_SNAPSHOT, payload: new Uint8Array([9, 9, 9]) });
-          ca.sendBinary(liveEncode(LIVE.snapshot, { vault, sessionId: ja.sessionId, upTo: 3 }, snapshot));
+          const stored = await joinLive(ca, vault, file, ja.sessionId);
+          expect(stored.baseIndex).toBe(0);
+          expect(stored.updates).toHaveLength(10);
 
-          const confirmed = await joinLive(ca, vault, file, ja.sessionId);
-          expect(confirmed.snapshot).toBe(b64(snapshot));
-          expect(confirmed.updates).toEqual([]);
+          // A lower-coverage snapshot lands first, then a higher one (the race).
+          const low = await makeFrame({ key, epoch: 1, account: env.accountId, device: a.deviceId, vault, file, session: ja.sessionId, counter: 10, kind: LIVE_KIND_SNAPSHOT, payload: new Uint8Array([1]) });
+          ca.sendBinary(liveEncode(LIVE.snapshot, { vault, sessionId: ja.sessionId, upTo: 4 }, low));
+          const afterLow = await joinLive(ca, vault, file, ja.sessionId);
+          expect(afterLow.snapshot).toBe(b64(low));
+          expect(afterLow.baseIndex).toBe(4);
+          expect(afterLow.updates).toHaveLength(6);
+
+          // Backwards or past-the-next-index snapshots are refused.
+          const oldFrame = await makeFrame({ key, epoch: 1, account: env.accountId, device: a.deviceId, vault, file, session: ja.sessionId, counter: 11, kind: LIVE_KIND_SNAPSHOT });
+          ca.sendBinary(liveEncode(LIVE.snapshot, { vault, sessionId: ja.sessionId, upTo: 2 }, oldFrame));
+          await expectError(ca, 409, "snapshot_conflict");
+          ca.sendBinary(liveEncode(LIVE.snapshot, { vault, sessionId: ja.sessionId, upTo: 11 }, oldFrame));
+          await expectError(ca, 409, "snapshot_conflict");
+
+          const high = await makeFrame({ key, epoch: 1, account: env.accountId, device: a.deviceId, vault, file, session: ja.sessionId, counter: 12, kind: LIVE_KIND_SNAPSHOT, payload: new Uint8Array([2]) });
+          ca.sendBinary(liveEncode(LIVE.snapshot, { vault, sessionId: ja.sessionId, upTo: 10 }, high));
+          const afterHigh = await joinLive(ca, vault, file, ja.sessionId);
+          expect(afterHigh.snapshot).toBe(b64(high));
+          expect(afterHigh.updates).toEqual([]);
 
           const jb = await joinLive(cb, vault, file);
           expect(jb.seed).toBe(false);
-          expect(jb.snapshot).toBe(b64(snapshot));
+          expect(jb.snapshot).toBe(b64(high));
           expect(jb.updates).toEqual([]);
         } finally {
           ca.destroy();

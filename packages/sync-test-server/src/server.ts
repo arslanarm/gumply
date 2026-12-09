@@ -227,6 +227,12 @@ interface LiveConn {
 }
 
 /** One live session per (vault, file id): the stored update frames and its joined sockets. */
+interface StoredLiveUpdate {
+  /** Absolute per-session index, 0, 1, 2… never reused. */
+  index: number;
+  frame: Buffer;
+}
+
 interface LiveSession {
   id: string;
   vaultId: string;
@@ -234,10 +240,13 @@ interface LiveSession {
   /** The vault's head seq when the session was created (live.end's lower bound). */
   startSeq: number;
   createdAt: number;
-  lastActivity: number;
-  /** Stored Y-update frames (kind 0) in arrival order. */
-  updates: Buffer[];
-  /** One compacted snapshot frame plus the number of updates it covers. */
+  /** When the last connection left, or null while at least one is joined. */
+  emptySince: number | null;
+  /** The absolute index the next stored update will get. */
+  nextIndex: number;
+  /** Stored update frames (absolute indices, contiguous after compaction). */
+  updates: StoredLiveUpdate[];
+  /** Covers every index < upTo. */
   snapshot: { frame: Buffer; upTo: number } | null;
   conns: Map<Socket, LiveConn>;
 }
@@ -420,8 +429,14 @@ function sendLive(state: State, ws: Socket, type: number, header: unknown, body?
   safeWrite(ws, wsFrame(0x2, encodeLiveMessage(type, header, body)));
 }
 
-function sendLiveError(state: State, ws: Socket, status: number, error: string): void {
-  sendLive(state, ws, LIVE_ERROR, { status, error });
+function sendLiveError(
+  state: State,
+  ws: Socket,
+  status: number,
+  error: string,
+  context: Record<string, unknown> = {},
+): void {
+  sendLive(state, ws, LIVE_ERROR, { status, error, ...context });
 }
 
 function roomKey(vaultId: string, fileId: string): string {
@@ -439,8 +454,13 @@ function liveSessionOf(state: State, vaultId: string, sessionId: string): LiveSe
   return session && session.vaultId === vaultId ? session : null;
 }
 
+/** A session may only expire when NO device is connected: an open page keeps it alive. */
 function isLiveExpired(state: State, session: LiveSession): boolean {
-  return state.now().getTime() - session.lastActivity > LIVE_IDLE_MS;
+  return session.conns.size === 0 && session.emptySince !== null && state.now().getTime() - session.emptySince > LIVE_IDLE_MS;
+}
+
+function sweepLiveSessions(state: State): void {
+  for (const session of [...state.liveSessions.values()]) if (isLiveExpired(state, session)) dropLiveSession(state, session);
 }
 
 function dropLiveSession(state: State, session: LiveSession): void {
@@ -454,6 +474,7 @@ function dropLiveSession(state: State, session: LiveSession): void {
 
 function joinLiveSocket(state: State, session: LiveSession, ws: Socket, identity: LiveConn): void {
   session.conns.set(ws, identity);
+  session.emptySince = null;
   let rooms = state.liveBySocket.get(ws);
   if (!rooms) {
     rooms = new Set();
@@ -477,6 +498,7 @@ function handleLiveJoin(state: State, ws: Socket, identity: LiveConn, header: Re
   if (!roleOf(state, vaultId, identity.account)) throw new ApiError(404, "vault_not_found");
   const vault = state.vaults.get(vaultId)!;
 
+  sweepLiveSessions(state);
   let session: LiveSession | null = null;
   if (sessionId) {
     session = liveSessionOf(state, vaultId, sessionId);
@@ -503,7 +525,8 @@ function handleLiveJoin(state: State, ws: Socket, identity: LiveConn, header: Re
       fileId,
       startSeq: vault.headSeq,
       createdAt: now,
-      lastActivity: now,
+      emptySince: null,
+      nextIndex: 0,
       updates: [],
       snapshot: null,
       conns: new Map(),
@@ -512,7 +535,6 @@ function handleLiveJoin(state: State, ws: Socket, identity: LiveConn, header: Re
     state.liveFileIndex.set(roomKey(vaultId, fileId), session.id);
   }
   joinLiveSocket(state, session, ws, identity);
-  session.lastActivity = state.now().getTime();
   for (const peerWs of session.conns.keys()) {
     if (peerWs !== ws) {
       sendLive(state, peerWs, LIVE_PEER, { vault: vaultId, sessionId: session.id, device: identity.device, event: "joined" });
@@ -523,7 +545,8 @@ function handleLiveJoin(state: State, ws: Socket, identity: LiveConn, header: Re
     fileId,
     sessionId: session.id,
     seed,
-    updates: session.updates.map((frame) => frame.toString("base64")),
+    baseIndex: session.updates[0]?.index ?? session.nextIndex,
+    updates: session.updates.map((update) => update.frame.toString("base64")),
     snapshot: session.snapshot ? session.snapshot.frame.toString("base64") : null,
   });
 }
@@ -540,6 +563,7 @@ function handleLiveFrameMessage(
   const sessionId = typeof header.sessionId === "string" ? header.sessionId : "";
   const session = liveSessionOf(state, vaultId, sessionId);
   if (!session) throw new ApiError(404, "session_not_found");
+  if (!session.conns.has(ws)) throw new ApiError(403, "not_joined");
   const role = roleOf(state, vaultId, identity.account);
   if (!role) throw new ApiError(404, "vault_not_found");
   if (ROLE_RANK[role] < ROLE_RANK.edit) throw new ApiError(403, "vault_role_required");
@@ -561,27 +585,34 @@ function handleLiveFrameMessage(
   if (epoch !== vault.currentKeyEpoch) throw new ApiError(409, "stale_epoch");
 
   if (mode === "update") {
-    reserveFrames(state, vaultId, epoch, 1);
-    const stored = session.updates.reduce((total, item) => total + item.length, 0) + frame.length;
+    const stored = session.updates.reduce((total, item) => total + item.frame.length, 0) + frame.length;
     if (stored > LIVE_SESSION_MAX_BYTES) throw new ApiError(409, "live_session_full");
-    session.updates.push(Buffer.from(frame));
-  } else if (mode === "snapshot") {
+    // Charge only after every check passed, so a refused frame costs no budget.
     reserveFrames(state, vaultId, epoch, 1);
-    const upTo = Number(header.upTo);
-    if (!Number.isInteger(upTo) || upTo < 0 || upTo > session.updates.length) {
-      throw new ApiError(400, "bad_live_message");
-    }
-    session.updates = session.updates.slice(upTo);
-    session.snapshot = { frame: Buffer.from(frame), upTo };
-  }
-  session.lastActivity = state.now().getTime();
-
-  if (mode !== "snapshot") {
-    const outType = mode === "awareness" ? LIVE_AWARENESS_OUT : LIVE_UPDATE_OUT;
+    const index = session.nextIndex;
+    session.nextIndex += 1;
+    session.updates.push({ index, frame: Buffer.from(frame) });
     for (const peerWs of session.conns.keys()) {
-      if (peerWs !== ws) sendLive(state, peerWs, outType, { vault: vaultId, sessionId }, frame);
+      if (peerWs !== ws) sendLive(state, peerWs, LIVE_UPDATE_OUT, { vault: vaultId, sessionId, index }, frame);
     }
+    return;
   }
+  if (mode === "awareness") {
+    reserveFrames(state, vaultId, epoch, 1);
+    for (const peerWs of session.conns.keys()) {
+      if (peerWs !== ws) sendLive(state, peerWs, LIVE_AWARENESS_OUT, { vault: vaultId, sessionId }, frame);
+    }
+    return;
+  }
+  // snapshot: upTo is absolute; it must not go backwards or past the next index.
+  const upTo = Number(header.upTo);
+  const current = session.snapshot?.upTo ?? 0;
+  if (!Number.isInteger(upTo) || upTo < 0 || upTo < current || upTo > session.nextIndex) {
+    throw new ApiError(409, "snapshot_conflict");
+  }
+  reserveFrames(state, vaultId, epoch, 1);
+  session.updates = session.updates.filter((update) => update.index >= upTo);
+  session.snapshot = { frame: Buffer.from(frame), upTo };
 }
 
 function handleLiveLeave(state: State, ws: Socket, vaultId: string, header: Record<string, unknown>, identity: LiveConn): void {
@@ -589,6 +620,7 @@ function handleLiveLeave(state: State, ws: Socket, vaultId: string, header: Reco
   const session = liveSessionOf(state, vaultId, sessionId);
   if (!session) return;
   leaveLiveSocket(state, session, ws);
+  if (session.conns.size === 0) session.emptySince = state.now().getTime();
   for (const peerWs of session.conns.keys()) {
     sendLive(state, peerWs, LIVE_PEER, { vault: vaultId, sessionId, device: identity.device, event: "left" });
   }
@@ -622,6 +654,7 @@ function handleLiveClose(state: State, ws: Socket): void {
       const session = state.liveSessions.get(id);
       if (!session) continue;
       const identity = leaveLiveSocket(state, session, ws);
+      if (session.conns.size === 0) session.emptySince = state.now().getTime();
       if (!identity) continue;
       for (const peerWs of session.conns.keys()) {
         sendLive(state, peerWs, LIVE_PEER, { vault: session.vaultId, sessionId: id, device: identity.device, event: "left" });
@@ -648,6 +681,9 @@ function handleLiveMessage(state: State, ws: Socket, bytes: Buffer): void {
     return;
   }
   const vaultId = typeof message.header.vault === "string" ? message.header.vault : "";
+  const context: Record<string, unknown> = { type: message.type };
+  if (typeof message.header.sessionId === "string") context.sessionId = message.header.sessionId;
+  if (typeof message.header.id === "string") context.id = message.header.id;
   try {
     switch (message.type) {
       case LIVE_JOIN:
@@ -673,10 +709,10 @@ function handleLiveMessage(state: State, ws: Socket, bytes: Buffer): void {
     }
   } catch (error) {
     if (error instanceof ApiError) {
-      sendLiveError(state, ws, error.status, error.code);
+      sendLiveError(state, ws, error.status, error.code, context);
       return;
     }
-    sendLiveError(state, ws, 500, "internal");
+    sendLiveError(state, ws, 500, "internal", context);
   }
 }
 
@@ -709,6 +745,8 @@ function wsParseFrames(state: State, ws: Socket, chunk: Buffer): void {
     }
     buffer = buffer.subarray(offset + maskLength + length);
     if (opcode === 0x8) {
+      // Leave live rooms before the reply, so a peer sees `left` promptly.
+      handleLiveClose(state, ws);
       safeWrite(ws, wsCloseFrame(1000));
       ws.end?.();
       break;
@@ -1926,6 +1964,9 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
   });
   const address = server.address() as AddressInfo;
 
+  const liveSweep = setInterval(() => sweepLiveSessions(state), 60_000);
+  liveSweep.unref?.();
+
   const api: TestSyncServer = {
     host: "127.0.0.1",
     port: address.port,
@@ -1933,6 +1974,7 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
     accountId,
 
     async close() {
+      clearInterval(liveSweep);
       for (const sockets of state.socketsByAccount.values()) for (const socket of sockets) socket.destroy();
       state.socketsByAccount.clear();
       await new Promise<void>((resolve) => server.close(() => resolve()));
