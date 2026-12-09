@@ -30,6 +30,7 @@
     "electron-updater": "6.8.11",
     "jose": "^6.3.0",
     "oidc-provider": "^9.16.1",
+    "ws": "^8.23.1",
     "yaml": "^2.9.1"
   },
   "build": {
@@ -128,8 +129,5 @@
       "identity": null,
       "hardenedRuntime": false
     }
-  },
-  "dependencies": {
-    "ws": "^8.23.1"
   }
 }
