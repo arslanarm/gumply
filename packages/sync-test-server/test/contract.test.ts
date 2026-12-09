@@ -1,14 +1,40 @@
 /** Run the shared sync contract against the open in-memory test server. */
+import {
+  exportAccountPrivateKey,
+  exportAccountPublicKey,
+  generateAccountKeyPair,
+} from "@gumply/sync-crypto";
 import { startTestSyncServer } from "../src/index.js";
 import { runSyncContract } from "./contract.js";
 
 const ACCOUNT = "acct-ada";
-const VALID = "token-valid";
+const SECOND = "acct-bob";
+const KEYLESS = "acct-carol";
+const ADMIN = "acct-admin";
+
+const VALID = "token-ada";
+const TOKEN_SECOND = "token-bob";
+const TOKEN_KEYLESS = "token-carol";
+const TOKEN_ADMIN = "token-admin";
 const BAD = "token-bad";
 const UNKNOWN = "token-unknown";
-const DISALLOWED = "token-disallowed";
+
+const EMAIL_A = "ada@example.test";
+const EMAIL_B = "bob@example.test";
+const EMAIL_KEYLESS = "carol@example.test";
+const EMAIL_ADMIN = "admin@example.test";
+const UNKNOWN_EMAIL = "nobody@example.test";
+
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 
 runSyncContract("open test server", async () => {
+  const aKeys = await generateAccountKeyPair();
+  const bKeys = await generateAccountKeyPair();
+  const publicA = b64(await exportAccountPublicKey(aKeys));
+  const privateA = b64(await exportAccountPrivateKey(aKeys));
+  const publicB = b64(await exportAccountPublicKey(bKeys));
+  const privateB = b64(await exportAccountPrivateKey(bKeys));
+
   const server = await startTestSyncServer({
     accountId: ACCOUNT,
     auth: {
@@ -19,19 +45,44 @@ runSyncContract("open test server", async () => {
       resolveAccount: async (identity) => {
         const subject = (identity as { subject: string }).subject;
         if (subject === UNKNOWN) return null;
-        if (subject === DISALLOWED) return { id: "acct-other" };
-        return { id: ACCOUNT };
+        if (subject === VALID) return { id: ACCOUNT };
+        if (subject === TOKEN_SECOND) return { id: SECOND };
+        if (subject === TOKEN_KEYLESS) return { id: KEYLESS };
+        if (subject === TOKEN_ADMIN) return { id: ADMIN };
+        return null;
       },
-      isAllowlisted: async (accountId) => accountId === ACCOUNT,
+      isAllowlisted: async (accountId) => [ACCOUNT, SECOND, KEYLESS].includes(accountId),
     },
   });
+
+  server.createAccount(SECOND);
+  server.createAccount(KEYLESS);
+  server.createAccount(ADMIN);
+  server.putAccountPublic(ACCOUNT, new Uint8Array(Buffer.from(publicA, "base64")));
+  server.putAccountPublic(SECOND, new Uint8Array(Buffer.from(publicB, "base64")));
+  server.setAccountEmail(ACCOUNT, EMAIL_A);
+  server.setAccountEmail(SECOND, EMAIL_B);
+  server.setAccountEmail(KEYLESS, EMAIL_KEYLESS);
+  server.setAccountEmail(ADMIN, EMAIL_ADMIN);
+
   return {
     baseUrl: server.baseUrl,
     accountId: ACCOUNT,
     token: VALID,
     tokenThatFailsVerification: BAD,
     tokenForUnknownAccount: UNKNOWN,
-    tokenForDisallowedAccount: DISALLOWED,
+    tokenForDisallowedAccount: TOKEN_ADMIN,
+    accountKeys: { publicKey: publicA, privateKey: privateA },
+    secondAccount: {
+      accountId: SECOND,
+      email: EMAIL_B,
+      token: TOKEN_SECOND,
+      publicKey: publicB,
+      privateKey: privateB,
+    },
+    keylessAccount: { accountId: KEYLESS, email: EMAIL_KEYLESS, token: TOKEN_KEYLESS },
+    disallowedEmail: EMAIL_ADMIN,
+    unknownEmail: UNKNOWN_EMAIL,
     close: () => server.close(),
   };
 });
