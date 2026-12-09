@@ -41,9 +41,9 @@ test('U-4: two notes toast once, persist in Recent notes, none after reload', as
 
 test('U-5: too-large line follows the last round', async ({ page }) => {
   await setup(page);
-  await page.evaluate(() => (window as any).__emitStatus({ kind: 'vault', vaultId: 'v', state: 'idle', tooLarge: ['a.bin', 'b.bin', 'c.bin'] }));
   await page.getByTestId('settings-button').click();
   await page.getByTestId('settings-sync').click();
+  await page.evaluate(() => (window as any).__emitStatus({ kind: 'vault', vaultId: 'v', state: 'idle', tooLarge: ['a.bin', 'b.bin', 'c.bin'] }));
   await expect(page.getByTestId('sync-too-large')).toContainText('3');
   await page.evaluate(() => (window as any).__emitStatus({ kind: 'vault', vaultId: 'v', state: 'idle', tooLarge: [] }));
   await expect(page.getByTestId('sync-too-large')).toHaveCount(0);

@@ -19,7 +19,13 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
       if (next.kind !== "vault") return;
       setStatus(next as VaultStatus);
       if (next.notes?.length) {
-        setToasts((current) => [...current, ...next.notes!.map((note) => ({ key: `${note.fileId}-${next.state}-${Date.now()}`, path: note.path, device: note.device }))]);
+        setToasts((current) => {
+          const keys = new Set(current.map((note) => note.key));
+          const fresh = next.notes!
+            .map((note) => ({ key: `${note.fileId}-${note.device}`, path: note.path, device: note.device }))
+            .filter((note) => !keys.has(note.key));
+          return [...current, ...fresh];
+        });
       }
     });
   }, []);
