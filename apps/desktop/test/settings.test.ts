@@ -52,6 +52,16 @@ describe("desktop settings (D26)", () => {
     expect(settings.lastVault).toBe("/v5");
   });
 
+  it("a dragged (pinned) order survives opening a vault; a new one is appended", () => {
+    const settings = { ...withOpenedVault(withOpenedVault(loadSettings(temp()), "/a"), "/b"), recentVaults: ["/b", "/a"], vaultOrderPinned: true };
+    const opened = withOpenedVault(settings, "/a");
+    expect(opened.recentVaults).toEqual(["/b", "/a"]);
+    expect(opened.lastVault).toBe("/a");
+    expect(withOpenedVault(settings, "/c").recentVaults).toEqual(["/b", "/a", "/c"]);
+    // A pinned list loaded from disk keeps the flag.
+    expect(normaliseSettings({ ...settings, recentVaults: ["/b", "/a"] }).vaultOrderPinned).toBe(true);
+  });
+
   it("forgets a missing vault, or clears Recent", () => {
     const settings = withOpenedVault(withOpenedVault(loadSettings(temp()), "/a"), "/b");
     expect(withoutRecentVault(settings, "/b")).toMatchObject({ lastVault: null, recentVaults: ["/a"] });

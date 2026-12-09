@@ -2462,6 +2462,13 @@
     "showInFolder": "Show in folder",
     "remove": "Remove from list",
     "hide": "Hide vault rail",
-    "failed": "Couldn't switch vaults."
+    "failed": "Couldn't switch vaults.",
+    "errors": {
+      "unknownVault": "That vault is no longer in the list.",
+      "refused": "The app refused that request.",
+      "badCommand": "That action is not available.",
+      "unavailable": "Vault switching is not available.",
+      "failed": "Couldn't switch vaults."
+    }
   }
 }

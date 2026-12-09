@@ -1,5 +1,4 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +7,6 @@ import { removeScratch, stopProcess } from './support/teardown';
 
 /** #5iyfksze: the desktop vault rail switches vaults, by click and by Ctrl/Cmd+Alt+N, and removes one. */
 const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
-const electronPath = createRequire(import.meta.url)('electron') as unknown as string;
 
 test.skip(
   process.platform === 'linux' && (process.env.GUMPLY_DESKTOP_HEADLESS !== '1' || !process.env.GUMPLY_TEST_DBUS),
@@ -78,6 +76,15 @@ test('switches vaults by click and shortcut, and removes one from the list witho
     await window.keyboard.press('ArrowDown');
     await expect(itemFor(vaultB)).toBeFocused();
 
+    // In the editor Ctrl+Alt+2 is a heading shortcut: it must not also switch vaults.
+    await window.getByTestId('page-item-A').click();
+    const editor = window.getByTestId('editor-content');
+    await editor.waitFor();
+    await editor.click();
+    await window.keyboard.type('Heading test');
+    await window.keyboard.press('Control+Alt+2');
+    await expect.poll(() => window.title()).toContain('vault-a');
+
     // Click the other vault: same window, new server.
     await itemFor(vaultB).click();
     await expect.poll(() => window.title()).toContain('vault-b');
@@ -107,6 +114,5 @@ test('switches vaults by click and shortcut, and removes one from the list witho
   } finally {
     await stopProcess(app.process());
     removeScratch(scratch);
-    void electronPath;
   }
 });

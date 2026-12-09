@@ -655,6 +655,9 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || !event.altKey) return;
+      // Ctrl/Cmd+Alt+1…6 are tiptap's heading keys while the caret is in a page, and
+      // an already-handled chord must never also switch vaults.
+      if (event.defaultPrevented || isTypingTarget(event.target)) return;
       const digit = /^([1-9])$/.exec(event.key);
       if (!digit) return;
       event.preventDefault();

@@ -3,6 +3,14 @@ import { useEffect, useRef, useState } from "react";
 import { useT } from "../i18n/index.js";
 import { vaultRailBridge, vaultRailCommand, vaultRailInitial, type VaultRailEntry, type VaultRailStatus } from "../lib/vault-rail.js";
 
+const ERROR_KEY: Record<string, string> = {
+  unknown_vault: "vaultRail.errors.unknownVault",
+  refused: "vaultRail.errors.refused",
+  bad_command: "vaultRail.errors.badCommand",
+  vault_rail_unavailable: "vaultRail.errors.unavailable",
+  failed: "vaultRail.errors.failed",
+};
+
 const STATUS_KEY: Record<VaultRailStatus, string> = {
   synced: "vaultRail.status.synced",
   syncing: "vaultRail.status.syncing",
@@ -56,7 +64,9 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
     try {
       await action;
     } catch (failure) {
-      setError((failure as Error).message);
+      const code = (failure as { code?: unknown }).code;
+      const key = typeof code === "string" ? ERROR_KEY[code] : undefined;
+      setError(t((key ?? "vaultRail.errors.failed") as never));
     }
   };
 
@@ -160,7 +170,13 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
           <button type="button" role="menuitem" data-testid="vault-rail-show-in-folder" onClick={() => void run(vaultRailCommand("vault.showInFolder", { path: menu.path }))}>
             {t("vaultRail.showInFolder")}
           </button>
-          <button type="button" role="menuitem" data-testid="vault-rail-remove" onClick={() => void run(vaultRailCommand("vault.remove", { path: menu.path }))}>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="vault-rail-remove"
+            disabled={vaults?.find((vault) => vault.path === menu.path)?.current === true}
+            onClick={() => void run(vaultRailCommand("vault.remove", { path: menu.path }))}
+          >
             {t("vaultRail.remove")}
           </button>
         </div>
