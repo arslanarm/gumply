@@ -337,14 +337,9 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
   for (let round = 0; round < 10; round += 1) {
     await expect(b.window.getByTestId("sync-brake")).toBeVisible({ timeout: 90_000 });
     await b.window.getByTestId("sync-brake-continue").click();
-    const count = await expect.poll(async () => {
-      const trash = await titles(b.window, "/api/trash");
-      return new Set(trash.filter((title) => title.startsWith("Brake page"))).size;
-    }, { timeout: 30_000 }).toBeGreaterThanOrEqual(0).then(async () => {
-      const trash = await titles(b.window, "/api/trash");
-      return new Set(trash.filter((title) => title.startsWith("Brake page"))).size;
-    }, () => 0);
-    if (count >= 60) break;
+    await b.window.waitForTimeout(500);
+    const trash = await titles(b.window, "/api/trash");
+    if (new Set(trash.filter((title) => title.startsWith("Brake page"))).size >= 60) break;
   }
   await expect.poll(async () => {
     const trash = await titles(b.window, "/api/trash");
