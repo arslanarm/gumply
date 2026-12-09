@@ -1,5 +1,5 @@
 /** U4/U5/U7: status labels, too-large line, recent came-back notes. */
-export interface VaultStatus { state?: string; lastSyncedAt?: string; tooLarge?: string[]; notes?: Array<{ kind: string; fileId: string; path: string; device: string }> }
+export interface VaultStatus { state?: string; error?: string; lastSyncedAt?: string; tooLarge?: string[]; notes?: Array<{ kind: string; fileId: string; path: string; device: string }> }
 
 export function statusLabel(status: VaultStatus | null, t: (key: any, args?: Record<string, string | number>) => string): string {
   const state = status?.state;
@@ -7,6 +7,7 @@ export function statusLabel(status: VaultStatus | null, t: (key: any, args?: Rec
   if (state === "syncing" || state === "pending") return t("settings.sync.status.syncing");
   if (state === "offline") return t("settings.sync.status.offline");
   if (state === "paused") return t("settings.sync.status.paused");
+  if (state === "error" && status?.error === "device_removed") return t("settings.sync.status.deviceRemoved");
   if (state === "brake" || state === "error") return t("settings.sync.status.attention");
   return status?.lastSyncedAt ? t("settings.sync.status.syncedAt", { time: new Date(status.lastSyncedAt).toLocaleTimeString() }) : t("settings.sync.status.synced");
 }

@@ -270,6 +270,15 @@ describe("W1: engine host", () => {
     expect(rounds).toBe(1);
   });
 
+  it("maps a REST device_session_required to device_removed", async () => {
+    const { host: engine } = host({
+      runRound: async () => { throw Object.assign(new Error("device_session_required"), { status: 403, code: "device_session_required" }); },
+    });
+    await engine.run(binding);
+    expect(engine.state("v")?.error).toBe("device_removed");
+    expect(engine.state("v")?.state).toBe("error");
+  });
+
   it("stopForAuth publishes signed_out and stops the vault", async () => {
     let rounds = 0;
     const { host: engine, states } = host({ runRound: async () => { rounds += 1; return outcome(); } });

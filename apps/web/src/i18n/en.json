@@ -1205,7 +1205,8 @@
         "paused": "Sync paused",
         "attention": "Needs attention",
         "syncedAt": "Synced at {{time}}",
-        "synced": "Synced"
+        "synced": "Synced",
+        "deviceRemoved": "This device was removed from your account. Link it again to keep syncing."
       },
       "tooLarge": {
         "line": "{{count}} files are too large to sync (over 100 MB)",
