@@ -2,15 +2,15 @@
  * The Origin Private File System backend (plan/web-app §2, B1).
  *
  * A write goes to a temp file first, is flushed, and is then `move()`d over the
- * target (OPFS rename), so a tab killed mid-write leaves the previous complete
- * file, never a truncated one (B1-4). Where the engine cannot rename over an
- * existing file, the target is written in place in one synchronous task
- * (`truncate`, `write`, `flush` — a reload cannot split that), then the temp is
- * dropped.
+ * target (an OPFS rename), so a tab killed mid-write leaves the previous
+ * complete file, never a truncated one (B1-4). Where the engine has no
+ * `move()` at all, this falls back to writing the target in place — best
+ * effort, since an OS-level kill could split that.
  *
  * A vault is a directory under the OPFS root, `<opfsRoot>/<vaultId>/`, with the
  * desktop layout. Directories are created on demand; empty ones are harmless.
- * Temp files live in `<vault>/.gumply-tmp/` and are never loaded.
+ * Temp files live in `<vault>/.gumply-tmp/`, are never loaded, and are cleared
+ * on init so a crash cannot leave them to pile up.
  */
 
 import type { LoadedFile, StoredFile, VaultStorageBackend } from "./backend.js";
@@ -32,6 +32,12 @@ interface MoveCapableFileHandle extends FileSystemFileHandle {
 
 const TMP_DIR = ".gumply-tmp";
 
+/** Test hooks; the Worker enables `beforeMove` only for its e2e pause test. */
+export interface OpfsWriteHooks {
+  /** Called after the temp file is flushed, before it is moved over the target. */
+  beforeMove?: (data: Uint8Array, path: string) => Promise<void>;
+}
+
 /** True when this Worker can write OPFS files synchronously. */
 export function opfsSyncAccessSupported(): boolean {
   if (typeof navigator === "undefined" || typeof navigator.storage?.getDirectory !== "function") return false;
@@ -47,6 +53,7 @@ export class OpfsBackend implements VaultStorageBackend {
   constructor(
     private readonly mount: string,
     private readonly vaultId: string,
+    private readonly hooks: OpfsWriteHooks = {},
   ) {}
 
   async init(): Promise<void> {
@@ -56,6 +63,9 @@ export class OpfsBackend implements VaultStorageBackend {
     } else {
       this.root = opfs;
     }
+    // A killed Worker may leave a flushed temp behind; it was never moved, so
+    // the target is intact. Drop the stale temp(s) rather than reuse names.
+    await this.root.removeEntry(TMP_DIR, { recursive: true }).catch(() => undefined);
   }
 
   /** `/vault/Dir/Note.md` → `Dir/Note.md` (the store's mount prefix stripped). */
@@ -99,20 +109,22 @@ export class OpfsBackend implements VaultStorageBackend {
     const temp = await tempDir.getFileHandle(tempName, { create: true });
     await this.writeSync(temp, data);
 
+    await this.hooks.beforeMove?.(data, relative);
+
     const movable = temp as MoveCapableFileHandle;
+    if (!movable.move) {
+      // Best effort where the engine has no move(): replace in place.
+      await this.writeSync(await parent.getFileHandle(name, { create: true }), data);
+      await tempDir.removeEntry(tempName).catch(() => undefined);
+      return;
+    }
     try {
-      if (!movable.move) {
-        // No atomic move in this engine: replace in place, still complete.
-        await this.writeSync(await parent.getFileHandle(name, { create: true }), data);
-        await tempDir.removeEntry(tempName).catch(() => undefined);
-        return;
-      }
+      // Chromium and Firefox replace an existing file atomically here. On
+      // failure the old target is untouched; drop the temp and surface it.
       await movable.move(parent, name);
     } catch (error) {
-      if (!movable.move) throw error;
-      // Some engines refuse to move over an existing file: clear it, then move.
-      await parent.removeEntry(name).catch(() => undefined);
-      await movable.move(parent, name);
+      await tempDir.removeEntry(tempName).catch(() => undefined);
+      throw error;
     }
   }
 

@@ -235,6 +235,14 @@ export function readFileSync(path: string, encoding?: string | { encoding?: stri
   return decode(file.data, encoding);
 }
 
+/**
+ * Synchronous write: updates memory and schedules persistence (fire-and-forget).
+ * No user data goes through here in the browser engine — `VaultStore` writes
+ * pages, boards, bases, History and Trash through the awaited `node:fs/promises`
+ * path above, so an API response follows the durable bytes. The server's only
+ * sync writer is `instance-id.ts` (state, not a vault), and the browser boot
+ * passes an explicit `instanceId`, so that module never writes.
+ */
 export function writeFileSync(path: string, data: string | Uint8Array, _options?: unknown): void {
   const norm = normalize(path);
   const existing = files.get(norm);

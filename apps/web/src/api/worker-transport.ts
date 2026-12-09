@@ -16,6 +16,8 @@ export interface WorkerInit {
   vaultId: string;
   seedNotes?: number;
   opfs?: boolean;
+  /** Test-only (B1-4): pause before the OPFS move when the bytes contain this. */
+  testPauseWrite?: string;
 }
 
 interface ReadyMessage {
@@ -35,7 +37,7 @@ interface ResponseMessage {
   error?: string;
 }
 
-type WorkerReply = ReadyMessage | ResponseMessage;
+type WorkerReply = ReadyMessage | ResponseMessage | { type: "test-write-paused" };
 
 interface Pending {
   resolve: (response: Response) => void;
@@ -80,6 +82,10 @@ export class WorkerTransport {
   private receive(message: WorkerReply): void {
     if (message.type === "ready") {
       (globalThis as { __gumplyEngineReady?: ReadyMessage }).__gumplyEngineReady = message;
+      return;
+    }
+    if (message.type === "test-write-paused") {
+      (globalThis as { __gumplyTestWritePaused?: boolean }).__gumplyTestWritePaused = true;
       return;
     }
     const entry = this.pending.get(message.id);
@@ -165,6 +171,7 @@ function initFromLocation(): WorkerInit {
     vaultId: params.get("engine-vault") ?? "default",
     ...(Number.isInteger(seed) && seed > 0 ? { seedNotes: seed } : {}),
     ...(params.get("engine-opfs") === "0" ? { opfs: false } : {}),
+    ...(params.get("engine-test-pause-write") ? { testPauseWrite: params.get("engine-test-pause-write")! } : {}),
   };
 }
 
