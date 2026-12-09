@@ -129,7 +129,7 @@ test.describe('B1: the engine in a Worker', () => {
  * `performance.memory` is non-standard); the target is < 400 MB (Q5).
  */
 test('B2: heap at 10k notes stays under 400 MB with the graph closed', async ({ browser, browserName }) => {
-  test.skip(browserName !== 'chromium', 'performance.memory is Chromium-only');
+  test.skip(browserName !== 'chromium', 'the worker-heap CDP measurement needs Chromium');
   test.setTimeout(240_000);
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -171,18 +171,43 @@ test('B2: heap at 10k notes stays under 400 MB with the graph closed', async ({ 
   console.log('[B2 latency ms]', JSON.stringify(latency));
   expect(latency.search.p95).toBeLessThanOrEqual(500);
 
-  // `performance.memory` lags a little; take the largest of a few reads.
-  const readMemory = () =>
-    page.evaluate(() => (globalThis as { __gumplyEngineMemory?: () => Promise<{ usedJSHeapSize: number | null }> }).__gumplyEngineMemory!());
+  // The Worker's own V8 heap, via CDP `Runtime.getHeapUsage` on the worker
+  // target (in-page `performance.memory` does not cover a Worker isolate).
+  const cdp = await browser.newBrowserCDPSession();
+  const targetInfos = (await cdp.send("Target.getTargets" as never)).targetInfos as Array<{ targetId: string; type: string; url: string }>;
+  const worker = targetInfos.find((target) => target.type === "worker" && target.url.includes("engine-worker.js"));
+  expect(worker).toBeTruthy();
+  const { sessionId } = (await cdp.send("Target.attachToTarget" as never, { targetId: worker!.targetId, flatten: false } as never)) as { sessionId: string };
+  let childMessageId = 0;
+  const childCall = (method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> => {
+    const id = (childMessageId += 1);
+    return new Promise((resolve, reject) => {
+      const onMessage = (event: { sessionId: string; message: string }) => {
+        if (event.sessionId !== sessionId) return;
+        const data = JSON.parse(event.message) as { id: number; result?: Record<string, unknown>; error?: { message: string } };
+        if (data.id !== id) return;
+        cdp.off("Target.receivedMessageFromTarget", onMessage as never);
+        if (data.error) reject(new Error(data.error.message));
+        else resolve(data.result ?? {});
+      };
+      cdp.on("Target.receivedMessageFromTarget", onMessage as never);
+      void cdp.send("Target.sendMessageToTarget" as never, { sessionId, message: JSON.stringify({ id, method, params }) } as never);
+    });
+  };
+  await childCall("Runtime.enable");
+
+  // Take the largest of a few reads (the heap lags a little).
   let used = 0;
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const heap = await readMemory();
-    expect(heap.usedJSHeapSize).not.toBeNull();
-    used = Math.max(used, heap.usedJSHeapSize ?? 0);
+    const heap = (await childCall("Runtime.getHeapUsage")) as { usedSize?: number };
+    expect(typeof heap.usedSize).toBe("number");
+    used = Math.max(used, heap.usedSize ?? 0);
     await page.waitForTimeout(200);
   }
-  test.info().annotations.push({ type: 'heap', description: `${Math.round(used / 1024 / 1024)} MB used` });
+  test.info().annotations.push({ type: "heap", description: `${Math.round(used / 1024 / 1024)} MB used` });
+  console.log("[B2 worker heap MB]", Math.round(used / 1024 / 1024));
   expect(used).toBeLessThan(400 * 1024 * 1024);
 
+  await cdp.detach();
   await context.close();
 });
