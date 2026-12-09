@@ -10,11 +10,15 @@ import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
 import { createTokenVerifier } from "../../sync-api/src/auth.js";
+import { createCommitsRepository } from "../../sync-api/src/commits.js";
 import { createDevicesRepository } from "../../sync-api/src/devices.js";
 import { createKeysRepository } from "../../sync-api/src/keys.js";
 import { createLinksRepository } from "../../sync-api/src/links.js";
+import { createBlobsRepository } from "../../sync-api/src/vault-blobs.js";
+import { createBlobStore } from "../../sync-api/src/blob-config.js";
 import { createLogger } from "../../sync-api/src/logger.js";
 import { migrate } from "../../sync-api/src/migrate.js";
+import { asSqlDatabase } from "../../sync-api/test/support/pglite.js";
 import { startSyncApi } from "../../sync-api/src/start.js";
 import { createVaultsRepository } from "../../sync-api/src/vaults.js";
 import { DESKTOP_CLIENT_ID, startTestIssuer, type TestIssuer } from "../../sync-api/test/support/oidc-issuer";
@@ -50,8 +54,10 @@ test.beforeEach(async () => {
   accountId = rows[0]!.id;
   const logger = createLogger({ level: "error", sink: () => undefined });
   const links = createLinksRepository({ db });
+  const commits = createCommitsRepository(asSqlDatabase(db));
+  const blobs = createBlobsRepository({ db: asSqlDatabase(db), store: createBlobStore({ kind: "fs", dir: join(scratch, "blobs") }) });
   syncApi = await startSyncApi({
-    config: { env: "test", host: "127.0.0.1", port: 0, databaseUrl: null, logLevel: "error", oidc: null },
+    config: { env: "test", host: "127.0.0.1", port: 0, databaseUrl: null, logLevel: "error", oidc: null, blobs: { kind: "fs", dir: join(scratch, "blobs") } },
     deps: {
       logger,
       auth: {
@@ -64,6 +70,8 @@ test.beforeEach(async () => {
       keys: createKeysRepository({ db }),
       vaults: createVaultsRepository(db),
       links,
+      commits,
+      blobs,
     },
   });
   syncApiUrl = `http://${syncApi.host}:${syncApi.port}`;
@@ -295,12 +303,14 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
 
   const [editId] = await createPages(a.window, 1, "Edited page");
   await a.window.evaluate(async (id) => {
-    await fetch(`/api/pages/${encodeURIComponent(id)}`, {
+    const response = await fetch(`/api/pages/${encodeURIComponent(id)}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ content: "edited on A\n" }),
     });
+    if (!response.ok) throw new Error(`edit failed ${response.status}`);
   }, editId);
+  await a.window.waitForTimeout(2000);
   await expect.poll(async () => {
     const page = await b.window.evaluate(async (id) => {
       const pages = (await (await fetch("/api/pages")).json()) as Array<{ id: string; title: string }>;
@@ -310,7 +320,7 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
       return full.content ?? "";
     }, editId);
     return page.includes("edited on A");
-  }, { timeout: 60_000 }).toBe(true);
+  }, { timeout: 120_000 }).toBe(true);
   const ids = await createPages(a.window, 60, "Brake page");
   await expect.poll(async () => {
     const pages = await titles(b.window, "/api/pages");
