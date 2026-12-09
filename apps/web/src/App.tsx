@@ -3108,7 +3108,7 @@ export function App() {
         className={`layout${!graphOpen && showingPage && rightPanel ? " layout-with-panel" : ""}`}
       >
         <Sidebar
-          footer={<UpdateNotice state={updates} hidden={hiddenUpdate} onHide={setHiddenUpdate} />}
+          footer={<><UpdateNotice state={updates} hidden={hiddenUpdate} onHide={setHiddenUpdate} /><SyncStatus onOpen={() => { setSyncOpen(true); refreshSync(); }} /></>}
           onCreateBoard={closingSidebar((parentId: PageId | null) => setGalleryParent({ parentId }))}
           onCreateBase={(parentId) => void handleCreateBase(parentId)}
           onToggleRows={(baseId, shown) => void handleToggleRows(baseId, shown)}
@@ -3786,7 +3786,6 @@ export function App() {
 
       {deviceLinkMode ? <DeviceLinkDialog mode={deviceLinkMode} onClose={() => setDeviceLinkMode(null)} /> : null}
       <SyncBrake />
-      <SyncStatus onOpen={() => { setSyncOpen(true); refreshSync(); }} />
 
       {shortcutsOpen ? <ShortcutsDialog onClose={() => setShortcutsOpen(false)} /> : null}
 
