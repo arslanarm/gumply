@@ -27,7 +27,7 @@ export interface HostState {
   state: HostStateName;
   lastSyncedAt?: string;
   error?: string;
-  notes?: RoundOutcome["notes"];
+  notes?: Array<{ kind: string; key?: string; fileId: string; path: string; device: string }>;
   conflictCopies?: string[];
   backups?: string[];
   tooLarge?: string[];
@@ -171,7 +171,7 @@ export class SyncEngineHost {
         vaultId: binding.vaultId,
         state: outcome.pending ? "brake" : outcome.paused ? "paused" : "idle",
         lastSyncedAt: (this.deps.now?.() ?? new Date()).toISOString(),
-        ...(freshNotes.length ? { notes: freshNotes.map((note) => ({ kind: "came-back" as const, fileId: note.fileId, path: note.path, device: note.device })) } : {}),
+        ...(freshNotes.length ? { notes: freshNotes.map((note) => ({ kind: "came-back" as const, key: note.key, fileId: note.fileId, path: note.path, device: note.device })) } : {}),
         ...(outcome.conflictCopies ? { conflictCopies: outcome.conflictCopies } : {}),
         ...(outcome.backups ? { backups: outcome.backups } : {}),
         ...(outcome.tooLarge ? { tooLarge: outcome.tooLarge } : {}),

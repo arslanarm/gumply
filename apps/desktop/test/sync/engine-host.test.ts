@@ -220,6 +220,24 @@ describe("W1: engine host", () => {
     expect(engine.state("v")?.error).toBe("not_allowlisted");
   });
 
+  it("publishes came-back notes once per seq", async () => {
+    const { mkdtemp } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const syncDir = await mkdtemp(join(tmpdir(), "gumply-notes-host-"));
+    const notes: unknown[] = [];
+    const seen: string[] = [];
+    const { host: engine } = host({
+      syncDir,
+      onState: (state: { notes?: Array<{ key?: string }> }) => { if (state.notes?.length) seen.push(...state.notes.map((note) => note.key ?? "?")); },
+      runRound: async () => ({ ...outcome(), seq: 7, notes: [{ kind: "came-back" as const, fileId: "f1", path: "A.md", device: "Laptop" }] }),
+    });
+    await engine.run(binding);
+    await engine.run(binding);
+    expect(seen).toHaveLength(1);
+    void notes;
+  });
+
   it("publishes increasing upload progress up to the total", async () => {
     const seen: Array<{ done: number; total: number }> = [];
     const { host: engine } = host({

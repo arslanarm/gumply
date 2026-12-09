@@ -22,7 +22,7 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
         setToasts((current) => {
           const keys = new Set(current.map((note) => note.key));
           const fresh = next.notes!
-            .map((note) => ({ key: `${note.fileId}-${note.device}`, path: note.path, device: note.device }))
+            .map((note) => ({ key: note.key ?? `${note.fileId}-${note.device}`, path: note.path, device: note.device }))
             .filter((note) => !keys.has(note.key));
           return [...current, ...fresh];
         });
