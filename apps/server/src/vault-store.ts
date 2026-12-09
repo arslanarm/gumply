@@ -8271,10 +8271,11 @@ export class VaultStore {
       await assertWritable(filePath);
       await mkdir(dirname(filePath), { recursive: true });
       const before = this.syncRecordAt(filePath);
-      const old = await readFile(filePath).catch(() => null);
+      const historyExtOfBefore = before ? historyExt(before.kind) : undefined;
+      const old = historyExtOfBefore ? await readFile(filePath).catch(() => null) : null;
       const mode = input.history;
       if (mode !== "none" && before && old && mode !== "sync-new") {
-        const ext = historyExt(before.kind);
+        const ext = historyExtOfBefore;
         if (ext) {
           const newest = await newestVersion(this.root, before.id);
           if (!newest || newest.sha256 !== sha256(old)) {

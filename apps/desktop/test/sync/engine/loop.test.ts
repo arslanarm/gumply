@@ -589,32 +589,67 @@ describe("E7 two-device outcomes", () => {
   it("A-2 a 90 MB download stays under size/4 + 32 MB of extra heap", { timeout: 180_000 }, async () => {
     const size = 90 * 1024 * 1024;
     const bound = size / 4 + 32 * 1024 * 1024;
-    const bytes = Buffer.alloc(size, 7);
+    let bytes: Buffer | null = Buffer.alloc(size, 7);
     const a = await device("A", {});
     await writeFile(join(a.root, "big.bin"), bytes);
     await a.sync.run();
-    const b = await device("B", {});
+    let streamed = 0;
+    const b = await device("B", {}, (base) => ({
+      ...base,
+      getBlobStream: async (...args) => {
+        streamed += 1;
+        return (base as any).getBlobStream(...args);
+      },
+    }) as Remote);
     const v8 = await import("node:v8");
     const vm = await import("node:vm");
     v8.setFlagsFromString("--expose_gc");
     const gc = vm.runInNewContext("gc") as () => void;
-    gc();
-    const base = process.memoryUsage();
-    const baseline = base.heapUsed + base.arrayBuffers;
-    let peak = 0;
-    const sample = () => {
+    const measure = async (run: () => Promise<unknown>): Promise<number> => {
       gc();
-      const usage = process.memoryUsage();
-      peak = Math.max(peak, usage.heapUsed + usage.arrayBuffers - baseline);
+      const base = process.memoryUsage();
+      const baseline = base.heapUsed + base.arrayBuffers;
+      let peak = 0;
+      const sample = () => {
+        gc();
+        const usage = process.memoryUsage();
+        peak = Math.max(peak, usage.heapUsed + usage.arrayBuffers - baseline);
+      };
+      const timer = setInterval(sample, 2);
+      try {
+        await run();
+      } finally {
+        clearInterval(timer);
+      }
+      return peak;
     };
-    const timer = setInterval(sample, 10);
-    try {
-      await b.sync.run();
-    } finally {
-      clearInterval(timer);
-    }
-    expect(Buffer.from(await readFile(join(b.root, "big.bin"))).equals(bytes)).toBe(true);
-    expect(peak).toBeLessThan(bound);
+    const download = await measure(() => b.sync.run());
+    expect(Buffer.from(await readFile(join(b.root, "big.bin"))).equals(bytes!)).toBe(true);
+    expect(streamed).toBeGreaterThan(0);
+    expect(download).toBeLessThan(bound);
+    bytes = null;
+    let next: Buffer | null = Buffer.alloc(size, 8);
+    await writeFile(join(a.root, "big.bin"), next);
+    await a.sync.run();
+    const fastForward = await measure(() => b.sync.run());
+    expect(Buffer.from(await readFile(join(b.root, "big.bin"))).equals(next!)).toBe(true);
+    next = null;
+    expect(fastForward).toBeLessThan(bound);
+    // Control: the same 90 MB through getBlob/openBlob must exceed the bound,
+    // otherwise this measurement cannot see a buffered body.
+    const buffered = await device("C", {}, (base) => ({ ...base, getBlobStream: undefined as never }));
+    const control = await measure(() => buffered.sync.run());
+    expect(control).toBeGreaterThan(bound);
+    // Fast-forward store path in isolation: old attachment bytes must not be read.
+    const ffRoot = join(dir, "A2ff");
+    await mkdir(ffRoot, { recursive: true });
+    const ffStore = new VaultStore(ffRoot);
+    await ffStore.init();
+    await writeFile(join(ffRoot, "big.bin"), Buffer.alloc(size, 1));
+    const source = join(ffRoot, "source.bin");
+    await writeFile(source, Buffer.alloc(size, 2));
+    const storePeak = await measure(() => ffStore.syncWriteFromFile({ path: "big.bin", sourcePath: source, kind: "file", history: "sync-before", client: "A" }));
+    expect(storePeak).toBeLessThan(bound);
   });
 
   it("A-4 a tampered last frame or short body leaves the target untouched", { timeout: 120_000 }, async () => {
