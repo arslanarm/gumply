@@ -587,6 +587,15 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         expect(second.body?.head).toBe(3);
         const pageTwo = second.body?.commits as Array<Record<string, unknown>>;
         expect(pageTwo.map((commit) => commit.seq)).toEqual([3]);
+
+        // After seq 1, one at a time: seq 2 only, while head stays at 3.
+        const middle = await call(env.baseUrl, `/api/vaults/${vaultId}/commits?after=1&limit=1`, {
+          token: env.token,
+          session,
+        });
+        expect(middle.status).toBe(200);
+        expect(middle.body?.head).toBe(3);
+        expect((middle.body?.commits as Array<Record<string, unknown>>).map((commit) => commit.seq)).toEqual([2]);
       });
     });
 
