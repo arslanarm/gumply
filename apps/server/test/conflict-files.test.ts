@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
 import { VaultStore } from "../src/vault-store";
@@ -86,6 +86,13 @@ describe("the page-list poll's conflict count (plan/sync §13.3 U6)", () => {
     // attachments/photo (Gumply sync conflict …).png + .gumply/conflicts/settings-….json.
     expect(response.headers.get("x-gumply-conflicts")).toBe("2");
   });
+
+  it("drops the count at once after trashing an attachment copy", async () => {
+    const { app } = await vault();
+    expect((await app.request("/api/pages")).headers.get("x-gumply-conflicts")).toBe("2");
+    expect((await trash(app, ATTACHMENT)).status).toBe(200);
+    expect((await app.request("/api/pages")).headers.get("x-gumply-conflicts")).toBe("1");
+  });
 });
 
 describe("POST /api/files/trash", () => {
@@ -159,5 +166,6 @@ describe("POST /api/files/trash", () => {
     // The store is opened through a symlink, so the watcher's paths spell the
     // vault as `linkRoot`, while the file operation sees the real path.
     expect((store as unknown as { isOwnWrite(path: string): boolean }).isOwnWrite(join(linkRoot, ATTACHMENT))).toBe(true);
+    store.stopWatching();
   });
 });

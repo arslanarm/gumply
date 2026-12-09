@@ -25,9 +25,9 @@ async function rowInView(page: Page, id: string): Promise<boolean> {
 }
 
 test.describe('the sidebar follows the opened page', () => {
-  // This spec may add invented backup files; never leave them for later specs.
+  // This spec adds one invented backup; never leave it for later specs.
   test.afterEach(() => {
-    rmSync(path.join(E2E_VAULT, '.gumply', 'conflicts'), { recursive: true, force: true });
+    rmSync(path.join(E2E_VAULT, '.gumply', 'conflicts', 'settings-1765180800000.json'), { force: true });
   });
 
   test.beforeEach(async ({ vault, page }) => {
