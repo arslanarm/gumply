@@ -334,7 +334,18 @@ export interface NotionImportJob {
   errorFile?: string;
 }
 
-/** Vault-relative path → the API URL that serves it (`/api/files/...`). */
+/**
+ * Vault-relative path → the API URL that serves it (`/api/files/...`).
+ *
+ * B1 gap (plan/web-app): `<img src>`, `window.open` and `fetch(fileUrl(...))`
+ * use this URL directly, so they bypass the Worker transport (`worker-transport`
+ * only answers `/api` fetches). In a hosted browser build those requests would
+ * reach sync-api, so the browser engine does not yet serve images or covers.
+ * That is deliberate for B1 (the engine slice; nothing is hosted until B7).
+ * **B3 owns the fix** — a Service Worker intercepting `/api/files/*` in browser
+ * mode, preferred because it keeps this function synchronous — and **B7 is
+ * blocked on it**.
+ */
 export function fileUrl(path: string): string {
   if (/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(path)) return path;
   return `/api/files/${path.split("/").map(encodeURIComponent).join("/")}`;
