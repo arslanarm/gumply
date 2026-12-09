@@ -48,6 +48,13 @@ export function syncConfigured(config: SyncServerConfig): boolean {
   return config.issuer.trim() !== "" && config.clientId.trim() !== "";
 }
 
+/** The line a disabled sync writes into the log (after logging is open). */
+export function syncDisabledLogLine(config: SyncServerConfig): string {
+  return config.clientId.trim() === ""
+    ? "sync: disabled (no client id)"
+    : "sync: disabled (incomplete server config)";
+}
+
 /**
  * The plain-text token/key store is a dev/test escape hatch (no OS keyring).
  * A packaged build must never fall back to it.

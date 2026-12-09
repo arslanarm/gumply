@@ -5,6 +5,7 @@ import {
   plainTextStoreAllowed,
   resolveSyncConfig,
   syncConfigured,
+  syncDisabledLogLine,
 } from "../../src/sync/server-config.js";
 
 describe("L1 sync server config", () => {
@@ -51,6 +52,12 @@ describe("L1 sync server config", () => {
     const config = resolveSyncConfig({ isDev: false, env: {} });
     expect(config.clientId).toBe("");
     expect(syncConfigured(config)).toBe(false);
+  });
+
+  it("a packaged build with no client id logs the missing-client-id line", () => {
+    const config = resolveSyncConfig({ isDev: false, env: {} });
+    expect(syncDisabledLogLine(config)).toBe("sync: disabled (no client id)");
+    expect(syncDisabledLogLine({ ...config, clientId: "set" })).toBe("sync: disabled (incomplete server config)");
   });
 
   it("packaged builds never allow the plain-text store; dev does when asked", () => {

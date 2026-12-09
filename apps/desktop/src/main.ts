@@ -57,7 +57,7 @@ import { openVaultStore } from "./sync/open-vault-store.js";
 import { closeOpenBinding, runOpenVaultRound } from "./sync/host-start.js";
 import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
-import { plainTextStoreAllowed, resolveSyncConfig, syncConfigured } from "./sync/server-config.js";
+import { plainTextStoreAllowed, resolveSyncConfig, syncConfigured, syncDisabledLogLine } from "./sync/server-config.js";
 
 /**
  * Launch phases with the process's age in ms (#tcw8r7vc), kept for the
@@ -246,13 +246,10 @@ function logLine(message: string): void {
 
 /**
  * L1: packaged builds resolve the production endpoints; dev keeps the env
- * overrides. Until the deploy sets a client id, sync stays off everywhere.
+ * overrides. Until the deploy sets a client id, sync stays off in packaged builds.
  */
 const syncConfig = resolveSyncConfig({ isDev, env: process.env });
 const syncEnabled = syncConfigured(syncConfig);
-if (!syncEnabled) {
-  logLine(syncConfig.clientId.trim() === "" ? "sync: disabled (no client id)" : "sync: disabled (incomplete server config)");
-}
 
 /** An error as a fixed tag plus name/code: never its message or a stack with paths. */
 function errorTag(error: unknown): string {
@@ -804,7 +801,11 @@ let syncTriggers: { stop(): void } | null = null;
 let clearSyncPreviews: (() => void) | null = null;
 
 function setUpSyncAuth(): void {
-  if (!syncEnabled) return;
+  if (!syncEnabled) {
+    // Written here, not at module load: the log file is opened before app ready.
+    logLine(syncDisabledLogLine(syncConfig));
+    return;
+  }
   const { issuer, apiUrl, clientId, resource } = syncConfig;
   if (!issuer) {
     logLine("sync-auth: disabled (no issuer)");

@@ -214,3 +214,22 @@ test('signs in with OIDC + PKCE, stores tokens in safeStorage, and signs out', a
   if (appProcess.exitCode === null && appProcess.signalCode === null) appProcess.kill('SIGKILL');
   app = null;
 });
+
+test('L1: a missing client id logs the disabled reason once logging is open', async () => {
+  app = await electron.launch({
+    args: ['--ozone-platform=x11', appDir],
+    env: {
+      ...isolatedEnv(),
+      GUMPLY_DESKTOP_USER_DATA: userData,
+      GUMPLY_DESKTOP_VAULT: vault,
+      GUMPLY_SPELLCHECK_DICTIONARY_URL: 'http://127.0.0.1:9/',
+      GUMPLY_SYNC_ISSUER: 'https://issuer.test',
+      GUMPLY_SYNC_CLIENT_ID: '',
+    },
+  });
+  await app.firstWindow({ timeout: 60_000 });
+  const logPath = join(userData, 'logs', 'main.log');
+  await expect
+    .poll(() => (existsSync(logPath) ? readFileSync(logPath, 'utf8') : ''), { timeout: 20_000 })
+    .toContain('sync: disabled (no client id)');
+});
