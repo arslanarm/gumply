@@ -224,7 +224,7 @@ async function turnOn(window: Page): Promise<void> {
 async function linkFolder(window: Page): Promise<void> {
   await window.getByTestId("sync-vault-start").click();
   await window.getByTestId("sync-vault-link").click();
-  const row = window.locator('[data-testid^="sync-vault-"]').filter({ hasNot: window.locator('[data-testid="sync-vault-link"]') }).first();
+  const row = window.getByTestId(/^sync-vault-[0-9a-f-]{36}$/).first();
   await expect(row).toBeVisible({ timeout: 20_000 });
   await row.click();
   await expect(window.getByTestId("sync-vault-preview")).toBeVisible();
