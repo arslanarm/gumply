@@ -178,3 +178,16 @@ test('U-5b: outside the desktop app the Sync panel (and so Show in folder) is no
   await expect(page.getByTestId('settings-sync')).toHaveCount(0);
   await expect(page.getByTestId('sync-too-large-reveal')).toHaveCount(0);
 });
+
+test('U-5b: a refused reveal shows the generic error and keeps the panel', async ({ page }) => {
+  await page.route('**/api/files/reveal', (route) =>
+    route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: "Path is outside the vault's files" }) }),
+  );
+  await setup(page, { tooLarge: ['.gumply/graph.json'] });
+  await page.goto('/');
+  await openSync(page);
+  await page.getByTestId('sync-too-large').getByRole('button').first().click();
+  await page.getByTestId('sync-too-large-list').getByTestId('sync-too-large-reveal').click();
+  await expect(page.getByTestId('sync-vault-error')).toBeVisible();
+  await expect(page.getByTestId('sync-vault-setup')).toBeVisible();
+});
