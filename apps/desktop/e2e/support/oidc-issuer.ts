@@ -6,16 +6,38 @@
  * against the provider's real JWKS without a browser interaction flow.
  */
 import { createServer, type Server } from "node:http";
-import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
+import { createRemoteJWKSet, exportJWK, generateKeyPair, jwtVerify, SignJWT, type JWK } from "jose";
 import Provider from "oidc-provider";
 
 export interface TestIssuer {
   issuer: string;
   jwksUri: string;
   audience: string;
-  /** A signed token for one of the test accounts (audience defaults to the API client). */
-  issueIdToken(accountId: string, audience?: string): Promise<string>;
+  /**
+   * A signed token for one of the test accounts (audience defaults to the API
+   * client). A negative `ttlSeconds` mints an already-expired token.
+   */
+  issueIdToken(accountId: string, audience?: string, ttlSeconds?: number): Promise<string>;
   close(): Promise<void>;
+}
+
+export interface JwtVerifierOptions {
+  issuer: string;
+  audience: string;
+  jwksUri: string;
+}
+
+/**
+ * The production-shaped token check the sync server does: verify the signature
+ * against the issuer's JWKS, then the issuer and audience. Shared so client and
+ * test-server auth tests exercise real JWTs, not a permissive stub.
+ */
+export function createJwtVerifier(options: JwtVerifierOptions): (token: string) => Promise<{ issuer: string; subject: string }> {
+  const jwks = createRemoteJWKSet(new URL(options.jwksUri));
+  return async (token: string) => {
+    const { payload } = await jwtVerify(token, jwks, { issuer: options.issuer, audience: options.audience });
+    return { issuer: payload.iss ?? "", subject: payload.sub ?? "" };
+  };
 }
 
 const CLIENT_ID = "sync-api-test";
@@ -30,6 +52,8 @@ export const DESKTOP_CLIENT_ID = "gumply-desktop";
 const ACCOUNTS: Record<string, { admin: boolean }> = {
   "account-ada": { admin: false },
   "account-admin": { admin: true },
+  // A validly-signed token whose subject the API maps to no account.
+  "account-ghost": { admin: false },
 };
 
 export async function startTestIssuer(): Promise<TestIssuer> {
@@ -104,7 +128,7 @@ export async function startTestIssuer(): Promise<TestIssuer> {
   const discovery = (await (await fetch(`${issuer}/.well-known/openid-configuration`)).json()) as {
     jwks_uri: string;
   };
-  const issueIdToken = async (accountId: string, audience = CLIENT_ID): Promise<string> => {
+  const issueIdToken = async (accountId: string, audience = CLIENT_ID, ttlSeconds = 300): Promise<string> => {
     const account = ACCOUNTS[accountId];
     if (!account) throw new Error(`unknown test account ${accountId}`);
     const now = Math.floor(Date.now() / 1000);
@@ -112,8 +136,8 @@ export async function startTestIssuer(): Promise<TestIssuer> {
       .setProtectedHeader({ alg: "RS256", kid })
       .setIssuer(issuer)
       .setAudience(audience)
-      .setIssuedAt(now)
-      .setExpirationTime(now + 300)
+      .setIssuedAt(now + Math.min(0, ttlSeconds))
+      .setExpirationTime(now + ttlSeconds)
       .sign(privateKey);
   };
   return {

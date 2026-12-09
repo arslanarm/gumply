@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VaultStore } from "../../../server/src/vault-store.js";
 import { WebSocketServer } from "ws";
+import { startTestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
 import { startSyncTriggers } from "../../src/sync/sync-triggers.js";
 
 function fakeStore() {
@@ -302,6 +303,79 @@ describe("W2 watcher trigger", () => {
     } finally {
       triggers.stop();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+/**
+ * The real test server rejects a stale device session on the live relay with
+ * 403 `device_session_required`. That is not "not allowlisted": the device
+ * should refresh its session and keep syncing. Today the client treats every
+ * 403 as `not_allowlisted` and stops — this test pins the desired behaviour and
+ * fails until the client bug (#xgyde47h) is fixed.
+ */
+describe("live relay rejects a stale device session", () => {
+  async function staleSession(baseUrl: string, accountId: string): Promise<string> {
+    const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+    const authPublicKey = Buffer.from(await crypto.subtle.exportKey("raw", pair.publicKey)).toString("base64");
+    const auth = { authorization: "Bearer token" };
+    const registered = (await (
+      await fetch(`${baseUrl}/api/devices`, {
+        method: "POST",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({ name: "triggers", publicKey: Buffer.alloc(32, 7).toString("base64"), authPublicKey }),
+      })
+    ).json()) as { id: string };
+    const challenged = (await (
+      await fetch(`${baseUrl}/api/devices/${registered.id}/challenge`, { method: "POST", headers: auth })
+    ).json()) as { challenge: string };
+    const message = new TextEncoder().encode(
+      `gumply-device-session/v1\n${challenged.challenge}\n${accountId}\n${registered.id}`,
+    );
+    const signature = Buffer.from(await crypto.subtle.sign({ name: "Ed25519" }, pair.privateKey, message)).toString("base64");
+    const opened = (await (
+      await fetch(`${baseUrl}/api/devices/${registered.id}/session`, {
+        method: "POST",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({ challenge: challenged.challenge, signature }),
+      })
+    ).json()) as { token: string };
+    // Revoke the device, leaving the session stale.
+    await fetch(`${baseUrl}/api/devices/${registered.id}`, {
+      method: "DELETE",
+      headers: { ...auth, "x-gumply-device-session": opened.token },
+    });
+    return opened.token;
+  }
+
+  it.fails("refreshes on 403 device_session_required instead of stopping as not_allowlisted", async () => {
+    const server = await startTestSyncServer();
+    try {
+      const session = await staleSession(server.baseUrl, server.accountId);
+      const logs: string[] = [];
+      const authErrors: string[] = [];
+      const triggers = startSyncTriggers({
+        root: () => "/vault",
+        vaultId: () => "v",
+        store: fakeStore(),
+        run: async () => undefined,
+        baseUrl: () => server.baseUrl,
+        getAccessToken: async () => "token",
+        getDeviceSession: async () => session,
+        log: (code) => logs.push(code),
+        onAuthError: (error) => authErrors.push(error),
+        retryMs: 10,
+      });
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        // Desired: a stale session is refreshed, not reported as not allowlisted.
+        expect(authErrors).not.toContain("not_allowlisted");
+        expect(logs).not.toContain("sync_triggers_refused");
+      } finally {
+        triggers.stop();
+      }
+    } finally {
+      await server.close();
     }
   });
 });

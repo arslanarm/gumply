@@ -109,8 +109,26 @@ export interface TestSyncServer {
   linkTransport(accountId: string, deviceId: string): LinkTransport;
 }
 
+/**
+ * Injectable account auth. Mirrors the real server's three gates so the same
+ * contract can be tested: a bad token is `401 unauthorized`, a verified token
+ * with no account is `403 unknown_account`, and a non-allowlisted account is
+ * `403 sync_not_allowed`. Without hooks the server accepts any bearer as the
+ * one configured account (engine tests that do not exercise auth).
+ */
+export interface AuthHooks {
+  /** Verify a bearer token; throw to reject with `401 unauthorized`. */
+  verify(token: string): Promise<unknown>;
+  /** Map a verified identity to an account; `null` means `403 unknown_account`. */
+  resolveAccount(identity: unknown): Promise<{ id: string } | null>;
+  /** When set, a false result is `403 sync_not_allowed`. */
+  isAllowlisted?(accountId: string): Promise<boolean>;
+}
+
 export interface TestServerOptions {
   accountId?: string;
+  /** Real account auth (JWT verification, account lookup, allowlist). */
+  auth?: AuthHooks;
   /**
    * When set, every session-gated route uses this device id instead of a real
    * device session (the injected-middleware mode the engine tests use).
@@ -119,6 +137,8 @@ export interface TestServerOptions {
   deviceSession?: (req: IncomingMessage) => string | null;
   /** Injectable clock (tests). */
   now?: () => Date;
+  /** Fault injection for the client's retry path: answer the next matched request with 503 retry. */
+  faults?: { retryOnceOnPath?: string };
 }
 
 const ROLE_RANK: Record<VaultRole, number> = { read: 1, edit: 2, owner: 3 };
@@ -180,12 +200,17 @@ interface LinkRow {
 interface Socket {
   write(chunk: Buffer): void;
   destroy(): void;
-  on(event: "close", listener: () => void): void;
+  end?(): void;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  on(event: string, listener: (...args: any[]) => void): void;
 }
 
 interface State {
   accountId: string;
+  auth?: AuthHooks;
   deviceSession?: (req: IncomingMessage) => string | null;
+  faults?: { retryOnceOnPath?: string };
+  retryServed: Set<string>;
   now: () => Date;
   accounts: Set<string>;
   devices: Map<string, Device>;
@@ -211,7 +236,10 @@ interface State {
   snapshots: Map<string, Map<number, SnapshotRow>>;
   blobs: Map<string, Map<string, { epoch: number; size: number; frames: number; digest: string; bytes: Buffer }>>;
   links: Map<string, LinkRow>;
+  linkMismatches: Map<string, number[]>;
+  linkRequests: Map<string, number[]>;
   socketsByAccount: Map<string, Set<Socket>>;
+  socketsByDevice: Map<string, Set<Socket>>;
 }
 
 const b64 = (value: Uint8Array | Buffer) => Buffer.from(value).toString("base64");
@@ -305,11 +333,46 @@ function bearer(req: IncomingMessage): string | null {
   return header.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : null;
 }
 
-function requireAccount(req: IncomingMessage): void {
-  if (!bearer(req)) throw new ApiError(401, "unauthorized");
+/** Resolve the request's account through the same three gates as the real server. */
+async function accountFor(state: State, req: IncomingMessage): Promise<string> {
+  const token = bearer(req);
+  if (!token) throw new ApiError(401, "unauthorized");
+  if (!state.auth) return state.accountId;
+  let identity: unknown;
+  try {
+    identity = await state.auth.verify(token);
+  } catch {
+    throw new ApiError(401, "unauthorized");
+  }
+  const account = await state.auth.resolveAccount(identity);
+  if (!account) throw new ApiError(403, "unknown_account");
+  if (state.auth.isAllowlisted && !(await state.auth.isAllowlisted(account.id))) {
+    throw new ApiError(403, "sync_not_allowed");
+  }
+  return account.id;
 }
 
-function sessionDevice(state: State, req: IncomingMessage): string {
+function sessionEntry(
+  state: State,
+  token: string,
+  accountId: string,
+): { deviceId: string; expiresAt: number } | null {
+  const raw = Buffer.from(token, "base64");
+  if (raw.length !== 32) return null;
+  const session = state.deviceSessions.get(sha256Hex(raw));
+  if (!session || session.expiresAt <= state.now().getTime()) return null;
+  if (session.accountId !== accountId) return null;
+  // A revoked device's sessions are dropped, but check the row too.
+  const device = state.devices.get(session.deviceId);
+  if (!device || device.accountId !== accountId) return null;
+  return { deviceId: session.deviceId, expiresAt: session.expiresAt };
+}
+
+function verifyDeviceSession(state: State, token: string, accountId: string): string | null {
+  return sessionEntry(state, token, accountId)?.deviceId ?? null;
+}
+
+function sessionDevice(state: State, req: IncomingMessage, accountId: string): string {
   if (state.deviceSession) {
     const id = state.deviceSession(req);
     if (!id) throw new ApiError(403, "device_session_required");
@@ -317,11 +380,9 @@ function sessionDevice(state: State, req: IncomingMessage): string {
   }
   const header = req.headers["x-gumply-device-session"];
   const token = typeof header === "string" ? header : "";
-  const raw = Buffer.from(token, "base64");
-  if (raw.length !== 32) throw new ApiError(403, "device_session_required");
-  const session = state.deviceSessions.get(sha256Hex(raw));
-  if (!session || session.expiresAt <= state.now().getTime()) throw new ApiError(403, "device_session_required");
-  return session.deviceId;
+  const deviceId = verifyDeviceSession(state, token, accountId);
+  if (!deviceId) throw new ApiError(403, "device_session_required");
+  return deviceId;
 }
 
 const view = (device: Device): DeviceView => ({
@@ -352,22 +413,53 @@ async function verifyEd25519(publicKey: Uint8Array, message: Uint8Array, signatu
   }
 }
 
-function toSocketText(payload: string): Buffer {
-  const data = Buffer.from(payload);
-  const len = data.length;
-  if (len < 126) return Buffer.concat([Buffer.from([0x81, len]), data]);
+/** A server-to-client frame (never masked). `opcode` is the low nibble. */
+function wsFrame(opcode: number, payload: Buffer): Buffer {
+  const len = payload.length;
+  const first = 0x80 | opcode;
+  if (len < 126) return Buffer.concat([Buffer.from([first, len]), payload]);
   if (len < 65536) {
     const header = Buffer.alloc(4);
-    header[0] = 0x81;
+    header[0] = first;
     header[1] = 126;
     header.writeUInt16BE(len, 2);
-    return Buffer.concat([header, data]);
+    return Buffer.concat([header, payload]);
   }
   const header = Buffer.alloc(10);
-  header[0] = 0x81;
+  header[0] = first;
   header[1] = 127;
   header.writeBigUInt64BE(BigInt(len), 2);
-  return Buffer.concat([header, data]);
+  return Buffer.concat([header, payload]);
+}
+
+function toSocketText(payload: string): Buffer {
+  return wsFrame(0x1, Buffer.from(payload));
+}
+
+function wsCloseFrame(code: number): Buffer {
+  const payload = Buffer.alloc(2);
+  payload.writeUInt16BE(code, 0);
+  return wsFrame(0x8, payload);
+}
+
+/** Answer a WebSocket upgrade with an HTTP error, as the real server does. */
+function wsReject(socket: Duplex, status: number, code: string): void {
+  const body = JSON.stringify({ error: code });
+  const reason = status === 401 ? "Unauthorized" : status === 403 ? "Forbidden" : "Bad Request";
+  const response =
+    `HTTP/1.1 ${status} ${reason}\r\n` +
+    "content-type: application/json\r\n" +
+    `content-length: ${Buffer.byteLength(body)}\r\n` +
+    "connection: close\r\n\r\n" +
+    body;
+  // Defer past the 'upgrade' event tick, then end (not destroy) so it flushes.
+  setImmediate(() => {
+    try {
+      socket.end(response);
+    } catch {
+      socket.destroy();
+    }
+  });
 }
 
 function notify(state: State, accountId: string, event: unknown): void {
@@ -516,15 +608,38 @@ function toLinkView(row: LinkRow) {
 }
 
 /** The link repository used both by the HTTP routes and the state-machine tests. */
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Three mismatches within 24 h lock approval until the third + 24 h (spec/sync-device-link). */
+function assertLinkUnlocked(state: State, accountId: string): void {
+  const now = state.now().getTime();
+  const times = (state.linkMismatches.get(accountId) ?? []).filter((t) => t > now - 2 * DAY_MS);
+  let lockUntil = 0;
+  for (let i = 0; i + 2 < times.length; i += 1) {
+    if (times[i + 2]! - times[i]! <= DAY_MS) lockUntil = Math.max(lockUntil, times[i + 2]! + DAY_MS);
+  }
+  if (now < lockUntil) throw new ApiError(429, "link_locked");
+}
+
 function createLinkRepository(state: State, accountId: string) {
   const deviceInAccount = (deviceId: string) => state.devices.get(deviceId)?.accountId === accountId;
   return {
     create(newDeviceId: string, pkN: Uint8Array): { rid: string } {
+      const now = state.now().getTime();
       if (!deviceInAccount(newDeviceId)) throw new ApiError(404, "device_not_found");
       if (keysFor(state, accountId).device.has(newDeviceId)) throw new ApiError(409, "device_already_wrapped");
+      assertLinkUnlocked(state, accountId);
+      // Expiry keeps only an audit row; drop this account's expired requests.
+      for (const [rid, row] of [...state.links]) {
+        if (row.accountId === accountId && row.expiresAt <= now) state.links.delete(rid);
+      }
       const open = [...state.links.values()].filter((row) => row.accountId === accountId);
       if (open.some((row) => row.newDeviceId === newDeviceId)) throw new ApiError(429, "link_rate_limited");
       if (open.length >= 3) throw new ApiError(429, "link_rate_limited");
+      const recent = (state.linkRequests.get(accountId) ?? []).filter((t) => t > now - 60 * 60 * 1000);
+      if (recent.length >= 5) throw new ApiError(429, "link_rate_limited");
+      recent.push(now);
+      state.linkRequests.set(accountId, recent);
       const rid = randomUUID();
       const row: LinkRow = {
         rid,
@@ -593,6 +708,11 @@ function createLinkRepository(state: State, accountId: string) {
       const mayRefuse = row.step === "started" && deviceInAccount(deviceId) && isEstablished(state, accountId, deviceId);
       if (!participant && !mayRefuse) throw new ApiError(404, "link_not_found");
       state.links.delete(rid);
+      if (reason === "mismatch") {
+        const times = state.linkMismatches.get(accountId) ?? [];
+        times.push(state.now().getTime());
+        state.linkMismatches.set(accountId, times);
+      }
       notify(state, accountId, { event: "link.updated", rid, step: row.step, outcome: reason });
     },
     view(rid: string, deviceId: string): unknown {
@@ -611,13 +731,21 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const segments = url.pathname.split("/").filter(Boolean);
   const method = req.method ?? "GET";
-  const accountId = state.accountId;
 
   if (segments[0] === "healthz") return json(res, 200, { status: "ok" });
   if (segments[0] === "readyz") return json(res, 200, { status: "ready" });
 
   if (segments[0] !== "api") throw new ApiError(404, "not_found");
-  requireAccount(req);
+
+  // Fault injection: answer one matched request with the retryable 503 the
+  // real server returns on a deadlock, so the client's retry path is exercised.
+  const retryPath = state.faults?.retryOnceOnPath;
+  if (retryPath && url.pathname === retryPath && !state.retryServed.has(url.pathname)) {
+    state.retryServed.add(url.pathname);
+    throw new ApiError(503, "retry");
+  }
+
+  const accountId = await accountFor(state, req);
   const seg = segments.slice(1);
 
   // ---- /api/me ----
@@ -629,7 +757,7 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
     if (seg[1] === "public-key") {
       if (method === "GET") return json(res, 200, { publicKey: keys.accountPublic ? b64(keys.accountPublic) : null });
       if (method === "PUT") {
-        const deviceId = sessionDevice(state, req);
+        const deviceId = sessionDevice(state, req, accountId);
         void deviceId;
         const body = await readJson(req);
         const publicKey = base64Bytes(body.publicKey, 32, 32, "public_key");
@@ -644,7 +772,7 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
     if (seg[1] === "recovery") {
       if (method === "GET") return json(res, 200, { blob: keys.recovery ? b64(keys.recovery) : null });
       if (method === "PUT") {
-        const deviceId = sessionDevice(state, req);
+        const deviceId = sessionDevice(state, req, accountId);
         const body = await readJson(req);
         const blob = base64Bytes(body.blob, 1, 4096, "wrapping");
         if (keys.recovery !== undefined && !isEstablished(state, accountId, deviceId)) {
@@ -682,7 +810,7 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
         return json(res, 201, view(device));
       }
       if (method === "GET") {
-        sessionDevice(state, req);
+        sessionDevice(state, req, accountId);
         const devices = [...state.devices.values()]
           .filter((device) => device.accountId === accountId)
           .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -717,7 +845,7 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
       return json(res, 200, { token: b64(token), expiresAt: new Date(expiresAt).toISOString() });
     }
     if (seg[2] === "establish" && seg[3] === "challenge" && method === "POST") {
-      sessionDevice(state, req);
+      sessionDevice(state, req, accountId);
       if (!device || device.accountId !== accountId) throw new ApiError(404, "device_not_found");
       const publicKey = keysFor(state, accountId).accountPublic;
       if (!publicKey) throw new ApiError(404, "device_not_found");
@@ -740,7 +868,7 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
       });
     }
     if (seg[2] === "establish" && seg[3] === "proof" && method === "POST") {
-      sessionDevice(state, req);
+      sessionDevice(state, req, accountId);
       const body = await readJson(req);
       if (typeof body.challengeId !== "string") throw new ApiError(400, "bad_request");
       const response = base64Bytes(body.response, 1, 128, "response");
@@ -773,7 +901,7 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
       return json(res, 200, { established: true });
     }
     if (seg[2] === "wrapping") {
-      const sessionId = sessionDevice(state, req);
+      const sessionId = sessionDevice(state, req, accountId);
       if (deviceId !== sessionId) throw new ApiError(403, "device_wrapping_own_only");
       const keys = keysFor(state, accountId);
       if (method === "GET") return json(res, 200, { blob: keys.device.get(deviceId) ? b64(keys.device.get(deviceId)!) : null });
@@ -785,12 +913,27 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
       }
     }
     if (seg.length === 2 && method === "DELETE") {
-      const sessionId = sessionDevice(state, req);
+      const sessionId = sessionDevice(state, req, accountId);
       if (deviceId !== sessionId && !isEstablished(state, accountId, sessionId)) {
         throw new ApiError(403, "device_not_established");
       }
       if (!device || device.accountId !== accountId) throw new ApiError(404, "device_not_found");
       state.devices.delete(deviceId);
+      // Drop the device's sessions and links, and close its live sockets.
+      for (const [hash, session] of [...state.deviceSessions]) {
+        if (session.deviceId === deviceId) state.deviceSessions.delete(hash);
+      }
+      for (const [rid, row] of [...state.links]) {
+        if (row.newDeviceId === deviceId || row.existingDeviceId === deviceId) state.links.delete(rid);
+      }
+      const sockets = state.socketsByDevice.get(deviceId);
+      if (sockets) {
+        for (const socket of sockets) {
+          socket.write(wsCloseFrame(4401));
+          socket.end?.();
+        }
+        state.socketsByDevice.delete(deviceId);
+      }
       return json(res, 200, { ok: true });
     }
   }
@@ -799,7 +942,7 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
   if (seg[0] === "vaults") {
     if (seg.length === 1) {
       if (method === "POST") {
-        sessionDevice(state, req);
+        sessionDevice(state, req, accountId);
         const id = randomUUID();
         state.vaults.set(id, { id, currentKeyEpoch: 1, headSeq: 0 });
         state.members.set(id, new Map([[accountId, "owner"]]));
@@ -820,7 +963,7 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
       return json(res, 200, { id: vault.id, role: roleOf(state, vaultId, accountId), keyEpoch: vault.currentKeyEpoch });
     }
     if (seg[2] === "rotate" && method === "POST") {
-      const deviceId = sessionDevice(state, req);
+      const deviceId = sessionDevice(state, req, accountId);
       requireRole(state, vaultId, accountId, "owner");
       if (!isEstablished(state, accountId, deviceId)) throw new ApiError(403, "device_not_established");
       const body = await readJson(req);
@@ -840,9 +983,17 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
       if (supplied.size !== wrappings.length || supplied.size !== members.length || !members.every((member) => supplied.has(member))) {
         throw new ApiError(400, "wrappings_incomplete");
       }
-      vault.currentKeyEpoch = from + 1;
+      const nextEpoch = from + 1;
+      // A rotate must not silently replace a wrapping already written for the
+      // target epoch (the real server's unique row rejects it).
       for (const item of wrappings) {
-        state.wrappings.set(`${vaultId}:${vault.currentKeyEpoch}:${item.member}`, item.blob);
+        if (state.wrappings.has(`${vaultId}:${nextEpoch}:${item.member}`)) {
+          throw new ApiError(409, "wrapping_exists");
+        }
+      }
+      vault.currentKeyEpoch = nextEpoch;
+      for (const item of wrappings) {
+        state.wrappings.set(`${vaultId}:${nextEpoch}:${item.member}`, item.blob);
       }
       return json(res, 200, { id: vaultId, keyEpoch: vault.currentKeyEpoch });
     }
@@ -850,12 +1001,13 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
       const epoch = Number(seg[3]);
       if (!Number.isInteger(epoch) || epoch < 1) throw new ApiError(400, "bad_request");
       if (method === "GET") {
+        sessionDevice(state, req, accountId);
         requireRole(state, vaultId, accountId, "read");
         const blob = state.wrappings.get(`${vaultId}:${epoch}:${accountId}`);
         return json(res, 200, { blob: blob ? b64(blob) : null });
       }
       if (method === "PUT") {
-        const deviceId = sessionDevice(state, req);
+        const deviceId = sessionDevice(state, req, accountId);
         requireRole(state, vaultId, accountId, "edit");
         if (!isEstablished(state, accountId, deviceId)) throw new ApiError(403, "device_not_established");
         const body = await readJson(req);
@@ -865,7 +1017,7 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
     }
     if (seg[2] === "commits") {
       if (method === "POST") {
-        const deviceId = sessionDevice(state, req);
+        const deviceId = sessionDevice(state, req, accountId);
         requireRole(state, vaultId, accountId, "edit");
         const body = await readJson(req);
         const seq = positive(body.seq, "seq");
@@ -889,6 +1041,7 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
         return json(res, result.repeated ? 200 : 201, { seq: result.seq });
       }
       if (method === "GET") {
+        sessionDevice(state, req, accountId);
         requireRole(state, vaultId, accountId, "read");
         const after = Number(url.searchParams.get("after") ?? "0");
         const limit = Number(url.searchParams.get("limit") ?? "500");
@@ -900,13 +1053,14 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
     }
     if (seg[2] === "snapshots") {
       if (seg[3] === "latest" && method === "GET") {
+        sessionDevice(state, req, accountId);
         requireRole(state, vaultId, accountId, "read");
         const snapshot = latestSnapshot(state, vaultId);
         if (!snapshot) throw new ApiError(404, "snapshot_not_found");
         return json(res, 200, { seq: snapshot.seq, epoch: snapshot.epoch, container: b64(snapshot.container) });
       }
       if (seg[3] !== "latest" && method === "PUT") {
-        sessionDevice(state, req);
+        sessionDevice(state, req, accountId);
         requireRole(state, vaultId, accountId, "edit");
         const seq = positive(Number(seg[3]), "seq");
         const body = await readJson(req);
@@ -920,7 +1074,7 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
       const blobId = seg[3] ?? "";
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(blobId)) throw new ApiError(400, "bad_blob_id");
       if (method === "PUT") {
-        sessionDevice(state, req);
+        sessionDevice(state, req, accountId);
         requireRole(state, vaultId, accountId, "edit");
         const rawEpoch = req.headers["x-gumply-epoch"];
         const epoch = Number(typeof rawEpoch === "string" ? rawEpoch : "");
@@ -958,6 +1112,7 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
         return json(res, 201, { size: bytes.length, frames });
       }
       if (method === "GET" || method === "HEAD") {
+        sessionDevice(state, req, accountId);
         requireRole(state, vaultId, accountId, "read");
         const existing = state.blobs.get(vaultId)?.get(blobId);
         if (!existing) throw new ApiError(404, "blob_not_found");
@@ -979,7 +1134,7 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
 
   // ---- /api/link... ----
   if (seg[0] === "link") {
-    const deviceId = sessionDevice(state, req);
+    const deviceId = sessionDevice(state, req, accountId);
     const links = createLinkRepository(state, accountId);
     if (seg.length === 1 && method === "POST") {
       const body = await readJson(req);
@@ -1035,7 +1190,10 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
   const accountId = options.accountId ?? randomUUID();
   const state: State = {
     accountId,
+    auth: options.auth,
     deviceSession: options.deviceSession,
+    faults: options.faults,
+    retryServed: new Set(),
     now: options.now ?? (() => new Date()),
     accounts: new Set([accountId]),
     devices: new Map(),
@@ -1051,7 +1209,10 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
     snapshots: new Map(),
     blobs: new Map(),
     links: new Map(),
+    linkMismatches: new Map(),
+    linkRequests: new Map(),
     socketsByAccount: new Map(),
+    socketsByDevice: new Map(),
   };
 
   const server = createServer((req, res) => {
@@ -1063,34 +1224,88 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
 
   server.on("upgrade", (req: IncomingMessage, socket: Duplex) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    if (url.pathname !== "/api/ws" || !bearer(req)) {
+    if (url.pathname !== "/api/ws") {
       socket.destroy();
       return;
     }
-    const key = req.headers["sec-websocket-key"];
-    if (typeof key !== "string") {
-      socket.destroy();
-      return;
-    }
-    const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
-    socket.write(
-      "HTTP/1.1 101 Switching Protocols\r\n" +
-        "Upgrade: websocket\r\n" +
-        "Connection: Upgrade\r\n" +
-        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
-    );
-    const ws: Socket = socket;
-    let sockets = state.socketsByAccount.get(accountId);
-    if (!sockets) {
-      sockets = new Set();
-      state.socketsByAccount.set(accountId, sockets);
-    }
-    sockets.add(ws);
-    ws.on("close", () => {
-      sockets?.delete(ws);
-      if (sockets?.size === 0) state.socketsByAccount.delete(accountId);
-    });
-    ws.write(toSocketText(JSON.stringify({ status: "ok" })));
+    void (async () => {
+      // The same token + allowlist gate as `/api/*`, answered with HTTP statuses.
+      let account: string;
+      try {
+        account = await accountFor(state, req);
+      } catch (error) {
+        if (error instanceof ApiError) wsReject(socket, error.status, error.code);
+        else wsReject(socket, 500, "internal");
+        return;
+      }
+      let entry: { deviceId: string; expiresAt: number } | null = null;
+      if (!state.deviceSession) {
+        const header = req.headers["x-gumply-device-session"];
+        const token = typeof header === "string" ? header : "";
+        entry = sessionEntry(state, token, account);
+        if (!entry) {
+          wsReject(socket, 403, "device_session_required");
+          return;
+        }
+      }
+      const key = req.headers["sec-websocket-key"];
+      if (typeof key !== "string") {
+        wsReject(socket, 400, "bad_request");
+        return;
+      }
+      const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+      socket.write(
+        "HTTP/1.1 101 Switching Protocols\r\n" +
+          "Upgrade: websocket\r\n" +
+          "Connection: Upgrade\r\n" +
+          `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      );
+      const ws = socket as unknown as Socket;
+      let sockets = state.socketsByAccount.get(account);
+      if (!sockets) {
+        sockets = new Set();
+        state.socketsByAccount.set(account, sockets);
+      }
+      sockets.add(ws);
+      const deviceId = entry?.deviceId ?? null;
+      let deviceSockets: Set<Socket> | undefined;
+      if (deviceId) {
+        deviceSockets = state.socketsByDevice.get(deviceId);
+        if (!deviceSockets) {
+          deviceSockets = new Set();
+          state.socketsByDevice.set(deviceId, deviceSockets);
+        }
+        deviceSockets.add(ws);
+      }
+      ws.on("close", () => {
+        sockets?.delete(ws);
+        if (sockets?.size === 0) state.socketsByAccount.delete(account);
+        if (deviceSockets) {
+          deviceSockets.delete(ws);
+          if (deviceSockets.size === 0 && deviceId) state.socketsByDevice.delete(deviceId);
+        }
+      });
+      // Answer a client close (echo) and a ping (pong) so close() is prompt.
+      ws.on("data", (chunk: Buffer) => {
+        if (chunk.length === 0) return;
+        const opcode = chunk[0]! & 0x0f;
+        if (opcode === 0x8) {
+          ws.write(wsCloseFrame(1000));
+          ws.end?.();
+        } else if (opcode === 0x9) {
+          ws.write(wsFrame(0xa, Buffer.alloc(0)));
+        }
+      });
+      if (entry) {
+        const delay = Math.max(0, entry.expiresAt - state.now().getTime());
+        const timer = setTimeout(() => {
+          ws.write(wsCloseFrame(4401));
+          ws.end?.();
+        }, delay);
+        timer.unref?.();
+      }
+      ws.write(toSocketText(JSON.stringify({ status: "ok" })));
+    })();
   });
 
   await new Promise<void>((resolve, reject) => {

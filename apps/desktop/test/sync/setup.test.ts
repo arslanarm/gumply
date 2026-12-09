@@ -2,6 +2,7 @@
  * C3: the first-device setup sequence against the open in-process sync test
  * server, with the safeStorage envelope faked.
  */
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +15,7 @@ import {
   type AccountBinding,
 } from "@gumply/sync-crypto";
 import { startTestSyncServer, type TestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
+import { createJwtVerifier, startTestIssuer } from "../../e2e/support/oidc-issuer.js";
 import type { SafeStorageLike } from "../../src/sync-token-store.js";
 import { SyncKeysStore } from "../../src/sync/keys-store.js";
 import { SyncSetup, type SyncAuthLike } from "../../src/sync/setup.js";
@@ -41,10 +43,19 @@ function fakeSafeStorage(): SafeStorageLike {
 
 async function harness() {
   const dir = await mkdtemp(join(tmpdir(), "gumply-sync-setup-"));
-  const server = await startTestSyncServer();
-  const accountId = server.accountId;
-  // The test server accepts any bearer as the configured account.
-  const token = "test-access-token";
+  // Real JWT verification against the issuer double's JWKS, as the server does.
+  const issuer = await startTestIssuer();
+  const accountId = randomUUID();
+  const verify = createJwtVerifier({ issuer: issuer.issuer, audience: issuer.audience, jwksUri: issuer.jwksUri });
+  const server = await startTestSyncServer({
+    accountId,
+    auth: {
+      verify: (token) => verify(token),
+      resolveAccount: async () => ({ id: accountId }),
+      isAllowlisted: async () => true,
+    },
+  });
+  const token = await issuer.issueIdToken("account-ada");
   const baseUrl = server.baseUrl;
   const store = new SyncKeysStore(join(dir, "sync-keys.json"), fakeSafeStorage(), () => undefined, {
     allowPlainText: true,
@@ -76,6 +87,7 @@ async function harness() {
     setup,
     async close() {
       await server.close();
+      await issuer.close();
       await rm(dir, { recursive: true, force: true });
     },
   };
