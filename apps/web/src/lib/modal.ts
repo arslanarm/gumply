@@ -17,7 +17,7 @@
  * palettes whose own Tab handling already keeps focus on their input (Cmd+K,
  * Move to, the template pickers).
  */
-import { useLayoutEffect, type RefObject } from "react";
+import { useLayoutEffect, useRef, type RefObject } from "react";
 import { focusMainRegion, isFocusReturnTarget } from "./focus-fallback.js";
 
 const TABBABLE = [
@@ -210,8 +210,17 @@ function onKeyDown(event: KeyboardEvent): void {
  */
 export function useModal(
   ref: RefObject<HTMLElement | null>,
-  { active = true, modal = true, ownsTab = false }: { active?: boolean; modal?: boolean; ownsTab?: boolean } = {},
+  {
+    active = true,
+    modal = true,
+    ownsTab = false,
+    returnFocus,
+  }: { active?: boolean; modal?: boolean; ownsTab?: boolean; returnFocus?: () => boolean } = {},
 ): void {
+  // A dialog that submitted real work may keep focus where it is (or let the
+  // page's own focus step take over) instead of handing it back to its opener.
+  const returnFocusRef = useRef(returnFocus);
+  returnFocusRef.current = returnFocus;
   useLayoutEffect(() => {
     if (!active) return;
     const dialog = ref.current;
@@ -237,7 +246,7 @@ export function useModal(
     return () => {
       // Runs before React removes the dialog: focus is still where the user left it.
       const focus = document.activeElement;
-      const handBack = !focus || focus === document.body || dialog.contains(focus);
+      const handBack = (returnFocusRef.current?.() ?? true) && (!focus || focus === document.body || dialog.contains(focus));
       undoInert();
       if (modal) {
         for (let at = stack.length - 1; at >= 0; at--) {

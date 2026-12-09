@@ -3822,6 +3822,7 @@ export function App() {
       ) : null}
       {newWebsiteParent ? (
         <WebEmbedUrlDialog
+          returnFocusOnSubmit
           onDone={(url) => {
             const parentId = newWebsiteParent.parentId;
             setNewWebsiteParent(null);

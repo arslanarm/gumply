@@ -4,13 +4,21 @@ import { webEmbedUrl } from "@gumply/core";
 import { useT } from "../i18n/index.js";
 import { useModal } from "../lib/modal.js";
 
-export function WebEmbedUrlDialog({ onDone }: { onDone: (url: string | null) => void }) {
+export function WebEmbedUrlDialog({
+  onDone,
+  returnFocusOnSubmit = false,
+}: {
+  onDone: (url: string | null) => void;
+  /** A submit starts a slower creation: don't hand focus back to the trigger meanwhile. */
+  returnFocusOnSubmit?: boolean;
+}) {
   const t = useT();
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  useModal(dialogRef);
+  const submitted = useRef(false);
+  useModal(dialogRef, { returnFocus: () => !(returnFocusOnSubmit && submitted.current) });
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -19,6 +27,7 @@ export function WebEmbedUrlDialog({ onDone }: { onDone: (url: string | null) => 
   const submit = () => {
     const address = webEmbedUrl(value.trim());
     if (address instanceof URL) {
+      submitted.current = true;
       onDone(address.href);
       return;
     }
