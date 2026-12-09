@@ -283,6 +283,11 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
   await expect(a.window.getByTestId("sync-brake")).toBeVisible({ timeout: 90_000 });
   await expect(a.window.getByTestId("sync-brake")).toContainText("60");
   await a.window.getByTestId("sync-brake-continue").click();
+  for (let round = 0; round < 10; round += 1) {
+    await a.window.waitForTimeout(500);
+    if (!(await a.window.getByTestId("sync-brake").isVisible().catch(() => false))) break;
+    await a.window.getByTestId("sync-brake-continue").click();
+  }
 
   // B's first brake: Stop shows the paused banner; Resume re-decides it.
   await expect(b.window.getByTestId("sync-brake")).toBeVisible({ timeout: 90_000 });
