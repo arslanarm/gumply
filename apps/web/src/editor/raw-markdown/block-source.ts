@@ -18,9 +18,63 @@
  */
 import { Extension } from "@tiptap/core";
 import { Fragment, Slice, type Node as PMNode } from "@tiptap/pm/model";
+import type { Transaction } from "@tiptap/pm/state";
 import { BLOCK_SOURCE_ATTR, blockSourcesForGeneration, type ParsedBlockSource } from "./markdown-plugin.js";
+import { sha256_128Hex } from "./sha256.js";
 
 const blockSources = new WeakMap<PMNode, string>();
+
+/** The node's own carry attrs, never part of its content fingerprint. */
+const OWN_SOURCE_KEYS = new Set(["blockSource", "blockSourceHash", "blockSourceId", "source", "sourceHash"]);
+
+/**
+ * A short, deterministic fingerprint of a node's content and attrs.
+ *
+ * Only the node's **own** source attrs are excluded. `content.toJSON()` and the marks are
+ * included unfiltered: raw inline nodes (`rawInline`), colour marks and table cells keep editable
+ * content in an attribute named `source`, so filtering by key at every depth would miss an edit
+ * inside them and let a stale block source overwrite it.
+ */
+const CARRY_TYPES = new Set(["paragraph", "heading", "listItem", "taskItem", "table"]);
+
+/**
+ * Strip carry attrs from block nodes, at any depth, while leaving inline nodes and marks alone.
+ * A table's cells may hold stamped paragraphs, and a table edit clears a cell's source; ignoring
+ * nested block carry attrs keeps that from changing the table's own fingerprint.
+ */
+function stripNestedCarry(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripNestedCarry);
+  if (!value || typeof value !== "object") return value;
+  const obj = value as Record<string, unknown>;
+  const type = typeof obj.type === "string" ? obj.type : undefined;
+  const out: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(obj)) {
+    if (key === "attrs" && type && CARRY_TYPES.has(type)) {
+      const attrs: Record<string, unknown> = {};
+      for (const [attrKey, attrValue] of Object.entries(child as Record<string, unknown>)) {
+        if (!OWN_SOURCE_KEYS.has(attrKey)) attrs[attrKey] = attrValue;
+      }
+      out.attrs = attrs;
+    } else {
+      out[key] = stripNestedCarry(child);
+    }
+  }
+  return out;
+}
+
+export function nodeFingerprint(node: PMNode): string {
+  const json = JSON.stringify(
+    stripNestedCarry({
+      type: node.type.name,
+      attrs: node.attrs,
+      content: node.content.toJSON(),
+      marks: node.marks.map((mark) => ({ type: mark.type.name, attrs: mark.attrs })),
+    }),
+  );
+  // Truncated SHA-256-128 (32 hex chars), per @lead's ruling (#3pzxtcp9): a stronger fingerprint
+  // than the spike's 64-bit FNV pair, so a collision cannot write a stale block's bytes.
+  return sha256_128Hex(json);
+}
 
 /**
  * The marker attribute. `renderHTML` emits nothing, so copy/paste and the DOM never carry it.
@@ -39,6 +93,26 @@ export const MarkdownBlockSource = Extension.create({
             // Never copy the marker onto a paragraph Enter splits off: that would be a second claim.
             keepOnSplit: false,
             parseHTML: (element: HTMLElement) => element.getAttribute(BLOCK_SOURCE_ATTR),
+            renderHTML: () => ({}),
+          },
+          /**
+           * L-E1 (`plan/sync` §15.3): the block's source bytes travel with the document, so a
+           * peer that receives a Yjs update can still write untouched blocks byte-for-byte (D37).
+           * `blockSourceHash` is a fingerprint of the node; the source is trusted only while it
+           * still matches, so an edit (local, remote or concurrent) can never write stale bytes.
+           */
+          blockSource: {
+            default: null,
+            keepOnSplit: false,
+            // Never from HTML: stampBlockSources sets it after the parse. A pasted element must not
+            // smuggle hidden bytes in (the hash is not a secret).
+            parseHTML: () => null,
+            renderHTML: () => ({}),
+          },
+          blockSourceHash: {
+            default: null,
+            keepOnSplit: false,
+            parseHTML: () => null,
             renderHTML: () => ({}),
           },
         },
@@ -181,7 +255,9 @@ export function withoutBlockSourceMarkers(node: PMNode): PMNode {
   const children: PMNode[] = [];
   node.forEach((child) => children.push(withoutBlockSourceMarkers(child)));
   const content = node.content.size > 0 ? Fragment.fromArray(children) : node.content;
-  const attrs = markedType(node) ? { ...node.attrs, blockSourceId: null } : node.attrs;
+  const attrs = markedType(node)
+    ? { ...node.attrs, blockSourceId: null, blockSource: null, blockSourceHash: null }
+    : node.attrs;
   if (content === node.content && attrs === node.attrs) return node;
   return node.type.create(attrs, content, node.marks);
 }
@@ -192,7 +268,93 @@ export function withoutBlockSourceMarkers(node: PMNode): PMNode {
  * the parsed content only while no attribute or child changed; such a transaction makes new nodes.
  */
 export function keptBlockSource(node: PMNode): string | null {
+  const carried = node.attrs.blockSource;
+  if (typeof carried === "string") {
+    // L-E1: the source travels in the node. It is trusted only while the block's content
+    // still matches the fingerprint taken when the source was stored, so a local, remote or
+    // concurrent edit can never write stale bytes over the new text.
+    const hash = node.attrs.blockSourceHash;
+    return typeof hash === "string" && hash === nodeFingerprint(node) ? carried : null;
+  }
   return blockSources.get(node) ?? null;
+}
+
+/**
+ * L-E1: copy each freshly parsed block's source (and a fingerprint of its content) onto its
+ * node attrs, so the source travels through Yjs to other devices. Call once after a page's parse;
+ * `setNodeMarkup` only changes attrs, so node sizes and positions stay put.
+ */
+export function stampBlockSources(tr: Transaction): boolean {
+  const targets: Array<[number, PMNode]> = [];
+  tr.doc.descendants((node, pos) => {
+    if (node.type.name !== "paragraph" && node.type.name !== "heading") return true;
+    const hasSource = typeof node.attrs.blockSource === "string";
+    const hasHash = typeof node.attrs.blockSourceHash === "string";
+    if (hasSource && hasHash) return true;
+    if (hasSource || blockSources.has(node)) targets.push([pos, node]);
+    return true;
+  });
+  for (const [pos, node] of targets) {
+    tr.setNodeMarkup(pos, undefined, {
+      ...node.attrs,
+      blockSource: typeof node.attrs.blockSource === "string" ? node.attrs.blockSource : blockSources.get(node),
+      // Fingerprint the node without the source attrs, so the value is stable.
+      blockSourceHash: nodeFingerprint(node),
+    });
+  }
+  return targets.length > 0;
+}
+
+/**
+ * The new-document ranges a set of transactions changed (S1: clear only what changed).
+ * Ranges from each step are mapped forward through the later steps of the same dispatch.
+ */
+export function changedRanges(transactions: readonly Transaction[]): Array<[number, number]> {
+  const maps = transactions.flatMap((tr) => (tr.docChanged ? tr.mapping.maps : []));
+  const ranges: Array<[number, number]> = [];
+  for (let i = 0; i < maps.length; i += 1) {
+    maps[i]!.forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+      let from = newStart;
+      let to = newEnd;
+      for (let j = i + 1; j < maps.length; j += 1) {
+        from = maps[j]!.map(from, -1);
+        to = maps[j]!.map(to, 1);
+      }
+      ranges.push([from, to]);
+    });
+  }
+  return ranges;
+}
+
+/**
+ * L-E1: drop a carried source whose fingerprint no longer matches the block (an edited block).
+ * The source is already ignored by `keptBlockSource`; clearing it keeps the CRDT from carrying
+ * stale bytes. Returns whether anything was cleared.
+ *
+ * S1: only blocks inside the transaction's changed ranges are visited, so a keystroke costs
+ * O(changed blocks), not O(page).
+ */
+export function clearStaleBlockSources(transactions: readonly Transaction[], tr: Transaction): boolean {
+  const stale = new Set<number>();
+  for (const [from, to] of changedRanges(transactions)) {
+    // A pure deletion gives an empty range; widen by one so the enclosing block is visited.
+    const start = Math.max(0, from - 1);
+    const end = Math.min(tr.doc.content.size, to + 1);
+    if (end <= start) continue;
+    tr.doc.nodesBetween(start, end, (node, pos) => {
+      if (node.type.name !== "paragraph" && node.type.name !== "heading") return true;
+      if (typeof node.attrs.blockSource === "string" && node.attrs.blockSourceHash !== nodeFingerprint(node)) {
+        stale.add(pos);
+      }
+      return true;
+    });
+  }
+  for (const pos of stale) {
+    const node = tr.doc.nodeAt(pos);
+    if (!node) continue;
+    tr.setNodeMarkup(pos, undefined, { ...node.attrs, blockSource: null, blockSourceHash: null });
+  }
+  return stale.size > 0;
 }
 
 /**

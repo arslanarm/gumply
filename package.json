@@ -2,7 +2,7 @@
   "name": "gumply",
   "version": "1.1.0-rc.2",
   "private": true,
-  "description": "Gumply — Notion-simple notes with Obsidian-style links and graph view.",
+  "description": "Gumply \u2014 Notion-simple notes with Obsidian-style links and graph view.",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -36,7 +36,9 @@
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",
+    "@types/jsdom": "^30.0.0",
     "concurrently": "^9.1.2",
+    "jsdom": "^31.0.1",
     "typescript": "^5.7.3",
     "vite": "^6.4.6",
     "vitest": "^3.0.5"

@@ -119,6 +119,13 @@ export function lastParsedTableSources(): Array<string | null> {
 
 /** Marks a rendered top-level paragraph/heading with its slice index (#2e82b7a7). */
 export const BLOCK_SOURCE_ATTR = "data-md-source-id";
+/** L-E1: the block's source bytes, so they travel with the document (D37). */
+export const BLOCK_SOURCE_TEXT_ATTR = "data-md-source";
+/** L-E1: fingerprint of the block when its source was stored (set by the editor, not the parser). */
+export const BLOCK_SOURCE_HASH_ATTR = "data-md-source-hash";
+/** L-E1: the source of a GFM table, so it travels with the document (D37). */
+export const TABLE_SOURCE_ATTR = "data-md-table-source";
+export const TABLE_SOURCE_HASH_ATTR = "data-md-table-source-hash";
 
 /** A paragraph or heading whose exact source can be reused while its node is untouched. */
 export interface ParsedBlockSource {
