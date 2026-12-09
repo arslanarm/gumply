@@ -15,6 +15,8 @@ export function createVaultStoreSyncPort(store: VaultStore): SyncVaultPort {
     mkdir: (path) => store.syncMkdir(path),
     rmdir: (path) => store.syncRmdir(path),
     writeConflictCopy: (path, bytes) => store.syncWriteConflictCopy(path, bytes),
+    writeConflictCopyFromFile: (path, sourcePath) =>
+      store.syncWriteFromFile({ path, sourcePath, kind: "file", history: "none", client: "sync" }),
     writeConflictBackup: (path, kind, bytes, now) => store.syncWriteConflictBackup(path, kind, bytes, now),
   };
 }

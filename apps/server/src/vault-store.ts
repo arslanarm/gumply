@@ -1280,6 +1280,8 @@ class PageIndex extends Map<PageId, PageRecord> {
 
 export class VaultStore {
   readonly root: string;
+  /** E9b test hook: old bytes read by the write-from-file path (must stay 0 for attachments). */
+  syncReadOldBytes = 0;
 
   private readonly pages = new PageIndex();
   /** The conflict-copy map of one `pages.generation` (D43). */
@@ -8273,6 +8275,7 @@ export class VaultStore {
       const before = this.syncRecordAt(filePath);
       const historyExtOfBefore = before ? historyExt(before.kind) : undefined;
       const old = historyExtOfBefore ? await readFile(filePath).catch(() => null) : null;
+      this.syncReadOldBytes += old?.length ?? 0;
       const mode = input.history;
       if (mode !== "none" && before && old && mode !== "sync-new") {
         const ext = historyExtOfBefore;

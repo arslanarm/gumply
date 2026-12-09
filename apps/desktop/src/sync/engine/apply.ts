@@ -67,6 +67,8 @@ export interface SyncVaultPort {
   rmdir(path: string): Promise<void>;
   /** Write a conflict copy's bytes; it gets no History. */
   writeConflictCopy(path: string, bytes: Uint8Array): Promise<void>;
+  /** E9b: a large attachment's conflict copy, written from the staged temp. */
+  writeConflictCopyFromFile?(path: string, sourcePath: string): Promise<void>;
   /** `.gumply/conflicts/` with the store's existing naming, from the file's path. */
   writeConflictBackup(path: string, kind: FileKind, bytes: Uint8Array, now: Date): Promise<string>;
 }
@@ -156,6 +158,7 @@ async function conflictCopy(
   bytes: Uint8Array,
   deviceName: string,
   now: Date,
+  sourcePath?: string,
 ): Promise<ApplyResult> {
   const taken: string[] = [];
   let path = conflictCopyName(localPath, deviceName, now, taken);
@@ -163,7 +166,8 @@ async function conflictCopy(
     taken.push(path.slice(path.lastIndexOf("/") + 1));
     path = conflictCopyName(localPath, deviceName, now, taken);
   }
-  await vault.writeConflictCopy(path, bytes);
+  if (sourcePath && vault.writeConflictCopyFromFile) await vault.writeConflictCopyFromFile(path, sourcePath);
+  else await vault.writeConflictCopy(path, bytes);
   return { recordBase: true, conflictCopy: path };
 }
 
@@ -210,13 +214,13 @@ export async function applyDecision(
         const written = await writeIncoming(vault, inPlace(decision.remote.path), bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
         return backup ? { ...written, backup } : written;
       }
-      return conflictCopy(vault, input.local?.path ?? decision.remote.path, bytesOf(input.remoteBytes), device, now);
+      return conflictCopy(vault, input.local?.path ?? decision.remote.path, bytesOf(input.remoteBytes), device, now, input.remoteFilePath);
     }
 
     case "conflict-copy": {
       const local = input.local;
       if (!local) throw new Error("sync_apply_missing_local");
-      return conflictCopy(vault, local.path, bytesOf(input.remoteBytes), device, now);
+      return conflictCopy(vault, local.path, bytesOf(input.remoteBytes), device, now, input.remoteFilePath);
     }
 
     case "remote-wins-keep-local": {

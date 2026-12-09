@@ -650,6 +650,7 @@ describe("E7 two-device outcomes", () => {
     await writeFile(source, Buffer.alloc(size, 2));
     const storePeak = await measure(() => ffStore.syncWriteFromFile({ path: "big.bin", sourcePath: source, kind: "file", history: "sync-before", client: "A" }));
     expect(storePeak).toBeLessThan(bound);
+    expect(ffStore.syncReadOldBytes).toBe(0);
   });
 
   it("A-4 a tampered last frame or short body leaves the target untouched", { timeout: 120_000 }, async () => {
@@ -740,9 +741,10 @@ describe("E7 two-device outcomes", () => {
   });
 
   it("A-8 two devices change the same attachment; both versions survive", { timeout: 60_000 }, async () => {
-    const v0 = Buffer.alloc(2048, 1);
-    const va = Buffer.alloc(2048, 2);
-    const vb = Buffer.alloc(2048, 3);
+    const size = 9 * 1024 * 1024;
+    const v0 = Buffer.alloc(size, 1);
+    const va = Buffer.alloc(size, 2);
+    const vb = Buffer.alloc(size, 3);
     const a = await device("A", {});
     const b = await device("B", {});
     await writeFile(join(a.root, "doc.bin"), v0);
@@ -774,6 +776,10 @@ describe("E7 two-device outcomes", () => {
     for (const root of [a.root, b.root]) {
       const found = await collect(root);
       for (const hash of hashes) expect(found.has(hash)).toBe(true);
+      const names = (await readdir(root, { recursive: true })).filter((name) => name.includes("Gumply sync conflict"));
+      expect(names.length).toBeGreaterThan(0);
+      const copies = await Promise.all(names.map(async (name) => createHash("sha256").update(await readFile(join(root, name))).digest("hex")));
+      expect(copies.some((hash) => hashes.includes(hash))).toBe(true);
     }
   });
 
