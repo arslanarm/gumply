@@ -135,13 +135,41 @@ test('B2: heap at 10k notes stays under 400 MB with the graph closed', async ({ 
   const page = await context.newPage();
   await boot(page, '?engine-seed=10000');
 
-  const statuses = await page.evaluate(async () => {
+  // B2 latency: median and p95 in the Worker for search, backlinks and
+  // mentions (each lazy search/mentions scans every page, so this is the real
+  // cost). The first run of each is a warm-up and is dropped.
+  const raw = await page.evaluate(async () => {
     const engineFetch = (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch!;
-    const search = await engineFetch('/api/search?q=Page%2042&limit=20');
-    const backlinks = await engineFetch('/api/pages/Page%201/backlinks');
-    return { search: search.status, backlinks: backlinks.status };
+    async function timed(url: string, runs: number): Promise<{ times: number[]; status: number }> {
+      const times: number[] = [];
+      let status = 0;
+      for (let index = 0; index < runs; index += 1) {
+        const started = performance.now();
+        const response = await engineFetch(url);
+        status = response.status;
+        await response.text(); // include the body work
+        times.push(performance.now() - started);
+      }
+      return { times, status };
+    }
+    return {
+      search: await timed('/api/search?q=Page%2042&limit=20', 9),
+      backlinks: await timed('/api/pages/Page%201/backlinks', 9),
+      mentions: await timed('/api/pages/Page%201/mentions', 9),
+    };
   });
-  expect(statuses).toEqual({ search: 200, backlinks: 200 });
+  for (const value of Object.values(raw)) expect(value.status).toBe(200);
+
+  function stats(times: number[]): { median: number; p95: number } {
+    const sorted = [...times.slice(1)].sort((a, b) => a - b);
+    const median = sorted[Math.floor((sorted.length - 1) / 2)]!;
+    const p95 = sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)]!;
+    return { median: Math.round(median), p95: Math.round(p95) };
+  }
+  const latency = { search: stats(raw.search.times), backlinks: stats(raw.backlinks.times), mentions: stats(raw.mentions.times) };
+  test.info().annotations.push({ type: 'latency', description: JSON.stringify(latency) });
+  console.log('[B2 latency ms]', JSON.stringify(latency));
+  expect(latency.search.p95).toBeLessThanOrEqual(500);
 
   // `performance.memory` lags a little; take the largest of a few reads.
   const readMemory = () =>
