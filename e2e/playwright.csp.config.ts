@@ -44,6 +44,9 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  // The CSP build includes the same E2E-only auth override path the browser
+  // suite uses, so the test issuer can live at a same-origin path. Production
+  // builds leave the flag unset and drop that path (see auth-config.ts).
   webServer: {
     command: `npm run build -w @gumply/core && VITE_GUMPLY_WORKER=1 VITE_GUMPLY_E2E=1 npm run build -w @gumply/web && node scripts/serve-web-dist.mjs apps/web/dist ${PORT}`,
     cwd: repoRoot,
