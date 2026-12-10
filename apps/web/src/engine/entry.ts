@@ -27,6 +27,8 @@ interface InitMessage {
   fixture?: "small" | "realistic" | "media";
   /** `false` forces the eager index (B2's comparison). */
   lazyIndex?: boolean;
+  /** B4: arm the demo seed for the first list ("Try the demo vault"). */
+  demo?: boolean;
   /** `false` forces the IndexedDB fallback (B1-5). */
   opfs?: boolean;
 }
@@ -77,6 +79,7 @@ async function boot(message: InitMessage): Promise<EngineHandle> {
     seedNotes: message.seedNotes,
     fixture: message.fixture,
     lazyIndex: message.lazyIndex,
+    demo: message.demo,
     instanceId: `browser-${message.vaultId || "default"}-0001`,
   });
   post({ type: "ready", backend: engine.backendKind, timings: engine.timings, files: engine.files });

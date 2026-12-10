@@ -11,6 +11,8 @@
  * The factory is exported so a unit test can drive it with a fake Worker.
  */
 
+import { browserStartMode } from "../lib/browser-start.js";
+
 export interface WorkerInit {
   type: "init";
   vaultId: string;
@@ -55,7 +57,7 @@ export interface WorkerTransportOptions {
   enabled: boolean;
   /** Builds the Worker on first use (defaults to `new Worker(baseUrl + engine-worker.js)`). */
   createWorker?: () => WorkerLike;
-  init?: WorkerInit;
+  init?: WorkerInit | (() => WorkerInit);
   /** Expose diagnostics on `globalThis` (e2e only, `?engine-test-api=1`). */
   exposeTestState?: boolean;
 }
@@ -76,7 +78,8 @@ export class WorkerTransport {
     const worker = this.options.createWorker?.() ?? defaultWorker();
     worker.onmessage = (event: MessageEvent) => this.receive(event.data as WorkerReply);
     worker.onerror = () => this.failAll(new Error("engine worker failed"));
-    worker.postMessage(this.options.init ?? { type: "init", vaultId: "default" });
+    const init = this.options.init;
+    worker.postMessage(typeof init === "function" ? init() : (init ?? { type: "init", vaultId: "default" }));
     this.worker = worker;
     return worker;
   }
@@ -175,6 +178,7 @@ function initFromLocation(): WorkerInit {
     ...(params.get("engine-opfs") === "0" ? { opfs: false } : {}),
     ...(["realistic", "media"].includes(params.get("engine-fixture") ?? "") ? { fixture: params.get("engine-fixture") as "realistic" | "media" } : {}),
     ...(params.get("engine-index") === "lazy" ? { lazyIndex: true } : {}),
+    ...(params.get("engine-seed") ? {} : { demo: browserStartMode() === "demo" }),
   };
 }
 
@@ -184,7 +188,8 @@ const env = (import.meta as unknown as { env?: Record<string, string | undefined
 const testApi = urlParams().get("engine-test-api") === "1";
 const singleton = new WorkerTransport({
   enabled: env?.VITE_GUMPLY_WORKER === "1",
-  init: initFromLocation(),
+  // A thunk: evaluated when the Worker is created, after the first-visit choice.
+  init: initFromLocation,
   exposeTestState: testApi,
 });
 

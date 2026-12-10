@@ -1,0 +1,93 @@
+/**
+ * Browser build only (plan/web-app §3): the first-visit choice, persistence and
+ * the permanent note. Nothing here runs in the desktop or server-backed app.
+ *
+ * A fresh browser profile has no vault; the user picks **empty** or **demo**
+ * before the engine's first list. The choice is kept in localStorage and read
+ * by the Worker init at creation time, so "demo" arms the existing demo seed.
+ */
+
+const STARTED_KEY = "gumply:browser-started";
+const DEMO_KEY = "gumply:browser-demo";
+const PERSIST_KEY = "gumply:persist-result";
+const FIRST_SEEN_KEY = "gumply:first-seen";
+
+export type StartMode = "empty" | "demo";
+export type PersistResult = "granted" | "denied" | "unsupported";
+
+function storage(): Storage | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function browserStarted(): boolean {
+  return storage()?.getItem(STARTED_KEY) === "1";
+}
+
+/** The chosen start for this profile; empty until the first visit is answered. */
+export function browserStartMode(): StartMode {
+  return storage()?.getItem(DEMO_KEY) === "1" ? "demo" : "empty";
+}
+
+/** The vault's first-seen time (ms), set at the first-visit choice. */
+export function firstSeenAt(): number | null {
+  const value = Number(storage()?.getItem(FIRST_SEEN_KEY) ?? "");
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+export function storedPersistResult(): PersistResult | null {
+  const value = storage()?.getItem(PERSIST_KEY);
+  return value === "granted" || value === "denied" || value === "unsupported" ? value : null;
+}
+
+/** The warning key to show for a persist() result (the permanent note adds the rest). */
+export function persistMessageKey(result: PersistResult): "browser.persistGranted" | "browser.persistDenied" | "browser.persistUnsupported" {
+  if (result === "granted") return "browser.persistGranted";
+  if (result === "unsupported") return "browser.persistUnsupported";
+  return "browser.persistDenied";
+}
+
+/** Ask the browser to keep this origin's storage; never throws. */
+export async function requestPersistence(): Promise<PersistResult> {
+  const api = typeof navigator === "undefined" ? undefined : navigator.storage;
+  if (!api || typeof api.persist !== "function") return "unsupported";
+  try {
+    return (await api.persist()) ? "granted" : "denied";
+  } catch {
+    return "denied";
+  }
+}
+
+/** Record the first-visit choice, ask for persistence and remember its result. */
+export async function chooseBrowserStart(mode: StartMode): Promise<PersistResult> {
+  const store = storage();
+  store?.setItem(STARTED_KEY, "1");
+  store?.setItem(DEMO_KEY, mode === "demo" ? "1" : "0");
+  if (!store?.getItem(FIRST_SEEN_KEY)) store?.setItem(FIRST_SEEN_KEY, String(Date.now()));
+  const result = await requestPersistence();
+  store?.setItem(PERSIST_KEY, result);
+  return result;
+}
+
+export interface StorageEstimate {
+  used: number | null;
+  available: number | null;
+}
+
+/** Settings' used / available numbers from `navigator.storage.estimate()`. */
+export async function storageEstimate(): Promise<StorageEstimate> {
+  const api = typeof navigator === "undefined" ? undefined : navigator.storage;
+  if (!api || typeof api.estimate !== "function") return { used: null, available: null };
+  try {
+    const { usage, quota } = await api.estimate();
+    return {
+      used: typeof usage === "number" ? usage : null,
+      available: typeof quota === "number" && typeof usage === "number" ? quota - usage : typeof quota === "number" ? quota : null,
+    };
+  } catch {
+    return { used: null, available: null };
+  }
+}

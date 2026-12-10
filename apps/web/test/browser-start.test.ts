@@ -1,0 +1,102 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import en from "../src/i18n/en.json";
+import ru from "../src/i18n/ru.json";
+import {
+  browserStartMode,
+  browserStarted,
+  chooseBrowserStart,
+  firstSeenAt,
+  persistMessageKey,
+  requestPersistence,
+  storageEstimate,
+  storedPersistResult,
+} from "../src/lib/browser-start.js";
+import { REMINDER_AFTER_MS, shouldShowExportReminder } from "../src/lib/export-reminder.js";
+
+/** A Map-backed Storage, enough for the browser-start/reminder modules. */
+class MemoryStorage implements Storage {
+  private readonly map = new Map<string, string>();
+  get length(): number {
+    return this.map.size;
+  }
+  clear(): void {
+    this.map.clear();
+  }
+  getItem(key: string): string | null {
+    return this.map.get(key) ?? null;
+  }
+  key(index: number): string | null {
+    return [...this.map.keys()][index] ?? null;
+  }
+  removeItem(key: string): void {
+    this.map.delete(key);
+  }
+  setItem(key: string, value: string): void {
+    this.map.set(key, value);
+  }
+}
+
+beforeEach(() => {
+  vi.stubGlobal("localStorage", new MemoryStorage());
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("B4: first-visit choice and persistence", () => {
+  it("requestPersistence reports granted, denied and unsupported", async () => {
+    vi.stubGlobal("navigator", { storage: { persist: async () => true } });
+    expect(await requestPersistence()).toBe("granted");
+    vi.stubGlobal("navigator", { storage: { persist: async () => false } });
+    expect(await requestPersistence()).toBe("denied");
+    vi.stubGlobal("navigator", { storage: {} });
+    expect(await requestPersistence()).toBe("unsupported");
+  });
+
+  it("a refused persist() maps to the warning shown to the user", async () => {
+    vi.stubGlobal("navigator", { storage: { persist: async () => false } });
+    const result = await chooseBrowserStart("empty");
+    expect(result).toBe("denied");
+    expect(storedPersistResult()).toBe("denied");
+    expect(persistMessageKey(result)).toBe("browser.persistDenied");
+    // The warning is a real, non-empty string in both languages.
+    expect(en.browser.persistDenied.length).toBeGreaterThan(0);
+    expect(ru.browser.persistDenied.length).toBeGreaterThan(0);
+    expect(en.browser.storageNote).toContain("stored in this browser only");
+    expect(ru.browser.storageNote).toContain("только в этом браузере");
+  });
+
+  it("records the empty/demo choice and the first-seen time", async () => {
+    vi.stubGlobal("navigator", { storage: { persist: async () => true } });
+    expect(browserStarted()).toBe(false);
+    await chooseBrowserStart("demo");
+    expect(browserStarted()).toBe(true);
+    expect(browserStartMode()).toBe("demo");
+    expect(firstSeenAt()).toBeGreaterThan(0);
+  });
+
+  it("storageEstimate reports used and available bytes", async () => {
+    vi.stubGlobal("navigator", { storage: { estimate: async () => ({ usage: 1024, quota: 4096 }) } });
+    expect(await storageEstimate()).toEqual({ used: 1024, available: 3072 });
+  });
+});
+
+describe("B4: the 7-day export reminder", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = 10 * DAY;
+  const base = { now, firstSeen: now - 8 * DAY, lastExport: null, dismissed: false, synced: false };
+
+  it("appears after 7 days with no export", () => {
+    expect(REMINDER_AFTER_MS).toBe(7 * DAY);
+    expect(shouldShowExportReminder(base)).toBe(true);
+    expect(shouldShowExportReminder({ ...base, firstSeen: now - 6 * DAY })).toBe(false);
+  });
+
+  it("does not appear for a synced vault, after a recent export, or when dismissed", () => {
+    expect(shouldShowExportReminder({ ...base, synced: true })).toBe(false);
+    expect(shouldShowExportReminder({ ...base, lastExport: now - DAY })).toBe(false);
+    expect(shouldShowExportReminder({ ...base, dismissed: true })).toBe(false);
+    expect(shouldShowExportReminder({ ...base, firstSeen: null, lastExport: null })).toBe(false);
+  });
+});

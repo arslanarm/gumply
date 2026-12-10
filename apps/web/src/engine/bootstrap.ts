@@ -19,6 +19,8 @@ export interface BootOptions {
   fixture?: FixtureKind;
   /** B2: false forces the eager index (the measurement compares both). */
   lazyIndex?: boolean;
+  /** B4: arm the first-run demo seed when the user chose the demo vault. */
+  demo?: boolean;
   /** A stable id for the store's History/instance identity. */
   instanceId?: string;
 }
@@ -57,6 +59,8 @@ export async function bootEngine(options: BootOptions): Promise<EngineHandle> {
     // opt-in code (`?engine-index=lazy`) for a future memory-bound follow-up.
     lazyIndex: options.lazyIndex === true,
   });
+  // B4: "Try the demo vault" arms the existing demo seed for the first list.
+  if (options.demo) store.armDemo(() => undefined);
   // Background init, as the desktop/server start: answer before the link index
   // and warm-up finish, then warm search/mention caches in short slices so the
   // first search after opening is not the slow one.
