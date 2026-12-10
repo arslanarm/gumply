@@ -339,13 +339,15 @@ export async function moveHistoryDir(
 ): Promise<void> {
   const target = historyDir(root, to);
   if (source === target) return;
+  const line: HistoryMove = { event, from, id: to, at: now.toISOString() };
+  // The move happened even when this page has no history yet: record it before
+  // the early return below, so the moves feed still carries its graph pins.
+  onMove?.(line);
   if (existsSync(target)) await rename(target, `${target}~${stamp(now)}`);
   if (!existsSync(source)) return;
   await mkdir(join(root, HISTORY_DIR), { recursive: true });
   await rename(source, target);
-  const line: HistoryMove = { event, from, id: to, at: now.toISOString() };
   await appendFile(join(target, INDEX_FILE), `${JSON.stringify(line)}\n`);
-  onMove?.(line);
 }
 
 /**

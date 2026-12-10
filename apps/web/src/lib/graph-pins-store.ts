@@ -166,6 +166,11 @@ function writeCursor(vault: string, cursor: MovesCursor): void {
  * nothing. A rename seen while no graph view is open is written to storage; an
  * open view is told through `carryPins` and saves its own copy. Returns how
  * many moves ran.
+ *
+ * A `reset` (no cursor yet, a stale epoch, or a gap in the ring) sets the
+ * cursor to the server's `seq` and applies nothing: the first poll must take a
+ * baseline, never replay the ring onto ids that may since be reused. Keep that
+ * if the ring ever becomes persistent.
  */
 export function applyMovesFeed(feed: MovesFeedResponse, vault: string | null = startupVaultPath): number {
   if (vault === null) return 0;

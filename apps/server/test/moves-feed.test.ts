@@ -1,3 +1,5 @@
+import { rename } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { MAX_MOVES, MovesFeed } from "../src/moves-feed";
 import { cleanupVaults, createPage, createTestServer, jsonRequest } from "./helpers";
@@ -73,5 +75,57 @@ describe("GET /api/moves (#h6pzsd34)", () => {
 
     // A bad cursor is a clear 400.
     expect((await app.request("/api/moves?since=abc")).status).toBe(400);
+    // A stale epoch and a since past the newest are resets: no partial replay.
+    expect(await movesSince(app, 0, "another-run")).toMatchObject({ reset: true, moves: [] });
+    expect(await movesSince(app, baseline.seq + 10, baseline.epoch)).toMatchObject({ reset: true, moves: [] });
+  });
+
+  it("picks up an external on-disk rename through the watcher", async () => {
+    const { app, store, dir } = await createTestServer();
+    const page = await createPage(app, { title: "Outside", content: "Body" });
+    const from = page.id as string;
+    // Renamed by another app: same inode, so one rescan pairs it (as the watcher does).
+    await rename(join(dir, `${from}.md`), join(dir, "Outside renamed.md"));
+    await store.rescan();
+
+    const baseline = await baselineMoves(app);
+    const body = await movesSince(app, 0, baseline.epoch);
+    expect(body.reset).toBe(false);
+    expect(body.moves).toContainEqual(expect.objectContaining({ from, id: "Outside renamed" }));
+  });
+
+  it("carries a folder move's sub-pages (moveHistoryDir)", async () => {
+    const { app } = await createTestServer();
+    const garden = await createPage(app, { title: "Garden" });
+    const basil = await createPage(app, { title: "Basil", parentId: garden.id as string });
+    const target = await createPage(app, { title: "Target" });
+    const moved = await jsonRequest(app, "POST", `/api/pages/${encodeURIComponent(garden.id as string)}/move`, { parentId: target.id });
+    expect(moved.status).toBe(200);
+
+    const baseline = await baselineMoves(app);
+    const body = await movesSince(app, 0, baseline.epoch);
+    expect(body.moves).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ from: garden.id, id: `Target/${garden.id}` }),
+        expect.objectContaining({ from: basil.id, id: `Target/${basil.id}` }),
+      ]),
+    );
   });
 });
+
+interface MovesBody {
+  epoch: string;
+  seq: number;
+  reset: boolean;
+  moves: Array<{ seq: number; from: string; id: string; at: string }>;
+}
+
+async function baselineMoves(app: Parameters<typeof jsonRequest>[0]): Promise<MovesBody> {
+  return (await (await app.request("/api/moves")).json()) as MovesBody;
+}
+
+async function movesSince(app: Parameters<typeof jsonRequest>[0], since: number, epoch: string): Promise<MovesBody> {
+  const response = await app.request(`/api/moves?since=${since}&epoch=${encodeURIComponent(epoch)}`);
+  expect(response.status).toBe(200);
+  return (await response.json()) as MovesBody;
+}
