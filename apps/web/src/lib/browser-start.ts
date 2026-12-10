@@ -50,15 +50,19 @@ export function persistMessageKey(result: PersistResult): "browser.persistGrante
   return "browser.persistDenied";
 }
 
-/** Ask the browser to keep this origin's storage; never throws. */
+/**
+ * Ask the browser to keep this origin's storage; never throws and never hangs.
+ * Firefox can leave persist() pending (a prompt/gesture rule), so it is bounded.
+ */
 export async function requestPersistence(): Promise<PersistResult> {
   const api = typeof navigator === "undefined" ? undefined : navigator.storage;
   if (!api || typeof api.persist !== "function") return "unsupported";
-  try {
-    return (await api.persist()) ? "granted" : "denied";
-  } catch {
-    return "denied";
-  }
+  const answer = Promise.resolve()
+    .then(() => api.persist())
+    .then((granted) => (granted ? "granted" : "denied") as PersistResult)
+    .catch(() => "denied" as PersistResult);
+  const timeout = new Promise<PersistResult>((resolve) => setTimeout(() => resolve("unsupported"), 3000));
+  return Promise.race([answer, timeout]);
 }
 
 /** Record the first-visit choice, ask for persistence and remember its result. */
