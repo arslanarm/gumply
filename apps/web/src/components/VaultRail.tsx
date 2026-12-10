@@ -67,8 +67,12 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
       await action;
     } catch (failure) {
       const code = (failure as { code?: unknown }).code;
-      // A switch is already running: the rail is showing "Opening…", not an error.
-      if (code === "switching") return;
+      // A switch is already running (perhaps from the menu): show a generic
+      // "Opening…" and stay disabled until the window comes back on the new vault.
+      if (code === "switching") {
+        setSwitching("");
+        return;
+      }
       const key = typeof code === "string" ? ERROR_KEY[code] : undefined;
       setError(t((key ?? "vaultRail.errors.failed") as never));
     }
@@ -78,7 +82,8 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
     if (vault.current || switching) return;
     setError(null);
     setSwitching(vault.path);
-    void run(vaultRailCommand("vault.switch", { path: vault.path })).finally(() => setSwitching(null));
+    // Keep a generic "Opening…" set by a "switching" answer; clear our own once done.
+    void run(vaultRailCommand("vault.switch", { path: vault.path })).then(() => setSwitching((value) => (value === "" ? value : null)));
   };
 
   const move = (from: string, to: string) => {
@@ -192,9 +197,11 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
       <button type="button" className="vault-rail-hide" data-testid="vault-rail-hide" aria-label={t("vaultRail.hide")} title={t("vaultRail.hide")} onClick={onClose}>
         ‹
       </button>
-      {switching ? (
+      {switching !== null ? (
         <span className="vault-rail-opening" role="status" data-testid="vault-rail-opening">
-          {t("vaultRail.opening", { vault: vaults?.find((vault) => vault.path === switching)?.name ?? "" })}
+          {switching === ""
+            ? t("vaultRail.openingWait")
+            : t("vaultRail.opening", { vault: vaults?.find((vault) => vault.path === switching)?.name ?? "" })}
         </span>
       ) : null}
       {error ? (

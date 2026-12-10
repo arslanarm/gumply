@@ -525,11 +525,28 @@ const vaultSwitcher = new VaultSwitcher<RunningServer>({
     }
     await closing.close();
   },
+  // A server that arrives after its switch timed out was never shown: close it, no teardown.
+  discard: (late) => late.close(),
   log: (code) => logLine(code),
   // Save what the page still holds before switching (#3t6v62cb).
   beforeClose: async () => (await flushRenderer()) || (await confirmUnsaved("switchVaults")),
   opened: (opened, target) => onVaultOpened(opened, target),
 });
+
+/** #r4vx3dvp: a short translated reason for the failure dialog; the raw code stays in the log. */
+function switchFailureReasonKey(code: string): string {
+  switch (code.toUpperCase()) {
+    case "EPERM":
+    case "EACCES":
+      return "vault.reasonPermission";
+    case "ENOENT":
+      return "vault.reasonMissing";
+    case "TIMEOUT":
+      return "vault.reasonTimeout";
+    default:
+      return "vault.reasonGeneric";
+  }
+}
 
 async function openVault(path: string): Promise<void> {
   const target = resolve(path);
@@ -545,7 +562,8 @@ async function openVault(path: string): Promise<void> {
     await vaultSwitcher.request(target);
   } catch (error) {
     const failure = error as { code?: unknown; restored?: unknown };
-    const reason = typeof failure.code === "string" ? failure.code : "unknown";
+    const code = typeof failure.code === "string" ? failure.code : "unknown";
+    const reason = tr(switchFailureReasonKey(code));
     await dialog.showMessageBox({ type: "warning", message: tr("vault.openFailed", { vault: vaultRailName(target), reason }) });
     // The previous vault is back and the window was reloaded: nothing more to do.
     if (failure.restored === true) return;

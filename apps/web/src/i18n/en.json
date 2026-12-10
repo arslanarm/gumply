@@ -1410,7 +1410,11 @@
       "welcomeCreate": "Create a new vault…",
       "welcomeQuit": "Quit",
       "missing": "That folder doesn't exist anymore.",
-      "openFailed": "Couldn't open “{{vault}}”: {{reason}}"
+      "openFailed": "Couldn't open “{{vault}}”: {{reason}}",
+      "reasonPermission": "Gumply isn't allowed to read that folder.",
+      "reasonMissing": "That folder no longer exists.",
+      "reasonTimeout": "Opening took too long.",
+      "reasonGeneric": "Something went wrong."
     },
     "unsaved": {
       "switchVaults": "Switch vaults anyway",
@@ -2554,6 +2558,7 @@
     "remove": "Remove from list",
     "hide": "Hide vault rail",
     "opening": "Opening {{vault}}…",
+    "openingWait": "Opening…",
     "failed": "Couldn't switch vaults.",
     "errors": {
       "unknownVault": "That vault is no longer in the list.",
