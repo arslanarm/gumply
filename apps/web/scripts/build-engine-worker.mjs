@@ -56,6 +56,9 @@ const nodeShimPlugin = {
 };
 
 const smoke = process.argv.includes("--smoke");
+// Shipped builds (`prebuild`, the desktop app) carry no source map and no
+// `sourceMappingURL`: the installer inspection refuses them. Dev keeps maps.
+const devMaps = process.env.npm_lifecycle_event === "predev";
 const outfile = smoke ? resolve(repoRoot, "node_modules", ".cache", "gumply-engine-smoke.cjs") : resolve(webRoot, "public", "engine-worker.js");
 
 await build({
@@ -65,7 +68,7 @@ await build({
   format: smoke ? "cjs" : "iife",
   platform: smoke ? "node" : "browser",
   target: smoke ? ["node20"] : ["es2020"],
-  sourcemap: !smoke,
+  sourcemap: !smoke && devMaps,
   logLevel: "info",
   inject: [resolve(engine, "shims", smoke ? "inject-buffer.js" : "inject-globals.js")],
   plugins: [nodeShimPlugin],
