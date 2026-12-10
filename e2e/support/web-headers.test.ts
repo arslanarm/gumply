@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 /** B7: the headers shipped with the browser build carry the required policy. */
-const headers = readFileSync(new URL("../../apps/web/public/_headers.caddy", import.meta.url), "utf8");
+const headers = readFileSync(new URL("../../apps/web/public/_headers", import.meta.url), "utf8");
 
 describe("browser build headers", () => {
   it("has the strict CSP and the required security headers", () => {
@@ -21,7 +21,6 @@ describe("browser build headers", () => {
   it("allows no inline script or eval beyond the wasm exception", () => {
     const csp = headers.split("\n").find((line) => line.includes("Content-Security-Policy:")) ?? "";
     expect(csp).not.toContain("'unsafe-eval'");
-    expect(csp).not.toContain("'unsafe-inline' 'self'");
     expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
   });
 });

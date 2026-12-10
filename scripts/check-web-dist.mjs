@@ -20,11 +20,11 @@ const must = (file) => {
 
 must("index.html");
 must("engine-worker.js");
-must("_headers.caddy");
+must("_headers");
 must("theme-boot.js");
 
-const headers = readFileSync(join(dist, "_headers.caddy"), "utf8");
-if (!/Content-Security-Policy:\s*default-src 'self'/.test(headers)) fail("_headers.caddy has no default-src 'self' CSP");
+const headers = readFileSync(join(dist, "_headers"), "utf8");
+if (!/Content-Security-Policy:\s*default-src 'self'/.test(headers)) fail("_headers has no default-src 'self' CSP");
 
 function walk(dir) {
   const out = [];

@@ -41,10 +41,19 @@ test('the built app boots, saves, and renders KaTeX/Mermaid with zero CSP violat
   await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 60_000 });
   expect(await page.getByTestId('editor-content').innerText()).toContain(marker);
 
-  // Mermaid renders too.
+  // Mermaid renders too: wait for a real diagram node, not the code-block bar's
+  // chevron (an <svg> icon that exists before the lazy Mermaid chunk loads).
   await page.goto(`/${SEED}#/Diagram`, { waitUntil: 'load' });
   await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 60_000 });
-  await page.locator('[data-testid="editor-content"] svg').first().waitFor({ state: 'attached', timeout: 30_000 });
+  await page.locator('[data-testid="mermaid-diagram"] svg g.node').first().waitFor({ state: 'attached', timeout: 30_000 });
+
+  // worker-src lets the file Service Worker in: it must be registered and
+  // controlling the page under the CSP.
+  const controlled = await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    return Boolean(navigator.serviceWorker.controller);
+  });
+  expect(controlled).toBe(true);
 
   // The index carries the shipped policy.
   const response = await context.request.get('/');

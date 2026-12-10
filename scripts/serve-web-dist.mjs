@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Serve the built browser app (`apps/web/dist`) with the headers shipped in
- * `dist/_headers.caddy`, for the B7 CSP smoke test and for a local look at the
+ * `dist/_headers`, for the B7 CSP smoke test and for a local look at the
  * static build. Not the owner's deployment: Caddy applies the same file there.
  *
  *   node scripts/serve-web-dist.mjs apps/web/dist 5491
@@ -34,7 +34,7 @@ const TYPES = {
 };
 
 async function headers() {
-  const file = join(root, "_headers.caddy");
+  const file = join(root, "_headers");
   if (!existsSync(file)) return {};
   const out = {};
   for (const line of (await readFile(file, "utf8")).split("\n")) {
@@ -58,11 +58,14 @@ const server = createServer(async (req, res) => {
     let file = target;
     if (!existsSync(file) || file === root) file = join(root, "index.html");
     const body = await readFile(file);
-    const isIndex = file === join(root, "index.html");
+    // Only content-addressed assets are immutable; index.html, the Workers and
+    // theme-boot.js must revalidate so an upgrade never mixes an old engine
+    // with a new UI (same rule as the Caddy doc).
+    const immutable = pathname.startsWith("/assets/");
     res.writeHead(200, {
       ...common,
       "content-type": TYPES[extname(file)] ?? "application/octet-stream",
-      "cache-control": isIndex ? "no-cache" : "public, max-age=31536000, immutable",
+      "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
     });
     res.end(body);
   } catch {

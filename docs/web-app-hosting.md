@@ -8,7 +8,7 @@ deploys it, agents never touch `/srv` or Docker.
 ## What is in the artifact
 
 - `index.html`, hashed `assets/`, `engine-worker.js`, `theme-boot.js`;
-- `_headers.caddy` — the headers the build needs (below).
+- `_headers` — the headers the build needs (below).
 - It does **not** contain the e2e-only sync test Worker or the test fetch hook;
   `scripts/check-web-dist.mjs` fails the build if they appear.
 
@@ -20,23 +20,41 @@ deploys it, agents never touch `/srv` or Docker.
 2. Point Caddy at that directory. `gumply.plony.kz` is one origin with path
    routing: `/api/*`, `/healthz` and `/readyz` go to `sync-api`; everything else
    is the static app, with `index.html` as the SPA fallback.
-3. Apply the headers from `_headers.caddy` (it is a small `Name: value` list, not
+3. Apply the headers from `_headers` (it is a small `Name: value` list, not
    native Caddy syntax). Equivalent Caddy:
 
    ```caddy
-   # hashed assets: immutable; index.html: revalidate
-   @hashed path /assets/*
-   header @hashed Cache-Control "public, max-age=31536000, immutable"
-   header /index.html Cache-Control "no-cache"
+   gumply.plony.kz {
+     handle /api/* {
+       reverse_proxy 127.0.0.1:8877   # the sync-api port
+     }
+     handle /healthz {
+       reverse_proxy 127.0.0.1:8877
+     }
+     handle /readyz {
+       reverse_proxy 127.0.0.1:8877
+     }
+     handle {
+       root * /path/to/current
 
-   header {
-     Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://auth.gumply.plony.kz; media-src 'self' blob:; worker-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self' https://auth.gumply.plony.kz; frame-ancestors 'none'; manifest-src 'self'"
-     Cross-Origin-Opener-Policy "same-origin"
-     Referrer-Policy "no-referrer"
-     Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=(), interest-cohort=()"
+       header {
+         Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://auth.gumply.plony.kz; media-src 'self' blob:; worker-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self' https://auth.gumply.plony.kz; frame-ancestors 'none'; manifest-src 'self'"
+         Cross-Origin-Opener-Policy "same-origin"
+         Referrer-Policy "no-referrer"
+         Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
+       }
+
+       # Only content-addressed assets are immutable; index.html, the Workers and
+       # theme-boot.js must revalidate (a stale engine-worker.js after an upgrade
+       # would run an old engine under a new UI).
+       header Cache-Control "no-cache"
+       @immutable path /assets/*
+       header @immutable Cache-Control "public, max-age=31536000, immutable"
+
+       try_files {path} /index.html
+       file_server
+     }
    }
-
-   try_files {path} /index.html
    ```
 
 Why each CSP source:
