@@ -2283,6 +2283,11 @@
     "failed": "The diagram couldn't be shown.",
     "error": "Can't draw this diagram"
   },
+  "live": {
+    "withOne": "Live with {{name}}",
+    "anotherDevice": "another device",
+    "withMore": "Live with {{name}} and {{count}} more"
+  },
   "history": {
     "menuItem": "History…",
     "command": "Show page history",

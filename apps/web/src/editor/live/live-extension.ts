@@ -17,6 +17,7 @@ import * as Y from "yjs";
 import { defaultCursorBuilder, prosemirrorToYDoc, yCursorPlugin, ySyncPlugin, yUndoPlugin, ySyncPluginKey, yCursorPluginKey, yUndoPluginKey } from "y-prosemirror";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import { syncBridge, syncCommand, type SyncEvent } from "../../lib/sync-bridge.js";
+import { learnAwarenessPeers, rememberPeers, type LivePeer } from "./live-presence-core.js";
 
 const REMOTE = Symbol("live-remote");
 
@@ -55,6 +56,8 @@ export interface LiveEvent {
   event: "joined" | "reset" | "update" | "awareness" | "peer" | "ended" | "closed" | "error";
   update?: string;
   awareness?: string;
+  /** For `event:"peer"`: whether that device joined or left. */
+  peer?: "joined" | "left";
   device?: string;
   deviceName?: string;
   seq?: number;
@@ -96,13 +99,23 @@ export function windowLiveBridge(): LiveBridge | null {
     subscribe(sessionId, path, listener) {
       return bridge.onState((next: SyncEvent) => {
         if (!next || typeof next !== "object") return;
-        const event = next as { kind?: string; sessionId?: unknown; filePath?: unknown; path?: unknown; event?: unknown; update?: unknown; awareness?: unknown; device?: unknown; deviceName?: unknown; seq?: unknown; code?: unknown; reason?: unknown };
+        const event = next as { kind?: string; sessionId?: unknown; filePath?: unknown; path?: unknown; event?: unknown; peer?: unknown; peerEvent?: unknown; subevent?: unknown; state?: unknown; update?: unknown; awareness?: unknown; device?: unknown; deviceName?: unknown; seq?: unknown; code?: unknown; reason?: unknown };
         if (event.kind !== "live" || typeof event.event !== "string") return;
         const sameSession = event.sessionId === sessionId;
         const samePath = event.filePath === path || event.path === path;
         if (!sameSession && !samePath) return;
+        let name = event.event;
+        let peer: "joined" | "left" | undefined;
+        if (name === "peer.joined" || name === "peer.left") {
+          peer = name === "peer.joined" ? "joined" : "left";
+          name = "peer";
+        } else if (name === "peer") {
+          const sub = event.peerEvent ?? event.peer ?? event.subevent ?? event.state;
+          peer = sub === "joined" || sub === "left" ? sub : undefined;
+        }
         listener({
-          event: event.event as LiveEvent["event"],
+          event: name as LiveEvent["event"],
+          ...(peer ? { peer } : {}),
           ...(typeof event.update === "string" ? { update: event.update } : {}),
           ...(typeof event.awareness === "string" ? { awareness: event.awareness } : {}),
           ...(typeof event.device === "string" ? { device: event.device } : {}),
@@ -150,6 +163,15 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let sessionEnded = false;
       let sentSv: Uint8Array = Y.encodeStateVector(new Y.Doc());
       const peerNames = new Map<number, string>();
+      const peerColors = new Map<number, string>();
+      const peers = new Map<string, LivePeer>();
+      const emitPresence = () => {
+        const list = [...peers.values()];
+        rememberPeers(options.pageId, list);
+        window.dispatchEvent(new CustomEvent("gumply:live-peers", {
+          detail: { pageId: options.pageId, peers: list },
+        }));
+      };
       const state = () => options.onState?.({ sessionId, joined });
 
       const markSent = () => { if (doc) sentSv = Y.encodeStateVector(doc); };
@@ -169,7 +191,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         awareness = null;
         doc?.destroy();
         doc = null;
-        peerNames.clear();
+        // peerNames/peerColors survive a reset: carets keep their label/colour.
       };
 
       const bind = (seed: Uint8Array | null) => {
@@ -192,7 +214,11 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           void bridge.awareness(options.path, bytesBase64(encodeAwarenessUpdate(awareness, [...added, ...updated, ...removed])));
         });
         const cursorBuilder = (user: { name: string; color: string }, clientId: number) =>
-          defaultCursorBuilder({ ...user, name: peerNames.get(clientId) ?? user?.name ?? "Gumply" });
+          defaultCursorBuilder({
+            ...user,
+            name: peerNames.get(clientId) ?? user?.name ?? "Gumply",
+            color: peerColors.get(clientId) ?? user?.color ?? "#5B8DEF",
+          });
         const undoManager = new Y.UndoManager(doc.getXmlFragment("prosemirror"), {
           trackedOrigins: new Set([ySyncPluginKey]),
         });
@@ -243,7 +269,18 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           // vector, or the joined delta would skip our unsent local structs.
           return;
         }
-        if (event.event === "awareness" && event.awareness) {
+        if (event.event === "awareness") {
+          // The decrypted deviceName is the authoritative presence label.
+          if (event.device && event.deviceName && peers.has(event.device)) {
+            // Membership comes only from `peer`; awareness only renames a device
+            // that is still here (a late awareness from a gone client is ignored).
+            const current = peers.get(event.device)!;
+            if (current.name !== event.deviceName) {
+              peers.set(event.device, { id: event.device, name: event.deviceName });
+              emitPresence();
+            }
+          }
+          if (!event.awareness) return;
           const bytes = base64Bytes(event.awareness);
           if (!awareness) {
             // No binding yet: there is nothing to apply this to.
@@ -252,16 +289,25 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           const before = new Set(awareness.getStates().keys());
           applyAwarenessUpdate(awareness, bytes, REMOTE);
           if (event.deviceName) {
-            for (const [id, clientState] of awareness.getStates()) {
-              if (!before.has(id)) peerNames.set(id, event.deviceName);
-              else if (clientState && (clientState as { user?: unknown }).user) peerNames.set(id, peerNames.get(id) ?? event.deviceName);
-            }
+            learnAwarenessPeers(before, awareness.getStates().keys(), event.deviceName, event.device ?? event.deviceName, peerNames, peerColors);
           }
           return;
         }
+        if (event.event === "peer") {
+          if (event.peer !== "joined" && event.peer !== "left") return;
+          const id = event.device ?? event.deviceName ?? "peer";
+          if (event.peer === "left") peers.delete(id);
+          else peers.set(id, { id, name: event.deviceName ?? "" });
+          emitPresence();
+          return;
+        }
         if (event.event === "closed" || event.event === "error" || event.event === "ended") {
-          // Never leave the page frozen if a bind session ends before reset.
+          // Never leave the page frozen or say "Live with …" after it ended.
           if (wasEditable) editor.setEditable(true);
+          if (peers.size > 0) {
+            peers.clear();
+            emitPresence();
+          }
         }
       };
 
@@ -300,7 +346,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
               unsubscribe = null;
               if (opened) void bridge.close(options.path);
               opened = false;
-              editor.view.dom.dispatchEvent(new CustomEvent("gumply:live-unavailable", { bubbles: true, detail: { pageId: options.pageId } }));
+              emitPresence();
+              window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: options.pageId } }));
             }, 15_000);
           }
           state();
@@ -317,6 +364,10 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         unsubscribe?.();
         if (opened) void bridge.close(options.path);
         if (doc || awareness) unbind();
+        peers.clear();
+        peerNames.clear();
+        peerColors.clear();
+        emitPresence();
         sessionId = null;
         opened = false;
         joined = false;
