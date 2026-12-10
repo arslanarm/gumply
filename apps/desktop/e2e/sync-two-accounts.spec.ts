@@ -341,9 +341,9 @@ test('U-E2E-2: setup, share by email, same words, accept, link, edit both ways, 
   // Accept opens the link chooser/preview itself.
   await continueAcceptedPreview(b.window);
   await closeSync(b.window);
-  const afterLink = await titles(b.window);
-  expect(afterLink).toContain('From A');
-  expect(afterLink).toEqual(await titles(a.window));
+  const aTitles = await titles(a.window);
+  await expect.poll(() => titles(b.window), { timeout: 60_000 }).toEqual(aTitles);
+  expect(aTitles).toContain('From A');
 
   // Refresh A's member cache (names for History) after B accepted.
   await closeSync(a.window);

@@ -458,7 +458,10 @@ export class SyncAuth {
           codeChallenge: pkce.challenge,
           ...(this.resource ? { resource: this.resource } : {}),
         });
-        if (cancelled) return this.status();
+        if (cancelled) {
+          this.log("sign_in_superseded");
+          return this.status();
+        }
         await this.openExternal(authorizeUrl);
 
         const callback = await withTimeout(Promise.race([loopback.waitForCallback(), superseded]), this.callbackTimeoutMs);
