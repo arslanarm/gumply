@@ -11,6 +11,7 @@ import { Editor } from "./Editor.js";
 import { Icon } from "./Icon.js";
 import { LineDiffView } from "./LineDiffView.js";
 import { hideManagedKeyChanges } from "../lib/history-diff.js";
+import { historySourceLabel } from "../lib/history-source-label.js";
 import { useModal } from "../lib/modal.js";
 
 /**
@@ -52,10 +53,7 @@ export function versionTime(iso: string, now = Date.now()): string {
 
 function useHistorySourceLabel() {
   const t = useT();
-  return (item: HistoryItem): string => {
-    if (item.source === "mcp") return item.client ? t("history.source.mcp", { client: item.client }) : t("history.source.mcpUnnamed");
-    return t(`history.source.${item.source}` as const);
-  };
+  return (item: HistoryItem): string => historySourceLabel(item, t);
 }
 
 export function HistoryDialog({ target, pages, onClose, onRestored, reconnectKey = 0, ownVersion }: HistoryDialogProps) {

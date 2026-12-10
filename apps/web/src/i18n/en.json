@@ -2316,7 +2316,11 @@
       "mcp": "AI app ({{client}})",
       "mcpUnnamed": "AI app",
       "import": "Notion import",
-      "restore": "Before restore"
+      "restore": "Before restore",
+      "sync": "Sync",
+      "syncFrom": "From {{client}}",
+      "syncMerge": "Merged with {{client}}",
+      "beforeSync": "Before sync"
     },
     "reason": {
       "session": "End of editing",

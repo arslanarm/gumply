@@ -4,7 +4,7 @@ import { removeScratch } from './support/teardown';
  * the open test server and the issuer double. Run via `npm run desktop:test`.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
@@ -277,6 +277,26 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
     }, editId);
     return page.includes("edited on A");
   }, { timeout: 120_000 }).toBe(true);
+
+  // #9cdwggcy: B's History names the device the pulled version came from (A's name, which
+  // main.ts takes from the host name; both instances run on this machine).
+  const pulledId = await b.window.evaluate(async () => {
+    const pages = (await (await fetch("/api/pages")).json()) as Array<{ id: string; title: string }>;
+    return pages.find((item) => item.title.startsWith("Edited page"))?.id ?? "";
+  });
+  expect(pulledId).not.toBe("");
+  const aDeviceName = hostname().trim().slice(0, 100) || "This device";
+  if (!(await b.window.getByTestId(`page-item-${pulledId}`).isVisible())) await b.window.getByTestId("sidebar-toggle").click();
+  await b.window.getByTestId(`page-item-${pulledId}`).hover();
+  await b.window.getByTestId(`page-menu-button-${pulledId}`).click();
+  await b.window.getByTestId(`page-history-${pulledId}`).click();
+  const history = b.window.getByTestId("history-dialog");
+  await expect(history).toBeVisible();
+  await expect(history.locator('[data-testid="history-item"][data-source="sync"]').filter({ hasText: `From ${aDeviceName}` }).first()).toBeVisible();
+  await expect(history).not.toContainText("history.source");
+  await b.window.keyboard.press("Escape");
+  await expect(history).toBeHidden();
+
   await createPages(a.window, 60, "Brake page");
   await expect.poll(async () => {
     const pages = await titles(b.window, "/api/pages");
