@@ -127,8 +127,9 @@ test.describe('B1: the engine in a Worker', () => {
  * B2 measurement: the Worker's own heap and request latency at 10k notes from
  * the **realistic** fixture (median ~2–3 KB notes, a 5% 20–50 KB tail), with
  * the graph closed. Heap counts the V8 heap plus ArrayBuffer backing stores
- * (the vault bytes live off-heap). Lazy vs eager are measured on the same
- * vault. Chromium only (CDP on the worker target).
+ * (the vault bytes live off-heap). The default (eager) is asserted against the
+ * budget; the opt-in lazy index is measured on the same vault and reported for
+ * information. Chromium only (CDP on the worker target).
  */
 test('B2: heap and latency at 10k realistic notes (lazy vs eager)', async ({ browser, browserName }) => {
   test.skip(browserName !== 'chromium', 'the worker-heap CDP measurement needs Chromium');
@@ -207,12 +208,13 @@ test('B2: heap and latency at 10k realistic notes (lazy vs eager)', async ({ bro
     return { latency, heapUsed, heapBacking };
   }
 
+  // Default browser build = eager index (the B2 ruling): this is the asserted one.
   await boot(page, '?engine-seed=10000&engine-fixture=realistic&engine-test-api=1');
-  const lazy = await measure();
-
-  // Same vault, eager index: no engine-seed, so it opens the seeded vault.
-  await boot(page, '?engine-fixture=realistic&engine-test-api=1&engine-index=eager');
   const eager = await measure();
+
+  // Same vault, opt-in lazy index: reported as an info line, not asserted.
+  await boot(page, '?engine-fixture=realistic&engine-test-api=1&engine-index=lazy');
+  const lazy = await measure();
 
   const summary = (name: string, result: Awaited<ReturnType<typeof measure>>) => ({
     index: name,
@@ -226,9 +228,9 @@ test('B2: heap and latency at 10k realistic notes (lazy vs eager)', async ({ bro
   test.info().annotations.push({ type: 'b2', description: JSON.stringify(report) });
   console.log('[B2]', JSON.stringify(report));
 
-  const lazyTotal = lazy.heapUsed + lazy.heapBacking;
-  expect(lazyTotal).toBeLessThan(400 * 1024 * 1024);
-  expect(lazy.latency.search.p95).toBeLessThanOrEqual(500);
+  const eagerTotal = eager.heapUsed + eager.heapBacking;
+  expect(eagerTotal).toBeLessThan(400 * 1024 * 1024);
+  expect(eager.latency.search.p95).toBeLessThanOrEqual(500);
 
   await cdp.detach();
   await context.close();

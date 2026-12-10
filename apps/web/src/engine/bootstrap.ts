@@ -51,10 +51,10 @@ export async function bootEngine(options: BootOptions): Promise<EngineHandle> {
 
   const store = new VaultStore(ROOT, {
     instanceId: options.instanceId ?? `browser-${options.backend.kind}-0001`,
-    // B2: the browser engine builds search/mention text on demand instead of
-    // warming every page at boot, so a 10k vault's index stays off the heap.
-    // `lazyIndex: false` is the measurement's eager control.
-    lazyIndex: options.lazyIndex !== false,
+    // B2 ruling: the browser default is the eager index (fast; ~220 MB on a
+    // realistic 10k vault, under the 400 MB budget). Lazy is kept as tested,
+    // opt-in code (`?engine-index=lazy`) for a future memory-bound follow-up.
+    lazyIndex: options.lazyIndex === true,
   });
   await store.init();
   const afterIndex = performance.now();

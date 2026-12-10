@@ -168,7 +168,7 @@ function initFromLocation(): WorkerInit {
     ...(Number.isInteger(seed) && seed > 0 ? { seedNotes: seed } : {}),
     ...(params.get("engine-opfs") === "0" ? { opfs: false } : {}),
     ...(params.get("engine-fixture") === "realistic" ? { fixture: "realistic" as const } : {}),
-    ...(params.get("engine-index") === "eager" ? { lazyIndex: false } : {}),
+    ...(params.get("engine-index") === "lazy" ? { lazyIndex: true } : {}),
   };
 }
 
