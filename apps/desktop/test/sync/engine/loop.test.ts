@@ -1488,4 +1488,30 @@ describe("H2: read-only members", () => {
     expect(await copies()).toHaveLength(1);
     expect(copied.applied).toBeGreaterThan(0);
   });
+
+  it("H2-3/H2-6 read edits wait; switching to edit uploads them", { timeout: 60_000 }, async () => {
+    const files = { "Plan.md": "one\n" };
+    const a = await device("A", files);
+    const b = await device("B", files, undefined, { role: "read" });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(b.root, "Plan.md"), "kept local\n");
+    expect((await b.sync.run()).notSynced).toContain("Plan.md");
+    // The owner granted edit: the next round is edit and uploads.
+    const edited = await b.restart({ role: "edit" }).run();
+    expect(edited.notSynced ?? []).toHaveLength(0);
+    await a.sync.run();
+    expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe("kept local\n");
+  });
+
+  it("H2-9 the round outcome carries paths, never key or wrapping bytes", async () => {
+    const b = await device("B", { "Plan.md": "one\n" }, undefined, { role: "read" });
+    await b.sync.run();
+    await writeFile(join(b.root, "Plan.md"), "local\n");
+    const out = await b.sync.run();
+    const serialised = JSON.stringify(out);
+    expect(out.notSynced).toContain("Plan.md");
+    expect(serialised).not.toContain(Buffer.from(vaultKey).toString("base64"));
+    expect(serialised).not.toMatch(/privateKey|wrapping|pkcs8/i);
+  });
 });

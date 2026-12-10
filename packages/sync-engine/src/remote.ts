@@ -33,6 +33,8 @@ export interface MemberView {
   role: VaultRole;
   state: "pending" | "active";
   email?: string | null;
+  /** H2: the pending invite's id, so the owner can revoke it. */
+  inviteId?: string | null;
 }
 
 export interface Remote {
@@ -215,6 +217,7 @@ export function createHttpRemote(deps: SyncApiDeps): Remote {
         role: row.role === "owner" ? "owner" as const : row.role === "read" ? "read" as const : "edit" as const,
         state: row.state === "pending" ? "pending" as const : "active" as const,
         email: typeof row.email === "string" ? row.email : null,
+        ...(typeof row.inviteId === "string" ? { inviteId: row.inviteId } : {}),
       }));
     },
 
