@@ -64,4 +64,6 @@ export interface SyncLinkState {
   failure?: string;
 }
 
-export type SyncEvent = SyncState | SyncVaultState | SyncLinkState;
+import type { LiveBridgeEvent } from "./live-bridge.js";
+
+export type SyncEvent = SyncState | SyncVaultState | SyncLinkState | LiveBridgeEvent;

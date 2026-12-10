@@ -79,6 +79,8 @@ export interface LoopParams {
   maxCommitBytes?: number;
   /** U1: upload commit parts done / total. */
   onProgress?: (done: number, total: number) => void;
+  /** L-W1-6: paths a live session holds; the round leaves them alone entirely. */
+  excludePaths?: () => ReadonlySet<string>;
   /** When set, a successful round clears this binding's pending flag. */
   syncDir?: string;
   bindingId?: string;
@@ -872,9 +874,16 @@ export class VaultSync {
 
     const remoteBytesFor = (entry: ManifestEntry) => readBlob(params.remote, params.vaultId, entry, params.keysByEpoch);
 
+    const excludedPaths = params.excludePaths?.() ?? new Set<string>();
     for (const [id, actions] of decisions) {
       const row = rowById.get(id);
       const local = localById.get(id);
+      // L-W1-6: the live page is written by the session's autosave and committed at its end;
+      // a round must neither upload nor overwrite it while a session holds it.
+      if (excludedPaths.size > 0) {
+        const path = local?.file.path ?? row?.path;
+        if (path && excludedPaths.has(path)) continue;
+      }
       let localBytes = local?.file.bytes;
       const bytesNow = async (): Promise<Uint8Array | undefined> => {
         if (!local) return undefined;

@@ -9,8 +9,9 @@ import type { SyncSetup } from "./setup.js";
 import type { SyncEngineHost } from "./engine-host.js";
 import type { SyncState } from "./types.js";
 import type { ShareController } from "./share.js";
+import type { LiveBridge } from "./live-bridge.js";
 
-export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void }): Record<string, SyncCommandHandler> {
+export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void; live?: () => LiveBridge | null; liveFileId?: (path: string) => Promise<string | null>; liveReadOnly?: () => Promise<boolean> | boolean; liveEnabled?: () => boolean }): Record<string, SyncCommandHandler> {
   const state = async () => {
     const next = await deps.setup.state();
     deps.publish(next);
@@ -33,7 +34,50 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
     return deps.share();
   };
 
+  const liveOrThrow = (): LiveBridge => {
+    const live = deps.live?.() ?? null;
+    if (!live) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
+    return live;
+  };
+
   return {
+    "sync.live.open": async (args) => {
+      // Safety switch: live editing is off until L-E2E passes; every page syncs normally.
+      // Fail closed: a caller that doesn't wire the switch gets live editing off.
+      if (!(deps.liveEnabled?.() ?? false)) throw Object.assign(new Error("not_live"), { code: "not_live" });
+      const live = liveOrThrow();
+      const path = String((args as { path: string }).path);
+      const fileId = (await deps.liveFileId?.(path)) ?? null;
+      if (!fileId) throw Object.assign(new Error("not_live"), { code: "not_live" });
+      // Fail closed: an unknown, missing or erroring role is treated as read-only (never seeds).
+      let readOnly = true;
+      if (deps.liveReadOnly) {
+        try {
+          readOnly = await deps.liveReadOnly();
+        } catch {
+          readOnly = true;
+        }
+      }
+      return live.open({ path, fileId, readOnly });
+    },
+    "sync.live.update": (args) => {
+      const { path, bytes } = args as { path: string; bytes: string };
+      liveOrThrow().update(path, bytes);
+      return { ok: true };
+    },
+    "sync.live.awareness": (args) => {
+      const { path, bytes } = args as { path: string; bytes: string };
+      liveOrThrow().awareness(path, bytes);
+      return { ok: true };
+    },
+    "sync.live.close": (args) => {
+      liveOrThrow().close((args as { path: string }).path);
+      return { ok: true };
+    },
+    "sync.live.end": async (args) => {
+      await liveOrThrow().end((args as { path: string }).path);
+      return { ok: true };
+    },
     "sync.share.lookup": async (args) => (await share()).lookup(String((args as { email?: unknown }).email)),
     "sync.share.invite": async (args) => {
       const { vaultId, accountId, role, codeConfirmed, qr } = args as { vaultId: string; accountId: string; role: "edit" | "read"; codeConfirmed: boolean; qr: string };
