@@ -29,6 +29,8 @@ export function liveWithText(
   // Until awareness (the only authoritative name) arrives, never show a raw id.
   const unnamed = t("live.anotherDevice", {});
   const peers = allPeers.map((peer) => ({ ...peer, name: peer.name.trim() || unnamed }));
+  // Named peers first, so "Live with Laptop and 1 more" beats "another device and 1 more".
+  peers.sort((a, b) => Number(a.name === unnamed) - Number(b.name === unnamed));
   const first = peers[0]!;
   if (peers.length === 1) return t("live.withOne", { name: first.name });
   return t("live.withMore", { name: first.name, count: peers.length - 1 });

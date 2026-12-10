@@ -8,6 +8,7 @@ describe("L-U1 presence text and colours", () => {
     await setLanguage("en");
     expect(liveWithText([], en)).toBeNull();
     expect(liveWithText([{ id: "a", name: "" }], en)).toBe("Live with another device");
+    expect(liveWithText([{ id: "x", name: "" }, { id: "a", name: "Laptop" }], en)).toBe("Live with Laptop and 1 more");
     expect(liveWithText([{ id: "a", name: "Laptop" }, { id: "x", name: "" }], en)).toBe("Live with Laptop and 1 more");
     expect(liveWithText([{ id: "a", name: "Laptop" }, { id: "x", name: "" }, { id: "y", name: "" }], en)).toBe("Live with Laptop and 2 more");
     expect(liveWithText([{ id: "a", name: "Laptop" }], en)).toBe("Live with Laptop");
