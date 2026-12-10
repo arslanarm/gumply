@@ -9,6 +9,8 @@ export interface SyncTriggerDeps {
   onAuthError?: (error: "signed_out" | "not_allowlisted" | "device_removed") => void;
   /** H2: a 4403 close asks the host to re-check every shared binding once. */
   onForbiddenClose?: () => void;
+  /** A1: a vault.members event asks the host to refresh display names. */
+  onMembers?: (vaultId: string) => void;
   store: { onExternalActivity(listener: (path: string) => void): () => void };
   run: () => Promise<{ retryAt?: string } | void>;
   baseUrl: () => string;
@@ -87,7 +89,9 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void } {
       ws.on("message", (data) => {
         try {
           const event = JSON.parse(String(data)) as { event?: string; vault?: string; seq?: number };
-          if (event.event === "vault.updated" && event.vault === deps.vaultId()) {
+          if (event.event === "vault.members" && event.vault === deps.vaultId()) {
+            deps.onMembers?.(event.vault!);
+          } else if (event.event === "vault.updated" && event.vault === deps.vaultId()) {
             void (async () => {
               const applied = deps.appliedSeq ? await deps.appliedSeq().catch(() => 0) : 0;
               if (typeof event.seq !== "number" || event.seq > applied) trigger();

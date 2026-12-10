@@ -19,6 +19,7 @@ import { appendNotes, listNotes, type StoredSyncNote } from "./notes-store.js";
 import type { CommitPlaintext } from "./engine/types.js";
 import type { SyncKeysStore } from "./keys-store.js";
 import { loadMembers } from "./members-store.js";
+import { loadMemberNames, refreshMemberNames as refreshNamesCache } from "./member-names.js";
 import type { VaultStore } from "../../../server/src/vault-store.js";
 
 export type HostStateName = "off" | "pending" | "syncing" | "idle" | "paused" | "brake" | "offline" | "error" | "removed" | "left";
@@ -74,6 +75,9 @@ export class SyncEngineHost {
   private readonly states = new Map<string, HostState>();
   /** Last known role per vault (H2 removal only applies to non-owners). */
   private readonly roles = new Map<string, "owner" | "edit" | "read">();
+  private readonly memberNames = new Map<string, Map<string, string>>();
+  private readonly namesLoaded = new Set<string>();
+  private readonly namesRefreshing = new Set<string>();
   /** §8.1 rule 4: one retry timer per binding, for any round that waits. */
   private readonly waits = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -142,6 +146,40 @@ export class SyncEngineHost {
     return retryAt ? { retryAt } : {};
   }
 
+  private ensureNames(vaultId: string): void {
+    if (this.namesLoaded.has(vaultId)) return;
+    this.namesLoaded.add(vaultId);
+    void loadMemberNames(this.deps.syncDir, vaultId)
+      .then((names) => {
+        if (names.size > 0) { this.memberNames.set(vaultId, names); return; }
+        // A1: an empty cache for an already-shared vault gets one refresh on
+        // start, off the round; later changes arrive on vault.members.
+        if (this.namesRefreshing.has(vaultId)) return;
+        this.namesRefreshing.add(vaultId);
+        void this.refreshMemberNames(vaultId).finally(() => this.namesRefreshing.delete(vaultId));
+      })
+      .catch(() => undefined);
+  }
+
+  /** A1: re-read the names cache another path (Share) just wrote. */
+  async reloadMemberNames(vaultId: string): Promise<void> {
+    this.memberNames.set(vaultId, await loadMemberNames(this.deps.syncDir, vaultId));
+    this.namesLoaded.add(vaultId);
+  }
+
+  /** A1: refresh display names from the members endpoint (event or fetch). */
+  async refreshMemberNames(vaultId?: string): Promise<void> {
+    const { bindings } = await loadBindings(this.deps.syncDir).catch(() => ({ v: 1 as const, bindings: [] }));
+    await Promise.all(bindings.filter((binding) => !vaultId || binding.vaultId === vaultId).map(async (binding) => {
+      try {
+        this.memberNames.set(binding.vaultId, await refreshNamesCache(this.deps.syncDir, binding.vaultId, this.deps.remote()));
+        this.namesLoaded.add(binding.vaultId);
+      } catch {
+        this.ensureNames(binding.vaultId);
+      }
+    }));
+  }
+
   private async paramsFor(binding: Binding): Promise<LoopParams> {
     if (binding.accountId !== this.deps.accountId) throw new Error("account_mismatch");
     const remote = this.deps.remote();
@@ -192,6 +230,11 @@ export class SyncEngineHost {
       }
     }
     const root = binding.localFolder;
+    const bindingDir = join(this.deps.syncDir, binding.bindingId);
+    // A1: names come from the in-memory cache (loaded once, refreshed on
+    // vault.members and on a members fetch); no I/O in the round.
+    this.ensureNames(binding.vaultId);
+    const memberNames = this.memberNames.get(binding.vaultId) ?? new Map<string, string>();
     // H2: never derive a role from a null 404; persist a real one so a
     // restart still knows an owner from a member.
     if (info?.role) {
@@ -201,8 +244,9 @@ export class SyncEngineHost {
     const knownRole = info?.role ?? this.roles.get(binding.vaultId) ?? binding.role;
     return {
       root,
-      bindingDir: join(this.deps.syncDir, binding.bindingId),
+      bindingDir,
       role: knownRole ?? "read",
+      personNameFor: (account: string) => memberNames.get(account),
       syncDir: this.deps.syncDir,
       bindingId: binding.bindingId,
       vaultId: binding.vaultId,

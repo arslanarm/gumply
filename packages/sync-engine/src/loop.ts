@@ -71,6 +71,8 @@ export interface LoopParams {
   readFile?: (path: string) => Promise<Uint8Array>;
   /** H2: the caller's role for this vault; missing is treated as read. */
   role?: "owner" | "edit" | "read";
+  /** A1: a member account id's display name (email until a name exists). */
+  personNameFor?: (accountId: string) => string | undefined;
   /** W-8: a safe point between upload commits (vault close). */
   shouldStop?: () => boolean;
   /** Test seam: shrink the commit split. */
@@ -599,6 +601,11 @@ export class VaultSync {
   private async execute(pending?: PendingBrakeRound): Promise<RoundOutcome> {
     const params = this.params;
     const now = params.now ?? (() => new Date());
+    // A1: another person's versions read "<device> (<person>)"; own unchanged.
+    const formatDevice = (account: string, deviceName: string): string => {
+      const person = params.personNameFor?.(account);
+      return person && account !== params.author.account ? `${deviceName} (${person})` : deviceName;
+    };
     await cleanTemps(params.root);
     let index = await loadIndex(indexFile(params.bindingDir));
     let state = await loadState(params.bindingDir);
@@ -606,11 +613,11 @@ export class VaultSync {
     const baseHeadSeq = index.head?.seq ?? 0;
     if (pulled.head) index = setHead(index, pulled.head);
     const manifest = pulled.manifest;
-    const revives = new Map<string, { oldId: string; device: string }>();
+    const revives = new Map<string, { oldId: string; device: string; account: string }>();
     for (const commit of pulled.commits) {
       for (const change of commit.changes) {
         if (change.op === "put" && typeof change.revives === "string") {
-          revives.set(change.fileId, { oldId: change.revives, device: commit.author.deviceName });
+          revives.set(change.fileId, { oldId: change.revives, device: commit.author.deviceName, account: commit.author.account });
         }
       }
     }
@@ -678,7 +685,12 @@ export class VaultSync {
     const ids = new Set<string>([...index.rows.map((row) => row.fileId), ...manifest.files.keys(), ...localById.keys()]);
     const decisions = new Map<string, ReturnType<typeof decide>>();
     const deviceById = new Map<string, string>();
-    for (const commit of pulled.commits) for (const change of commit.changes) if ("fileId" in change) deviceById.set(change.fileId, commit.author.deviceName);
+    const accountById = new Map<string, string>();
+    for (const commit of pulled.commits) for (const change of commit.changes) {
+      if (!("fileId" in change)) continue;
+      deviceById.set(change.fileId, commit.author.deviceName);
+      accountById.set(change.fileId, commit.author.account);
+    }
     const port = createVaultStoreSyncPort(params.store);
     const fold = (path: string) => path.normalize("NFC").toLowerCase();
     // §6.3: a new remote file at the local spelling is a name clash; the local
@@ -747,7 +759,11 @@ export class VaultSync {
       }
       const brakeRound: BrakeRound = {
         intent: roundIntent.kind,
-        commits: pulled.commits.map((commit) => ({ intent: commit.intent.kind, author: { deviceName: commit.author.deviceName }, changes: commit.changes })),
+        commits: pulled.commits.map((commit) => ({
+          intent: commit.intent.kind,
+          author: { deviceName: formatDevice(commit.author.account, commit.author.deviceName) },
+          changes: commit.changes.map((change) => ({ ...change, device: formatDevice(commit.author.account, commit.author.deviceName) })),
+        })),
         localFileIds: [...localById.keys()],
         outgoing: brakeOutgoing,
         syncedFiles: Math.max(manifest.files.size, scanned.length),
@@ -921,7 +937,7 @@ export class VaultSync {
             remoteFilePath,
             mergedBytes,
             localBytes: !streamThis && ["merge", "conflict-copy", "remote-wins-keep-local"].includes(action.action) ? await bytesNow() : undefined,
-            remoteDeviceName: deviceById.get(id) ?? "remote",
+            remoteDeviceName: formatDevice(accountById.get(id) ?? params.author.account, deviceById.get(id) ?? "remote"),
             now: now(),
           });
         } catch (error) {
@@ -935,7 +951,7 @@ export class VaultSync {
           if (revived) {
             const oldRow = rowById.get(revived.oldId);
             if (cameBackApplies(oldRow?.path, remote.path)) {
-              notes.push({ kind: "came-back", fileId: id, path: result.wrote ?? remote.path, device: revived.device });
+              notes.push({ kind: "came-back", fileId: id, path: result.wrote ?? remote.path, device: formatDevice(revived.account, revived.device) });
               // A phantom trash row (the file never landed locally, e.g. an
               // outside delete) would otherwise re-upload a remove next round.
               const present = scanned.some((file) => file.path === oldRow!.localPath || file.path === oldRow!.path);
