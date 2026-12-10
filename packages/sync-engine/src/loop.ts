@@ -69,6 +69,8 @@ export interface LoopParams {
   snapshotEveryBytes?: number;
   /** Test seam (and an OS-specific reader): path → exact bytes. */
   readFile?: (path: string) => Promise<Uint8Array>;
+  /** H2: the caller's role for this vault; missing is treated as read. */
+  role?: "owner" | "edit" | "read";
   /** W-8: a safe point between upload commits (vault close). */
   shouldStop?: () => boolean;
   /** Test seam: shrink the commit split. */

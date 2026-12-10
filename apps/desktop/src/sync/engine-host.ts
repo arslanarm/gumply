@@ -164,6 +164,7 @@ export class SyncEngineHost {
     return {
       root,
       bindingDir: join(this.deps.syncDir, binding.bindingId),
+      role: info?.role ?? "read",
       syncDir: this.deps.syncDir,
       bindingId: binding.bindingId,
       vaultId: binding.vaultId,
