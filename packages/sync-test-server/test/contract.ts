@@ -215,7 +215,7 @@ function probeUpgrade(url: string, headers: Record<string, string>): Promise<num
   return new Promise((resolve, reject) => {
     const target = new URL(url.replace(/^http/, "ws"));
     const lines = [
-      `GET ${target.pathname} HTTP/1.1`,
+      `GET ${target.pathname}${target.search} HTTP/1.1`,
       `host: ${target.hostname}:${target.port}`,
       "connection: Upgrade",
       "upgrade: websocket",
@@ -672,6 +672,42 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         expect(
           await probeUpgrade(ws(), { authorization: `Bearer ${env.token}`, "x-gumply-device-session": session }),
         ).toBe(101);
+      });
+
+      async function ticket(session: string): Promise<string> {
+        const issued = await call(env.baseUrl, "/api/ws/ticket", { method: "POST", token: env.token, session });
+        expect(issued.status).toBe(201);
+        expect(typeof issued.body?.ticket).toBe("string");
+        return issued.body!.ticket as string;
+      }
+
+      it("issues a one-time ticket that upgrades once, then rejects reuse", async () => {
+        const { session } = await openDevice(env, "ws-ticket");
+        const t = await ticket(session);
+        expect(await probeUpgrade(`${ws()}?ticket=${encodeURIComponent(t)}`, {})).toBe(101);
+        expect(await probeUpgrade(`${ws()}?ticket=${encodeURIComponent(t)}`, {})).toBe(401);
+      });
+
+      it("rejects an expired ticket", async () => {
+        const { session } = await openDevice(env, "ws-ticket-expired");
+        const t = await ticket(session);
+        env.clock.advance(30_001);
+        expect(await probeUpgrade(`${ws()}?ticket=${encodeURIComponent(t)}`, {})).toBe(401);
+      });
+
+      it("a ticket stays bound to its device and a revoked device's ticket fails", async () => {
+        const a = await openDevice(env, "ws-ticket-a");
+        const b = await openDevice(env, "ws-ticket-b");
+        const t = await ticket(a.session);
+        const revoked = await call(env.baseUrl, `/api/devices/${a.deviceId}`, { method: "DELETE", token: env.token, session: a.session });
+        expect(revoked.status).toBe(200);
+        expect(await probeUpgrade(`${ws()}?ticket=${encodeURIComponent(t)}`, { authorization: `Bearer ${env.token}`, "x-gumply-device-session": b.session })).toBe(401);
+      });
+
+      it("requires the device session to issue a ticket", async () => {
+        const issued = await call(env.baseUrl, "/api/ws/ticket", { method: "POST", token: env.token });
+        expect(issued.status).toBe(403);
+        expect(issued.body?.error).toBe("device_session_required");
       });
     });
 

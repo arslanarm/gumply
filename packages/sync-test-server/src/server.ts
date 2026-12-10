@@ -264,6 +264,8 @@ interface State {
   devices: Map<string, Device>;
   deviceChallenges: Map<string, { deviceId: string; accountId: string; expiresAt: number }>;
   deviceSessions: Map<string, { deviceId: string; accountId: string; expiresAt: number }>;
+  /** One-time WebSocket tickets, keyed by sha256(ticket). */
+  wsTickets: Map<string, { accountId: string; deviceId: string; expiresAt: number }>;
   deviceKeyChallenges: Map<
     string,
     {
@@ -1240,6 +1242,16 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
   const seg = segments.slice(1);
 
   // ---- /api/me ----
+  // A browser WebSocket cannot send headers; it takes a one-time ticket instead.
+  if (seg.length === 2 && seg[0] === "ws" && seg[1] === "ticket" && method === "POST") {
+    const deviceId = sessionDevice(state, req, accountId);
+    const ticket = randomBytes(32).toString("base64url");
+    state.wsTickets.set(sha256Hex(Buffer.from(ticket)), { accountId, deviceId, expiresAt: state.now().getTime() + 30_000 });
+    // Prune expired tickets opportunistically; never log the value.
+    for (const [hash, row] of state.wsTickets) if (row.expiresAt <= state.now().getTime()) state.wsTickets.delete(hash);
+    return json(res, 201, { ticket });
+  }
+
   if (seg.length === 1 && seg[0] === "me") return json(res, 200, { accountId });
 
   // ---- /api/account/... ----
@@ -1856,6 +1868,7 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
     devices: new Map(),
     deviceChallenges: new Map(),
     deviceSessions: new Map(),
+    wsTickets: new Map(),
     deviceKeyChallenges: new Map(),
     keys: new Map(),
     emails: new Map(),
@@ -1894,23 +1907,47 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
       return;
     }
     void (async () => {
-      // The same token + allowlist gate as `/api/*`, answered with HTTP statuses.
+      // A valid one-time ticket authenticates exactly like the headers; it is
+      // consumed here and never logged.
+      const ticket = url.searchParams.get("ticket");
       let account: string;
-      try {
-        account = await accountFor(state, req);
-      } catch (error) {
-        if (error instanceof ApiError) wsReject(socket, error.status, error.code);
-        else wsReject(socket, 500, "internal");
-        return;
-      }
       let entry: { deviceId: string; expiresAt: number } | null = null;
-      if (!state.deviceSession) {
-        const header = req.headers["x-gumply-device-session"];
-        const token = typeof header === "string" ? header : "";
-        entry = sessionEntry(state, token, account);
-        if (!entry) {
-          wsReject(socket, 403, "device_session_required");
+      if (ticket !== null) {
+        const hash = sha256Hex(Buffer.from(ticket));
+        const row = state.wsTickets.get(hash);
+        state.wsTickets.delete(hash);
+        if (!row || row.expiresAt <= state.now().getTime()) {
+          wsReject(socket, 401, "unauthorized");
           return;
+        }
+        const device = state.devices.get(row.deviceId);
+        if (!device || device.accountId !== row.accountId) {
+          wsReject(socket, 401, "unauthorized");
+          return;
+        }
+        if (state.auth?.isAllowlisted && !(await state.auth.isAllowlisted(row.accountId))) {
+          wsReject(socket, 403, "sync_not_allowed");
+          return;
+        }
+        account = row.accountId;
+        entry = { deviceId: row.deviceId, expiresAt: row.expiresAt };
+      } else {
+        // The same token + allowlist gate as `/api/*`, answered with HTTP statuses.
+        try {
+          account = await accountFor(state, req);
+        } catch (error) {
+          if (error instanceof ApiError) wsReject(socket, error.status, error.code);
+          else wsReject(socket, 500, "internal");
+          return;
+        }
+        if (!state.deviceSession) {
+          const header = req.headers["x-gumply-device-session"];
+          const token = typeof header === "string" ? header : "";
+          entry = sessionEntry(state, token, account);
+          if (!entry) {
+            wsReject(socket, 403, "device_session_required");
+            return;
+          }
         }
       }
       const key = req.headers["sec-websocket-key"];
