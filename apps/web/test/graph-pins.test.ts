@@ -246,8 +246,9 @@ describe("graph pins: the server's moves feed", () => {
     });
     const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
     try {
-      // A pin appeared (0 → 1): the baseline request goes now, without a cursor, and the old one is dropped.
-      poller.baseline();
+      // The view had no pins, then a pin appeared (0 → 1): the request goes out now, without a cursor.
+      poller.pins(0);
+      poller.pins(1);
       expect(queries).toEqual([{}]);
       expect(store.has("gumply:graph-moves:/vault")).toBe(false);
       pending.shift()!(response({ reset: true, seq: 6, moves: [] }));
