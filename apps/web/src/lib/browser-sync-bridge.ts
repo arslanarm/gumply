@@ -1,0 +1,40 @@
+/**
+ * B10b: `window.gumplySync` for the browser build, backed by the Engine
+ * Worker. The existing Sync UI (U1–U7) then works unchanged; the page never
+ * receives keys or tokens.
+ */
+import { onWorkerSyncState, workerCommand, workerTransportEnabled } from "../api/worker-transport.js";
+import { isSharedComputer } from "./browser-auth-session.js";
+
+const ROOT = "/vault";
+
+const UNSUPPORTED = new Set(["sync.setup", "sync.confirmWords", "sync.signIn", "sync.signOut", "sync.listDevices", "sync.ensureDevice", "sync.revokeDevice"]);
+
+function rewriteRoot(name: string, args: unknown): unknown {
+  if (!name.startsWith("sync.vault.")) return args;
+  if (!args || typeof args !== "object") return { root: ROOT };
+  return { ...(args as Record<string, unknown>), root: ROOT };
+}
+
+export function installBrowserSyncBridge(): void {
+  if (!workerTransportEnabled() || isSharedComputer() || typeof window === "undefined") return;
+  const existing = (window as { gumplySync?: unknown }).gumplySync;
+  if (existing) return;
+  (window as { gumplySync?: unknown }).gumplySync = {
+    onState(callback: (state: unknown) => void) {
+      return onWorkerSyncState(callback);
+    },
+    async command(name: string, args?: unknown) {
+      if (UNSUPPORTED.has(name)) {
+        return { ok: false, error: "unsupported_command" };
+      }
+      try {
+        const result = await workerCommand(name, rewriteRoot(name, args));
+        return { ok: true, result };
+      } catch (error) {
+        const code = (error as { code?: unknown }).code;
+        return { ok: false, error: typeof code === "string" ? code : "sync_command_failed" };
+      }
+    },
+  };
+}

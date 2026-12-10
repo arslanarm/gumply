@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SyncSocketTrigger, webSocketTriggerUrl, type SyncSocket } from "../src/engine/sync/trigger.js";
 
 class FakeSocket implements SyncSocket {
@@ -20,6 +20,8 @@ function setup(options: { ticket?: (count: number) => Promise<string> } = {}) {
   const sockets: FakeSocket[] = [];
   const urls: string[] = [];
   const timers: Array<() => void> = [];
+  const delays: number[] = [];
+  const history: number[] = [];
   let tickets = 0;
   let reauths = 0;
   let connected = false;
@@ -43,8 +45,10 @@ function setup(options: { ticket?: (count: number) => Promise<string> } = {}) {
       sockets.push(socket);
       return socket;
     },
-    setTimeout: (callback) => {
+    setTimeout: (callback, ms) => {
       timers.push(callback);
+      delays.push(ms);
+      history.push(ms);
       return 0 as unknown as ReturnType<typeof setTimeout>;
     },
     clearTimeout: () => undefined,
@@ -55,6 +59,8 @@ function setup(options: { ticket?: (count: number) => Promise<string> } = {}) {
     sockets,
     urls,
     timers,
+    delays,
+    history,
     get tickets() {
       return tickets;
     },
@@ -65,7 +71,16 @@ function setup(options: { ticket?: (count: number) => Promise<string> } = {}) {
       return connected;
     },
     runTimer: () => {
-      timers.shift()?.();
+      const index = delays.findIndex((delay) => delay !== 30_000);
+      if (index < 0) return;
+      const callback = timers.splice(index, 1)[0];
+      delays.splice(index, 1);
+      callback?.();
+    },
+    runTimerAt: (index: number) => {
+      const callback = timers.splice(index, 1)[0];
+      delays.splice(index, 1);
+      callback?.();
     },
   };
 }
@@ -106,6 +121,72 @@ describe("B10c Worker WebSocket trigger", () => {
     expect(parts.sockets).toHaveLength(2);
     expect(parts.urls[1]).toContain("ticket-2");
     parts.trigger.stop();
+  });
+
+  it("backs off across consecutive 4401s instead of looping fast", async () => {
+    const parts = setup();
+    parts.trigger.start();
+    await flush();
+    parts.sockets[0]!.onopen!();
+    parts.sockets[0]!.onclose!({ code: 4401 });
+    await flush();
+    parts.runTimer();
+    await flush();
+    parts.sockets[1]!.onopen!();
+    parts.sockets[1]!.onclose!({ code: 4401 });
+    await flush();
+    const reconnect = parts.history.filter((delay) => delay !== 30_000);
+    expect(reconnect[0]).toBe(1000);
+    expect(reconnect[1]).toBeGreaterThanOrEqual(2000);
+    parts.trigger.stop();
+  });
+
+  it("resets the backoff after the socket stayed open", async () => {
+    const parts = setup();
+    parts.trigger.start();
+    await flush();
+    // Grow the backoff with two immediate closes.
+    parts.sockets[0]!.onopen!();
+    parts.sockets[0]!.onclose!({ code: 1006 });
+    parts.runTimer();
+    await flush();
+    parts.sockets[1]!.onopen!();
+    parts.sockets[1]!.onclose!({ code: 1006 });
+    parts.runTimer();
+    await flush();
+    // A stable connection resets it.
+    parts.sockets[2]!.onopen!();
+    const stable = parts.delays.findIndex((delay) => delay === 30_000);
+    expect(stable).toBeGreaterThanOrEqual(0);
+    parts.runTimerAt(stable);
+    parts.sockets[2]!.onclose!({ code: 1006 });
+    parts.runTimer();
+    await flush();
+    const reconnect = parts.history.filter((delay) => delay !== 30_000);
+    expect(reconnect.at(-1)).toBe(1000);
+    parts.trigger.stop();
+  });
+
+  it("uses the global clearTimeout when no hook is supplied", async () => {
+    const clear = vi.spyOn(globalThis, "clearTimeout");
+    let socket: FakeSocket | null = null;
+    const trigger = new SyncSocketTrigger({
+      apiUrl: "https://sync.test",
+      vaultId: "v1",
+      getTicket: async () => "ticket",
+      onReauth: async () => undefined,
+      onEvent: () => undefined,
+      onConnection: () => undefined,
+      createSocket: () => (socket = new FakeSocket()),
+      setTimeout: () => 1 as unknown as ReturnType<typeof setTimeout>,
+      random: () => 0,
+    });
+    trigger.start();
+    await flush();
+    socket!.onclose!({ code: 1006 });
+    trigger.stop();
+    expect(clear).toHaveBeenCalled();
+    clear.mockRestore();
   });
 
   it("does not reconnect after stop", async () => {

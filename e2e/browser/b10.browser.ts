@@ -3,16 +3,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
+  fromBase64,
+  exportAccountPrivateKey,
+  exportAccountPublicKey,
+  generateAccountKeyPair,
   importAccountPrivateKey,
   importAccountPublicKey,
   recoveryAesKeyFromWords,
   unwrapAccountPrivateKey,
+  unwrapVaultKeyWithKey,
   type AccountKeyPair,
 } from "@gumply/sync-crypto";
 import "@gumply/sync-engine"; // Node platform install (test-side desktop A)
-import { SyncApiClient } from "@gumply/sync-engine/client";
+import WebSocket from "ws";
+import { SyncApiClient, deviceSessionMessage } from "@gumply/sync-engine/client";
 import { createHttpRemote } from "@gumply/sync-engine/remote";
-import { startFirstDevice, type Binding } from "@gumply/sync-engine/onboarding";
+import { previewLink, startFirstDevice, type Binding } from "@gumply/sync-engine/onboarding";
+import { runExistingDeviceLink } from "../../apps/desktop/src/sync/device-link.js";
 import { VaultSync, type LoopParams } from "@gumply/sync-engine/loop";
 import { VaultStore } from "../../apps/server/src/vault-store.js";
 import { startTestSyncServer } from "../../packages/sync-test-server/src/index.js";
@@ -270,6 +277,225 @@ async function putPage(page: Page, id: string, content: string): Promise<void> {
   );
 }
 
+
+async function createLocalPage(page: Page, title: string, content: string): Promise<void> {
+  await page.evaluate(
+    async ({ title, content }) => {
+      const hook = (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch!;
+      const response = await hook("/api/pages", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title, content }),
+      });
+      if (!response.ok) throw new Error(`create page: ${response.status}`);
+    },
+    { title, content },
+  );
+}
+
+/**
+ * Bytes of the current browser vault from OPFS, keyed by vault-relative path.
+ * Skips app data (.gumply, .trash) so it compares only the user's files.
+ */
+async function browserVaultFiles(page: Page): Promise<Record<string, string>> {
+  return await page.evaluate(async () => {
+    const vaultId = localStorage.getItem("gumply:browser-vault") ?? "default";
+    const root = await navigator.storage.getDirectory();
+    const vault = await root.getDirectoryHandle(vaultId);
+    const out: Record<string, string> = {};
+    const walk = async (dir: FileSystemDirectoryHandle, prefix: string) => {
+      for await (const entry of dir.values()) {
+        if (entry.name.startsWith(".")) continue;
+        const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+        if (entry.kind === "directory") await walk(entry, path);
+        else {
+          const file = await (entry as FileSystemFileHandle).getFile();
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          let binary = "";
+          for (const byte of bytes) binary += String.fromCharCode(byte);
+          out[path] = btoa(binary);
+        }
+      }
+    };
+    await walk(vault, "");
+    return out;
+  });
+}
+
+async function remoteFor(browserSession: string) {
+  const client = new SyncApiClient({
+    baseUrl: () => TEST_URL!,
+    getAccessToken: async () => "test",
+    getDeviceSession: async () => browserSession,
+  });
+  const remote = createHttpRemote({
+    baseUrl: () => TEST_URL!,
+    getAccessToken: async () => "test",
+    getDeviceSession: async () => browserSession,
+  });
+  return { client, remote };
+}
+
+async function accountFromRecovery(words: string[]) {
+  const { client } = await remoteFor("unused");
+  const { publicKey } = await client.getAccountPublic();
+  if (!publicKey) throw new Error("no account public key");
+  const accountPublicKey = fromBase64(publicKey);
+  const binding = { accountId: ACCOUNT, accountPublicKey };
+  const recoveryKey = await recoveryAesKeyFromWords(words.join(" "), binding);
+  const { blob } = await client.getRecovery();
+  if (!blob) throw new Error("no recovery blob");
+  const pkcs8 = await unwrapAccountPrivateKey(recoveryKey, fromBase64(blob), binding);
+  const account: AccountKeyPair = {
+    privateKey: await importAccountPrivateKey(pkcs8, false),
+    publicKey: await importAccountPublicKey(accountPublicKey),
+  };
+  return { account, accountPublicKey };
+}
+
+async function linkDesktopA(vaultId: string, browserSession: string, words: string[]) {
+  const dir = await mkdtemp(join(tmpdir(), "gumply-b10b-a-"));
+  const root = join(dir, "vault");
+  const { mkdir, readdir } = await import("node:fs/promises");
+  await mkdir(root, { recursive: true });
+  const store = new VaultStore(root);
+  await store.init();
+  const { remote } = await remoteFor(browserSession);
+  const { account, accountPublicKey } = await accountFromRecovery(words);
+  const info = await remote.getVaultInfo!(vaultId);
+  if (!info) throw new Error("vault missing");
+  const wrapped = await remote.getWrapping!(vaultId, info.keyEpoch);
+  if (!wrapped) throw new Error("no wrapping");
+  const raw = await unwrapVaultKeyWithKey({
+    wrapped,
+    recipientPrivateKey: account.privateKey,
+    recipientPublicKey: accountPublicKey,
+    trustedSenderPublicKey: accountPublicKey,
+    vaultId,
+    epoch: info.keyEpoch,
+  });
+  const preview = await previewLink({
+    syncDir: join(dir, "appdata"),
+    root,
+    bindingId: "desktop-b",
+    remote,
+    store,
+    vaultId,
+    accountId: ACCOUNT,
+    vaultKey: raw,
+    keysByEpoch: new Map([[info.keyEpoch, raw]]),
+    epoch: info.keyEpoch,
+    author: { account: ACCOUNT, device: "desktop-b", deviceName: "Desktop B" },
+    env: {},
+  });
+  await preview.execute();
+  const files: Record<string, string> = {};
+  const walk = async (path: string, prefix: string) => {
+    for (const entry of await readdir(path, { withFileTypes: true })) {
+      const next = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (next === ".gumply" || next === ".trash") continue;
+        await walk(join(path, entry.name), next);
+      } else {
+        files[next] = (await readFile(join(path, entry.name))).toString("base64");
+      }
+    }
+  };
+  await walk(root, "");
+  return { files, close: () => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) };
+}
+
+
+async function createDesktopDevice(server: Awaited<ReturnType<typeof startTestSyncServer>>) {
+  const dir = await mkdtemp(join(tmpdir(), "gumply-b10-e2e2-"));
+  const root = join(dir, "vault");
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(root, { recursive: true });
+  await writeFile(join(root, "account.md"), "# Account\n\nfrom desktop\n");
+  const account = await generateAccountKeyPair();
+  const accountPublic = await exportAccountPublicKey(account);
+  const accountPrivate = await exportAccountPrivateKey(account);
+  const device = await generateAccountKeyPair();
+  const auth = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+  const deviceId = server.registerDevice(ACCOUNT, {
+    name: "Desktop A",
+    publicKey: await exportAccountPublicKey(device),
+    authPublicKey: new Uint8Array(await crypto.subtle.exportKey("raw", auth.publicKey)),
+    established: true,
+  });
+  const client = new SyncApiClient({
+    baseUrl: () => TEST_URL!,
+    getAccessToken: async () => "test",
+    getDeviceSession: async () => session,
+  });
+  let session = "";
+  const challenge = await client.challenge(deviceId);
+  const signature = new Uint8Array(
+    await crypto.subtle.sign({ name: "Ed25519" }, auth.privateKey, deviceSessionMessage(challenge.challenge, ACCOUNT, deviceId) as unknown as BufferSource),
+  );
+  session = (await client.openSession(deviceId, challenge.challenge, Buffer.from(signature).toString("base64"))).token;
+  await client.putAccountPublic(Buffer.from(accountPublic).toString("base64"));
+  const store = new VaultStore(root);
+  await store.init();
+  const remote = createHttpRemote({
+    baseUrl: () => TEST_URL!,
+    getAccessToken: async () => "test",
+    getDeviceSession: async () => session,
+  });
+  const first = await startFirstDevice({
+    syncDir: join(dir, "appdata"),
+    root,
+    remote,
+    store,
+    accountId: ACCOUNT,
+    account,
+    author: { account: ACCOUNT, device: deviceId, deviceName: "Desktop A" },
+    env: {},
+  });
+  const params: LoopParams = {
+    root,
+    bindingDir: join(dir, "appdata", first.binding.bindingId),
+    vaultId: first.binding.vaultId,
+    remote,
+    store,
+    vaultKey: first.vaultKey,
+    keysByEpoch: new Map([[first.epoch, first.vaultKey]]),
+    epoch: first.epoch,
+    author: { account: ACCOUNT, device: deviceId, deviceName: "Desktop A" },
+  };
+  return {
+    dir,
+    root,
+    store,
+    params,
+    vaultId: first.binding.vaultId,
+    deviceId,
+    session,
+    accountPrivate,
+    close: () => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
+  };
+}
+
+function listenLinkEvents(session: string): { next: () => Promise<{ rid: string; step?: string }>; stop: () => void } {
+  const socket = new WebSocket(`${TEST_URL!.replace(/^http/, "ws")}/api/ws`, {
+    headers: { authorization: "Bearer test", "x-gumply-device-session": session },
+  });
+  const queue: Array<{ rid: string; step?: string }> = [];
+  const waiters: Array<(value: { rid: string; step?: string }) => void> = [];
+  socket.on("message", (data) => {
+    const event = JSON.parse(String(data)) as { event?: string; rid?: string; step?: string };
+    if (event.event !== "link.updated" || !event.rid) return;
+    const value = { rid: event.rid, step: event.step };
+    const waiter = waiters.shift();
+    if (waiter) waiter(value);
+    else queue.push(value);
+  });
+  return {
+    next: () => (queue.length ? Promise.resolve(queue.shift()!) : new Promise((resolve) => waiters.push(resolve))),
+    stop: () => socket.close(),
+  };
+}
+
 test.describe("B10a: synced vaults in the browser", () => {
   test.describe.configure({ timeout: 120_000 });
 
@@ -416,6 +642,159 @@ test.describe("B10a: synced vaults in the browser", () => {
         )
         .toContain("socket edit");
     } finally {
+      await desktop?.close();
+      await context.close();
+      await issuer.close();
+      await server.close();
+    }
+  });
+  test("B10-3 and turn-off: a local browser vault becomes a linked server vault, then unbinds", async ({ browser }) => {
+    const { server, issuer, context, page } = await start(browser);
+    let desktop: Awaited<ReturnType<typeof linkDesktopA>> | null = null;
+    try {
+      const words = await signInAndSetUp(page);
+      await page.getByTestId("browser-account-close").click();
+      await expect(page.getByTestId("sync-status")).toHaveCount(0);
+      await createLocalPage(page, "Turn On Note", "# Turn On Note\n\nbyte-identical\n");
+      const facts = await browserMaterial(page);
+      const before = await browserVaultFiles(page);
+
+      await page.getByTestId("settings-button").click();
+      await page.getByTestId("settings-sync").click();
+      await expect(page.getByTestId("sync-vault-setup")).toBeVisible({ timeout: 20_000 });
+      await page.getByTestId("sync-vault-start").click();
+      await page.getByTestId("sync-vault-new").click();
+
+      const { remote } = await remoteFor(facts.session);
+      let vaultId = "";
+      await expect
+        .poll(async () => {
+          const ids = (await remote.listVaults?.()) ?? [];
+          vaultId = ids[0] ?? "";
+          return ids.length;
+        }, { timeout: 30_000, intervals: [500] })
+        .toBeGreaterThan(0);
+      expect(vaultId).not.toBe("");
+      await expect.poll(() => server.headSeq(vaultId), { timeout: 30_000, intervals: [500] }).toBeGreaterThan(0);
+
+      expect(await browserVaultFiles(page)).toEqual(before);
+      await expect(page.getByTestId("sync-status")).toContainText(/Synced while this tab is open/, { timeout: 20_000 });
+      desktop = await linkDesktopA(vaultId, facts.session, words);
+      expect(desktop.files).toEqual(before);
+
+      const headBefore = server.headSeq(vaultId);
+      await page.evaluate(async () => {
+        const command = (globalThis as { __gumplySyncCommand?: (name: string, args?: unknown) => Promise<unknown> }).__gumplySyncCommand!;
+        await command("sync.vault.turnOff");
+      });
+      const state = await page.evaluate(async () => {
+        const command = (globalThis as { __gumplySyncCommand?: (name: string) => Promise<unknown> }).__gumplySyncCommand!;
+        return (await command("sync.state")) as { vaultId?: string; state?: string };
+      });
+      expect(state.vaultId).toBeUndefined();
+
+      await page.reload();
+      await page.waitForFunction(() => Boolean((globalThis as { __gumplyEngineReady?: unknown }).__gumplyEngineReady), null, { timeout: 30_000 });
+      const afterReload = await page.evaluate(async () => {
+        const command = (globalThis as { __gumplySyncCommand?: (name: string) => Promise<unknown> }).__gumplySyncCommand!;
+        return (await command("sync.state")) as { vaultId?: string };
+      });
+      expect(afterReload.vaultId).toBeUndefined();
+      await expect(page.getByTestId("sync-status")).toHaveCount(0);
+      // A local edit after turn-off must not reach the server.
+      await createLocalPage(page, "After Turn Off", "# After Turn Off\n");
+      await page.waitForTimeout(1_500);
+      expect(server.headSeq(vaultId)).toBe(headBefore);
+      expect(await browserVaultFiles(page)).not.toEqual(before);
+    } finally {
+      await desktop?.close();
+      await context.close();
+      await issuer.close();
+      await server.close();
+    }
+  });
+  test("B-E2E-2: desktop approval, then edits converge both ways", async ({ browser }) => {
+    const { server, issuer, context, page } = await start(browser);
+    let desktop: Awaited<ReturnType<typeof createDesktopDevice>> | null = null;
+    let links: ReturnType<typeof listenLinkEvents> | null = null;
+    try {
+      desktop = await createDesktopDevice(server);
+      links = listenLinkEvents(desktop.session);
+      await page.goto("/");
+      await page.getByTestId("browser-start-demo").click();
+      await page.getByTestId("browser-first-run-continue").click();
+      await page.getByTestId("editor-content").waitFor({ state: "visible", timeout: 60_000 });
+      await page.getByTestId("settings-button").click();
+      await page.getByTestId("settings-account").click();
+      await page.getByTestId("browser-account-sign-in").click();
+      await page.waitForURL((url) => url.pathname === "/" && !url.search);
+      await expect(page.getByTestId("browser-account")).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId("browser-account-link")).toBeVisible();
+
+      let provideCode: (code: string) => void = () => undefined;
+      const codePromise = new Promise<string>((resolve) => {
+        provideCode = resolve;
+      });
+      await page.getByTestId("browser-account-link").click();
+      const event = await links.next();
+      const rawTransport = server.linkTransport(ACCOUNT, desktop.deviceId);
+      // The server's test transport takes bytes; the desktop state machine
+      // passes base64 strings, as its real HTTP adapter does.
+      const transport = {
+        ...rawTransport,
+        start: (pkN: string) => rawTransport.start(fromBase64(pkN)),
+        commit: (rid: string, pkE: string, commitment: string) => rawTransport.commit(rid, fromBase64(pkE), fromBase64(commitment)),
+        nonce: (rid: string, nN: string) => rawTransport.nonce(rid, fromBase64(nN)),
+        reveal: (rid: string, nE: string) => rawTransport.reveal(rid, fromBase64(nE)),
+        payload: (rid: string, ct: string) => rawTransport.payload(rid, fromBase64(ct)),
+      };
+      const view = (await transport.view(event.rid)) as { newDeviceId: string };
+      const eRun = runExistingDeviceLink({
+        transport,
+        accountId: ACCOUNT,
+        deviceId: desktop.deviceId,
+        rid: event.rid,
+        accountPrivatePkcs8: desktop.accountPrivate,
+        newDeviceId: view.newDeviceId,
+        deviceName: "Desktop A",
+        requestedAt: new Date().toISOString(),
+        approve: async () => true,
+        readCode: () => codePromise,
+      });
+      await expect(page.getByTestId("browser-account-link-state")).toContainText(/\d{3} \d{3}/, { timeout: 20_000 });
+      const code = ((await page.getByTestId("browser-account-link-state").textContent()) ?? "").match(/\d{3} \d{3}/)?.[0] ?? "";
+      provideCode(code);
+      const linked = await eRun;
+      expect(linked.ok).toBe(true);
+      await expect(page.getByTestId("browser-account-ready")).toBeVisible({ timeout: 20_000 });
+
+      await openServerVault(page, desktop.vaultId);
+      const opened = await waitForPage(page, "from desktop");
+      await putPage(page, opened.id, `${opened.content}\nbrowser e2e2 edit\n`);
+      await expect
+        .poll(
+          async () => {
+            await new VaultSync(desktop!.params).run();
+            return readFile(join(desktop!.root, "account.md"), "utf8");
+          },
+          { timeout: 20_000, intervals: [500] },
+        )
+        .toContain("browser e2e2 edit");
+      await writeFile(join(desktop.root, "account.md"), `${await readFile(join(desktop.root, "account.md"), "utf8")}desktop e2e2 edit\n`);
+      await new VaultSync(desktop.params).run();
+      await expect
+        .poll(
+          () =>
+            page.evaluate(async (id) => {
+              const hook = (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch!;
+              const response = await hook(`/api/pages/${encodeURIComponent(id)}`);
+              return ((await response.json()) as { content: string }).content;
+            }, opened.id),
+          { timeout: 10_000, intervals: [250] },
+        )
+        .toContain("desktop e2e2 edit");
+    } finally {
+      links?.stop();
       await desktop?.close();
       await context.close();
       await issuer.close();

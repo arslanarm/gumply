@@ -1271,7 +1271,8 @@
         "attention": "Needs attention",
         "syncedAt": "Synced at {{time}}",
         "synced": "Synced",
-        "deviceRemoved": "This device was removed from your account. Link it again to keep syncing."
+        "deviceRemoved": "This device was removed from your account. Link it again to keep syncing.",
+        "syncedWhileOpen": "Synced while this tab is open"
       },
       "tooLarge": {
         "line": "{{count}} files are too large to sync (over 100 MB)",

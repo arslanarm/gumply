@@ -128,7 +128,7 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
   const addByDesktop = () =>
     run(async () => {
       setLink({ phase: "starting" });
-      const result = await device.addWithDesktop(setLink);
+      const result = await device.addWithDesktop((state) => setLink((current) => ({ ...current, ...state })));
       if (result.ok) await refresh();
     });
 
@@ -265,10 +265,10 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
                 </div>
                 {link ? (
                   <p className="mcp-note" role="status" data-testid="browser-account-link-state">
-                    {link.phase === "code"
-                      ? t("browserAccount.linkCode", { code: link.code ?? "" })
-                      : link.phase === "failed"
-                        ? t("browserAccount.linkFailed")
+                    {link.phase === "failed"
+                      ? t("browserAccount.linkFailed")
+                      : link.code
+                        ? t("browserAccount.linkCode", { code: link.code })
                         : t("browserAccount.waiting")}
                   </p>
                 ) : null}

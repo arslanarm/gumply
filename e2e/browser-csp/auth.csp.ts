@@ -91,6 +91,27 @@ test("B8-4: sign-in and device setup produce no CSP violations", async ({ browse
     await page.getByTestId("browser-account-confirm").click();
     await expect(page.getByTestId("browser-account-ready")).toBeVisible({ timeout: 20_000 });
 
+    // B10c: a same-origin WebSocket under the shipped CSP. The static test
+    // server has no ws route, so the socket fails/closes; no violation may fire.
+    await page.evaluate(async () => {
+      const url = `${location.origin.replace(/^http/, "ws")}/api/ws?ticket=csp-test`;
+      await new Promise<void>((resolve) => {
+        const socket = new WebSocket(url);
+        const done = () => {
+          try {
+            socket.close();
+          } catch {
+            // already closed
+          }
+          resolve();
+        };
+        socket.onopen = done;
+        socket.onerror = done;
+        socket.onclose = done;
+        setTimeout(done, 1_500);
+      });
+    });
+
     const violations = await page.evaluate(() => JSON.parse(sessionStorage.getItem("__gumplyCsp") ?? "[]"));
     expect(violations).toEqual([]);
     expect(server.devices(ACCOUNT).length).toBeGreaterThan(0);

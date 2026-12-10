@@ -24,6 +24,8 @@ export interface SyncTriggerDeps {
   setTimeout?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimeout?: (timer: ReturnType<typeof setTimeout>) => void;
   random?: () => number;
+  /** A socket that stays open this long resets the reconnect backoff. */
+  stableMs?: number;
 }
 
 export function webSocketTriggerUrl(apiUrl: string, ticket: string): string {
@@ -34,6 +36,7 @@ export function webSocketTriggerUrl(apiUrl: string, ticket: string): string {
 export class SyncSocketTrigger {
   private socket: SyncSocket | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private stableTimer: ReturnType<typeof setTimeout> | null = null;
   private attempt = 0;
   private stopped = false;
 
@@ -54,8 +57,11 @@ export class SyncSocketTrigger {
     this.stopped = true;
     this.active = false;
     this.deps.onConnection(false);
-    if (this.timer) this.deps.clearTimeout?.(this.timer);
+    const clear = this.deps.clearTimeout ?? clearTimeout;
+    if (this.timer) clear(this.timer);
+    if (this.stableTimer) clear(this.stableTimer);
     this.timer = null;
+    this.stableTimer = null;
     const socket = this.socket;
     this.socket = null;
     socket?.close();
@@ -79,7 +85,13 @@ export class SyncSocketTrigger {
     this.socket = socket;
     socket.onopen = () => {
       this.active = true;
-      this.attempt = 0;
+      // Reset the backoff only after the socket has stayed open: a server may
+      // accept the ticket and immediately close 4401.
+      const timerAt = this.deps.setTimeout ?? setTimeout;
+      this.stableTimer = timerAt(() => {
+        this.stableTimer = null;
+        this.attempt = 0;
+      }, this.deps.stableMs ?? 30_000);
       this.deps.onConnection(true);
     };
     socket.onmessage = (message) => {
@@ -95,6 +107,11 @@ export class SyncSocketTrigger {
     socket.onclose = (event) => {
       this.active = false;
       this.socket = null;
+      if (this.stableTimer) {
+        const clear = this.deps.clearTimeout ?? clearTimeout;
+        clear(this.stableTimer);
+        this.stableTimer = null;
+      }
       this.deps.onConnection(false);
       if (this.stopped) return;
       if (event.code === 4401) {
@@ -111,8 +128,7 @@ export class SyncSocketTrigger {
     } catch {
       // The next ticket attempt will surface the real auth state.
     }
-    this.attempt = 0;
-    this.scheduleReconnect(0);
+    this.scheduleReconnect();
   }
 
   private scheduleReconnect(delayMs?: number): void {
