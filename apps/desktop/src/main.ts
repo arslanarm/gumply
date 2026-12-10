@@ -1017,6 +1017,7 @@ async function runSyncHostForOpenVault(): Promise<void> {
     getDeviceSession: () => setup.linkConnection().getDeviceSession(),
     log: (code) => logLine(code),
   });
+  await startLiveBridgeFor(binding, setup, host, store);
 }
 
 /** L-W1: build the live bridge for the now-open bound vault (one socket, keys from the store). */
@@ -1051,10 +1052,11 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
           return key ? deriveFrameKey(key, binding.vaultId) : null;
         },
       }),
+    docFor: (pageKey) => new LiveDocStore({ dir: liveDir, pageKey }),
     emit: (event) => publishLive?.(event),
     log: (code) => logLine(code),
-    // The 30 s idle end fires after the renderer's autosave has flushed the page, so no separate
-    // flush IPC is needed for the idle path; an explicit close-end is an L-W2 follow-up.
+    // The 30 s idle end and the L-W2 last-close end fire after the renderer's autosave has
+    // flushed the page, so no separate flush IPC is needed for them.
     prepare: async () => {
       await host.run(binding);
     },

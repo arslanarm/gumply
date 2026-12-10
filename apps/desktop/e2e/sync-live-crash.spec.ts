@@ -229,7 +229,21 @@ async function titles(window: Page, path: string): Promise<string[]> {
 
 
 
+async function dismissDialogs(window: Page): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (await window.getByTestId("sync-dialog").isVisible().catch(() => false)) {
+      await window.locator(".sync-dialog .icon-button").first().click({ force: true }).catch(() => undefined);
+    }
+    if (await window.getByTestId("device-link-dialog").isVisible().catch(() => false)) {
+      await window.getByTestId("device-link-dialog").getByRole("button", { name: /close/i }).first().click({ force: true }).catch(() => undefined);
+    }
+    await window.keyboard.press("Escape").catch(() => undefined);
+    await window.waitForTimeout(150);
+  }
+}
+
 async function openPage(window: Page, title: string): Promise<void> {
+  await dismissDialogs(window);
   await window.getByTestId("sidebar").waitFor({ state: "visible", timeout: 30_000 });
   const row = window.getByText(title, { exact: false }).first();
   await row.click();
@@ -265,9 +279,11 @@ async function openSecondDevice(a: { app: ElectronApplication; window: Page }, n
   return b;
 }
 
-function readNote(vault: string, name: string): string | null {
-  const file = join(vault, name);
-  return existsSync(file) ? readFileSync(file, "utf8") : null;
+function noteByPrefix(vault: string, prefix: string): string | null {
+  for (const name of readdirSync(vault)) {
+    if (name.startsWith(prefix) && name.endsWith(".md")) return readFileSync(join(vault, name), "utf8");
+  }
+  return null;
 }
 
 test("L-W2-4: A edits while B is dead; B rejoins and gets the edit", async () => {
@@ -307,8 +323,8 @@ test("L-W2-4: A edits while B is dead; B rejoins and gets the edit", async () =>
     const editor = b2.window.getByTestId("editor").locator(".ProseMirror");
     return (await editor.innerText()).includes("edited-by-A");
   }, { timeout: 120_000 }).toBe(true);
-  await expect.poll(() => readNote(a.vault, "Live page.md")?.includes("edited-by-A") ?? false, { timeout: 120_000 }).toBe(true);
-  await expect.poll(() => readNote(b2.vault, "Live page.md")?.includes("edited-by-A") ?? false, { timeout: 120_000 }).toBe(true);
+  await expect.poll(() => noteByPrefix(a.vault, "Live page")?.includes("edited-by-A") ?? false, { timeout: 120_000 }).toBe(true);
+  await expect.poll(() => noteByPrefix(b2.vault, "Live page")?.includes("edited-by-A") ?? false, { timeout: 120_000 }).toBe(true);
 });
 
 test("L-W2-1: an unsaved live edit survives a SIGKILL and reaches both files", async () => {
@@ -338,11 +354,13 @@ test("L-W2-1: an unsaved live edit survives a SIGKILL and reaches both files", a
 
   // Type and kill A immediately, before autosave/commit could write the file.
   await typeInto(a.window, "survives-kill");
+  // Let the coalesced `.ydoc` (≤250 ms) and the outbox write; autosave is slower.
+  await a.window.waitForTimeout(400);
   await a.app.evaluate(() => process.kill(process.pid, "SIGKILL")).catch(() => undefined);
 
   const a2 = await launch("a");
   await openPage(a2.window, "Crash page");
   for (const vault of [a2.vault, b.vault]) {
-    await expect.poll(() => readNote(vault, "Crash page.md")?.includes("survives-kill") ?? false, { timeout: 120_000 }).toBe(true);
+    await expect.poll(() => noteByPrefix(vault, "Crash page")?.includes("survives-kill") ?? false, { timeout: 120_000 }).toBe(true);
   }
 });

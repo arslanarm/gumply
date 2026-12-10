@@ -349,6 +349,12 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       }
     }
     if (resendFrames > 0) deps.log?.(`live_outbox_resend:${resendFrames}:${resendBytes}`);
+    if (resumed && !deps.readOnly) {
+      // Push the resumed merged state so peers that never saw the unsaved edits converge.
+      const full = Y.encodeStateAsUpdate(sessionDoc);
+      if (full.length > 0) sendLocalUpdate(full);
+      resumed = false;
+    }
     hasJoined = true;
   };
 
@@ -486,6 +492,8 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         Y.applyUpdate(sessionDoc, saved, "resume");
         page.resetTo(saved);
         resumed = true;
+        // The resumed state is this device's local edit, so its idle end commits it (L-W2-1).
+        noteEdit(identity.device);
       }
       sendJoin();
       await started;
