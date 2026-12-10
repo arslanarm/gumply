@@ -539,6 +539,34 @@ describe("LiveSessions relay (L-W1)", () => {
     a.socket.stop();
   }, 15000);
 
+  it("a joining peer's .ydoc holds the full session state, not just deltas (M1)", async () => {
+    const writes: Array<{ state: Uint8Array; sessionId: string }> = [];
+    const doc = {
+      load: async () => null,
+      write: async (state: Uint8Array, sessionId: string) => { writes.push({ state, sessionId }); },
+      delete: async () => undefined,
+    };
+    const a = await peer(aDevice, "A", "BASE TEXT", "page-full");
+    await a.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const b = await peer(bDevice, "B", "", "page-full", { doc });
+    await b.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    b.page.text.insert(b.page.text.length, "by-B");
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    expect(writes.length).toBeGreaterThan(0);
+    const last = writes[writes.length - 1]!;
+    expect(last.sessionId).toBe(b.session.sessionId());
+    const saved = new YTextPage();
+    Y.applyUpdate(saved.doc, last.state, REMOTE);
+    expect(saved.value()).toContain("BASE TEXT");
+    expect(saved.value()).toContain("by-B");
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 15000);
+
   it("resumes a matching session that is still live (true rejoin)", async () => {
     const a = await peer(aDevice, "A", "base", "page-resume");
     await a.session.start();

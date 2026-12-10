@@ -156,7 +156,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   let lastEditBy: string | null = null;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   const idleMs = deps.endIdleMs ?? 30_000;
-  const sessionDoc = new Y.Doc();
+  let sessionDoc = new Y.Doc();
   let docTimer: ReturnType<typeof setTimeout> | null = null;
   let docDirty = false;
   let resumed = false;
@@ -347,6 +347,12 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       applied = header.baseIndex + updateBodies.length - 1;
     }
 
+    // The `.ydoc` must hold the full session state, not just this device's deltas: a joiner's
+    // resume would otherwise come back empty (L-W2 review M1). A fresh join replaces it.
+    if (!rejoin) sessionDoc = new Y.Doc();
+    if (serverState.length > 0) Y.applyUpdate(sessionDoc, serverState, "server");
+    scheduleDocWrite();
+
     // Keep the per-session counter monotonic across a restart/rejoin.
     const maxOwn = loaded.entries
       .filter((entry) => entry.sessionId === header.sessionId)
@@ -518,7 +524,6 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       if (!deps.readOnly) {
         const saved = await deps.doc?.load().catch(() => null);
         if (saved && saved.state.length > 0) {
-          Y.applyUpdate(sessionDoc, saved.state, "resume");
           resumeState = saved.state;
           resumeSessionId = saved.sessionId;
           resumed = true;
