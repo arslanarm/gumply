@@ -1,12 +1,13 @@
 /**
- * U8: sharing in the Sync dialog. Owner invite by email with the C1 member
- * code, invitee accept, and the members list. Renderer only; all keys and
- * wrappings stay in the main process.
+ * U8 (H2-lite): sharing in the Sync dialog. Invitations show whenever signed
+ * in; the owner's invite form and the members list need the open vault's id.
+ * Edit-only invites, and no role change/remove until H2 (plan/sync-sharing
+ * §14.6 item 10). Renderer only; keys and wrappings stay in the main process.
  */
 import { useCallback, useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { useT } from "../i18n/index.js";
-import { syncCommand, type SyncInvite, type SyncMember, type SyncMemberCode } from "../lib/sync-bridge.js";
+import { syncBridge, syncCommand, type SyncInvite, type SyncMember, type SyncMemberCode } from "../lib/sync-bridge.js";
 import { canAccept, canInvite, codeText, memberLabel, roleLabelKey, shareErrorKey } from "../lib/sync-share-flow.js";
 
 interface LookupResult {
@@ -14,13 +15,13 @@ interface LookupResult {
   code: SyncMemberCode;
 }
 
-export function SyncShare({ vaultId }: { vaultId: string }) {
+export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { vaultId?: string; accountId?: string; onAccepted?: (vaultId: string) => void }) {
   const t = useT();
+  const [vaultId, setVaultId] = useState<string | undefined>(givenVaultId);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [email, setEmail] = useState("");
   const [lookup, setLookup] = useState<LookupResult | null>(null);
-  const [role, setRole] = useState<"edit" | "read">("edit");
   const [confirmed, setConfirmed] = useState(false);
   const [inviteQr, setInviteQr] = useState<string | null>(null);
   const [invites, setInvites] = useState<SyncInvite[]>([]);
@@ -29,14 +30,30 @@ export function SyncShare({ vaultId }: { vaultId: string }) {
   const [acceptQr, setAcceptQr] = useState<string | null>(null);
   const [members, setMembers] = useState<SyncMember[]>([]);
 
-  const fail = useCallback((failure: unknown) => {
-    setError(t(shareErrorKey((failure as { code?: string }).code)));
+  // The Share section fetches vaultId itself, on mount and on vault events.
+  useEffect(() => {
+    if (givenVaultId) setVaultId(givenVaultId);
+  }, [givenVaultId]);
+  useEffect(() => {
+    void syncCommand<{ vaultId?: string }>("sync.state").then((state) => { if (state?.vaultId) setVaultId(state.vaultId); }, () => undefined);
+    const bridge = syncBridge();
+    if (!bridge) return;
+    return bridge.onState((next) => {
+      if (next && typeof next === "object" && (next as { kind?: string }).kind === "vault" && "vaultId" in next && typeof next.vaultId === "string") {
+        setVaultId(next.vaultId);
+      }
+    });
+  }, []);
+
+  const fail = useCallback((failure: unknown, invitee = false) => {
+    const code = (failure as { code?: string }).code;
+    setError(code === "member_key_mismatch" && invitee ? t("settings.sync.share.mismatchAccept") : t(shareErrorKey(code)));
   }, [t]);
 
   const refresh = useCallback(async () => {
     const [nextInvites, nextMembers] = await Promise.all([
       syncCommand<SyncInvite[]>("sync.invites.list").catch(() => []),
-      syncCommand<SyncMember[]>("sync.members.list", { vaultId }).catch(() => []),
+      vaultId ? syncCommand<SyncMember[]>("sync.members.list", { vaultId }).catch(() => []) : Promise.resolve([]),
     ]);
     setInvites(nextInvites);
     setMembers(nextMembers);
@@ -45,6 +62,9 @@ export function SyncShare({ vaultId }: { vaultId: string }) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const own = members.find((member) => member.accountId === accountId);
+  const isOwner = own?.role === "owner";
 
   useEffect(() => {
     if (!lookup) {
@@ -81,11 +101,11 @@ export function SyncShare({ vaultId }: { vaultId: string }) {
   };
 
   const sendInvite = async () => {
-    if (!lookup || !canInvite({ accountId: lookup.accountId, confirmed, role })) return;
+    if (!vaultId || !lookup || !canInvite({ accountId: lookup.accountId, confirmed, role: "edit" })) return;
     setBusy(true);
     setError(null);
     try {
-      await syncCommand("sync.share.invite", { vaultId, accountId: lookup.accountId, role, codeConfirmed: true, qr: lookup.code.qr });
+      await syncCommand("sync.share.invite", { vaultId, accountId: lookup.accountId, role: "edit", codeConfirmed: true, qr: lookup.code.qr });
       setLookup(null);
       setEmail("");
       setConfirmed(false);
@@ -103,16 +123,28 @@ export function SyncShare({ vaultId }: { vaultId: string }) {
     setError(null);
   };
 
+  const finishAccept = (nextVaultId: string) => {
+    setSelected(null);
+    setAcceptConfirmed(false);
+    onAccepted?.(nextVaultId);
+    void refresh();
+  };
+
   const accept = async () => {
     if (!selected || !canAccept({ inviteId: selected.id, confirmed: acceptConfirmed })) return;
     setBusy(true);
     setError(null);
     try {
-      await syncCommand("sync.invites.accept", { inviteId: selected.id, codeConfirmed: true, qr: selected.code.qr });
-      setSelected(null);
-      await refresh();
+      const accepted = await syncCommand<{ vaultId: string }>("sync.invites.accept", { inviteId: selected.id, codeConfirmed: true, qr: selected.code.qr });
+      finishAccept(accepted.vaultId);
     } catch (failure) {
-      fail(failure);
+      if ((failure as { code?: string }).code === "wrapping_incomplete") {
+        const nextVaultId = (failure as { vaultId?: string }).vaultId;
+        setError(t("settings.sync.share.finishing"));
+        if (nextVaultId) finishAccept(nextVaultId);
+      } else {
+        fail(failure, true);
+      }
     } finally {
       setBusy(false);
     }
@@ -132,77 +164,11 @@ export function SyncShare({ vaultId }: { vaultId: string }) {
     }
   };
 
-  const setMemberRole = async (member: SyncMember, next: "edit" | "read") => {
-    setBusy(true);
-    setError(null);
-    try {
-      await syncCommand("sync.members.setRole", { vaultId, accountId: member.accountId, role: next });
-      await refresh();
-    } catch (failure) {
-      fail(failure);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const removeMember = async (member: SyncMember) => {
-    if (!window.confirm(t("settings.sync.share.removeConfirm", { who: memberLabel(member) }))) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await syncCommand("sync.members.remove", { vaultId, accountId: member.accountId });
-      await refresh();
-    } catch (failure) {
-      fail(failure);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <section className="mcp-section" data-testid="sync-share">
-      <h3>{t("settings.sync.share.title")}</h3>
       {error ? <p className="mcp-error" role="alert" data-testid="sync-share-error">{error}</p> : null}
 
-      <div className="sync-share-invite">
-        <label>
-          {t("settings.sync.share.email")}
-          <input
-            type="email"
-            data-testid="sync-share-email"
-            value={email}
-            onChange={(event) => { setEmail(event.target.value); setLookup(null); setConfirmed(false); }}
-            placeholder={t("settings.sync.share.emailPlaceholder")}
-          />
-        </label>
-        <button type="button" className="button-secondary" data-testid="sync-share-lookup" disabled={busy || email.length === 0} onClick={() => void lookupAccount()}>
-          {t("settings.sync.share.lookup")}
-        </button>
-      </div>
-
-      {lookup ? (
-        <div className="sync-share-code" data-testid="sync-share-pending">
-          <p className="mcp-note">{t("settings.sync.share.readWords")}</p>
-          <p className="sync-share-words" data-testid="sync-share-code">{codeText(lookup.code)}</p>
-          {inviteQr ? <img src={inviteQr} alt={t("settings.sync.share.qrAlt")} width={180} height={180} data-testid="sync-share-qr" /> : null}
-          <label className="sync-share-check">
-            <input type="checkbox" data-testid="sync-share-confirmed" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
-            {t("settings.sync.share.theyMatch")}
-          </label>
-          <label>
-            {t("settings.sync.share.role")}
-            <select data-testid="sync-share-role" value={role} onChange={(event) => setRole(event.target.value === "read" ? "read" : "edit")}>
-              <option value="edit">{t("settings.sync.share.roleEdit")}</option>
-              <option value="read">{t("settings.sync.share.roleRead")}</option>
-            </select>
-          </label>
-          <button type="button" className="button-primary" data-testid="sync-share-invite" disabled={busy || !canInvite({ accountId: lookup.accountId, confirmed, role })} onClick={() => void sendInvite()}>
-            {t("settings.sync.share.send")}
-          </button>
-        </div>
-      ) : null}
-
-      <h4>{t("settings.sync.share.invites")}</h4>
+      <h3>{t("settings.sync.share.invites")}</h3>
       {invites.length === 0 ? <p className="mcp-note" data-testid="sync-invites-empty">{t("settings.sync.share.noInvites")}</p> : null}
       <div data-testid="sync-invites">
         {invites.map((invite) => (
@@ -232,29 +198,60 @@ export function SyncShare({ vaultId }: { vaultId: string }) {
               {t("settings.sync.share.decline")}
             </button>
           </div>
+          <p className="mcp-note">{t("settings.sync.share.declineWhy")}</p>
         </div>
       ) : null}
 
-      <h4>{t("settings.sync.share.members")}</h4>
-      <div data-testid="sync-members">
-        {members.map((member) => (
-          <div key={member.accountId} className="sync-member-row" data-testid={`sync-member-${member.accountId}`}>
-            <span>{memberLabel(member)}{member.state === "pending" ? ` · ${t("settings.sync.share.pending")}` : ""}</span>
-            <span className="sync-device-tag">{t(roleLabelKey(member.role))}</span>
-            {member.role !== "owner" ? (
-              <>
-                <select value={member.role === "read" ? "read" : "edit"} onChange={(event) => void setMemberRole(member, event.target.value === "read" ? "read" : "edit")}>
-                  <option value="edit">{t("settings.sync.share.roleEdit")}</option>
-                  <option value="read">{t("settings.sync.share.roleRead")}</option>
-                </select>
-                <button type="button" className="button-secondary" data-testid={`sync-member-remove-${member.accountId}`} onClick={() => void removeMember(member)}>
-                  {t("settings.sync.share.remove")}
-                </button>
-              </>
-            ) : null}
+      {vaultId && isOwner ? (
+        <>
+          <h3>{t("settings.sync.share.title")}</h3>
+          <div className="sync-share-invite">
+            <label>
+              {t("settings.sync.share.email")}
+              <input
+                type="email"
+                data-testid="sync-share-email"
+                value={email}
+                onChange={(event) => { setEmail(event.target.value); setLookup(null); setConfirmed(false); }}
+                placeholder={t("settings.sync.share.emailPlaceholder")}
+              />
+            </label>
+            <button type="button" className="button-secondary" data-testid="sync-share-lookup" disabled={busy || email.length === 0} onClick={() => void lookupAccount()}>
+              {t("settings.sync.share.lookup")}
+            </button>
           </div>
-        ))}
-      </div>
+
+          {lookup ? (
+            <div className="sync-share-code" data-testid="sync-share-pending">
+              <p className="mcp-note">{t("settings.sync.share.readWords")}</p>
+              <p className="sync-share-words" data-testid="sync-share-code">{codeText(lookup.code)}</p>
+              {inviteQr ? <img src={inviteQr} alt={t("settings.sync.share.qrAlt")} width={180} height={180} data-testid="sync-share-qr" /> : null}
+              <label className="sync-share-check">
+                <input type="checkbox" data-testid="sync-share-confirmed" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
+                {t("settings.sync.share.theyMatch")}
+              </label>
+              <button type="button" className="button-primary" data-testid="sync-share-invite" disabled={busy || !canInvite({ accountId: lookup.accountId, confirmed, role: "edit" })} onClick={() => void sendInvite()}>
+                {t("settings.sync.share.send")}
+              </button>
+            </div>
+          ) : null}
+
+        </>
+      ) : null}
+
+      {vaultId ? (
+        <>
+          <h3>{t("settings.sync.share.members")}</h3>
+          <div data-testid="sync-members">
+            {members.map((member) => (
+              <div key={member.accountId} className="sync-member-row" data-testid={`sync-member-${member.accountId}`}>
+                <span>{memberLabel(member)}{member.state === "pending" ? ` · ${t("settings.sync.share.pending")}` : ""}</span>
+                <span className="sync-device-tag">{t(roleLabelKey(member.role))}</span>
+              </div>
+            ))}
+          </div>
+        </>
+      ) : null}
     </section>
   );
 }

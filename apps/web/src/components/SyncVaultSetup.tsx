@@ -12,7 +12,7 @@ interface Detection { tool: string; level: "block" | "warn"; at?: string }
 interface VaultFact { vaultId: string; readable: boolean; deviceName?: string; createdAt?: string; fileCount?: number }
 interface Preview { previewId: string; summary: string; files?: string[] }
 
-export function SyncVaultSetup() {
+export function SyncVaultSetup({ focusVaultId }: { focusVaultId?: string | null } = {}) {
   const t = useT();
   const root = startupVaultPath ?? "";
   const [detection, setDetection] = useState<Detection | null | "none">(null);
@@ -116,6 +116,20 @@ export function SyncVaultSetup() {
       fail(failure);
     }
   };
+
+  useEffect(() => {
+    if (!focusVaultId) return;
+    setChoice("link");
+    void (async () => {
+      try {
+        const list = await flow.current.list();
+        setVaults(list);
+        if (list.some((vault) => vault.vaultId === focusVaultId)) await openPreview(focusVaultId);
+      } catch (failure) {
+        fail(failure);
+      }
+    })();
+  }, [focusVaultId]);
 
   const confirm = async () => {
     if (!preview || confirming.current) return;

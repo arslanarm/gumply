@@ -1243,7 +1243,9 @@
             "badEmail": "Enter a valid email address.",
             "confirmRequired": "Confirm the words before continuing.",
             "mismatch": "The member code doesn't match. Nothing was shared.",
-            "finishing": "The invite was accepted; finishing the secure setup in the background.",
+
+            "mismatchAccept": "The code changed; don't accept. Compare again.",
+            "declineWhy": "If the words differ, someone may be intercepting; don't accept.",            "finishing": "The invite was accepted; finishing the secure setup in the background.",
             "inviteGone": "That invitation is no longer available.",
             "alreadyMember": "That account is already a member.",
             "unavailable": "Sharing isn't available yet."

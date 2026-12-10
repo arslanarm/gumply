@@ -71,6 +71,7 @@ export function SyncDialog({
   const id = useId();
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState(false);
+  const [focusVaultId, setFocusVaultId] = useState<string | null>(null);
   const [error, setError] = useState<{ code?: string; text: string } | null>(null);
   const [recovery, setRecovery] = useState<SyncRecovery | null>(null);
   const [qr, setQr] = useState<string | null>(null);
@@ -309,8 +310,8 @@ export function SyncDialog({
 
         {state.phase === "ready" ? (
           <>
-            <SyncVaultSetup />
-            {state.vaultId ? <SyncShare vaultId={state.vaultId} /> : null}
+            <SyncVaultSetup focusVaultId={focusVaultId} />
+            <SyncShare vaultId={state.vaultId} accountId={state.accountId} onAccepted={(vaultId) => setFocusVaultId(vaultId)} />
             <section className="mcp-section">
               <div className="sync-devices-head">
                 <h3>{t("settings.sync.devices.title")}</h3>

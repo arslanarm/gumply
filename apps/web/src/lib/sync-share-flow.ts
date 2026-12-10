@@ -1,5 +1,5 @@
 /** U8: the pure state helpers behind the sharing UI. */
-import type { SyncInvite, SyncMember, SyncMemberCode } from "./sync-bridge.js";
+import type { SyncMember, SyncMemberCode } from "./sync-bridge.js";
 
 export type ShareErrorKey =
   | "settings.sync.share.notFound"
@@ -60,7 +60,3 @@ export function roleLabelKey(role: SyncMember["role"]): "settings.sync.share.rol
   return role === "read" ? "settings.sync.share.roleRead" : "settings.sync.share.roleEdit";
 }
 
-/** Invite rows keep the server order (oldest first). */
-export function sortedInvites(invites: readonly SyncInvite[]): SyncInvite[] {
-  return [...invites];
-}
