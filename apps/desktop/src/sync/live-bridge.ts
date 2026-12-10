@@ -65,7 +65,11 @@ export interface LiveBridgeDeps {
   /** L-E3b seam: forwards an outside edit from main's watcher to the session's mapper. */
   onOutsideWrite?: (info: { sessionId: string; bytes: Uint8Array }) => void;
   /** L-W2: the crash-safe `.ydoc` store for a page key (the session's merged state). */
-  docFor?: (pageKey: string) => { load(): Promise<Uint8Array | null>; write(state: Uint8Array): Promise<void>; delete(): Promise<void> };
+  docFor?: (pageKey: string) => {
+    load(): Promise<{ state: Uint8Array; sessionId: string } | null>;
+    write(state: Uint8Array, sessionId: string): Promise<void>;
+    delete(): Promise<void>;
+  };
   /** A fresh joiner's local file differs: History `before-sync` + a conflict copy, then bind. */
   onBeforeBind?: (info: { path: string; fileId: string; serverState: Uint8Array }) => Promise<string | null | void>;
 }
@@ -235,7 +239,16 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
       if (!entry) return;
       // L-W2 "last close": the last editor ends at once (commit then live.end); others leave.
       if (!entry.readOnly && entry.session.madeLastEdit()) {
-        void ending(path).catch(() => undefined);
+        // If the end commit fails, fall back to a plain close so the page is not left excluded.
+        void ending(path).catch(() => {
+          deps.log?.("live_close_end_failed");
+          const failed = sessions.get(path);
+          if (!failed) return;
+          failed.session.stop();
+          deps.onPageClose?.(path);
+          sessions.delete(path);
+          deps.emit({ kind: "live", path, sessionId: failed.session.sessionId() ?? "", event: "closed" });
+        });
         return;
       }
       entry.session.stop();

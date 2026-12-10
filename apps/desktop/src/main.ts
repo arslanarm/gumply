@@ -1060,6 +1060,17 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
     prepare: async () => {
       await host.run(binding);
     },
+    // The idle and L-W2 last-close ends run after the renderer flushes its autosave, so the
+    // commit sees the typed text (window.__gumplyFlush waits for the pending PUTs).
+    flush: async () => {
+      await Promise.all(
+        [...windows].map((win) =>
+          win.webContents
+            .executeJavaScript("window.__gumplyFlush ? window.__gumplyFlush() : undefined")
+            .catch(() => undefined),
+        ),
+      );
+    },
     commit: async () => {
       await host.run(binding);
       return { seq: await host.appliedSeq(binding) };

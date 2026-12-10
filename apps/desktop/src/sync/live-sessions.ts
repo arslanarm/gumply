@@ -79,7 +79,11 @@ export interface LiveSessionsDeps {
   /** L-E3b seam: main's watcher reports an outside edit during a session (bytes to map). */
   onOutsideWrite?: (info: { sessionId: string; bytes: Uint8Array }) => void;
   /** L-W2: the session's `.ydoc` (crash-safe merged state; never the outbox). */
-  doc?: { load(): Promise<Uint8Array | null>; write(state: Uint8Array): Promise<void>; delete(): Promise<void> };
+  doc?: {
+    load(): Promise<{ state: Uint8Array; sessionId: string } | null>;
+    write(state: Uint8Array, sessionId: string): Promise<void>;
+    delete(): Promise<void>;
+  };
   /** Run before the join: ensure the page's file equals the manifest version (commit if ahead). */
   prepare?: () => Promise<void>;
   /** Write the page through autosave before the end commit. */
@@ -154,7 +158,10 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   const idleMs = deps.endIdleMs ?? 30_000;
   const sessionDoc = new Y.Doc();
   let docTimer: ReturnType<typeof setTimeout> | null = null;
+  let docDirty = false;
   let resumed = false;
+  let resumeState: Uint8Array | null = null;
+  let resumeSessionId: string | null = null;
   let resendFrames = 0;
   let resendBytes = 0;
   const queuedRecv: Array<{ kind: LiveFrameKind; frame: Uint8Array; index?: number }> = [];
@@ -202,11 +209,15 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   };
   /** Coalesce `.ydoc` writes: at most one per 250 ms, never on a fixed timer alone. */
   const scheduleDocWrite = (): void => {
-    if (!deps.doc || docTimer) return;
+    if (!deps.doc || deps.readOnly) return;
+    docDirty = true;
+    if (docTimer) return;
     docTimer = setTimeout(() => {
       docTimer = null;
-      if (stopped) return;
-      void deps.doc!.write(Y.encodeStateAsUpdate(sessionDoc)).catch((error) =>
+      // Pre-join seed updates have no session id yet; the timer re-arms when `joined` arrives.
+      if (stopped || !session) return;
+      docDirty = false;
+      void deps.doc!.write(Y.encodeStateAsUpdate(sessionDoc), session).catch((error) =>
         deps.log?.(`live_ydoc_write_failed:${String((error as Error).message ?? error)}`),
       );
     }, 250);
@@ -284,7 +295,11 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     deps.log?.(`live_outbox_size:${loaded.entries.length}:${loaded.entries.reduce((n, entry) => n + entry.frame.length, 0)}`);
     // A rejoin keeps the local Y document (it already has the server state from the first
     // join) and merges new updates; a fresh join replaces its own file-derived copy.
-    const rejoin = hasJoined || resumed || loaded.entries.some((entry) => entry.sessionId === header.sessionId);
+    const outboxRejoin = loaded.entries.some((entry) => entry.sessionId === header.sessionId);
+    // Resume only counts as a rejoin into the same room; a new/other session discards it.
+    const sessionMatches = resumed && resumeState !== null && header.sessionId === resumeSessionId && header.seed === false;
+    const staleResume = resumed && !sessionMatches;
+    const rejoin = hasJoined || sessionMatches || outboxRejoin;
     const snapshot = header.snapshot ? b64(header.snapshot) : null;
     const updateFrames = header.updates.map(b64);
     const updateBodies: Uint8Array[] = [];
@@ -300,9 +315,19 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
 
     const serverState = serverStateUpdate(snapshotBody, updateBodies);
     const mapping = await deps.mapBeforeReset?.({ sessionId: header.sessionId, rejoin });
-    if (mapping !== "mapped" && !rejoin && serverState.length > 0) {
-      const copyPath = await deps.onBeforeBind?.(serverState);
-      if (typeof copyPath === "string") deps.onDiverged?.(copyPath);
+    if (mapping !== "mapped" && !rejoin) {
+      // A stale resume's unsent bytes are what must be preserved; a fresh joiner's file is.
+      const preserve = staleResume ? resumeState : serverState;
+      if (preserve && preserve.length > 0) {
+        const copyPath = await deps.onBeforeBind?.(preserve);
+        if (typeof copyPath === "string") deps.onDiverged?.(copyPath);
+      }
+    }
+    if (sessionMatches && resumeState) {
+      // True rejoin: merge the resumed local state, then replay the server's updates on top.
+      page.applyUpdate(resumeState);
+      Y.applyUpdate(sessionDoc, resumeState, "resume");
+      noteEdit(identity.device);
     }
 
     if (snapshotBody) {
@@ -349,18 +374,21 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       }
     }
     if (resendFrames > 0) deps.log?.(`live_outbox_resend:${resendFrames}:${resendBytes}`);
-    if (resumed && !deps.readOnly) {
+    if (sessionMatches && !deps.readOnly) {
       // Push the resumed merged state so peers that never saw the unsaved edits converge.
       const full = Y.encodeStateAsUpdate(sessionDoc);
       if (full.length > 0) sendLocalUpdate(full);
-      resumed = false;
     }
+    resumed = false;
+    resumeState = null;
+    resumeSessionId = null;
     hasJoined = true;
   };
 
   const onJoined = (header: JoinedHeader): void => {
     const previous = session;
     session = header.sessionId;
+    if (docDirty && !deps.readOnly) scheduleDocWrite();
     // A rejoin that comes back with a different session id means the room ended or expired:
     // stop cleanly so the next open starts fresh (do not seed or replay into it).
     if (previous && previous !== session) {
@@ -487,13 +515,14 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     sessionId: () => session,
     async start() {
       await deps.prepare?.();
-      const saved = await deps.doc?.load().catch(() => null);
-      if (saved && saved.length > 0) {
-        Y.applyUpdate(sessionDoc, saved, "resume");
-        page.resetTo(saved);
-        resumed = true;
-        // The resumed state is this device's local edit, so its idle end commits it (L-W2-1).
-        noteEdit(identity.device);
+      if (!deps.readOnly) {
+        const saved = await deps.doc?.load().catch(() => null);
+        if (saved && saved.state.length > 0) {
+          Y.applyUpdate(sessionDoc, saved.state, "resume");
+          resumeState = saved.state;
+          resumeSessionId = saved.sessionId;
+          resumed = true;
+        }
       }
       sendJoin();
       await started;

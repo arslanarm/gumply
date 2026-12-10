@@ -363,4 +363,35 @@ test("L-W2-1: an unsaved live edit survives a SIGKILL and reaches both files", a
   for (const vault of [a2.vault, b.vault]) {
     await expect.poll(() => noteByPrefix(vault, "Crash page")?.includes("survives-kill") ?? false, { timeout: 120_000 }).toBe(true);
   }
+
+});
+
+test("Should 4: a close-end commit contains an edit typed just before leaving", async () => {
+  test.setTimeout(300_000);
+  const a = await launch("a");
+  await signIn(a.app);
+  await openSync(a.window);
+  await setupFirstDevice(a.window);
+  await resetVault(a.window);
+  rmSync(join(a.vault, ".gumply"), { recursive: true, force: true });
+  await turnOn(a.window);
+  await a.window.locator(".sync-dialog .icon-button").click();
+
+  const pageIds = await createPages(a.window, 2, "Close page");
+  const pageId = pageIds[1]!;
+  await a.window.evaluate(async (id) => {
+    await fetch(`/api/pages/${encodeURIComponent(id)}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: "base\n" }),
+    });
+  }, pageId);
+  await a.window.waitForTimeout(1500);
+  await openPage(a.window, "Close page 1");
+  await a.window.waitForTimeout(1000);
+
+  // Type and leave at once (the autosave debounce has not fired): the close end must flush first.
+  await typeInto(a.window, "typed-then-close");
+  await dismissDialogs(a.window);
+  await openPage(a.window, "Close page 0");
+  await expect.poll(() => noteByPrefix(a.vault, "Close page 1")?.includes("typed-then-close") ?? false, { timeout: 120_000 }).toBe(true);
 });

@@ -256,4 +256,30 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(readSocket.sent).not.toContain(LIVE_END);
   });
+
+  it("a failed last-close end falls back to a normal close (Must 2)", async () => {
+    const socket = new FakeSocket();
+    const order: string[] = [];
+    const events: LiveBridgeEvent[] = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "A" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: (event) => events.push(event),
+      onPageOpen: () => order.push("open"),
+      onPageClose: () => order.push("close"),
+      log: (code) => order.push(`log:${code}`),
+      commit: async () => { throw new Error("offline"); },
+    });
+    await bridge.open({ path: "Note.md", fileId: "f-fail", readOnly: false });
+    bridge.update("Note.md", b64(new Uint8Array([1])));
+    bridge.close("Note.md");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(order).toContain("log:live_close_end_failed");
+    expect(order.filter((step) => step === "open")).toHaveLength(order.filter((step) => step === "close").length);
+    expect(order[order.length - 1]).toBe("close");
+    expect(events).toContainEqual({ kind: "live", path: "Note.md", sessionId: "s1", event: "closed" });
+  });
 });
