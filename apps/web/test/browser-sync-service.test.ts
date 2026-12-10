@@ -210,6 +210,77 @@ describe("B10 browser sync service", () => {
     release!();
     await one;
     expect(calls).toBe(1);
+    // The busy tab retries shortly instead of waiting for the 30 s poll.
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(calls).toBe(2);
+    first.stop();
+    second.stop();
+    vi.unstubAllGlobals();
+  });
+
+  it("two tabs opening the same vault download and bind exactly once", async () => {
+    const parts = await fixture();
+    const held = new Set<string>();
+    vi.stubGlobal("navigator", {
+      locks: {
+        request: async (name: string, options: { ifAvailable?: boolean }, run: (lock: unknown) => Promise<unknown>) => {
+          if (options?.ifAvailable && held.has(name)) return run(null);
+          held.add(name);
+          try {
+            return await run({ name });
+          } finally {
+            held.delete(name);
+          }
+        },
+      },
+    });
+    let binding: Binding | null = null;
+    let previews = 0;
+    let release: (() => void) | null = null;
+    let started: (() => void) | null = null;
+    const previewStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const make = () =>
+      new BrowserSyncService(
+        {
+          store: {} as EngineVaultStore,
+          post: () => undefined,
+          auth: parts.auth,
+          remote: parts.remote,
+          currentBinding: async () => binding,
+          runRound: async () => ({ applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], seq: 0, uploaded: 0 }) as unknown as RoundOutcome,
+          previewLink: (async () => {
+            previews += 1;
+            started!();
+            await new Promise<void>((resolve) => {
+              release = resolve;
+            });
+            return {
+              preview: {},
+              summary: "",
+              binding: parts.binding,
+              manifest: { files: [] },
+              head: null,
+              execute: async () => {
+                binding = parts.binding;
+              },
+            };
+          }) as never,
+        },
+        { issuer: "https://auth.test", clientId: "c", apiUrl: "https://sync.test", openVaultId: "A" },
+      );
+    const first = make();
+    const second = make();
+    const one = first.start();
+    await previewStarted;
+    const two = second.start();
+    release!();
+    await Promise.all([one, two]);
+    expect(previews).toBe(1);
+    expect(binding).not.toBeNull();
+    first.stop();
+    second.stop();
     vi.unstubAllGlobals();
   });
 

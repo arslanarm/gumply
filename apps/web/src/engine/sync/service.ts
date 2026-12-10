@@ -78,6 +78,7 @@ export interface BrowserSyncDeps {
   remote?: Remote;
   currentBinding?: () => Promise<Binding | null>;
   download?: (vaultId: string, material: BrowserKeyMaterial) => Promise<boolean>;
+  previewLink?: typeof previewLink;
   runRound?: (params: LoopParams) => Promise<RoundOutcome>;
 }
 
@@ -87,6 +88,7 @@ export class BrowserSyncService {
   private binding: Binding | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private debounce: ReturnType<typeof setTimeout> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private rerun = false;
   private closed = false;
@@ -153,8 +155,10 @@ export class BrowserSyncService {
     this.closed = true;
     if (this.timer) clearInterval(this.timer);
     if (this.debounce) clearTimeout(this.debounce);
+    if (this.retryTimer) clearTimeout(this.retryTimer);
     this.timer = null;
     this.debounce = null;
+    this.retryTimer = null;
   }
 
   /** A local write just landed; run soon (coalesced). */
@@ -245,7 +249,13 @@ export class BrowserSyncService {
       raw.fill(0);
     }
     for (const [keyEpoch, key] of keys) owned.set(keyEpoch, key as CryptoKey);
-    const next = await this.auth.updateMaterial((latest) => ({ ...latest, vaultKeys: material.vaultKeys }));
+    const next = await this.auth.updateMaterial((latest) => {
+      const merged = new Map(latest.vaultKeys);
+      const target = new Map(merged.get(vaultId) ?? []);
+      for (const [keyEpoch, key] of keys) target.set(keyEpoch, key as CryptoKey);
+      merged.set(vaultId, target);
+      return { ...latest, vaultKeys: merged };
+    });
     Object.assign(material, next);
     return keys;
   }
@@ -275,12 +285,28 @@ export class BrowserSyncService {
     };
   }
 
-  /** Cross-tab writer lock: a busy lock skips, it never queues a second writer. */
-  private async withBindingLock<T>(run: () => Promise<T>): Promise<T | undefined> {
+  /** Cross-tab writer lock. Returns `false` when another tab holds it. */
+  private async withBindingLock(run: () => Promise<void>): Promise<boolean> {
     const bindingId = this.binding?.bindingId;
     const locks = typeof navigator === "undefined" ? undefined : (navigator as unknown as { locks?: LockManager }).locks;
-    if (!bindingId || !locks?.request) return run();
-    return locks.request(`gumply:sync:${bindingId}`, { ifAvailable: true }, async (lock) => (lock ? run() : undefined)) as Promise<T | undefined>;
+    if (!bindingId || !locks?.request) {
+      await run();
+      return true;
+    }
+    return (await locks.request(`gumply:sync:${bindingId}`, { ifAvailable: true }, async (lock) => {
+      if (!lock) return false;
+      await run();
+      return true;
+    })) as boolean;
+  }
+
+  private scheduleRetry(): void {
+    if (this.closed) return;
+    // The other tab's round may have scanned before a local edit; retry soon.
+    this.retryTimer ??= setTimeout(() => {
+      this.retryTimer = null;
+      void this.runRound();
+    }, 1_000);
   }
 
   private async runRound(): Promise<void> {
@@ -292,7 +318,7 @@ export class BrowserSyncService {
     if (this.closed || !this.binding) return;
     this.running = true;
     try {
-      await this.withBindingLock(async () => {
+      const ran = await this.withBindingLock(async () => {
         if (this.closed || !this.binding) return;
         this.publishVault({ state: "syncing" });
         try {
@@ -306,6 +332,7 @@ export class BrowserSyncService {
           this.publishVault({ state: "error", error: messageCode(error) ?? "internal" });
         }
       });
+      if (!ran) this.scheduleRetry();
     } finally {
       this.running = false;
       if (this.rerun) {
@@ -322,17 +349,20 @@ export class BrowserSyncService {
     if (!info) throw new Error("vault_not_found");
     const keysByEpoch = await this.keysFor(material, vaultId, info.keyEpoch);
     if (!keysByEpoch.get(info.keyEpoch)) throw new Error("no_vault_key");
-    const bindingId = base64Url(crypto.getRandomValues(new Uint8Array(16)));
     const locks = typeof navigator === "undefined" ? undefined : (navigator as unknown as { locks?: LockManager }).locks;
+    // Shared name: two tabs opening the same server vault contend here, and the
+    // binding is re-checked *inside* the lock (no check-then-act).
+    const lockName = `gumply:sync-open:${vaultId}`;
+    const run = async (): Promise<boolean> => {
+      if (await this.currentBinding()) return true;
+      const bindingId = base64Url(crypto.getRandomValues(new Uint8Array(16)));
+      await this.downloadWith(vaultId, material, bindingId, keysByEpoch, info.keyEpoch);
+      return true;
+    };
     if (locks?.request) {
-      return (await locks.request(`gumply:sync:${bindingId}`, { ifAvailable: true }, async (lock) => {
-        if (!lock) return false;
-        await this.downloadWith(vaultId, material, bindingId, keysByEpoch, info.keyEpoch);
-        return true;
-      })) as boolean;
+      return (await locks.request(lockName, { ifAvailable: true }, async (lock) => (lock ? run() : false))) as boolean;
     }
-    await this.downloadWith(vaultId, material, bindingId, keysByEpoch, info.keyEpoch);
-    return true;
+    return run();
   }
 
   private async downloadWith(
@@ -361,7 +391,8 @@ export class BrowserSyncService {
       ...(this.deps.now ? { now: this.deps.now } : {}),
     } as const;
     this.publishAccount({ ...(await this.accountState()), state: "pending" });
-    const { execute } = await previewLink(params as unknown as Parameters<typeof previewLink>[0]);
+    const preview = this.deps.previewLink ?? previewLink;
+    const { execute } = await preview(params as unknown as Parameters<typeof previewLink>[0]);
     await execute();
   }
 
