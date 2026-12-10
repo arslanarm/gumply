@@ -181,6 +181,7 @@ describe("H1 sharing in the main process", () => {
       keysByEpoch: new Map([[1, vaultKeyB]]),
       epoch: 1,
       author: author(ACCOUNT_B, "device-b", "B"),
+      env: {},
     });
     await link.execute();
     await new VaultSync({
