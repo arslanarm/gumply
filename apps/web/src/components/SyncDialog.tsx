@@ -10,6 +10,7 @@ import {
   syncBridge,
   syncCommand,
   type SyncDevice,
+  type SyncVaultState,
   type SyncRecovery,
   type SyncSetupResult,
   type SyncState,
@@ -72,6 +73,7 @@ export function SyncDialog({
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [focusVaultId, setFocusVaultId] = useState<string | null>(null);
+  const [vault, setVault] = useState<SyncVaultState | null>(null);
   const [error, setError] = useState<{ code?: string; text: string } | null>(null);
   const [recovery, setRecovery] = useState<SyncRecovery | null>(null);
   const [qr, setQr] = useState<string | null>(null);
@@ -97,6 +99,20 @@ export function SyncDialog({
       () => setDevices(null),
     );
   }, []);
+
+  useEffect(() => {
+    const bridge = syncBridge();
+    if (!bridge) return;
+    return bridge.onState((next) => {
+      if (next && typeof next === "object" && (next as { kind?: string }).kind === "vault") setVault(next as SyncVaultState);
+    });
+  }, []);
+
+  const turnOff = async () => {
+    await syncCommand("sync.vault.turnOff").catch(() => undefined);
+    setVault(null);
+    onClose();
+  };
 
   useEffect(() => {
     if (state.phase === "ready") loadDevices();
@@ -310,6 +326,30 @@ export function SyncDialog({
 
         {state.phase === "ready" ? (
           <>
+            {vault && (vault.state === "removed" || vault.state === "left") ? (
+              <section className="mcp-section" data-testid="sync-removed">
+                <p className="mcp-note">{t("settings.sync.removed.banner")}</p>
+                <div className="sync-share-actions">
+                  <button type="button" className="button-secondary" data-testid="sync-removed-turn-off" onClick={() => void turnOff()}>
+                    {t("settings.sync.removed.turnOff")}
+                  </button>
+                  <button type="button" className="button-secondary" data-testid="sync-removed-link-again" onClick={() => { if (vault.vaultId) setFocusVaultId(vault.vaultId); }}>
+                    {t("settings.sync.removed.linkAgain")}
+                  </button>
+                </div>
+              </section>
+            ) : null}
+            {vault?.role === "read" ? (
+              <section className="mcp-section" data-testid="sync-read-only">
+                <p className="mcp-note">{t("settings.sync.readOnly.badge")}</p>
+                {vault.notSynced?.length ? (
+                  <div data-testid="sync-not-synced">
+                    <p className="mcp-note">{t("settings.sync.readOnly.notSynced", { count: vault.notSynced.length })}</p>
+                    <ul>{vault.notSynced.map((path) => <li key={path}>{path}</li>)}</ul>
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
             <SyncVaultSetup focusVaultId={focusVaultId} />
             <SyncShare vaultId={state.vaultId} accountId={state.accountId} onAccepted={(vaultId) => setFocusVaultId(vaultId)} />
             <section className="mcp-section">

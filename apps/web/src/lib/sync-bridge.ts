@@ -21,6 +21,8 @@ export interface SyncVaultState {
   brake?: Array<{ fileId: string; path: string; action: string; device: string }>;
   /** H2: local paths a read-only member could not upload. */
   notSynced?: string[];
+  /** H2: the vault's role, for the read-only badge. */
+  role?: "owner" | "edit" | "read";
 }
 
 export type SyncEvent = SyncState | SyncVaultState;

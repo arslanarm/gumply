@@ -260,3 +260,25 @@ test('U9-2: a non-owner sees no invite/role/remove controls but can Leave', asyn
   await expect(page.getByTestId(`sync-member-remove-${OTHER}`)).toHaveCount(0);
   await expect(page.getByTestId('sync-members-leave')).toBeVisible();
 });
+
+test('U9-3: a removed binding shows the banner with Turn off and Link again', async ({ page }) => {
+  await setup(page, { noVault: true });
+  await page.goto('/');
+  await openSync(page);
+  await page.evaluate((vaultId) => (window as any).__shareEmit({ kind: 'vault', vaultId, state: 'removed' }), VAULT);
+  await expect(page.getByTestId('sync-removed')).toBeVisible();
+  await expect(page.getByTestId('sync-removed')).toContainText('You no longer have access to this shared vault');
+  await expect(page.getByTestId('sync-removed-turn-off')).toBeVisible();
+  await expect(page.getByTestId('sync-removed-link-again')).toBeVisible();
+});
+
+test('U9-3: a read binding shows the badge and the not-synced list', async ({ page }) => {
+  await setup(page, { noVault: true });
+  await page.goto('/');
+  await openSync(page);
+  await page.evaluate((vaultId) => (window as any).__shareEmit({ kind: 'vault', vaultId, state: 'idle', role: 'read', notSynced: ['Plan.md', 'Draft.md'] }), VAULT);
+  await expect(page.getByTestId('sync-read-only')).toBeVisible();
+  await expect(page.getByTestId('sync-read-only')).toContainText('Can read');
+  await expect(page.getByTestId('sync-not-synced')).toContainText('Plan.md');
+  await expect(page.getByTestId('sync-not-synced')).toContainText('Draft.md');
+});

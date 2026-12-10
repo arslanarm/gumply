@@ -34,6 +34,8 @@ export interface HostState {
   tooLarge?: string[];
   /** H2: local paths a read-only member could not upload. */
   notSynced?: string[];
+  /** H2: the vault's role, for the read-only badge. */
+  role?: "owner" | "edit" | "read";
   progress?: { done: number; total: number };
   brake?: Array<{ fileId: string; path: string; action: string; device: string }>;
 }
@@ -204,6 +206,7 @@ export class SyncEngineHost {
     try {
       const params = await this.paramsFor(binding);
       const outcome: RoundOutcome = this.deps.runRound ? await this.deps.runRound(params) : await new VaultSync(params).run();
+      const role = this.roles.get(binding.vaultId) ?? binding.role;
       const freshNotes = outcome.notes?.length ? await appendNotes(this.deps.syncDir, binding.bindingId, outcome.seq, outcome.notes) : [];
       this.publish({
         bindingId: binding.bindingId,
@@ -215,6 +218,7 @@ export class SyncEngineHost {
         ...(outcome.backups ? { backups: outcome.backups } : {}),
         ...(outcome.tooLarge ? { tooLarge: outcome.tooLarge } : {}),
         ...(outcome.notSynced ? { notSynced: outcome.notSynced } : {}),
+        ...(role ? { role } : {}),
         ...(outcome.pending ? { brake: (outcome.pending as { items: Array<{ fileId: string; path: string; action: string; device: string }> }).items } : {}),
       });
       this.scheduleWait(binding, outcome.retryAt);

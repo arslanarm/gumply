@@ -1214,6 +1214,8 @@
         "line": "{{count}} files are too large to sync (over 100 MB)",
         "show": "Show in folder"
       },
+      "removed": {"banner": "You no longer have access to this shared vault. Your files on this computer stay as they are.", "turnOff": "Turn off", "linkAgain": "Link again"},
+      "readOnly": {"badge": "Can read", "notSynced": "Not synced: you can only read this vault ({{count}})"},
       "share": {
             "title": "Share this vault",
             "email": "Their email",
