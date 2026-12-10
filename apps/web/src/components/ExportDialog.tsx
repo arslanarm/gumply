@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ExportLinks, ExportOptions, ExportTheme, PageSize, PrintMargins, PrintOptions, PrintTheme } from "../export/html-export.js";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { useModal } from "../lib/modal.js";
@@ -90,7 +90,9 @@ export function ExportDialog({ title, format = "html", onExport, onClose }: Expo
     exportRef.current?.focus();
   }, []);
 
-  useEffect(() => {
+  // #tc2swxvv: attached in the commit, not after paint, so an Escape pressed as soon as the
+  // dialog is on screen (opened from a Cmd+K command, inside a requestAnimationFrame) closes it.
+  useLayoutEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !busy) {
         event.preventDefault();
