@@ -200,6 +200,28 @@ async function peer(
 }
 
 describe("LiveSessions relay (L-W1)", () => {
+  /** A real joining peer's `.ydoc`: B joins A over `base`, goes offline, types `unsent`. */
+  async function offlineJoiner(fileId: string, base: string, unsent: string) {
+    const writes: Array<{ state: Uint8Array; sessionId: string }> = [];
+    const doc = {
+      load: async () => null,
+      write: async (state: Uint8Array, sessionId: string) => { writes.push({ state, sessionId }); },
+      delete: async () => undefined,
+    };
+    const a = await peer(aDevice, "A", base, fileId);
+    await a.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const b = await peer(bDevice, "B", "", fileId, { doc, retryMs: 60_000 });
+    await b.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    b.socket.drop();
+    b.page.text.insert(b.page.text.length, unsent);
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    const expected = writes[writes.length - 1];
+    if (!expected) throw new Error("the joining peer wrote no .ydoc");
+    return { a, b, fixture: expected };
+  }
+
   it("A seeds; B joins the same session and gets the seed (L-W1-1)", async () => {
     const a = await peer(aDevice, "A", "Hello", "page-1");
     await a.session.start();
@@ -588,55 +610,68 @@ describe("LiveSessions relay (L-W1)", () => {
     b.socket.stop();
   }, 15000);
 
-  it("resumes a matching session that is still live (true rejoin)", async () => {
-    const a = await peer(aDevice, "A", "base", "page-resume");
-    await a.session.start();
-    a.page.text.insert(a.page.text.length, "A1");
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    const sid = a.session.sessionId()!;
-    expect(sid).toBeTruthy();
-
+  it("resumes a real joining peer's .ydoc when the same session is live (M2)", async () => {
+    const { a, b, fixture } = await offlineJoiner("page-real-resume", "BASE", "UNSENT");
     const doc = {
-      load: async () => ({ state: new YTextPage("RESUMED").encodeState(), sessionId: sid }),
+      load: async () => ({ state: fixture.state, sessionId: fixture.sessionId }),
       write: async () => undefined,
       delete: async () => undefined,
     };
-    const b = await peer(bDevice, "B", "file", "page-resume", { doc });
-    await b.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    expect(b.page.value()).toContain("RESUMED");
-    expect(b.page.value()).toContain("base");
-    expect(b.page.value()).toContain("A1");
-    a.session.stop();
-    b.session.stop();
-    a.socket.stop();
-    b.socket.stop();
+    const c = await peer(aDevice, "C", "", "page-real-resume", { doc });
+    await c.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(c.page.value()).toContain("BASE");
+    expect(c.page.value()).toContain("UNSENT");
+    a.session.stop(); b.session.stop(); c.session.stop();
+    a.socket.stop(); b.socket.stop(); c.socket.stop();
   }, 15000);
 
-  it("never reverts to a stale .ydoc when its session is gone (Must 1)", async () => {
+  it("never reverts a stale .ydoc; the conflict copy keeps the unsent edit (M3)", async () => {
+    const { a, b, fixture } = await offlineJoiner("page-real-src", "BASE", "UNSENT");
     let preserved: Uint8Array | null = null;
     const diverged: string[] = [];
     const doc = {
-      load: async () => ({ state: new YTextPage("OLD-UNSENT").encodeState(), sessionId: "old-session" }),
+      load: async () => ({ state: fixture.state, sessionId: fixture.sessionId }),
       write: async () => undefined,
       delete: async () => undefined,
     };
-    const a = await peer(aDevice, "A", "B-COMMITTED", "page-stale", {
+    const c = await peer(aDevice, "C", "B-COMMITTED", "page-real-dst", {
       doc,
       onBeforeBind: async (bytes) => { preserved = bytes; return "conflict.md"; },
       onDiverged: (copyPath) => diverged.push(copyPath),
     });
-    await a.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    expect(a.page.value()).toBe("B-COMMITTED");
-    expect(a.page.value()).not.toContain("OLD-UNSENT");
-    expect(a.session.sessionId()).not.toBe("old-session");
+    await c.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(c.page.value()).toBe("B-COMMITTED");
+    expect(c.session.sessionId()).not.toBe(fixture.sessionId);
     expect(diverged).toEqual(["conflict.md"]);
     const saved = new YTextPage();
     Y.applyUpdate(saved.doc, preserved!, REMOTE);
-    expect(saved.value()).toContain("OLD-UNSENT");
-    a.session.stop();
-    a.socket.stop();
+    expect(saved.value()).toContain("UNSENT");
+    a.session.stop(); b.session.stop(); c.session.stop();
+    a.socket.stop(); b.socket.stop(); c.socket.stop();
+  }, 15000);
+
+  it("a stale resume's state never leaks into the new session's .ydoc (M3 leak)", async () => {
+    const { a, b, fixture } = await offlineJoiner("page-leak-src", "BASE", "UNSENT");
+    const writes: Array<{ state: Uint8Array; sessionId: string }> = [];
+    const doc = {
+      load: async () => ({ state: fixture.state, sessionId: fixture.sessionId }),
+      write: async (state: Uint8Array, sessionId: string) => { writes.push({ state, sessionId }); },
+      delete: async () => undefined,
+    };
+    const c = await peer(aDevice, "C", "B-COMMITTED", "page-leak-dst", { doc });
+    await c.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    c.page.text.insert(c.page.text.length, "NEW");
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    const last = writes[writes.length - 1]!;
+    const decoded = new YTextPage();
+    Y.applyUpdate(decoded.doc, last.state, REMOTE);
+    expect(decoded.value()).toContain("NEW");
+    expect(decoded.value()).not.toContain("UNSENT");
+    a.session.stop(); b.session.stop(); c.session.stop();
+    a.socket.stop(); b.socket.stop(); c.socket.stop();
   }, 15000);
 
   it("a read member does not load or reset from the .ydoc (Nit 5)", async () => {
