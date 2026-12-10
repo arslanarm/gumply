@@ -924,7 +924,8 @@ function setUpSyncAuth(): void {
     { allowPlainText, platform: process.platform },
   );
   if (apiUrl) {
-    const deviceName = hostname().trim().slice(0, 100) || "This device";
+    const devName = process.env.GUMPLY_SYNC_DEV === "1" ? process.env.GUMPLY_DEVICE_NAME?.trim() : undefined;
+    const deviceName = (devName || hostname().trim()).slice(0, 100) || "This device";
     desktopSync = new SyncSetup({
       auth,
       keys,
