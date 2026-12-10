@@ -436,6 +436,19 @@ describe("H1 sharing in the main process", () => {
   });
 });
 
+describe("R1: rotation on removal", () => {
+  it("R1-a the owner rotates to e+1 after removing a member", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    await inviteAndAccept(w);
+    expect((await w.remoteA.getVaultInfo!(w.vaultId))?.keyEpoch).toBe(1);
+    await w.controllerA.remove(w.vaultId, ACCOUNT_B);
+    const info = await w.remoteA.getVaultInfo!(w.vaultId);
+    expect(info?.keyEpoch).toBe(2);
+    expect((await w.keysA.store.vaultKeysFor(w.vaultId)).has(2)).toBe(true);
+  });
+});
+
 describe("H2-4: pending rows and revoke", () => {
   it("members.list carries inviteId; remove is use_revoke; revoke removes the invite", { timeout: 60_000 }, async () => {
     const w = await world();

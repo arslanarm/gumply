@@ -5,7 +5,7 @@
  */
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { exportAccountPublicKey, unwrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
+import { exportAccountPublicKey, unwrapVaultKey, wrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
 import type { Binding } from "./engine/onboarding.js";
 import { loadBindings, previewLink, saveBindings, setBindingRole, startFirstDevice, type FirstDeviceParams, type FirstDeviceResult, type LinkParams } from "./engine/onboarding.js";
 import { detectFolderSync } from "./engine/folder-sync.js";
@@ -18,6 +18,7 @@ import { listVaultFacts, type VaultListItem } from "./vault-list.js";
 import { appendNotes, listNotes, type StoredSyncNote } from "./notes-store.js";
 import type { CommitPlaintext } from "./engine/types.js";
 import type { SyncKeysStore } from "./keys-store.js";
+import { loadMembers } from "./members-store.js";
 import type { VaultStore } from "../../../server/src/vault-store.js";
 
 export type HostStateName = "off" | "pending" | "syncing" | "idle" | "paused" | "brake" | "offline" | "error" | "removed" | "left";
@@ -147,26 +148,40 @@ export class SyncEngineHost {
     const keysByEpoch = await this.deps.keys.vaultKeysFor(binding.vaultId);
     const info = remote.getVaultInfo ? await remote.getVaultInfo(binding.vaultId) : null;
     const epoch = info?.keyEpoch ?? (keysByEpoch.size > 0 ? Math.max(...keysByEpoch.keys()) : 0);
-    // Phase 2 has one epoch; older epochs would need their own loader here.
     if (!epoch) throw new Error("no_vault_key");
+    // R1: load every epoch up to the current one that this device lacks. A
+    // rotation wrapping from the owner (a verified member) is accepted; any
+    // other sender is refused and this device keeps its old epoch.
     if (!keysByEpoch.has(epoch)) {
       if (!this.deps.account || !remote.getWrapping) throw new Error("no_vault_key");
-      const wrapped = await remote.getWrapping(binding.vaultId, epoch);
-      if (!wrapped) throw new Error("no_vault_key");
-      let key: Uint8Array;
-      try {
-        key = await unwrapVaultKey({
-          wrapped,
-          recipient: this.deps.account,
-          trustedSenderPublicKey: await exportAccountPublicKey(this.deps.account),
-          vaultId: binding.vaultId,
-          epoch,
-        });
-      } catch {
-        throw Object.assign(new Error("untrusted_wrapping"), { code: "untrusted_wrapping" });
+      const ownPublic = await exportAccountPublicKey(this.deps.account);
+      const verified = await loadMembers(this.deps.syncDir);
+      for (let e = 1; e <= epoch; e += 1) {
+        if (keysByEpoch.has(e)) continue;
+        const wrapped = await remote.getWrapping(binding.vaultId, e);
+        if (!wrapped) throw new Error("no_vault_key");
+        const sender = wrapped.slice(1, 33);
+        let trusted: Uint8Array | null = Buffer.from(sender).equals(Buffer.from(ownPublic)) ? ownPublic : null;
+        if (!trusted) {
+          const row = verified.find((member) => Buffer.from(member.publicKey, "base64").equals(Buffer.from(sender)));
+          if (row) trusted = Buffer.from(row.publicKey, "base64");
+        }
+        if (!trusted) throw Object.assign(new Error("untrusted_member_key"), { code: "untrusted_member_key" });
+        let key: Uint8Array;
+        try {
+          key = await unwrapVaultKey({ wrapped, recipient: this.deps.account, trustedSenderPublicKey: trusted, vaultId: binding.vaultId, epoch: e });
+        } catch {
+          throw Object.assign(new Error("untrusted_wrapping"), { code: "untrusted_wrapping" });
+        }
+        await this.deps.keys.setVaultKey(binding.vaultId, e, key);
+        keysByEpoch.set(e, key);
+        // Self-wrap a new epoch so this account's other devices don't need the
+        // owner's wrapping again.
+        if (remote.putWrapping && !Buffer.from(sender).equals(Buffer.from(ownPublic))) {
+          const self = await wrapVaultKey({ vaultKey: key, sender: this.deps.account, recipientPublicKey: ownPublic, vaultId: binding.vaultId, epoch: e });
+          await remote.putWrapping(binding.vaultId, e, self).catch(() => undefined);
+        }
       }
-      await this.deps.keys.setVaultKey(binding.vaultId, epoch, key);
-      keysByEpoch.set(epoch, key);
     }
     const root = binding.localFolder;
     // H2: never derive a role from a null 404; persist a real one so a

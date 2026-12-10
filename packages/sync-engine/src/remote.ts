@@ -58,6 +58,8 @@ export interface Remote {
   listMembers?(vaultId: string): Promise<MemberView[]>;
   setMemberRole?(vaultId: string, accountId: string, role: "edit" | "read"): Promise<void>;
   removeMember?(vaultId: string, accountId: string): Promise<void>;
+  /** R1: rotate to `from+1` with one wrapping per remaining member. */
+  rotateMemberKeys?(vaultId: string, from: number, wrappings: Array<{ member: string; blob: Uint8Array }>): Promise<{ keyEpoch: number }>;
   headBlob(vaultId: string, blobId: string): Promise<boolean>;
   /** The container and the epoch header (§3.1); absent on write-only fakes. */
   getBlob?(vaultId: string, blobId: string): Promise<{ container: Uint8Array; epoch: number }>;
@@ -229,6 +231,16 @@ export function createHttpRemote(deps: SyncApiDeps): Remote {
     async removeMember(vaultId, accountId) {
       const response = await request(`/api/vaults/${vaultId}/members/${encodeURIComponent(accountId)}`, { method: "DELETE" });
       if (!response.ok) throw new SyncApiError(response.status, (await response.json().catch(() => null) as { error?: string } | null)?.error ?? "request_failed");
+    },
+
+    async rotateMemberKeys(vaultId, from, wrappings) {
+      const response = await request(`/api/vaults/${vaultId}/rotate`, {
+        method: "POST",
+        body: { from, wrappings: wrappings.map((row) => ({ member: row.member, blob: b64(row.blob) })) },
+      });
+      const body = (await response.json().catch(() => null)) as { keyEpoch?: unknown; error?: string } | null;
+      if (!response.ok || typeof body?.keyEpoch !== "number") throw new SyncApiError(response.status, body?.error ?? "request_failed");
+      return { keyEpoch: body.keyEpoch };
     },
 
     async headBlob(vaultId, blobId) {

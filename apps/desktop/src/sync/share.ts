@@ -4,7 +4,7 @@
  * invite. Invitee: confirm the code, unwrap with the inviter's verified key,
  * re-wrap every epoch to itself, then accept. No UI here; U8 is later.
  */
-import { memberFingerprint, wrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
+import { generateVaultKeyBytes, memberFingerprint, wrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
 import type { InviteView, MemberView, Remote, VaultRole } from "@gumply/sync-engine";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -199,10 +199,44 @@ export class ShareController {
   }
 
   async remove(vaultId: string, accountId: string): Promise<void> {
-    const row = (await this.members(vaultId)).find((member) => member.accountId === accountId);
+    const before = await this.members(vaultId);
+    const row = before.find((member) => member.accountId === accountId);
     // H2: a pending row is revoked, not removed.
     if (row?.state === "pending") throw Object.assign(new Error("use_revoke"), { code: "use_revoke" });
+    const own = before.find((member) => member.accountId === this.deps.accountId);
     await requireMethod(this.remote().removeMember, "removeMember").call(this.remote(), vaultId, accountId);
+    // R1: the owner's device rotates immediately, so a removed member's kept
+    // old key can't read anything written from now on.
+    if (own?.role === "owner") await this.rotateAfterRemoval(vaultId);
+  }
+
+  /** R1: new epoch e+1 wrapped to every remaining member, then rotate. */
+  private async rotateAfterRemoval(vaultId: string): Promise<void> {
+    const remote = this.remote();
+    const rotate = remote.rotateMemberKeys;
+    const info = remote.getVaultInfo ? await remote.getVaultInfo(vaultId) : null;
+    if (!rotate || !info) return;
+    const from = info.keyEpoch;
+    const vaultKey = (await this.deps.keys.vaultKeysFor(vaultId)).get(from);
+    if (!vaultKey) throw Object.assign(new Error("no_vault_key"), { code: "no_vault_key" });
+    const members = await this.members(vaultId);
+    const own = await this.ownPublicKey();
+    const newKey = generateVaultKeyBytes();
+    const wrappings: Array<{ member: string; blob: Uint8Array }> = [];
+    for (const member of members) {
+      let recipient = own;
+      if (member.accountId !== this.deps.accountId) {
+        if (!member.email) throw Object.assign(new Error("member_not_found"), { code: "member_not_found" });
+        const found = await requireMethod(remote.lookupAccount, "lookupAccount").call(remote, member.email);
+        recipient = found.publicKey;
+      }
+      wrappings.push({
+        member: member.accountId,
+        blob: await wrapVaultKey({ vaultKey: newKey, sender: this.deps.account, recipientPublicKey: recipient, vaultId, epoch: from + 1 }),
+      });
+    }
+    await rotate.call(remote, vaultId, from, wrappings);
+    await this.deps.keys.setVaultKey(vaultId, from + 1, newKey);
   }
 
   /** A member removes itself; the owner can't leave in phase 5. */
