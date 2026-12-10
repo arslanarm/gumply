@@ -860,6 +860,20 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         ]);
       });
 
+      it("M1-9 a pending member row carries its inviteId; M1-10 the vault returns the caller's role", async () => {
+        const owner = await ownerDevice(env);
+        const vaultId = await createVault(owner.session);
+        const invited = await invite(owner.session, vaultId, env.secondAccount.accountId, "read");
+        const inviteId = invited.body!.inviteId as string;
+        const pending = await call(env.baseUrl, `/api/vaults/${vaultId}/members`, { token: env.token, session: owner.session });
+        const pendingRow = (pending.body?.members as Array<{ accountId: string; state: string; inviteId?: string }>)
+          .find((row) => row.accountId === env.secondAccount.accountId);
+        expect(pendingRow).toMatchObject({ state: "pending", inviteId });
+        // M1-10: the vault returns the caller's role (read is asserted in M1-5).
+        const vault = await call(env.baseUrl, `/api/vaults/${vaultId}`, { token: env.token, session: owner.session });
+        expect(vault.body).toEqual({ id: vaultId, role: "owner", keyEpoch: 1 });
+      });
+
       it("M1-2 only the owner invites, writes another member's wrapping, changes roles and removes", async () => {
         const owner = await ownerDevice(env);
         const vaultId = await createVault(owner.session);

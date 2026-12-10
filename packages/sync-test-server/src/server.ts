@@ -1739,12 +1739,20 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
       if (!member && method === "GET") {
         sessionDevice(state, req, accountId);
         requireRole(state, vaultId, accountId, "read");
-        const members = [...(state.members.get(vaultId)?.entries() ?? [])].map(([account, role]) => ({
-          accountId: account,
-          role,
-          state: memberStateOf(state, vaultId, account),
-          email: state.emails.get(account) ?? null,
-        }));
+        const members = [...(state.members.get(vaultId)?.entries() ?? [])].map(([account, role]) => {
+          const memberState = memberStateOf(state, vaultId, account);
+          // M1-9: a pending row carries the invite id so the owner can revoke it.
+          const inviteId = memberState === "pending"
+            ? [...state.invites.values()].find((invite) => invite.vaultId === vaultId && invite.accountId === account)?.id ?? null
+            : null;
+          return {
+            accountId: account,
+            role,
+            state: memberState,
+            email: state.emails.get(account) ?? null,
+            ...(inviteId ? { inviteId } : {}),
+          };
+        });
         return json(res, 200, { members });
       }
       if (member && method === "PATCH") {
