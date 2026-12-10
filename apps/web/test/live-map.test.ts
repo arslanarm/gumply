@@ -182,6 +182,69 @@ describe("L-E3 edge cases", () => {
     destroy2();
   });
 
+  it("maps a hard break and a soft break exactly", () => {
+    const softBase = "First line.\nSecond line.";
+    const softOther = "First line, changed.\nSecond line.";
+    const doc = ydoc(softBase);
+    const { opts, destroy } = options();
+    const soft = mapLiveEdit(doc, softBase, softBase, softOther, opts);
+    expect(soft.mapped).toBe(true);
+    expect(serialize(doc)).toBe(merged(soft));
+    doc.destroy();
+    destroy();
+
+    const hardBase = "a  \nb";
+    const hardOther = "a  \nb, changed";
+    const doc2 = ydoc(hardBase);
+    const { opts: opts2, destroy: destroy2 } = options();
+    const hard = mapLiveEdit(doc2, hardBase, hardBase, hardOther, opts2);
+    expect(hard.mapped).toBe(true);
+    expect(serialize(doc2)).toBe(merged(hard));
+    doc2.destroy();
+    destroy2();
+  });
+
+  it("keeps an escaped markdown character", () => {
+    const base = "Price 5\\*4.";
+    const other = "Price 5\\*4 dollars.";
+    const doc = ydoc(base);
+    const { opts, destroy } = options();
+    const result = mapLiveEdit(doc, base, base, other, opts);
+    expect(result.mapped).toBe(true);
+    expect(serialize(doc)).toBe(merged(result));
+    expect(serialize(doc)).not.toContain("\\\\*");
+    doc.destroy();
+    destroy();
+  });
+
+  it("a frontmatter-only change maps without a body conflict", () => {
+    const base = "---\ntitle: Old\n---\n\nBody.";
+    const other = "---\ntitle: New\n---\n\nBody.";
+    const doc = ydoc("Body.");
+    const { opts, destroy } = options();
+    const result = mapLiveEdit(doc, base, base, other, opts);
+    expect(result.mapped).toBe(true);
+    expect(serialize(doc)).toBe("Body.");
+    doc.destroy();
+    destroy();
+  });
+
+  it("clears stale blockSource attrs on mapped content", () => {
+    const base = "Old **bold** block.";
+    const other = "New **bold** block.";
+    const editor = makeEditor(base);
+    const doc = prosemirrorToYDoc(editor.state.doc, "prosemirror");
+    editor.destroy();
+    const { opts, destroy } = options();
+    const result = mapLiveEdit(doc, base, base, other, opts);
+    expect(result.mapped).toBe(true);
+    const fragment = doc.getXmlFragment("prosemirror");
+    const paragraph = fragment.get(0) as Y.XmlElement;
+    expect(paragraph.getAttribute("blockSource")).not.toBe(base);
+    doc.destroy();
+    destroy();
+  });
+
   it("returns unmapped for overlapping concurrent edits", () => {
     const current = "Line one, live.\n\nRest.";
     const other = "Line one, outside.\n\nRest.";

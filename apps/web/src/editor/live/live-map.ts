@@ -45,9 +45,18 @@ export function mapLiveEdit(doc: Y.Doc, base: string, current: string, other: st
   if (!merged.ok) return { mapped: false };
   const mergedText = decoder.decode(merged.bytes);
   const mergedBody = parseFrontmatter(mergedText).content;
-  // Frontmatter has no Y representation here: a real frontmatter change is a
-  // conflict copy rather than a silent body rewrite.
-  if (JSON.stringify(parseFrontmatter(mergedText).frontmatter) !== JSON.stringify(parseFrontmatter(current).frontmatter)) return { mapped: false };
+  const mergedNote = parseFrontmatter(mergedText);
+  const currentNote = parseFrontmatter(current);
+  const frontmatterChanged = JSON.stringify(mergedNote.frontmatter) !== JSON.stringify(currentNote.frontmatter);
+  if (frontmatterChanged && mergedNote.content.trimEnd() !== currentNote.content.trimEnd()) {
+    // Both body and frontmatter changed: leave the whole file to History + copy.
+    return { mapped: false };
+  }
+  if (frontmatterChanged) {
+    // The live Y doc has no frontmatter; a frontmatter-only change maps to no
+    // body edit (the caller keeps/writes the file frontmatter separately).
+    return { mapped: true, merged: currentNote.content };
+  }
 
   let pmDoc: PMNode;
   try {
