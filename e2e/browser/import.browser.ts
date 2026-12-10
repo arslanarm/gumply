@@ -41,7 +41,7 @@ async function exportBytes(page: Page): Promise<Uint8Array> {
 async function importZipAndReload(page: Page, bytes: Uint8Array): Promise<void> {
   await page.getByTestId('settings-button').click(); // ensure the popover is open
   const navigation = page.waitForNavigation({ waitUntil: 'load', timeout: 180_000 });
-  await page.getByTestId('import-zip-input').setInputFiles({ name: 'vault.zip', mimeType: 'application/zip', buffer: Buffer.from(bytes) });
+  await page.getByTestId('import-zip-input').setInputFiles({ name: 'vault.zip', mimeType: 'application/zip', buffer: Buffer.from(bytes) }, { force: true });
   await navigation;
   await page.getByTestId('page-tree').waitFor({ state: 'attached', timeout: 120_000 });
 }
@@ -126,7 +126,7 @@ test.describe('B6: import', () => {
       await boot(page, '?engine-seed=2&engine-test-api=1', 'Page 1');
       await page.getByTestId('settings-button').click();
       const navigation = page.waitForNavigation({ waitUntil: 'load', timeout: 180_000 });
-      await page.getByTestId('import-folder-input').setInputFiles(join(dir, 'My Vault'));
+      await page.getByTestId('import-folder-input').setInputFiles(join(dir, 'My Vault'), { force: true });
       await navigation;
       await page.getByTestId('page-tree').waitFor({ state: 'attached', timeout: 120_000 });
 
@@ -145,11 +145,14 @@ test.describe('B6: import', () => {
     await boot(page, '?engine-seed=2&engine-test-api=1', 'Page 1');
     const before = await page.evaluate(() => localStorage.getItem('gumply:browser-vaults'));
     await page.getByTestId('settings-button').click();
-    await page.getByTestId('import-zip-input').setInputFiles({
-      name: 'evil.zip',
-      mimeType: 'application/zip',
-      buffer: Buffer.from(zipOf({ '../evil.md': 'x' })),
-    });
+    await page.getByTestId('import-zip-input').setInputFiles(
+      {
+        name: 'evil.zip',
+        mimeType: 'application/zip',
+        buffer: Buffer.from(zipOf({ '../evil.md': 'x' })),
+      },
+      { force: true },
+    );
     await expect(page.getByTestId('import-status')).toHaveText(/failed|Не удалось/i, { timeout: 30_000 });
     expect(await page.evaluate(() => localStorage.getItem('gumply:browser-vaults'))).toBe(before);
     await context.close();
