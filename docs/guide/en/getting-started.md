@@ -127,7 +127,7 @@ Sync is available to invited accounts. Gumply keeps your sync sign-in in the ope
 
 - **macOS and Windows** use the system keychain (Keychain / Credential Manager) with no setup.
 - **Linux** uses a running Secret Service: GNOME Keyring, KeePassXC with "Secret Service integration" enabled, or KDE Wallet (through ksecretd). On desktops other than KDE (GNOME, sway, Hyprland, i3…), Gumply asks for the Secret Service (libsecret); on KDE it uses KDE Wallet.
-  - **Hyprland:** add `exec-once = kwalletd6` (or your Secret Service) so the wallet starts at login; Gumply waits for it at startup but cannot start it if it is not activatable.
+  - **Hyprland:** add `exec-once = kwalletd6` (or your Secret Service) so the wallet starts at login; Gumply tries to start it at startup, but can't if it isn't activatable.
 - **KDE Wallet:** if the first-run dialog asks, choose **Classic** unless you already have a GPG key to use.
 
 If sign-in says Gumply couldn't find a usable keychain, create or unlock your keyring (KDE Wallet or GNOME Keyring, or KeePassXC with Secret Service) and try again. A wallet that exists but is locked, or has not been created yet, gives the same message. Gumply never falls back to plain text in a release build.

@@ -25,8 +25,8 @@ export type BusCall = (args: string[], timeoutMs: number) => BusReply | null;
 
 export interface KeyringWakeInput {
   call: BusCall;
-  log?: (code: string) => void;
   now?: () => number;
+  sleep?: (ms: number) => void;
   totalMs?: number;
 }
 
@@ -49,7 +49,7 @@ export function shouldWakeSecretService(input: { platform: NodeJS.Platform; stor
  * Ping, start one activatable wallet service, re-ping. Returns which name
  * worked (or why not), all within `totalMs` (2 s by default).
  */
-export function wakeSecretService({ call, log, now = Date.now, totalMs = 2000 }: KeyringWakeInput): KeyringWakeResult {
+export function wakeSecretService({ call, now = Date.now, sleep = defaultSleep, totalMs = 2000 }: KeyringWakeInput): KeyringWakeResult {
   const deadline = now() + totalMs;
   const remaining = () => Math.max(1, deadline - now());
   const timedOut = () => now() >= deadline;
@@ -57,6 +57,16 @@ export function wakeSecretService({ call, log, now = Date.now, totalMs = 2000 }:
     const reply = call([...DBUS, "org.freedesktop.DBus.NameHasOwner", `string:${SECRET_SERVICE}`], remaining());
     if (!reply) return null;
     return reply.stdout.includes("boolean true");
+  };
+
+  const pollSecrets = (): boolean => {
+    while (now() < deadline) {
+      const reply = call([...DBUS, "org.freedesktop.DBus.NameHasOwner", `string:${SECRET_SERVICE}`], remaining());
+      if (reply?.stdout.includes("boolean true")) return true;
+      if (now() >= deadline) break;
+      sleep(100);
+    }
+    return false;
   };
 
   try {
@@ -72,15 +82,21 @@ export function wakeSecretService({ call, log, now = Date.now, totalMs = 2000 }:
       if (timedOut()) return "timeout";
       const started = call([...DBUS, "org.freedesktop.DBus.StartServiceByName", `string:${candidate}`, "uint32:0"], remaining());
       if (!started?.ok) continue;
-      const second = ping();
-      if (second) return `activated:${candidate}`;
-      if (timedOut()) return "timeout";
+      // The wallet service may take its own name slightly before the
+      // Secret Service is registered; poll until it appears or the budget ends.
+      if (pollSecrets()) return `activated:${candidate}`;
+      return "timeout";
     }
     return "not-present";
   } catch {
-    log?.("wake_error");
     return "unavailable";
   }
+}
+
+/** A short, blocking wait (before app ready, bounded by the caller's budget). */
+function defaultSleep(ms: number): void {
+  const cell = new Int32Array(new SharedArrayBuffer(4));
+  Atomics.wait(cell, 0, 0, ms);
 }
 
 /** The real bus, or null when `dbus-send` is not installed. */

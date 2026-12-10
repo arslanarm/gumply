@@ -17,7 +17,7 @@ describe("L3 Linux keyring wake", () => {
     expect(shouldWakeSecretService({ platform: "linux", store: "gnome-libsecret", env: { GUMPLY_SYNC_PASSWORD_STORE: "basic" } })).toBe(false);
   });
 
-  it("pings, starts the first activatable wallet, and re-pings", () => {
+  it("polls the Secret Service after starting the wallet", () => {
     const calls: string[][] = [];
     let pings = 0;
     const call: BusCall = (args) => {
@@ -25,29 +25,36 @@ describe("L3 Linux keyring wake", () => {
       const method = args[4];
       if (method === "org.freedesktop.DBus.NameHasOwner") {
         pings += 1;
-        return reply(pings === 1 ? "   boolean false" : "   boolean true");
+        return reply(pings >= 3 ? "   boolean true" : "   boolean false");
       }
       if (method === "org.freedesktop.DBus.ListActivatableNames") {
-        return reply([...ACTIVATABLE_CANDIDATES, "org.example.other"].map((name) => `   string "${name}"`).join("\n"));
+        return reply(ACTIVATABLE_CANDIDATES.map((name) => `   string "${name}"`).join("\n"));
       }
       if (method === "org.freedesktop.DBus.StartServiceByName") return reply("   uint32 1");
       return reply("");
     };
-    expect(wakeSecretService({ call })).toBe("activated:org.kde.kwalletd6");
+    let time = 0;
+    expect(wakeSecretService({ call, now: () => time, sleep: (ms) => { time += ms; }, totalMs: 2000 })).toBe("activated:org.kde.kwalletd6");
     const started = calls.filter((args) => args[4] === "org.freedesktop.DBus.StartServiceByName").map((args) => args[5]);
     expect(started).toEqual(["string:org.kde.kwalletd6"]);
+    expect(pings).toBeGreaterThanOrEqual(3);
+    expect(time).toBeLessThanOrEqual(2000);
   });
 
-  it("gives up within the 2 s budget", () => {
+  it("gives up within the 2 s budget and every call gets only what is left", () => {
     let time = 0;
-    const call: BusCall = (args) => {
-      time += 900;
+    const timeouts: number[] = [];
+    const call: BusCall = (args, timeoutMs) => {
+      timeouts.push(timeoutMs);
+      time += timeoutMs; // worst case: every call uses its whole timeout
       if (args[4] === "org.freedesktop.DBus.NameHasOwner") return reply("boolean false");
       return reply(ACTIVATABLE_CANDIDATES.map((name) => `string "${name}"`).join("\n"));
     };
-    const started = Date.now();
-    expect(wakeSecretService({ call, now: () => time, totalMs: 2000 })).toBe("timeout");
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect(wakeSecretService({ call, now: () => time, sleep: (ms) => { time += ms; }, totalMs: 2000 })).toBe("timeout");
+    expect(timeouts.length).toBeGreaterThan(0);
+    expect(timeouts.every((value) => value >= 1 && value <= 2000)).toBe(true);
+    expect(timeouts.reduce((sum, value) => sum + value, 0)).toBeLessThanOrEqual(2000);
+    expect(time).toBeLessThanOrEqual(2000);
   });
 
   it("reports unavailable when dbus-send is missing", () => {
