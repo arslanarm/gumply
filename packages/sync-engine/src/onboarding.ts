@@ -156,7 +156,7 @@ export interface FirstDeviceParams {
   now?: () => Date;
   confirmNotSynced?: boolean;
   /** Environment for OS sync-root detection (the desktop passes its environment). */
-  env?: Record<string, string | undefined>;
+  env: Record<string, string | undefined>;
 }
 
 export interface FirstDeviceResult {
@@ -174,7 +174,7 @@ export interface FirstDeviceResult {
 
 /** Pre-check, create the server vault + epoch-1 wrapping, then upload everything as intent initial. */
 export async function startFirstDevice(params: FirstDeviceParams): Promise<FirstDeviceResult> {
-  folderSyncRefusal(await detectFolderSync(params.root, params.env ?? {}), params.confirmNotSynced === true);
+  folderSyncRefusal(await detectFolderSync(params.root, params.env), params.confirmNotSynced === true);
   const { bindings } = await loadBindings(params.syncDir);
   const existing = bindings.find((binding) => binding.localFolder === resolve(params.root));
   if (existing && !existing.pending) throw new EngineError("folder_already_linked");
@@ -260,7 +260,7 @@ export interface LinkParams {
   now?: () => Date;
   confirmNotSynced?: boolean;
   /** Environment for OS sync-root detection (the desktop passes its environment). */
-  env?: Record<string, string | undefined>;
+  env: Record<string, string | undefined>;
 }
 
 const summaryOf = (summary: LinkPlan["summary"]) =>
@@ -268,7 +268,7 @@ const summaryOf = (summary: LinkPlan["summary"]) =>
 
 /** Read the remote manifest, scan the local folder and return E10a's plan + summary. */
 export async function previewLink(params: LinkParams): Promise<{ preview: LinkPreview; execute(): Promise<void> }> {
-  folderSyncRefusal(await detectFolderSync(params.root, params.env ?? {}), params.confirmNotSynced === true);
+  folderSyncRefusal(await detectFolderSync(params.root, params.env), params.confirmNotSynced === true);
   const loopParams: LoopParams = {
     root: params.root,
     bindingDir: join(params.syncDir, params.bindingId),
