@@ -91,10 +91,14 @@ export interface SwitcherVault {
 
 /** The vaults a switcher shows: always the default, plus whatever is active. */
 export function switcherVaults(list: BrowserVault[], activeId: string, defaultName: string): SwitcherVault[] {
-  const entries = list.map((vault) => ({ id: vault.id, name: vault.name, deletable: vault.id !== DEFAULT_VAULT_ID }));
-  if (!entries.some((entry) => entry.id === DEFAULT_VAULT_ID)) {
-    entries.unshift({ id: DEFAULT_VAULT_ID, name: defaultName, deletable: false });
-  }
+  const registeredDefault = list.find((vault) => vault.id === DEFAULT_VAULT_ID);
+  // The default vault always leads, even after a rename registered it later.
+  const entries = [
+    { id: DEFAULT_VAULT_ID, name: registeredDefault?.name ?? defaultName, deletable: false },
+    ...list
+      .filter((vault) => vault.id !== DEFAULT_VAULT_ID)
+      .map((vault) => ({ id: vault.id, name: vault.name, deletable: true })),
+  ];
   if (!entries.some((entry) => entry.id === activeId)) {
     entries.push({ id: activeId, name: activeId, deletable: true });
   }
