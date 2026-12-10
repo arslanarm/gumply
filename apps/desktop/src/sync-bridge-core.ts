@@ -9,6 +9,7 @@ export type SyncCommandName =
   | "link.typeCode"
   | "link.cancel"
   | "sync.state"
+  | "sync.retry"
   | "sync.signIn"
   | "sync.signOut"
   | "sync.setup"
@@ -66,6 +67,7 @@ const NO_ARGS = new Set<SyncCommandName>([
   "link.reject",
   "link.cancel",
   "sync.state",
+  "sync.retry",
   "sync.signIn",
   "sync.signOut",
   "sync.setup",

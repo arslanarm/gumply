@@ -29,7 +29,7 @@ import {
 import type { SetupResult, SyncDeviceView, SyncRecovery, SyncState } from "./types.js";
 import { SyncRequestError } from "./types.js";
 import type { SyncStatus } from "../sync-auth.js";
-import { SyncApiClient, deviceSessionMessage, type SyncApiDeps, type SyncDevice } from "./client.js";
+import { SyncApiClient, SyncApiError, deviceSessionMessage, type SyncApiDeps, type SyncDevice } from "./client.js";
 import type { SyncKeyMaterial } from "./keys-store.js";
 import { SyncKeysStore } from "./keys-store.js";
 
@@ -43,6 +43,8 @@ export interface SyncAuthLike {
   signOut(): Promise<void>;
   status(): Promise<SyncStatus>;
   getAccessToken(): Promise<string | null>;
+  /** A user Retry bypasses the deferral backoff. */
+  retry(): void;
 }
 
 export interface SyncSetupOptions {
@@ -153,18 +155,53 @@ export class SyncSetup {
     return { phase: material.setupConfirmed ? "ready" : "needs-setup", ...base };
   }
 
+  /** Bypass the refresh backoff, then re-read the state (the Retry button). */
+  async retry(): Promise<SyncState> {
+    this.options.auth.retry?.();
+    return this.state();
+  }
+
   async state(): Promise<SyncState> {
     const status = await this.options.auth.status();
-    if (!status.signedIn) return this.stateOf(null, null, false);
+    if (!status.signedIn) {
+      return { phase: "signed-out", ...(status.signOutReason ? { reason: status.signOutReason } : {}) };
+    }
+    const material = await this.options.keys.load();
+    if (status.needsRenewal) {
+      // The issuer kept refusing refreshes: keep the device and ask for a
+      // fresh sign-in instead of pretending the device is not set up.
+      if (!material) return { phase: "needs-setup" };
+      return {
+        phase: "renew",
+        accountId: material.accountId,
+        deviceId: material.deviceId,
+        deviceName: material.deviceName,
+      };
+    }
     // "ready" must be backed by the server's account id; never fall back to
     // the OIDC subject, and never trust stored material if me() is unavailable.
     let serverAccountId: string | null = null;
+    let meFailed = false;
     try {
       serverAccountId = (await this.client.me()).accountId;
-    } catch {
+    } catch (error) {
       serverAccountId = null;
+      // Only network/timeout, 5xx and the 401 not_signed_in from a deferred
+      // refresh are transient; a real server refusal keeps the old path.
+      meFailed = error instanceof SyncApiError
+        ? error.status >= 500 || (error.status === 401 && error.code === "not_signed_in")
+        : true;
     }
-    const material = await this.options.keys.load();
+    // A transient me() failure is not "not set up": keep the device and ask
+    // the dialog to show the unreachable/retrying phase instead of Set up.
+    if (material && meFailed) {
+      return {
+        phase: "unreachable",
+        accountId: material.accountId,
+        deviceId: material.deviceId,
+        deviceName: material.deviceName,
+      };
+    }
     if (!material || !serverAccountId || material.accountId !== serverAccountId) {
       return {
         phase: "needs-setup",

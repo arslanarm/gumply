@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mergeNotes, statusLabel, tooLargeLine } from "../src/lib/sync-status-flow.js";
+import { mergeNotes, statusLabel, tooLargeLine, syncDialogActions } from "../src/lib/sync-status-flow.js";
 
 const t = (key: string, args?: Record<string, string | number>) => `${key}${args ? JSON.stringify(args) : ""}`;
 
@@ -31,5 +31,25 @@ describe("U-4 came-back notes", () => {
     expect(second.all).toHaveLength(1);
     const many = Array.from({ length: 60 }, (_, index) => ({ fileId: `f${index}`, path: `${index}.md`, device: "L" }));
     expect(mergeNotes([], many).all).toHaveLength(50);
+  });
+});
+
+describe("#57db9c2k unreachable dialog actions", () => {
+  it("has no Set up button when unreachable, and can still sign out", () => {
+    expect(syncDialogActions("unreachable")).toEqual({ setUp: false, unreachable: true, signOut: true });
+  });
+
+  it("offers Set up only for needs-setup", () => {
+    expect(syncDialogActions("needs-setup")).toEqual({ setUp: true, unreachable: false, signOut: true });
+    expect(syncDialogActions("renew")).toEqual({ setUp: false, unreachable: false, signOut: true });
+    expect(syncDialogActions("ready").setUp).toBe(false);
+  });
+
+  it("shows Sign out in every signed-in phase except awaiting recovery confirm", () => {
+    for (const phase of ["needs-setup", "needs-recovery", "unreachable", "renew", "ready"]) {
+      expect(syncDialogActions(phase).signOut).toBe(true);
+    }
+    expect(syncDialogActions("awaiting-recovery-confirm").signOut).toBe(false);
+    expect(syncDialogActions("signed-out").signOut).toBe(false);
   });
 });

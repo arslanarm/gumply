@@ -718,3 +718,47 @@ describe("R1: two owner devices", () => {
     }
   });
 });
+
+describe("A1: members() tells the host the names cache changed", () => {
+  const rows = [{ accountId: "a", role: "owner" as const, state: "active" as const, email: "a@example.test" }];
+
+  it("calls onMemberNames after the cache write", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-a1-share-"));
+    try {
+      const calls: string[] = [];
+      const controller = new ShareController({
+        keys: { vaultKeysFor: async () => new Map(), setVaultKey: async () => undefined, deleteVaultKeys: async () => undefined } as never,
+        account: await generateAccountKeyPair(),
+        accountId: "a",
+        remote: () => ({ listMembers: async () => rows }) as never,
+        syncDir: dir,
+        onMemberNames: (vaultId) => calls.push(vaultId),
+      });
+      await expect(controller.members("v")).resolves.toHaveLength(1);
+      expect(calls).toEqual(["v"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not call it when the cache write fails", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-a1-share-"));
+    try {
+      // A file where the cache directory must be makes the write fail.
+      await writeFile(join(dir, "member-names"), "not a directory");
+      const calls: string[] = [];
+      const controller = new ShareController({
+        keys: { vaultKeysFor: async () => new Map(), setVaultKey: async () => undefined, deleteVaultKeys: async () => undefined } as never,
+        account: await generateAccountKeyPair(),
+        accountId: "a",
+        remote: () => ({ listMembers: async () => rows }) as never,
+        syncDir: dir,
+        onMemberNames: (vaultId) => calls.push(vaultId),
+      });
+      await expect(controller.members("v")).resolves.toHaveLength(1);
+      expect(calls).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

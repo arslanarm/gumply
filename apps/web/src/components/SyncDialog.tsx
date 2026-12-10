@@ -18,6 +18,7 @@ import {
 } from "../lib/sync-bridge.js";
 import { useLanguage, useT } from "../i18n/index.js";
 import { isLinuxRuntime, syncErrorKey } from "../lib/sync-vault-flow.js";
+import { syncDialogActions } from "../lib/sync-status-flow.js";
 import { syncKeychainGuideUrl } from "../lib/user-guide.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
@@ -80,6 +81,7 @@ export function SyncDialog({
   const [confirmWords, setConfirmWords] = useState<string[]>(["", ""]);
   const [devices, setDevices] = useState<SyncDevice[] | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
+  const actions = syncDialogActions(state.phase);
 
   useEffect(() => {
     closeRef.current?.focus();
@@ -129,6 +131,19 @@ export function SyncDialog({
   useEffect(() => {
     if (state.phase === "ready") loadDevices();
   }, [state.phase, loadDevices]);
+
+  useEffect(() => {
+    if (state.phase !== "unreachable") return;
+    // Recover without a restart: poll after the backoff, and retry at once
+    // when the network comes back.
+    const timer = setInterval(() => { syncCommand<SyncState>("sync.state").then(onChange, () => undefined); }, 15_000);
+    const online = () => { syncCommand<SyncState>("sync.retry").then(onChange, () => undefined); };
+    window.addEventListener("online", online);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("online", online);
+    };
+  }, [state.phase, onChange]);
 
   useEffect(() => {
     if (!recovery) {
@@ -239,6 +254,7 @@ export function SyncDialog({
         {state.phase === "signed-out" ? (
           <section className="mcp-section">
             <p className="mcp-note">{t("settings.sync.signedOut")}</p>
+            {state.reason ? <p className="mcp-note" data-testid="sync-signed-out-reason">{t("settings.sync.signedOutReason")}</p> : null}
             <button
               type="button"
               className="button-primary"
@@ -258,7 +274,7 @@ export function SyncDialog({
           </p>
         ) : null}
 
-        {state.phase === "needs-setup" ? (
+        {actions.setUp ? (
           <section className="mcp-section">
             <p className="mcp-note">{t("settings.sync.needsSetup")}</p>
             <button
@@ -275,6 +291,36 @@ export function SyncDialog({
                 {t("settings.sync.devices.add")}
               </button>
             ) : null}
+          </section>
+        ) : null}
+
+        {actions.unreachable ? (
+          <section className="mcp-section" data-testid="sync-unreachable">
+            <p className="mcp-note">{t("settings.sync.unreachable")}</p>
+            <button
+              type="button"
+              className="button-secondary"
+              data-testid="sync-retry"
+              disabled={busy}
+              onClick={() => void run(() => syncCommand<SyncState>("sync.retry"))}
+            >
+              {busy ? t("settings.sync.retrying") : t("settings.sync.retry")}
+            </button>
+          </section>
+        ) : null}
+
+        {state.phase === "renew" ? (
+          <section className="mcp-section" data-testid="sync-renew">
+            <p className="mcp-note">{t("settings.sync.renew")}</p>
+            <button
+              type="button"
+              className="button-primary"
+              data-testid="sync-sign-in-again"
+              disabled={busy}
+              onClick={() => void run(() => syncCommand<SyncState>("sync.signIn"))}
+            >
+              {busy ? t("settings.sync.signingIn") : t("settings.sync.signInAgain")}
+            </button>
           </section>
         ) : null}
 
@@ -394,6 +440,11 @@ export function SyncDialog({
                 </div>
               ))}
             </section>
+          </>
+        ) : null}
+
+        {actions.signOut ? (
+          <section className="mcp-section">
             <button
               type="button"
               className="button-secondary"
@@ -403,7 +454,7 @@ export function SyncDialog({
             >
               {t("settings.sync.signOut")}
             </button>
-          </>
+          </section>
         ) : null}
       </div>
     </div>
