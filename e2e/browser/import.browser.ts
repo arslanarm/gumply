@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { zipSync, unzipSync } from 'fflate';
 import { expect, test, type Page } from '@playwright/test';
 
@@ -109,6 +112,31 @@ test.describe('B6: import', () => {
     expect(paths).toContain('note (imported copy 2).md');
     expect(Buffer.from(files.find((file) => file.path === 'note (imported copy 2).md')!.b64, 'base64').toString()).toBe('two');
     await context.close();
+  });
+
+  test('a folder imports as a new vault (top folder stripped)', async ({ browser }) => {
+    const dir = await mkdtemp(join(tmpdir(), 'gumply-import-folder-'));
+    try {
+      await mkdir(join(dir, 'My Vault', '.obsidian'), { recursive: true });
+      await writeFile(join(dir, 'My Vault', 'Note.md'), '# Note\n');
+      await writeFile(join(dir, 'My Vault', '.obsidian', 'app.json'), '{}');
+
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      await boot(page, '?engine-seed=2&engine-test-api=1');
+      await page.getByTestId('settings-button').click();
+      const navigation = page.waitForNavigation({ waitUntil: 'load', timeout: 180_000 });
+      await page.getByTestId('import-folder-input').setInputFiles(join(dir, 'My Vault'));
+      await navigation;
+      await page.getByTestId('page-tree').waitFor({ state: 'attached', timeout: 120_000 });
+
+      const paths = (await engineFiles(page)).map((file) => file.path);
+      expect(paths).toContain('Note.md');
+      expect(paths).toContain('.obsidian/app.json');
+      await context.close();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   test('zip-slip is refused and leaves the vault list unchanged', async ({ browser }) => {
