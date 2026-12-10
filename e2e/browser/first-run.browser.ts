@@ -48,13 +48,12 @@ test.describe('B4: anonymous start', () => {
 
   test('the export reminder appears after 7 days, and not for a synced vault', async ({ browser }) => {
     const eightDaysAgo = Date.now() - 8 * 24 * 60 * 60 * 1000;
-    const seed = () => {
-      localStorage.setItem('gumply:browser-started', '1');
-      localStorage.setItem('gumply:first-seen', String(eightDaysAgo));
-    };
-
     const context = await browser.newContext();
-    await context.addInitScript(seed);
+    // Pass the timestamp in: an init script's closure variables are not serialized.
+    await context.addInitScript((firstSeen: number) => {
+      localStorage.setItem('gumply:browser-started', '1');
+      localStorage.setItem('gumply:first-seen', String(firstSeen));
+    }, eightDaysAgo);
     const page = await context.newPage();
     await page.goto('/?engine-seed=2', { waitUntil: 'load' });
     await expect(page.getByTestId('export-reminder')).toBeVisible({ timeout: 30_000 });
