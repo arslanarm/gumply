@@ -12,12 +12,14 @@ const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 
 class FakeSocket implements DeviceSocket {
   readonly sent: number[] = [];
+  readonly headers: Array<Record<string, unknown>> = [];
   rejectJoin = false;
   seedRole = true;
   private binary = new Set<(data: Uint8Array) => void>();
   sendBinary(data: Uint8Array): boolean {
     const message = decodeLiveMessage(data);
     this.sent.push(message.type);
+    this.headers.push(message.header);
     if (message.type === LIVE_JOIN) {
       const id = (message.header as { id?: string }).id;
       queueMicrotask(() => {
@@ -191,4 +193,26 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     expect(order.indexOf("close:Note.md")).toBeLessThan(order.indexOf("commit"));
     expect(socket.sent).toContain(LIVE_END);
   }, 10000);
+
+
+  it("no command or event carries a key-like field (L-W1-4)", async () => {
+    const socket = new FakeSocket();
+    const events: LiveBridgeEvent[] = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "A" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: (event) => events.push(event),
+    });
+    await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+    bridge.update("Note.md", b64(new Uint8Array([1])));
+    bridge.awareness("Note.md", b64(new Uint8Array([2])));
+    bridge.close("Note.md");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const keyLike = /key|token|secret|private|passphrase/i;
+    for (const event of events) for (const field of Object.keys(event)) expect(field).not.toMatch(keyLike);
+    for (const header of socket.headers) for (const field of Object.keys(header)) expect(field).not.toMatch(keyLike);
+  });
 });

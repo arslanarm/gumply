@@ -11,7 +11,7 @@ import type { SyncState } from "./types.js";
 import type { ShareController } from "./share.js";
 import type { LiveBridge } from "./live-bridge.js";
 
-export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void; live?: () => LiveBridge | null; liveFileId?: (path: string) => Promise<string | null>; liveReadOnly?: () => Promise<boolean> | boolean }): Record<string, SyncCommandHandler> {
+export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void; live?: () => LiveBridge | null; liveFileId?: (path: string) => Promise<string | null>; liveReadOnly?: () => Promise<boolean> | boolean; liveEnabled?: () => boolean }): Record<string, SyncCommandHandler> {
   const state = async () => {
     const next = await deps.setup.state();
     deps.publish(next);
@@ -42,6 +42,8 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
 
   return {
     "sync.live.open": async (args) => {
+      // Safety switch: live editing is off until L-E2E passes; every page syncs normally.
+      if (deps.liveEnabled && !deps.liveEnabled()) throw Object.assign(new Error("not_live"), { code: "not_live" });
       const live = liveOrThrow();
       const path = String((args as { path: string }).path);
       const fileId = (await deps.liveFileId?.(path)) ?? null;

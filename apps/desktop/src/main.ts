@@ -884,6 +884,8 @@ let syncHostHasAccount = false;
 let syncTriggers: ReturnType<typeof startSyncTriggers> | null = null;
 let liveBridge: LiveBridge | null = null;
 let publishLive: ((event: SyncEvent) => void) | null = null;
+/** Safety switch (§15.2.7/§15.7 item 14): off in packaged builds until L-E2E passes. */
+const liveEditingEnabled = !app.isPackaged || process.env.GUMPLY_LIVE_EDITING === "1";
 let clearSyncPreviews: (() => void) | null = null;
 let shareController: ShareController | null = null;
 
@@ -1018,6 +1020,7 @@ async function runSyncHostForOpenVault(): Promise<void> {
 
 /** L-W1: build the live bridge for the now-open bound vault (one socket, keys from the store). */
 async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: SyncEngineHost, store: VaultStore): Promise<void> {
+  if (!liveEditingEnabled) return;
   liveBridge?.closeAll();
   liveBridge = null;
   const socket = syncTriggers?.socket;
@@ -1350,6 +1353,7 @@ function setUpSyncBridge(): void {
             live: () => liveBridge,
             liveFileId: resolveLiveFileId,
             liveReadOnly: currentReadOnly,
+            liveEnabled: () => liveEditingEnabled,
           })
         : {}),
       ...(linkHandlers

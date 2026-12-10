@@ -334,4 +334,32 @@ describe("sync command failure logging", () => {
     expect(syncCommandFailureLog("sync.setup", error)).toBe("sync_command_failed:sync.setup:needs_setup:409");
     expect(syncCommandFailureLog("sync.signIn", new Error("x"))).toBe("sync_command_failed:sync.signIn:failed");
   });
+
+
+});
+
+describe("L-W1 liveEditing safety gate", () => {
+  it("with the gate off, open is not_live and nothing opens", async () => {
+    let opened = false;
+    const handlers = createC3Handlers({
+      setup: { state: async () => ({}) } as never,
+      publish: () => undefined,
+      live: () => ({
+        open: async () => {
+          opened = true;
+          return { sessionId: "s", role: "seed" as const };
+        },
+        update: () => undefined,
+        awareness: () => undefined,
+        close: () => undefined,
+        end: async () => undefined,
+        closeAll: () => undefined,
+      }),
+      liveFileId: async () => "f",
+      liveReadOnly: () => false,
+      liveEnabled: () => false,
+    });
+    await expect(handlers["sync.live.open"]!({ path: "N.md" })).rejects.toMatchObject({ code: "not_live" });
+    expect(opened).toBe(false);
+  });
 });
