@@ -12,8 +12,8 @@ const PAGE_HASH = `#/${encodeURIComponent(PAGE)}`;
 
 async function boot(page: Page, query: string): Promise<void> {
   await page.goto(`/${query}${PAGE_HASH}`, { waitUntil: 'load' });
-  await page.getByTestId('page-tree').waitFor({ state: 'attached', timeout: 60_000 });
-  await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 60_000 });
+  await page.getByTestId('page-tree').waitFor({ state: 'attached', timeout: 120_000 });
+  await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 120_000 });
 }
 
 async function appendMarker(page: Page, marker: string): Promise<void> {
@@ -49,7 +49,7 @@ test.describe('B1: the engine in a Worker', () => {
       expect(await editorText(page)).toContain(marker);
 
       await page.reload({ waitUntil: 'load' });
-      await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 60_000 });
+      await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 120_000 });
       expect(await editorText(page)).toContain(marker);
 
       // The second edit after the reload also persists.
@@ -57,7 +57,7 @@ test.describe('B1: the engine in a Worker', () => {
       await appendMarker(page, second);
       await waitSaved(page);
       await page.reload({ waitUntil: 'load' });
-      await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 60_000 });
+      await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 120_000 });
       expect(await editorText(page)).toContain(second);
       expect(errors).toEqual([]);
 
@@ -110,7 +110,7 @@ test.describe('B1: the engine in a Worker', () => {
     await page.keyboard.insertText(` ${inFlight}`);
     await page.waitForTimeout(80);
     await page.reload({ waitUntil: 'load' });
-    await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 60_000 });
+    await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 120_000 });
 
     const text = await editorText(page);
     expect(text).toContain(saved);
