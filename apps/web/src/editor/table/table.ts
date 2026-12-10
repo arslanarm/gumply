@@ -18,8 +18,9 @@ import TableHeader from "@tiptap/extension-table-header";
 import TableRow from "@tiptap/extension-table-row";
 import type { Editor } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
-import { TextSelection } from "@tiptap/pm/state";
+import { TextSelection, type Transaction } from "@tiptap/pm/state";
 import { TableMap, addRow, findTable } from "@tiptap/pm/tables";
+import { changedRanges, nodeFingerprint } from "../raw-markdown/block-source.js";
 
 export type Align = "left" | "center" | "right" | null;
 
@@ -95,6 +96,93 @@ function registerTable(table: PMNode, source: string): void {
   });
 }
 
+/** L-E1: the table source carried in the node, trusted only while its fingerprint matches. */
+function carriedTableSource(node: PMNode): string | null {
+  const source = node.attrs.source;
+  const hash = node.attrs.sourceHash;
+  if (typeof source !== "string") return null;
+  return typeof hash === "string" && hash === nodeFingerprint(node) ? source : null;
+}
+
+/**
+ * L-E1: copy each freshly parsed table's source onto its node attrs, so Yjs carries it.
+ * Stamped only from the current parse's WeakMap; a table with a partial carried pair is cleared,
+ * never re-hashed (see `stampBlockSources`).
+ */
+export function stampTableSources(tr: Transaction): boolean {
+  const stamp: Array<[number, PMNode, string]> = [];
+  const clear: Array<[number, PMNode]> = [];
+  tr.doc.descendants((node, pos) => {
+    if (node.type.name !== "table") return true;
+    const hasSource = typeof node.attrs.source === "string";
+    const hasHash = typeof node.attrs.sourceHash === "string";
+    if (hasSource && hasHash) return false;
+    const parsed = tableSources.get(node);
+    if (typeof parsed === "string") {
+      stamp.push([pos, node, parsed]);
+    } else if (hasSource || hasHash) {
+      clear.push([pos, node]);
+    }
+    return false;
+  });
+  for (const [pos, node, source] of stamp) {
+    tr.setNodeMarkup(pos, undefined, {
+      ...node.attrs,
+      source,
+      sourceHash: nodeFingerprint(node),
+    });
+  }
+  for (const [pos, node] of clear) {
+    tr.setNodeMarkup(pos, undefined, { ...node.attrs, source: null, sourceHash: null });
+  }
+  return stamp.length > 0 || clear.length > 0;
+}
+
+/** Clear stale carried table sources only inside the given new-document ranges. */
+export function clearStaleTableSourcesAtRanges(
+  ranges: ReadonlyArray<readonly [number, number]>,
+  tr: Transaction,
+): boolean {
+  const stale = new Set<number>();
+  for (const [from, to] of ranges) {
+    const start = Math.max(0, from - 1);
+    const end = Math.min(tr.doc.content.size, to + 1);
+    if (end <= start) continue;
+    tr.doc.nodesBetween(start, end, (node, pos) => {
+      if (node.type.name !== "table") return true;
+      if (typeof node.attrs.source === "string" && node.attrs.sourceHash !== nodeFingerprint(node)) stale.add(pos);
+      return false;
+    });
+  }
+  for (const pos of stale) {
+    const node = tr.doc.nodeAt(pos);
+    if (!node) continue;
+    tr.setNodeMarkup(pos, undefined, { ...node.attrs, source: null, sourceHash: null });
+  }
+  return stale.size > 0;
+}
+
+/** L-E1: drop carried table sources whose fingerprint no longer matches (an edited table). */
+export function clearStaleTableSources(transactions: readonly Transaction[], tr: Transaction): boolean {
+  const stale = new Set<number>();
+  for (const [from, to] of changedRanges(transactions)) {
+    const start = Math.max(0, from - 1);
+    const end = Math.min(tr.doc.content.size, to + 1);
+    if (end <= start) continue;
+    tr.doc.nodesBetween(start, end, (node, pos) => {
+      if (node.type.name !== "table") return true;
+      if (typeof node.attrs.source === "string" && node.attrs.sourceHash !== nodeFingerprint(node)) stale.add(pos);
+      return false;
+    });
+  }
+  for (const pos of stale) {
+    const node = tr.doc.nodeAt(pos);
+    if (!node) continue;
+    tr.setNodeMarkup(pos, undefined, { ...node.attrs, source: null, sourceHash: null });
+  }
+  return stale.size > 0;
+}
+
 /** Remember the Markdown source of each table in a freshly loaded doc (document order). */
 export function registerTableSources(doc: PMNode, sources: ReadonlyArray<string | null>): void {
   const tables: PMNode[] = [];
@@ -138,8 +226,9 @@ function writeCell(state: TableSerializerState, cell: PMNode): void {
 }
 
 export function serializeTable(state: TableSerializerState, node: PMNode): void {
-  const source = tableSources.get(node);
-  if (source !== undefined) {
+  // L-E1: a table whose source travelled through Yjs wins when its fingerprint still matches.
+  const source = carriedTableSource(node) ?? tableSources.get(node);
+  if (source !== undefined && source !== null) {
     state.text(source, false);
     state.closeBlock(node);
     return;
@@ -297,6 +386,26 @@ export const GumplyTable = Table.extend({
         const moved = editor.commands.goToPreviousCell();
         if (moved) caretToEnd(editor);
         return moved;
+      },
+    };
+  },
+
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      // L-E1 (`plan/sync` §15.3): the table's source bytes travel with the document (D37);
+      // `sourceHash` is checked before the source is trusted, so an edited table never writes it.
+      source: {
+        default: null,
+        // Never from HTML: stampTableSources sets it after the parse (pasted tables are not
+        // stripped, so a data attribute here would smuggle hidden bytes).
+        parseHTML: () => null,
+        renderHTML: () => ({}),
+      },
+      sourceHash: {
+        default: null,
+        parseHTML: () => null,
+        renderHTML: () => ({}),
       },
     };
   },

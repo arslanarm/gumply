@@ -75,6 +75,7 @@ import { Column, Columns } from "../editor/columns/columns.js";
 import { Carousel, Gallery } from "../editor/image-blocks/nodes.js";
 import { lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.js";
 import { MarkdownBlockSource, registerBlockSources, restoreSliceEscapes, stripBlockSourceMarkers } from "../editor/raw-markdown/block-source.js";
+import { carrySourcesOnLoad, MarkdownSourceCarry } from "../editor/raw-markdown/source-carry.js";
 import { applyMergedRenameLinks, type RenameMergeIo } from "../editor/rename-merge-apply.js";
 import { mergeRenameLinks } from "@gumply/core";
 import {
@@ -937,6 +938,7 @@ export function Editor({
       MarkdownListSource,
       MarkdownBlockJoins,
       MarkdownBlockSource,
+      MarkdownSourceCarry,
       MarkdownBlockquote,
       EmptyLineParagraph,
       MarkdownText,
@@ -1077,6 +1079,9 @@ export function Editor({
       registerTableSources(instance.state.doc, lastParsedTableSources());
       // #2e82b7a7: untouched paragraphs/headings too, whatever their inline spelling.
       registerBlockSources(instance.state.doc);
+      // L-E1: carry block and table sources in the document, so a Yjs peer can keep bytes (D37).
+      // Bookkeeping only: no update event, no undo step (see carrySourcesOnLoad).
+      carrySourcesOnLoad(instance);
     },
     onUpdate: ({ editor: instance }) => {
       if (readOnly) return;

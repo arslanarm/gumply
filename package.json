@@ -36,7 +36,9 @@
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",
+    "@types/jsdom": "^30.0.0",
     "concurrently": "^9.1.2",
+    "jsdom": "^31.0.1",
     "typescript": "^5.7.3",
     "vite": "^6.4.6",
     "vitest": "^3.0.5"
