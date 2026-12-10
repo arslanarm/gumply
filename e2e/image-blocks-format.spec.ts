@@ -619,6 +619,8 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
     await page.keyboard.press('ArrowRight');
     await expect(wall).toHaveClass(/is-selected/);
     await cancel();
+    // An in-editor check: the paragraph after the block must still be there (not just the bytes).
+    await expect(editor.getByText('Middle line here.', { exact: true })).toBeVisible();
     expect(await fs.readFile(file, 'utf8'), 'a cancelled composition in the next paragraph writes nothing').toBe(BODY);
 
     // The block is last on the page: the paragraph created for the composition goes too.
@@ -627,6 +629,7 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
     await page.keyboard.press('ArrowDown');
     await expect(last).toHaveClass(/is-selected/);
     await cancel();
+    await expect(editor.getByText('Middle line here.', { exact: true })).toBeVisible();
     expect(await fs.readFile(file, 'utf8'), 'a cancelled composition does not leave a paragraph behind').toBe(BODY);
 
     // The handler only touched the selected block: a cancel in a plain paragraph
@@ -634,6 +637,7 @@ test.describe('gallery block: A3 keyboard never edits the hidden source', () => 
     await editor.getByText('Middle line here.', { exact: true }).click();
     await page.keyboard.press('End');
     await cancel();
+    await expect(editor.getByText('Middle line here.', { exact: true })).toBeVisible();
     expect(await fs.readFile(file, 'utf8'), 'a cancelled composition in a plain paragraph writes nothing').toBe(BODY);
     await client.detach();
   });
