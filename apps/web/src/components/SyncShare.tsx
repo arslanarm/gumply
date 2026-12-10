@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { useT } from "../i18n/index.js";
-import { syncCommand, type SyncInvite, type SyncMember, type SyncMemberCode } from "../lib/sync-bridge.js";
+import { syncBridge, syncCommand, type SyncInvite, type SyncMember, type SyncMemberCode } from "../lib/sync-bridge.js";
 import { canAccept, canInvite, codeText, memberLabel, roleLabelKey, shareErrorKey } from "../lib/sync-share-flow.js";
 
 /** Trust nothing from the bridge: a missing command or null result is empty. */
@@ -49,11 +49,19 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { va
     if (givenVaultId) setVaultId(givenVaultId);
   }, [givenVaultId]);
   useEffect(() => {
-    // Vault events reach this dialog through `state.vaultId`; this on-mount
-    // fetch covers the case where the dialog opened before the binding did.
+    // On mount, and whenever a vault is turned on while the dialog is open.
     void syncCommand<{ vaultId?: unknown }>("sync.state").then((state) => {
       if (state && typeof state === "object" && typeof state.vaultId === "string") setVaultId(state.vaultId);
     }, () => undefined);
+    const bridge = syncBridge();
+    if (!bridge) return;
+    return bridge.onState((next) => {
+      if (!next || typeof next !== "object" || (next as { kind?: string }).kind !== "vault") return;
+      const event = next as { vaultId?: unknown; state?: unknown };
+      if (typeof event.vaultId !== "string") return;
+      // Turning a vault off removes the Share/Members sections (nit a).
+      setVaultId(event.state === "off" ? undefined : event.vaultId);
+    });
   }, []);
 
   const fail = useCallback((failure: unknown, invitee = false) => {
@@ -62,7 +70,12 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { va
   }, [t]);
 
   const refresh = useCallback(async () => {
-    const failed = () => { setError(t("settings.sync.error")); return null; };
+    const failed = (failure: unknown) => {
+      const code = (failure as { code?: string }).code;
+      // Sharing may not be ready yet; that is not an error for the user.
+      if (code !== "not_ready" && code !== "sharing_unavailable") setError(t("settings.sync.error"));
+      return null;
+    };
     const [nextInvites, nextMembers] = await Promise.all([
       syncCommand<unknown>("sync.invites.list").catch(failed),
       vaultId ? syncCommand<unknown>("sync.members.list", { vaultId }).catch(failed) : Promise.resolve([]),

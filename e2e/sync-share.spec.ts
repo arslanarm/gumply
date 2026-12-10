@@ -11,7 +11,11 @@ async function setup(page: import('@playwright/test').Page, scenario: Record<str
     const calls: Array<{ command: string; args?: unknown }> = [];
     (window as any).__syncCalls = calls;
     (window as any).gumplySync = {
-      onState() { return () => undefined; },
+      onState(callback: (state: unknown) => void) {
+        const list = ((window as any).__shareListeners ??= [] as Array<(state: unknown) => void>);
+        list.push(callback);
+        return () => { const index = list.indexOf(callback); if (index >= 0) list.splice(index, 1); };
+      },
       async command(command: string, args?: unknown) {
         calls.push({ command, args });
         const s = (window as any).__shareScenario;
@@ -35,6 +39,9 @@ async function setup(page: import('@playwright/test').Page, scenario: Record<str
       },
     };
     (window as any).__shareScenario = value;
+    (window as any).__shareEmit = (state: unknown) => {
+      for (const listener of ((window as any).__shareListeners ?? []) as Array<(state: unknown) => void>) listener(state);
+    };
   }, scenario);
   await page.route('**/api/health', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ desktop: true, vaultPath: '/vault' }) }));
 }
@@ -160,7 +167,11 @@ test('U8: the members list shows an edit member read-only', async ({ page }) => 
 async function oldDouble(page: import('@playwright/test').Page, shareError = false) {
   await page.addInitScript((failSharing) => {
     (window as any).gumplySync = {
-      onState() { return () => undefined; },
+      onState(callback: (state: unknown) => void) {
+        const list = ((window as any).__shareListeners ??= [] as Array<(state: unknown) => void>);
+        list.push(callback);
+        return () => { const index = list.indexOf(callback); if (index >= 0) list.splice(index, 1); };
+      },
       async command(command: string) {
         if (command === 'sync.state') return { ok: true, result: { phase: 'ready', accountId: '33333333-3333-4333-8333-333333333333' } };
         if (command.startsWith('sync.invites.') || command.startsWith('sync.members.') || command === 'sync.share.lookup' || command === 'sync.share.invite') {
@@ -192,4 +203,17 @@ test('U8: a sharing command error renders instead of throwing', async ({ page })
   await expect(page.getByTestId('sync-dialog')).toBeVisible();
   await expect(page.getByTestId('sync-share')).toBeVisible();
   await expect(page.getByTestId('sync-share-error')).toContainText('Something went wrong');
+});
+
+test('U8-8: a vault turned on while the dialog is open shows Share without reopening', async ({ page }) => {
+  await setup(page, { noVault: true, members: ownerMembers });
+  await page.goto('/');
+  await openSync(page);
+  await expect(page.getByTestId('sync-share-email')).toHaveCount(0);
+  await page.evaluate((vaultId) => (window as any).__shareEmit({ kind: 'vault', vaultId, state: 'idle' }), VAULT);
+  await expect(page.getByTestId('sync-share-email')).toBeVisible();
+  await expect(page.getByTestId('sync-members')).toBeVisible();
+  // An "off" event clears it again.
+  await page.evaluate(() => (window as any).__shareEmit({ kind: 'vault', vaultId: '11111111-1111-4111-8111-111111111111', state: 'off' }));
+  await expect(page.getByTestId('sync-share-email')).toHaveCount(0);
 });
