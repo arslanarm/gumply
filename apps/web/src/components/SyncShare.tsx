@@ -233,7 +233,7 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { va
   };
 
   const removeMember = async (member: SyncMember) => {
-    if (!window.confirm(t("settings.sync.share.removeConfirm"))) return;
+    if (!window.confirm(t("settings.sync.share.removeConfirmR1"))) return;
     setBusy(true);
     setError(null);
     try {

@@ -99,7 +99,9 @@ test('U8-5: a non-owner viewer sees the members list but no invite form', async 
   await expect(page.getByTestId(`sync-member-${OTHER}`)).toContainText('Can edit');
   await expect(page.getByTestId('sync-share-email')).toHaveCount(0);
   await expect(page.getByTestId('sync-members').locator('select')).toHaveCount(0);
-  await expect(page.getByTestId('sync-members').getByRole('button')).toHaveCount(0);
+  await expect(page.getByTestId(`sync-member-remove-${OTHER}`)).toHaveCount(0);
+  await expect(page.getByTestId(`sync-member-revoke-${OTHER}`)).toHaveCount(0);
+  await expect(page.getByTestId('sync-members-leave')).toBeVisible();
 });
 
 test('U8: the invitee cannot accept before confirming; No declines once and says why', async ({ page }) => {
@@ -220,6 +222,7 @@ test('U8-8: a vault turned on while the dialog is open shows Share without reope
 
 test('U9-2: owner Remove shows R1 wording and calls remove once; Revoke uses inviteId', async ({ page }) => {
   await setup(page, {
+    lookup,
     members: [
       { accountId: ACCOUNT, role: 'owner', state: 'active', email: 'a@example.test' },
       { accountId: OTHER, role: 'edit', state: 'active', email: 'b@example.test' },
