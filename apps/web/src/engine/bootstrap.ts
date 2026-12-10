@@ -56,7 +56,10 @@ export async function bootEngine(options: BootOptions): Promise<EngineHandle> {
     // opt-in code (`?engine-index=lazy`) for a future memory-bound follow-up.
     lazyIndex: options.lazyIndex === true,
   });
-  await store.init();
+  // Background init, as the desktop/server start: answer before the link index
+  // and warm-up finish, then warm search/mention caches in short slices so the
+  // first search after opening is not the slow one.
+  await store.init({ background: true });
   const afterIndex = performance.now();
 
   const app = createBrowserApp({ store });

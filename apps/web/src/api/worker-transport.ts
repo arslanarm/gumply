@@ -37,7 +37,7 @@ interface ResponseMessage {
   error?: string;
 }
 
-type WorkerReply = ReadyMessage | ResponseMessage;
+type WorkerReply = ReadyMessage | ResponseMessage | { type: "warmed" };
 
 interface Pending {
   resolve: (response: Response) => void;
@@ -82,6 +82,10 @@ export class WorkerTransport {
   private receive(message: WorkerReply): void {
     if (message.type === "ready") {
       (globalThis as { __gumplyEngineReady?: ReadyMessage }).__gumplyEngineReady = message;
+      return;
+    }
+    if (message.type === "warmed") {
+      (globalThis as { __gumplyEngineWarmed?: boolean }).__gumplyEngineWarmed = true;
       return;
     }
     const entry = this.pending.get(message.id);

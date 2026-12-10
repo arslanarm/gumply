@@ -80,6 +80,8 @@ async function boot(message: InitMessage): Promise<EngineHandle> {
     instanceId: `browser-${message.vaultId || "default"}-0001`,
   });
   post({ type: "ready", backend: engine.backendKind, timings: engine.timings, files: engine.files });
+  // Background warm-up (eager) finished; the e2e can then time warm calls.
+  void engine.store.warmed.then(() => post({ type: "warmed" })).catch(() => undefined);
   return engine;
 }
 
