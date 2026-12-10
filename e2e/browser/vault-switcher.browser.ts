@@ -48,7 +48,10 @@ test('vault switcher: create, keep vaults apart, switch back, rename, delete', a
   await page.getByTestId('vault-switcher-create').click();
   await createNavigation;
   await page.getByTestId('page-tree').waitFor({ state: 'attached', timeout: 120_000 });
-  await expect(page.getByTestId('empty-state')).toBeVisible({ timeout: 30_000 });
+  // The new vault is empty. The URL still names the old page, so the main area
+  // shows "page doesn't exist"; the sidebar is the reliable emptiness signal.
+  await expect(page.getByTestId('page-tree')).toContainText(/No pages yet|Пока нет/i, { timeout: 30_000 });
+  await expect(page.getByTestId('editor-content')).toHaveCount(0);
 
   const secondVault = await page.evaluate(() => localStorage.getItem('gumply:browser-vault') ?? 'default');
   expect(secondVault).not.toBe(firstVault);
