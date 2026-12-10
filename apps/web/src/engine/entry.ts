@@ -24,7 +24,7 @@ interface InitMessage {
   type: "init";
   vaultId: string;
   seedNotes?: number;
-  fixture?: "small" | "realistic" | "media";
+  fixture?: "small" | "realistic" | "media" | "large";
   /** `false` forces the eager index (B2's comparison). */
   lazyIndex?: boolean;
   /** B4: arm the demo seed for the first list ("Try the demo vault"). */

@@ -5,6 +5,8 @@
  */
 import { useState } from "react";
 import { useT } from "../i18n/index.js";
+import { apiTransportFetch } from "../api/worker-transport.js";
+import { exportVault } from "../lib/export-vault.js";
 import { firstSeenAt } from "../lib/browser-start.js";
 import {
   dismissExportReminder,
@@ -19,7 +21,8 @@ import {
 export function BrowserNotices({ now = Date.now() }: { now?: number }) {
   const t = useT();
   const [dismissedAt, setDismissedAt] = useState<number | null>(() => exportReminderDismissedAt());
-  const lastExport = lastExportAt();
+  const [lastExport, setLastExport] = useState<number | null>(() => lastExportAt());
+  const [exportFailed, setExportFailed] = useState(false);
   const show = shouldShowExportReminder({
     now,
     firstSeen: firstSeenAt(),
@@ -33,10 +36,29 @@ export function BrowserNotices({ now = Date.now() }: { now?: number }) {
       <span data-testid="export-reminder-text">
         {lastExport === null ? t("browser.reminderNever") : t("browser.reminderSince", { when: new Date(lastExport).toLocaleDateString() })}
       </span>
-      {/* B5 replaces this with the real export. */}
-      <button type="button" className="button-secondary" data-testid="export-reminder-export" disabled>
+      <button
+        type="button"
+        className="button-secondary"
+        data-testid="export-reminder-export"
+        onClick={() => {
+          void exportVault({ includeHistory: false, fetchImpl: apiTransportFetch })
+            .then((result) => {
+              if (result === "exported") setLastExport(Date.now());
+              else setExportFailed(false);
+            })
+            .catch((error) => {
+              console.error("[gumply] export failed:", error);
+              setExportFailed(true);
+            });
+        }}
+      >
         {t("browser.reminderExport")}
       </button>
+      {exportFailed ? (
+        <span className="settings-hint" data-testid="export-reminder-error">
+          {t("browser.exportFailed")}
+        </span>
+      ) : null}
       <button
         type="button"
         className="icon-button"

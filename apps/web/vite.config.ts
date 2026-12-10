@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, type Plugin, type ProxyOptions } from "vite";
 import { markdownItAlias } from "./markdown-it-path";
 
 /**
@@ -24,6 +24,32 @@ function bundledModulesManifest(): Plugin {
       writeFileSync(out, JSON.stringify([...ids].sort()));
     },
   };
+}
+
+/**
+ * Dev-server proxies. In the browser build the engine lives in a Worker and
+ * answers `/api` in-process, so there must be **no** `/api` proxy: an escaped
+ * request has to 404 instead of reaching a real Gumply server (e.g. 8787).
+ */
+export function serverProxy(env: NodeJS.ProcessEnv = process.env): Record<string, ProxyOptions> {
+  const proxy: Record<string, ProxyOptions> = {
+    // B9-2's Worker test reaches the in-process sync test server same-origin.
+    "/__sync-test": {
+      target: env.GUMPLY_SYNC_TEST_URL ?? "http://127.0.0.1:19857",
+      changeOrigin: true,
+      rewrite: (path: string) => path.replace(/^\/__sync-test/, ""),
+    },
+  };
+  if (env.VITE_GUMPLY_WORKER === "1") return proxy;
+  proxy["/api"] = {
+    // The API listens on loopback only (#rv57cvhm). Keep the browser's Host
+    // (changeOrigin: false; the string shorthand would rewrite it): the
+    // API accepts writes whose Origin matches that Host (#kmff9wkt), so the
+    // app works on any Vite port and in `vite preview` without settings.
+    target: `http://127.0.0.1:${env.GUMPLY_PORT ?? 8787}`,
+    changeOrigin: false,
+  };
+  return proxy;
 }
 
 export default defineConfig({
@@ -73,21 +99,6 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
-    proxy: {
-      // The API listens on loopback only (#rv57cvhm). Keep the browser's Host
-      // (changeOrigin: false; the string shorthand would rewrite it): the
-      // API accepts writes whose Origin matches that Host (#kmff9wkt), so the
-      // app works on any Vite port and in `vite preview` without settings.
-      "/api": {
-        target: `http://127.0.0.1:${process.env.GUMPLY_PORT ?? 8787}`,
-        changeOrigin: false,
-      },
-      // B9-2's Worker test reaches the in-process sync test server same-origin.
-      "/__sync-test": {
-        target: process.env.GUMPLY_SYNC_TEST_URL ?? "http://127.0.0.1:19857",
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/__sync-test/, ""),
-      },
-    },
+    proxy: serverProxy(),
   },
 });

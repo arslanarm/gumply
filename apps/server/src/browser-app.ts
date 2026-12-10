@@ -10,6 +10,7 @@
 import { APP_NAME, CORE_VERSION, type ApiError, type HealthResponse } from "@gumply/core";
 import { Hono } from "hono";
 import { VaultError } from "./errors.js";
+import { browserExportRoutes } from "./browser-export.js";
 import { createApiRoutes } from "./routes.js";
 import type { VaultStore } from "./vault-store.js";
 
@@ -32,6 +33,7 @@ export function createBrowserApp(options: BrowserAppOptions): Hono {
     return c.json(body);
   });
 
+  app.route("/api", browserExportRoutes(options.store.root));
   app.route("/api", createApiRoutes(options.store));
 
   app.notFound((c) => c.json<ApiError>({ error: "Not found" }, 404));

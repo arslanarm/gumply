@@ -1,0 +1,57 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { activeVaultId, createVault, DEFAULT_VAULT_ID, forgetVault, listVaults, newVaultId, setActiveVault } from "../src/lib/vaults.js";
+import { vaultNameFromPaths } from "../src/lib/import-vault.js";
+
+class MemoryStorage implements Storage {
+  private readonly map = new Map<string, string>();
+  get length(): number {
+    return this.map.size;
+  }
+  clear(): void {
+    this.map.clear();
+  }
+  getItem(key: string): string | null {
+    return this.map.get(key) ?? null;
+  }
+  key(index: number): string | null {
+    return [...this.map.keys()][index] ?? null;
+  }
+  removeItem(key: string): void {
+    this.map.delete(key);
+  }
+  setItem(key: string, value: string): void {
+    this.map.set(key, value);
+  }
+}
+
+beforeEach(() => vi.stubGlobal("localStorage", new MemoryStorage()));
+afterEach(() => vi.unstubAllGlobals());
+
+describe("B6: browser vault registry", () => {
+  it("defaults to the default vault and remembers the active one", () => {
+    expect(activeVaultId()).toBe(DEFAULT_VAULT_ID);
+    const vault = createVault("Imported", { id: "vault-x", now: 1 });
+    setActiveVault(vault.id);
+    expect(activeVaultId()).toBe("vault-x");
+    expect(listVaults()).toEqual([{ id: "vault-x", name: "Imported", createdAt: 1 }]);
+  });
+
+  it("makes unique ids and forgets metadata", () => {
+    const a = createVault("A");
+    const b = createVault("B");
+    expect(a.id).not.toBe(b.id);
+    expect(newVaultId()).not.toBe(a.id);
+    setActiveVault(a.id);
+    forgetVault(a.id);
+    expect(listVaults().map((vault) => vault.id)).toEqual([b.id]);
+    expect(activeVaultId()).toBe(DEFAULT_VAULT_ID);
+  });
+});
+
+
+describe("B6-7: the vault is named after the chosen folder", () => {
+  it("takes the first path segment", () => {
+    expect(vaultNameFromPaths(["My Vault/Note.md", "My Vault/.obsidian/app.json"])).toBe("My Vault");
+    expect(vaultNameFromPaths([], "Imported vault")).toBe("Imported vault");
+  });
+});
