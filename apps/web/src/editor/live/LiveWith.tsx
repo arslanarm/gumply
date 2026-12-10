@@ -1,7 +1,7 @@
 /** L-U1: "Live with <device>" in the page header while another device is here. */
 import { useEffect, useState } from "react";
 import { useT } from "../../i18n/index.js";
-import { liveWithText, type LivePeer } from "./live-presence-core.js";
+import { liveWithText, rememberPeers, rememberedPeers, type LivePeer } from "./live-presence-core.js";
 
 interface PresenceDetail { pageId?: unknown; peers?: unknown }
 
@@ -13,15 +13,17 @@ function peersOf(value: unknown): LivePeer[] {
 
 export function LiveWith({ pageId }: { pageId: string }) {
   const t = useT();
-  const [peers, setPeers] = useState<LivePeer[]>([]);
+  const [peers, setPeers] = useState<LivePeer[]>(() => rememberedPeers(pageId));
   useEffect(() => {
     const onPresence = (event: Event) => {
       const detail = (event as CustomEvent<PresenceDetail>).detail;
       if (detail?.pageId !== pageId) return;
-      setPeers(peersOf(detail.peers));
+      const next = peersOf(detail.peers);
+      rememberPeers(pageId, next);
+      setPeers(next);
     };
     window.addEventListener("gumply:live-peers", onPresence);
-    setPeers([]);
+    setPeers(rememberedPeers(pageId));
     return () => window.removeEventListener("gumply:live-peers", onPresence);
   }, [pageId]);
   const text = liveWithText(peers, t);

@@ -17,7 +17,7 @@ import * as Y from "yjs";
 import { defaultCursorBuilder, prosemirrorToYDoc, yCursorPlugin, ySyncPlugin, yUndoPlugin, ySyncPluginKey, yCursorPluginKey, yUndoPluginKey } from "y-prosemirror";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import { syncBridge, syncCommand, type SyncEvent } from "../../lib/sync-bridge.js";
-import { deviceColor, type LivePeer } from "./live-presence-core.js";
+import { learnAwarenessPeers, rememberPeers, type LivePeer } from "./live-presence-core.js";
 
 const REMOTE = Symbol("live-remote");
 
@@ -166,8 +166,10 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       const peerColors = new Map<number, string>();
       const peers = new Map<string, LivePeer>();
       const emitPresence = () => {
+        const list = [...peers.values()];
+        rememberPeers(options.pageId, list);
         window.dispatchEvent(new CustomEvent("gumply:live-peers", {
-          detail: { pageId: options.pageId, peers: [...peers.values()] },
+          detail: { pageId: options.pageId, peers: list },
         }));
       };
       const state = () => options.onState?.({ sessionId, joined });
@@ -276,17 +278,12 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           const before = new Set(awareness.getStates().keys());
           applyAwarenessUpdate(awareness, bytes, REMOTE);
           if (event.deviceName) {
-            const key = event.device ?? event.deviceName;
-            for (const [id, clientState] of awareness.getStates()) {
-              if (!before.has(id) || (clientState && (clientState as { user?: unknown }).user)) {
-                peerNames.set(id, event.deviceName);
-                peerColors.set(id, deviceColor(key));
-              }
-            }
+            learnAwarenessPeers(before, awareness.getStates().keys(), event.deviceName, event.device ?? event.deviceName, peerNames, peerColors);
           }
           return;
         }
         if (event.event === "peer") {
+          if (event.peer !== "joined" && event.peer !== "left") return;
           const id = event.device ?? event.deviceName ?? "peer";
           if (event.peer === "left") peers.delete(id);
           else peers.set(id, { id, name: event.deviceName ?? id });
@@ -294,8 +291,12 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           return;
         }
         if (event.event === "closed" || event.event === "error" || event.event === "ended") {
-          // Never leave the page frozen if a bind session ends before reset.
+          // Never leave the page frozen or say "Live with …" after it ended.
           if (wasEditable) editor.setEditable(true);
+          if (peers.size > 0) {
+            peers.clear();
+            emitPresence();
+          }
         }
       };
 

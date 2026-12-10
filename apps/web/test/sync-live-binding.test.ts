@@ -433,14 +433,42 @@ describe("L-U1 presence and carets", () => {
       listener!({ event: "peer", peer: "joined", device: "d1", deviceName: "Laptop" });
       listener!({ event: "peer", peer: "joined", device: "d2", deviceName: "Desktop" });
       expect(seen.at(-1)).toEqual([{ id: "d1", name: "Laptop" }, { id: "d2", name: "Desktop" }]);
+      listener!({ event: "peer", device: "ghost", deviceName: "Ghost" });
+      expect(seen.at(-1)).toEqual([{ id: "d1", name: "Laptop" }, { id: "d2", name: "Desktop" }]);
       listener!({ event: "peer", peer: "left", device: "d1", deviceName: "Laptop" });
       expect(seen.at(-1)).toEqual([{ id: "d2", name: "Desktop" }]);
+      listener!({ event: "ended" });
+      expect(seen.at(-1)).toEqual([]);
       editor.destroy();
       expect(seen.at(-1)).toEqual([]);
     } finally {
       window.removeEventListener("gumply:live-peers", onPresence);
       editor.destroy();
     }
+  });
+
+  it("a third device's awareness does not relabel an existing caret", async () => {
+    const hub = new Hub();
+    const a = liveEditor("one\n", hub, "Laptop A", { announceName: "Laptop A" });
+    await settle();
+    const b = liveEditor("one\n", hub, "Laptop B", { announceName: "Laptop B" });
+    await settle();
+    const c = liveEditor("one\n", hub, "Laptop C", { announceName: "Laptop C" });
+    await settle();
+    const select = (editor: typeof a.editor) => {
+      Object.defineProperty(editor.view, "hasFocus", { configurable: true, value: () => true });
+      editor.commands.selectAll();
+    };
+    select(b.editor);
+    await settle();
+    select(c.editor);
+    await settle();
+    const labels = [...a.editor.view.dom.querySelectorAll(".ProseMirror-yjs-cursor")].map((node) => node.textContent ?? "");
+    expect(labels.some((text) => text.includes("Laptop B"))).toBe(true);
+    expect(labels.some((text) => text.includes("Laptop C"))).toBe(true);
+    a.editor.destroy();
+    b.editor.destroy();
+    c.editor.destroy();
   });
 
   it("keeps a peer caret's label and colour across a reset", async () => {

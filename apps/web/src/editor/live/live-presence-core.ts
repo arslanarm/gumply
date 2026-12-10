@@ -10,12 +10,40 @@ export function deviceColor(key: string): string {
   return PALETTE[Math.abs(hash) % PALETTE.length]!;
 }
 
+const LAST = new Map<string, LivePeer[]>();
+
+/** The last presence per page, so a header mounted after the event still shows it. */
+export function rememberPeers(pageId: string, peers: readonly LivePeer[]): void {
+  LAST.set(pageId, [...peers]);
+}
+
+export function rememberedPeers(pageId: string): LivePeer[] {
+  return LAST.get(pageId) ?? [];
+}
+
 export function liveWithText(
   peers: readonly LivePeer[],
   t: (key: any, args?: Record<string, string | number>) => string,
 ): string | null {
   if (peers.length === 0) return null;
   const first = peers[0]!;
-  if (peers.length === 1) return t("settings.live.withOne", { name: first.name });
-  return t("settings.live.withMore", { name: first.name, count: peers.length - 1 });
+  if (peers.length === 1) return t("live.withOne", { name: first.name });
+  return t("live.withMore", { name: first.name, count: peers.length - 1 });
+}
+
+/** Only awareness clients new in this update take the sender's name/colour;
+ * existing client ids keep theirs (three devices must not relabel each other). */
+export function learnAwarenessPeers(
+  before: ReadonlySet<number>,
+  ids: Iterable<number>,
+  deviceName: string,
+  deviceKey: string,
+  peerNames: Map<number, string>,
+  peerColors: Map<number, string>,
+): void {
+  for (const id of ids) {
+    if (before.has(id)) continue;
+    peerNames.set(id, deviceName);
+    peerColors.set(id, deviceColor(deviceKey));
+  }
 }

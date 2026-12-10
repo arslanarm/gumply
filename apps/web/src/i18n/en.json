@@ -1114,10 +1114,6 @@
     "openLogs": "Open logs"
   },
   "settings": {
-    "live": {
-      "withOne": "Live with {{name}}",
-      "withMore": "Live with {{name}} and {{count}} more"
-    },
     "webEmbeds": "Show web pages inside notes",
     "webEmbedsHint": "When off, embedded web pages show as links and nothing is loaded.",
     "theme": {
@@ -2286,6 +2282,10 @@
     "empty": "Empty diagram. Click to write Mermaid.",
     "failed": "The diagram couldn't be shown.",
     "error": "Can't draw this diagram"
+  },
+  "live": {
+    "withOne": "Live with {{name}}",
+    "withMore": "Live with {{name}} and {{count}} more"
   },
   "history": {
     "menuItem": "History…",
