@@ -88,7 +88,9 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     expect(events).toContainEqual({ kind: "live", path: "Note.md", sessionId: "s1", event: "online" });
 
     bridge.close("Note.md");
-    expect(socket.sent).toContain(LIVE_LEAVE);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    // This device made the last edit, so the last-close path ends the session (L-W2).
+    expect(socket.sent).toContain(LIVE_END);
     expect(events).toContainEqual({ kind: "live", path: "Note.md", sessionId: "s1", event: "closed" });
   }, 10000);
 
@@ -214,5 +216,44 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     const keyLike = /key|token|secret|private|passphrase/i;
     for (const event of events) for (const field of Object.keys(event)) expect(field).not.toMatch(keyLike);
     for (const header of socket.headers) for (const field of Object.keys(header)) expect(field).not.toMatch(keyLike);
+  });
+
+  it("the last editor's close ends at once; a read member does not (L-W2 last close)", async () => {
+    const socket = new FakeSocket();
+    const order: string[] = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "A" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: () => undefined,
+      onPageClose: (path) => order.push(`close:${path}`),
+      flush: async () => { order.push("flush"); },
+      commit: async () => { order.push("commit"); return { seq: 5 }; },
+    });
+    await bridge.open({ path: "Note.md", fileId: "f-close", readOnly: false });
+    bridge.update("Note.md", b64(new Uint8Array([1])));
+    bridge.close("Note.md");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(order.indexOf("close:Note.md")).toBeLessThan(order.indexOf("commit"));
+    expect(socket.sent).toContain(LIVE_END);
+
+    // A read member's close never ends the room.
+    const readSocket = new FakeSocket();
+    readSocket.seedRole = false;
+    const readBridge = createLiveBridge({
+      socket: readSocket,
+      identity: { account: "a", device: "d", deviceName: "A" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: () => undefined,
+      commit: async () => ({ seq: 5 }),
+    });
+    await readBridge.open({ path: "Note.md", fileId: "f-read-close", readOnly: true });
+    readBridge.close("Note.md");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(readSocket.sent).not.toContain(LIVE_END);
   });
 });

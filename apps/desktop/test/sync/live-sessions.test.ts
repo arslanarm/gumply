@@ -159,6 +159,7 @@ async function peer(
     endIdleMs?: number;
     readOnly?: boolean;
     onIdleEnd?: () => void;
+    doc?: { load(): Promise<Uint8Array | null>; write(state: Uint8Array): Promise<void>; delete(): Promise<void> };
   } = {},
 ): Promise<Peer> {
   const socket = startDeviceSocket({
@@ -185,6 +186,7 @@ async function peer(
     ...(options.endIdleMs !== undefined ? { endIdleMs: options.endIdleMs } : {}),
     ...(options.readOnly ? { readOnly: true } : {}),
     ...(options.onIdleEnd ? { onIdleEnd: options.onIdleEnd } : {}),
+    ...(options.doc ? { doc: options.doc } : {}),
   });
   return { socket, page, session };
 }
@@ -511,4 +513,38 @@ describe("LiveSessions relay (L-W1)", () => {
     a.socket.stop();
     b.socket.stop();
   }, 20000);
+
+  it("writes the .ydoc on local edits and deletes it on end (L-W2)", async () => {
+    const written: Uint8Array[] = [];
+    let deleted = false;
+    const doc = {
+      load: async () => null,
+      write: async (state: Uint8Array) => { written.push(state); },
+      delete: async () => { deleted = true; },
+    };
+    const a = await peer(aDevice, "A", "D", "page-ydoc", { doc });
+    await a.session.start();
+    a.page.text.insert(a.page.text.length, "!");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(written.length).toBeGreaterThan(0);
+    expect(written[written.length - 1]!.length).toBeGreaterThan(0);
+    a.session.stop();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(deleted).toBe(true);
+    a.socket.stop();
+  }, 15000);
+
+  it("resumes from the .ydoc on restart (L-W2-4)", async () => {
+    const saved = new YTextPage("SAVED").encodeState();
+    const doc = {
+      load: async () => saved,
+      write: async () => undefined,
+      delete: async () => undefined,
+    };
+    const a = await peer(aDevice, "A", "file", "page-resume", { doc });
+    await a.session.start();
+    expect(a.page.value()).toBe("SAVED");
+    a.session.stop();
+    a.socket.stop();
+  }, 15000);
 });
