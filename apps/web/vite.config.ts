@@ -82,6 +82,12 @@ export default defineConfig({
         target: `http://127.0.0.1:${process.env.GUMPLY_PORT ?? 8787}`,
         changeOrigin: false,
       },
+      // B9-2's Worker test reaches the in-process sync test server same-origin.
+      "/__sync-test": {
+        target: process.env.GUMPLY_SYNC_TEST_URL ?? "http://127.0.0.1:19857",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/__sync-test/, ""),
+      },
     },
   },
 });

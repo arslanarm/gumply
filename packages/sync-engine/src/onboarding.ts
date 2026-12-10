@@ -2,7 +2,7 @@
  * Turning sync on (`spec/sync-manifest` §10, §9): bindings, the first-device
  * upload and linking an existing folder. Engine-only; the UI calls these.
  */
-import { randomBytes } from "./platform-crypto.js";
+import { createHash, randomBytes } from "./platform-crypto.js";
 import { mkdir, open, readFile, rename, unlink, writeFile } from "./platform-fs.js";
 import { dirname, join, resolve } from "./platform-path.js";
 import {
@@ -24,6 +24,7 @@ import { uploadRound } from "./outgoing.js";
 import { createVaultStoreSyncPort, type EngineVaultStore } from "./vault-port.js";
 import { conflictCopyName } from "./conflict-copy.js";
 import type { Remote } from "./remote.js";
+import { bytesToBase64Url, bytesToHex } from "./encoding.js";
 
 export interface Binding {
   localFolder: string;
@@ -82,7 +83,7 @@ async function clearPendingVault(syncDir: string, localFolder: string): Promise<
 
 async function fsyncWrite(file: string, text: string): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  const temp = `${file}.${bytesToHex(randomBytes(8))}.tmp`;
   const handle = await open(temp, "w", 0o600);
   try {
     await handle.writeFile(text, "utf8");
@@ -117,7 +118,7 @@ export async function saveBindings(syncDir: string, bindings: Binding[]): Promis
 
 function bindingIdFor(bindings: readonly Binding[]): string {
   for (;;) {
-    const id = randomBytes(16).toString("base64url");
+    const id = bytesToBase64Url(randomBytes(16));
     if (!bindings.some((binding) => binding.bindingId === id)) return id;
   }
 }
@@ -154,6 +155,8 @@ export interface FirstDeviceParams {
   epoch?: number;
   now?: () => Date;
   confirmNotSynced?: boolean;
+  /** Environment for OS sync-root detection (the desktop passes its environment). */
+  env: Record<string, string | undefined>;
 }
 
 export interface FirstDeviceResult {
@@ -171,7 +174,7 @@ export interface FirstDeviceResult {
 
 /** Pre-check, create the server vault + epoch-1 wrapping, then upload everything as intent initial. */
 export async function startFirstDevice(params: FirstDeviceParams): Promise<FirstDeviceResult> {
-  folderSyncRefusal(await detectFolderSync(params.root), params.confirmNotSynced === true);
+  folderSyncRefusal(await detectFolderSync(params.root, params.env), params.confirmNotSynced === true);
   const { bindings } = await loadBindings(params.syncDir);
   const existing = bindings.find((binding) => binding.localFolder === resolve(params.root));
   if (existing && !existing.pending) throw new EngineError("folder_already_linked");
@@ -256,6 +259,8 @@ export interface LinkParams {
   author: CommitPlaintext["author"];
   now?: () => Date;
   confirmNotSynced?: boolean;
+  /** Environment for OS sync-root detection (the desktop passes its environment). */
+  env: Record<string, string | undefined>;
 }
 
 const summaryOf = (summary: LinkPlan["summary"]) =>
@@ -263,7 +268,7 @@ const summaryOf = (summary: LinkPlan["summary"]) =>
 
 /** Read the remote manifest, scan the local folder and return E10a's plan + summary. */
 export async function previewLink(params: LinkParams): Promise<{ preview: LinkPreview; execute(): Promise<void> }> {
-  folderSyncRefusal(await detectFolderSync(params.root), params.confirmNotSynced === true);
+  folderSyncRefusal(await detectFolderSync(params.root, params.env), params.confirmNotSynced === true);
   const loopParams: LoopParams = {
     root: params.root,
     bindingDir: join(params.syncDir, params.bindingId),
@@ -299,7 +304,7 @@ export async function previewLink(params: LinkParams): Promise<{ preview: LinkPr
   };
 }
 
-const b64url = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
+const b64url = (bytes: Uint8Array) => bytesToBase64Url(bytes);
 
 const foldPath = (path: string) => path.normalize("NFC").toLowerCase();
 
@@ -461,7 +466,7 @@ async function putChange(
   bytes: Uint8Array,
   base: string | null,
 ): Promise<Extract<Change, { op: "put" }>> {
-  const hash = (await import("node:crypto")).createHash("sha256").update(bytes).digest("hex");
+  const hash = createHash("sha256").update(bytes).digest("hex");
   return {
     op: "put",
     fileId,

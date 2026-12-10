@@ -7,7 +7,7 @@
 import { createBrowserApp } from "../../../server/src/browser-app.js";
 import { VaultStore } from "../../../server/src/vault-store.js";
 import type { VaultStorageBackend } from "./storage/backend.js";
-import { fixtureFiles, realisticFixtureFiles, type FixtureKind } from "./storage/fixtures.js";
+import { fixtureFiles, mediaFixtureFiles, realisticFixtureFiles, type FixtureKind } from "./storage/fixtures.js";
 import { backendKind, fileCount, loadFromBackend, persistAll, seedFiles, useBackend } from "./storage/memfs.js";
 import { ROOT } from "./storage/paths.js";
 
@@ -42,7 +42,8 @@ export async function bootEngine(options: BootOptions): Promise<EngineHandle> {
 
   let seeded = false;
   if (loaded === 0 && (options.seedNotes ?? 0) > 0) {
-    const generator = options.fixture === "realistic" ? realisticFixtureFiles : fixtureFiles;
+    const generator =
+      options.fixture === "realistic" ? realisticFixtureFiles : options.fixture === "media" ? mediaFixtureFiles : fixtureFiles;
     seedFiles(generator(options.seedNotes!));
     await persistAll();
     seeded = true;
@@ -56,7 +57,10 @@ export async function bootEngine(options: BootOptions): Promise<EngineHandle> {
     // opt-in code (`?engine-index=lazy`) for a future memory-bound follow-up.
     lazyIndex: options.lazyIndex === true,
   });
-  await store.init();
+  // Background init, as the desktop/server start: answer before the link index
+  // and warm-up finish, then warm search/mention caches in short slices so the
+  // first search after opening is not the slow one.
+  await store.init({ background: true });
   const afterIndex = performance.now();
 
   const app = createBrowserApp({ store });

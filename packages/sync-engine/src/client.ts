@@ -4,6 +4,7 @@
  * state machine ever see the token. Responses are typed, errors carry only a
  * status and an error code.
  */
+import { bytesToBase64 } from "./encoding.js";
 
 export class SyncApiError extends Error {
   constructor(
@@ -149,7 +150,7 @@ export class SyncApiClient {
   }
 
   startLink(pkN: Uint8Array): Promise<{ rid: string }> {
-    return this.request("/api/link", { method: "POST", session: true, body: { pkN: Buffer.from(pkN).toString("base64") } });
+    return this.request("/api/link", { method: "POST", session: true, body: { pkN: bytesToBase64(pkN) } });
   }
 
   getLink(rid: string): Promise<unknown> {
@@ -160,7 +161,7 @@ export class SyncApiClient {
     return this.request(`/api/link/${encodeURIComponent(rid)}/commit`, {
       method: "POST",
       session: true,
-      body: { pkE: Buffer.from(pkE).toString("base64"), C: Buffer.from(commitment).toString("base64") },
+      body: { pkE: bytesToBase64(pkE), C: bytesToBase64(commitment) },
     });
   }
 
@@ -168,7 +169,7 @@ export class SyncApiClient {
     return this.request(`/api/link/${encodeURIComponent(rid)}/nonce`, {
       method: "POST",
       session: true,
-      body: { nN: Buffer.from(nN).toString("base64") },
+      body: { nN: bytesToBase64(nN) },
     });
   }
 
@@ -176,7 +177,7 @@ export class SyncApiClient {
     return this.request(`/api/link/${encodeURIComponent(rid)}/reveal`, {
       method: "POST",
       session: true,
-      body: { nE: Buffer.from(nE).toString("base64") },
+      body: { nE: bytesToBase64(nE) },
     });
   }
 
@@ -184,7 +185,7 @@ export class SyncApiClient {
     return this.request(`/api/link/${encodeURIComponent(rid)}/payload`, {
       method: "POST",
       session: true,
-      body: { ct: Buffer.from(ct).toString("base64") },
+      body: { ct: bytesToBase64(ct) },
     });
   }
 

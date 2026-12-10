@@ -204,7 +204,7 @@ describe("OPFS backend atomic writes (B1-4)", () => {
     const names: string[] = [];
     const original = tempDir.getFileHandle.bind(tempDir);
     tempDir.getFileHandle = async (name: string, options?: { create?: boolean }) => {
-      if (name.startsWith("w|")) names.push(name);
+      if (name.startsWith("w|") && !name.endsWith(".meta")) names.push(name);
       return original(name, options);
     };
 
@@ -218,9 +218,10 @@ describe("OPFS backend atomic writes (B1-4)", () => {
     const backend = new OpfsBackend("/vault", "v1");
     await backend.init();
     const tempDir = await vaultDir().getDirectoryHandle(".gumply-tmp", { create: true });
-    const name = `c|recover-me|${encodeURIComponent("Dir/Note.md")}`;
-    await tempDir.getFileHandle(name, { create: true });
-    tempDir.files.get(name)!.data = new TextEncoder().encode("recovered");
+    await tempDir.getFileHandle("c|recover-me", { create: true });
+    tempDir.files.get("c|recover-me")!.data = new TextEncoder().encode("recovered");
+    await tempDir.getFileHandle("c|recover-me.meta", { create: true });
+    tempDir.files.get("c|recover-me.meta")!.data = new TextEncoder().encode(JSON.stringify({ path: "Dir/Note.md" }));
 
     const reopened = new OpfsBackend("/vault", "v1");
     await reopened.init();
@@ -235,10 +236,11 @@ describe("OPFS backend atomic writes (B1-4)", () => {
     await backend.init();
     await backend.write("/vault/Note.md", { data: new TextEncoder().encode("current"), mtimeMs: 1, birthtimeMs: 1 });
     const tempDir = await vaultDir().getDirectoryHandle(".gumply-tmp", { create: true });
-    await tempDir.getFileHandle(`w|partial|${encodeURIComponent("Other.md")}`, { create: true });
-    const staleName = `c|stale|${encodeURIComponent("Note.md")}`;
-    await tempDir.getFileHandle(staleName, { create: true });
-    tempDir.files.get(staleName)!.data = new TextEncoder().encode("stale");
+    await tempDir.getFileHandle("w|partial", { create: true });
+    await tempDir.getFileHandle("c|stale", { create: true });
+    tempDir.files.get("c|stale")!.data = new TextEncoder().encode("stale");
+    await tempDir.getFileHandle("c|stale.meta", { create: true });
+    tempDir.files.get("c|stale.meta")!.data = new TextEncoder().encode(JSON.stringify({ path: "Note.md" }));
 
     const reopened = new OpfsBackend("/vault", "v1");
     await reopened.init();
@@ -246,6 +248,28 @@ describe("OPFS backend atomic writes (B1-4)", () => {
     expect(loaded).toHaveLength(1);
     expect(new TextDecoder().decode(loaded[0]!.file.data)).toBe("current");
     expect(vaultDir().dirs.get(".gumply-tmp")!.files.size).toBe(0);
+  });
+
+  it("keeps the temp name short for a deep Cyrillic path", async () => {
+    const backend = new OpfsBackend("/vault", "v1");
+    await backend.init();
+    await backend.write("/vault/Seed.md", { data: new TextEncoder().encode("seed"), mtimeMs: 1, birthtimeMs: 1 });
+    const tempDir = vaultDir().dirs.get(".gumply-tmp")!;
+    const tempNames: string[] = [];
+    const original = tempDir.getFileHandle.bind(tempDir);
+    tempDir.getFileHandle = async (name: string, options?: { create?: boolean }) => {
+      if (name.startsWith("w|")) tempNames.push(name);
+      return original(name, options);
+    };
+    const deep = "Проекты/2026/Клиенты/Документы/Итоги года по клиенту номер двадцать два.md";
+    await backend.write(`/vault/${deep}`, { data: new TextEncoder().encode("deep"), mtimeMs: 1, birthtimeMs: 1 });
+    const dataName = tempNames.find((name) => !name.endsWith(".meta"));
+    const metaName = tempNames.find((name) => name.endsWith(".meta"));
+    expect(dataName?.startsWith("w|")).toBe(true);
+    expect(metaName?.startsWith("w|")).toBe(true);
+    expect(dataName!.length).toBeLessThan(64);
+    expect(metaName!.length).toBeLessThan(64);
+    expect((await backend.loadAll()).some((entry) => entry.path === `/vault/${deep}`)).toBe(true);
   });
 
   it("clears stale temp files on init", async () => {
