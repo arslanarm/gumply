@@ -499,12 +499,12 @@ export class SyncAuth {
     return current?.usable ? current.session.accessToken : null;
   }
 
-  /** Revoke what the issuer allows, then forget the session. */
   /** A user Retry bypasses the deferral backoff (still shares one refresh). */
-  retryNow(): void {
+  retry(): void {
     this.nextRefreshAt = 0;
   }
 
+  /** Revoke what the issuer allows, then forget the session. */
   async signOut(): Promise<void> {
     const session = await this.store.load().catch(() => null);
     if (session) {

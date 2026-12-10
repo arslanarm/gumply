@@ -597,7 +597,7 @@ describe("deferred refresh recovery (rc.4 report)", () => {
     });
     await expect(auth.getAccessToken()).resolves.toBeNull();
     online = true;
-    auth.retryNow();
+    auth.retry();
     await expect(auth.getAccessToken()).resolves.toBe("fresh");
   });
 

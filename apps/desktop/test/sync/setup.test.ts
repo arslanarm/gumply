@@ -426,6 +426,27 @@ describe("unreachable is not 'not set up' (rc.4 report)", () => {
     }
   });
 
+  it("retry bypasses the auth backoff through setup.retry", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-sync-retry-"));
+    const store = new SyncKeysStore(join(dir, "keys.json"), fakeSafeStorage(), () => undefined, { allowPlainText: true, platform: "linux" });
+    try {
+      await store.save(MATERIAL);
+      let retried = 0;
+      const auth: SyncAuthLike = {
+        signIn: async () => ({ signedIn: true, accountId: "account-a" }),
+        signOut: async () => undefined,
+        status: async () => ({ signedIn: true, accountId: "account-a" }),
+        getAccessToken: async () => "token",
+        retry: () => { retried += 1; },
+      };
+      const setup = new SyncSetup({ auth, keys: store, deviceName: "Plony PC", baseUrl: () => "http://127.0.0.1:1", clientFactory: () => ({ me: async () => ({ accountId: "account-a" }) }) as never });
+      await setup.retry();
+      expect(retried).toBe(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("a renewal-required status keeps the device and shows the renew phase", async () => {
     const dir = await mkdtemp(join(tmpdir(), "gumply-sync-renew-"));
     const store = new SyncKeysStore(join(dir, "keys.json"), fakeSafeStorage(), () => undefined, { allowPlainText: true, platform: "linux" });
@@ -439,6 +460,27 @@ describe("unreachable is not 'not set up' (rc.4 report)", () => {
       };
       const setup = new SyncSetup({ auth, keys: store, deviceName: "Plony PC", baseUrl: () => "http://127.0.0.1:1", clientFactory: () => ({ me: async () => ({ accountId: "account-a" }) }) as never });
       await expect(setup.state()).resolves.toMatchObject({ phase: "renew", accountId: "account-a", deviceId: "device-1", deviceName: "Plony PC" });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("Sign in again from renew becomes ready and keeps the keys", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-sync-renew-in-"));
+    const store = new SyncKeysStore(join(dir, "keys.json"), fakeSafeStorage(), () => undefined, { allowPlainText: true, platform: "linux" });
+    try {
+      await store.save(MATERIAL);
+      let renew = true;
+      const auth: SyncAuthLike = {
+        signIn: async () => { renew = false; return { signedIn: true, accountId: "account-a" }; },
+        signOut: async () => undefined,
+        status: async () => ({ signedIn: true, accountId: "account-a", ...(renew ? { needsRenewal: true } : {}) }),
+        getAccessToken: async () => "token",
+      };
+      const setup = new SyncSetup({ auth, keys: store, deviceName: "Plony PC", baseUrl: () => "http://127.0.0.1:1", clientFactory: () => ({ me: async () => ({ accountId: "account-a" }) }) as never });
+      expect((await setup.state()).phase).toBe("renew");
+      expect((await setup.signIn()).phase).toBe("ready");
+      expect((await store.load())?.deviceId).toBe("device-1");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
