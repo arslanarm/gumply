@@ -1137,6 +1137,7 @@ function setUpSyncBridge(): void {
       accountId: material.accountId,
       remote: () => createHttpRemote(setup.linkConnection()),
       syncDir: join(app.getPath("userData"), "sync"),
+      log: (code) => logLine(code),
     });
     return shareController;
   };

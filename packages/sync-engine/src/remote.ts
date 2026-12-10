@@ -35,6 +35,8 @@ export interface MemberView {
   email?: string | null;
   /** H2: the pending invite's id, so the owner can revoke it. */
   inviteId?: string | null;
+  /** R1: a key rotation is still pending for this vault. */
+  rotationPending?: boolean;
 }
 
 export interface Remote {

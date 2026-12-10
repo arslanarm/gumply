@@ -18,6 +18,7 @@ export interface ShareDeps {
   remote: () => Remote;
   syncDir: string;
   now?: () => Date;
+  log?: (code: string) => void;
 }
 
 export interface MemberCode {
@@ -197,7 +198,9 @@ export class ShareController {
 
   async members(vaultId: string): Promise<MemberView[]> {
     await this.retryPendingRotations().catch(() => undefined);
-    return requireMethod(this.remote().listMembers, "listMembers").call(this.remote(), vaultId);
+    const rows = await requireMethod(this.remote().listMembers, "listMembers").call(this.remote(), vaultId);
+    const pending = (await this.readRotations()).some((row) => row.vaultId === vaultId);
+    return pending ? rows.map((row) => ({ ...row, rotationPending: true })) : rows;
   }
 
   async revoke(vaultId: string, inviteId: string): Promise<void> {
@@ -239,7 +242,11 @@ export class ShareController {
     }
     // The removal stands even if the rotation is still pending; a later
     // list/members/remove call or the next start retries it.
-    if (rotateFrom !== undefined) await this.attemptRotation(vaultId, rotateFrom).catch(() => undefined);
+    if (rotateFrom !== undefined) {
+      await this.attemptRotation(vaultId, rotateFrom).catch((error) => {
+        this.deps.log?.(`rotation_failed:${(error as { code?: string }).code ?? "internal"}`);
+      });
+    }
   }
 
   private rotationFile(): string {
@@ -279,7 +286,9 @@ export class ShareController {
   /** R1: retry rotations left pending by a failure after the removal. */
   async retryPendingRotations(): Promise<void> {
     for (const row of await this.readRotations()) {
-      await this.attemptRotation(row.vaultId, row.rotateFrom).catch(() => undefined);
+      await this.attemptRotation(row.vaultId, row.rotateFrom).catch((error) => {
+        this.deps.log?.(`rotation_failed:${(error as { code?: string }).code ?? "internal"}`);
+      });
     }
   }
 
