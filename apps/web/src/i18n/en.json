@@ -17,6 +17,13 @@
     "reminderNever": "Last exported: never.",
     "reminderSince": "Last exported: {{when}}.",
     "reminderExport": "Export now",
+    "exportTitle": "Export",
+    "exportIncludeHistory": "Include version history",
+    "exportButton": "Export vault as .zip",
+    "exportInProgress": "Exporting…",
+    "exportDone": "Exported.",
+    "exportCancelled": "Export cancelled.",
+    "exportFailed": "Export failed. Try again.",
     "reminderDismiss": "Dismiss"
   },
   "time": {

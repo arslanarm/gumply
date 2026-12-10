@@ -7,7 +7,7 @@
 import { createBrowserApp } from "../../../server/src/browser-app.js";
 import { VaultStore } from "../../../server/src/vault-store.js";
 import type { VaultStorageBackend } from "./storage/backend.js";
-import { fixtureFiles, mediaFixtureFiles, realisticFixtureFiles, type FixtureKind } from "./storage/fixtures.js";
+import { fixtureFiles, largeFixtureFiles, mediaFixtureFiles, realisticFixtureFiles, type FixtureKind } from "./storage/fixtures.js";
 import { backendKind, fileCount, loadFromBackend, persistAll, seedFiles, useBackend } from "./storage/memfs.js";
 import { ROOT } from "./storage/paths.js";
 
@@ -45,7 +45,13 @@ export async function bootEngine(options: BootOptions): Promise<EngineHandle> {
   let seeded = false;
   if (loaded === 0 && (options.seedNotes ?? 0) > 0) {
     const generator =
-      options.fixture === "realistic" ? realisticFixtureFiles : options.fixture === "media" ? mediaFixtureFiles : fixtureFiles;
+      options.fixture === "realistic"
+        ? realisticFixtureFiles
+        : options.fixture === "media"
+          ? mediaFixtureFiles
+          : options.fixture === "large"
+            ? largeFixtureFiles
+            : fixtureFiles;
     seedFiles(generator(options.seedNotes!));
     await persistAll();
     seeded = true;

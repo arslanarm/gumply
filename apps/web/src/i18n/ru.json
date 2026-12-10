@@ -17,6 +17,13 @@
     "reminderNever": "Последний экспорт: не выполнялся.",
     "reminderSince": "Последний экспорт: {{when}}.",
     "reminderExport": "Экспортировать",
+    "exportTitle": "Экспорт",
+    "exportIncludeHistory": "Включить историю версий",
+    "exportButton": "Экспортировать хранилище в .zip",
+    "exportInProgress": "Экспорт…",
+    "exportDone": "Экспорт завершён.",
+    "exportCancelled": "Экспорт отменён.",
+    "exportFailed": "Не удалось выполнить экспорт. Повторите попытку.",
     "reminderDismiss": "Скрыть"
   },
   "time": {
