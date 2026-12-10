@@ -9,10 +9,12 @@ async function setup(page: import('@playwright/test').Page, scenario: Record<str
     const calls: Array<{ command: string; args?: unknown }> = [];
     (window as any).__syncCalls = calls;
     (window as any).__syncScenario = value;
+    const listeners: Array<(state: unknown) => void> = [];
+    (window as any).__syncEmit = (state: unknown) => { for (const listener of listeners) listener(state); };
     (window as any).gumplySync = {
       onState(callback: (state: unknown) => void) {
-        (window as any).__syncEmit = callback;
-        return () => undefined;
+        listeners.push(callback);
+        return () => { const index = listeners.indexOf(callback); if (index >= 0) listeners.splice(index, 1); };
       },
       async command(command: string, args?: unknown) {
         calls.push({ command, args });

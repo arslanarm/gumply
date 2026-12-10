@@ -30,6 +30,8 @@ export interface SyncState {
   kind?: "link";
   phase: SyncPhase | LinkPhase;
   accountId?: string;
+  /** The open vault's binding, when there is one (U8 sharing). */
+  vaultId?: string;
   deviceId?: string;
   deviceName?: string;
   /** Six display digits or a link failure code; never secrets. */
@@ -47,6 +49,26 @@ export interface SyncDevice {
   name: string;
   current: boolean;
   createdAt: string;
+}
+
+export interface SyncMemberCode {
+  words: string[];
+  qr: string;
+}
+
+export interface SyncInvite {
+  id: string;
+  vaultId: string;
+  role: "edit" | "read";
+  inviterEmail: string | null;
+  code: SyncMemberCode;
+}
+
+export interface SyncMember {
+  accountId: string;
+  role: "owner" | "edit" | "read";
+  state: "pending" | "active";
+  email?: string | null;
 }
 
 export interface SyncSetupResult {

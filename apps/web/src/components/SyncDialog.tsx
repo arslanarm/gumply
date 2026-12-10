@@ -21,6 +21,7 @@ import { syncKeychainGuideUrl } from "../lib/user-guide.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
 import { SyncVaultSetup } from "./SyncVaultSetup.js";
+import { SyncShare } from "./SyncShare.js";
 
 /** null in the browser and in non-dev desktop runs (no bridge). */
 export function useDesktopSync(desktop: boolean): [SyncState | null, (state: SyncState) => void, () => void] {
@@ -70,6 +71,7 @@ export function SyncDialog({
   const id = useId();
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState(false);
+  const [focusVaultId, setFocusVaultId] = useState<string | null>(null);
   const [error, setError] = useState<{ code?: string; text: string } | null>(null);
   const [recovery, setRecovery] = useState<SyncRecovery | null>(null);
   const [qr, setQr] = useState<string | null>(null);
@@ -308,7 +310,8 @@ export function SyncDialog({
 
         {state.phase === "ready" ? (
           <>
-            <SyncVaultSetup />
+            <SyncVaultSetup focusVaultId={focusVaultId} />
+            <SyncShare vaultId={state.vaultId} accountId={state.accountId} onAccepted={(vaultId) => setFocusVaultId(vaultId)} />
             <section className="mcp-section">
               <div className="sync-devices-head">
                 <h3>{t("settings.sync.devices.title")}</h3>
