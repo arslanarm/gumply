@@ -13,6 +13,8 @@ import { deleteVaultStorage } from "../lib/opfs-vault-sink.js";
 import { forgetVault, listVaults } from "../lib/vaults.js";
 import { browserDeviceName } from "../lib/device-name.js";
 import { clearStoredAuthConfig } from "../lib/auth-config.js";
+import { setSyncOpen, workerCommand } from "../api/worker-transport.js";
+import { createVault, setActiveVault } from "../lib/vaults.js";
 import { Icon } from "./Icon.js";
 
 interface AccountStatus {
@@ -41,6 +43,7 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
   const [recoveryText, setRecoveryText] = useState("");
   const [link, setLink] = useState<LinkPublicState | null>(null);
   const [devices, setDevices] = useState<Array<{ id: string; name: string; current: boolean }>>([]);
+  const [serverVaults, setServerVaults] = useState<Array<{ vaultId: string; readable: boolean; deviceName?: string; createdAt?: string; fileCount?: number }>>([]);
   const [forgetting, setForgetting] = useState(false);
   const [deleteLocal, setDeleteLocal] = useState(false);
 
@@ -60,8 +63,13 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
     try {
       const next = await device.status();
       setStatus(next);
-      if (next.state === "ready") setDevices(await device.devices());
-      else setDevices([]);
+      if (next.state === "ready") {
+        setDevices(await device.devices());
+        setServerVaults((await workerCommand("sync.vault.list").catch(() => [])) as typeof serverVaults);
+      } else {
+        setDevices([]);
+        setServerVaults([]);
+      }
     } catch (cause) {
       setError(errorText(cause, t));
     }

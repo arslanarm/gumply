@@ -2,6 +2,7 @@
  * Turning sync on (`spec/sync-manifest` §10, §9): bindings, the first-device
  * upload and linking an existing folder. Engine-only; the UI calls these.
  */
+import type { VaultKey } from "@gumply/sync-crypto";
 import { createHash, randomBytes } from "./platform-crypto.js";
 import { mkdir, open, readFile, rename, unlink, writeFile } from "./platform-fs.js";
 import { dirname, join, resolve } from "./platform-path.js";
@@ -264,7 +265,7 @@ export interface LinkParams {
   vaultId: string;
   accountId: string;
   vaultKey: Uint8Array;
-  keysByEpoch: ReadonlyMap<number, Uint8Array>;
+  keysByEpoch: ReadonlyMap<number, VaultKey>;
   epoch: number;
   author: CommitPlaintext["author"];
   now?: () => Date;

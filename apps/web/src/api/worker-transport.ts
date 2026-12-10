@@ -13,6 +13,8 @@
 
 import { consumeDemoStart } from "../lib/browser-start.js";
 import { activeVaultId } from "../lib/vaults.js";
+import { authConfig } from "../lib/auth-config.js";
+import { isSharedComputer } from "../lib/browser-auth-session.js";
 
 export interface WorkerInit {
   type: "init";
@@ -21,6 +23,14 @@ export interface WorkerInit {
   opfs?: boolean;
   fixture?: "small" | "realistic" | "media" | "large" | "csp";
   lazyIndex?: boolean;
+  /** B10a: enable the in-Worker sync service for this sign-in/config. */
+  sync?: {
+    issuer: string;
+    clientId: string;
+    apiUrl: string;
+    sharedComputer?: boolean;
+    openVaultId?: string;
+  };
 }
 
 interface ReadyMessage {
@@ -40,10 +50,29 @@ interface ResponseMessage {
   error?: string;
 }
 
-type WorkerReply = ReadyMessage | ResponseMessage | { type: "warmed" };
+interface CommandResultMessage {
+  type: "command-result";
+  id: number;
+  ok: boolean;
+  result?: unknown;
+  error?: string;
+  code?: string;
+}
+
+interface SyncStateMessage {
+  type: "sync-state";
+  state: unknown;
+}
+
+type WorkerReply = ReadyMessage | ResponseMessage | CommandResultMessage | SyncStateMessage | { type: "warmed" };
 
 interface Pending {
   resolve: (response: Response) => void;
+  reject: (error: Error) => void;
+}
+
+interface PendingCommand {
+  resolve: (value: unknown) => void;
   reject: (error: Error) => void;
 }
 
@@ -67,6 +96,8 @@ export class WorkerTransport {
   private worker: WorkerLike | null = null;
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
+  private readonly commands = new Map<number, PendingCommand>();
+  private readonly syncListeners = new Set<(state: unknown) => void>();
 
   constructor(private readonly options: WorkerTransportOptions) {}
 
@@ -94,6 +125,21 @@ export class WorkerTransport {
       if (this.options.exposeTestState) (globalThis as { __gumplyEngineWarmed?: boolean }).__gumplyEngineWarmed = true;
       return;
     }
+    if (message.type === "sync-state") {
+      for (const listener of this.syncListeners) listener(message.state);
+      return;
+    }
+    if (message.type === "command-result") {
+      const entry = this.commands.get(message.id);
+      if (!entry) return;
+      this.commands.delete(message.id);
+      if (!message.ok) {
+        entry.reject(Object.assign(new Error(message.error ?? "command_failed"), { code: message.code ?? "command_failed" }));
+      } else {
+        entry.resolve(message.result);
+      }
+      return;
+    }
     const entry = this.pending.get(message.id);
     if (!entry) return;
     this.pending.delete(message.id);
@@ -115,6 +161,25 @@ export class WorkerTransport {
   private failAll(error: Error): void {
     for (const entry of this.pending.values()) entry.reject(error);
     this.pending.clear();
+    for (const entry of this.commands.values()) entry.reject(error);
+    this.commands.clear();
+  }
+
+  /** B10a: run a sync command inside the Engine Worker. */
+  command<T = unknown>(name: string, args?: unknown): Promise<T> {
+    const worker = this.ensureWorker();
+    const id = this.nextId;
+    this.nextId += 1;
+    return new Promise<T>((resolve, reject) => {
+      this.commands.set(id, { resolve: (value) => resolve(value as T), reject });
+      worker.postMessage({ type: "command", id, name, args });
+    });
+  }
+
+  /** B10a: unsolicited sync states from the Worker. */
+  onSyncState(listener: (state: unknown) => void): () => void {
+    this.syncListeners.add(listener);
+    return () => this.syncListeners.delete(listener);
   }
 
   /** `fetch` against the Worker's `app.fetch`; the URL is made absolute for it. */
@@ -182,7 +247,42 @@ function initFromLocation(): WorkerInit {
       : {}),
     ...(params.get("engine-index") === "lazy" ? { lazyIndex: true } : {}),
     ...(params.get("engine-seed") ? {} : { demo: consumeDemoStart() }),
+    ...syncInit(),
   };
+}
+
+function syncInit(): { sync?: WorkerInit["sync"] } {
+  const openVaultId = readSyncOpen();
+  const config = authConfig();
+  if (!config.clientId) return openVaultId ? { sync: { issuer: config.issuer, clientId: "", apiUrl: config.syncBaseUrl, openVaultId } } : {};
+  return {
+    sync: {
+      issuer: config.issuer,
+      clientId: config.clientId,
+      apiUrl: config.syncBaseUrl,
+      sharedComputer: isSharedComputer(),
+      ...(openVaultId ? { openVaultId } : {}),
+    },
+  };
+}
+
+const SYNC_OPEN_KEY = "gumply:sync-open";
+
+function readSyncOpen(): string | undefined {
+  try {
+    return localStorage.getItem(SYNC_OPEN_KEY) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Page side of the two-phase open: set before reloading into the new vault. */
+export function setSyncOpen(vaultId: string): void {
+  localStorage.setItem(SYNC_OPEN_KEY, vaultId);
+}
+
+export function clearSyncOpen(): void {
+  localStorage.removeItem(SYNC_OPEN_KEY);
 }
 
 const env = (import.meta as unknown as { env?: Record<string, string | boolean | undefined> }).env;
@@ -199,6 +299,14 @@ const singleton = new WorkerTransport({
 if (singleton.enabled && testApi) {
   (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch = (url, init) =>
     singleton.fetch(url, init);
+}
+
+export function workerCommand<T = unknown>(name: string, args?: unknown): Promise<T> {
+  return singleton.command<T>(name, args);
+}
+
+export function onWorkerSyncState(listener: (state: unknown) => void): () => void {
+  return singleton.onSyncState(listener);
 }
 
 export function workerTransportEnabled(): boolean {

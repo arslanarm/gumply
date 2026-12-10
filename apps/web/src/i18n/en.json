@@ -2634,6 +2634,9 @@
     "threatKey": "Your private keys are non-extractable: scripts can't read their bytes, even injected ones. They can still use the keys while this page is open, so the site's integrity is the real protection.",
     "threatProfile": "The keys sit in this browser profile on disk. Unlike the desktop app, no OS keychain guards them: anyone with the profile can open the site and use them.",
     "threatFiles": "Synced vaults are decrypted into this browser's storage, in plain files.",
-    "threatOrigin": "That's why the app is served only from gumply.plony.kz with a strict Content-Security-Policy and no third-party scripts."
+    "threatOrigin": "That's why the app is served only from gumply.plony.kz with a strict Content-Security-Policy and no third-party scripts.",
+    "serverVaults": "Synced vaults on your account",
+    "openVault": "Open",
+    "syncedWhileOpen": "A synced vault updates while this tab is open."
   }
 }

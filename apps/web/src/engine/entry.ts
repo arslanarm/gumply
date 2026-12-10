@@ -13,7 +13,14 @@
  *   out { type: "response", id, status, statusText, headers, body } | { id, error }
  */
 
+import { installBrowserPlatform } from "@gumply/sync-engine/browser";
 import { bootEngine, type EngineHandle } from "./bootstrap.js";
+import { createBrowserEngineFs } from "./sync-fs.js";
+import { BrowserSyncService, type BrowserSyncConfig } from "./sync/service.js";
+
+// B10a: sync shares this Worker's vault (single writer). Install the browser
+// platform once before any sync command.
+installBrowserPlatform({ fs: createBrowserEngineFs() });
 import type { VaultStorageBackend } from "./storage/backend.js";
 import { IndexedDbBackend } from "./storage/idb-backend.js";
 import { MemoryBackend } from "./storage/memory-backend.js";
@@ -31,6 +38,8 @@ interface InitMessage {
   demo?: boolean;
   /** `false` forces the IndexedDB fallback (B1-5). */
   opfs?: boolean;
+  /** B10a: sign-in/sync configuration; absent means no sync service. */
+  sync?: BrowserSyncConfig;
 }
 
 interface RequestMessage {
@@ -42,11 +51,19 @@ interface RequestMessage {
   body?: ArrayBuffer | string;
 }
 
-type Incoming = InitMessage | RequestMessage;
+interface CommandMessage {
+  type: "command";
+  id: number;
+  name: string;
+  args?: unknown;
+}
+
+type Incoming = InitMessage | RequestMessage | CommandMessage;
 
 let engine: EngineHandle | null = null;
 let ready: Promise<EngineHandle> | null = null;
 let backend: VaultStorageBackend | null = null;
+let syncService: BrowserSyncService | null = null;
 
 function post(message: unknown, transfer: Transferable[] = []): void {
   (self as unknown as { postMessage: (value: unknown, transfer?: Transferable[]) => void }).postMessage(message, transfer);
@@ -92,7 +109,28 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
   const message = event.data;
   if (message.type === "init") {
     ready ??= boot(message);
-    await ready;
+    const handle = await ready;
+    if (message.sync && !syncService) {
+      syncService = new BrowserSyncService({ store: handle.store, post }, message.sync);
+      void syncService.start();
+    }
+    return;
+  }
+  if (message.type === "command") {
+    try {
+      await (ready ?? Promise.reject(new Error("worker is not initialised")));
+      if (!syncService) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
+      const result = await syncService.command(message.name, message.args);
+      post({ type: "command-result", id: message.id, ok: true, result });
+    } catch (error) {
+      post({
+        type: "command-result",
+        id: message.id,
+        ok: false,
+        error: (error as Error)?.message ?? "command_failed",
+        code: (error as { code?: unknown })?.code ?? "command_failed",
+      });
+    }
     return;
   }
   if (message.type === "request") {
