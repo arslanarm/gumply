@@ -64,7 +64,12 @@ interface SyncStateMessage {
   state: unknown;
 }
 
-type WorkerReply = ReadyMessage | ResponseMessage | CommandResultMessage | SyncStateMessage | { type: "warmed" };
+interface SyncOpenDoneMessage {
+  type: "sync-open-done";
+  vaultId: string;
+}
+
+type WorkerReply = ReadyMessage | ResponseMessage | CommandResultMessage | SyncStateMessage | SyncOpenDoneMessage | { type: "warmed" };
 
 interface Pending {
   resolve: (response: Response) => void;
@@ -127,6 +132,10 @@ export class WorkerTransport {
     }
     if (message.type === "sync-state") {
       for (const listener of this.syncListeners) listener(message.state);
+      return;
+    }
+    if (message.type === "sync-open-done") {
+      if (readSyncOpen() === message.vaultId) clearSyncOpen();
       return;
     }
     if (message.type === "command-result") {

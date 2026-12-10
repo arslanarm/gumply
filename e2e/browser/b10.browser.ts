@@ -291,8 +291,20 @@ test.describe("B10a: synced vaults in the browser", () => {
       desktop = await createDesktopA(await browserMaterial(page), words);
       await openServerVault(page, desktop.vaultId);
       const opened = await waitForPage(page, "hello B10");
+      // Go offline before the edit: the round writes the outbox and fails,
+      // then the tab closes. The next open must finish it.
+      await context.setOffline(true);
       await putPage(page, opened.id, `${opened.content}\nclosed-tab edit\n`);
+      await page.waitForTimeout(2_500);
+      const headWhileOffline = server.headSeq(desktop.vaultId);
+      await page.waitForTimeout(1_000);
+      expect(server.headSeq(desktop.vaultId)).toBe(headWhileOffline);
+      // The offline round must not have reached the server yet.
+      await new VaultSync(desktop.params).run();
+      expect(await readFile(join(desktop.root, "note.md"), "utf8")).not.toContain("closed-tab edit");
       await page.close();
+      await context.setOffline(false);
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
 
       const next = await context.newPage();
       await configure(next);

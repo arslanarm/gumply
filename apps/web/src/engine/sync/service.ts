@@ -101,6 +101,7 @@ export class BrowserSyncService {
       this.publishAccount(await this.accountState());
       if (this.config.openVaultId) {
         await this.download(this.config.openVaultId, material);
+        this.deps.post({ type: "sync-open-done", vaultId: this.config.openVaultId });
       }
       this.binding = await this.currentBinding();
       if (this.binding) {
