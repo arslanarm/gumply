@@ -3,8 +3,8 @@
  *
  * The carry stamp is dispatched once after the parse. Without `preventUpdate` tiptap emits
  * `update` (and the app's `onUpdate` schedules an autosave), and without `addToHistory: false`
- * the attribute change becomes an undo step. The page below round-trips to different bytes
- * (`\t` → four spaces), so a save on open would silently rewrite the file.
+ * the attribute change becomes an undo step. The page below round-trips to different bytes (the
+ * empty line inside the fenced block is dropped), so a save on open would silently rewrite the file.
  */
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Node as PMNode } from "@tiptap/pm/model";
