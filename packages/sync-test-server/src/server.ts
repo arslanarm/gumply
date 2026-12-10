@@ -265,7 +265,7 @@ interface State {
   deviceChallenges: Map<string, { deviceId: string; accountId: string; expiresAt: number }>;
   deviceSessions: Map<string, { deviceId: string; accountId: string; expiresAt: number }>;
   /** One-time WebSocket tickets, keyed by sha256(ticket). */
-  wsTickets: Map<string, { accountId: string; deviceId: string; expiresAt: number }>;
+  wsTickets: Map<string, { accountId: string; deviceId: string; expiresAt: number; sessionExpiresAt: number }>;
   deviceKeyChallenges: Map<
     string,
     {
@@ -1245,8 +1245,16 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
   // A browser WebSocket cannot send headers; it takes a one-time ticket instead.
   if (seg.length === 2 && seg[0] === "ws" && seg[1] === "ticket" && method === "POST") {
     const deviceId = sessionDevice(state, req, accountId);
+    const sessionHeader = req.headers["x-gumply-device-session"];
+    const sessionToken = typeof sessionHeader === "string" ? sessionHeader : "";
+    const session = state.deviceSession ? null : sessionEntry(state, sessionToken, accountId);
     const ticket = randomBytes(32).toString("base64url");
-    state.wsTickets.set(sha256Hex(Buffer.from(ticket)), { accountId, deviceId, expiresAt: state.now().getTime() + 30_000 });
+    state.wsTickets.set(sha256Hex(Buffer.from(ticket)), {
+      accountId,
+      deviceId,
+      expiresAt: state.now().getTime() + 30_000,
+      sessionExpiresAt: session?.expiresAt ?? state.now().getTime() + 30_000,
+    });
     // Prune expired tickets opportunistically; never log the value.
     for (const [hash, row] of state.wsTickets) if (row.expiresAt <= state.now().getTime()) state.wsTickets.delete(hash);
     return json(res, 201, { ticket });
@@ -1930,7 +1938,7 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
           return;
         }
         account = row.accountId;
-        entry = { deviceId: row.deviceId, expiresAt: row.expiresAt };
+        entry = { deviceId: row.deviceId, expiresAt: row.sessionExpiresAt };
       } else {
         // The same token + allowlist gate as `/api/*`, answered with HTTP statuses.
         try {

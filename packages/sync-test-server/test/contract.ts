@@ -294,7 +294,7 @@ function wsConnect(url: string, headers: Record<string, string>): WsClient {
   const target = new URL(url.replace(/^http/, "ws"));
   const socket = connect(Number(target.port), target.hostname);
   const handshake = [
-    `GET ${target.pathname} HTTP/1.1`,
+    `GET ${target.pathname}${target.search} HTTP/1.1`,
     `host: ${target.hostname}:${target.port}`,
     "connection: Upgrade",
     "upgrade: websocket",
@@ -695,13 +695,39 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         expect(await probeUpgrade(`${ws()}?ticket=${encodeURIComponent(t)}`, {})).toBe(401);
       });
 
-      it("a ticket stays bound to its device and a revoked device's ticket fails", async () => {
+      it("a revoked device's ticket fails", async () => {
         const a = await openDevice(env, "ws-ticket-a");
-        const b = await openDevice(env, "ws-ticket-b");
         const t = await ticket(a.session);
         const revoked = await call(env.baseUrl, `/api/devices/${a.deviceId}`, { method: "DELETE", token: env.token, session: a.session });
         expect(revoked.status).toBe(200);
-        expect(await probeUpgrade(`${ws()}?ticket=${encodeURIComponent(t)}`, { authorization: `Bearer ${env.token}`, "x-gumply-device-session": b.session })).toBe(401);
+        expect(await probeUpgrade(`${ws()}?ticket=${encodeURIComponent(t)}`, {})).toBe(401);
+      });
+
+      it("a ticket authenticates as its own device, not the header device", async () => {
+        const a = await openDevice(env, "ws-ticket-bound-a");
+        const b = await openDevice(env, "ws-ticket-bound-b");
+        const t = await ticket(a.session);
+        const ticketSocket = wsConnect(`${ws()}?ticket=${encodeURIComponent(t)}`, {
+          authorization: `Bearer ${env.token}`,
+          "x-gumply-device-session": b.session,
+        });
+        const headerSocket = wsConnect(ws(), {
+          authorization: `Bearer ${env.token}`,
+          "x-gumply-device-session": b.session,
+        });
+        try {
+          await ticketSocket.waitFor((message) => message.status === "ok");
+          await headerSocket.waitFor((message) => message.status === "ok");
+          const revoked = await call(env.baseUrl, `/api/devices/${a.deviceId}`, { method: "DELETE", token: env.token, session: a.session });
+          expect(revoked.status).toBe(200);
+          // The ticket socket is A's, so it closes; B's header socket is not A's.
+          expect(await ticketSocket.waitClose()).toBe(4401);
+          const stillOpen = await headerSocket.waitClose(300).then(() => "closed", () => "open");
+          expect(stillOpen).toBe("open");
+        } finally {
+          ticketSocket.destroy();
+          headerSocket.destroy();
+        }
       });
 
       it("requires the device session to issue a ticket", async () => {
