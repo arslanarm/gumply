@@ -150,25 +150,15 @@ export class ShareController {
     }
     if (unwrapped.size === 0) throw Object.assign(new Error("member_key_mismatch"), { code: "member_key_mismatch" });
 
+    // Write-ahead: store every key and record the epochs as pending BEFORE
+    // accepting, so a crash anywhere after this point is repairable.
+    const epochs = [...unwrapped.keys()].sort((a, b) => a - b);
+    for (const epoch of epochs) await this.deps.keys.setVaultKey(invite.vaultId, epoch, unwrapped.get(epoch)!);
+    await this.recordPending(invite.vaultId, epochs);
+
     const accepted = await requireMethod(remote.acceptInvite, "acceptInvite").call(remote, inviteId);
 
-    // Active now: write our own wrapping for every epoch, sender = us.
-    const own = await this.ownPublicKey();
-    const putWrapping = requireMethod(remote.putWrapping, "putWrapping");
-    const remaining: number[] = [];
-    for (const [epoch, vaultKey] of [...unwrapped].sort(([a], [b]) => a - b)) {
-      await this.deps.keys.setVaultKey(invite.vaultId, epoch, vaultKey);
-      try {
-        const self = await wrapVaultKey({ vaultKey, sender: this.deps.account, recipientPublicKey: own, vaultId: invite.vaultId, epoch });
-        await putWrapping.call(remote, invite.vaultId, epoch, self);
-      } catch {
-        remaining.push(epoch);
-      }
-    }
-    if (remaining.length > 0) {
-      await this.recordPending(invite.vaultId, remaining);
-      throw Object.assign(new Error("wrapping_incomplete"), { code: "wrapping_incomplete", vaultId: invite.vaultId });
-    }
+    // The key is verified once the words matched and the unwraps succeeded.
     const member: VerifiedMember = {
       accountId: invite.invitedBy,
       publicKey: Buffer.from(trustedSender).toString("base64"),
@@ -176,6 +166,19 @@ export class ShareController {
       how: "member-code",
     };
     await recordMember(this.deps.syncDir, member);
+
+    // Active now: write our own wrapping for every epoch, sender = us.
+    const own = await this.ownPublicKey();
+    const putWrapping = requireMethod(remote.putWrapping, "putWrapping");
+    for (const epoch of epochs) {
+      try {
+        const self = await wrapVaultKey({ vaultKey: unwrapped.get(epoch)!, sender: this.deps.account, recipientPublicKey: own, vaultId: invite.vaultId, epoch });
+        await putWrapping.call(remote, invite.vaultId, epoch, self);
+      } catch {
+        throw Object.assign(new Error("wrapping_incomplete"), { code: "wrapping_incomplete", vaultId: invite.vaultId });
+      }
+    }
+    await this.clearPending(invite.vaultId);
     return accepted;
   }
 
@@ -230,6 +233,11 @@ export class ShareController {
     await this.writePending(rows);
   }
 
+  private async clearPending(vaultId: string): Promise<void> {
+    const rows = await this.readPending();
+    await this.writePending(rows.filter((row) => row.vaultId !== vaultId));
+  }
+
   /** Re-wrap epochs whose server wrapping is not self-sent (a failed accept). */
   async repairPending(remote: Remote = this.remote()): Promise<void> {
     const rows = await this.readPending();
@@ -245,7 +253,21 @@ export class ShareController {
       for (const epoch of row.epochs) {
         const vaultKey = keys.get(epoch);
         if (!vaultKey) continue;
-        const wrapped = await get.call(remote, row.vaultId, epoch).catch(() => null);
+        let wrapped: Uint8Array | null;
+        try {
+          wrapped = await get.call(remote, row.vaultId, epoch);
+        } catch (error) {
+          const status = (error as { status?: unknown }).status;
+          if (status === 404 || status === 403) {
+            // Not a member (the accept never happened): drop this row.
+            wrapped = null;
+            remaining.length = 0;
+            break;
+          }
+          remaining.push(epoch);
+          continue;
+        }
+        // Wrapping layout (spec/sync-manifest §3.1): [version:1][sender:32]…
         const sender = wrapped && wrapped.length >= 33 ? wrapped.slice(1, 33) : null;
         if (sender && Buffer.from(sender).equals(Buffer.from(own))) continue;
         try {

@@ -887,7 +887,8 @@ function startSyncHost(publish: (state: SyncEvent) => void): void {
         remote: () => createHttpRemote(setup.linkConnection()),
         syncDir: join(app.getPath("userData"), "sync"),
       });
-      await shareController.repairPending().catch((error: unknown) => logLine(`sync-share: ${errorTag(error)}`));
+      // Offline at startup must not delay sync; errors are logged.
+      void shareController.repairPending().catch((error: unknown) => logLine(`sync-share: ${errorTag(error)}`));
     }
     const host = createEngineHost({
       setup,

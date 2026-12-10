@@ -329,6 +329,28 @@ describe("H1 sharing in the main process", () => {
     expect(Buffer.from(key).equals(Buffer.from(w.vaultKey))).toBe(true);
   });
 
+  it("H1-7b a failure storing keys before accept leaves no active unrepaired member", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    // Two epochs, so the injectable failure lands on the second key store.
+    w.keysA.map.set(2, generateVaultKeyBytes());
+    const lookup = await w.controllerA.lookup("b@example.test");
+    await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit", codeConfirmed: true, qr: lookup.code.qr });
+    const listed = await w.controllerB.list();
+    const realSet = w.keysB.store.setVaultKey;
+    w.keysB.store.setVaultKey = async (vaultId: string, epoch: number, key: Uint8Array) => {
+      if (epoch === 2) throw new Error("disk full");
+      return realSet(vaultId, epoch, key);
+    };
+    await expect(w.controllerB.accept(listed[0]!.id, { codeConfirmed: true, qr: listed[0]!.code.qr })).rejects.toThrow(/disk full/);
+    // Keys are stored before accept, so a crash here never leaves an active,
+    // unrepaired member: the accept did not happen.
+    expect(await w.remoteB.listVaults!()).toEqual([]);
+    const restarted = new ShareController({ keys: w.keysB.store, account: w.pairB, accountId: ACCOUNT_B, remote: () => w.remoteB, syncDir: join(w.dir, "B", "appdata") });
+    await restarted.repairPending();
+    expect(await w.remoteB.listVaults!()).toEqual([]);
+  });
+
   it("H1-5 a second device of the invitee needs no member-code step", { timeout: 60_000 }, async () => {
     const w = await world();
     await uploadFromA(w);
