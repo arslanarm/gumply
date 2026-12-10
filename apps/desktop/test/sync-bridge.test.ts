@@ -66,6 +66,25 @@ describe("U8: sync.state carries the open vault id", () => {
     expect(await without["sync.state"]!({})).toEqual(state);
   });
 
+  it("carries the host's state, role and notSynced for the bound vault", async () => {
+    const withState = createC3Handlers({
+      setup,
+      publish: () => undefined,
+      host: () => ({
+        bindingFor: async () => ({ vaultId: "vault-1" }),
+        state: () => ({ state: "removed", error: "removed", role: "read", notSynced: ["Plan.md"] }),
+      }) as never,
+      currentRoot: () => "/vault",
+    });
+    expect(await withState["sync.state"]!({})).toEqual({
+      ...state,
+      vaultId: "vault-1",
+      state: "removed",
+      role: "read",
+      notSynced: ["Plan.md"],
+    });
+  });
+
   it("omits it when no vault is open or bindingFor rejects", async () => {
     const noRoot = createC3Handlers({ setup, publish: () => undefined, host: () => ({ bindingFor: async () => ({ vaultId: "v" }) }) as never, currentRoot: () => null });
     expect(await noRoot["sync.state"]!({})).toEqual(state);
