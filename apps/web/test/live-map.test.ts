@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { prosemirrorToYDoc, yDocToProsemirrorJSON } from "y-prosemirror";
 import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
-import { liveMapOptions, mapLiveEdit } from "../src/editor/live/live-map.js";
+import { liveMapOptions, mapLiveEdit, type LiveMapResult } from "../src/editor/live/live-map.js";
 
 function ydoc(text: string): Y.Doc {
   const editor = makeEditor(text);
@@ -39,6 +39,11 @@ function options() {
 
 const BASE = "Block one.\n\nLine A.\nLine B.\n\nBlock three.";
 
+function merged(result: LiveMapResult): string {
+  if (!result.mapped) throw new Error("expected mapped");
+  return result.merged;
+}
+
 beforeEach(() => setupDom());
 
 describe("L-E3 live mapping", () => {
@@ -48,7 +53,7 @@ describe("L-E3 live mapping", () => {
     const other = "Block one.\n\nLine A2.\nLine B2.\n\nBlock three.";
     const result = mapLiveEdit(doc, BASE, BASE, other, opts);
     expect(result.mapped).toBe(true);
-    expect(serialize(doc)).toBe(result.merged);
+    expect(serialize(doc)).toBe(merged(result));
     expect(serialize(doc)).toBe("Block one.\n\nLine A2.\nLine B2.\n\nBlock three.");
     doc.destroy();
     destroy();
@@ -61,7 +66,7 @@ describe("L-E3 live mapping", () => {
     const { opts, destroy } = options();
     const result = mapLiveEdit(doc, BASE, current, other, opts);
     expect(result.mapped).toBe(true);
-    expect(serialize(doc)).toBe(result.merged);
+    expect(serialize(doc)).toBe(merged(result));
     expect(serialize(doc)).toContain("edited outside");
     expect(serialize(doc)).toContain("edited live");
     doc.destroy();
@@ -89,7 +94,7 @@ describe("L-E3 edge cases", () => {
     const { opts, destroy } = options();
     const result = mapLiveEdit(doc, base, base, other, opts);
     expect(result.mapped).toBe(true);
-    expect(serialize(doc)).toBe(result.merged);
+    expect(serialize(doc)).toBe(merged(result));
     doc.destroy();
     destroy();
   });
@@ -101,7 +106,7 @@ describe("L-E3 edge cases", () => {
     const { opts, destroy } = options();
     const result = mapLiveEdit(doc, base, base, other, opts);
     expect(result.mapped).toBe(true);
-    expect(serialize(doc)).toBe(result.merged);
+    expect(serialize(doc)).toBe(merged(result));
     expect(serialize(doc)).toContain("Привет, мир!");
     expect(serialize(doc)).toContain("Второй блок 🎉!");
     doc.destroy();
@@ -115,7 +120,7 @@ describe("L-E3 edge cases", () => {
     const { opts, destroy } = options();
     const result = mapLiveEdit(doc, base, "One.\n\nTwo.", other, opts);
     expect(result.mapped).toBe(true);
-    expect(serialize(doc)).toBe(result.merged);
+    expect(serialize(doc)).toBe(merged(result));
     expect(serialize(doc)).toContain("One changed.");
     doc.destroy();
     destroy();
@@ -161,7 +166,7 @@ describe("L-E3 edge cases", () => {
     const result = mapLiveEdit(doc, base, base, other, opts);
     expect(result.mapped).toBe(true);
     const text = serialize(doc);
-    expect(text).toBe(result.merged);
+    expect(text).toBe(merged(result));
     expect(text).toContain("**world**");
     expect(text).not.toContain("\\*\\*");
     expect(text).toContain("# Title2");
