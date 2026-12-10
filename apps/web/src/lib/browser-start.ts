@@ -32,6 +32,16 @@ export function browserStartMode(): StartMode {
   return storage()?.getItem(DEMO_KEY) === "1" ? "demo" : "empty";
 }
 
+/**
+ * The demo choice is one-shot: it arms the demo for the first vault only, so a
+ * vault created later starts empty.
+ */
+export function consumeDemoStart(): boolean {
+  const demo = browserStartMode() === "demo";
+  if (demo) storage()?.setItem(DEMO_KEY, "0");
+  return demo;
+}
+
 /** The vault's first-seen time (ms), set at the first-visit choice. */
 export function firstSeenAt(): number | null {
   const value = Number(storage()?.getItem(FIRST_SEEN_KEY) ?? "");
