@@ -77,6 +77,26 @@ describe("B4: first-visit choice and persistence", () => {
     expect(firstSeenAt()).toBeGreaterThan(0);
   });
 
+  it("bounds a pending persist() and keeps a late real answer", async () => {
+    vi.useFakeTimers();
+    const granted = new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 5000));
+    vi.stubGlobal("navigator", { storage: { persist: () => granted } });
+    const pending = requestPersistence();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await pending).toBe("unsupported");
+    expect(storedPersistResult()).toBeNull(); // a timed-out result isn't kept
+    await vi.advanceTimersByTimeAsync(2000); // the real answer arrives
+    expect(storedPersistResult()).toBe("granted");
+  });
+
+  it("does not hang on a persist() that never resolves", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("navigator", { storage: { persist: () => new Promise<boolean>(() => undefined) } });
+    const pending = requestPersistence();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await pending).toBe("unsupported");
+  });
+
   it("asks for persistence on boot when no result was stored (tab closed mid-prompt)", async () => {
     const store = localStorage;
     store.setItem("gumply:browser-started", "1");

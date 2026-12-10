@@ -61,8 +61,22 @@ export async function requestPersistence(): Promise<PersistResult> {
     .then(() => api.persist())
     .then((granted) => (granted ? "granted" : "denied") as PersistResult)
     .catch(() => "denied" as PersistResult);
-  const timeout = new Promise<PersistResult>((resolve) => setTimeout(() => resolve("unsupported"), 3000));
-  return Promise.race([answer, timeout]);
+  // If the prompt times out but the user answers later, keep the real result
+  // (a timed-out "unsupported" must not stick forever).
+  void answer.then((result) => {
+    try {
+      storage()?.setItem(PERSIST_KEY, result);
+    } catch {
+      // storage unavailable: nothing to keep
+    }
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<PersistResult>((resolve) => {
+    timer = setTimeout(() => resolve("unsupported"), 3000);
+  });
+  const result = await Promise.race([answer, timeout]);
+  if (timer !== undefined) clearTimeout(timer);
+  return result;
 }
 
 /**

@@ -60,16 +60,13 @@ test.describe('B4: anonymous start', () => {
     const context = await browser.newContext();
     // Force the browser's answer to "no" (the real one varies by environment).
     await context.addInitScript(() => {
-      try {
-        Object.defineProperty(navigator.storage, 'persist', { value: async () => false, configurable: true });
-      } catch {
-        // ignore: the test then relies on the environment's answer
-      }
+      // Let a failed override surface instead of silently using the real answer.
+      Object.defineProperty(navigator.storage, 'persist', { value: async () => false, configurable: true });
     });
     const page = await context.newPage();
     await page.goto('/', { waitUntil: 'load' });
     await page.getByTestId('browser-start-empty').click();
-    await expect(page.getByTestId('browser-persist-result')).toContainText(/refused|clear|хранить/i);
+    await expect(page.getByTestId('browser-persist-result')).toContainText(/refused to keep this data permanently/);
     await context.close();
   });
 
