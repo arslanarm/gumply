@@ -1,6 +1,6 @@
 {
   "name": "@gumply/sync-crypto",
-  "version": "1.1.0-rc.2",
+  "version": "1.1.0-rc.3",
   "private": true,
   "description": "End-to-end encryption primitives for Gumply Sync: frames, X25519 vault-key wrapping and the 12-word recovery key.",
   "license": "MIT",

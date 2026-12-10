@@ -2,6 +2,26 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.1.0-rc.3: a vault rail, Linux keyring fixes for Gumply Sync (2026-12-10)
+
+The third test version of Gumply 1.1.
+
+**New**
+- **Vault rail (desktop).** A narrow strip at the side of the window lists your vaults; one click switches. Each vault shows whether it's synced. From the rail you can open or create a vault, show it in its folder, or remove it from the list. Turn it on or off with **Vault rail** in the command palette.
+
+**Fixed**
+- **Gumply Sync on Linux keeps you signed in.** On desktops other than KDE (Hyprland, Sway, GNOME and others), Gumply now picks the system keyring by itself, so no command-line flag is needed. If the keyring service (KWallet or GNOME Keyring) isn't running yet after a restart, Gumply starts it before it needs it. If the keyring is locked or missing, sign-in says so plainly and the guide explains how to fix it, instead of "something went wrong". Your saved sign-in is never thrown away because the keyring was briefly unavailable.
+
+**Behind the scenes**
+- The groundwork for sharing a vault with another person and for live editing together is in the code, but nothing of it is switched on in the app yet.
+- Parts of a browser version of Gumply are in the code; it isn't online yet.
+
+**Updating**
+- Test versions are offered only to test-version installs. Your notes and settings don't change.
+
+**Quality**
+- Typecheck clean; 3,894 unit tests and 69 desktop tests pass, and the end-to-end suite passes.
+
 ## 1.1.0-rc.2: website pages, Gumply Sync for invited testers (2026-12-09)
 
 The second test version of Gumply 1.1.
