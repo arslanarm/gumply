@@ -1,4 +1,6 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, devices } from '@playwright/test';
 
@@ -29,8 +31,23 @@ async function freePort(): Promise<number> {
     });
   });
 }
-const SYNC_TEST_PORT = await freePort();
-process.env.GUMPLY_SYNC_TEST_URL = `http://127.0.0.1:${SYNC_TEST_PORT}`;
+// Share one URL between the runner (Vite proxy) and the spec (which starts the
+// server), even if this module is evaluated more than once.
+const cacheDir = join(repoRoot, 'node_modules', '.cache');
+const syncUrlFile = join(cacheDir, 'gumply-sync-test-url.txt');
+async function syncTestUrl(): Promise<string> {
+  if (process.env.GUMPLY_SYNC_TEST_URL) return process.env.GUMPLY_SYNC_TEST_URL;
+  if (existsSync(syncUrlFile)) {
+    const cached = readFileSync(syncUrlFile, 'utf8').trim();
+    if (cached) return cached;
+  }
+  const url = `http://127.0.0.1:${await freePort()}`;
+  mkdirSync(cacheDir, { recursive: true });
+  writeFileSync(syncUrlFile, url);
+  return url;
+}
+const SYNC_TEST_URL = await syncTestUrl();
+process.env.GUMPLY_SYNC_TEST_URL = SYNC_TEST_URL;
 
 export default defineConfig({
   testDir: './browser',
@@ -55,7 +72,7 @@ export default defineConfig({
   webServer: {
     command: `GUMPLY_BUILD_SYNC_WORKER=1 node apps/web/scripts/build-engine-worker.mjs && VITE_GUMPLY_WORKER=1 npx vite apps/web --host 127.0.0.1 --port ${WEB_PORT} --strictPort`,
     cwd: repoRoot,
-    env: { ...process.env, GUMPLY_SYNC_TEST_URL: process.env.GUMPLY_SYNC_TEST_URL ?? '' },
+    env: { ...process.env, GUMPLY_SYNC_TEST_URL: SYNC_TEST_URL },
     url: BASE_URL,
     reuseExistingServer: false,
     timeout: 120_000,

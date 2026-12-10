@@ -1,13 +1,19 @@
 import { expect, test } from "@playwright/test";
+import { readFileSync } from "node:fs";
 import { startTestSyncServer } from "../../packages/sync-test-server/src/index.js";
 
 const ACCOUNT = "00000000-0000-4000-8000-00000000b9b2";
 const DEVICE = "00000000-0000-4000-8000-00000000d3v1";
 // The Playwright config picks a free port and puts it here; Vite proxies
 // /__sync-test to the same URL (apps/web/vite.config.ts).
-const TEST_URL = process.env.GUMPLY_SYNC_TEST_URL;
-if (!TEST_URL) throw new Error("GUMPLY_SYNC_TEST_URL must be set by the Playwright config");
-const TEST_PORT = Number(new URL(TEST_URL).port);
+function syncTestUrl(): string {
+  if (process.env.GUMPLY_SYNC_TEST_URL) return process.env.GUMPLY_SYNC_TEST_URL;
+  const file = `${process.cwd()}/node_modules/.cache/gumply-sync-test-url.txt`;
+  const cached = readFileSync(file, "utf8").trim();
+  if (!cached) throw new Error("sync test server URL is missing");
+  return cached;
+}
+const TEST_PORT = Number(new URL(syncTestUrl()).port);
 
 /**
  * B9-2: the sync engine on browser ports inside a Worker.
