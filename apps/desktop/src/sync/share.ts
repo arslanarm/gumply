@@ -99,11 +99,20 @@ export class ShareController {
       await remote.revokeInvite?.(input.vaultId, created.inviteId).catch(() => undefined);
       throw error;
     }
+    // The confirmed QR binds this key: record it so R1 rotations wrap only
+    // to verified keys, never to a server answer at rotation time.
+    await recordMember(this.deps.syncDir, {
+      accountId: input.accountId,
+      publicKey: Buffer.from(recipientPublicKey).toString("base64"),
+      verifiedAt: (this.deps.now?.() ?? new Date()).toISOString(),
+      how: "member-code",
+    });
     return created;
   }
 
   /** Invitee: pending invites, each with the words to compare with the inviter. */
   async list(): Promise<InviteListItem[]> {
+    await this.retryPendingRotations().catch(() => undefined);
     await this.repairPending(this.remote());
     const invites = await requireMethod(this.remote().listInvites, "listInvites").call(this.remote());
     const own = await this.ownPublicKey();
@@ -187,6 +196,7 @@ export class ShareController {
   }
 
   async members(vaultId: string): Promise<MemberView[]> {
+    await this.retryPendingRotations().catch(() => undefined);
     return requireMethod(this.remote().listMembers, "listMembers").call(this.remote(), vaultId);
   }
 
@@ -199,44 +209,104 @@ export class ShareController {
   }
 
   async remove(vaultId: string, accountId: string): Promise<void> {
+    await this.retryPendingRotations().catch(() => undefined);
     const before = await this.members(vaultId);
     const row = before.find((member) => member.accountId === accountId);
     // H2: a pending row is revoked, not removed.
     if (row?.state === "pending") throw Object.assign(new Error("use_revoke"), { code: "use_revoke" });
     const own = before.find((member) => member.accountId === this.deps.accountId);
-    await requireMethod(this.remote().removeMember, "removeMember").call(this.remote(), vaultId, accountId);
-    // R1: the owner's device rotates immediately, so a removed member's kept
-    // old key can't read anything written from now on.
-    if (own?.role === "owner") await this.rotateAfterRemoval(vaultId);
+    const remote = this.remote();
+    const getInfo = remote.getVaultInfo;
+    const info = getInfo ? await getInfo.call(remote, vaultId).catch(() => null) : null;
+    const rotateFrom = own?.role === "owner" ? info?.keyEpoch : undefined;
+    // Write ahead: a rotation lost after the removal must be retried.
+    if (rotateFrom !== undefined) await this.recordRotation(vaultId, rotateFrom);
+    await requireMethod(remote.removeMember, "removeMember").call(remote, vaultId, accountId);
+    // The removal stands even if the rotation is still pending; a later
+    // list/members/remove call or the next start retries it.
+    if (rotateFrom !== undefined) await this.attemptRotation(vaultId, rotateFrom).catch(() => undefined);
   }
 
-  /** R1: new epoch e+1 wrapped to every remaining member, then rotate. */
-  private async rotateAfterRemoval(vaultId: string): Promise<void> {
+  private rotationFile(): string {
+    return join(this.deps.syncDir, "pending-rotation.json");
+  }
+
+  private async readRotations(): Promise<Array<{ vaultId: string; rotateFrom: number }>> {
+    try {
+      const data = JSON.parse(await readFile(this.rotationFile(), "utf8")) as Array<{ vaultId?: unknown; rotateFrom?: unknown }>;
+      if (!Array.isArray(data)) return [];
+      return data.filter((row) => typeof row.vaultId === "string" && typeof row.rotateFrom === "number")
+        .map((row) => ({ vaultId: String(row.vaultId), rotateFrom: Number(row.rotateFrom) }));
+    } catch {
+      return [];
+    }
+  }
+
+  private async writeRotations(rows: Array<{ vaultId: string; rotateFrom: number }>): Promise<void> {
+    await mkdir(this.deps.syncDir, { recursive: true });
+    await writeFile(this.rotationFile(), JSON.stringify(rows), { mode: 0o600 });
+  }
+
+  private async recordRotation(vaultId: string, rotateFrom: number): Promise<void> {
+    const rows = (await this.readRotations()).filter((row) => row.vaultId !== vaultId);
+    rows.push({ vaultId, rotateFrom });
+    await this.writeRotations(rows);
+  }
+
+  private async clearRotation(vaultId: string): Promise<void> {
+    await this.writeRotations((await this.readRotations()).filter((row) => row.vaultId !== vaultId));
+  }
+
+  /** R1: retry rotations left pending by a failure after the removal. */
+  async retryPendingRotations(): Promise<void> {
+    for (const row of await this.readRotations()) {
+      await this.attemptRotation(row.vaultId, row.rotateFrom).catch(() => undefined);
+    }
+  }
+
+  /** R1: new epoch e+1 wrapped to every remaining member's VERIFIED key. */
+  private async attemptRotation(vaultId: string, from: number): Promise<void> {
     const remote = this.remote();
     const rotate = remote.rotateMemberKeys;
     const info = remote.getVaultInfo ? await remote.getVaultInfo(vaultId) : null;
     if (!rotate || !info) return;
-    const from = info.keyEpoch;
+    if (info.keyEpoch > from) {
+      await this.clearRotation(vaultId);
+      return;
+    }
     const vaultKey = (await this.deps.keys.vaultKeysFor(vaultId)).get(from);
     if (!vaultKey) throw Object.assign(new Error("no_vault_key"), { code: "no_vault_key" });
-    const members = await this.members(vaultId);
+    const members = await requireMethod(remote.listMembers, "listMembers").call(remote, vaultId);
+    const verified = new Map((await loadMembers(this.deps.syncDir)).map((row) => [row.accountId, Buffer.from(row.publicKey, "base64")]));
     const own = await this.ownPublicKey();
     const newKey = generateVaultKeyBytes();
     const wrappings: Array<{ member: string; blob: Uint8Array }> = [];
     for (const member of members) {
       let recipient = own;
       if (member.accountId !== this.deps.accountId) {
-        if (!member.email) throw Object.assign(new Error("member_not_found"), { code: "member_not_found" });
-        const found = await requireMethod(remote.lookupAccount, "lookupAccount").call(remote, member.email);
-        recipient = found.publicKey;
+        // §14.3: a server answer at rotation time is not trusted.
+        const key = verified.get(member.accountId);
+        if (!key) throw Object.assign(new Error("member_key_unverified"), { code: "member_key_unverified" });
+        recipient = key;
       }
       wrappings.push({
         member: member.accountId,
         blob: await wrapVaultKey({ vaultKey: newKey, sender: this.deps.account, recipientPublicKey: recipient, vaultId, epoch: from + 1 }),
       });
     }
-    await rotate.call(remote, vaultId, from, wrappings);
+    try {
+      await rotate.call(remote, vaultId, from, wrappings);
+    } catch (error) {
+      // Another owner device may have rotated first; if so it is done.
+      const after = remote.getVaultInfo ? await remote.getVaultInfo(vaultId).catch(() => null) : null;
+      if (after && after.keyEpoch > from) {
+        await this.clearRotation(vaultId);
+        return;
+      }
+      throw error;
+    }
     await this.deps.keys.setVaultKey(vaultId, from + 1, newKey);
+    await this.clearRotation(vaultId);
   }
 
   /** A member removes itself; the owner can't leave in phase 5. */

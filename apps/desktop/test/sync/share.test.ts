@@ -482,3 +482,59 @@ describe("H2-4: pending rows and revoke", () => {
     expect(await w.controllerB.list()).toEqual([]);
   });
 });
+
+describe("R1: verified keys and retry", () => {
+  it("R1-V refuses the rotation when a remaining member's key is not verified", async () => {
+    const { generateAccountKeyPair, generateVaultKeyBytes } = await import("@gumply/sync-crypto");
+    const dir = await mkdtemp(join(tmpdir(), "gumply-r1v-"));
+    const account = await generateAccountKeyPair();
+    const map = new Map<number, Uint8Array>([[1, generateVaultKeyBytes()]]);
+    let rotations = 0;
+    const remote = {
+      getVaultInfo: async () => ({ id: "v", keyEpoch: 1, role: "owner" as const }),
+      listMembers: async () => [
+        { accountId: "self", role: "owner" as const, state: "active" as const },
+        { accountId: "other", role: "edit" as const, state: "active" as const, email: "o@example.test" },
+      ],
+      removeMember: async () => undefined,
+      rotateMemberKeys: async () => { rotations += 1; return { keyEpoch: 2 }; },
+    };
+    try {
+      const controller = new ShareController({
+        keys: { vaultKeysFor: async () => new Map(map), setVaultKey: async (_v: string, e: number, k: Uint8Array) => { map.set(e, k); } } as never,
+        account,
+        accountId: "self",
+        remote: () => remote as never,
+        syncDir: dir,
+      });
+      await controller.remove("v", "other");
+      expect(rotations).toBe(0);
+      const pending = JSON.parse(await readFile(join(dir, "pending-rotation.json"), "utf8")) as unknown[];
+      expect(pending).toHaveLength(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("R1-R a rotation that fails once is retried exactly once", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    await inviteAndAccept(w);
+    const real = w.remoteA.rotateMemberKeys!.bind(w.remoteA);
+    let fail = true;
+    let calls = 0;
+    w.remoteA.rotateMemberKeys = async (...args: Parameters<NonNullable<Remote["rotateMemberKeys"]>>) => {
+      calls += 1;
+      if (fail) { fail = false; throw new Error("offline"); }
+      return real(...args);
+    };
+    await w.controllerA.remove(w.vaultId, ACCOUNT_B); // resolves despite the failed rotation
+    expect((await w.remoteA.getVaultInfo!(w.vaultId))?.keyEpoch).toBe(1);
+    await w.controllerA.list(); // retries the pending rotation
+    expect((await w.remoteA.getVaultInfo!(w.vaultId))?.keyEpoch).toBe(2);
+    await w.controllerA.list(); // nothing more to rotate
+    expect(calls).toBe(2);
+    const pending = await readFile(join(w.dir, "A", "appdata", "pending-rotation.json"), "utf8").catch(() => "[]");
+    expect(JSON.parse(pending)).toEqual([]);
+  });
+});

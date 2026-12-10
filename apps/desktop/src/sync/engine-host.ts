@@ -163,6 +163,8 @@ export class SyncEngineHost {
         const sender = wrapped.slice(1, 33);
         let trusted: Uint8Array | null = Buffer.from(sender).equals(Buffer.from(ownPublic)) ? ownPublic : null;
         if (!trusted) {
+          // Verified member keys are per person, not per vault (Q5): the same
+          // key may legitimately sign rotations for several vaults.
           const row = verified.find((member) => Buffer.from(member.publicKey, "base64").equals(Buffer.from(sender)));
           if (row) trusted = Buffer.from(row.publicKey, "base64");
         }
