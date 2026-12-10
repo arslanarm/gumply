@@ -1174,7 +1174,6 @@
       "open": "Sync…",
       "title": "Sync",
       "signedOut": "Not signed in.",
-      "signedOutReason": "Signed out: {{reason}}",
       "unreachable": "Can't reach Gumply Sync right now. Retrying…",
       "retry": "Retry",
       "retrying": "Retrying…",

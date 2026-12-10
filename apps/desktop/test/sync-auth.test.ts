@@ -541,16 +541,59 @@ describe("deferred refresh recovery (rc.4 report)", () => {
     await expect(auth.status()).resolves.toMatchObject({ signedIn: true, accountId: "account-ada" });
   });
 
-  it("a non-invalid_grant 400 signs out with the reason", async () => {
+  it("an unparseable non-invalid_grant 400 is transient, not a sign-out", async () => {
     const h = make();
     const auth = new SyncAuth({
       issuer: ISSUER, clientId: "gumply-desktop", openExternal: () => undefined, store: h.store,
       now: h.now, log: (code) => h.logs.push(code),
-      fetch: discovery(() => new Response(JSON.stringify({ error: "invalid_scope" }), { status: 400, headers: { "content-type": "application/json" } })),
+      fetch: discovery(() => new Response("<html>bad proxy</html>", { status: 400 })),
     });
-    await expect(auth.status()).resolves.toEqual({ signedIn: false, signOutReason: "invalid_scope" });
+    await expect(auth.status()).resolves.toMatchObject({ signedIn: true });
+    expect(h.current()).not.toBeNull();
+    expect(h.logs).toContain("refresh_deferred:status_400");
+  });
+
+  it("unauthorized_client signs out with the reason", async () => {
+    const h = make();
+    const auth = new SyncAuth({
+      issuer: ISSUER, clientId: "gumply-desktop", openExternal: () => undefined, store: h.store,
+      now: h.now, log: (code) => h.logs.push(code),
+      fetch: discovery(() => new Response(JSON.stringify({ error: "unauthorized_client" }), { status: 400, headers: { "content-type": "application/json" } })),
+    });
+    await expect(auth.status()).resolves.toEqual({ signedIn: false, signOutReason: "unauthorized_client" });
     expect(h.current()).toBeNull();
-    expect(h.logs).toContain("session_invalid:invalid_scope");
+    expect(h.logs).toContain("session_invalid:unauthorized_client");
+  });
+
+  it("a long offline spell keeps the session and never signs out", async () => {
+    const h = make();
+    const auth = new SyncAuth({
+      issuer: ISSUER, clientId: "gumply-desktop", openExternal: () => undefined, store: h.store,
+      now: h.now, log: (code) => h.logs.push(code),
+      fetch: discovery(() => { throw new TypeError("fetch failed"); }),
+    });
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      await expect(auth.status()).resolves.toMatchObject({ signedIn: true });
+      h.advance(11 * 60 * 1000);
+    }
+    expect(h.current()).not.toBeNull();
+  });
+
+  it("a user retry bypasses the backoff and recovers without a restart", async () => {
+    const h = make();
+    let online = false;
+    const auth = new SyncAuth({
+      issuer: ISSUER, clientId: "gumply-desktop", openExternal: () => undefined, store: h.store,
+      now: h.now, log: (code) => h.logs.push(code),
+      fetch: discovery(() => {
+        if (!online) throw new TypeError("fetch failed");
+        return new Response(JSON.stringify({ access_token: "fresh", token_type: "Bearer", expires_in: 3600 }), { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    });
+    await expect(auth.getAccessToken()).resolves.toBeNull();
+    online = true;
+    auth.retryNow();
+    await expect(auth.getAccessToken()).resolves.toBe("fresh");
   });
 
   it("a store.save failure is a deferred reason, not a signed-out session", async () => {

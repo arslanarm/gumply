@@ -133,6 +133,19 @@ export function SyncDialog({
   }, [state.phase, loadDevices]);
 
   useEffect(() => {
+    if (state.phase !== "unreachable") return;
+    // Recover without a restart: poll after the backoff, and retry at once
+    // when the network comes back.
+    const timer = setInterval(() => { syncCommand<SyncState>("sync.state").then(onChange, () => undefined); }, 15_000);
+    const online = () => { syncCommand<SyncState>("sync.retry").then(onChange, () => undefined); };
+    window.addEventListener("online", online);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("online", online);
+    };
+  }, [state.phase, onChange]);
+
+  useEffect(() => {
     if (!recovery) {
       setQr(null);
       return;
@@ -241,7 +254,6 @@ export function SyncDialog({
         {state.phase === "signed-out" ? (
           <section className="mcp-section">
             <p className="mcp-note">{t("settings.sync.signedOut")}</p>
-            {state.reason ? <p className="mcp-note" data-testid="sync-signed-out-reason">{t("settings.sync.signedOutReason", { reason: state.reason })}</p> : null}
             <button
               type="button"
               className="button-primary"
@@ -289,7 +301,7 @@ export function SyncDialog({
               className="button-secondary"
               data-testid="sync-retry"
               disabled={busy}
-              onClick={() => void run(() => syncCommand<SyncState>("sync.state"))}
+              onClick={() => void run(() => syncCommand<SyncState>("sync.retry"))}
             >
               {busy ? t("settings.sync.retrying") : t("settings.sync.retry")}
             </button>

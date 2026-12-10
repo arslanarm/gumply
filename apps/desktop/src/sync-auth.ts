@@ -461,6 +461,7 @@ export class SyncAuth {
         };
         try {
           await this.store.save(session);
+          this.signOutReason = undefined;
         } catch {
           throw new SyncAuthError("storage_unavailable");
         }
@@ -493,6 +494,11 @@ export class SyncAuth {
   }
 
   /** Revoke what the issuer allows, then forget the session. */
+  /** A user Retry bypasses the deferral backoff (still shares one refresh). */
+  retryNow(): void {
+    this.nextRefreshAt = 0;
+  }
+
   async signOut(): Promise<void> {
     const session = await this.store.load().catch(() => null);
     if (session) {
@@ -510,6 +516,7 @@ export class SyncAuth {
         // Best-effort: signing out locally always succeeds.
       }
     }
+    this.signOutReason = undefined;
     await this.store.clear();
     this.log("signed_out");
   }
@@ -556,7 +563,7 @@ export class SyncAuth {
         return null;
       }
       if (code === "refresh_invalid") {
-        // A non-invalid_grant 400 will not fix itself: ask for a fresh sign-in.
+        // A known OAuth refusal that a fresh sign-in fixes.
         await this.store.clear();
         this.signOutReason = reason;
         this.log(`session_invalid:${reason}`);
@@ -568,12 +575,6 @@ export class SyncAuth {
       this.deferredCount += 1;
       this.firstDeferredAt ??= now;
       this.log(`refresh_deferred:${reason}`);
-      if (this.deferredCount >= 5 && now - this.firstDeferredAt >= 10 * 60 * 1000) {
-        await this.store.clear();
-        this.signOutReason = `refresh_deferred:${reason}`;
-        this.log("session_deferred_expired");
-        return null;
-      }
       const backoff = Math.min(30_000 * 2 ** (this.deferredCount - 1), 10 * 60 * 1000);
       this.nextRefreshAt = now + backoff;
       return { session, usable: false };
@@ -603,8 +604,12 @@ export class SyncAuth {
 
     if (result.status === 401) throw new SyncAuthError("refresh_rejected", "status_401");
     if (result.status === 400) {
-      if (result.body.error === "invalid_grant") throw new SyncAuthError("refresh_rejected", "invalid_grant");
-      throw new SyncAuthError("refresh_invalid", typeof result.body.error === "string" ? result.body.error : "status_400");
+      const oauth = typeof result.body.error === "string" ? result.body.error : undefined;
+      if (oauth === "invalid_grant") throw new SyncAuthError("refresh_rejected", "invalid_grant");
+      // Only a known OAuth code that a new sign-in fixes ends the session; an
+      // unparseable/proxy 400 is transient like any other network trouble.
+      if (oauth === "unauthorized_client") throw new SyncAuthError("refresh_invalid", oauth);
+      throw new SyncAuthError("refresh_unavailable", oauth ?? "status_400");
     }
     if (result.status < 200 || result.status >= 300) throw new SyncAuthError("refresh_unavailable", `status_${result.status}`);
 

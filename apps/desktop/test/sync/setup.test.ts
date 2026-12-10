@@ -19,7 +19,7 @@ import { createJwtVerifier, startTestIssuer } from "../../e2e/support/oidc-issue
 import type { SafeStorageLike } from "../../src/sync-token-store.js";
 import { SyncKeysStore } from "../../src/sync/keys-store.js";
 import { SyncSetup, type SyncAuthLike } from "../../src/sync/setup.js";
-import { SyncApiClient } from "../../src/sync/client.js";
+import { SyncApiClient, SyncApiError } from "../../src/sync/client.js";
 import { createEngineHost } from "../../src/sync/engine-host.js";
 import { loadBindings, saveBindings } from "../../src/sync/engine/onboarding.js";
 import { turnedOffVault } from "../../src/sync/turned-off.js";
@@ -421,6 +421,15 @@ describe("unreachable is not 'not set up' (rc.4 report)", () => {
     const { dir, setup } = await setupWith(true, async () => { throw new TypeError("fetch failed"); });
     try {
       expect(await setup.state()).toMatchObject({ phase: "unreachable", accountId: "account-a", deviceId: "device-1", deviceName: "Plony PC" });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a real server refusal is not unreachable", async () => {
+    const { dir, setup } = await setupWith(true, async () => { throw new SyncApiError(403, "not_allowlisted"); });
+    try {
+      expect((await setup.state()).phase).not.toBe("unreachable");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

@@ -125,6 +125,11 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
         ...(current?.notSynced ? { notSynced: current.notSynced } : {}),
       };
     },
+    "sync.retry": async () => {
+      const state = await deps.setup.retry();
+      deps.publish(state);
+      return state;
+    },
     "sync.signIn": async () => {
       const next = await deps.setup.signIn();
       deps.publish(next);

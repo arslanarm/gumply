@@ -1200,7 +1200,6 @@
       "open": "Синхронизация…",
       "title": "Синхронизация",
       "signedOut": "Вы не вошли.",
-      "signedOutReason": "Выполнен выход: {{reason}}",
       "unreachable": "Не удаётся связаться с Gumply Sync. Повторяем…",
       "retry": "Повторить",
       "retrying": "Повторяем…",
