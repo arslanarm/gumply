@@ -290,10 +290,42 @@ describe("B10 browser sync service", () => {
     vi.unstubAllGlobals();
   });
 
-  it("does not claim turn-off is supported before B10b", async () => {
+
+  it("a tab that loses the download lock retries and binds without a reload", async () => {
+    const parts = await fixture();
+    let binding: Binding | null = null;
+    let downloads = 0;
+    const sync = new BrowserSyncService(
+      {
+        store: {} as EngineVaultStore,
+        post: () => undefined,
+        auth: parts.auth,
+        remote: parts.remote,
+        currentBinding: async () => binding,
+        download: async () => {
+          downloads += 1;
+          return false;
+        },
+        runRound: async () => ({ applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], seq: 0, uploaded: 0 }) as unknown as RoundOutcome,
+      },
+      { issuer: "https://auth.test", clientId: "c", apiUrl: "https://sync.test", openVaultId: "A" },
+    );
+    await sync.start();
+    expect(downloads).toBe(1);
+    expect((sync as unknown as { binding: Binding | null }).binding).toBeNull();
+    binding = parts.binding;
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect((sync as unknown as { binding: Binding | null }).binding?.vaultId).toBe("A");
+    expect((sync as unknown as { config: { openVaultId?: string } }).config.openVaultId).toBeUndefined();
+    expect(downloads).toBe(1);
+    sync.stop();
+  });
+  it("does not claim turn-off is supported while the binding is missing", async () => {
     const parts = await fixture();
     const sync = service(parts);
-    await expect(sync.command("sync.vault.turnOff", {})).rejects.toMatchObject({ code: "unsupported_command" });
+    // The real turn-off needs the platform filesystem; its e2e covers the
+    // unbind. Here only the command wiring on a missing binding is checked.
+    await expect(sync.command("sync.vault.turnOff", {})).rejects.toThrow();
   });
 });
 

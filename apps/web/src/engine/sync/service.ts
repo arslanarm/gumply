@@ -8,6 +8,7 @@ import {
   decryptSnapshot,
   frameEpoch,
   fromBase64,
+  importAccountPublicKey,
   importVaultKeyBase,
   unwrapVaultKeyWithKey,
   type VaultKey,
@@ -17,6 +18,8 @@ import { createHttpRemote, type Remote } from "@gumply/sync-engine/remote";
 import {
   loadBindings,
   previewLink,
+  saveBindings,
+  startFirstDevice,
   type Binding,
 } from "@gumply/sync-engine/onboarding";
 import { VaultSync, type LoopParams, type RoundOutcome } from "@gumply/sync-engine/loop";
@@ -92,6 +95,7 @@ export class BrowserSyncService {
   private timer: ReturnType<typeof setInterval> | null = null;
   private debounce: ReturnType<typeof setTimeout> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private startRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private rerun = false;
   private closed = false;
@@ -134,23 +138,21 @@ export class BrowserSyncService {
           : this.deps.download
             ? await this.deps.download(openVaultId, material)
             : await this.download(openVaultId, material);
+        if (!downloaded) {
+          // Another tab holds the download lock; re-check when it finishes.
+          this.startRetryTimer ??= setTimeout(() => {
+            this.startRetryTimer = null;
+            void this.start();
+          }, 1_000);
+          return;
+        }
         if (downloaded) {
           this.config.openVaultId = undefined;
           this.deps.post({ type: "sync-open-done", vaultId: openVaultId });
         }
       }
       this.binding = await this.currentBinding();
-      if (this.binding) {
-        await this.runRound();
-        // Interim trigger (ruling on #b9rqk2uh): poll every 30 s while the tab
-        // is visible, plus focus/visibility changes and local edits.
-        this.socketTrigger = this.createSocketTrigger();
-        this.socketTrigger.start();
-        // Fallback only while the socket is down (B10c).
-        this.timer ??= setInterval(() => {
-          if (this.visible && !this.socketTrigger?.connected) void this.runRound();
-        }, 30_000);
-      }
+      if (this.binding) await this.activateBinding();
     } catch (error) {
       this.publishAccount(
         phase === "ready"
@@ -167,9 +169,11 @@ export class BrowserSyncService {
     if (this.timer) clearInterval(this.timer);
     if (this.debounce) clearTimeout(this.debounce);
     if (this.retryTimer) clearTimeout(this.retryTimer);
+    if (this.startRetryTimer) clearTimeout(this.startRetryTimer);
     this.timer = null;
     this.debounce = null;
     this.retryTimer = null;
+    this.startRetryTimer = null;
   }
 
   /** A local write just landed; run soon (coalesced). */
@@ -194,6 +198,18 @@ export class BrowserSyncService {
       getAccessToken: () => this.auth.getAccessToken(),
       getDeviceSession: (force) => this.auth.deviceSession(force),
     });
+  }
+
+  private async activateBinding(): Promise<void> {
+    if (!this.binding) return;
+    await this.runRound();
+    // Socket triggers rounds; the 30 s poll is fallback only while it is down.
+    this.socketTrigger?.stop();
+    this.socketTrigger = this.createSocketTrigger();
+    this.socketTrigger.start();
+    this.timer ??= setInterval(() => {
+      if (this.visible && !this.socketTrigger?.connected) void this.runRound();
+    }, 30_000);
   }
 
   private createSocketTrigger(): SyncSocketTrigger {
@@ -479,6 +495,53 @@ export class BrowserSyncService {
     return facts;
   }
 
+  /** B10b: first device — upload this local browser vault as a new server vault. */
+  async turnOn(): Promise<{ binding: Binding; vaultId: string }> {
+    if (!this.remote) throw new Error("not_ready");
+    if (this.binding) return { binding: this.binding, vaultId: this.binding.vaultId };
+    const material = await this.auth.material();
+    if (!material?.accountPrivateKey || !material.setupConfirmed) throw new Error("needs_setup");
+    if (!this.remote.createVault) throw new Error("not_ready");
+    const account = {
+      privateKey: material.accountPrivateKey,
+      publicKey: await importAccountPublicKey(material.accountPublicKey),
+    };
+    const result = await startFirstDevice({
+      syncDir: SYNC_DIR,
+      root: ROOT,
+      remote: this.remote,
+      store: this.deps.store,
+      accountId: material.accountId,
+      account,
+      author: await this.author(material),
+      env: {},
+      confirmNotSynced: true,
+    });
+    const base = await importVaultKeyBase(result.vaultKey);
+    result.vaultKey.fill(0);
+    await this.auth.updateMaterial((latest) => {
+      const merged = new Map(latest.vaultKeys);
+      const epochs = new Map(merged.get(result.binding.vaultId) ?? []);
+      epochs.set(result.epoch, base);
+      merged.set(result.binding.vaultId, epochs);
+      return { ...latest, vaultKeys: merged };
+    });
+    this.binding = result.binding;
+    await this.activateBinding();
+    return { binding: result.binding, vaultId: result.binding.vaultId };
+  }
+
+  /** B10b: really unbind; the local files stay and no round runs after reload. */
+  async turnOff(): Promise<{ ok: true }> {
+    const { bindings } = await loadBindings(SYNC_DIR);
+    await saveBindings(SYNC_DIR, bindings.filter((binding) => binding.localFolder !== ROOT));
+    this.stop();
+    this.binding = null;
+    this.lastState = "off";
+    this.publishAccount({ phase: "ready", state: "off" });
+    return { ok: true };
+  }
+
   async command(name: string, args: unknown): Promise<unknown> {
     switch (name) {
       case "sync.state":
@@ -502,9 +565,15 @@ export class BrowserSyncService {
       case "sync.visibility":
         this.setVisible((args as { visible?: unknown } | null)?.visible !== false);
         return this.accountState();
+      case "sync.vault.detect":
+        return null;
+      case "sync.vault.turnOn":
+        return this.turnOn();
       case "sync.vault.turnOff":
-        // B10b adds real unbind/turn-off; until then the UI must not claim off.
-        throw Object.assign(new Error("unsupported_command"), { code: "unsupported_command" });
+        return this.turnOff();
+      case "sync.vault.previewLink":
+      case "sync.vault.confirmLink":
+        throw Object.assign(new Error("needs_recovery"), { code: "needs_recovery" });
       case "sync.notes.list":
         return [];
       default:

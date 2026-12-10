@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { syncBridge, syncCommand, type SyncEvent } from "../lib/sync-bridge.js";
 import { statusLabel, type VaultStatus } from "../lib/sync-status-flow.js";
 import { useT } from "../i18n/index.js";
+import { workerTransportEnabled } from "../api/worker-transport.js";
 
 export function SyncStatus({ onOpen }: { onOpen: () => void }) {
   const t = useT();
@@ -32,9 +33,14 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
   }, []);
 
   if (!available) return null;
+  const browser = workerTransportEnabled();
+  const label =
+    browser && (!status?.state || status.state === "idle")
+      ? t("settings.sync.status.syncedWhileOpen")
+      : statusLabel(status, t);
   return (
     <button type="button" className="sync-status" data-testid="sync-status" onClick={onOpen}>
-      {statusLabel(status, t)}
+      {label}
     </button>
   );
 }

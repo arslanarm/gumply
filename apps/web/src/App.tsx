@@ -429,7 +429,7 @@ export function App() {
   // spec/auto-update: the desktop app's update state (null in the browser).
   const [updates, setUpdates] = useDesktopUpdates(desktop);
   // C3 (dev flag): first-device setup and Settings → Devices.
-  const [sync, setSync, refreshSync] = useDesktopSync(desktop);
+  const [sync, setSync, refreshSync] = useDesktopSync(desktop || Boolean(syncBridge()));
   useEffect(() => {
     if (!desktop) return;
     const bridge = syncBridge();
