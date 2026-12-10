@@ -41,8 +41,8 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
     },
     "sync.invites.list": async () => (await share()).list(),
     "sync.invites.accept": async (args) => {
-      const { inviteId, codeConfirmed } = args as { inviteId: string; codeConfirmed: boolean };
-      return (await share()).accept(inviteId, { codeConfirmed });
+      const { inviteId, codeConfirmed, qr } = args as { inviteId: string; codeConfirmed: boolean; qr: string };
+      return (await share()).accept(inviteId, { codeConfirmed, qr });
     },
     "sync.invites.decline": async (args) => {
       await (await share()).decline((args as { inviteId: string }).inviteId);

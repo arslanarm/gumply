@@ -50,7 +50,7 @@ export type SyncCommandArgs =
   | { email: string }
   | { vaultId: string; accountId: string; role: "edit" | "read"; codeConfirmed: boolean; qr: string }
   | { inviteId: string }
-  | { inviteId: string; codeConfirmed: boolean }
+  | { inviteId: string; codeConfirmed: boolean; qr: string }
   | { vaultId: string }
   | { vaultId: string; inviteId: string }
   | { vaultId: string; accountId: string };
@@ -148,7 +148,7 @@ export function validateSyncCommand(name: unknown, args: unknown): { command: Sy
     const allowed: Record<string, readonly string[]> = {
       "sync.share.lookup": ["email"],
       "sync.share.invite": ["vaultId", "accountId", "role", "codeConfirmed", "qr"],
-      "sync.invites.accept": ["inviteId", "codeConfirmed"],
+      "sync.invites.accept": ["inviteId", "codeConfirmed", "qr"],
       "sync.invites.decline": ["inviteId"],
       "sync.members.list": ["vaultId"],
       "sync.members.revoke": ["vaultId", "inviteId"],

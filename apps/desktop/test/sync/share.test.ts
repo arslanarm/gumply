@@ -154,8 +154,8 @@ async function uploadFromA(w: World): Promise<void> {
 async function inviteAndAccept(w: World): Promise<{ inviteId: string; accepted: { vaultId: string; role: "edit" | "read" } }> {
   const lookup = await w.controllerA.lookup("b@example.test");
   const { inviteId } = await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit", codeConfirmed: true, qr: lookup.code.qr });
-  await w.controllerB.list();
-  const accepted = await w.controllerB.accept(inviteId, { codeConfirmed: true });
+  const listed = await w.controllerB.list();
+  const accepted = await w.controllerB.accept(inviteId, { codeConfirmed: true, qr: listed[0]!.code.qr });
   return { inviteId, accepted };
 }
 
@@ -206,8 +206,8 @@ describe("H1 sharing in the main process", () => {
     const before = (await w.remoteB.getWrapping!(w.vaultId, 1))!;
     expect(Buffer.compare(Buffer.from(before.slice(1, 33)), Buffer.from(w.pubA))).toBe(0);
 
-    await w.controllerB.list();
-    await w.controllerB.accept(inviteId, { codeConfirmed: true });
+    const listed = await w.controllerB.list();
+    await w.controllerB.accept(inviteId, { codeConfirmed: true, qr: listed[0]!.code.qr });
     const after = (await w.remoteB.getWrapping!(w.vaultId, 1))!;
     expect(Buffer.compare(Buffer.from(after.slice(1, 33)), Buffer.from(w.pubB))).toBe(0);
   });
@@ -217,7 +217,8 @@ describe("H1 sharing in the main process", () => {
     await uploadFromA(w);
     const lookup = await w.controllerA.lookup("b@example.test");
     const { inviteId } = await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit", codeConfirmed: true, qr: lookup.code.qr });
-    await expect(w.controllerB.accept(inviteId, { codeConfirmed: false })).rejects.toMatchObject({ code: "member_code_required" });
+    const listed = await w.controllerB.list();
+    await expect(w.controllerB.accept(inviteId, { codeConfirmed: false, qr: listed[0]!.code.qr })).rejects.toMatchObject({ code: "member_code_required" });
     expect(w.keysB.map.size).toBe(0);
     expect(await w.remoteB.listVaults!()).toEqual([]);
   });
@@ -238,7 +239,7 @@ describe("H1 sharing in the main process", () => {
     server!.putAccountPublic(ACCOUNT_A, await exportAccountPublicKey(fake));
     const swapped = await w.controllerB.list();
     expect(swapped[0]!.code.words).not.toEqual(lookup.code.words);
-    await expect(w.controllerB.accept(swapped[0]!.id, { codeConfirmed: true })).rejects.toMatchObject({ code: "member_key_mismatch" });
+    await expect(w.controllerB.accept(swapped[0]!.id, { codeConfirmed: true, qr: swapped[0]!.code.qr })).rejects.toMatchObject({ code: "member_key_mismatch" });
     expect(w.keysB.map.size).toBe(0);
   });
 
@@ -264,7 +265,7 @@ describe("H1 sharing in the main process", () => {
     });
     await w.remoteA.putMemberWrapping!(w.vaultId, 1, ACCOUNT_B, crafted);
 
-    await expect(w.controllerB.accept(listed[0]!.id, { codeConfirmed: true })).rejects.toMatchObject({ code: "member_key_mismatch" });
+    await expect(w.controllerB.accept(listed[0]!.id, { codeConfirmed: true, qr: listed[0]!.code.qr })).rejects.toMatchObject({ code: "member_key_mismatch" });
     expect(w.keysB.map.size).toBe(0);
     expect(await w.remoteB.listVaults!()).toEqual([]);
   });
@@ -275,6 +276,44 @@ describe("H1 sharing in the main process", () => {
     const lookup = await w.controllerA.lookup("b@example.test");
     await expect(w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit", codeConfirmed: false, qr: lookup.code.qr })).rejects.toMatchObject({ code: "member_code_required" });
     await expect(w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit", codeConfirmed: true, qr: "gumply-member:v1:" + "A".repeat(43) })).rejects.toMatchObject({ code: "member_key_mismatch" });
+  });
+
+  it("H1-3c a key swapped between lookup and invite is refused on the owner side", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    const lookup = await w.controllerA.lookup("b@example.test");
+    const fake = await generateAccountKeyPair();
+    server!.putAccountPublic(ACCOUNT_B, await exportAccountPublicKey(fake));
+    await expect(
+      w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit", codeConfirmed: true, qr: lookup.code.qr }),
+    ).rejects.toMatchObject({ code: "member_key_mismatch" });
+    expect(await w.controllerA.members(w.vaultId)).toHaveLength(1);
+  });
+
+  it("H1-7 a wrapping failure after accept is repaired on the next list", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    const lookup = await w.controllerA.lookup("b@example.test");
+    await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit", codeConfirmed: true, qr: lookup.code.qr });
+    const listed = await w.controllerB.list();
+    const realPut = w.remoteB.putWrapping!;
+    let fail = true;
+    w.remoteB.putWrapping = async (...args: Parameters<NonNullable<Remote["putWrapping"]>>) => {
+      if (fail) {
+        fail = false;
+        throw new Error("offline");
+      }
+      return realPut(...args);
+    };
+    await expect(w.controllerB.accept(listed[0]!.id, { codeConfirmed: true, qr: listed[0]!.code.qr })).rejects.toMatchObject({ code: "wrapping_incomplete" });
+    // The server still holds the owner's wrapping until the repair runs.
+    const before = (await w.remoteB.getWrapping!(w.vaultId, 1))!;
+    expect(Buffer.compare(Buffer.from(before.slice(1, 33)), Buffer.from(w.pubA))).toBe(0);
+    await w.controllerB.list(); // repairs pending self-wrappings
+    const after = (await w.remoteB.getWrapping!(w.vaultId, 1))!;
+    expect(Buffer.compare(Buffer.from(after.slice(1, 33)), Buffer.from(w.pubB))).toBe(0);
+    const key = await unwrapVaultKey({ wrapped: after, recipient: w.pairB, trustedSenderPublicKey: w.pubB, vaultId: w.vaultId, epoch: 1 });
+    expect(Buffer.from(key).equals(Buffer.from(w.vaultKey))).toBe(true);
   });
 
   it("H1-5 a second device of the invitee needs no member-code step", { timeout: 60_000 }, async () => {

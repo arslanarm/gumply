@@ -6,6 +6,8 @@
  */
 import { memberFingerprint, wrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
 import type { InviteView, MemberView, Remote, VaultRole } from "@gumply/sync-engine";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { SyncKeysStore } from "./keys-store.js";
 import { loadMembers, recordMember, type VerifiedMember } from "./members-store.js";
 
@@ -37,10 +39,8 @@ function requireMethod<T>(value: T | undefined, name: string): T {
 }
 
 export class ShareController {
-  /** Public keys and codes from the last lookups; invite() needs the confirmed one. */
-  private readonly lookedUp = new Map<string, { publicKey: Uint8Array; qr: string }>();
-  /** Invites listed in this session: the key whose words the invitee confirmed. */
-  private readonly listed = new Map<string, { invite: InviteView; key: Uint8Array }>();
+  /** The email and confirmed code from the last lookup, per account. */
+  private readonly lookedUp = new Map<string, { email: string; qr: string }>();
   private ownPublic: Uint8Array | null = null;
 
   constructor(private readonly deps: ShareDeps) {}
@@ -62,17 +62,21 @@ export class ShareController {
     if (!/^[^@\s]+@[^@\s]+$/.test(email)) throw Object.assign(new Error("bad_email"), { code: "bad_email" });
     const found = await requireMethod(this.remote().lookupAccount, "lookupAccount").call(this.remote(), email);
     const code = await memberFingerprint(await this.ownPublicKey(), found.publicKey);
-    this.lookedUp.set(found.accountId, { publicKey: found.publicKey, qr: code.qr });
+    this.lookedUp.set(found.accountId, { email, qr: code.qr });
     return { accountId: found.accountId, code };
   }
 
   /** Owner: wrap every epoch we hold to the invitee, then create the invite. */
   async invite(input: { vaultId: string; accountId: string; role: "edit" | "read"; codeConfirmed: boolean; qr: string }): Promise<{ inviteId: string }> {
     if (!input.codeConfirmed) throw Object.assign(new Error("member_code_required"), { code: "member_code_required" });
-    const recipient = this.lookedUp.get(input.accountId);
-    if (!recipient) throw Object.assign(new Error("member_not_found"), { code: "member_not_found" });
-    if (recipient.qr !== input.qr) throw Object.assign(new Error("member_key_mismatch"), { code: "member_key_mismatch" });
-    const recipientPublicKey = recipient.publicKey;
+    const seen = this.lookedUp.get(input.accountId);
+    if (!seen) throw Object.assign(new Error("member_not_found"), { code: "member_not_found" });
+    // Re-read the key at invite time and require the confirmed code to match it.
+    const fresh = await requireMethod(this.remote().lookupAccount, "lookupAccount").call(this.remote(), seen.email);
+    if (fresh.accountId !== input.accountId) throw Object.assign(new Error("member_key_mismatch"), { code: "member_key_mismatch" });
+    const confirmed = await memberFingerprint(await this.ownPublicKey(), fresh.publicKey);
+    if (confirmed.qr !== input.qr) throw Object.assign(new Error("member_key_mismatch"), { code: "member_key_mismatch" });
+    const recipientPublicKey = fresh.publicKey;
     const epochs = await this.deps.keys.vaultKeysFor(input.vaultId);
     if (epochs.size === 0) throw Object.assign(new Error("no_vault_key"), { code: "no_vault_key" });
     const remote = this.remote();
@@ -100,29 +104,30 @@ export class ShareController {
 
   /** Invitee: pending invites, each with the words to compare with the inviter. */
   async list(): Promise<InviteListItem[]> {
+    await this.repairPending(this.remote());
     const invites = await requireMethod(this.remote().listInvites, "listInvites").call(this.remote());
     const own = await this.ownPublicKey();
     const out: InviteListItem[] = [];
     for (const invite of invites) {
       if (!invite.inviterPublicKey) continue;
       const code = await memberFingerprint(own, invite.inviterPublicKey);
-      // The words were shown from this key; accept must use exactly this key.
-      this.listed.set(invite.id, { invite, key: invite.inviterPublicKey });
       out.push({ id: invite.id, vaultId: invite.vaultId, role: invite.role, inviterEmail: invite.inviterEmail ?? null, code });
     }
     return out;
   }
 
   /** Invitee: confirms the code, unwraps with the verified inviter key, re-wraps, accepts. */
-  async accept(inviteId: string, options: { codeConfirmed: boolean }): Promise<{ vaultId: string; role: "edit" | "read" }> {
+  async accept(inviteId: string, options: { codeConfirmed: boolean; qr: string }): Promise<{ vaultId: string; role: "edit" | "read" }> {
     if (options.codeConfirmed !== true) throw Object.assign(new Error("member_code_required"), { code: "member_code_required" });
     const remote = this.remote();
-    // Only a key listed in this session (whose words the person confirmed) is
-    // trusted; a fresh server response at accept time is never used.
-    const cached = this.listed.get(inviteId);
-    if (!cached) throw Object.assign(new Error("member_key_mismatch"), { code: "member_key_mismatch" });
-    const invite = cached.invite;
-    const trustedSender = cached.key;
+    await this.repairPending(remote);
+    const invites = await requireMethod(remote.listInvites, "listInvites").call(remote);
+    const invite = invites.find((row) => row.id === inviteId);
+    if (!invite || !invite.inviterPublicKey) throw Object.assign(new Error("invite_not_found"), { code: "invite_not_found" });
+    // Bind the confirmation to this key: its words must be the confirmed QR.
+    const current = await memberFingerprint(await this.ownPublicKey(), invite.inviterPublicKey);
+    if (current.qr !== options.qr) throw Object.assign(new Error("member_key_mismatch"), { code: "member_key_mismatch" });
+    const trustedSender = invite.inviterPublicKey;
 
     const { unwrapVaultKey } = await import("@gumply/sync-crypto");
     const { getWrapping } = remote;
@@ -146,15 +151,23 @@ export class ShareController {
     if (unwrapped.size === 0) throw Object.assign(new Error("member_key_mismatch"), { code: "member_key_mismatch" });
 
     const accepted = await requireMethod(remote.acceptInvite, "acceptInvite").call(remote, inviteId);
-    this.listed.delete(inviteId);
 
     // Active now: write our own wrapping for every epoch, sender = us.
     const own = await this.ownPublicKey();
     const putWrapping = requireMethod(remote.putWrapping, "putWrapping");
+    const remaining: number[] = [];
     for (const [epoch, vaultKey] of [...unwrapped].sort(([a], [b]) => a - b)) {
       await this.deps.keys.setVaultKey(invite.vaultId, epoch, vaultKey);
-      const self = await wrapVaultKey({ vaultKey, sender: this.deps.account, recipientPublicKey: own, vaultId: invite.vaultId, epoch });
-      await putWrapping.call(remote, invite.vaultId, epoch, self);
+      try {
+        const self = await wrapVaultKey({ vaultKey, sender: this.deps.account, recipientPublicKey: own, vaultId: invite.vaultId, epoch });
+        await putWrapping.call(remote, invite.vaultId, epoch, self);
+      } catch {
+        remaining.push(epoch);
+      }
+    }
+    if (remaining.length > 0) {
+      await this.recordPending(invite.vaultId, remaining);
+      throw Object.assign(new Error("wrapping_incomplete"), { code: "wrapping_incomplete", vaultId: invite.vaultId });
     }
     const member: VerifiedMember = {
       accountId: invite.invitedBy,
@@ -189,6 +202,62 @@ export class ShareController {
   /** A member removes itself. */
   async leave(vaultId: string): Promise<void> {
     await this.remove(vaultId, this.deps.accountId);
+  }
+
+  private pendingFile(): string {
+    return join(this.deps.syncDir, "pending-share.json");
+  }
+
+  private async readPending(): Promise<Array<{ vaultId: string; epochs: number[] }>> {
+    try {
+      const parsed = JSON.parse(await readFile(this.pendingFile(), "utf8")) as Array<{ vaultId?: unknown; epochs?: unknown }>;
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter((row) => typeof row.vaultId === "string" && Array.isArray(row.epochs))
+        .map((row) => ({ vaultId: String(row.vaultId), epochs: (row.epochs as unknown[]).filter((e): e is number => typeof e === "number") }));
+    } catch {
+      return [];
+    }
+  }
+
+  private async writePending(rows: Array<{ vaultId: string; epochs: number[] }>): Promise<void> {
+    await mkdir(this.deps.syncDir, { recursive: true });
+    await writeFile(this.pendingFile(), JSON.stringify(rows), { mode: 0o600 });
+  }
+
+  private async recordPending(vaultId: string, epochs: number[]): Promise<void> {
+    const rows = await this.readPending();
+    rows.push({ vaultId, epochs });
+    await this.writePending(rows);
+  }
+
+  /** Re-wrap epochs whose server wrapping is not self-sent (a failed accept). */
+  async repairPending(remote: Remote = this.remote()): Promise<void> {
+    const rows = await this.readPending();
+    if (rows.length === 0) return;
+    const own = await this.ownPublicKey();
+    const put = remote.putWrapping;
+    const get = remote.getWrapping;
+    if (!put || !get) return;
+    const kept: Array<{ vaultId: string; epochs: number[] }> = [];
+    for (const row of rows) {
+      const keys = await this.deps.keys.vaultKeysFor(row.vaultId);
+      const remaining: number[] = [];
+      for (const epoch of row.epochs) {
+        const vaultKey = keys.get(epoch);
+        if (!vaultKey) continue;
+        const wrapped = await get.call(remote, row.vaultId, epoch).catch(() => null);
+        const sender = wrapped && wrapped.length >= 33 ? wrapped.slice(1, 33) : null;
+        if (sender && Buffer.from(sender).equals(Buffer.from(own))) continue;
+        try {
+          const self = await wrapVaultKey({ vaultKey, sender: this.deps.account, recipientPublicKey: own, vaultId: row.vaultId, epoch });
+          await put.call(remote, row.vaultId, epoch, self);
+        } catch {
+          remaining.push(epoch);
+        }
+      }
+      if (remaining.length > 0) kept.push({ vaultId: row.vaultId, epochs: remaining });
+    }
+    await this.writePending(kept);
   }
 
   /** The verified member keys kept on this device (plan/sync-sharing §14.3). */
