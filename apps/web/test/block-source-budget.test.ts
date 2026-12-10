@@ -77,4 +77,49 @@ describe("carried-source keystroke budget", () => {
     console.log(`carried-source keystroke median: ${ms.toFixed(2)} ms over ${samples.length} samples`);
     expect(ms).toBeLessThanOrEqual(BUDGET_MS);
   }, 120_000);
+
+  it(`stays at or under ${BUDGET_MS} ms on the keystroke that triggers the deferred composition sweep`, () => {
+    const page = bigPage();
+    const editor = makeEditor(page);
+    const nodeAt = (index: number): PMNode => {
+      let found: PMNode | null = null;
+      editor.state.doc.descendants((node) => {
+        if (!found && node.type.name === "paragraph" && node.textContent.startsWith(`-${index}- `)) found = node;
+        return !found;
+      });
+      if (!found) throw new Error(`no paragraph ${index}`);
+      return found;
+    };
+    const endOf = (index: number): number => {
+      let at = -1;
+      editor.state.doc.descendants((node, pos) => {
+        if (at < 0 && node.type.name === "paragraph" && node.textContent.startsWith(`-${index}- `)) {
+          at = pos + node.content.size;
+        }
+        return at < 0;
+      });
+      if (at < 0) throw new Error(`no paragraph ${index}`);
+      return at;
+    };
+
+    editor.view.dispatch(editor.state.tr.insertText("w", endOf(1))); // warm up
+
+    const samples: number[] = [];
+    for (const [a, b] of [[200, 201], [900, 901], [1600, 1601], [2300, 2301], [3000, 3001]] as const) {
+      expect(typeof nodeAt(a).attrs.blockSource).toBe("string");
+      // Compose in A (not timed): its changed range is deferred.
+      editor.view.dispatch(editor.state.tr.insertText("に", endOf(a)).setMeta("composition", 1));
+      expect(typeof nodeAt(a).attrs.blockSource).toBe("string");
+      // The edit in B triggers the sweep of A's deferred range plus B's own clear.
+      const start = performance.now();
+      editor.view.dispatch(editor.state.tr.insertText("x", endOf(b)));
+      samples.push(performance.now() - start);
+      expect(nodeAt(a).attrs.blockSource).toBeNull();
+    }
+
+    const ms = median(samples);
+    // eslint-disable-next-line no-console
+    console.log(`composition-sweep keystroke median: ${ms.toFixed(2)} ms over ${samples.length} samples`);
+    expect(ms).toBeLessThanOrEqual(BUDGET_MS);
+  }, 120_000);
 });
