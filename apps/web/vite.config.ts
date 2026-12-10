@@ -39,6 +39,12 @@ export function serverProxy(env: NodeJS.ProcessEnv = process.env): Record<string
       changeOrigin: true,
       rewrite: (path: string) => path.replace(/^\/__sync-test/, ""),
     },
+    // B8 e2e: a test OIDC issuer, same-origin through this proxy so the
+    // shipped CSP's `connect-src 'self'` holds.
+    "/__auth": {
+      target: env.GUMPLY_AUTH_TEST_URL ?? "http://127.0.0.1:19858",
+      changeOrigin: false,
+    },
   };
   if (env.VITE_GUMPLY_WORKER === "1") return proxy;
   proxy["/api"] = {

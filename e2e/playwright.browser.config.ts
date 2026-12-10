@@ -36,6 +36,9 @@ async function freePort(): Promise<number> {
 const SYNC_TEST_URL = process.env.GUMPLY_SYNC_TEST_URL ?? `http://127.0.0.1:${await freePort()}`;
 process.env.GUMPLY_SYNC_TEST_URL = SYNC_TEST_URL;
 console.log(`[browser] sync test server: ${SYNC_TEST_URL}`);
+const AUTH_TEST_URL = process.env.GUMPLY_AUTH_TEST_URL ?? `http://127.0.0.1:${await freePort()}`;
+process.env.GUMPLY_AUTH_TEST_URL = AUTH_TEST_URL;
+console.log(`[browser] auth test issuer: ${AUTH_TEST_URL}`);
 
 export default defineConfig({
   testDir: './browser',
@@ -60,7 +63,7 @@ export default defineConfig({
   webServer: {
     command: `GUMPLY_BUILD_SYNC_WORKER=1 node apps/web/scripts/build-engine-worker.mjs && VITE_GUMPLY_WORKER=1 npx vite apps/web --host 127.0.0.1 --port ${WEB_PORT} --strictPort`,
     cwd: repoRoot,
-    env: { ...process.env, GUMPLY_SYNC_TEST_URL: SYNC_TEST_URL },
+    env: { ...process.env, GUMPLY_SYNC_TEST_URL: SYNC_TEST_URL, GUMPLY_AUTH_TEST_URL: AUTH_TEST_URL },
     url: BASE_URL,
     reuseExistingServer: false,
     timeout: 120_000,

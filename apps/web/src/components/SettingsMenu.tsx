@@ -48,6 +48,7 @@ export function SettingsMenu({
   onOpenHistory,
   onOpenUpdates,
   onOpenSync,
+  onOpenAccount,
   startupPage,
 }: {
   open: boolean;
@@ -60,6 +61,8 @@ export function SettingsMenu({
   onOpenUpdates?: () => void;
   /** C3 (dev flag): Settings → Sync… and Devices. */
   onOpenSync?: () => void;
+  /** B8: Sign in, this browser as a device, shared computer, forget. */
+  onOpenAccount?: () => void;
   /** v0.9 F: the page chosen for startup in this vault (its title, or null), and how to pick one. */
   /** `missing`: a page was chosen but is no longer in the vault (#chbpc9yb). */
   startupPage?: { title: string | null; missing?: boolean; onChoose: () => void };
@@ -555,6 +558,21 @@ export function SettingsMenu({
             >
               <Icon name="download" size={15} />
               <span>{t("settings.sync.open")}</span>
+              <Icon name="chevronRight" size={14} />
+            </button>
+          ) : null}
+          {onOpenAccount ? (
+            <button
+              type="button"
+              className="settings-link"
+              data-testid="settings-account"
+              onClick={() => {
+                onOpenChange(false);
+                onOpenAccount();
+              }}
+            >
+              <Icon name="download" size={15} />
+              <span>{t("browserAccount.title")}</span>
               <Icon name="chevronRight" size={14} />
             </button>
           ) : null}

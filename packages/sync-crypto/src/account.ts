@@ -46,8 +46,13 @@ export function assertAccountBinding(account: AccountBinding): void {
   assertBytes(account.accountPublicKey, PUBLIC_KEY_BYTES, "account public key");
 }
 
-export async function generateAccountKeyPair(): Promise<AccountKeyPair> {
-  const pair = (await subtle().generateKey({ name: "X25519" }, true, ["deriveBits"])) as CryptoKeyPair;
+/**
+ * Generate an X25519 key pair. `extractable` defaults to true because first
+ * setup and linking must export the private bytes once; a long-lived browser
+ * device imports the received key non-extractable and never exports it.
+ */
+export async function generateAccountKeyPair(extractable = true): Promise<AccountKeyPair> {
+  const pair = (await subtle().generateKey({ name: "X25519" }, extractable, ["deriveBits"])) as CryptoKeyPair;
   return { publicKey: pair.publicKey, privateKey: pair.privateKey };
 }
 
@@ -226,3 +231,100 @@ export async function unwrapVaultKey(params: UnwrapVaultKeyParams): Promise<Uint
 }
 
 export const WRAPPED_VAULT_KEY_BYTES = 1 + PUBLIC_KEY_BYTES + 12 + VAULT_KEY_BYTES + 16;
+
+/** A non-extractable device/account private key plus its raw public key. */
+export interface KeyPairWithRawPublic {
+  publicKey: Uint8Array;
+  privateKey: CryptoKey;
+}
+
+/** Generate a non-extractable X25519 key pair; the private bytes can never be read back. */
+export async function generateNonextractableKeyPair(): Promise<KeyPairWithRawPublic> {
+  const pair = (await subtle().generateKey({ name: "X25519" }, false, ["deriveBits"])) as CryptoKeyPair;
+  return {
+    publicKey: new Uint8Array(await subtle().exportKey("raw", pair.publicKey)),
+    privateKey: pair.privateKey,
+  };
+}
+
+/** Generate a non-extractable Ed25519 signing key pair (device sessions). */
+export async function generateNonextractableSigningKeyPair(): Promise<KeyPairWithRawPublic> {
+  const pair = (await subtle().generateKey({ name: "Ed25519" }, false, ["sign", "verify"])) as CryptoKeyPair;
+  return {
+    publicKey: new Uint8Array(await subtle().exportKey("raw", pair.publicKey)),
+    privateKey: pair.privateKey,
+  };
+}
+
+export interface UnwrapVaultKeyWithKeyParams {
+  wrapped: Uint8Array;
+  /** The recipient's non-extractable X25519 private key. */
+  recipientPrivateKey: CryptoKey;
+  /** The recipient's raw public key. */
+  recipientPublicKey: Uint8Array;
+  trustedSenderPublicKey: AccountPublicKey;
+  vaultId: string;
+  epoch: number;
+}
+
+/**
+ * Same as `unwrapVaultKey`, but takes the recipient as a `CryptoKey` so a
+ * non-extractable browser key can unwrap without ever exporting its bytes.
+ */
+export async function unwrapVaultKeyWithKey(params: UnwrapVaultKeyWithKeyParams): Promise<Uint8Array> {
+  const { wrapped, recipientPrivateKey, recipientPublicKey, trustedSenderPublicKey, vaultId, epoch } = params;
+  assertVaultContext(vaultId, epoch);
+  assertBytes(recipientPublicKey, PUBLIC_KEY_BYTES, "recipient public key");
+  if (!(wrapped instanceof Uint8Array) || wrapped.length !== WRAPPED_VAULT_KEY_BYTES) {
+    throw new Error("invalid wrapped vault key length");
+  }
+  if (wrapped[0] !== WRAP_VERSION) throw new Error(`unsupported wrapping version: ${String(wrapped[0])}`);
+
+  const senderPublicKey = wrapped.slice(1, 1 + PUBLIC_KEY_BYTES);
+  const trustedSender = await publicKeyBytes(trustedSenderPublicKey);
+  if (!constantTimeEqual(senderPublicKey, trustedSender)) {
+    throw new Error("wrapped vault key came from an untrusted sender");
+  }
+  const nonce = wrapped.slice(1 + PUBLIC_KEY_BYTES, 1 + PUBLIC_KEY_BYTES + 12);
+  const cipher = wrapped.slice(1 + PUBLIC_KEY_BYTES + 12);
+  const senderKey = await importAccountPublicKey(senderPublicKey);
+  const info = wrapInfo(vaultId, epoch, senderPublicKey, recipientPublicKey);
+  const wrappingKey = await deriveWrapKey(recipientPrivateKey, senderKey, info);
+  const vaultKey = new Uint8Array(
+    await subtle().decrypt({ name: "AES-GCM", iv: bs(nonce), additionalData: bs(info), tagLength: 128 }, wrappingKey, bs(cipher)),
+  );
+  assertBytes(vaultKey, VAULT_KEY_BYTES, "vault key");
+  return vaultKey;
+}
+
+export interface WrapVaultKeyWithKeyParams {
+  vaultKey: Uint8Array;
+  /** The wrapping member's non-extractable X25519 private key. */
+  senderPrivateKey: CryptoKey;
+  /** The wrapping member's raw public key. */
+  senderPublicKey: Uint8Array;
+  recipientPublicKey: AccountPublicKey;
+  vaultId: string;
+  epoch: number;
+}
+
+/** Same as `wrapVaultKey`, with the sender private key supplied as a `CryptoKey`. */
+export async function wrapVaultKeyWithKey(params: WrapVaultKeyWithKeyParams): Promise<Uint8Array> {
+  const { vaultKey, senderPrivateKey, senderPublicKey, vaultId, epoch } = params;
+  assertVaultContext(vaultId, epoch);
+  assertBytes(vaultKey, VAULT_KEY_BYTES, "vault key");
+  assertBytes(senderPublicKey, PUBLIC_KEY_BYTES, "sender public key");
+  const recipient = await asPublicKey(params.recipientPublicKey);
+  const info = wrapInfo(vaultId, epoch, senderPublicKey, recipient.raw);
+  const wrappingKey = await deriveWrapKey(senderPrivateKey, recipient.key, info);
+  const nonce = randomBytes(12);
+  const cipher = new Uint8Array(
+    await subtle().encrypt({ name: "AES-GCM", iv: bs(nonce), additionalData: bs(info), tagLength: 128 }, wrappingKey, bs(vaultKey)),
+  );
+  const out = new Uint8Array(WRAPPED_VAULT_KEY_BYTES);
+  out[0] = WRAP_VERSION;
+  out.set(senderPublicKey, 1);
+  out.set(nonce, 1 + PUBLIC_KEY_BYTES);
+  out.set(cipher, 1 + PUBLIC_KEY_BYTES + 12);
+  return out;
+}

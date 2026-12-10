@@ -14,6 +14,8 @@ export {
   exportVaultKey,
   generateVaultKeyBytes,
   deriveFrameKey,
+  deriveFrameKeyFromBase,
+  importVaultKeyBase,
   FRAME_KEY_CONTEXT,
   type FrameContext,
 } from "./frames.js";
@@ -58,12 +60,19 @@ export {
   accountPublicKeyFromPrivateKey,
   wrapVaultKey,
   unwrapVaultKey,
+  unwrapVaultKeyWithKey,
+  wrapVaultKeyWithKey,
+  generateNonextractableKeyPair,
+  generateNonextractableSigningKeyPair,
   assertAccountBinding,
   type AccountKeyPair,
   type AccountPublicKey,
   type AccountBinding,
   type WrapVaultKeyParams,
   type UnwrapVaultKeyParams,
+  type UnwrapVaultKeyWithKeyParams,
+  type WrapVaultKeyWithKeyParams,
+  type KeyPairWithRawPublic,
 } from "./account.js";
 
 export {
@@ -147,6 +156,8 @@ export {
   encryptBlob,
   decryptBlob,
   deriveBlobIdKey,
+  deriveBlobIdKeyFromBaseKey,
+  computeBlobIdFromBaseKey,
   BLOB_ID_CONTEXT,
   computeBlobId,
   encryptBlobFrame,

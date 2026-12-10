@@ -53,7 +53,9 @@ export class SyncApiClient {
   private readonly doFetch: typeof fetch;
 
   constructor(private readonly deps: SyncApiDeps) {
-    this.doFetch = deps.fetch ?? fetch;
+    // Bind the browser fetch: an unbound call as a method throws
+    // "Illegal invocation" in Chromium.
+    this.doFetch = deps.fetch ?? ((input, init) => globalThis.fetch(input, init));
   }
 
   private async request<T>(path: string, options: RequestOptions = {}, retried = false): Promise<T> {

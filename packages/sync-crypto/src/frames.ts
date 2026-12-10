@@ -184,6 +184,29 @@ export async function deriveFrameKey(vaultKey: Uint8Array, vaultId: string): Pro
   );
 }
 
+/** Import a raw 32-byte vault key as a non-extractable HKDF base key. */
+export async function importVaultKeyBase(raw: Uint8Array, extractable = false): Promise<CryptoKey> {
+  assertBytes(raw, 32, "vault key");
+  return subtle().importKey("raw", bs(raw), "HKDF", extractable, ["deriveKey", "deriveBits"]);
+}
+
+/** Derive the frame key from a vault key held as a `CryptoKey` (no raw bytes needed). */
+export async function deriveFrameKeyFromBase(vaultKey: CryptoKey, vaultId: string): Promise<CryptoKey> {
+  if (typeof vaultId !== "string" || vaultId.length === 0) throw new Error("vaultId must be a non-empty string");
+  return subtle().deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: bs(textEncoder.encode(vaultId)),
+      info: bs(textEncoder.encode(FRAME_KEY_CONTEXT)),
+    },
+    vaultKey,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+}
+
 /** Import a raw 32-byte AES-256-GCM key. Non-extractable unless the caller needs the bytes back. */
 export async function importVaultKey(raw: Uint8Array, extractable = false): Promise<CryptoKey> {
   assertBytes(raw, 32, "vault key");
