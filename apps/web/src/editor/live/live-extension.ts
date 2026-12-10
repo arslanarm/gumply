@@ -65,7 +65,7 @@ export function windowLiveBridge(): LiveBridge | null {
   if (!bridge) return null;
   return {
     async open(input) {
-      const result = await syncCommand<unknown>("live.open", input);
+      const result = await syncCommand<unknown>("sync.live.open", input);
       if (!result || typeof result !== "object" || typeof (result as { sessionId?: unknown }).sessionId !== "string") {
         return { error: ((result as { error?: string } | null)?.error) ?? "live_unavailable" };
       }
