@@ -290,12 +290,13 @@ describe("L-E3 edge cases", () => {
   it("a no-op map writes nothing to the Y doc", () => {
     const doc = ydoc("Same.");
     let updates = 0;
-    const off = doc.on("update", () => { updates += 1; });
+    const onChange = () => { updates += 1; };
+    doc.on("update", onChange);
     const { opts, destroy } = options();
     const result = mapLiveEdit(doc, "Same.", "Same.", "Same.", opts);
     expect(result.mapped).toBe(true);
     expect(updates).toBe(0);
-    off();
+    doc.off("update", onChange);
     doc.destroy();
     destroy();
   });
