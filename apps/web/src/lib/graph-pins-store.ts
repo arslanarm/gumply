@@ -209,9 +209,11 @@ export function applyMovesFeed(feed: MovesFeedResponse, vault: string | null = s
 export interface MovesPoller {
   /** Normal page-list poll: resume after the saved cursor. */
   poll(): void;
-  /** The view's pin count: a 0 → 1 change takes the baseline at once (see `baseline`). */
-  pins(count: number): void;
-  /** Pins came back after none: drop the cursor and ask at once. A request already in flight queues it. */
+  /**
+   * Pins came back after none: drop the cursor and ask at once, so the baseline
+   * is taken now and a rename right after the pin is still newer than it. A
+   * request already in flight queues it rather than dropping it.
+   */
   baseline(): void;
 }
 
@@ -228,7 +230,6 @@ export function createMovesPoller(deps: {
 }): MovesPoller {
   let inFlight = false;
   let baselineQueued = false;
-  let shownPins: number | null = null;
   const send = (baseline: boolean): boolean => {
     const folder = deps.vault();
     if (folder === null || inFlight) return false;
@@ -250,19 +251,12 @@ export function createMovesPoller(deps: {
     });
     return true;
   };
-  const baseline = () => {
-    if (!send(true)) baselineQueued = true;
-  };
   return {
     poll: () => {
       send(false);
     },
-    pins: (count) => {
-      const previous = shownPins;
-      shownPins = count;
-      // The first count is the load: a view opened with pins resumes its cursor.
-      if (previous !== null && baselineAfterPin(previous, count)) baseline();
+    baseline: () => {
+      if (!send(true)) baselineQueued = true;
     },
-    baseline,
   };
 }

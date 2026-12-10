@@ -8,6 +8,7 @@ import { vaultPath } from "./GraphList.js";
 import { api, onPagesPolled } from "../api/client.js";
 import {
   applyMovesFeed,
+  baselineAfterPin,
   createMovesPoller,
   movePinIds,
   onPinsCarried,
@@ -41,6 +42,8 @@ export function useGraphPins(): GraphPins | null {
   const vault = useRef<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [version, setVersion] = useState(0);
+  /** The pin count the view last saw; its 0 → 1 change takes a baseline at once. */
+  const shownPins = useRef(0);
   const poller = useRef<MovesPoller | null>(null);
 
   useEffect(() => {
@@ -66,7 +69,7 @@ export function useGraphPins(): GraphPins | null {
       } catch {
         positions.current = new Map();
       }
-      poller.current?.pins(positions.current.size);
+      shownPins.current = positions.current.size;
       setLoaded(true);
       refreshMoves();
     });
@@ -99,8 +102,9 @@ export function useGraphPins(): GraphPins | null {
     save();
     // #h6pzsd34: polling stops with 0 pins, so the cursor could grow stale while
     // "Untitled" is renamed and recreated. Re-baseline when pins come back.
-    // A 0 → 1 pin change takes the moves baseline at once (queued if a request is in flight).
-    poller.current?.pins(positions.current.size);
+    const count = positions.current.size;
+    if (baselineAfterPin(shownPins.current, count)) poller.current?.baseline();
+    shownPins.current = count;
   };
 
   return useMemo(
