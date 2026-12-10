@@ -297,8 +297,10 @@ export function clearSyncOpen(): void {
 const env = (import.meta as unknown as { env?: Record<string, string | boolean | undefined> }).env;
 // e2e only (`?engine-test-api=1`): diagnostics on `globalThis`. They grant
 // nothing the app doesn't already have, but must not ship exposed.
+// VITE_GUMPLY_E2E is read as `import.meta.env.X` so Vite replaces it at build
+// time and a production build drops the hooks entirely (check-web-dist.mjs).
 const testApi =
-  env?.VITE_GUMPLY_E2E === "1" ||
+  (import.meta as unknown as { env: Record<string, string | undefined> }).env.VITE_GUMPLY_E2E === "1" ||
   ((env?.DEV === true || env?.DEV === "true" || env?.MODE === "test") && urlParams().get("engine-test-api") === "1");
 const singleton = new WorkerTransport({
   enabled: env?.VITE_GUMPLY_WORKER === "1",
