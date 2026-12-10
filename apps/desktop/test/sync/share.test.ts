@@ -351,6 +351,59 @@ describe("H1 sharing in the main process", () => {
     expect(await w.remoteB.listVaults!()).toEqual([]);
   });
 
+  it("H1-5r a read member accepts and its second device unwraps under self-trust", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    const lookup = await w.controllerA.lookup("b@example.test");
+    await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "read", codeConfirmed: true, qr: lookup.code.qr });
+    const listed = await w.controllerB.list();
+    const accepted = await w.controllerB.accept(listed[0]!.id, { codeConfirmed: true, qr: listed[0]!.code.qr });
+    expect(accepted.role).toBe("read");
+    const wrapped = (await w.remoteB.getWrapping!(w.vaultId, 1))!;
+    expect(Buffer.compare(Buffer.from(wrapped.slice(1, 33)), Buffer.from(w.pubB))).toBe(0);
+    const key = await unwrapVaultKey({ wrapped, recipient: w.pairB, trustedSenderPublicKey: w.pubB, vaultId: w.vaultId, epoch: 1 });
+    expect(Buffer.from(key).equals(Buffer.from(w.vaultKey))).toBe(true);
+  });
+
+  it("H1-7b-killed death after acceptInvite is repaired on the next start", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    const lookup = await w.controllerA.lookup("b@example.test");
+    await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit", codeConfirmed: true, qr: lookup.code.qr });
+    const listed = await w.controllerB.list();
+    const realAccept = w.remoteB.acceptInvite!;
+    w.remoteB.acceptInvite = async (...args: Parameters<NonNullable<Remote["acceptInvite"]>>) => {
+      await realAccept(...args);
+      throw new Error("killed");
+    };
+    await expect(w.controllerB.accept(listed[0]!.id, { codeConfirmed: true, qr: listed[0]!.code.qr })).rejects.toThrow(/killed/);
+    const before = (await w.remoteB.getWrapping!(w.vaultId, 1))!;
+    expect(Buffer.compare(Buffer.from(before.slice(1, 33)), Buffer.from(w.pubA))).toBe(0);
+    const restarted = new ShareController({ keys: w.keysB.store, account: w.pairB, accountId: ACCOUNT_B, remote: () => w.remoteB, syncDir: join(w.dir, "B", "appdata") });
+    await restarted.list();
+    const after = (await w.remoteB.getWrapping!(w.vaultId, 1))!;
+    expect(Buffer.compare(Buffer.from(after.slice(1, 33)), Buffer.from(w.pubB))).toBe(0);
+    const key = await unwrapVaultKey({ wrapped: after, recipient: w.pairB, trustedSenderPublicKey: w.pubB, vaultId: w.vaultId, epoch: 1 });
+    expect(Buffer.from(key).equals(Buffer.from(w.vaultKey))).toBe(true);
+  });
+
+  it("H1-8 a revoked invite drops the pending row on repair", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    const lookup = await w.controllerA.lookup("b@example.test");
+    const { inviteId } = await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit", codeConfirmed: true, qr: lookup.code.qr });
+    const listed = await w.controllerB.list();
+    const realAccept = w.remoteB.acceptInvite!;
+    w.remoteB.acceptInvite = async () => { throw new Error("offline"); };
+    await expect(w.controllerB.accept(listed[0]!.id, { codeConfirmed: true, qr: listed[0]!.code.qr })).rejects.toThrow(/offline/);
+    w.remoteB.acceptInvite = realAccept;
+    await w.controllerA.revoke(w.vaultId, inviteId);
+    const restarted = new ShareController({ keys: w.keysB.store, account: w.pairB, accountId: ACCOUNT_B, remote: () => w.remoteB, syncDir: join(w.dir, "B", "appdata") });
+    await restarted.repairPending();
+    const pending = await readFile(join(w.dir, "B", "appdata", "pending-share.json"), "utf8").catch(() => "[]");
+    expect(JSON.parse(pending)).toEqual([]);
+  });
+
   it("H1-5 a second device of the invitee needs no member-code step", { timeout: 60_000 }, async () => {
     const w = await world();
     await uploadFromA(w);

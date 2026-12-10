@@ -1100,6 +1100,55 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         expect(vault.body).toEqual({ id: vaultId, role: "read", keyEpoch: 1 });
       });
 
+      it("M1-5b an active read member may PUT its own wrapping; only the owner writes others", async () => {
+        const owner = await ownerDevice(env);
+        const vaultId = await createVault(owner.session);
+        const invited = await invite(owner.session, vaultId, env.secondAccount.accountId, "read");
+        const inviteId = invited.body!.inviteId as string;
+        void inviteId;
+        const b = await secondDevice();
+
+        // Pending: its own wrapping PUT is a 404 (not a member yet).
+        const pending = await call(env.baseUrl, `/api/vaults/${vaultId}/wrappings/1`, {
+          method: "PUT",
+          token: env.secondAccount.token,
+          session: b.session,
+          json: { blob: blob(9) },
+        });
+        expect(pending.status).toBe(404);
+        expect(pending.body?.error).toBe("vault_not_found");
+
+        await call(env.baseUrl, `/api/vaults/${vaultId}/wrappings/1/${env.secondAccount.accountId}`, {
+          method: "PUT",
+          token: env.token,
+          session: owner.session,
+          json: { blob: blob(10) },
+        });
+        await call(env.baseUrl, `/api/invites/${inviteId}/accept`, {
+          method: "POST",
+          token: env.secondAccount.token,
+          session: b.session,
+        });
+        await establishDevice(env.baseUrl, env.secondAccount.token, env.secondAccount.accountId, env.secondAccount.privateKey, b.deviceId, b.session);
+
+        // Active read member: own wrapping 200, another member's 403.
+        const own = await call(env.baseUrl, `/api/vaults/${vaultId}/wrappings/1`, {
+          method: "PUT",
+          token: env.secondAccount.token,
+          session: b.session,
+          json: { blob: blob(11) },
+        });
+        expect(own.status).toBe(200);
+        const other = await call(env.baseUrl, `/api/vaults/${vaultId}/wrappings/1/${env.accountId}`, {
+          method: "PUT",
+          token: env.secondAccount.token,
+          session: b.session,
+          json: { blob: blob(12) },
+        });
+        expect(other.status).toBe(403);
+        expect(other.body?.error).toBe("vault_role_required");
+      });
+
       it("M1-6 removal closes the socket, deletes wrappings and keeps old commits' author", async () => {
         const owner = await ownerDevice(env);
         const vaultId = await createVault(owner.session);

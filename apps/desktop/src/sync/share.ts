@@ -228,7 +228,7 @@ export class ShareController {
   }
 
   private async recordPending(vaultId: string, epochs: number[]): Promise<void> {
-    const rows = await this.readPending();
+    const rows = (await this.readPending()).filter((row) => row.vaultId !== vaultId);
     rows.push({ vaultId, epochs });
     await this.writePending(rows);
   }
@@ -250,20 +250,14 @@ export class ShareController {
     for (const row of rows) {
       const keys = await this.deps.keys.vaultKeysFor(row.vaultId);
       const remaining: number[] = [];
+      let dropped = false;
       for (const epoch of row.epochs) {
         const vaultKey = keys.get(epoch);
         if (!vaultKey) continue;
         let wrapped: Uint8Array | null;
         try {
           wrapped = await get.call(remote, row.vaultId, epoch);
-        } catch (error) {
-          const status = (error as { status?: unknown }).status;
-          if (status === 404 || status === 403) {
-            // Not a member (the accept never happened): drop this row.
-            wrapped = null;
-            remaining.length = 0;
-            break;
-          }
+        } catch {
           remaining.push(epoch);
           continue;
         }
@@ -273,11 +267,19 @@ export class ShareController {
         try {
           const self = await wrapVaultKey({ vaultKey, sender: this.deps.account, recipientPublicKey: own, vaultId: row.vaultId, epoch });
           await put.call(remote, row.vaultId, epoch, self);
-        } catch {
+        } catch (error) {
+          // 404 on the PUT means the vault is not ours (revoked/never accepted):
+          // drop the row. 403 is kept (a transient/role problem, not a drop).
+          const status = (error as { status?: unknown }).status;
+          if (status === 404) {
+            remaining.length = 0;
+            dropped = true;
+            break;
+          }
           remaining.push(epoch);
         }
       }
-      if (remaining.length > 0) kept.push({ vaultId: row.vaultId, epochs: remaining });
+      if (!dropped && remaining.length > 0) kept.push({ vaultId: row.vaultId, epochs: remaining });
     }
     await this.writePending(kept);
   }

@@ -1569,7 +1569,9 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
       }
       if (method === "PUT") {
         const deviceId = sessionDevice(state, req, accountId);
-        requireRole(state, vaultId, accountId, "edit");
+        // Any ACTIVE member may write its own wrapping, whatever its role
+        // (a read member still re-wraps an epoch to itself). Pending gets 404.
+        if (memberStateOf(state, vaultId, accountId) !== "active") throw new ApiError(404, "vault_not_found");
         if (!isEstablished(state, accountId, deviceId)) throw new ApiError(403, "device_not_established");
         const body = await readJson(req);
         state.wrappings.set(`${vaultId}:${epoch}:${accountId}`, base64Bytes(body.blob, 1, 4096, "wrapping"));
