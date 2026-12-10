@@ -44,6 +44,8 @@ import { UPDATE_PUBLIC_KEYS } from "./update-keys.js";
 import { HttpStatusError, installerName, makeVerifier, publicKeyEntry, readCapped, SIGNED_FILE_TIMEOUT_MS } from "./update-signature.js";
 import { SyncAuth } from "./sync-auth.js";
 import { installSyncBridge, publishSyncState } from "./sync-bridge.js";
+import { installVaultBridge } from "./vault-bridge.js";
+import { reorderRecentVaults, vaultRailName, vaultRailStatus, type VaultRailEntry } from "./vault-rail.js";
 import { SafeStorageTokenStore } from "./sync-token-store.js";
 import { SyncKeysStore } from "./sync/keys-store.js";
 import { SyncSetup } from "./sync/setup.js";
@@ -165,6 +167,7 @@ const appUserData = app.getPath("userData");
  */
 // The first user argument: after the executable when packaged, after the app folder in development.
 const mcpMode = mcpModeArgs(process.argv, app.isPackaged ? 1 : 2);
+
 // GUMPLY_MCP_TRACE=<file>: the --mcp support trace (docs/mcp.md), a no-op when unset.
 const trace = mcpTracer(process.env.GUMPLY_MCP_TRACE, appendFileSync);
 if (mcpMode && process.env.GUMPLY_MCP_TRACE) {
@@ -361,6 +364,7 @@ onUiStateChange((change) => {
     buildMenu();
     applySpellcheckLanguages();
   }
+  if (change.set?.["gumply:vault-rail"] !== undefined || change.remove?.includes("gumply:vault-rail")) buildMenu();
 });
 
 /**
@@ -427,6 +431,8 @@ async function chooseFirstVault(): Promise<string | null> {
 
 async function openVault(path: string): Promise<void> {
   const target = resolve(path);
+  // Opening the vault that is already open is a no-op, not a flush/close/reload.
+  if (vaultPath !== null && target === vaultPath) return;
   if (!isDirectory(target)) {
     await dialog.showMessageBox({ type: "warning", message: tr("vault.missing"), detail: target });
     persist(withoutRecentVault(settings, target));
@@ -491,6 +497,7 @@ async function openVault(path: string): Promise<void> {
   logLine(`server listening on 127.0.0.1:${new URL(server.url).port}`);
   persist(withOpenedVault(settings, target));
   buildMenu();
+  broadcastVaultRail();
 
   themeForFirstPaint();
   // A vault switch keeps only the main window, on the new vault (other windows showed the old one).
@@ -926,6 +933,115 @@ async function closeSyncHost(): Promise<void> {
   if (binding) await host.close(binding).catch(() => undefined);
 }
 
+/** #5iyfksze: the vault rail's entries, with the last sync state per binding. */
+async function vaultRailEntries(): Promise<VaultRailEntry[]> {
+  const entries: VaultRailEntry[] = [];
+  const host = syncHost;
+  for (const path of settings.recentVaults) {
+    let status: ReturnType<typeof vaultRailStatus> = "off";
+    if (host) {
+      // The sync bindings are keyed by realpath (the W2b turn-off key); a symlinked vault must still show its dot.
+      let folder = resolve(path);
+      try {
+        folder = realpathSync(folder);
+      } catch {
+        // A missing folder keeps its spelled path.
+      }
+      const binding = await host.bindingFor(folder).catch(() => undefined);
+      if (binding) status = vaultRailStatus(host.state(binding.vaultId)?.state, true);
+    }
+    entries.push({ path, name: vaultRailName(path), current: vaultPath !== null && resolve(path) === vaultPath, status });
+  }
+  return entries;
+}
+
+async function vaultRailPayload(): Promise<{ vaults: VaultRailEntry[] }> {
+  return { vaults: await vaultRailEntries() };
+}
+
+let vaultRailBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
+let lastVaultRailPayload = "";
+
+/** Sync progress events arrive often: coalesce the rail recount and skip an unchanged payload. */
+function scheduleVaultRailBroadcast(): void {
+  if (vaultRailBroadcastTimer !== null) return;
+  vaultRailBroadcastTimer = setTimeout(() => {
+    vaultRailBroadcastTimer = null;
+    broadcastVaultRail();
+  }, 500);
+  vaultRailBroadcastTimer.unref?.();
+}
+
+/** Tell every window on the app origin that the rail changed. */
+function broadcastVaultRail(): void {
+  void vaultRailPayload().then(
+    (payload) => {
+      const json = JSON.stringify(payload.vaults);
+      if (json === lastVaultRailPayload) return;
+      lastVaultRailPayload = json;
+      const origin = server ? new URL(server.url).origin : null;
+      for (const win of liveWindows()) {
+        if (win.isDestroyed()) continue;
+        try {
+          if (origin && new URL(win.webContents.getURL()).origin === origin) win.webContents.send("gumply-vaults:changed", payload);
+        } catch {
+          // A destroyed or about:blank frame gets nothing.
+        }
+      }
+    },
+    () => undefined,
+  );
+}
+
+function knownVault(path: string): string {
+  const wanted = resolve(path);
+  const found = settings.recentVaults.find((item) => resolve(item) === wanted);
+  if (!found) throw Object.assign(new Error("unknown_vault"), { code: "unknown_vault" });
+  return found;
+}
+
+/** #5iyfksze: the renderer's fixed rail channel; the window never sees a vault path it may not open. */
+function setUpVaultBridge(): void {
+  installVaultBridge({
+    appOrigin: () => (server ? new URL(server.url).origin : null),
+    log: (code) => logLine(code),
+    handlers: {
+      "vault.list": () => vaultRailPayload(),
+      "vault.switch": async (args) => {
+        await openVault(knownVault(String(args.path)));
+        return vaultRailPayload();
+      },
+      "vault.openDialog": async () => {
+        await openVaultFromMenu("open");
+        return vaultRailPayload();
+      },
+      "vault.createDialog": async () => {
+        await openVaultFromMenu("create");
+        return vaultRailPayload();
+      },
+      "vault.showInFolder": (args) => {
+        shell.showItemInFolder(knownVault(String(args.path)));
+        return { shown: true };
+      },
+      "vault.remove": (args) => {
+        persist(withoutRecentVault(settings, knownVault(String(args.path))));
+        buildMenu();
+        broadcastVaultRail();
+        return vaultRailPayload();
+      },
+      "vault.reorder": (args) => {
+        const paths = settings.recentVaults.map((item) => item);
+        const next = reorderRecentVaults(paths, (args.paths as string[]).map((item) => knownVault(item)));
+        // From the first drag on, the order is the user's: opening a vault no longer reorders it.
+        persist({ ...settings, recentVaults: next, railOrderPinned: true });
+        buildMenu();
+        broadcastVaultRail();
+        return vaultRailPayload();
+      },
+    },
+  });
+}
+
 /** C5: the dev-only sync bridge. Handlers are filled by C5/C3; the core is always safe. */
 function setUpSyncBridge(): void {
   if (!syncEnabled || !desktopSync) return;
@@ -936,6 +1052,7 @@ function setUpSyncBridge(): void {
     try {
       if (origin && new URL(mainWindow.webContents.getURL()).origin === origin) {
         publishSyncState(mainWindow, state);
+        scheduleVaultRailBroadcast();
       }
     } catch {
       // A destroyed or about:blank frame gets nothing.
@@ -1057,7 +1174,10 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
       webSecurity: true,
       spellcheck: true,
       devTools: isDev,
-      ...(syncEnabled ? { preload: join(here, "preload-sync.cjs") } : {}),
+      // The rail needs main-process vaults; the sync bridge rides the same
+      // preload only when sync is configured (a launch argument gates it).
+      preload: join(here, "preload-desktop.cjs"),
+      ...(syncEnabled ? { additionalArguments: ["--gumply-sync-bridge"] } : {}),
     },
   });
   windows.add(window);
@@ -1522,7 +1642,7 @@ async function printToPdf(htmlPath: string, name: string, scratchDir: string): P
 }
 
 /** #snuin2ja: the web app's command ids (lib/commands.ts), so the menu and Cmd+K run the same action. */
-function sendCommand(command: "new.page" | "new.board" | "view.search" | "page.import-notion" | "page.export-pdf"): void {
+function sendCommand(command: "new.page" | "new.board" | "view.search" | "view.vault-rail" | "page.import-notion" | "page.export-pdf"): void {
   // N8: the menu acts on the window in front.
   const target = activeWindow();
   if (!target) return;
@@ -1604,6 +1724,13 @@ function buildMenu(): void {
       label: tr("menu.view"),
       submenu: [
         { id: "search", label: tr("menu.search"), accelerator: "CmdOrCtrl+K", click: () => sendCommand("view.search") },
+        {
+          id: "vault-rail",
+          label: tr("menu.vaultRail"),
+          type: "checkbox",
+          checked: settings.uiState["gumply:vault-rail"] !== "closed",
+          click: () => sendCommand("view.vault-rail"),
+        },
         { type: "separator" },
         { role: "resetZoom", label: tr("menu.resetZoom") },
         { role: "zoomIn", label: tr("menu.zoomIn") },
@@ -2021,6 +2148,7 @@ if (mcpMode) {
     settings = loadSettings(app.getPath("userData"));
     setUpSyncAuth();
     setUpSyncBridge();
+    setUpVaultBridge();
     buildMenu();
     // Before the vault opens, so its server serves /api/desktop/updates.
     await setUpUpdates().catch((error: unknown) => console.error("[gumply] updates unavailable:", error));

@@ -1301,7 +1301,8 @@
       "licences": "Open-Source Licences",
       "checkUpdates": "Check for Updates…",
       "newWindow": "New Window",
-      "openLogs": "Open Logs Folder"
+      "openLogs": "Open Logs Folder",
+      "vaultRail": "Vault Rail"
     },
     "about": {
       "detail": "Notes as plain Markdown, with links, a graph and whiteboards."
@@ -2393,7 +2394,9 @@
       "tags": "Show tags",
       "sidebar": "Toggle sidebar",
       "search": "Search pages",
-      "gallery": "Open gallery"
+      "gallery": "Open gallery",
+      "vaultRail": "Vault rail",
+      "switchVault": "Switch to vault: {{name}}"
     },
     "settings": {
       "themeSystem": "Theme: system",
@@ -2445,5 +2448,28 @@
     "linked": "Device added.",
     "cancel": "Cancel",
     "close": "Close"
+  },
+  "vaultRail": {
+    "label": "Vaults",
+    "status": {
+      "synced": "Synced",
+      "syncing": "Syncing",
+      "attention": "Needs attention",
+      "off": "Not synced"
+    },
+    "add": "Add a vault",
+    "open": "Open vault…",
+    "create": "Create vault…",
+    "showInFolder": "Show in folder",
+    "remove": "Remove from list",
+    "hide": "Hide vault rail",
+    "failed": "Couldn't switch vaults.",
+    "errors": {
+      "unknownVault": "That vault is no longer in the list.",
+      "refused": "The app refused that request.",
+      "badCommand": "That action is not available.",
+      "unavailable": "Vault switching is not available.",
+      "failed": "Couldn't switch vaults."
+    }
   }
 }
