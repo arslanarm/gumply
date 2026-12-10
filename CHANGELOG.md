@@ -2,6 +2,30 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.1.0-rc.5: easier first setup, names in shared History, safer vault switching (2026-12-10)
+
+The fifth test version of Gumply 1.1.
+
+**New**
+- **People's names in a shared vault.** History, the "came back" notes and the review before a large sync now show "<device> (<person>)" for changes made by someone else. Your own devices keep their plain names.
+- **Removing someone from a shared vault now changes the vault's key.** Changes made after the removal can't be read with the old key. If the change can't be made right away (for example offline), Gumply retries by itself and doesn't lose track of it.
+
+**Fixed**
+- **"Set up this device" works after "Add a device…" was pressed first.** Before, setup failed every time with "Something went wrong". It now finishes the setup, or tells you plainly that this account is already set up on another computer.
+- **Gumply Sync no longer asks you to set up again when your sign-in needs refreshing.** If Gumply Sync can't be reached, the Sync dialog says so and retries by itself, and **Retry** works at once. If the sign-in really needs renewing, you get a **Sign in again** button. Your device and vault stay as they are. **Sign out** is now always available while you're signed in.
+- **Starting sign-in twice** no longer shows an error from the first, abandoned browser tab.
+- **Switching vaults is safer.** Switches no longer overlap. If a vault can't be opened (or opening takes over a minute), Gumply goes back to the vault you had open and tells you why. The vault rail shows "Opening…" instead of ignoring clicks.
+- Failed sync steps are now written to the log, so problems can be diagnosed.
+
+**Behind the scenes**
+- The browser version of Gumply (export and import of vaults, hosting files) is in the code; it isn't online yet.
+
+**Updating**
+- Test versions are offered only to test-version installs. Your notes and settings don't change.
+
+**Quality**
+- Typecheck clean; 4,024 unit tests and 70 desktop tests pass, including a two-account sharing test, and the end-to-end suite passes.
+
 ## 1.1.0-rc.4: sharing a synced vault with another person (2026-12-10)
 
 The fourth test version of Gumply 1.1.
