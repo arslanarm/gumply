@@ -759,7 +759,11 @@ export class VaultSync {
       }
       const brakeRound: BrakeRound = {
         intent: roundIntent.kind,
-        commits: pulled.commits.map((commit) => ({ intent: commit.intent.kind, author: { deviceName: formatDevice(commit.author.account, commit.author.deviceName) }, changes: commit.changes })),
+        commits: pulled.commits.map((commit) => ({
+          intent: commit.intent.kind,
+          author: { deviceName: formatDevice(commit.author.account, commit.author.deviceName) },
+          changes: commit.changes.map((change) => ({ ...change, device: formatDevice(commit.author.account, commit.author.deviceName) })),
+        })),
         localFileIds: [...localById.keys()],
         outgoing: brakeOutgoing,
         syncedFiles: Math.max(manifest.files.size, scanned.length),

@@ -16,12 +16,12 @@ describe("A1: member display names cache", () => {
           { accountId: "c", role: "read" as const, state: "active" as const, email: null },
         ],
       } as unknown as Remote;
-      const names = await refreshMemberNames(dir, remote, "v");
+      const names = await refreshMemberNames(dir, "v", remote);
       expect(names.get("a")).toBe("a@example.test");
       expect(names.get("b")).toBe("b@example.test");
       expect(names.get("c")).toBe("c");
-      expect((await loadMemberNames(dir)).get("b")).toBe("b@example.test");
-      const raw = await readFile(join(dir, "member-names.json"), "utf8");
+      expect((await loadMemberNames(dir, "v")).get("b")).toBe("b@example.test");
+      const raw = await readFile(join(dir, "member-names", "v.json"), "utf8");
       expect(raw).not.toMatch(/vaultKey|wrapping|privateKey|pkcs8/i);
     } finally {
       await rm(dir, { recursive: true, force: true });

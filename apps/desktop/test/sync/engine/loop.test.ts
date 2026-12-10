@@ -1190,7 +1190,7 @@ describe("§8.1 one incoming brake per split round", () => {
   it("S-1 a 3-part delete round gives B one brake with the full count", { timeout: 120_000 }, async () => {
     const files = manyPages(60);
     const a = await device("A", files);
-    const b = await device("B");
+    const b = await device("B", {}, undefined, { author: { account: "account-b", device: deviceId, deviceName: "B" } });
     await a.sync.run();
     await b.sync.run();
     const before = await headSeq("B");
@@ -1208,7 +1208,8 @@ describe("§8.1 one incoming brake per split round", () => {
     });
     const aRun = aSync.continuePending();
     await firstPart.promise;
-    const waiting = await b.sync.run();
+    const bNamed = b.restart({ personNameFor: (account: string) => account === accountId ? "a@example.test" : undefined });
+    const waiting = await bNamed.run();
     expect(waiting.waiting).toBeDefined();
     expect(waiting.waiting?.n).toBe(3);
     expect(waiting.pending).toBeUndefined();
@@ -1218,10 +1219,12 @@ describe("§8.1 one incoming brake per split round", () => {
     release.resolve();
     await aRun;
 
-    const braked = await b.sync.run();
+    const braked = await bNamed.run();
     expect((braked.pending as { items: unknown[] } | undefined)?.items).toHaveLength(60);
+    const brakeItems = (braked.pending as { items?: Array<{ device: string }> } | undefined)?.items ?? [];
+    expect(brakeItems[0]?.device).toBe("A (a@example.test)");
     expect(braked.waiting).toBeUndefined();
-    await b.sync.continuePending();
+    await bNamed.continuePending();
     expect(await trashCount(b.root)).toBe(60);
   });
 
@@ -1533,8 +1536,35 @@ describe("A1: people's names in History", () => {
 
     await writeFile(join(b.root, "Plan.md"), "three\n");
     await b.sync.run();
-    await a.restart({}).run();
+    await a.restart({ personNameFor: (account: string) => account === "account-x" ? "x@example.test" : undefined }).run();
     const unknown = await readHistory(historyDir(a.root, "Plan"));
     expect(unknown.entries.some((entry) => entry.client === "B")).toBe(true);
+  });
+
+  it("keeps your own other device's name bare even when your email is known", { timeout: 60_000 }, async () => {
+    const a = await device("A", { "Plan.md": "one\n" });
+    const other = await device("A2", {});
+    await a.sync.run();
+    await other.sync.run();
+    await writeFile(join(other.root, "Plan.md"), "two\n");
+    await other.sync.run();
+    await a.restart({ personNameFor: (account: string) => account === accountId ? "a@example.test" : undefined }).run();
+    const { entries } = await readHistory(historyDir(a.root, "Plan"));
+    expect(entries.some((entry) => entry.client === "A2")).toBe(true);
+    expect(entries.some((entry) => entry.client === "A2 (a@example.test)")).toBe(false);
+  });
+
+  it("names the person on a came-back note", { timeout: 60_000 }, async () => {
+    const a = await device("A", { "Plan.md": "base\n" });
+    const b = await device("B", { "Plan.md": "base\n" }, undefined, { author: { account: "account-b", device: "device-b", deviceName: "B" } });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(b.root, "Plan.md"), "edited on B\n");
+    await rm(join(a.root, "Plan.md"));
+    await a.sync.run();
+    await b.sync.run();
+    const out = await a.restart({ personNameFor: (account: string) => account === "account-b" ? "b@example.test" : undefined }).run();
+    const note = out.notes.find((item) => item.kind === "came-back");
+    expect(note?.device).toBe("B (b@example.test)");
   });
 });

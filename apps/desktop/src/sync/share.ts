@@ -10,6 +10,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { SyncKeysStore } from "./keys-store.js";
 import { loadMembers, recordMember, type VerifiedMember } from "./members-store.js";
+import { cacheMemberNames } from "./member-names.js";
 
 export interface ShareDeps {
   keys: SyncKeysStore;
@@ -197,6 +198,13 @@ export class ShareController {
   }
 
   async members(vaultId: string): Promise<MemberView[]> {
+    const members = await this.fetchMembers(vaultId);
+    // A1: cache display names for History and notes; names only, never keys.
+    await cacheMemberNames(this.deps.syncDir, vaultId, members).catch(() => undefined);
+    return members;
+  }
+
+  private async fetchMembers(vaultId: string): Promise<MemberView[]> {
     await this.retryPendingRotations().catch(() => undefined);
     const rows = await requireMethod(this.remote().listMembers, "listMembers").call(this.remote(), vaultId);
     const pending = (await this.readRotations()).some((row) => row.vaultId === vaultId);
