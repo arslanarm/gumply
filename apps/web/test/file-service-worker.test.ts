@@ -11,7 +11,10 @@ import {
 function replyFor(data: unknown, fetchImpl: (url: string, init?: RequestInit) => Promise<Response>): Promise<Record<string, unknown>> {
   const channel = new MessageChannel();
   const received = new Promise<Record<string, unknown>>((resolve) => {
-    channel.port1.onmessage = (event) => resolve(event.data as Record<string, unknown>);
+    channel.port1.onmessage = (event) => {
+      resolve(event.data as Record<string, unknown>);
+      channel.port1.close();
+    };
   });
   void answerFileRequest({ data, ports: [channel.port2] } as unknown as MessageEvent, fetchImpl);
   return received;
@@ -53,7 +56,10 @@ describe("file Service Worker bridge", () => {
     refuseFileServiceWorkerRequests();
     const channel = new MessageChannel();
     const reply = new Promise<Record<string, unknown>>((resolve) => {
-      channel.port1.onmessage = (event) => resolve(event.data as Record<string, unknown>);
+      channel.port1.onmessage = (event) => {
+        resolve(event.data as Record<string, unknown>);
+        channel.port1.close();
+      };
     });
     listeners[0]!({ data: { type: "gumply-file-request", url: "http://app/api/files/a.svg", method: "GET" }, ports: [channel.port2] } as unknown as MessageEvent);
     expect((await reply).ok).toBe(false);
