@@ -266,6 +266,27 @@ describe("L-E3 edge cases", () => {
     destroy();
   });
 
+  it("rejects a parse/serialize result that differs from the merged body", () => {
+    const base = "One.\n\nTwo.";
+    const doc = ydoc(base);
+    const { opts, destroy } = options();
+    const before = serialize(doc);
+    let calls = 0;
+    const real = opts.serializeYDoc;
+    const result = mapLiveEdit(doc, base, base, "One changed.\n\nTwo.", {
+      ...opts,
+      serialize: () => "different",
+      serializeYDoc: (target) => {
+        calls += 1;
+        return calls === 1 ? real(target) : "different";
+      },
+    });
+    expect(result.mapped).toBe(false);
+    expect(serialize(doc)).toBe(before);
+    doc.destroy();
+    destroy();
+  });
+
   it("refuses a stale current snapshot instead of erasing newer live typing", () => {
     const doc = ydoc("Live newer.");
     const { opts, destroy } = options();

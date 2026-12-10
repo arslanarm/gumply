@@ -64,6 +64,15 @@ export function mapLiveEdit(doc: Y.Doc, base: string, current: string, other: st
     // body edit and returns the merged frontmatter for main to write.
     return { mapped: true, merged: currentNote.content, frontmatter: mergedNote.frontmatter };
   }
+  if (!currentNote.frontmatter.title && Object.keys(currentNote.frontmatter).length === 0
+    && Object.keys(parseFrontmatter(base).frontmatter).length > 0) {
+    // A body-only `current` cannot describe a page that has frontmatter.
+    return { mapped: false };
+  }
+  if (mergedNote.content.trimEnd() === currentNote.content.trimEnd()) {
+    // No body change: do not broadcast an update or schedule autosave.
+    return { mapped: true, merged: currentNote.content };
+  }
 
   let pmDoc: PMNode;
   try {
