@@ -37,6 +37,7 @@ export function serverProxy(env: NodeJS.ProcessEnv = process.env): Record<string
     "/__sync-test": {
       target: env.GUMPLY_SYNC_TEST_URL ?? "http://127.0.0.1:19857",
       changeOrigin: true,
+      ws: true,
       rewrite: (path: string) => path.replace(/^\/__sync-test/, ""),
     },
     // B8 e2e: a test OIDC issuer, same-origin through this proxy so the

@@ -46,6 +46,16 @@ export class WorkerAuth {
     return (await this.client.me()).accountId;
   }
 
+  /** B10c: a fresh single-use WebSocket ticket. */
+  async wsTicket(): Promise<string> {
+    return (await this.client.wsTicket()).ticket;
+  }
+
+  /** B10c: 4401 — refresh the device session before minting a new ticket. */
+  async refreshDeviceSession(): Promise<void> {
+    await this.getDeviceSession(true);
+  }
+
   async material(): Promise<BrowserKeyMaterial | null> {
     return this.keys.load();
   }
