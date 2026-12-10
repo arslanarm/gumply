@@ -2,7 +2,7 @@
  * Turning sync on (`spec/sync-manifest` §10, §9): bindings, the first-device
  * upload and linking an existing folder. Engine-only; the UI calls these.
  */
-import { randomBytes } from "./platform-crypto.js";
+import { createHash, randomBytes } from "./platform-crypto.js";
 import { mkdir, open, readFile, rename, unlink, writeFile } from "./platform-fs.js";
 import { dirname, join, resolve } from "./platform-path.js";
 import {
@@ -461,7 +461,7 @@ async function putChange(
   bytes: Uint8Array,
   base: string | null,
 ): Promise<Extract<Change, { op: "put" }>> {
-  const hash = (await import("node:crypto")).createHash("sha256").update(bytes).digest("hex");
+  const hash = createHash("sha256").update(bytes).digest("hex");
   return {
     op: "put",
     fileId,

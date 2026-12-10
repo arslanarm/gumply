@@ -98,4 +98,38 @@ export function randomUUID(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}-${uuidCounter}`;
 }
 
-export default { createHash, randomUUID };
+function concat(parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((sum, part) => sum + part.length, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
+/**
+ * `createHmac("sha256", key)` for the sync engine's streaming blob-id path
+ * (sync-crypto imports it). Buffers the message; the browser engine uses its own
+ * incremental HMAC, so this exists only so the bundle resolves without node:.
+ */
+export function createHmac(_algorithm: string, key: Uint8Array) {
+  const chunks: Uint8Array[] = [];
+  return {
+    update(data: string | Uint8Array) {
+      chunks.push(typeof data === "string" ? new TextEncoder().encode(data) : data);
+      return this;
+    },
+    digest(): Uint8Array {
+      const block = new Uint8Array(64);
+      block.set(key.length > 64 ? sha256(key) : key);
+      const ipad = block.map((byte) => byte ^ 0x36);
+      const opad = block.map((byte) => byte ^ 0x5c);
+      const inner = sha256(concat([ipad, ...chunks]));
+      return sha256(concat([opad, inner]));
+    },
+  };
+}
+
+export default { createHash, createHmac, randomUUID };

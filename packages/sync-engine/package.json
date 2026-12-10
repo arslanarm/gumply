@@ -16,6 +16,14 @@
     "./*": {
       "types": "./src/*.ts",
       "default": "./src/*.ts"
+    },
+    "./core": {
+      "types": "./src/core.ts",
+      "default": "./src/core.ts"
+    },
+    "./browser": {
+      "types": "./src/browser.ts",
+      "default": "./src/browser.ts"
     }
   },
   "scripts": {
@@ -23,6 +31,7 @@
   },
   "dependencies": {
     "@gumply/core": "*",
-    "@gumply/sync-crypto": "*"
+    "@gumply/sync-crypto": "*",
+    "fflate": "^0.8.3"
   }
 }

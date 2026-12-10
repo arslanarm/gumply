@@ -4,7 +4,7 @@
  * in the binding directory; no sync state goes into the vault.
  */
 import { createHash, randomBytes } from "./platform-crypto.js";
-import { mkdir, open, readdir, readFile, rename, rm, stat, unlink, writeFile } from "./platform-fs.js";
+import { createReadStream, mkdir, open, readdir, readFile, rename, rm, stat, unlink, writeFile } from "./platform-fs.js";
 import { dirname, join } from "./platform-path.js";
 import {
   CONTAINER_VERSION,
@@ -1238,7 +1238,6 @@ async function putChange(params: LoopParams, file: ScannedFile, fileId: string, 
   if (file.bytes) {
     blobId = await computeBlobId(params.vaultKey, params.vaultId, file.bytes);
   } else {
-    const { createReadStream } = await import("node:fs");
     const hasher = await platform().blobIdHasher(params.vaultKey, params.vaultId);
     for await (const chunk of createReadStream(join(params.root, file.path))) hasher.update(chunk as Uint8Array);
     blobId = hasher.digest();
