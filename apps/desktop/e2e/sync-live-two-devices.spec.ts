@@ -305,7 +305,7 @@ test("L-E2E: two desktop instances edit one live page at once", async () => {
   await a.window.evaluate(async (id) => {
     await fetch(`/api/pages/${encodeURIComponent(id)}`, {
       method: "PUT", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ content: "Alpha paragraph.\n\nMiddle paragraph stays.\n\nGamma paragraph.\n" }),
+      body: JSON.stringify({ content: "Alpha paragraph.\n\nMiddle paragraph stays.\n\nGamma paragraph.\n\n*    sentinel list item\n" }),
     });
   }, liveId);
   await a.window.waitForTimeout(1500);
@@ -372,4 +372,6 @@ test("L-E2E: two desktop instances edit one live page at once", async () => {
   expect(fileA).toContain("Edit-B");
   expect(fileA).toContain("Middle paragraph stays.");
   expect(fileA).toContain("Gamma paragraph.");
+  // Untouched block sources stay byte-identical (E1 source carry).
+  expect(fileA).toContain("*    sentinel list item");
 });
