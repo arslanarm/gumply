@@ -392,4 +392,34 @@ test.describe("B10a: synced vaults in the browser", () => {
       await server.close();
     }
   });
-});
+
+  test("B10c: a desktop edit reaches the open tab through the WebSocket within 5 s", async ({ browser }) => {
+    const { server, issuer, context, page } = await start(browser);
+    let desktop: Desktop | null = null;
+    try {
+      const words = await signInAndSetUp(page);
+      desktop = await createDesktopA(await browserMaterial(page), words);
+      await openServerVault(page, desktop.vaultId);
+      const opened = await waitForPage(page, "hello B10");
+      await writeFile(join(desktop.root, "note.md"), `${await readFile(join(desktop.root, "note.md"), "utf8")}socket edit\n`);
+      await new VaultSync(desktop.params).run();
+      // No poll (30 s) and no focus event: only the Worker socket can deliver this.
+      await expect
+        .poll(
+          () =>
+            page.evaluate(async (id) => {
+              const hook = (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch!;
+              const response = await hook(`/api/pages/${encodeURIComponent(id)}`);
+              return ((await response.json()) as { content: string }).content;
+            }, opened.id),
+          { timeout: 5_000, intervals: [200] },
+        )
+        .toContain("socket edit");
+    } finally {
+      await desktop?.close();
+      await context.close();
+      await issuer.close();
+      await server.close();
+    }
+  });
+})

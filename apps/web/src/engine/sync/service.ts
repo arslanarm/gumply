@@ -24,6 +24,7 @@ import type { EngineVaultStore } from "@gumply/sync-engine/vault-port";
 import type { CommitPlaintext } from "@gumply/sync-engine/types";
 import { vaultKeysFor, type BrowserKeyMaterial } from "../../lib/browser-keys.js";
 import { WorkerAuth, type WorkerAuthConfig } from "./worker-auth.js";
+import { SyncSocketTrigger } from "./trigger.js";
 
 export const ROOT = "/vault";
 export const SYNC_DIR = "/vault/.gumply/sync";
@@ -67,6 +68,8 @@ export interface SyncAuth {
   updateMaterial(change: (latest: BrowserKeyMaterial) => BrowserKeyMaterial): Promise<BrowserKeyMaterial>;
   getAccessToken(): Promise<string | null>;
   deviceSession(force?: boolean): Promise<string>;
+  wsTicket?(): Promise<string>;
+  refreshDeviceSession?(): Promise<void>;
 }
 
 export interface BrowserSyncDeps {
@@ -94,6 +97,7 @@ export class BrowserSyncService {
   private closed = false;
   private visible = true;
   private lastState: BrowserSyncState["state"] | undefined;
+  private socketTrigger: SyncSocketTrigger | null = null;
 
   constructor(
     private readonly deps: BrowserSyncDeps,
@@ -103,6 +107,8 @@ export class BrowserSyncService {
   }
 
   async start(): Promise<void> {
+    this.socketTrigger?.stop();
+    this.socketTrigger = null;
     this.closed = false;
     let phase: BrowserAccountState["phase"] = "needs-setup";
     if (this.config.sharedComputer) {
@@ -138,8 +144,11 @@ export class BrowserSyncService {
         await this.runRound();
         // Interim trigger (ruling on #b9rqk2uh): poll every 30 s while the tab
         // is visible, plus focus/visibility changes and local edits.
+        this.socketTrigger = this.createSocketTrigger();
+        this.socketTrigger.start();
+        // Fallback only while the socket is down (B10c).
         this.timer ??= setInterval(() => {
-          if (this.visible) void this.runRound();
+          if (this.visible && !this.socketTrigger?.connected) void this.runRound();
         }, 30_000);
       }
     } catch (error) {
@@ -153,6 +162,8 @@ export class BrowserSyncService {
 
   stop(): void {
     this.closed = true;
+    this.socketTrigger?.stop();
+    this.socketTrigger = null;
     if (this.timer) clearInterval(this.timer);
     if (this.debounce) clearTimeout(this.debounce);
     if (this.retryTimer) clearTimeout(this.retryTimer);
@@ -182,6 +193,28 @@ export class BrowserSyncService {
       baseUrl: () => this.config.apiUrl,
       getAccessToken: () => this.auth.getAccessToken(),
       getDeviceSession: (force) => this.auth.deviceSession(force),
+    });
+  }
+
+  private createSocketTrigger(): SyncSocketTrigger {
+    return new SyncSocketTrigger({
+      apiUrl: this.config.apiUrl,
+      vaultId: this.binding?.vaultId ?? "",
+      getTicket: async () => {
+        if (!this.auth.wsTicket) throw new Error("tickets_unavailable");
+        return this.auth.wsTicket();
+      },
+      onReauth: async () => {
+        // 4401: the device session is gone; refresh it (and the sign-in) first.
+        await this.auth.refreshDeviceSession?.();
+      },
+      onEvent: (event) => {
+        const name = (event as { event?: unknown }).event;
+        if (name === "vault.updated" || name === "vault.members") void this.runRound();
+      },
+      onConnection: (connected) => {
+        if (connected) void this.runRound();
+      },
     });
   }
 
