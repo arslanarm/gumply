@@ -45,7 +45,9 @@ self.addEventListener("fetch", (event) => {
 async function serveExport(event, url) {
   const id = url.pathname.slice(EXPORT_PREFIX.length);
   const port = exportPorts.get(id);
-  if (!port) return fetch(event.request);
+  // No registered port: answer 204 so the navigation is cancelled and the app
+  // stays on its page (a 404/SPA fallback would unload it).
+  if (!port) return new Response(null, { status: 204 });
   exportPorts.delete(id);
   const name = (url.searchParams.get("name") || "vault.zip").replace(/["\\]/g, "");
   const stream = new ReadableStream({
@@ -64,13 +66,22 @@ async function serveExport(event, url) {
             controller.error(new Error(String(data.error)));
           }
         } else if (data.chunk) {
+          if (closed) return;
           try {
             controller.enqueue(new Uint8Array(data.chunk));
           } catch {
-            // the download was cancelled
+            // the consumer cancelled; tell the page below via cancel()
           }
         }
       };
+    },
+    // Credit-based flow: one `pull` per chunk the stream can take, so the page
+    // never runs ahead of the download (the ZIP never queues whole).
+    pull() {
+      port.postMessage({ pull: true });
+    },
+    cancel() {
+      port.postMessage({ cancelled: true });
     },
   });
   return new Response(stream, {

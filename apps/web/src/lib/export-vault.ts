@@ -9,11 +9,18 @@
  */
 import { isExportablePath, streamZip, type ExportFileRef } from "./export-zip.js";
 import { recordExport } from "./export-reminder.js";
-import { canStreamExportDownload, streamExportDownload } from "../api/file-service-worker.js";
+import { canStreamExportDownload, ExportCancelledError, streamExportDownload } from "../api/file-service-worker.js";
 
 /** fflate has no ZIP64: refuse beyond the plain-zip limits up front. */
 export const MAX_ZIP_ENTRIES = 65535;
 export const MAX_ZIP_BYTES = 0xffffffff;
+/** Above this, the no-Service-Worker Blob fallback warns (lead's 200 MB line). */
+export const NO_STREAM_WARNING_BYTES = 200 * 1024 * 1024;
+
+/** True when the vault is too big to fall back to an in-memory Blob quietly. */
+export function shouldWarnUnstreamed(totalBytes: number, streamingAvailable: boolean): boolean {
+  return !streamingAvailable && totalBytes > NO_STREAM_WARNING_BYTES;
+}
 
 export class ExportError extends Error {
   constructor(
@@ -40,6 +47,8 @@ export interface ExportOptions {
   download?: (blob: Blob, name: string) => void;
   /** Injected for the tests (filename and export time). */
   now?: number;
+  /** Called when the export falls back to an in-memory Blob for a large vault. */
+  onWarning?: (code: "no-stream") => void;
 }
 
 export type ExportResult = "exported" | "cancelled";
@@ -88,7 +97,10 @@ export async function exportVault(options: ExportOptions): Promise<ExportResult>
   const manifest = (await manifestResponse.json()) as { files: ExportFileRef[] };
   const files = manifest.files.filter((file) => isExportablePath(file.path, options.includeHistory));
   const totalBytes = files.reduce((sum, file) => sum + (Number.isFinite(file.size) ? file.size : 0), 0);
-  if (files.length > MAX_ZIP_ENTRIES || totalBytes > MAX_ZIP_BYTES) {
+  // Zip header bytes too: 30 + 46 + 2×name per entry, so the last offset can't
+  // overflow the 32-bit ZIP limit silently.
+  const headerBytes = files.reduce((sum, file) => sum + 30 + 46 + 2 * new TextEncoder().encode(file.path).length, 0);
+  if (files.length > MAX_ZIP_ENTRIES || totalBytes + headerBytes > MAX_ZIP_BYTES) {
     throw new ExportError("This vault is too large for a .zip export (over 65,535 files or 4 GB).", "zip64");
   }
 
@@ -112,8 +124,14 @@ export async function exportVault(options: ExportOptions): Promise<ExportResult>
     }
   } else if (canStreamExportDownload()) {
     // Stream through the SW so the fallback (Firefox/Safari) never buffers.
-    await streamExportDownload(name, (write) => streamZip(entries(), (chunk) => write(chunk)));
+    try {
+      await streamExportDownload(name, (write) => streamZip(entries(), (chunk) => write(chunk)));
+    } catch (error) {
+      if (error instanceof ExportCancelledError) return "cancelled";
+      throw error;
+    }
   } else {
+    if (shouldWarnUnstreamed(totalBytes, false)) options.onWarning?.("no-stream");
     const chunks: Uint8Array[] = [];
     await streamZip(entries(), (chunk) => {
       chunks.push(chunk);

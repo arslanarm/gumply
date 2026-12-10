@@ -77,6 +77,7 @@ export function SettingsMenu({
   const [estimate, setEstimate] = useState<StorageEstimate | null>(null);
   const [includeHistory, setIncludeHistory] = useState(false);
   const [exportState, setExportState] = useState<"idle" | "working" | "done" | "cancelled" | "zip64" | "error">("idle");
+  const [exportWarning, setExportWarning] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const firstRef = useRef<HTMLSelectElement>(null);
   // A popover, not a modal: focus moves in on open and back to the Settings
@@ -329,8 +330,15 @@ export function SettingsMenu({
 
   const runExport = async () => {
     setExportState("working");
+    setExportWarning(false);
     try {
-      const result = await exportVault({ includeHistory, fetchImpl: apiTransportFetch });
+      const result = await exportVault({
+        includeHistory,
+        fetchImpl: apiTransportFetch,
+        onWarning: (code) => {
+          if (code === "no-stream") setExportWarning(true);
+        },
+      });
       setExportState(result === "exported" ? "done" : "cancelled");
     } catch (error) {
       console.error("[gumply] export failed:", error);
@@ -356,6 +364,7 @@ export function SettingsMenu({
       </button>
       {exportState === "done" ? <p className="settings-hint" data-testid="export-status">{t("browser.exportDone")}</p> : null}
       {exportState === "cancelled" ? <p className="settings-hint" data-testid="export-status">{t("browser.exportCancelled")}</p> : null}
+      {exportWarning ? <p className="settings-hint" data-testid="export-warning">{t("browser.exportNoStreamWarning")}</p> : null}
       {exportState === "zip64" ? <p className="settings-hint" data-testid="export-status">{t("browser.exportTooLarge")}</p> : null}
       {exportState === "error" ? <p className="settings-hint" data-testid="export-status">{t("browser.exportFailed")}</p> : null}
     </div>

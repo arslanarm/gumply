@@ -181,6 +181,7 @@ test.describe('B5: export', () => {
     await page.getByTestId('settings-button').click();
     await page.getByTestId('export-vault').click();
     const download = await downloadPromise;
+    expect(download.url()).toContain('/__gumply-export/'); // the SW streaming path, not a Blob
     const path = await download.path();
     expect(path).toBeTruthy();
     const bytes = readFileSync(path!);

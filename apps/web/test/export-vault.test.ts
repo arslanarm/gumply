@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lastExportAt, shouldShowExportReminder } from "../src/lib/export-reminder.js";
-import { exportVault } from "../src/lib/export-vault.js";
+import { exportVault, shouldWarnUnstreamed } from "../src/lib/export-vault.js";
 import { VaultStore } from "../../server/src/vault-store.js";
 
 /**
@@ -174,15 +174,6 @@ describe("B5-3: bytes in flight stay near one file", () => {
     expect(peak).toBeLessThanOrEqual(FILE + 64 * 1024);
   });
 
-  it("would grow to the whole vault if every entry were fetched first", async () => {
-    const FILE = 1024 * 1024;
-    const COUNT = 40;
-    const all: Uint8Array[] = [];
-    for (let index = 0; index < COUNT; index += 1) all.push(new Uint8Array(FILE));
-    const inFlight = all.reduce((sum, bytes) => sum + bytes.length, 0);
-    expect(inFlight).toBeGreaterThan(2 * FILE); // the one-file budget above would fail
-    expect(all.length).toBe(COUNT);
-  });
 });
 
 describe("B5: ZIP64 limits and abort on failure", () => {
@@ -219,5 +210,31 @@ describe("B5: ZIP64 limits and abort on failure", () => {
     ).rejects.toThrow(/Export failed for b.md/);
     expect(abort).toHaveBeenCalledTimes(1);
     expect(close).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("B5: the no-stream fallback warning", () => {
+  it("warns only without a Service Worker and above 200 MB", () => {
+    const MB = 1024 * 1024;
+    expect(shouldWarnUnstreamed(201 * MB, false)).toBe(true);
+    expect(shouldWarnUnstreamed(199 * MB, false)).toBe(false);
+    expect(shouldWarnUnstreamed(500 * MB, true)).toBe(false);
+  });
+
+  it("calls onWarning in the Blob branch for a large vault", async () => {
+    const MB = 1024 * 1024;
+    const files = [{ path: "big.bin", size: 210 * MB }];
+    const fetchImpl = async () => new Response(JSON.stringify({ files }), { status: 200 });
+    const warnings: string[] = [];
+    // In node there is no SW controller, so this takes the Blob branch.
+    await exportVault({
+      includeHistory: false,
+      fetchImpl: fetchImpl as never,
+      onWarning: (code) => warnings.push(code),
+      download: () => undefined,
+      now: 1,
+    });
+    expect(warnings).toEqual(["no-stream"]);
   });
 });

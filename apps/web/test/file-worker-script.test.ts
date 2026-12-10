@@ -15,6 +15,7 @@ type Listener = (event: unknown) => void;
 
 function loadSw(options: { client?: unknown; clients?: unknown[] }): {
   fetchHandler: Listener;
+  messageHandler: Listener;
   networkFetches: unknown[];
 } {
   const listeners = new Map<string, Listener[]>();
@@ -25,6 +26,7 @@ function loadSw(options: { client?: unknown; clients?: unknown[] }): {
     Headers,
     Request,
     MessageChannel,
+    ReadableStream,
     setTimeout,
     clearTimeout,
     self: {
@@ -47,7 +49,7 @@ function loadSw(options: { client?: unknown; clients?: unknown[] }): {
     },
   };
   runInNewContext(script, sandbox);
-  return { fetchHandler: listeners.get("fetch")![0]!, networkFetches };
+  return { fetchHandler: listeners.get("fetch")![0]!, messageHandler: listeners.get("message")?.[0] ?? (() => undefined), networkFetches };
 }
 
 function fetchEvent(url: string, method = "GET", clientId = "c1") {
@@ -114,5 +116,41 @@ describe("gumply-file-worker.js", () => {
       fetchHandler(event);
       expect(event.result).toBeUndefined();
     }
+  });
+});
+
+
+describe("gumply-file-worker.js: streamed export", () => {
+  it("answers 204 for an export id with no registered port", async () => {
+    const { fetchHandler } = loadSw({});
+    const event = fetchEvent("http://app/__gumply-export/missing?name=x.zip");
+    fetchHandler(event);
+    const response = await event.result!;
+    expect(response.status).toBe(204);
+  });
+
+  it("pulls one chunk per credit and honours cancellation", async () => {
+    const { fetchHandler, messageHandler } = loadSw({});
+    const channel = new MessageChannel();
+    const fromSw: Array<Record<string, unknown>> = [];
+    channel.port1.onmessage = (message) => fromSw.push(message.data as Record<string, unknown>);
+    messageHandler({ data: { type: "gumply-export-register", id: "e1" }, ports: [channel.port2] } as unknown);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fromSw).toContainEqual({ ready: true });
+
+    const event = fetchEvent("http://app/__gumply-export/e1?name=x.zip");
+    fetchHandler(event);
+    const response = await event.result!;
+    const reader = response.body!.getReader();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fromSw).toContainEqual({ pull: true }); // the stream asks for a chunk
+
+    channel.port1.postMessage({ chunk: new Uint8Array([1, 2, 3]).buffer });
+    const first = await reader.read();
+    expect([...first.value!]).toEqual([1, 2, 3]);
+
+    await reader.cancel();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fromSw).toContainEqual({ cancelled: true });
   });
 });
