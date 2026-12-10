@@ -654,6 +654,7 @@ test.describe("B10a: synced vaults in the browser", () => {
     try {
       const words = await signInAndSetUp(page);
       await page.getByTestId("browser-account-close").click();
+      await expect(page.getByTestId("sync-status")).toHaveCount(0);
       await createLocalPage(page, "Turn On Note", "# Turn On Note\n\nbyte-identical\n");
       const facts = await browserMaterial(page);
       const before = await browserVaultFiles(page);
@@ -677,6 +678,7 @@ test.describe("B10a: synced vaults in the browser", () => {
       await expect.poll(() => server.headSeq(vaultId), { timeout: 30_000, intervals: [500] }).toBeGreaterThan(0);
 
       expect(await browserVaultFiles(page)).toEqual(before);
+      await expect(page.getByTestId("sync-status")).toContainText(/Synced while this tab is open/, { timeout: 20_000 });
       desktop = await linkDesktopA(vaultId, facts.session, words);
       expect(desktop.files).toEqual(before);
 
@@ -698,6 +700,7 @@ test.describe("B10a: synced vaults in the browser", () => {
         return (await command("sync.state")) as { vaultId?: string };
       });
       expect(afterReload.vaultId).toBeUndefined();
+      await expect(page.getByTestId("sync-status")).toHaveCount(0);
       // A local edit after turn-off must not reach the server.
       await createLocalPage(page, "After Turn Off", "# After Turn Off\n");
       await page.waitForTimeout(1_500);

@@ -9,13 +9,17 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
   const t = useT();
   const [status, setStatus] = useState<VaultStatus | null>(null);
   const [available, setAvailable] = useState(false);
+  /** Browser: the bound vault (absent for a local-only or turned-off vault). */
+  const [browserVaultId, setBrowserVaultId] = useState<string | null>(null);
 
   useEffect(() => {
     const bridge = syncBridge();
     if (!bridge) return;
-    void syncCommand<{ phase?: string; accountId?: string }>("sync.state").then((account) => {
+    void syncCommand<{ phase?: string; accountId?: string; vaultId?: string; state?: VaultStatus["state"] }>("sync.state").then((account) => {
       if (account?.phase === "signed-out" || !account?.accountId) return;
       setAvailable(true);
+      setBrowserVaultId(account.vaultId ?? null);
+      if (account.vaultId) setStatus({ state: account.state ?? "idle" });
     }, () => undefined);
     void syncCommand<{ state?: string; vaultId?: string; lastSyncedAt?: string }>("sync.brake.review").then(
       (current) => setStatus({ state: current?.state, ...(current?.lastSyncedAt ? { lastSyncedAt: current.lastSyncedAt } : {}) }),
@@ -24,18 +28,25 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
     return bridge.onState((next: SyncEvent) => {
       if (next.kind === "vault") {
         setStatus(next as VaultStatus);
+        const vaultId = (next as { vaultId?: string }).vaultId ?? null;
+        setBrowserVaultId(vaultId);
         return;
       }
       if ("phase" in next) {
         setAvailable(next.phase !== "signed-out" && Boolean(next.accountId));
+        const vaultId = (next as { vaultId?: string }).vaultId ?? null;
+        setBrowserVaultId(vaultId);
+        if (!vaultId) setStatus(null);
+        else if ("state" in next) setStatus({ state: (next as { state?: VaultStatus["state"] }).state ?? "idle" });
       }
     });
   }, []);
 
   if (!available) return null;
   const browser = workerTransportEnabled();
+  if (browser && !browserVaultId) return null;
   const label =
-    browser && (!status?.state || status.state === "idle")
+    browser && status?.state === "idle"
       ? t("settings.sync.status.syncedWhileOpen")
       : statusLabel(status, t);
   return (
