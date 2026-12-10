@@ -31,6 +31,23 @@ export async function vaultRailCommand<T = { vaults: VaultRailEntry[] }>(name: s
   return response.result as T;
 }
 
+/** The path of the vault the rail shows as current, if any. */
+export function currentRailVault(vaults: readonly VaultRailEntry[]): string | null {
+  return vaults.find((vault) => vault.current)?.path ?? null;
+}
+
+/**
+ * #u2cjtuku: the rail's "Opening…" marker after a switch update. The generic
+ * marker (`""` — the switch was started from the menu or Open recent) clears
+ * once the update still shows the vault that was open before: the switch ended
+ * without a window reload (for example the user chose "keep editing" in the
+ * unsaved-changes confirm). A specific vault path stays until the page reloads.
+ */
+export function settleOpening(opening: string | null, beforeCurrent: string | null, vaults: readonly VaultRailEntry[]): string | null {
+  if (opening !== "") return opening;
+  return beforeCurrent !== null && currentRailVault(vaults) === beforeCurrent ? null : opening;
+}
+
 /** The first character shown on the rail; the same rule as the desktop helper. */
 export function vaultRailInitial(name: string): string {
   const first = Array.from(name.trim())[0];

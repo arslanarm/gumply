@@ -46,6 +46,7 @@ import { SyncAuth } from "./sync-auth.js";
 import { installSyncBridge, publishSyncState } from "./sync-bridge.js";
 import { installVaultBridge } from "./vault-bridge.js";
 import { reorderRecentVaults, vaultRailName, vaultRailStatus, type VaultRailEntry } from "./vault-rail.js";
+import { VaultSwitcher } from "./vault-switch.js";
 import { SafeStorageTokenStore } from "./sync-token-store.js";
 import { SyncKeysStore } from "./sync/keys-store.js";
 import { SyncSetup } from "./sync/setup.js";
@@ -439,37 +440,13 @@ async function chooseFirstVault(): Promise<string | null> {
   }
 }
 
-async function openVault(path: string): Promise<void> {
-  const target = resolve(path);
-  // Opening the vault that is already open is a no-op, not a flush/close/reload.
-  if (vaultPath !== null && target === vaultPath) return;
-  if (!isDirectory(target)) {
-    await dialog.showMessageBox({ type: "warning", message: tr("vault.missing"), detail: target });
-    persist(withoutRecentVault(settings, target));
-    buildMenu();
-    return;
-  }
-  const previous = server;
-  const previousVaultPath = vaultPath;
-  if (previous) {
-    // Save what the page still holds before switching (#3t6v62cb).
-    if (!(await flushRenderer()) && !(await confirmUnsaved("switchVaults"))) return;
-    if (syncHost && previousVaultPath) {
-      clearSyncPreviews?.();
-    syncTriggers?.stop();
-    syncTriggers = null;
-    await closeOpenBinding(syncHost, previousVaultPath, (code) => logLine(code));
-    }
-    server = null;
-    await previous.close();
-  }
-
+/** Start the server for `target`; the switcher calls this for a switch and for a restore. */
+async function startServerForVault(target: string): Promise<RunningServer> {
   launchPhase("server-starting");
   // #yw65mcv9: redaction knows the target before the server (or its log) sees it,
-  // including on a vault switch. A switch that fails to start names the old
-  // (closed) vault again, as before.
+  // including on a vault switch.
   vaultPath = target;
-  server = await startGumplyServer({
+  return startGumplyServer({
     vaultPath: target,
     // D47: this installation's id, in app data (never the vault).
     instanceId: instanceIdIn(appUserData),
@@ -499,12 +476,17 @@ async function openVault(path: string): Promise<void> {
     // plan/sync §13.3 U6: "Show in folder" for a conflict copy or backup.
     revealFile: (absolutePath) => shell.showItemInFolder(absolutePath),
     log: (message) => console.log(message),
-  }).catch((error: unknown) => {
-    vaultPath = previousVaultPath;
-    throw error;
+    // #dw2damj8: `store-read`/`server-start-slow` go to the app's own log.
+    logEvent: (code) => logLine(code),
   });
+}
+
+/** After a server is up: settings, menu, windows and sync follow the open vault. */
+async function onVaultOpened(opened: RunningServer, target: string): Promise<void> {
+  server = opened;
+  vaultPath = target;
   launchPhase("server-started");
-  logLine(`server listening on 127.0.0.1:${new URL(server.url).port}`);
+  logLine(`server listening on 127.0.0.1:${new URL(opened.url).port}`);
   persist(withOpenedVault(settings, target));
   buildMenu();
   broadcastVaultRail();
@@ -517,12 +499,82 @@ async function openVault(path: string): Promise<void> {
     launchPhase("window-created");
   }
   try {
-    await mainWindow!.loadURL(`${server.url}/`);
+    await mainWindow!.loadURL(`${opened.url}/`);
     launchPhase("page-loaded");
   } finally {
     nativeTheme.themeSource = "system";
   }
   void runSyncHostForOpenVault();
+}
+
+/**
+ * #dw2damj8: every vault switch (menu, Open recent, rail) goes through one
+ * queue. A newer request replaces a queued one, and a failed start reopens the
+ * previous vault instead of leaving the app without a server.
+ */
+const vaultSwitcher = new VaultSwitcher<RunningServer>({
+  start: (target) => startServerForVault(target),
+  close: async (closing) => {
+    // The page still showing belongs to this server; its rail commands say "switching".
+    server = null;
+    if (syncHost && vaultPath) {
+      clearSyncPreviews?.();
+      syncTriggers?.stop();
+      syncTriggers = null;
+      await closeOpenBinding(syncHost, vaultPath, (code) => logLine(code));
+    }
+    await closing.close();
+  },
+  // A server that arrives after its switch timed out was never shown: close it, no teardown.
+  discard: (late) => late.close(),
+  log: (code) => logLine(code),
+  // Save what the page still holds before switching (#3t6v62cb).
+  beforeClose: async () => (await flushRenderer()) || (await confirmUnsaved("switchVaults")),
+  opened: (opened, target) => onVaultOpened(opened, target),
+});
+
+/** #r4vx3dvp: a short translated reason for the failure dialog; the raw code stays in the log. */
+function switchFailureReasonKey(code: string): string {
+  switch (code.toUpperCase()) {
+    case "EPERM":
+    case "EACCES":
+      return "vault.reasonPermission";
+    case "ENOENT":
+      return "vault.reasonMissing";
+    case "TIMEOUT":
+      return "vault.reasonTimeout";
+    default:
+      return "vault.reasonGeneric";
+  }
+}
+
+async function openVault(path: string): Promise<void> {
+  const target = resolve(path);
+  // Opening the vault that is already open is a no-op, not a flush/close/reload.
+  if (server !== null && vaultPath !== null && target === vaultPath) return;
+  if (!isDirectory(target)) {
+    await dialog.showMessageBox({ type: "warning", message: tr("vault.missing"), detail: target });
+    persist(withoutRecentVault(settings, target));
+    buildMenu();
+    return;
+  }
+  try {
+    await vaultSwitcher.request(target);
+  } catch (error) {
+    const failure = error as { code?: unknown; restored?: unknown };
+    const code = typeof failure.code === "string" ? failure.code : "unknown";
+    const reason = tr(switchFailureReasonKey(code));
+    await dialog.showMessageBox({ type: "warning", message: tr("vault.openFailed", { vault: vaultRailName(target), reason }) });
+    // The previous vault is back and the window was reloaded: nothing more to do.
+    if (failure.restored === true) return;
+    // No server at all: let the user pick a vault (or quit).
+    const chosen = await chooseFirstVault();
+    if (!chosen) {
+      app.quit();
+      return;
+    }
+    await openVault(chosen);
+  }
 }
 
 /**
@@ -1034,6 +1086,9 @@ function knownVault(path: string): string {
 function setUpVaultBridge(): void {
   installVaultBridge({
     appOrigin: () => (server ? new URL(server.url).origin : null),
+    // #dw2damj8: the old page keeps answering during a switch instead of being refused.
+    isSwitching: () => vaultSwitcher.switching,
+    closedOrigin: () => vaultSwitcher.lastClosedOrigin,
     log: (code) => logLine(code),
     handlers: {
       "vault.list": () => vaultRailPayload(),

@@ -26,7 +26,7 @@ deploys it, agents never touch `/srv` or Docker.
    ```caddy
    gumply.plony.kz {
      handle /api/* {
-       reverse_proxy 127.0.0.1:8877   # the sync-api port
+       reverse_proxy 127.0.0.1:8877   # placeholder: the sync-api port
      }
      handle /healthz {
        reverse_proxy 127.0.0.1:8877
@@ -46,10 +46,12 @@ deploys it, agents never touch `/srv` or Docker.
 
        # Only content-addressed assets are immutable; index.html, the Workers and
        # theme-boot.js must revalidate (a stale engine-worker.js after an upgrade
-       # would run an old engine under a new UI).
-       header Cache-Control "no-cache"
+       # would run an old engine under a new UI). Matchers keep the two from
+       # overwriting each other (an unmatched header would run last).
        @immutable path /assets/*
        header @immutable Cache-Control "public, max-age=31536000, immutable"
+       @mutable not path /assets/*
+       header @mutable Cache-Control "no-cache"
 
        try_files {path} /index.html
        file_server

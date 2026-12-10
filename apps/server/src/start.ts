@@ -46,7 +46,15 @@ export interface StartOptions {
   log?: (message: string) => void;
   /** Tests: how long close() waits for the history flush (default {@link HISTORY_FLUSH_TIMEOUT_MS}). */
   historyFlushTimeoutMs?: number;
+  /**
+   * Structured startup events for the desktop's log (#dw2damj8):
+   * `store-read <files> <ms>` and `server-start-slow:<phase>`. Defaults to `log`.
+   */
+  logEvent?: (code: string) => void;
 }
+
+/** After this long, a start still not listening says which phase it is in (#dw2damj8). */
+export const SLOW_START_MS = 10_000;
 
 /** Shutdown never waits on version history longer than this (#a7qepp99). */
 export const HISTORY_FLUSH_TIMEOUT_MS = 3_000;
@@ -85,77 +93,91 @@ export interface RunningServer {
 export async function startGumplyServer(options: StartOptions): Promise<RunningServer> {
   const host = options.host ?? "127.0.0.1";
   const log = options.log ?? ((message: string) => console.log(message));
+  const event = options.logEvent ?? log;
   mkdirSync(options.vaultPath, { recursive: true });
 
   // #35q6kt6e: a stray rejection is logged, never the end of the server.
   logUnhandledRejections();
   const store = new VaultStore(options.vaultPath, options.instanceId ? { instanceId: options.instanceId } : {});
-  // #g95wkd9y: answer once the files are read; the links are indexed next, in
-  // the background (whatever reads links waits for it).
-  await store.init({ background: true });
+  // #dw2damj8: one timed line says which phase is slow, instead of a silent
+  // hang; the phases are the ones a Windows vault switch can stall in.
+  let phase: "read-files" | "watch" | "listen" = "read-files";
+  const slowTimer = setTimeout(() => event(`server-start-slow:${phase}`), SLOW_START_MS);
+  slowTimer.unref?.();
+  try {
+    // #g95wkd9y: answer once the files are read; the links are indexed next, in
+    // the background (whatever reads links waits for it).
+    const readAt = Date.now();
+    await store.init({ background: true });
+    event(`store-read ${store.list().length} ${Date.now() - readAt} ms`);
 
-  // #93yv3ban: seeded on the first GET /pages, in the language it asks for.
-  if (options.seedDemo ?? true) store.armDemo(log);
+    // #93yv3ban: seeded on the first GET /pages, in the language it asks for.
+    if (options.seedDemo ?? true) store.armDemo(log);
 
-  if (options.watch ?? true) store.startWatching();
-  const loopback = isLoopbackName(host);
+    phase = "watch";
+    if (options.watch ?? true) store.startWatching();
+    phase = "listen";
+    const loopback = isLoopbackName(host);
 
-  // The port is only known once listening (port 0); the security options
-  // read it lazily.
-  const security = {
-    host: loopback ? null : host,
-    webPorts: options.webPorts ?? [5173],
-    apiPort: options.port || null,
-  };
-  const app = createApp({
-    vaultPath: options.vaultPath,
-    store,
-    security,
-    ...(options.webRoot ? { webRoot: options.webRoot } : {}),
-    ...(options.version ? { version: options.version } : {}),
-    ...(options.desktop ? { desktop: true } : {}),
-    ...(options.uiState ? { uiState: options.uiState } : {}),
-    ...(options.mcpCommand ? { mcpCommand: options.mcpCommand } : {}),
-    ...(options.updates ? { updates: options.updates } : {}),
-    ...(options.revealFile ? { revealFile: options.revealFile } : {}),
-    ...(options.printToken ? { printToken: options.printToken } : {}),
-  });
+    // The port is only known once listening (port 0); the security options
+    // read it lazily.
+    const security = {
+      host: loopback ? null : host,
+      webPorts: options.webPorts ?? [5173],
+      apiPort: options.port || null,
+    };
+    const app = createApp({
+      vaultPath: options.vaultPath,
+      store,
+      security,
+      ...(options.webRoot ? { webRoot: options.webRoot } : {}),
+      ...(options.version ? { version: options.version } : {}),
+      ...(options.desktop ? { desktop: true } : {}),
+      ...(options.uiState ? { uiState: options.uiState } : {}),
+      ...(options.mcpCommand ? { mcpCommand: options.mcpCommand } : {}),
+      ...(options.updates ? { updates: options.updates } : {}),
+      ...(options.revealFile ? { revealFile: options.revealFile } : {}),
+      ...(options.printToken ? { printToken: options.printToken } : {}),
+    });
 
-  const server: ServerType = await new Promise((resolveServer, reject) => {
-    const instance = serve({ fetch: app.fetch, port: options.port, hostname: host }, () => resolveServer(instance));
-    instance.once("error", reject);
-  });
-  const port = (server.address() as AddressInfo).port;
-  security.apiPort = port;
+    const server: ServerType = await new Promise((resolveServer, reject) => {
+      const instance = serve({ fetch: app.fetch, port: options.port, hostname: host }, () => resolveServer(instance));
+      instance.once("error", reject);
+    });
+    const port = (server.address() as AddressInfo).port;
+    security.apiPort = port;
 
-  const shown = host.includes(":") ? `[${host}]` : host;
-  const url = `http://${shown}:${port}`;
-  log(`[gumply] API on ${url}/api  vault: ${options.vaultPath} (${store.list().length} pages)`);
-  if (!loopback) {
-    console.warn(
-      `[gumply] WARNING: GUMPLY_HOST=${host} makes the API (full read/write access to your vault) reachable from other computers on that network.`,
-    );
+    const shown = host.includes(":") ? `[${host}]` : host;
+    const url = `http://${shown}:${port}`;
+    log(`[gumply] API on ${url}/api  vault: ${options.vaultPath} (${store.list().length} pages)`);
+    if (!loopback) {
+      console.warn(
+        `[gumply] WARNING: GUMPLY_HOST=${host} makes the API (full read/write access to your vault) reachable from other computers on that network.`,
+      );
+    }
+
+    return {
+      port,
+      host,
+      url,
+      store,
+      close: () =>
+        new Promise<void>((resolveClose) => {
+          store.stopWatching();
+          // #xgnvipyd: a rename still rewriting links gets a few seconds to finish (fewer `[[Old]]` links left),
+          // then D41: open editing sessions become versions on close.
+          void store
+            .settleRenames(RENAME_SETTLE_TIMEOUT_MS)
+            .then(() => flushWithin(() => store.flushHistory(), options.historyFlushTimeoutMs ?? HISTORY_FLUSH_TIMEOUT_MS))
+            .catch((error: unknown) => console.error("[gumply] history flush on close failed:", error))
+            .finally(() => {
+              server.close(() => resolveClose());
+              // Keep-alive sockets (the window) would hold close() open.
+              (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
+            });
+        }),
+    };
+  } finally {
+    clearTimeout(slowTimer);
   }
-
-  return {
-    port,
-    host,
-    url,
-    store,
-    close: () =>
-      new Promise<void>((resolveClose) => {
-        store.stopWatching();
-        // #xgnvipyd: a rename still rewriting links gets a few seconds to finish (fewer `[[Old]]` links left),
-        // then D41: open editing sessions become versions on close.
-        void store
-          .settleRenames(RENAME_SETTLE_TIMEOUT_MS)
-          .then(() => flushWithin(() => store.flushHistory(), options.historyFlushTimeoutMs ?? HISTORY_FLUSH_TIMEOUT_MS))
-          .catch((error: unknown) => console.error("[gumply] history flush on close failed:", error))
-          .finally(() => {
-            server.close(() => resolveClose());
-            // Keep-alive sockets (the window) would hold close() open.
-            (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
-          });
-      }),
-  };
 }
