@@ -69,9 +69,10 @@ export function VaultSwitcher() {
     refresh();
   };
   const remove = async (id: string) => {
-    if (id === active && !(await reloadIfSaved())) return;
+    const wasActive = id === active;
+    if (wasActive && !(await reloadIfSaved())) return;
     try {
-      if (id === active) {
+      if (wasActive) {
         // Leave the vault before removing it under the running Worker.
         setActiveVault(DEFAULT_VAULT_ID);
       }
@@ -79,6 +80,10 @@ export function VaultSwitcher() {
       forgetVault(id);
     } catch (error) {
       console.error("[gumply] deleting the vault failed:", error);
+      if (wasActive) {
+        setActiveVault(id); // put the active id back: nothing was deleted
+        setActive(id);
+      }
       setNotice(t("vaultSwitcher.deleteFailed"));
       return;
     }

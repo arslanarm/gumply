@@ -34,7 +34,7 @@ class MemoryStorage implements Storage {
 
 const ISSUER = "https://auth.test";
 
-async function issuerFetch(state: { nonce?: string; tokens: { access: string; refresh?: string; idToken?: string } }) {
+async function issuerFetch(state: { nonce?: string; tokens: { access?: string; refresh?: string; idToken?: string } }) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith("/.well-known/openid-configuration")) {
@@ -97,7 +97,7 @@ describe("B8: the redirect callback", () => {
   it("exchanges the code, verifies the id_token nonce and stores the session", async () => {
     const { privateKey, publicKey } = await generateKeyPair("RS256");
     const jwk = await exportJWK(publicKey);
-    const fetchState = { tokens: { access: "access-1", refresh: "refresh-1" } as { idToken?: string } };
+    const fetchState: { tokens: { idToken?: string } } = { tokens: {} };
     const fetchImpl = await issuerFetch(fetchState);
     // jose's JWKS fetch goes through global fetch.
     vi.stubGlobal(
