@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   computeBlobId,
-  createBlobIdHasher,
   encryptBlob,
   encryptBlobFrame,
   decryptBlobFrame,
@@ -9,6 +8,7 @@ import {
   openBlob,
   splitChunks,
 } from "../src/index.js";
+import { createBlobIdHasher } from "../src/node.js";
 
 const key = new Uint8Array(32).map((_, index) => index + 1);
 const vaultId = "11111111-1111-4111-8111-111111111111";

@@ -1,3 +1,4 @@
+import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, devices } from '@playwright/test';
 
@@ -15,6 +16,21 @@ import { defineConfig, devices } from '@playwright/test';
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const WEB_PORT = Number(process.env.GUMPLY_BROWSER_WEB_PORT ?? 5291);
 const BASE_URL = `http://127.0.0.1:${WEB_PORT}`;
+
+/** Pick a free loopback port for the in-process sync test server (no fixed ports). */
+async function freePort(): Promise<number> {
+  return await new Promise((resolve, reject) => {
+    const server = createServer();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      server.close(() => resolve(port));
+    });
+  });
+}
+const SYNC_TEST_PORT = await freePort();
+process.env.GUMPLY_SYNC_TEST_URL = `http://127.0.0.1:${SYNC_TEST_PORT}`;
 
 export default defineConfig({
   testDir: './browser',
@@ -37,8 +53,9 @@ export default defineConfig({
     { name: 'webkit', use: { ...devices['Desktop Safari'] } },
   ],
   webServer: {
-    command: `node apps/web/scripts/build-engine-worker.mjs && VITE_GUMPLY_WORKER=1 npx vite apps/web --host 127.0.0.1 --port ${WEB_PORT} --strictPort`,
+    command: `GUMPLY_BUILD_SYNC_WORKER=1 node apps/web/scripts/build-engine-worker.mjs && VITE_GUMPLY_WORKER=1 npx vite apps/web --host 127.0.0.1 --port ${WEB_PORT} --strictPort`,
     cwd: repoRoot,
+    env: { ...process.env, GUMPLY_SYNC_TEST_URL: process.env.GUMPLY_SYNC_TEST_URL ?? '' },
     url: BASE_URL,
     reuseExistingServer: false,
     timeout: 120_000,

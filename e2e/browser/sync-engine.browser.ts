@@ -3,8 +3,11 @@ import { startTestSyncServer } from "../../packages/sync-test-server/src/index.j
 
 const ACCOUNT = "00000000-0000-4000-8000-00000000b9b2";
 const DEVICE = "00000000-0000-4000-8000-00000000d3v1";
-// Vite proxies /__sync-test to this port (apps/web/vite.config.ts).
-const TEST_PORT = 19857;
+// The Playwright config picks a free port and puts it here; Vite proxies
+// /__sync-test to the same URL (apps/web/vite.config.ts).
+const TEST_URL = process.env.GUMPLY_SYNC_TEST_URL;
+if (!TEST_URL) throw new Error("GUMPLY_SYNC_TEST_URL must be set by the Playwright config");
+const TEST_PORT = Number(new URL(TEST_URL).port);
 
 /**
  * B9-2: the sync engine on browser ports inside a Worker.

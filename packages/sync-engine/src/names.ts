@@ -2,6 +2,7 @@
 import { EngineError, type Change } from "./types.js";
 
 import { conflictCopyName } from "./conflict-copy.js";
+import { utf8Length } from "./encoding.js";
 
 export { conflictCopyName };
 
@@ -13,7 +14,7 @@ export function isPortablePath(path: string): boolean {
     if (/[<>:"|?*\u0000-\u001f]/.test(part)) return false;
     if (/[. ]$/.test(part)) return false;
     if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part)) return false;
-    if (Buffer.byteLength(part, "utf8") > 255) return false;
+    if (utf8Length(part) > 255) return false;
   }
   return true;
 }

@@ -2,6 +2,7 @@
 import { randomBytes } from "./platform-crypto.js";
 import { mkdir, open, readFile, rename, unlink } from "./platform-fs.js";
 import { dirname } from "./platform-path.js";
+import { bytesToBase64Url, bytesToHex } from "./encoding.js";
 
 export interface OutboxEntry {
   seq: number;
@@ -14,16 +15,9 @@ export interface OutboxEntry {
   blobIds: string[];
 }
 
-/** Unpadded base64url, so this works on a plain Uint8Array (not only Node's Buffer). */
-function toBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
 /** 16 random bytes, base64url, as the server expects. */
 export function newClientCommitId(): string {
-  return toBase64Url(randomBytes(16));
+  return bytesToBase64Url(randomBytes(16));
 }
 
 export async function loadOutbox(file: string, log?: (event: string) => void): Promise<OutboxEntry | null> {
@@ -57,7 +51,7 @@ export async function loadOutbox(file: string, log?: (event: string) => void): P
 
 export async function saveOutbox(file: string, entry: OutboxEntry): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  const temp = `${file}.${bytesToHex(randomBytes(8))}.tmp`;
   try {
     const handle = await open(temp, "wx", 0o600);
     try {

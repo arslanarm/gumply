@@ -21,11 +21,10 @@ describe("browser bundle", () => {
       format: "esm",
       metafile: true,
       logLevel: "silent",
+      define: { "process.env.NODE_ENV": '"production"' },
       alias: {
         "@gumply/sync-crypto": here("../../sync-crypto/src/index.ts"),
         "@gumply/core": here("../../core/src/index.ts"),
-        // Same shim the B1 Worker build uses for `node:crypto`.
-        "node:crypto": here("../../../apps/web/src/engine/shims/crypto.ts"),
       },
     });
     const inputs = Object.keys(result.metafile.inputs);
@@ -33,5 +32,17 @@ describe("browser bundle", () => {
     expect(inputs.some((path) => path.endsWith("sync-engine/src/node-platform.ts"))).toBe(false);
     const text = result.outputFiles[0]!.text;
     expect(text).not.toMatch(/["']node:/);
+
+    // The engine's own modules must not depend on the app's inject-globals
+    // (`Buffer`, `process`). Third-party code (yaml, noble, fflate) may feature-
+    // detect them, so the check is over the package's own sources.
+    const { readFileSync } = await import("node:fs");
+    const engineSources = inputs.filter((path) => path.replace(/\\/g, "/").includes("packages/sync-engine/src/"));
+    expect(engineSources.length).toBeGreaterThan(0);
+    for (const path of engineSources) {
+      const source = readFileSync(path, "utf8");
+      expect(source, path).not.toMatch(/\bBuffer\./);
+      expect(source, path).not.toMatch(/\bprocess\./);
+    }
   });
 });

@@ -25,8 +25,11 @@ async function isDirectory(path: string): Promise<boolean> {
 }
 
 async function openHandle(path: string, flags?: string): Promise<unknown> {
+  const write = Boolean(flags?.startsWith("w"));
+  const read = flags === undefined || flags === "r" || flags === "r+";
+  if (!write && !read) throw new Error(`sync-fs: unsupported open flags ${String(flags)}`);
   if (await isDirectory(path)) {
-    // A directory handle is only ever fsynced/closed by the engine.
+    if (!read) throw new Error("sync-fs: cannot open a directory for writing");
     return {
       stat: () => fsPromises.stat(path),
       sync: async () => undefined,
@@ -37,33 +40,37 @@ async function openHandle(path: string, flags?: string): Promise<unknown> {
     };
   }
   let buffer: Uint8Array = new Uint8Array(0);
-  try {
+  if (!write) {
     buffer = toBytes((await fsPromises.readFile(path)) as unknown as Uint8Array);
-  } catch (error) {
-    if (flags?.startsWith("w")) buffer = new Uint8Array(0);
-    else throw error;
   }
+  let position = 0;
   let closed = false;
   const flush = async () => {
     await fsPromises.writeFile(path, buffer);
   };
   return {
     stat: () => fsPromises.stat(path),
-    read: async (target: Uint8Array, offset = 0, length = target.length, position = 0) => {
-      const count = Math.max(0, Math.min(length, buffer.length - position));
-      target.set(buffer.subarray(position, position + count), offset);
+    read: async (target: Uint8Array, offset = 0, length = target.length, explicitPosition?: number) => {
+      const at = explicitPosition ?? position;
+      const count = Math.max(0, Math.min(length, buffer.length - at));
+      target.set(buffer.subarray(at, at + count), offset);
+      position = at + count;
       return { bytesRead: count, buffer: target };
     },
-    write: async (data: string | Uint8Array) => {
+    write: async (data: string | Uint8Array, explicitPosition?: number) => {
       const addition = toBytes(data);
-      const next = new Uint8Array(buffer.length + addition.length);
+      const at = explicitPosition ?? buffer.length;
+      const end = Math.max(buffer.length, at + addition.length);
+      const next = new Uint8Array(end);
       next.set(buffer);
-      next.set(addition, buffer.length);
+      next.set(addition, at);
       buffer = next;
+      position = at + addition.length;
       return { bytesWritten: addition.length };
     },
     writeFile: async (data: string | Uint8Array) => {
       buffer = toBytes(data);
+      position = buffer.length;
     },
     sync: flush,
     close: async () => {

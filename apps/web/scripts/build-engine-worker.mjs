@@ -71,8 +71,9 @@ await build({
   define: { "process.env.NODE_ENV": '"production"' },
 });
 
-if (!smoke) {
-  // B9-2: the sync engine in a Worker, same shims, next to the app worker.
+if (!smoke && process.env.GUMPLY_BUILD_SYNC_WORKER === "1") {
+  // B9-2: the sync engine in a Worker, same shims. Test/e2e only — never in the
+  // production site (`prebuild`/`predev` do not set the flag).
   await build({
     entryPoints: [resolve(engine, "sync-worker.ts")],
     outfile: resolve(webRoot, "public", "sync-engine-worker.js"),

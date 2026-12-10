@@ -48,7 +48,7 @@ async function run(): Promise<RunResult> {
 
   const compressed = platform().zlib.deflateSync(plaintext);
   const inflated = platform().zlib.inflateSync(compressed);
-  const zlibRoundTrip = inflated.length === plaintext.length;
+  const zlibRoundTrip = inflated.length === plaintext.length && inflated.every((byte, index) => byte === plaintext[index]);
 
   return {
     hmacMatches: digest === expected,

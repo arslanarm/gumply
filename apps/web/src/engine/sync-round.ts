@@ -96,6 +96,8 @@ export interface BrowserRoundInput {
   root?: string;
   /** App-data binding directory (defaults to `/sync`). */
   bindingDir?: string;
+  /** Vault key (tests decrypt the uploaded commits with it). */
+  vaultKey?: Uint8Array;
 }
 
 export interface BrowserRoundResult {
@@ -108,7 +110,7 @@ export interface BrowserRoundResult {
 export async function runBrowserRound(input: BrowserRoundInput): Promise<BrowserRoundResult> {
   const root = input.root ?? "/vault";
   const bindingDir = input.bindingDir ?? "/sync";
-  const vaultKey = new Uint8Array(32).map((_, index) => (index * 5 + 9) & 0xff);
+  const vaultKey = input.vaultKey ?? new Uint8Array(32).map((_, index) => (index * 5 + 9) & 0xff);
   const remote = createHttpRemote({
     baseUrl: () => input.baseUrl,
     getAccessToken: async () => input.token,

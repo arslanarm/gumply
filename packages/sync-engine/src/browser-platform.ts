@@ -11,15 +11,13 @@
  * The Worker installs it once before the engine runs:
  *   installBrowserPlatform({ fs });   // fs from apps/web's engine storage
  */
+import { BLOB_ID_CONTEXT } from "@gumply/sync-crypto";
 import { hmac } from "@noble/hashes/hmac";
 import { sha256 } from "@noble/hashes/sha2";
 import { unzlibSync, zlibSync } from "fflate";
 import { configurePlatform, type BlobIdHasher, type EnginePlatform } from "./platform.js";
 import type { EngineFs } from "./platform-fs.js";
 import type { EngineStream } from "./platform-stream.js";
-
-// Mirrors sync-crypto's BLOB_ID_CONTEXT (objects.ts); the B9-3 vectors guard drift.
-const BLOB_ID_CONTEXT = "gumply-sync/blob-id/v1";
 
 function base64url(bytes: Uint8Array): string {
   let binary = "";
@@ -54,7 +52,8 @@ export async function browserBlobIdHasher(vaultKey: Uint8Array, vaultId: string)
 }
 
 const browserCrypto = {
-  createHash(_algorithm: string) {
+  createHash(algorithm: string) {
+    if (algorithm !== "sha256") throw new Error(`unsupported hash: ${algorithm}`);
     const hash = sha256.create();
     return {
       update(data: string | Uint8Array) {

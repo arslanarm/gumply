@@ -24,6 +24,7 @@ import { uploadRound } from "./outgoing.js";
 import { createVaultStoreSyncPort, type EngineVaultStore } from "./vault-port.js";
 import { conflictCopyName } from "./conflict-copy.js";
 import type { Remote } from "./remote.js";
+import { bytesToBase64Url, bytesToHex } from "./encoding.js";
 
 export interface Binding {
   localFolder: string;
@@ -82,7 +83,7 @@ async function clearPendingVault(syncDir: string, localFolder: string): Promise<
 
 async function fsyncWrite(file: string, text: string): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  const temp = `${file}.${bytesToHex(randomBytes(8))}.tmp`;
   const handle = await open(temp, "w", 0o600);
   try {
     await handle.writeFile(text, "utf8");
@@ -117,7 +118,7 @@ export async function saveBindings(syncDir: string, bindings: Binding[]): Promis
 
 function bindingIdFor(bindings: readonly Binding[]): string {
   for (;;) {
-    const id = randomBytes(16).toString("base64url");
+    const id = bytesToBase64Url(randomBytes(16));
     if (!bindings.some((binding) => binding.bindingId === id)) return id;
   }
 }
@@ -299,7 +300,7 @@ export async function previewLink(params: LinkParams): Promise<{ preview: LinkPr
   };
 }
 
-const b64url = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
+const b64url = (bytes: Uint8Array) => bytesToBase64Url(bytes);
 
 const foldPath = (path: string) => path.normalize("NFC").toLowerCase();
 
