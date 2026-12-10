@@ -160,8 +160,7 @@ describe("B10 browser sync service", () => {
     const second = (sync as unknown as { runRound: () => Promise<void> }).runRound();
     release!();
     await Promise.all([first, second]);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(calls).toBe(2);
+    await vi.waitFor(() => expect(calls).toBe(2));
   });
 
   it("two tabs on one binding never run two rounds (cross-tab lock)", async () => {
@@ -371,8 +370,7 @@ describe("B10 browser sync service", () => {
     (sync as unknown as { socketEvent: (event: unknown) => void }).socketEvent({ event: "vault.updated", vault: "other" });
     expect(rounds).toBe(0);
     (sync as unknown as { socketEvent: (event: unknown) => void }).socketEvent({ event: "vault.updated", vault: "A" });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(rounds).toBe(1);
+    await vi.waitFor(() => expect(rounds).toBe(1));
   });
 
 
