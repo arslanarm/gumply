@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isTrustedSyncSender, validateSyncCommand } from "../src/sync-bridge-core.js";
+import { isTrustedSyncSender, syncCommandFailureLog, validateSyncCommand } from "../src/sync-bridge-core.js";
 import { createC3Handlers } from "../src/sync/bridge-handlers.js";
 
 describe("sync bridge command allowlist", () => {
@@ -194,5 +194,13 @@ describe("sync bridge sender check", () => {
     expect(isTrustedSyncSender({ senderFrame: { url: "https://evil.example/" }, mainFrame: main, allowedOrigin: "http://127.0.0.1:4321" })).toBe(false);
     expect(isTrustedSyncSender({ senderFrame: null, mainFrame: main, allowedOrigin: "http://127.0.0.1:4321" })).toBe(false);
     expect(isTrustedSyncSender({ senderFrame: main, mainFrame: main, allowedOrigin: null })).toBe(false);
+  });
+});
+
+describe("sync command failure logging", () => {
+  it("logs the command, code and HTTP status without secrets", () => {
+    const error = Object.assign(new Error("nope"), { code: "needs_setup", status: 409 });
+    expect(syncCommandFailureLog("sync.setup", error)).toBe("sync_command_failed:sync.setup:needs_setup:409");
+    expect(syncCommandFailureLog("sync.signIn", new Error("x"))).toBe("sync_command_failed:sync.signIn:failed");
   });
 });

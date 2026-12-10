@@ -17,10 +17,11 @@ export function isLinuxRuntime(): boolean {
   return typeof navigator !== "undefined" && /linux/i.test(`${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`);
 }
 
-export function syncErrorKey(code: string | undefined, options: { linux?: boolean } = {}): "settings.sync.storageUnavailable" | "settings.sync.storageUnavailableLinux" | "settings.sync.recovery.mismatch" | "settings.sync.needsRecovery" | "settings.sync.error" {
+export function syncErrorKey(code: string | undefined, options: { linux?: boolean } = {}): "settings.sync.storageUnavailable" | "settings.sync.storageUnavailableLinux" | "settings.sync.recovery.mismatch" | "settings.sync.needsRecovery" | "settings.sync.needsSetup" | "settings.sync.error" {
   if (code === "storage_unavailable") return options.linux ? "settings.sync.storageUnavailableLinux" : "settings.sync.storageUnavailable";
   if (code === "recovery_mismatch") return "settings.sync.recovery.mismatch";
   if (code === "needs_recovery") return "settings.sync.needsRecovery";
+  if (code === "needs_setup") return "settings.sync.needsSetup";
   return "settings.sync.error";
 }
 
