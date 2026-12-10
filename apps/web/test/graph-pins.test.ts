@@ -12,6 +12,7 @@ import {
   nextCursor,
   onPinsCarried,
   pendingMoves,
+  remainingCarried,
   pruneMissingPins,
   type MovesFeedResponse,
 } from "../src/lib/graph-pins-store.js";
@@ -345,6 +346,15 @@ describe("graph pins: the server's moves feed", () => {
     await settle();
     expect(queries).toHaveLength(2);
     expect(queries[1]).toEqual({}); // the queued baseline ran
+  });
+
+  it("a refetch clears only the carries it started with (#h6pzsd34 review)", () => {
+    const first = { from: "Alpha", to: "Alpha synced" };
+    const second = { from: "Beta", to: "Beta synced" };
+    // The fetch started while `first` was protected; `second` arrived after it began.
+    expect(remainingCarried([first, second], [first])).toEqual([second]);
+    // A fetch that covered both clears both.
+    expect(remainingCarried([first, second], [first, second])).toEqual([]);
   });
 
   it("protects a carried pin from the stale model's prune and count (#h6pzsd34/#kb4dwzxq)", () => {

@@ -24,7 +24,7 @@ import {
 } from "./graph-model.js";
 import { useGraphSettings } from "./graph-settings.js";
 import { useGraphPins, type PinPosition } from "./graph-pins.js";
-import { carriedPinLive, onPinsCarried, type CarriedPin } from "../lib/graph-pins-store.js";
+import { carriedPinLive, onPinsCarried, remainingCarried, type CarriedPin } from "../lib/graph-pins-store.js";
 import { UndoToast } from "../components/UndoToast.js";
 import { normaliseIcon } from "./emoji-sprites.js";
 import { usePrefersReducedMotion } from "./use-reduced-motion.js";
@@ -143,11 +143,13 @@ export function GraphView({ highlightId, onOpenPage, onOpenFile, onCreatePage, o
     if (refreshTimer.current !== null) return;
     refreshTimer.current = window.setTimeout(() => {
       refreshTimer.current = null;
+      // Only the carries this fetch started with are covered by its model; a
+      // second carry during the fetch stays protected until its own refetch.
+      const covered = carried.current.slice();
       void api
         .getGraph({ attachments: attachmentsRef.current })
         .then((graph) => {
-          // The new model has the carried ids: the protection can go.
-          carried.current = [];
+          carried.current = remainingCarried(carried.current, covered);
           setData(graph);
         })
         .catch(() => undefined);

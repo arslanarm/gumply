@@ -144,6 +144,16 @@ export interface CarriedPin {
 }
 
 /**
+ * The carries still needing protection after a refetch: only the entries it
+ * started with are covered; a carry that arrived while the fetch was in flight
+ * stays protected (its graph may predate it).
+ */
+export function remainingCarried(current: readonly CarriedPin[], covered: readonly CarriedPin[]): CarriedPin[] {
+  const done = new Set(covered);
+  return current.filter((carry) => !done.has(carry));
+}
+
+/**
  * Whether a carried pin now lives under `to` (or one of a folder's sub-pages):
  * true before the graph model has heard of the new id, so the stale model's
  * existence check must not drop it (and the pinned count still counts it).
