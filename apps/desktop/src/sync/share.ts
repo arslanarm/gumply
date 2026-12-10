@@ -20,6 +20,8 @@ export interface ShareDeps {
   syncDir: string;
   now?: () => Date;
   log?: (code: string) => void;
+  /** A1: the cache was rewritten; let the host re-read it (no round I/O). */
+  onMemberNames?: (vaultId: string) => void;
 }
 
 export interface MemberCode {
@@ -200,7 +202,9 @@ export class ShareController {
   async members(vaultId: string): Promise<MemberView[]> {
     const members = await this.fetchMembers(vaultId);
     // A1: cache display names for History and notes; names only, never keys.
-    await cacheMemberNames(this.deps.syncDir, vaultId, members).catch(() => undefined);
+    if (await cacheMemberNames(this.deps.syncDir, vaultId, members).then(() => true).catch(() => false)) {
+      this.deps.onMemberNames?.(vaultId);
+    }
     return members;
   }
 

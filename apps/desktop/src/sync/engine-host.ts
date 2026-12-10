@@ -77,6 +77,7 @@ export class SyncEngineHost {
   private readonly roles = new Map<string, "owner" | "edit" | "read">();
   private readonly memberNames = new Map<string, Map<string, string>>();
   private readonly namesLoaded = new Set<string>();
+  private readonly namesRefreshing = new Set<string>();
   /** §8.1 rule 4: one retry timer per binding, for any round that waits. */
   private readonly waits = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -149,8 +150,21 @@ export class SyncEngineHost {
     if (this.namesLoaded.has(vaultId)) return;
     this.namesLoaded.add(vaultId);
     void loadMemberNames(this.deps.syncDir, vaultId)
-      .then((names) => { if (names.size > 0) this.memberNames.set(vaultId, names); })
+      .then((names) => {
+        if (names.size > 0) { this.memberNames.set(vaultId, names); return; }
+        // A1: an empty cache for an already-shared vault gets one refresh on
+        // start, off the round; later changes arrive on vault.members.
+        if (this.namesRefreshing.has(vaultId)) return;
+        this.namesRefreshing.add(vaultId);
+        void this.refreshMemberNames(vaultId).finally(() => this.namesRefreshing.delete(vaultId));
+      })
       .catch(() => undefined);
+  }
+
+  /** A1: re-read the names cache another path (Share) just wrote. */
+  async reloadMemberNames(vaultId: string): Promise<void> {
+    this.memberNames.set(vaultId, await loadMemberNames(this.deps.syncDir, vaultId));
+    this.namesLoaded.add(vaultId);
   }
 
   /** A1: refresh display names from the members endpoint (event or fetch). */

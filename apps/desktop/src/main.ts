@@ -894,6 +894,7 @@ function startSyncHost(publish: (state: SyncEvent) => void): void {
         accountId: material.accountId,
         remote: () => createHttpRemote(setup.linkConnection()),
         syncDir: join(app.getPath("userData"), "sync"),
+        onMemberNames: (vaultId) => { void syncHost?.reloadMemberNames(vaultId).catch(() => undefined); },
       });
       // Offline at startup must not delay sync; errors are logged.
       void shareController.repairPending().catch((error: unknown) => logLine(`sync-share: ${errorTag(error)}`));
@@ -1139,6 +1140,7 @@ function setUpSyncBridge(): void {
       remote: () => createHttpRemote(setup.linkConnection()),
       syncDir: join(app.getPath("userData"), "sync"),
       log: (code) => logLine(code),
+      onMemberNames: (vaultId) => { void syncHost?.reloadMemberNames(vaultId).catch(() => undefined); },
     });
     return shareController;
   };
