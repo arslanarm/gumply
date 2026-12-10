@@ -335,9 +335,9 @@ export function SettingsMenu({
           {t(persistMessageKey(storedPersistResult()!))}
         </p>
       ) : null}
-      {estimate?.used !== null && estimate?.available !== null ? (
+      {estimate && estimate.used !== null && estimate.available !== null ? (
         <p className="settings-hint" data-testid="settings-browser-usage">
-          {t("browser.storageUsage", { used: formatBytes(estimate!.used!), available: formatBytes(estimate!.available!) })}
+          {t("browser.storageUsage", { used: formatBytes(estimate.used), available: formatBytes(estimate.available) })}
         </p>
       ) : null}
     </div>
