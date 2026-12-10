@@ -164,6 +164,8 @@ async function peer(
       write(state: Uint8Array, sessionId: string): Promise<void>;
       delete(): Promise<void>;
     };
+    flush?: () => Promise<void>;
+    commit?: () => Promise<{ seq: number }>;
   } = {},
 ): Promise<Peer> {
   const socket = startDeviceSocket({
@@ -191,6 +193,8 @@ async function peer(
     ...(options.readOnly ? { readOnly: true } : {}),
     ...(options.onIdleEnd ? { onIdleEnd: options.onIdleEnd } : {}),
     ...(options.doc ? { doc: options.doc } : {}),
+    ...(options.flush ? { flush: options.flush } : {}),
+    ...(options.commit ? { commit: options.commit } : {}),
   });
   return { socket, page, session };
 }
@@ -517,6 +521,23 @@ describe("LiveSessions relay (L-W1)", () => {
     a.socket.stop();
     b.socket.stop();
   }, 20000);
+
+  it("finish awaits the flush before the end commit (S4)", async () => {
+    const order: string[] = [];
+    const a = await peer(aDevice, "A", "D", "page-flush", {
+      flush: async () => {
+        order.push("flush");
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        order.push("flushDone");
+      },
+      commit: async () => { order.push("commit"); return { seq: 1 }; },
+    });
+    await a.session.start();
+    a.page.text.insert(a.page.text.length, "x");
+    await a.session.finish();
+    expect(order).toEqual(["flush", "flushDone", "commit"]);
+    a.socket.stop();
+  }, 15000);
 
   it("writes the .ydoc on local edits with its session id and deletes it on end (L-W2)", async () => {
     const written: Array<{ state: Uint8Array; sessionId: string }> = [];

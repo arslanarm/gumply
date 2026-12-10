@@ -352,6 +352,8 @@ test("L-W2-1: an unsaved live edit survives a SIGKILL and reaches both files", a
   await openPage(b.window, "Crash page");
   await a.window.waitForTimeout(2000);
 
+  // Take A offline so the edit stays in the outbox/`.ydoc` and never reaches the server.
+  await a.app.evaluate(() => (globalThis as { __gumplyDropLiveSocket?: () => void }).__gumplyDropLiveSocket?.());
   // Type and kill A immediately, before autosave/commit could write the file.
   await typeInto(a.window, "survives-kill");
   // Let the coalesced `.ydoc` (≤250 ms) and the outbox write; autosave is slower.
@@ -389,6 +391,11 @@ test("Should 4: a close-end commit contains an edit typed just before leaving", 
   await openPage(a.window, "Close page 1");
   await a.window.waitForTimeout(1000);
 
+  // Delay the page save so only the live close's flush can land it before the end commit.
+  await a.window.route("**/api/pages/**", async (route) => {
+    if (route.request().method() === "PUT") await new Promise((resolve) => setTimeout(resolve, 1200));
+    await route.continue();
+  });
   // Type and leave at once (the autosave debounce has not fired): the close end must flush first.
   await typeInto(a.window, "typed-then-close");
   await dismissDialogs(a.window);
