@@ -287,6 +287,29 @@ describe("L-E3 edge cases", () => {
     destroy();
   });
 
+  it("a no-op map writes nothing to the Y doc", () => {
+    const doc = ydoc("Same.");
+    let updates = 0;
+    const off = doc.on("update", () => { updates += 1; });
+    const { opts, destroy } = options();
+    const result = mapLiveEdit(doc, "Same.", "Same.", "Same.", opts);
+    expect(result.mapped).toBe(true);
+    expect(updates).toBe(0);
+    off();
+    doc.destroy();
+    destroy();
+  });
+
+  it("refuses a body-only current when the base has frontmatter", () => {
+    const doc = ydoc("Body.");
+    const { opts, destroy } = options();
+    const before = serialize(doc);
+    expect(mapLiveEdit(doc, "---\ntitle: Old\n---\n\nBody.", "Body.", "Body2.", opts).mapped).toBe(false);
+    expect(serialize(doc)).toBe(before);
+    doc.destroy();
+    destroy();
+  });
+
   it("refuses a stale current snapshot instead of erasing newer live typing", () => {
     const doc = ydoc("Live newer.");
     const { opts, destroy } = options();
