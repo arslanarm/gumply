@@ -69,6 +69,7 @@ export interface SyncMember {
   role: "owner" | "edit" | "read";
   state: "pending" | "active";
   email?: string | null;
+  inviteId?: string | null;
 }
 
 export interface SyncSetupResult {

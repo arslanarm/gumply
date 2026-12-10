@@ -217,3 +217,46 @@ test('U8-8: a vault turned on while the dialog is open shows Share without reope
   await page.evaluate(() => (window as any).__shareEmit({ kind: 'vault', vaultId: '11111111-1111-4111-8111-111111111111', state: 'off' }));
   await expect(page.getByTestId('sync-share-email')).toHaveCount(0);
 });
+
+test('U9-2: owner Remove shows R1 wording and calls remove once; Revoke uses inviteId', async ({ page }) => {
+  await setup(page, {
+    members: [
+      { accountId: ACCOUNT, role: 'owner', state: 'active', email: 'a@example.test' },
+      { accountId: OTHER, role: 'edit', state: 'active', email: 'b@example.test' },
+      { accountId: '55555555-5555-4555-8555-555555555555', role: 'edit', state: 'pending', email: 'c@example.test', inviteId: '66666666-6666-4666-8666-666666666666' },
+    ],
+  });
+  await page.goto('/');
+  await openSync(page);
+  // Invite role choice is back.
+  await page.getByTestId('sync-share-email').fill('b@example.test');
+  await page.getByTestId('sync-share-lookup').click();
+  await expect(page.getByTestId('sync-share-role')).toBeVisible();
+  // Revoke a pending invite by its inviteId.
+  await page.getByTestId('sync-member-revoke-55555555-5555-4555-8555-555555555555').click();
+  const calls = await page.evaluate(() => (window as any).__syncCalls as Array<{ command: string; args?: any }>);
+  expect(calls.find((call) => call.command === 'sync.members.revoke')?.args).toMatchObject({ inviteId: '66666666-6666-4666-8666-666666666666' });
+  // Remove carries R1's wording and calls once.
+  let message = '';
+  page.once('dialog', async (dialog) => { message = dialog.message(); await dialog.accept(); });
+  await page.getByTestId(`sync-member-remove-${OTHER}`).click();
+  await expect.poll(() => message).toContain('Full protection for new changes comes with the next app update.');
+  const after = await page.evaluate(() => (window as any).__syncCalls as Array<{ command: string }>);
+  expect(after.filter((call) => call.command === 'sync.members.remove')).toHaveLength(1);
+});
+
+test('U9-2: a non-owner sees no invite/role/remove controls but can Leave', async ({ page }) => {
+  await setup(page, {
+    accountId: OTHER,
+    members: [
+      { accountId: ACCOUNT, role: 'owner', state: 'active', email: 'a@example.test' },
+      { accountId: OTHER, role: 'read', state: 'active', email: 'b@example.test' },
+    ],
+  });
+  await page.goto('/');
+  await openSync(page);
+  await expect(page.getByTestId('sync-share-email')).toHaveCount(0);
+  await expect(page.getByTestId('sync-members').locator('select')).toHaveCount(0);
+  await expect(page.getByTestId(`sync-member-remove-${OTHER}`)).toHaveCount(0);
+  await expect(page.getByTestId('sync-members-leave')).toBeVisible();
+});

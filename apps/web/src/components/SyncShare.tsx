@@ -37,6 +37,7 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { va
   const [email, setEmail] = useState("");
   const [lookup, setLookup] = useState<LookupResult | null>(null);
   const [confirmed, setConfirmed] = useState(false);
+  const [role, setRole] = useState<"edit" | "read">("edit");
   const [inviteQr, setInviteQr] = useState<string | null>(null);
   const [invites, setInvites] = useState<SyncInvite[]>([]);
   const [selected, setSelected] = useState<SyncInvite | null>(null);
@@ -132,11 +133,11 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { va
   };
 
   const sendInvite = async () => {
-    if (!vaultId || !lookup || !canInvite({ accountId: lookup.accountId, confirmed, role: "edit" })) return;
+    if (!vaultId || !lookup || !canInvite({ accountId: lookup.accountId, confirmed, role })) return;
     setBusy(true);
     setError(null);
     try {
-      await syncCommand("sync.share.invite", { vaultId, accountId: lookup.accountId, role: "edit", codeConfirmed: true, qr: lookup.code.qr });
+      await syncCommand("sync.share.invite", { vaultId, accountId: lookup.accountId, role, codeConfirmed: true, qr: lookup.code.qr });
       setLookup(null);
       setEmail("");
       setConfirmed(false);
@@ -197,6 +198,61 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { va
       await syncCommand("sync.invites.decline", { inviteId: invite.id });
       setSelected(null);
       await refresh();
+    } catch (failure) {
+      fail(failure);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const revoke = async (member: SyncMember) => {
+    if (!member.inviteId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await syncCommand("sync.members.revoke", { vaultId, inviteId: member.inviteId });
+      await refresh();
+    } catch (failure) {
+      fail(failure);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const setMemberRole = async (member: SyncMember, next: "edit" | "read") => {
+    setBusy(true);
+    setError(null);
+    try {
+      await syncCommand("sync.members.setRole", { vaultId, accountId: member.accountId, role: next });
+      await refresh();
+    } catch (failure) {
+      fail(failure);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeMember = async (member: SyncMember) => {
+    if (!window.confirm(t("settings.sync.share.removeConfirm"))) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await syncCommand("sync.members.remove", { vaultId, accountId: member.accountId });
+      await refresh();
+    } catch (failure) {
+      fail(failure);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const leaveVault = async () => {
+    if (!window.confirm(t("settings.sync.share.leaveConfirm"))) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await syncCommand("sync.members.leave", { vaultId });
+      if (vaultId) onAccepted?.(vaultId);
     } catch (failure) {
       fail(failure);
     } finally {
@@ -270,7 +326,14 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { va
                 <input type="checkbox" data-testid="sync-share-confirmed" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
                 {t("settings.sync.share.theyMatch")}
               </label>
-              <button type="button" className="button-primary" data-testid="sync-share-invite" disabled={busy || !canInvite({ accountId: lookup.accountId, confirmed, role: "edit" })} onClick={() => void sendInvite()}>
+              <label>
+                {t("settings.sync.share.role")}
+                <select data-testid="sync-share-role" value={role} onChange={(event) => setRole(event.target.value === "read" ? "read" : "edit")}>
+                  <option value="edit">{t("settings.sync.share.roleEdit")}</option>
+                  <option value="read">{t("settings.sync.share.roleRead")}</option>
+                </select>
+              </label>
+              <button type="button" className="button-primary" data-testid="sync-share-invite" disabled={busy || !canInvite({ accountId: lookup.accountId, confirmed, role })} onClick={() => void sendInvite()}>
                 {t("settings.sync.share.send")}
               </button>
             </div>
@@ -287,6 +350,27 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { va
               <div key={member.accountId} className="sync-member-row" data-testid={`sync-member-${member.accountId}`}>
                 <span>{memberLabel(member)}{member.state === "pending" ? ` · ${t("settings.sync.share.pending")}` : ""}</span>
                 <span className="sync-device-tag">{t(roleLabelKey(member.role))}</span>
+                {isOwner && member.role !== "owner" && member.state === "pending" && member.inviteId ? (
+                  <button type="button" className="button-secondary" data-testid={`sync-member-revoke-${member.accountId}`} onClick={() => void revoke(member)}>
+                    {t("settings.sync.share.revoke")}
+                  </button>
+                ) : null}
+                {isOwner && member.role !== "owner" && member.state === "active" ? (
+                  <>
+                    <select aria-label={t("settings.sync.share.role")} data-testid={`sync-member-role-${member.accountId}`} value={member.role === "read" ? "read" : "edit"} onChange={(event) => void setMemberRole(member, event.target.value === "read" ? "read" : "edit")}>
+                      <option value="edit">{t("settings.sync.share.roleEdit")}</option>
+                      <option value="read">{t("settings.sync.share.roleRead")}</option>
+                    </select>
+                    <button type="button" className="button-secondary" data-testid={`sync-member-remove-${member.accountId}`} onClick={() => void removeMember(member)}>
+                      {t("settings.sync.share.remove")}
+                    </button>
+                  </>
+                ) : null}
+                {!isOwner && member.accountId === accountId && member.role !== "owner" ? (
+                  <button type="button" className="button-secondary" data-testid="sync-members-leave" onClick={() => void leaveVault()}>
+                    {t("settings.sync.share.leave")}
+                  </button>
+                ) : null}
               </div>
             ))}
           </div>

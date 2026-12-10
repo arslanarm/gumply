@@ -1239,7 +1239,10 @@
             "pending": "invited",
             "remove": "Remove",
             "removeConfirm": "Remove {{who}} from this vault?",
-            "notFound": "No account with that email can sync here.",
+
+            "revoke": "Revoke",
+            "leave": "Leave this vault",
+            "leaveConfirm": "Leave this shared vault? Your files on this computer stay as they are.",            "notFound": "No account with that email can sync here.",
             "badEmail": "Enter a valid email address.",
             "confirmRequired": "Confirm the words before continuing.",
             "mismatch": "The member code doesn't match. Nothing was shared.",
