@@ -7,7 +7,7 @@
  *   forward slashes, including `.gumply/` and `.trash/`).
  * - `GET /api/export/file?path=…` → the raw bytes of one file.
  */
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { Hono } from "hono";
 
@@ -50,12 +50,21 @@ export function browserExportRoutes(root: string): Hono {
 
   api.get("/export/file", async (c) => {
     const requested = c.req.query("path") ?? "";
+    if (!requested) return c.json({ error: "path is required" }, 400);
     const absolute = resolve(vaultRoot, requested);
+    // An absolute `path` resolves outside; `..` climbs out. Reject both before
+    // touching the disk.
     if (absolute !== vaultRoot && !absolute.startsWith(vaultRoot + sep)) {
       return c.json({ error: "Path escapes the vault" }, 400);
     }
     try {
-      const data = await readFile(absolute);
+      // A symlink inside the vault can still point outside it: check the real
+      // path too (the browser fs shim has no symlinks, so this is the Node guard).
+      const [realFile, realRoot] = await Promise.all([realpath(absolute), realpath(vaultRoot).catch(() => vaultRoot)]);
+      if (realFile !== realRoot && !realFile.startsWith(realRoot + sep)) {
+        return c.json({ error: "Path escapes the vault" }, 400);
+      }
+      const data = await readFile(realFile);
       return c.body(data, 200, {
         "content-type": "application/octet-stream",
         "content-length": String(data.length),

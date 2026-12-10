@@ -8,8 +8,8 @@ import { expect, test, type Page } from '@playwright/test';
 
 const SEED = '?engine-seed=5&engine-fixture=media&engine-test-api=1';
 
-async function boot(page: Page, query: string): Promise<void> {
-  await page.goto(`/${query}#/${encodeURIComponent('Gallery')}`, { waitUntil: 'load' });
+async function boot(page: Page, query: string, pageName = 'Gallery'): Promise<void> {
+  await page.goto(`/${query}#/${encodeURIComponent(pageName)}`, { waitUntil: 'load' });
   await page.getByTestId('page-tree').waitFor({ state: 'attached', timeout: 120_000 });
   await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 120_000 });
 }
@@ -106,27 +106,58 @@ test.describe('B5: export', () => {
     await context.close();
   });
 
-  test('B5-3: a ~60 MB invented vault exports with bounded page memory', async ({ browser, browserName }) => {
+  test('B5-3: a ~60 MB vault exports streamed (heap delta < 30 MB); a buffered sink would not fit', async ({ browser, browserName }) => {
     test.skip(browserName !== 'chromium', 'performance.memory is Chromium-only');
-    test.setTimeout(600_000);
+    test.setTimeout(900_000);
     const context = await browser.newContext();
     await context.addInitScript(() => {
-      const w = window as unknown as { showSaveFilePicker: unknown };
-      // Discard each chunk: the sink itself must not grow with the vault.
+      const w = window as unknown as { showSaveFilePicker: unknown; __bufferZip?: boolean; __bufferedZip?: Uint8Array[] };
+      w.__bufferZip = false;
+      w.__bufferedZip = [];
       w.showSaveFilePicker = async () => ({
-        createWritable: async () => ({ write: async () => undefined, close: async () => undefined }),
+        createWritable: async () => ({
+          write: async (chunk: Uint8Array) => {
+            if (w.__bufferZip) w.__bufferedZip!.push(chunk); // keep it, to prove the buffered case
+          },
+          close: async () => undefined,
+        }),
       });
     });
     const page = await context.newPage();
-    await boot(page, '?engine-seed=1&engine-fixture=large&engine-test-api=1');
-    const before = await page.evaluate(() => (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0);
-    await page.getByTestId('settings-button').click();
-    await page.getByTestId('export-vault').click();
-    await expect(page.getByTestId('export-status')).toHaveText(/Exported|Экспорт завершён/i, { timeout: 300_000 });
-    const after = await page.evaluate(() => (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0);
-    const deltaMb = Math.max(0, after - before) / 1024 / 1024;
-    test.info().annotations.push({ type: 'export-memory', description: `${Math.round(deltaMb)} MB delta for a 60 MB vault` });
-    expect(deltaMb).toBeLessThan(200);
+    const usedMb = () =>
+      page.evaluate(() => {
+        const memory = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
+        return (memory?.usedJSHeapSize ?? 0) / 1024 / 1024;
+      });
+    const exportFromSettings = async () => {
+      await page.getByTestId('settings-button').click();
+      await page.getByTestId('export-vault').click();
+      await expect(page.getByTestId('export-status')).toHaveText(/Exported|Экспорт завершён/i, { timeout: 300_000 });
+    };
+
+    await boot(page, '?engine-seed=12&engine-fixture=large&engine-test-api=1', 'Large 1');
+    const before = await usedMb();
+    await exportFromSettings();
+    const streamDelta = Math.max(0, (await usedMb()) - before);
+    test.info().annotations.push({ type: 'export-memory', description: `streamed: ${Math.round(streamDelta)} MB delta for a 60 MB vault (budget < 30 MB)` });
+    expect(streamDelta).toBeLessThan(30);
+
+    // The same export with a sink that keeps every chunk would need the whole zip.
+    await page.reload({ waitUntil: 'load' });
+    await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 120_000 });
+    await page.evaluate(() => {
+      (window as unknown as { __bufferZip: boolean }).__bufferZip = true;
+    });
+    await exportFromSettings();
+    // The chunks are ArrayBuffer backing stores (off-heap, so page-heap size
+    // won't show them); this is what a buffered sink would have to hold.
+    const bufferedMb = await page.evaluate(() => {
+      const chunks = (window as unknown as { __bufferedZip: Uint8Array[] }).__bufferedZip;
+      return chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0) / 1024 / 1024;
+    });
+    test.info().annotations.push({ type: 'export-memory-buffered', description: `buffered sink held ${Math.round(bufferedMb)} MB for a 60 MB vault` });
+    expect(bufferedMb).toBeGreaterThan(30); // the streamed budget would fail if buffered
+
     await context.close();
   });
 });
