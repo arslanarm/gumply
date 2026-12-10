@@ -9,6 +9,7 @@ import { api, onPagesPolled } from "../api/client.js";
 import {
   applyMovesFeed,
   baselineAfterPin,
+  clearMovesCursor,
   movePinIds,
   movesQuery,
   onPinsCarried,
@@ -56,9 +57,12 @@ export function useGraphPins(): GraphPins | null {
       const folder = vault.current;
       if (!live || folder === null || positions.current.size === 0 || movesInFlight.current) return;
       movesInFlight.current = true;
-      const cursor = readMovesCursor(folder);
-      const query = movesQuery(cursor, baselineNext.current);
+      const baseline = baselineNext.current;
       baselineNext.current = false;
+      // Pins came back after a gap: drop the cursor so the poll takes a fresh
+      // baseline; nothing from the gap can be carried onto a reused id.
+      if (baseline) clearMovesCursor(folder);
+      const query = movesQuery(baseline ? null : readMovesCursor(folder), baseline);
       void api.moves(query).then(
         (feed) => {
           if (live && vault.current !== null) applyMovesFeed(feed, vault.current);

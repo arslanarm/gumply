@@ -166,6 +166,30 @@ describe("graph pins: the server's moves feed", () => {
     expect(movesQuery(null, false)).toEqual({});
   });
 
+  it("keeps a new pin off a reused id when a rename happened with no pins", () => {
+    const store = fakeStorage();
+    // A cursor saved before; then everything was unpinned, so polling stopped at seq 5.
+    store.set("gumply:graph-moves:/vault", JSON.stringify({ epoch: "e1", lastSeq: 5 }));
+    const seen: Array<[string, string]> = [];
+    const stop = onPinsCarried((from, to) => seen.push([from, to]));
+    try {
+      // The stale feed would have carried "Untitled" -> "Foo" onto the new pin.
+      const gap = response({ seq: 6, moves: [{ seq: 6, from: "Untitled", id: "Foo", at }] });
+      expect(pendingMoves(gap, { epoch: "e1", lastSeq: 5 })).toHaveLength(1);
+
+      // Pins came back (0 → 1): the poll asks without a cursor and the server resets at seq 6.
+      expect(baselineAfterPin(0, 1)).toBe(true);
+      expect(movesQuery({ epoch: "e1", lastSeq: 5 }, true)).toEqual({});
+      expect(applyMovesFeed(response({ reset: true, seq: 6, moves: [] }), "/vault")).toBe(0);
+      // The next normal poll since seq 6 carries nothing from the gap.
+      expect(applyMovesFeed(gap, "/vault")).toBe(0);
+      expect(seen).toEqual([]);
+      expect(JSON.parse(store.get("gumply:graph-moves:/vault") ?? "null")).toEqual({ epoch: "e1", lastSeq: 6 });
+    } finally {
+      stop();
+    }
+  });
+
   it("carries a chain in order, once (a repeat, or a pin already gone, does nothing)", () => {
     fakeStorage();
     const seen: Array<[string, string]> = [];

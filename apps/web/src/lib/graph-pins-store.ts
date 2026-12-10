@@ -176,6 +176,15 @@ function writeCursor(vault: string, cursor: MovesCursor): void {
   }
 }
 
+/** Drop the saved cursor before a baseline request, so nothing can replay the gap meanwhile. */
+export function clearMovesCursor(vault: string): void {
+  try {
+    window.localStorage.removeItem(movesCursorKey(vault));
+  } catch {
+    // Private mode: there was nothing to drop.
+  }
+}
+
 /**
  * Apply the server's moves feed to the pins, in `seq` order, so a chain A→B→C
  * lands on C. Idempotent: a pin already on the new id, or none on `from`, does
