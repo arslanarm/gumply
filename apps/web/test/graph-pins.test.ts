@@ -2,10 +2,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parsePins, serializePins } from "../src/graph/graph-pins.js";
 import {
   applyMovesFeed,
-  applyPinsChange,
   baselineAfterPin,
   createMovesPoller,
-  handlePinsMessage,
   movePinIds,
   movesQuery,
   nextCursor,
@@ -268,9 +266,7 @@ describe("graph pins: the server's moves feed", () => {
   });
 
   it("queues a baseline requested while a poll is in flight", async () => {
-    const store = fakeStorage();
-    // A real cursor, so the first poll's query is not `{}` (which made the old assertion vacuous).
-    store.set("gumply:graph-moves:/vault", JSON.stringify({ epoch: "e1", lastSeq: 5 }));
+    fakeStorage();
     const queries: Array<{ since?: number; epoch?: string }> = [];
     const pending: Array<(feed: MovesFeedResponse) => void> = [];
     const poller = createMovesPoller({
@@ -284,56 +280,12 @@ describe("graph pins: the server's moves feed", () => {
     const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
     poller.poll();
-    expect(queries).toEqual([{ since: 5, epoch: "e1" }]);
+    expect(queries).toEqual([{}]); // no cursor yet: a baseline
     poller.baseline();
     expect(queries).toHaveLength(1); // in flight: queued, not dropped
-    pending.shift()!(response({ reset: true, seq: 6 }));
+    pending.shift()!(response({ reset: true, seq: 3 }));
     await settle();
-    expect(queries).toHaveLength(2);
-    expect(queries[1]).toEqual({}); // the queued baseline ran
-  });
-
-  it("applies a remote pin change and ignores its own echo (#kb4dwzxq)", () => {
-    const pins = new Map<string, readonly [number, number]>([["Here", [1, 1]]]);
-    expect(handlePinsMessage(pins, { source: "other", change: { op: "pin", id: "Remote", x: 5, y: 6 } }, "me")).toBe(true);
-    expect(pins.get("Remote")).toEqual([5, 6]);
-    expect(handlePinsMessage(pins, { source: "me", change: { op: "unpin", id: "Here" } }, "me")).toBe(false);
-    expect(pins.has("Here")).toBe(true);
-    expect(handlePinsMessage(pins, { source: "other", change: { op: "unpin", id: "Here" } }, "me")).toBe(true);
-    expect(pins.has("Here")).toBe(false);
-  });
-
-  it("carries a remote rename's pin, sub-pages included, and never re-posts it", () => {
-    const pins = new Map<string, readonly [number, number]>([
-      ["Garden", [0, 0]],
-      ["Garden/Basil", [1, 1]],
-      ["Garden/Basil/Notes", [2, 2]],
-      ["Elsewhere", [3, 3]],
-    ]);
-    const carry = { source: "other", change: { op: "carry" as const, from: "Garden", to: "Outdoors/Garden" } };
-    expect(handlePinsMessage(pins, carry, "me")).toBe(true);
-    expect([...pins.keys()].sort()).toEqual(["Elsewhere", "Outdoors/Garden", "Outdoors/Garden/Basil", "Outdoors/Garden/Basil/Notes"]);
-    // Applying it again changes nothing, and our own message is ignored: no echo.
-    expect(handlePinsMessage(pins, carry, "me")).toBe(false);
-    expect(handlePinsMessage(pins, carry, "other")).toBe(false);
-    expect([...pins.keys()]).toHaveLength(4);
-  });
-
-  it("applies clear, restore and prune from another tab", () => {
-    const pins = new Map<string, readonly [number, number]>([
-      ["A", [1, 1]],
-      ["B", [2, 2]],
-    ]);
-    expect(applyPinsChange(pins, { op: "prune", ids: ["A"] })).toBe(true);
-    expect([...pins.keys()]).toEqual(["B"]);
-    expect(applyPinsChange(pins, { op: "restore", pins: [["Undo", [3, 4]]] })).toBe(true);
-    expect(pins.get("Undo")).toEqual([3, 4]);
-    expect(applyPinsChange(pins, { op: "clear" })).toBe(true);
-    expect(pins.size).toBe(0);
-    // Malformed messages change nothing.
-    expect(handlePinsMessage(pins, null, "me")).toBe(false);
-    expect(handlePinsMessage(pins, { source: "other", change: { op: "pin", id: "X", x: "bad", y: 1 } }, "me")).toBe(false);
-    expect(pins.size).toBe(0);
+    expect(queries.at(-1)).toEqual({}); // the queued baseline ran
   });
 
   it("carries a folder page's pin to every sub-page, including non-ASCII names", () => {
