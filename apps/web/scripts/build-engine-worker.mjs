@@ -11,6 +11,7 @@
 // unit suite runs; see `apps/web/test/engine-parity.test.ts`).
 
 import { build } from "esbuild";
+import { rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -71,12 +72,13 @@ await build({
   define: { "process.env.NODE_ENV": '"production"' },
 });
 
+const syncWorkerOut = resolve(webRoot, "public", "sync-engine-worker.js");
 if (!smoke && process.env.GUMPLY_BUILD_SYNC_WORKER === "1") {
   // B9-2: the sync engine in a Worker, same shims. Test/e2e only — never in the
   // production site (`prebuild`/`predev` do not set the flag).
   await build({
     entryPoints: [resolve(engine, "sync-worker.ts")],
-    outfile: resolve(webRoot, "public", "sync-engine-worker.js"),
+    outfile: syncWorkerOut,
     bundle: true,
     format: "iife",
     platform: "browser",
@@ -87,6 +89,11 @@ if (!smoke && process.env.GUMPLY_BUILD_SYNC_WORKER === "1") {
     plugins: [nodeShimPlugin],
     define: { "process.env.NODE_ENV": '"production"' },
   });
+} else if (!smoke) {
+  // A previous e2e run may have left it in public/; never let that reach a
+  // production build's dist.
+  rmSync(syncWorkerOut, { force: true });
+  rmSync(`${syncWorkerOut}.map`, { force: true });
 }
 
 if (smoke) console.log(outfile);
