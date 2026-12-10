@@ -26,7 +26,17 @@ export type SyncCommandName =
   | "sync.vault.detect"
   | "sync.vault.turnOn"
   | "sync.vault.previewLink"
-  | "sync.vault.confirmLink";
+  | "sync.vault.confirmLink"
+  | "sync.share.lookup"
+  | "sync.share.invite"
+  | "sync.invites.list"
+  | "sync.invites.accept"
+  | "sync.invites.decline"
+  | "sync.members.list"
+  | "sync.members.revoke"
+  | "sync.members.setRole"
+  | "sync.members.remove"
+  | "sync.members.leave";
 
 export type SyncCommandArgs =
   | Record<string, never>
@@ -36,7 +46,14 @@ export type SyncCommandArgs =
   | { root: string }
   | { root: string; confirmNotSynced?: boolean }
   | { root: string; vaultId: string; confirmNotSynced?: boolean }
-  | { previewId: string };
+  | { previewId: string }
+  | { email: string }
+  | { vaultId: string; accountId: string; role: "edit" | "read" }
+  | { inviteId: string }
+  | { inviteId: string; codeConfirmed: boolean }
+  | { vaultId: string }
+  | { vaultId: string; inviteId: string }
+  | { vaultId: string; accountId: string };
 
 export interface SyncCommandError {
   error: "unknown_command" | "bad_arguments";
@@ -61,12 +78,14 @@ const NO_ARGS = new Set<SyncCommandName>([
   "sync.brake.stop",
   "sync.resume",
   "sync.notes.list",
+  "sync.invites.list",
 ]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function validateSyncCommand(name: unknown, args: unknown): { command: SyncCommandName; args: SyncCommandArgs } {
   if (typeof name !== "string") throw bad("command name must be a string");
-  if (name !== "link.typeCode" && name !== "sync.confirmWords" && name !== "sync.revokeDevice" && name !== "sync.vault.detect" && name !== "sync.vault.turnOn" && name !== "sync.vault.previewLink" && name !== "sync.vault.confirmLink" && !NO_ARGS.has(name as SyncCommandName)) {
+  const SHARING: readonly string[] = ["sync.share.lookup", "sync.share.invite", "sync.invites.accept", "sync.invites.decline", "sync.members.list", "sync.members.revoke", "sync.members.setRole", "sync.members.remove", "sync.members.leave"];
+  if (name !== "link.typeCode" && name !== "sync.confirmWords" && name !== "sync.revokeDevice" && name !== "sync.vault.detect" && name !== "sync.vault.turnOn" && name !== "sync.vault.previewLink" && name !== "sync.vault.confirmLink" && !SHARING.includes(name) && !NO_ARGS.has(name as SyncCommandName)) {
     throw bad(`unknown command ${name}`);
   }
   const command = name as SyncCommandName;
@@ -118,6 +137,34 @@ export function validateSyncCommand(name: unknown, args: unknown): { command: Sy
     if (typeof previewId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(previewId)) throw bad("previewId is invalid");
     if (Object.keys(record as object).some((key) => key !== "previewId")) throw bad("confirmLink takes only previewId");
     return { command, args: { previewId } };
+  }
+  if (SHARING.includes(command)) {
+    const vaultId = (record as { vaultId?: unknown }).vaultId;
+    const accountId = (record as { accountId?: unknown }).accountId;
+    const inviteId = (record as { inviteId?: unknown }).inviteId;
+    const role = (record as { role?: unknown }).role;
+    const email = (record as { email?: unknown }).email;
+    const codeConfirmed = (record as { codeConfirmed?: unknown }).codeConfirmed;
+    const allowed: Record<string, readonly string[]> = {
+      "sync.share.lookup": ["email"],
+      "sync.share.invite": ["vaultId", "accountId", "role"],
+      "sync.invites.accept": ["inviteId", "codeConfirmed"],
+      "sync.invites.decline": ["inviteId"],
+      "sync.members.list": ["vaultId"],
+      "sync.members.revoke": ["vaultId", "inviteId"],
+      "sync.members.setRole": ["vaultId", "accountId", "role"],
+      "sync.members.remove": ["vaultId", "accountId"],
+      "sync.members.leave": ["vaultId"],
+    };
+    const keys = allowed[command]!;
+    if (Object.keys(record as object).some((key) => !keys.includes(key))) throw bad(`${command} takes ${keys.join(", ")}`);
+    if (keys.includes("vaultId") && (typeof vaultId !== "string" || !UUID.test(vaultId))) throw bad("vaultId must be a uuid");
+    if (keys.includes("accountId") && (typeof accountId !== "string" || accountId.length === 0 || accountId.length > 128)) throw bad("accountId is invalid");
+    if (keys.includes("inviteId") && (typeof inviteId !== "string" || !UUID.test(inviteId))) throw bad("inviteId must be a uuid");
+    if (keys.includes("role") && role !== "edit" && role !== "read") throw bad("role must be edit or read");
+    if (keys.includes("email") && (typeof email !== "string" || email.length > 320 || !/^[^@\s]+@[^@\s]+$/.test(email))) throw bad("email is invalid");
+    if (keys.includes("codeConfirmed") && typeof codeConfirmed !== "boolean") throw bad("codeConfirmed must be boolean");
+    return { command, args: record as never };
   }
   const deviceId = (record as { deviceId?: unknown }).deviceId;
   if (typeof deviceId !== "string" || !UUID.test(deviceId)) throw bad("deviceId must be a uuid");

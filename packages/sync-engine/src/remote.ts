@@ -10,6 +10,30 @@ export interface CommitUpload {
   frame: Uint8Array;
 }
 
+export type VaultRole = "owner" | "edit" | "read";
+
+export interface AccountLookup {
+  accountId: string;
+  publicKey: Uint8Array;
+}
+
+export interface InviteView {
+  id: string;
+  vaultId: string;
+  role: "edit" | "read";
+  invitedBy: string;
+  inviterEmail?: string | null;
+  inviterPublicKey: Uint8Array | null;
+  createdAt: string;
+}
+
+export interface MemberView {
+  accountId: string;
+  role: VaultRole;
+  state: "pending" | "active";
+  email?: string | null;
+}
+
 export interface Remote {
   /** Create a fresh server vault owned by the signed-in account. */
   createVault?(): Promise<string>;
@@ -19,6 +43,18 @@ export interface Remote {
   getVaultInfo?(vaultId: string): Promise<{ id: string; keyEpoch: number } | null>;
   putWrapping?(vaultId: string, epoch: number, blob: Uint8Array): Promise<void>;
   getWrapping?(vaultId: string, epoch: number): Promise<Uint8Array | null>;
+  /** M1: owner writes another member's wrapping. */
+  putMemberWrapping?(vaultId: string, epoch: number, member: string, blob: Uint8Array): Promise<void>;
+  /** M1: account lookup by email (owners only on the server). */
+  lookupAccount?(email: string): Promise<AccountLookup>;
+  createInvite?(vaultId: string, accountId: string, role: "edit" | "read"): Promise<{ inviteId: string }>;
+  listInvites?(): Promise<InviteView[]>;
+  acceptInvite?(inviteId: string): Promise<{ vaultId: string; role: "edit" | "read" }>;
+  declineInvite?(inviteId: string): Promise<void>;
+  revokeInvite?(vaultId: string, inviteId: string): Promise<void>;
+  listMembers?(vaultId: string): Promise<MemberView[]>;
+  setMemberRole?(vaultId: string, accountId: string, role: "edit" | "read"): Promise<void>;
+  removeMember?(vaultId: string, accountId: string): Promise<void>;
   headBlob(vaultId: string, blobId: string): Promise<boolean>;
   /** The container and the epoch header (§3.1); absent on write-only fakes. */
   getBlob?(vaultId: string, blobId: string): Promise<{ container: Uint8Array; epoch: number }>;
@@ -107,6 +143,84 @@ export function createHttpRemote(deps: SyncApiDeps): Remote {
       if (!response.ok) throw new SyncApiError(response.status, (await response.json().catch(() => null) as { error?: string } | null)?.error ?? "request_failed");
       const body = (await response.json()) as { blob: string | null };
       return body.blob === null ? null : new Uint8Array(Buffer.from(body.blob, "base64"));
+    },
+
+    async putMemberWrapping(vaultId, epoch, member, blob) {
+      const response = await request(`/api/vaults/${vaultId}/wrappings/${epoch}/${encodeURIComponent(member)}`, {
+        method: "PUT",
+        body: { blob: b64(blob) },
+      });
+      if (!response.ok) throw new SyncApiError(response.status, (await response.json().catch(() => null) as { error?: string } | null)?.error ?? "request_failed");
+    },
+
+    async lookupAccount(email) {
+      const response = await request(`/api/accounts/lookup?email=${encodeURIComponent(email)}`);
+      const body = (await response.json().catch(() => null)) as { accountId?: unknown; publicKey?: unknown; error?: string } | null;
+      if (!response.ok || typeof body?.accountId !== "string" || typeof body.publicKey !== "string") {
+        throw new SyncApiError(response.status, body?.error ?? "account_not_found");
+      }
+      return { accountId: body.accountId, publicKey: new Uint8Array(Buffer.from(body.publicKey, "base64")) };
+    },
+
+    async createInvite(vaultId, accountId, role) {
+      const response = await request(`/api/vaults/${vaultId}/invites`, { method: "POST", body: { accountId, role } });
+      const body = (await response.json().catch(() => null)) as { inviteId?: unknown; error?: string } | null;
+      if (!response.ok || typeof body?.inviteId !== "string") throw new SyncApiError(response.status, body?.error ?? "request_failed");
+      return { inviteId: body.inviteId };
+    },
+
+    async listInvites() {
+      const response = await request("/api/invites");
+      const body = (await response.json().catch(() => null)) as { invites?: Array<Record<string, unknown>>; error?: string } | null;
+      if (!response.ok) throw new SyncApiError(response.status, body?.error ?? "request_failed");
+      return (body?.invites ?? []).map((row) => ({
+        id: String(row.id),
+        vaultId: String(row.vaultId),
+        role: row.role === "read" ? "read" as const : "edit" as const,
+        invitedBy: String(row.invitedBy),
+        inviterEmail: typeof row.inviterEmail === "string" ? row.inviterEmail : null,
+        inviterPublicKey: typeof row.inviterPublicKey === "string" ? new Uint8Array(Buffer.from(row.inviterPublicKey, "base64")) : null,
+        createdAt: String(row.createdAt),
+      }));
+    },
+
+    async acceptInvite(inviteId) {
+      const response = await request(`/api/invites/${encodeURIComponent(inviteId)}/accept`, { method: "POST" });
+      const body = (await response.json().catch(() => null)) as { vaultId?: unknown; role?: unknown; error?: string } | null;
+      if (!response.ok || typeof body?.vaultId !== "string") throw new SyncApiError(response.status, body?.error ?? "request_failed");
+      return { vaultId: body.vaultId, role: body.role === "read" ? "read" : "edit" };
+    },
+
+    async declineInvite(inviteId) {
+      const response = await request(`/api/invites/${encodeURIComponent(inviteId)}/decline`, { method: "POST" });
+      if (!response.ok) throw new SyncApiError(response.status, (await response.json().catch(() => null) as { error?: string } | null)?.error ?? "request_failed");
+    },
+
+    async revokeInvite(vaultId, inviteId) {
+      const response = await request(`/api/vaults/${vaultId}/invites/${encodeURIComponent(inviteId)}`, { method: "DELETE" });
+      if (!response.ok) throw new SyncApiError(response.status, (await response.json().catch(() => null) as { error?: string } | null)?.error ?? "request_failed");
+    },
+
+    async listMembers(vaultId) {
+      const response = await request(`/api/vaults/${vaultId}/members`);
+      const body = (await response.json().catch(() => null)) as { members?: Array<Record<string, unknown>>; error?: string } | null;
+      if (!response.ok) throw new SyncApiError(response.status, body?.error ?? "request_failed");
+      return (body?.members ?? []).map((row) => ({
+        accountId: String(row.accountId),
+        role: row.role === "owner" ? "owner" as const : row.role === "read" ? "read" as const : "edit" as const,
+        state: row.state === "pending" ? "pending" as const : "active" as const,
+        email: typeof row.email === "string" ? row.email : null,
+      }));
+    },
+
+    async setMemberRole(vaultId, accountId, role) {
+      const response = await request(`/api/vaults/${vaultId}/members/${encodeURIComponent(accountId)}`, { method: "PATCH", body: { role } });
+      if (!response.ok) throw new SyncApiError(response.status, (await response.json().catch(() => null) as { error?: string } | null)?.error ?? "request_failed");
+    },
+
+    async removeMember(vaultId, accountId) {
+      const response = await request(`/api/vaults/${vaultId}/members/${encodeURIComponent(accountId)}`, { method: "DELETE" });
+      if (!response.ok) throw new SyncApiError(response.status, (await response.json().catch(() => null) as { error?: string } | null)?.error ?? "request_failed");
     },
 
     async headBlob(vaultId, blobId) {

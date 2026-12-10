@@ -8,8 +8,9 @@ import type { SyncCommandHandler } from "../sync-bridge.js";
 import type { SyncSetup } from "./setup.js";
 import type { SyncEngineHost } from "./engine-host.js";
 import type { SyncState } from "./types.js";
+import type { ShareController } from "./share.js";
 
-export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void }): Record<string, SyncCommandHandler> {
+export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void }): Record<string, SyncCommandHandler> {
   const state = async () => {
     const next = await deps.setup.state();
     deps.publish(next);
@@ -27,7 +28,46 @@ export function createC3Handlers(deps: { setup: SyncSetup; publish: (state: Sync
     return host;
   };
 
+  const share = async (): Promise<ShareController> => {
+    if (!deps.share) throw Object.assign(new Error("sharing_unavailable"), { code: "sharing_unavailable" });
+    return deps.share();
+  };
+
   return {
+    "sync.share.lookup": async (args) => (await share()).lookup(String((args as { email?: unknown }).email)),
+    "sync.share.invite": async (args) => {
+      const { vaultId, accountId, role } = args as { vaultId: string; accountId: string; role: "edit" | "read" };
+      return (await share()).invite({ vaultId, accountId, role });
+    },
+    "sync.invites.list": async () => (await share()).list(),
+    "sync.invites.accept": async (args) => {
+      const { inviteId, codeConfirmed } = args as { inviteId: string; codeConfirmed: boolean };
+      return (await share()).accept(inviteId, { codeConfirmed });
+    },
+    "sync.invites.decline": async (args) => {
+      await (await share()).decline((args as { inviteId: string }).inviteId);
+      return { ok: true };
+    },
+    "sync.members.list": async (args) => (await share()).members((args as { vaultId: string }).vaultId),
+    "sync.members.revoke": async (args) => {
+      const { vaultId, inviteId } = args as { vaultId: string; inviteId: string };
+      await (await share()).revoke(vaultId, inviteId);
+      return { ok: true };
+    },
+    "sync.members.setRole": async (args) => {
+      const { vaultId, accountId, role } = args as { vaultId: string; accountId: string; role: "edit" | "read" };
+      await (await share()).setRole(vaultId, accountId, role);
+      return { ok: true };
+    },
+    "sync.members.remove": async (args) => {
+      const { vaultId, accountId } = args as { vaultId: string; accountId: string };
+      await (await share()).remove(vaultId, accountId);
+      return { ok: true };
+    },
+    "sync.members.leave": async (args) => {
+      await (await share()).leave((args as { vaultId: string }).vaultId);
+      return { ok: true };
+    },
     "sync.vault.detect": async (args) => {
       const root = String((args as { root?: unknown }).root);
       if (root !== deps.currentRoot?.()) throw Object.assign(new Error("vault_not_open"), { code: "vault_not_open" });

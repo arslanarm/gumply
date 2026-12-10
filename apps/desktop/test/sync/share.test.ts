@@ -1,0 +1,271 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  exportAccountPublicKey,
+  generateAccountKeyPair,
+  generateVaultKeyBytes,
+  unwrapVaultKey,
+  type AccountKeyPair,
+} from "@gumply/sync-crypto";
+import {
+  previewLink,
+  VaultSync,
+  createHttpRemote,
+  type Remote,
+} from "@gumply/sync-engine";
+import { startTestSyncServer, type TestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
+import { VaultStore } from "../../../server/src/vault-store.js";
+import { ShareController } from "../../src/sync/share.js";
+import type { SyncKeysStore } from "../../src/sync/keys-store.js";
+
+const TOKEN_A = "token-a";
+const TOKEN_B = "token-b";
+const ACCOUNT_A = "account-a";
+const ACCOUNT_B = "account-b";
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
+
+interface Keys {
+  store: SyncKeysStore;
+  map: Map<number, Uint8Array>;
+}
+
+function keysStore(): Keys {
+  const map = new Map<number, Uint8Array>();
+  const store = {
+    vaultKeysFor: async () => new Map(map),
+    setVaultKey: async (_vault: string, epoch: number, key: Uint8Array) => {
+      map.set(epoch, key);
+    },
+  } as unknown as SyncKeysStore;
+  return { store, map };
+}
+
+function remoteFor(server: TestSyncServer, token: string, deviceId: string): Remote {
+  return createHttpRemote({
+    baseUrl: () => server.baseUrl,
+    getAccessToken: async () => token,
+    getDeviceSession: async () => deviceId,
+  });
+}
+
+let server: TestSyncServer | null = null;
+let dir = "";
+
+afterEach(async () => {
+  await server?.close();
+  server = null;
+  await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+interface World {
+  dir: string;
+  vaultId: string;
+  vaultKey: Uint8Array;
+  pairA: AccountKeyPair;
+  pairB: AccountKeyPair;
+  pubA: Uint8Array;
+  pubB: Uint8Array;
+  keysA: Keys;
+  keysB: Keys;
+  remoteA: Remote;
+  remoteB: Remote;
+  controllerA: ShareController;
+  controllerB: ShareController;
+  rootA: string;
+  rootB: string;
+  storeA: VaultStore;
+}
+
+const author = (account: string, device: string, deviceName: string) => ({ account, device, deviceName });
+
+async function world(): Promise<World> {
+  dir = await mkdtemp(join(tmpdir(), "gumply-share-"));
+  const deviceA = "device-a";
+  const deviceB = "device-b";
+  server = await startTestSyncServer({
+    accountId: ACCOUNT_A,
+    auth: {
+      verify: async (token) => {
+        if (token === TOKEN_A || token === TOKEN_B) return { subject: token };
+        throw new Error("bad token");
+      },
+      resolveAccount: async (identity) => {
+        const subject = (identity as { subject: string }).subject;
+        return { id: subject === TOKEN_A ? ACCOUNT_A : ACCOUNT_B };
+      },
+      isAllowlisted: async () => true,
+    },
+    deviceSession: (req) => {
+      const value = req.headers["x-gumply-device-session"];
+      return typeof value === "string" ? value : null;
+    },
+  });
+  server.createAccount(ACCOUNT_B);
+  const pairA = await generateAccountKeyPair();
+  const pairB = await generateAccountKeyPair();
+  const pubA = await exportAccountPublicKey(pairA);
+  const pubB = await exportAccountPublicKey(pairB);
+  const devA = server.registerDevice(ACCOUNT_A, { name: "A", publicKey: pubA, established: true });
+  const devB = server.registerDevice(ACCOUNT_B, { name: "B", publicKey: pubB, established: true });
+  server.putAccountPublic(ACCOUNT_A, pubA);
+  server.putAccountPublic(ACCOUNT_B, pubB);
+  server.setAccountEmail(ACCOUNT_A, "a@example.test");
+  server.setAccountEmail(ACCOUNT_B, "b@example.test");
+  void deviceA;
+  void deviceB;
+  const vaultId = server.createVault(ACCOUNT_A);
+  const vaultKey = generateVaultKeyBytes();
+  const keysA = keysStore();
+  keysA.map.set(1, vaultKey);
+  const keysB = keysStore();
+  const remoteA = remoteFor(server, TOKEN_A, devA);
+  const remoteB = remoteFor(server, TOKEN_B, devB);
+  const rootA = join(dir, "A", "vault");
+  const rootB = join(dir, "B", "vault");
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(rootA, { recursive: true });
+  await mkdir(rootB, { recursive: true });
+  const storeA = new VaultStore(rootA);
+  await storeA.init();
+  const controllerA = new ShareController({ keys: keysA.store, account: pairA, accountId: ACCOUNT_A, remote: () => remoteA, syncDir: join(dir, "A", "appdata") });
+  const controllerB = new ShareController({ keys: keysB.store, account: pairB, accountId: ACCOUNT_B, remote: () => remoteB, syncDir: join(dir, "B", "appdata") });
+  return { dir, vaultId, vaultKey, pairA, pairB, pubA, pubB, keysA, keysB, remoteA, remoteB, controllerA, controllerB, rootA, rootB, storeA };
+}
+
+async function uploadFromA(w: World): Promise<void> {
+  await writeFile(join(w.rootA, "Plan.md"), "shared page\n");
+  const sync = new VaultSync({
+    root: w.rootA,
+    bindingDir: join(w.dir, "A", "appdata"),
+    vaultId: w.vaultId,
+    remote: w.remoteA,
+    store: w.storeA,
+    vaultKey: w.vaultKey,
+    keysByEpoch: new Map([[1, w.vaultKey]]),
+    epoch: 1,
+    author: author(ACCOUNT_A, "device-a", "A"),
+  });
+  await sync.run();
+}
+
+async function inviteAndAccept(w: World): Promise<{ inviteId: string; accepted: { vaultId: string; role: "edit" | "read" } }> {
+  await w.controllerA.lookup("b@example.test");
+  const { inviteId } = await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit" });
+  const accepted = await w.controllerB.accept(inviteId, { codeConfirmed: true });
+  return { inviteId, accepted };
+}
+
+describe("H1 sharing in the main process", () => {
+  it("H1-1 owner invites, invitee accepts and links an empty folder; both sides match", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    const { accepted } = await inviteAndAccept(w);
+    expect(accepted).toEqual({ vaultId: w.vaultId, role: "edit" });
+
+    const storeB = new VaultStore(w.rootB);
+    await storeB.init();
+    const vaultKeyB = w.keysB.map.get(1)!;
+    const link = await previewLink({
+      syncDir: join(w.dir, "B", "appdata"),
+      root: w.rootB,
+      bindingId: "binding-b",
+      remote: w.remoteB,
+      store: storeB,
+      vaultId: w.vaultId,
+      accountId: ACCOUNT_B,
+      vaultKey: vaultKeyB,
+      keysByEpoch: new Map([[1, vaultKeyB]]),
+      epoch: 1,
+      author: author(ACCOUNT_B, "device-b", "B"),
+    });
+    await link.execute();
+    await new VaultSync({
+      root: w.rootB,
+      bindingDir: join(w.dir, "B", "appdata"),
+      vaultId: w.vaultId,
+      remote: w.remoteB,
+      store: storeB,
+      vaultKey: vaultKeyB,
+      keysByEpoch: new Map([[1, vaultKeyB]]),
+      epoch: 1,
+      author: author(ACCOUNT_B, "device-b", "B"),
+    }).run();
+    expect(await readFile(join(w.rootB, "Plan.md"), "utf8")).toBe("shared page\n");
+  });
+
+  it("H1-2 the wrapping B used came from A, and after accepting B's own wrapping is self-sent", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    await w.controllerA.lookup("b@example.test");
+    const { inviteId } = await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit" });
+
+    const before = (await w.remoteB.getWrapping!(w.vaultId, 1))!;
+    expect(Buffer.compare(Buffer.from(before.slice(1, 33)), Buffer.from(w.pubA))).toBe(0);
+
+    await w.controllerB.accept(inviteId, { codeConfirmed: true });
+    const after = (await w.remoteB.getWrapping!(w.vaultId, 1))!;
+    expect(Buffer.compare(Buffer.from(after.slice(1, 33)), Buffer.from(w.pubB))).toBe(0);
+  });
+
+  it("H1-3 accepting without confirming the code is refused and stores nothing", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    await w.controllerA.lookup("b@example.test");
+    const { inviteId } = await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit" });
+    await expect(w.controllerB.accept(inviteId, { codeConfirmed: false })).rejects.toMatchObject({ code: "member_code_required" });
+    expect(w.keysB.map.size).toBe(0);
+    expect(await w.remoteB.listVaults!()).toEqual([]);
+  });
+
+  it("H1-4 a swapped inviter key changes the words, and the wrapping is refused", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    const lookup = await w.controllerA.lookup("b@example.test");
+    const invites = await (async () => {
+      await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit" });
+      return w.controllerB.list();
+    })();
+    expect(invites[0]!.code.words).toEqual(lookup.code.words);
+
+    // The server now serves a different key for A; B's words change and the
+    // wrapping (still sent by the real A) is refused.
+    const fake = await generateAccountKeyPair();
+    server!.putAccountPublic(ACCOUNT_A, await exportAccountPublicKey(fake));
+    const swapped = await w.controllerB.list();
+    expect(swapped[0]!.code.words).not.toEqual(lookup.code.words);
+    await expect(w.controllerB.accept(swapped[0]!.id, { codeConfirmed: true })).rejects.toMatchObject({ code: "member_key_mismatch" });
+    expect(w.keysB.map.size).toBe(0);
+  });
+
+  it("H1-5 a second device of the invitee needs no member-code step", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    await inviteAndAccept(w);
+    expect(await w.remoteB.listVaults!()).toContain(w.vaultId);
+    // Phase 2 self-trust: the wrapping's sender is B, so B's own key unwraps it.
+    const wrapped = (await w.remoteB.getWrapping!(w.vaultId, 1))!;
+    const key = await unwrapVaultKey({
+      wrapped,
+      recipient: w.pairB,
+      trustedSenderPublicKey: w.pubB,
+      vaultId: w.vaultId,
+      epoch: 1,
+    });
+    expect(Buffer.from(key).equals(Buffer.from(w.vaultKey))).toBe(true);
+  });
+
+  it("H1-6 the share results carry no key or wrapping bytes", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    const lookup = await w.controllerA.lookup("b@example.test");
+    await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit" });
+    const invites = await w.controllerB.list();
+    const members = await w.controllerA.members(w.vaultId);
+    const serialised = JSON.stringify({ lookup, invites, members });
+    expect(serialised).not.toContain(b64(w.vaultKey));
+    expect(serialised).not.toContain(b64(w.pubB));
+    expect(serialised).not.toMatch(/wrapping|privateKey|accountPrivate/i);
+  });
+});

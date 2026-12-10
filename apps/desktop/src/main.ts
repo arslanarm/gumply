@@ -60,6 +60,8 @@ import { openVaultStore } from "./sync/open-vault-store.js";
 import { closeOpenBinding, runOpenVaultRound } from "./sync/host-start.js";
 import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
+import { ShareController } from "./sync/share.js";
+import { createHttpRemote } from "@gumply/sync-engine";
 import { linuxPasswordStoreSwitch } from "./sync/password-store.js";
 import { plainTextStoreAllowed, resolveSyncConfig, syncConfigured, syncDisabledLogLine } from "./sync/server-config.js";
 
@@ -813,6 +815,7 @@ let syncHostAccount = "";
 let syncHostHasAccount = false;
 let syncTriggers: { stop(): void } | null = null;
 let clearSyncPreviews: (() => void) | null = null;
+let shareController: ShareController | null = null;
 
 function setUpSyncAuth(): void {
   if (!syncEnabled) {
@@ -1096,6 +1099,22 @@ function setUpSyncBridge(): void {
     });
   }
   app.once("will-quit", () => linkEvents?.stop());
+  const getShare = async (): Promise<ShareController> => {
+    if (shareController) return shareController;
+    if (!desktopSync) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
+    const setup = desktopSync;
+    const material = await setup.keys.load();
+    if (!material) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
+    const account = await setup.accountKeyPair();
+    shareController = new ShareController({
+      keys: setup.keys,
+      account,
+      accountId: material.accountId,
+      remote: () => createHttpRemote(setup.linkConnection()),
+      syncDir: join(app.getPath("userData"), "sync"),
+    });
+    return shareController;
+  };
   const keeper = createHostKeeper<SyncEngineHost>({
     current: () => (syncHost ? { host: syncHost, accountId: syncHostAccount, hasAccount: syncHostHasAccount } : null),
     create: async () => {
@@ -1120,6 +1139,7 @@ function setUpSyncBridge(): void {
       ...(desktopSync
         ? createC3Handlers({
             setup: desktopSync,
+            share: getShare,
             publish,
             host: () => syncHost,
             currentRoot: () => vaultPath,

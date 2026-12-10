@@ -1,0 +1,192 @@
+/**
+ * H1: sharing a vault from the desktop main process (plan/sync-sharing §14.3).
+ * Owner: look up an account, show the member code, wrap every epoch to it and
+ * invite. Invitee: confirm the code, unwrap with the inviter's verified key,
+ * re-wrap every epoch to itself, then accept. No UI here; U8 is later.
+ */
+import { memberFingerprint, wrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
+import type { MemberView, Remote, VaultRole } from "@gumply/sync-engine";
+import type { SyncKeysStore } from "./keys-store.js";
+import { loadMembers, recordMember, type VerifiedMember } from "./members-store.js";
+
+export interface ShareDeps {
+  keys: SyncKeysStore;
+  account: AccountKeyPair;
+  accountId: string;
+  remote: () => Remote;
+  syncDir: string;
+  now?: () => Date;
+}
+
+export interface MemberCode {
+  words: string[];
+  qr: string;
+}
+
+export interface InviteListItem {
+  id: string;
+  vaultId: string;
+  role: "edit" | "read";
+  inviterEmail: string | null;
+  code: MemberCode;
+}
+
+function requireMethod<T>(value: T | undefined, name: string): T {
+  if (!value) throw Object.assign(new Error("sharing_unavailable"), { code: "sharing_unavailable", detail: name });
+  return value;
+}
+
+export class ShareController {
+  /** Public keys from the last lookups; invite() takes the account id, per the bridge API. */
+  private readonly lookedUp = new Map<string, Uint8Array>();
+  private ownPublic: Uint8Array | null = null;
+
+  constructor(private readonly deps: ShareDeps) {}
+
+  private remote(): Remote {
+    return this.deps.remote();
+  }
+
+  private async ownPublicKey(): Promise<Uint8Array> {
+    if (!this.ownPublic) {
+      const { exportAccountPublicKey } = await import("@gumply/sync-crypto");
+      this.ownPublic = await exportAccountPublicKey(this.deps.account);
+    }
+    return this.ownPublic;
+  }
+
+  /** Owner: email → account and the code both people compare. */
+  async lookup(email: string): Promise<{ accountId: string; code: MemberCode }> {
+    if (!/^[^@\s]+@[^@\s]+$/.test(email)) throw Object.assign(new Error("bad_email"), { code: "bad_email" });
+    const found = await requireMethod(this.remote().lookupAccount, "lookupAccount").call(this.remote(), email);
+    this.lookedUp.set(found.accountId, found.publicKey);
+    const code = await memberFingerprint(await this.ownPublicKey(), found.publicKey);
+    return { accountId: found.accountId, code };
+  }
+
+  /** Owner: wrap every epoch we hold to the invitee, then create the invite. */
+  async invite(input: { vaultId: string; accountId: string; role: "edit" | "read" }): Promise<{ inviteId: string }> {
+    const recipientPublicKey = this.lookedUp.get(input.accountId);
+    if (!recipientPublicKey) throw Object.assign(new Error("member_not_found"), { code: "member_not_found" });
+    const epochs = await this.deps.keys.vaultKeysFor(input.vaultId);
+    if (epochs.size === 0) throw Object.assign(new Error("no_vault_key"), { code: "no_vault_key" });
+    const remote = this.remote();
+    // The invitee must be a pending member before the owner can write their
+    // wrapping, so create the invite first; a wrapping failure revokes it.
+    const created = await requireMethod(remote.createInvite, "createInvite").call(remote, input.vaultId, input.accountId, input.role);
+    try {
+      const putMemberWrapping = requireMethod(remote.putMemberWrapping, "putMemberWrapping");
+      for (const [epoch, vaultKey] of [...epochs].sort(([a], [b]) => a - b)) {
+        const wrapped = await wrapVaultKey({
+          vaultKey,
+          sender: this.deps.account,
+          recipientPublicKey,
+          vaultId: input.vaultId,
+          epoch,
+        });
+        await putMemberWrapping.call(remote, input.vaultId, epoch, input.accountId, wrapped);
+      }
+    } catch (error) {
+      await remote.revokeInvite?.(input.vaultId, created.inviteId).catch(() => undefined);
+      throw error;
+    }
+    return created;
+  }
+
+  /** Invitee: pending invites, each with the words to compare with the inviter. */
+  async list(): Promise<InviteListItem[]> {
+    const invites = await requireMethod(this.remote().listInvites, "listInvites").call(this.remote());
+    const own = await this.ownPublicKey();
+    const out: InviteListItem[] = [];
+    for (const invite of invites) {
+      if (!invite.inviterPublicKey) continue;
+      const code = await memberFingerprint(own, invite.inviterPublicKey);
+      out.push({ id: invite.id, vaultId: invite.vaultId, role: invite.role, inviterEmail: invite.inviterEmail ?? null, code });
+    }
+    return out;
+  }
+
+  /** Invitee: confirms the code, unwraps with the verified inviter key, re-wraps, accepts. */
+  async accept(inviteId: string, options: { codeConfirmed: boolean }): Promise<{ vaultId: string; role: "edit" | "read" }> {
+    if (options.codeConfirmed !== true) throw Object.assign(new Error("member_code_required"), { code: "member_code_required" });
+    const remote = this.remote();
+    const invites = await requireMethod(remote.listInvites, "listInvites").call(remote);
+    const invite = invites.find((row) => row.id === inviteId);
+    if (!invite) throw Object.assign(new Error("invite_not_found"), { code: "invite_not_found" });
+    if (!invite.inviterPublicKey) throw Object.assign(new Error("member_key_mismatch"), { code: "member_key_mismatch" });
+    // The displayed words were derived from this key, so it is the verified one.
+    const trustedSender = invite.inviterPublicKey;
+
+    const { unwrapVaultKey } = await import("@gumply/sync-crypto");
+    const { getWrapping } = remote;
+    const readWrapping = requireMethod(getWrapping, "getWrapping");
+    const unwrapped = new Map<number, Uint8Array>();
+    for (let epoch = 1; epoch <= 1000; epoch += 1) {
+      let wrapped: Uint8Array | null;
+      try {
+        wrapped = await readWrapping.call(remote, invite.vaultId, epoch);
+      } catch (error) {
+        throw Object.assign(new Error("member_key_mismatch"), { code: "member_key_mismatch", cause: error });
+      }
+      if (!wrapped) break;
+      try {
+        const key = await unwrapVaultKey({ wrapped, recipient: this.deps.account, trustedSenderPublicKey: trustedSender, vaultId: invite.vaultId, epoch });
+        unwrapped.set(epoch, key);
+      } catch {
+        throw Object.assign(new Error("member_key_mismatch"), { code: "member_key_mismatch" });
+      }
+    }
+    if (unwrapped.size === 0) throw Object.assign(new Error("member_key_mismatch"), { code: "member_key_mismatch" });
+
+    const accepted = await requireMethod(remote.acceptInvite, "acceptInvite").call(remote, inviteId);
+
+    // Active now: write our own wrapping for every epoch, sender = us.
+    const own = await this.ownPublicKey();
+    const putWrapping = requireMethod(remote.putWrapping, "putWrapping");
+    for (const [epoch, vaultKey] of [...unwrapped].sort(([a], [b]) => a - b)) {
+      await this.deps.keys.setVaultKey(invite.vaultId, epoch, vaultKey);
+      const self = await wrapVaultKey({ vaultKey, sender: this.deps.account, recipientPublicKey: own, vaultId: invite.vaultId, epoch });
+      await putWrapping.call(remote, invite.vaultId, epoch, self);
+    }
+    const member: VerifiedMember = {
+      accountId: invite.invitedBy,
+      publicKey: Buffer.from(trustedSender).toString("base64"),
+      verifiedAt: (this.deps.now?.() ?? new Date()).toISOString(),
+      how: "member-code",
+    };
+    await recordMember(this.deps.syncDir, member);
+    return accepted;
+  }
+
+  async decline(inviteId: string): Promise<void> {
+    await requireMethod(this.remote().declineInvite, "declineInvite").call(this.remote(), inviteId);
+  }
+
+  async members(vaultId: string): Promise<MemberView[]> {
+    return requireMethod(this.remote().listMembers, "listMembers").call(this.remote(), vaultId);
+  }
+
+  async revoke(vaultId: string, inviteId: string): Promise<void> {
+    await requireMethod(this.remote().revokeInvite, "revokeInvite").call(this.remote(), vaultId, inviteId);
+  }
+
+  async setRole(vaultId: string, accountId: string, role: "edit" | "read"): Promise<void> {
+    await requireMethod(this.remote().setMemberRole, "setMemberRole").call(this.remote(), vaultId, accountId, role);
+  }
+
+  async remove(vaultId: string, accountId: string): Promise<void> {
+    await requireMethod(this.remote().removeMember, "removeMember").call(this.remote(), vaultId, accountId);
+  }
+
+  /** A member removes itself. */
+  async leave(vaultId: string): Promise<void> {
+    await this.remove(vaultId, this.deps.accountId);
+  }
+
+  /** The verified member keys kept on this device (plan/sync-sharing §14.3). */
+  async verified(): Promise<VerifiedMember[]> {
+    return loadMembers(this.deps.syncDir);
+  }
+}
+
+export type { VaultRole };
