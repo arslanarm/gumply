@@ -35,22 +35,6 @@ export function liveRedo(editor: Editor): boolean {
   return true;
 }
 
-/** While a page is live, Mod-Z must use the Yjs undo manager, not history
- * (history would revert a peer's text). Falls back to history when not bound. */
-export function createLiveUndoExtension(): Extension {
-  return Extension.create({
-    name: "gumplyLiveUndo",
-    priority: 1000,
-    addKeyboardShortcuts() {
-      return {
-        "Mod-z": () => liveUndo(this.editor),
-        "Mod-Shift-z": () => liveRedo(this.editor),
-        "Mod-y": () => liveRedo(this.editor),
-      };
-    },
-  });
-}
-
 export interface LiveOpenResult {
   sessionId: string;
   /** seed: this device builds the Y doc from its parsed file and sends it first.
@@ -171,12 +155,12 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       const markSent = () => { if (doc) sentSv = Y.encodeStateVector(doc); };
       const send = (bytes: Uint8Array) => { if (sessionId) void bridge.update(options.path, bytesBase64(bytes)); };
 
-      const liveKeys = new Set<unknown>([ySyncPluginKey, yCursorPluginKey, yUndoPluginKey]);
       /** Reconfigure once with all three: adding them one by one makes
        * ProseMirror destroy the freshly created undo manager's view. */
       const setLivePlugins = (plugins: import("@tiptap/pm/state").Plugin[]) => {
-        const kept = editor.state.plugins.filter((plugin) => !liveKeys.has((plugin as unknown as { key?: unknown }).key));
-        editor.view.updateState(editor.state.reconfigure({ plugins: [...kept, ...plugins] }));
+        editor.unregisterPlugin([ySyncPluginKey, yCursorPluginKey, yUndoPluginKey]);
+        if (plugins.length === 0) return;
+        editor.view.updateState(editor.state.reconfigure({ plugins: [...editor.state.plugins, ...plugins] }));
       };
 
       const unbind = () => {

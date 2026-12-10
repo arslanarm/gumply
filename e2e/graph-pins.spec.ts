@@ -187,7 +187,9 @@ test('#kb4dwzxq: a pin in one tab appears in another tab of the same vault, with
     const box = (await canvas.boundingBox())!;
     await drag(page, 'Gamma', { x: box.x + box.width * 0.15, y: box.y + box.height * 0.2 });
     await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
+    await openForces(page);
     await expect(other.getByTestId('graph-pins-count')).toHaveText(/^1 page pinned/, { timeout: 10_000 });
+    await expect(page.getByTestId('graph-pins-count')).toHaveText(/^1 page pinned/);
 
     const pinnedIds = () =>
       page.evaluate(() => {

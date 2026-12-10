@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { activeVaultId, createVault, DEFAULT_VAULT_ID, forgetVault, listVaults, newVaultId, setActiveVault } from "../src/lib/vaults.js";
+import { activeVaultId, createVault, DEFAULT_VAULT_ID, forgetVault, listVaults, newVaultId, renameVault, setActiveVault, switcherVaults } from "../src/lib/vaults.js";
 import { vaultNameFromPaths } from "../src/lib/import-vault.js";
 
 class MemoryStorage implements Storage {
@@ -53,5 +53,37 @@ describe("B6-7: the vault is named after the chosen folder", () => {
   it("takes the first path segment", () => {
     expect(vaultNameFromPaths(["My Vault/Note.md", "My Vault/.obsidian/app.json"])).toBe("My Vault");
     expect(vaultNameFromPaths([], "Imported vault")).toBe("Imported vault");
+  });
+});
+
+
+describe("B3: vault switcher data", () => {
+  it("renames a vault and keeps the other entries", () => {
+    const a = createVault("A", { id: "vault-a", now: 1 });
+    createVault("B", { id: "vault-b", now: 2 });
+    renameVault(a.id, "  Renamed  ");
+    expect(listVaults().find((vault) => vault.id === a.id)?.name).toBe("Renamed");
+    renameVault(a.id, "   "); // empty keeps the old name
+    expect(listVaults().find((vault) => vault.id === a.id)?.name).toBe("Renamed");
+  });
+
+  it("registers the default vault when it is renamed, and never marks it deletable", () => {
+    renameVault(DEFAULT_VAULT_ID, "Main vault");
+    expect(listVaults().find((vault) => vault.id === DEFAULT_VAULT_ID)?.name).toBe("Main vault");
+    const entries = switcherVaults(listVaults(), DEFAULT_VAULT_ID, "Default vault");
+    expect(entries.find((vault) => vault.id === DEFAULT_VAULT_ID)).toMatchObject({ name: "Main vault", deletable: false });
+    expect(entries[0]?.id).toBe(DEFAULT_VAULT_ID); // the renamed default still leads
+  });
+
+  it("always lists the default vault and marks the active one, without deleting the default", () => {
+    createVault("A", { id: "vault-a", now: 1 });
+    const entries = switcherVaults(listVaults(), "vault-a", "Default vault");
+    expect(entries.map((vault) => vault.id)).toEqual([DEFAULT_VAULT_ID, "vault-a"]);
+    expect(entries.find((vault) => vault.id === DEFAULT_VAULT_ID)?.deletable).toBe(false);
+    expect(entries.find((vault) => vault.id === "vault-a")?.active).toBe(true);
+
+    // An active id that isn't registered (e.g. default) is still shown once.
+    const onlyActive = switcherVaults([], "unregistered", "Default vault");
+    expect(onlyActive.map((vault) => vault.id)).toEqual([DEFAULT_VAULT_ID, "unregistered"]);
   });
 });

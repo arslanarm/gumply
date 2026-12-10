@@ -11,7 +11,7 @@
  * The factory is exported so a unit test can drive it with a fake Worker.
  */
 
-import { browserStartMode } from "../lib/browser-start.js";
+import { consumeDemoStart } from "../lib/browser-start.js";
 import { activeVaultId } from "../lib/vaults.js";
 
 export interface WorkerInit {
@@ -181,7 +181,7 @@ function initFromLocation(): WorkerInit {
       ? { fixture: params.get("engine-fixture") as "realistic" | "media" | "large" | "csp" }
       : {}),
     ...(params.get("engine-index") === "lazy" ? { lazyIndex: true } : {}),
-    ...(params.get("engine-seed") ? {} : { demo: browserStartMode() === "demo" }),
+    ...(params.get("engine-seed") ? {} : { demo: consumeDemoStart() }),
   };
 }
 

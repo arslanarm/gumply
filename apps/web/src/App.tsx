@@ -52,6 +52,7 @@ import { SaveStatus } from "./components/SaveStatus.js";
 import { Sidebar, type SidebarFocusTarget } from "./components/Sidebar.js";
 import { ThemeToggle } from "./components/ThemeToggle.js";
 import { SettingsMenu } from "./components/SettingsMenu.js";
+import { VaultSwitcher } from "./components/VaultSwitcher.js";
 import { UndoToast } from "./components/UndoToast.js";
 import type { SaveState } from "./editor/autosave.js";
 // Graph and dialogs load on demand (#evh35bn7).
@@ -3139,6 +3140,7 @@ export function App() {
           </nav>
         ) : null}
         <span className="topbar-spacer" />
+        <VaultSwitcher />
         <SaveStatus
           state={saveState}
           reason={saveState === "error" ? saveErrorReason : null}

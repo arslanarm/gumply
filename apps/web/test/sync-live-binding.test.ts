@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { prosemirrorToYDoc } from "y-prosemirror";
 import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
+import { ShortcutHistory } from "../src/editor/shortcut-history.js";
 import { createLiveExtension, liveUndo, type LiveBridge, type LiveEvent } from "../src/editor/live/live-extension.js";
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
@@ -106,6 +107,7 @@ function liveEditor(content: string, hub: Hub, name = "Laptop", options: { kind?
       ...(options.announceName === undefined ? { user: { name } } : {}),
       onState: (state) => states.push(state),
     }),
+    ShortcutHistory,
   ]);
   return { editor, states };
 }
@@ -357,5 +359,50 @@ describe("L-E2 review probes", () => {
       editor.destroy();
       vi.useRealTimers();
     }
+  });
+});
+
+describe("L-E2 keyboard undo and reset", () => {
+  it("Mod-Z from the keyboard uses Yjs undo while live", async () => {
+    const hub = new Hub();
+    const a = liveEditor("base\n", hub, "Laptop A");
+    await settle();
+    const b = liveEditor("base\n", hub, "Laptop B");
+    await settle();
+    a.editor.view.dispatch(a.editor.state.tr.insertText("AAA", a.editor.state.doc.content.size - 1));
+    await settle();
+    b.editor.view.dispatch(b.editor.state.tr.insertText("BBB", b.editor.state.doc.content.size - 1));
+    await settle();
+
+    const view = a.editor.view;
+    const event = new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true });
+    const handled = view.someProp("handleKeyDown", (handler) => handler(view, event));
+    expect(handled).toBe(true);
+    await settle();
+    expect(readMarkdown(a.editor)).not.toContain("AAA");
+    expect(readMarkdown(a.editor)).toContain("BBB");
+    expect(readMarkdown(b.editor)).not.toContain("AAA");
+    expect(readMarkdown(b.editor)).toContain("BBB");
+    a.editor.destroy();
+    b.editor.destroy();
+  });
+
+  it("a reset after joined replaces the text and sync keeps working", async () => {
+    const hub = new Hub();
+    const a = liveEditor("original state\n", hub, "Laptop A");
+    await settle();
+    hub.reset("replaced state\n");
+    await settle();
+    expect(readMarkdown(a.editor)).toContain("replaced state");
+    expect(readMarkdown(a.editor)).not.toContain("original state");
+
+    const b = liveEditor("local copy\n", hub, "Laptop B");
+    await settle();
+    a.editor.view.dispatch(a.editor.state.tr.insertText("MORE", a.editor.state.doc.content.size - 1));
+    await settle();
+    expect(readMarkdown(b.editor)).toContain("replaced state");
+    expect(readMarkdown(b.editor)).toContain("MORE");
+    a.editor.destroy();
+    b.editor.destroy();
   });
 });

@@ -33,11 +33,10 @@ async function activeVault(page: Page): Promise<string> {
 }
 
 async function switchVault(page: Page, id: string): Promise<void> {
-  await page.evaluate((vaultId) => {
-    if (vaultId === 'default') localStorage.removeItem('gumply:browser-vault');
-    else localStorage.setItem('gumply:browser-vault', vaultId);
-  }, id);
-  await page.reload({ waitUntil: 'load' });
+  const navigation = page.waitForNavigation({ waitUntil: 'load', timeout: 120_000 });
+  await page.getByTestId('vault-switcher-button').click();
+  await page.locator(`[data-testid="vault-switcher-item"][data-vault-id="${id}"]`).click();
+  await navigation;
   await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 120_000 });
 }
 

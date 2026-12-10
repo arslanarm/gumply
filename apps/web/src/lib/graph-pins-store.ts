@@ -137,6 +137,34 @@ export function handlePinsMessage(pins: Map<string, PinPosition>, message: unkno
   return applyPinsChange(pins, value.change as PinsChange);
 }
 
+/** #h6pzsd34/#kb4dwzxq: a pin carried to a new id, until the graph model is fetched again. */
+export interface CarriedPin {
+  from: string;
+  to: string;
+}
+
+/**
+ * The carries still needing protection after a refetch: only the entries it
+ * started with are covered; a carry that arrived while the fetch was in flight
+ * stays protected (its graph may predate it).
+ */
+export function remainingCarried(current: readonly CarriedPin[], covered: readonly CarriedPin[]): CarriedPin[] {
+  const done = new Set(covered);
+  return current.filter((carry) => !done.has(carry));
+}
+
+/**
+ * Whether a carried pin now lives under `to` (or one of a folder's sub-pages):
+ * true before the graph model has heard of the new id, so the stale model's
+ * existence check must not drop it (and the pinned count still counts it).
+ */
+export function carriedPinLive(id: string, carries: readonly CarriedPin[]): boolean {
+  for (const { to } of carries) {
+    if (id === to || id.startsWith(`${to}/`)) return true;
+  }
+  return false;
+}
+
 /** Open graph views, told about a rename so their pins (in memory, saved later) follow it. */
 const liveViews = new Set<(from: string, to: string) => void>();
 
@@ -283,6 +311,8 @@ export interface MovesPoller {
   pins(count: number): void;
   /** Pins came back after none: drop the cursor and ask at once. A request already in flight queues it. */
   baseline(): void;
+  /** A moves request is in flight (a page-list update may prune pins before its carry arrives). */
+  busy(): boolean;
 }
 
 /**
@@ -295,18 +325,18 @@ export function createMovesPoller(deps: {
   fetch: (query: { since?: number; epoch?: string }) => Promise<MovesFeedResponse>;
   apply: (feed: MovesFeedResponse, vault: string) => void;
   onError?: () => void;
+  /** Runs after each request settles (a prune held back while it was in flight can go now). */
+  onIdle?: () => void;
 }): MovesPoller {
   let inFlight = false;
   let baselineQueued = false;
+  let pollQueued = false;
   let shownPins: number | null = null;
-  const send = (baseline: boolean): boolean => {
+  const send = (baseline: boolean): void => {
     const folder = deps.vault();
-    if (folder === null || inFlight) return false;
+    if (folder === null) return;
     inFlight = true;
-    if (baseline) {
-      baselineQueued = false;
-      clearMovesCursor(folder);
-    }
+    if (baseline) clearMovesCursor(folder);
     const query = movesQuery(baseline ? null : readMovesCursor(folder), baseline);
     void deps.fetch(query).then(
       (feed) => {
@@ -316,16 +346,27 @@ export function createMovesPoller(deps: {
       () => deps.onError?.(),
     ).finally(() => {
       inFlight = false;
-      if (baselineQueued) send(true);
+      // Work that arrived while this request was in flight runs now; the held
+      // prune waits for the last of it (its carry may only be in the newer answer).
+      if (baselineQueued) {
+        baselineQueued = false;
+        send(true);
+      } else if (pollQueued) {
+        pollQueued = false;
+        send(false);
+      } else {
+        deps.onIdle?.();
+      }
     });
-    return true;
   };
   const baseline = () => {
-    if (!send(true)) baselineQueued = true;
+    if (inFlight) baselineQueued = true;
+    else send(true);
   };
   return {
     poll: () => {
-      send(false);
+      if (inFlight) pollQueued = true;
+      else send(false);
     },
     pins: (count) => {
       const previous = shownPins;
@@ -334,5 +375,6 @@ export function createMovesPoller(deps: {
       if (previous !== null && baselineAfterPin(previous, count)) baseline();
     },
     baseline,
+    busy: () => inFlight,
   };
 }

@@ -69,6 +69,42 @@ export function createVault(name: string, options: { id?: string; now?: number }
   return vault;
 }
 
+/** Rename a vault (trimmed; empty keeps the old name). */
+export function renameVault(id: string, name: string): void {
+  const trimmed = name.trim();
+  if (!trimmed) return;
+  const vaults = listVaults();
+  if (vaults.some((vault) => vault.id === id)) {
+    saveVaults(vaults.map((vault) => (vault.id === id ? { ...vault, name: trimmed } : vault)));
+    return;
+  }
+  // The default vault may not be in the registry yet: a rename registers it.
+  saveVaults([...vaults, { id, name: trimmed, createdAt: Date.now() }]);
+}
+
+export interface SwitcherVault {
+  id: string;
+  name: string;
+  active: boolean;
+  deletable: boolean;
+}
+
+/** The vaults a switcher shows: always the default, plus whatever is active. */
+export function switcherVaults(list: BrowserVault[], activeId: string, defaultName: string): SwitcherVault[] {
+  const registeredDefault = list.find((vault) => vault.id === DEFAULT_VAULT_ID);
+  // The default vault always leads, even after a rename registered it later.
+  const entries = [
+    { id: DEFAULT_VAULT_ID, name: registeredDefault?.name ?? defaultName, deletable: false },
+    ...list
+      .filter((vault) => vault.id !== DEFAULT_VAULT_ID)
+      .map((vault) => ({ id: vault.id, name: vault.name, deletable: true })),
+  ];
+  if (!entries.some((entry) => entry.id === activeId)) {
+    entries.push({ id: activeId, name: activeId, deletable: true });
+  }
+  return entries.map((entry) => ({ ...entry, active: entry.id === activeId }));
+}
+
 /** Forget a vault's metadata (its storage is removed separately). */
 export function forgetVault(id: string): void {
   saveVaults(listVaults().filter((vault) => vault.id !== id));

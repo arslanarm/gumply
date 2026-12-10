@@ -8,6 +8,7 @@ import { vaultPath } from "./GraphList.js";
 import { api, onPagesPolled } from "../api/client.js";
 import {
   applyMovesFeed,
+  carryPins,
   createMovesPoller,
   handlePinsMessage,
   movePinIds,
@@ -44,6 +45,12 @@ export function useGraphPins(): GraphPins | null {
   const [loaded, setLoaded] = useState(false);
   const [version, setVersion] = useState(0);
   const poller = useRef<MovesPoller | null>(null);
+  /**
+   * #h6pzsd34/#kb4dwzxq e2e review: a page-list update can drop a renamed page before the
+   * moves feed's carry arrives. Hold the existence prune while a moves request
+   * is in flight, then run it (the carry has landed by then).
+   */
+  const pendingPrune = useRef<((id: string) => boolean) | null>(null);
   /** #kb4dwzxq: this view's id and the cross-tab channel for its vault's pins. */
   const source = useRef(`view-${Math.random().toString(36).slice(2)}`);
   const channel = useRef<BroadcastChannel | null>(null);
@@ -57,6 +64,13 @@ export function useGraphPins(): GraphPins | null {
       fetch: (query) => api.moves(query),
       apply: (feed, folder) => {
         if (live) applyMovesFeed(feed, folder);
+      },
+      onIdle: () => {
+        const pending = pendingPrune.current;
+        if (pending) {
+          pendingPrune.current = null;
+          pruneNow(pending);
+        }
       },
     });
     const refreshMoves = () => {
@@ -79,7 +93,16 @@ export function useGraphPins(): GraphPins | null {
       if (typeof BroadcastChannel !== "undefined") {
         const sync = new BroadcastChannel(`gumply:graph-pins:${path}`);
         sync.onmessage = (event: MessageEvent) => {
-          if (live && handlePinsMessage(positions.current, event.data, source.current)) changed();
+          if (!live) return;
+          if (!handlePinsMessage(positions.current, event.data, source.current)) return;
+          // A remote carry also tells the view (and the graph model) to catch
+          // up, exactly as a local one from the moves feed does; applying it
+          // again here is idempotent and does not re-broadcast.
+          const change = (event.data as { change?: { op?: string; from?: string; to?: string } }).change;
+          if (change?.op === "carry" && typeof change.from === "string" && typeof change.to === "string") {
+            carryPins(change.from, change.to);
+          }
+          changed();
         };
         channel.current = sync;
       }
@@ -112,6 +135,15 @@ export function useGraphPins(): GraphPins | null {
       // Private mode: the pins last for this visit.
     }
   }
+  /** Drop pins whose page is gone, keeping the graph's quiet "no toast" rule. */
+  const pruneNow = (exists: (id: string) => boolean): void => {
+    const before = new Set(positions.current.keys());
+    if (pruneMissingPins(positions.current, exists) > 0) {
+      const ids = [...before].filter((id) => !positions.current.has(id));
+      changed({ op: "prune", ids });
+    }
+  };
+
   /** `change` is this view's own edit: after saving it, tell the other tabs (never on a remote apply). */
   const changed = (change?: PinsChange): void => {
     setVersion((v) => v + 1);
@@ -144,11 +176,11 @@ export function useGraphPins(): GraphPins | null {
               changed({ op: "restore", pins: [...pins].map(([id, at]) => [id, [at[0], at[1]]] as [string, [number, number]]) });
             },
             prune: (exists) => {
-              const before = new Set(positions.current.keys());
-              if (pruneMissingPins(positions.current, exists) > 0) {
-                const ids = [...before].filter((id) => !positions.current.has(id));
-                changed({ op: "prune", ids });
+              if (poller.current?.busy()) {
+                pendingPrune.current = exists;
+                return;
               }
+              pruneNow(exists);
             },
           }
         : null,

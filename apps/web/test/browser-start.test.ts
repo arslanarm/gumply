@@ -5,6 +5,7 @@ import {
   browserStartMode,
   browserStarted,
   chooseBrowserStart,
+  consumeDemoStart,
   ensurePersistenceResult,
   firstSeenAt,
   persistMessageKey,
@@ -121,6 +122,13 @@ describe("B4: first-visit choice and persistence", () => {
     expect(storedPersistResult()).toBeNull();
     expect(await ensurePersistenceResult()).toBe("denied");
     expect(storedPersistResult()).toBe("denied");
+  });
+
+  it("arms the demo for the first vault only", async () => {
+    vi.stubGlobal("navigator", { storage: { persist: async () => true } });
+    await chooseBrowserStart("demo");
+    expect(consumeDemoStart()).toBe(true);
+    expect(consumeDemoStart()).toBe(false); // a later, newly created vault starts empty
   });
 
   it("storageEstimate reports used and available bytes", async () => {

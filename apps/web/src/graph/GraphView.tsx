@@ -24,6 +24,7 @@ import {
 } from "./graph-model.js";
 import { useGraphSettings } from "./graph-settings.js";
 import { useGraphPins, type PinPosition } from "./graph-pins.js";
+import { carriedPinLive, onPinsCarried, remainingCarried, type CarriedPin } from "../lib/graph-pins-store.js";
 import { UndoToast } from "../components/UndoToast.js";
 import { normaliseIcon } from "./emoji-sprites.js";
 import { usePrefersReducedMotion } from "./use-reduced-motion.js";
@@ -129,6 +130,32 @@ export function GraphView({ highlightId, onOpenPage, onOpenFile, onCreatePage, o
   const [query, setQuery] = useState("");
   const wantAttachments = settings?.filters.showAttachments ?? false;
 
+  /**
+   * #h6pzsd34/#kb4dwzxq: a rename carried a pin to a new id the already-loaded
+   * graph model does not know yet. Keep those ids "live" for the count and the
+   * prune, and fetch the graph again so the model catches up.
+   */
+  const carried = useRef<CarriedPin[]>([]);
+  const refreshTimer = useRef<number | null>(null);
+  const attachmentsRef = useRef(wantAttachments);
+  attachmentsRef.current = wantAttachments;
+  const refreshGraph = useCallback(() => {
+    if (refreshTimer.current !== null) return;
+    refreshTimer.current = window.setTimeout(() => {
+      refreshTimer.current = null;
+      // Only the carries this fetch started with are covered by its model; a
+      // second carry during the fetch stays protected until its own refetch.
+      const covered = carried.current.slice();
+      void api
+        .getGraph({ attachments: attachmentsRef.current })
+        .then((graph) => {
+          carried.current = remainingCarried(carried.current, covered);
+          setData(graph);
+        })
+        .catch(() => undefined);
+    }, 150);
+  }, []);
+
   const load = useCallback(async (attachments: boolean) => {
     setStatus("loading");
     setError(null);
@@ -156,6 +183,22 @@ export function GraphView({ highlightId, onOpenPage, onOpenFile, onCreatePage, o
     }
   }, [wantAttachments, data]);
 
+  useEffect(() => {
+    // A rename (the app's own or one the moves feed carried) changes page ids:
+    // remember the carry, protect its pin, and refetch the graph model.
+    const stop = onPinsCarried((from, to) => {
+      carried.current.push({ from, to });
+      refreshGraph();
+    });
+    return () => {
+      stop();
+      if (refreshTimer.current !== null) {
+        window.clearTimeout(refreshTimer.current);
+        refreshTimer.current = null;
+      }
+    };
+  }, [refreshGraph]);
+
   const model = useMemo(() => (data ? buildGraphModel(data) : null), [data]);
   // #g2zntfs8: a pin is only good while its node exists. Outside renames and
   // deletes orphan them; drop those quietly (and count only the live ones).
@@ -169,11 +212,15 @@ export function GraphView({ highlightId, onOpenPage, onOpenFile, onCreatePage, o
   const pinnedCount = useMemo(() => {
     if (!pins) return 0;
     let count = 0;
-    for (const id of pins.positions.keys()) if (nodeIds.has(id) || id.startsWith("\u0001")) count += 1;
+    for (const id of pins.positions.keys()) {
+      if (nodeIds.has(id) || id.startsWith("\u0001") || carriedPinLive(id, carried.current)) count += 1;
+    }
     return count;
   }, [pins, nodeIds]);
   useEffect(() => {
-    if (pins && model) pins.prune((id) => nodeIds.has(id));
+    if (!pins || !model) return;
+    // A pin carried to an id this (possibly older) model hasn't seen yet stays.
+    pins.prune((id) => nodeIds.has(id) || carriedPinLive(id, carried.current));
   }, [pins, model, nodeIds]);
   const filters = settings?.filters;
   const filtered = useMemo(

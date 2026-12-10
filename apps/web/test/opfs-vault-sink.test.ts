@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createOpfsVaultSink } from "../src/lib/opfs-vault-sink.js";
+import { createOpfsVaultSink, deleteVaultStorage } from "../src/lib/opfs-vault-sink.js";
 
 /** B6: abort closes open writables and reports a failed directory removal. */
 
@@ -101,5 +101,25 @@ describe("B6: OPFS vault sink abort", () => {
     const sink = await createOpfsVaultSink("v1");
     await sink.abort();
     await expect(sink.open("Late.md")).rejects.toThrow(/aborted/);
+  });
+});
+
+
+describe("B3: deleting a vault removes its OPFS directory", () => {
+  it("removes the directory and deletes the IndexedDB database", async () => {
+    install();
+    const deleteDatabase = vi.fn((_name: string) => {
+      const request = { onsuccess: null as null | (() => void), onerror: null as null | (() => void), onblocked: null as null | (() => void) };
+      queueMicrotask(() => request.onsuccess?.());
+      return request;
+    });
+    vi.stubGlobal("indexedDB", { deleteDatabase });
+    await deleteVaultStorage("v1");
+    expect(root.removeCalls).toBe(1);
+    expect(root.dirs.has("v1")).toBe(false);
+    expect(deleteDatabase).toHaveBeenCalledWith("gumply-vault-v1");
+    // A second delete ignores NotFound.
+    await expect(deleteVaultStorage("v1")).resolves.toBeUndefined();
+    vi.unstubAllGlobals();
   });
 });

@@ -4,6 +4,7 @@ import {
   applyMovesFeed,
   applyPinsChange,
   baselineAfterPin,
+  carriedPinLive,
   createMovesPoller,
   handlePinsMessage,
   movePinIds,
@@ -11,6 +12,7 @@ import {
   nextCursor,
   onPinsCarried,
   pendingMoves,
+  remainingCarried,
   pruneMissingPins,
   type MovesFeedResponse,
 } from "../src/lib/graph-pins-store.js";
@@ -231,6 +233,59 @@ describe("graph pins: the server's moves feed", () => {
     }
   });
 
+  it("runs a poll requested during a request after it, and only then reports idle for the held prune", async () => {
+    fakeStorage();
+    const queries: Array<{ since?: number; epoch?: string }> = [];
+    const pending: Array<(feed: MovesFeedResponse) => void> = [];
+    let idle = 0;
+    const poller = createMovesPoller({
+      vault: () => "/vault",
+      fetch: (query) => {
+        queries.push(query);
+        return new Promise<MovesFeedResponse>((resolve) => pending.push(resolve));
+      },
+      apply: () => undefined,
+      onIdle: () => {
+        idle += 1;
+      },
+    });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    poller.poll();
+    poller.poll(); // page-list update while a moves request is in flight
+    expect(queries).toHaveLength(1);
+    pending.shift()!(response({ reset: true, seq: 6 }));
+    await settle();
+    // The queued poll ran, so the prune must still wait for its carry.
+    expect(queries).toHaveLength(2);
+    expect(poller.busy()).toBe(true);
+    expect(idle).toBe(0);
+    pending.shift()!(response({ seq: 6 }));
+    await settle();
+    expect(poller.busy()).toBe(false);
+    expect(idle).toBe(1);
+  });
+
+  it("reports busy while a moves request is in flight and settles it once (#kb4dwzxq/#h6pzsd34 e2e)", async () => {
+    fakeStorage();
+    const pending: Array<(feed: MovesFeedResponse) => void> = [];
+    let idle = 0;
+    const poller = createMovesPoller({
+      vault: () => "/vault",
+      fetch: () => new Promise<MovesFeedResponse>((resolve) => pending.push(resolve)),
+      apply: () => undefined,
+      onIdle: () => {
+        idle += 1;
+      },
+    });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    poller.poll();
+    expect(poller.busy()).toBe(true);
+    pending.shift()!(response());
+    await settle();
+    expect(poller.busy()).toBe(false);
+    expect(idle).toBe(1);
+  });
+
   it("takes the baseline at once when pins return, so a rename right after the pin still carries", async () => {
     const store = fakeStorage();
     store.set("gumply:graph-moves:/vault", JSON.stringify({ epoch: "e1", lastSeq: 5 }));
@@ -291,6 +346,29 @@ describe("graph pins: the server's moves feed", () => {
     await settle();
     expect(queries).toHaveLength(2);
     expect(queries[1]).toEqual({}); // the queued baseline ran
+  });
+
+  it("a refetch clears only the carries it started with (#h6pzsd34 review)", () => {
+    const first = { from: "Alpha", to: "Alpha synced" };
+    const second = { from: "Beta", to: "Beta synced" };
+    // The fetch started while `first` was protected; `second` arrived after it began.
+    expect(remainingCarried([first, second], [first])).toEqual([second]);
+    // A fetch that covered both clears both.
+    expect(remainingCarried([first, second], [first, second])).toEqual([]);
+  });
+
+  it("protects a carried pin from the stale model's prune and count (#h6pzsd34/#kb4dwzxq)", () => {
+    // The graph model was loaded before the rename: it only knows "Hub".
+    const exists = (id: string) => id === "Hub";
+    const carries = [{ from: "Gamma", to: "Gamma synced" }];
+    // The carried id (and a carried folder's sub-pages) count as live until the model refreshes.
+    expect(carriedPinLive("Gamma synced", carries)).toBe(true);
+    expect(carriedPinLive("Gamma synced/Child", carries)).toBe(true);
+    const live = (id: string) => exists(id) || carriedPinLive(id, carries);
+    expect(live("Gamma synced")).toBe(true);
+    // Once the model has refreshed the carry list is cleared and the real ids decide.
+    expect(carriedPinLive("Gamma synced", [])).toBe(false);
+    expect(live("Gone")).toBe(false);
   });
 
   it("applies a remote pin change and ignores its own echo (#kb4dwzxq)", () => {
