@@ -1060,8 +1060,6 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
     docFor: (pageKey) => new LiveDocStore({ dir: liveDir, pageKey }),
     emit: (event) => publishLive?.(event),
     log: (code) => logLine(code),
-    // The 30 s idle end and the L-W2 last-close end fire after the renderer's autosave has
-    // flushed the page, so no separate flush IPC is needed for them.
     prepare: async () => {
       await host.run(binding);
     },
