@@ -324,6 +324,12 @@ test("L-E2E: two desktop instances edit one live page at once", async () => {
     if (existsSync(dir)) for (const f of readdirSync(dir)) if (f.endsWith(".log")) for (const l of readFileSync(join(dir, f), "utf8").split("\n")) if (/live|not_live|read.?only|role/i.test(l)) lines.push(l.trim());
     console.log(label, "live logs:", JSON.stringify(lines.slice(-15)));
     console.log(label, "live-with count:", await app.window.getByTestId("live-with").count());
+    const st = await app.window.evaluate(async () => {
+      const bridge = (window as unknown as { gumplySync?: { command: (n: string) => Promise<unknown> } }).gumplySync;
+      if (!bridge) return "no bridge";
+      return bridge.command("sync.state").catch((e: unknown) => `state error: ${String(e)}`);
+    });
+    console.log(label, "sync.state:", JSON.stringify(st));
   }
 
   // Presence: each sees the other device via the "Live with" line.
