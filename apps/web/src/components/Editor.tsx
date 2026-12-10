@@ -822,6 +822,7 @@ export function Editor({
   const emojiExtension = useMemo(() => createEmojiExtension(emojiHandlersRef), []);
 
   // `/emoji`: the full picker at the caret.
+  const [liveUnavailable, setLiveUnavailable] = useState(false);
   const [emojiPicker, setEmojiPicker] = useState<{ left: number; top: number; pos: number } | null>(
     null,
   );
@@ -1104,6 +1105,15 @@ export function Editor({
   });
 
   editorRef.current = editor;
+
+  useEffect(() => {
+    const onUnavailable = (event: Event) => {
+      const detail = (event as CustomEvent<{ pageId?: unknown }>).detail;
+      if (detail?.pageId === page.id) setLiveUnavailable(true);
+    };
+    window.addEventListener("gumply:live-unavailable", onUnavailable);
+    return () => window.removeEventListener("gumply:live-unavailable", onUnavailable);
+  }, [page.id]);
 
   useEffect(() => {
     // Reload, close and quit flush this page too (#3t6v62cb).
@@ -1408,6 +1418,7 @@ export function Editor({
           }
         }}
       />
+      {liveUnavailable ? <p className="mcp-note" data-testid="live-unavailable">{t("settings.sync.liveUnavailable")}</p> : null}
       <EditorContent editor={editor} />
       {/* After the editor in DOM order, so the ink toolbar never sits before the
           body in the Tab order; its fixed position is unchanged. */}

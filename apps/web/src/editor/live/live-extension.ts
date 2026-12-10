@@ -163,6 +163,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let disposed = false;
       let unsubscribe: (() => void) | null = null;
       let bindTimer: ReturnType<typeof setTimeout> | null = null;
+      let sessionEnded = false;
       let sentSv: Uint8Array = Y.encodeStateVector(new Y.Doc());
       const peerNames = new Map<number, string>();
       const state = () => options.onState?.({ sessionId, joined });
@@ -226,7 +227,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       };
 
       const onEvent = (event: LiveEvent) => {
-        if (disposed) return;
+        if (disposed || sessionEnded) return;
         if (event.event === "reset" && event.update) {
           // `reset` is authoritative and replaces local state, never merges: a
           // rejoin must not keep a second history (duplicated text).
@@ -254,20 +255,21 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           const bytes = base64Bytes(event.update);
           if (!doc) bind(bytes);
           else Y.applyUpdate(doc, bytes, REMOTE);
-          if (doc) markSent();
+          // Do not markSent here: only what this device sent may advance the
+          // vector, or the joined delta would skip our unsent local structs.
           return;
         }
         if (event.event === "awareness" && event.awareness) {
           const bytes = base64Bytes(event.awareness);
           if (!awareness) {
-            // An awareness message before bind: keep it for after the reset.
+            // No binding yet: there is nothing to apply this to.
             return;
           }
           const before = new Set(awareness.getStates().keys());
           applyAwarenessUpdate(awareness, bytes, REMOTE);
           if (event.deviceName) {
             for (const [id, clientState] of awareness.getStates()) {
-              if (!before.has(id) || before.has(id) !== true) peerNames.set(id, event.deviceName);
+              if (!before.has(id)) peerNames.set(id, event.deviceName);
               else if (clientState && (clientState as { user?: unknown }).user) peerNames.set(id, peerNames.get(id) ?? event.deviceName);
             }
           }
@@ -305,7 +307,16 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             // Bind role: no editing until the server state arrives.
             editor.setEditable(false);
             bindTimer = setTimeout(() => {
-              if (!disposed && !doc && wasEditable) editor.setEditable(true);
+              if (disposed || doc) return;
+              // Slow/unavailable session: end it and fall back to normal editing;
+              // a late reset must never overwrite what the person typed.
+              sessionEnded = true;
+              if (wasEditable) editor.setEditable(true);
+              unsubscribe?.();
+              unsubscribe = null;
+              if (opened) void bridge.close(options.path);
+              opened = false;
+              editor.view.dom.dispatchEvent(new CustomEvent("gumply:live-unavailable", { bubbles: true, detail: { pageId: options.pageId } }));
             }, 15_000);
           }
           state();

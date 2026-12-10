@@ -88,6 +88,7 @@ export function setupDom(): void {
     }
   }
   define("ClipboardEvent", ClipboardEventShim);
+  define("CustomEvent", dom.window.CustomEvent);
   define("DataTransfer", dom.window.DataTransfer);
 }
 

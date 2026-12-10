@@ -275,3 +275,87 @@ describe("L-E2 reset and undo", () => {
     b.editor.destroy();
   });
 });
+
+describe("L-E2 review probes", () => {
+  it("keeps a bind-role local edit when a remote update lands before joined", async () => {
+    const baseEditor = makeEditor("base");
+    const base = prosemirrorToYDoc(baseEditor.state.doc, "prosemirror");
+    baseEditor.destroy();
+    let listener: ((event: LiveEvent) => void) | null = null;
+    const sent: string[] = [];
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: (_path, update) => { sent.push(update); },
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const editor = makeEditor("base", [
+      createLiveExtension({ pageId: "p", path: "p.md", kind: "page", bridge }),
+    ]);
+    try {
+      await settle();
+      listener!({ event: "reset", update: b64(Y.encodeStateAsUpdate(base)) });
+      await settle();
+      expect(editor.isEditable).toBe(true);
+      editor.view.dispatch(editor.state.tr.insertText("BGAP", editor.state.doc.content.size - 1));
+
+      const remote = new Y.Doc();
+      Y.applyUpdate(remote, Y.encodeStateAsUpdate(base));
+      const frag = remote.getXmlFragment("prosemirror");
+      const text = (frag.get(0) as Y.XmlElement).get(0) as Y.XmlText;
+      remote.transact(() => { text.insert(text.length, "AREMOTE"); }, "peer");
+      listener!({ event: "update", update: b64(Y.encodeStateAsUpdate(remote)) });
+      listener!({ event: "joined" });
+      await settle();
+
+      expect(sent.length).toBeGreaterThan(0);
+      const merged = new Y.Doc();
+      Y.applyUpdate(merged, Y.encodeStateAsUpdate(base));
+      Y.applyUpdate(merged, unb64(sent.at(-1)!));
+      const mergedText = merged.getXmlFragment("prosemirror").toString();
+      expect(mergedText).toContain("BGAP");
+      expect(mergedText).toContain("AREMOTE");
+      remote.destroy();
+      merged.destroy();
+    } finally {
+      editor.destroy();
+      base.destroy();
+    }
+  });
+
+  it("after the bind timeout, closes the session and ignores a late reset", async () => {
+    vi.useFakeTimers();
+    const closed: string[] = [];
+    let listener: ((event: LiveEvent) => void) | null = null;
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => { closed.push("close"); },
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const editor = makeEditor("local", [
+      createLiveExtension({ pageId: "p", path: "p.md", kind: "page", bridge }),
+    ]);
+    try {
+      await vi.advanceTimersByTimeAsync(20);
+      expect(editor.isEditable).toBe(false);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(editor.isEditable).toBe(true);
+      expect(closed).toContain("close");
+      editor.view.dispatch(editor.state.tr.insertText("TYPED", editor.state.doc.content.size - 1));
+      const other = makeEditor("remote");
+      const resetDoc = prosemirrorToYDoc(other.state.doc, "prosemirror");
+      other.destroy();
+      (listener as ((event: LiveEvent) => void) | null)?.({ event: "reset", update: b64(Y.encodeStateAsUpdate(resetDoc)) });
+      resetDoc.destroy();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(readMarkdown(editor)).toContain("TYPED");
+      expect(readMarkdown(editor)).not.toContain("remote");
+    } finally {
+      editor.destroy();
+      vi.useRealTimers();
+    }
+  });
+});
