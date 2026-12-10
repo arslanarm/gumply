@@ -105,10 +105,6 @@ export class LiveDocStore {
     }
     try {
       await this.deps.beforeRename?.(temp, this.path);
-      if (this.done) {
-        await unlink(temp).catch(() => undefined);
-        return;
-      }
       await rename(temp, this.path);
     } catch (error) {
       await unlink(temp).catch(() => undefined);
