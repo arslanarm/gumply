@@ -31,6 +31,12 @@ describe("a live session's History version", () => {
     // The same session recorded twice (an end and a close) is one version, not two.
     await store.saveLiveVersion({ path: "Plan.md", client: "Desktop, Laptop (Ann)" });
     expect(await entries(dir, "Plan")).toHaveLength(after.length);
+
+    // A later session with other devices over the same bytes is its own version.
+    await store.saveLiveVersion({ path: "Plan.md", client: "Phone" });
+    const later = await entries(dir, "Plan");
+    expect(later).toHaveLength(after.length + 1);
+    expect(later[later.length - 1]!.client).toBe("Phone");
   });
 
   it("leaves the equal-bytes rule alone for every other version", async () => {

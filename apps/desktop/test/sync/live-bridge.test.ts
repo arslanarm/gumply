@@ -287,13 +287,13 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
   });
   // #8f59xcxa: when this device is done with a session, main learns which other devices took
   // part, by the names their decrypted frames carried, and saves a "Live with" History version.
-  const peerUpdate = async (frameKey: CryptoKey, counter: number, name: string) => {
+  const peerUpdate = async (frameKey: CryptoKey, counter: number, name: string, sender = { account: "acct-b", device: "dev-b" }) => {
     const doc = new Y.Doc();
     doc.getText("t").insert(0, `from ${name}`);
     const frame = await encryptLiveFrame({
       frameKey,
       epoch: 1,
-      sender: { account: "acct-b", device: "dev-b" },
+      sender,
       counter,
       vaultId: "v",
       fileId: "f",
@@ -326,6 +326,56 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     socket.deliver(encodeLiveMessage(LIVE_ENDED, { vault: "v", sessionId: "s1", seq: 7 }));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(ends).toEqual([{ path: "Note.md", fileId: "f", peers: [{ account: "acct-b", device: "dev-b", deviceName: "Desktop" }] }]);
+  });
+
+  it("never lists this device as its own peer, even when its frames are replayed to it", async () => {
+    const socket = new FakeSocket();
+    socket.seedRole = false;
+    const ends: Array<{ peers: unknown[] }> = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "acct-a", device: "dev-a", deviceName: "Laptop" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: () => undefined,
+      onSessionEnd: (info) => { ends.push(info); },
+    });
+    await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+    // A rejoin or resume replays this device's own stored frames, correctly keyed.
+    socket.deliver(await peerUpdate(key, 1, "Laptop", { account: "acct-a", device: "dev-a" }));
+    socket.deliver(await peerUpdate(key, 2, "Desktop"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    socket.deliver(encodeLiveMessage(LIVE_ENDED, { vault: "v", sessionId: "s1", seq: 7 }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(ends.map((end) => end.peers)).toEqual([[{ account: "acct-b", device: "dev-b", deviceName: "Desktop" }]]);
+  });
+
+  it("a failed last-close end still records the session once", async () => {
+    const socket = new FakeSocket();
+    socket.seedRole = false;
+    const ends: Array<{ peers: unknown[] }> = [];
+    const logs: string[] = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "acct-a", device: "dev-a", deviceName: "Laptop" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: () => undefined,
+      log: (code) => logs.push(code),
+      commit: async () => { throw new Error("offline"); },
+      onSessionEnd: (info) => { ends.push(info); },
+    });
+    await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+    socket.deliver(await peerUpdate(key, 1, "Desktop"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // This device edits last, so its close tries to end the room; the commit fails.
+    bridge.update("Note.md", b64(new Uint8Array([1])));
+    bridge.close("Note.md");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(logs).toContain("live_close_end_failed");
+    expect(ends.map((end) => end.peers)).toEqual([[{ account: "acct-b", device: "dev-b", deviceName: "Desktop" }]]);
   });
 
   it("the device that ends or leaves the session records it too; a session alone records nothing", async () => {
