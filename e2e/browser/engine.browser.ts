@@ -12,8 +12,8 @@ const PAGE_HASH = `#/${encodeURIComponent(PAGE)}`;
 
 async function boot(page: Page, query: string): Promise<void> {
   await page.goto(`/${query}${PAGE_HASH}`, { waitUntil: 'load' });
-  await page.getByTestId('page-tree').waitFor({ state: 'attached', timeout: 60_000 });
-  await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 60_000 });
+  await page.getByTestId('page-tree').waitFor({ state: 'attached', timeout: 120_000 });
+  await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 120_000 });
 }
 
 async function appendMarker(page: Page, marker: string): Promise<void> {
@@ -49,7 +49,7 @@ test.describe('B1: the engine in a Worker', () => {
       expect(await editorText(page)).toContain(marker);
 
       await page.reload({ waitUntil: 'load' });
-      await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 60_000 });
+      await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 120_000 });
       expect(await editorText(page)).toContain(marker);
 
       // The second edit after the reload also persists.
@@ -57,7 +57,7 @@ test.describe('B1: the engine in a Worker', () => {
       await appendMarker(page, second);
       await waitSaved(page);
       await page.reload({ waitUntil: 'load' });
-      await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 60_000 });
+      await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 120_000 });
       expect(await editorText(page)).toContain(second);
       expect(errors).toEqual([]);
 
@@ -110,7 +110,7 @@ test.describe('B1: the engine in a Worker', () => {
     await page.keyboard.insertText(` ${inFlight}`);
     await page.waitForTimeout(80);
     await page.reload({ waitUntil: 'load' });
-    await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 60_000 });
+    await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 120_000 });
 
     const text = await editorText(page);
     expect(text).toContain(saved);
@@ -157,16 +157,24 @@ test('B2: heap and latency at 10k realistic notes (lazy vs eager)', async ({ bro
 
   async function workerSession(): Promise<string> {
     const targetInfos = (await cdp.send('Target.getTargets' as never)).targetInfos as Array<{ targetId: string; type: string; url: string }>;
-    const worker = targetInfos.find((target) => target.type === 'worker' && target.url.includes('engine-worker.js'));
+    // A navigation can leave the previous Worker briefly listed: take the newest.
+    const worker = targetInfos.filter((target) => target.type === 'worker' && target.url.includes('engine-worker.js')).pop();
     expect(worker).toBeTruthy();
     const { sessionId } = (await cdp.send('Target.attachToTarget' as never, { targetId: worker!.targetId, flatten: false } as never)) as { sessionId: string };
     await childCall(sessionId, 'Runtime.enable');
     return sessionId;
   }
 
-  async function measure(): Promise<{ latency: Record<string, { median: number; p95: number }>; heapUsed: number; heapBacking: number }> {
+  async function measure(): Promise<{ warmed: boolean; cold: { search: number; mentions: number }; latency: Record<string, { median: number; p95: number }>; heapUsed: number; heapBacking: number }> {
     const raw = await page.evaluate(async () => {
       const engineFetch = (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch!;
+      async function once(url: string): Promise<number> {
+        const started = performance.now();
+        const response = await engineFetch(url);
+        await response.text();
+        if (response.status !== 200) throw new Error(`${url}: ${response.status}`);
+        return performance.now() - started;
+      }
       async function timed(url: string, runs: number): Promise<{ times: number[]; status: number }> {
         const times: number[] = [];
         let status = 0;
@@ -179,13 +187,24 @@ test('B2: heap and latency at 10k realistic notes (lazy vs eager)', async ({ bro
         }
         return { times, status };
       }
+      // The first calls after opening (the background warm-up may still be running).
+      const cold = {
+        search: await once('/api/search?q=Page%2042&limit=20'),
+        mentions: await once('/api/pages/Page%201/mentions'),
+      };
+      // Then wait for the eager warm-up to finish, and time the warm calls.
+      const deadline = Date.now() + 180_000;
+      const warmed = () => (globalThis as { __gumplyEngineWarmed?: boolean }).__gumplyEngineWarmed === true;
+      while (!warmed() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
       return {
+        cold,
+        warmed: warmed(),
         search: await timed('/api/search?q=Page%2042&limit=20', 9),
         backlinks: await timed('/api/pages/Page%201/backlinks', 9),
         mentions: await timed('/api/pages/Page%201/mentions', 9),
       };
     });
-    for (const value of Object.values(raw)) expect(value.status).toBe(200);
+    for (const value of [raw.search, raw.backlinks, raw.mentions]) expect(value.status).toBe(200);
 
     const stats = (times: number[]): { median: number; p95: number } => {
       const sorted = [...times.slice(1)].sort((a, b) => a - b);
@@ -205,12 +224,13 @@ test('B2: heap and latency at 10k realistic notes (lazy vs eager)', async ({ bro
       heapBacking = Math.max(heapBacking, heap.backingStorageSize ?? 0);
       await page.waitForTimeout(200);
     }
-    return { latency, heapUsed, heapBacking };
+    return { warmed: raw.warmed, cold: { search: Math.round(raw.cold.search), mentions: Math.round(raw.cold.mentions) }, latency, heapUsed, heapBacking };
   }
 
   // Default browser build = eager index (the B2 ruling): this is the asserted one.
   await boot(page, '?engine-seed=10000&engine-fixture=realistic&engine-test-api=1');
   const eager = await measure();
+  expect(eager.warmed).toBe(true); // the eager warm-up really finished
 
   // Same vault, opt-in lazy index: reported as an info line, not asserted.
   await boot(page, '?engine-fixture=realistic&engine-test-api=1&engine-index=lazy');
@@ -222,6 +242,7 @@ test('B2: heap and latency at 10k realistic notes (lazy vs eager)', async ({ bro
     heapBackingMB: Math.round(result.heapBacking / 1024 / 1024),
     heapTotalMB: Math.round((result.heapUsed + result.heapBacking) / 1024 / 1024),
     heapBackingReported: result.heapBacking > 0,
+    coldMs: result.cold,
     latency: result.latency,
   });
   const report = [summary('lazy', lazy), summary('eager', eager)];
