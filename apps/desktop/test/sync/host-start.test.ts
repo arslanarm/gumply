@@ -74,7 +74,7 @@ describe("W3 vault-open trigger", () => {
     const rounds: string[] = [];
     const engine = new SyncEngineHost({
       syncDir,
-      keys: { vaultKeysFor: async () => new Map([[1, new Uint8Array(32).fill(1)]]), setVaultKey: async () => undefined },
+      keys: { vaultKeysFor: async () => new Map([[1, new Uint8Array(32).fill(1)]]), setVaultKey: async () => undefined, deleteVaultKeys: async () => undefined },
       remote: () => ({}) as never,
       storeFor: () => ({}) as never,
       author: { account: "a", device: "d", deviceName: "D" },

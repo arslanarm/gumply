@@ -7,6 +7,8 @@ export interface SyncTriggerDeps {
   vaultId: () => string | undefined;
   appliedSeq?: () => Promise<number>;
   onAuthError?: (error: "signed_out" | "not_allowlisted" | "device_removed") => void;
+  /** H2: a 4403 close asks the host to re-check every shared binding once. */
+  onForbiddenClose?: () => void;
   store: { onExternalActivity(listener: (path: string) => void): () => void };
   run: () => Promise<{ retryAt?: string } | void>;
   baseUrl: () => string;
@@ -95,8 +97,9 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void } {
           // Ignore non-JSON frames.
         }
       });
-      ws.on("close", () => {
+      ws.on("close", (code) => {
         socket = null;
+        if (code === 4403) deps.onForbiddenClose?.();
         startPoll();
         schedule();
       });

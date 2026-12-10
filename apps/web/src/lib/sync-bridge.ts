@@ -10,12 +10,19 @@ export interface SyncVaultState {
   kind: "vault";
   bindingId?: string;
   vaultId?: string;
-  state: "off" | "pending" | "syncing" | "idle" | "paused" | "brake" | "offline" | "error";
+  state: "off" | "pending" | "syncing" | "idle" | "paused" | "brake" | "offline" | "error" | "removed" | "left";
   lastSyncedAt?: string;
   error?: string;
   progress?: { done: number; total: number };
   notes?: Array<{ kind: string; key?: string; fileId: string; path: string; device: string }>;
   tooLarge?: string[];
+  conflictCopies?: string[];
+  backups?: string[];
+  brake?: Array<{ fileId: string; path: string; action: string; device: string }>;
+  /** H2: local paths a read-only member could not upload. */
+  notSynced?: string[];
+  /** H2: the vault's role, for the read-only badge. */
+  role?: "owner" | "edit" | "read";
 }
 
 export type SyncEvent = SyncState | SyncVaultState;
@@ -25,6 +32,8 @@ export interface SyncState {
   kind?: "link";
   phase: SyncPhase | LinkPhase;
   accountId?: string;
+  /** The open vault's binding, when there is one (U8 sharing). */
+  vaultId?: string;
   deviceId?: string;
   deviceName?: string;
   /** Six display digits or a link failure code; never secrets. */
@@ -42,6 +51,27 @@ export interface SyncDevice {
   name: string;
   current: boolean;
   createdAt: string;
+}
+
+export interface SyncMemberCode {
+  words: string[];
+  qr: string;
+}
+
+export interface SyncInvite {
+  id: string;
+  vaultId: string;
+  role: "edit" | "read";
+  inviterEmail: string | null;
+  code: SyncMemberCode;
+}
+
+export interface SyncMember {
+  accountId: string;
+  role: "owner" | "edit" | "read";
+  state: "pending" | "active";
+  email?: string | null;
+  inviteId?: string | null;
 }
 
 export interface SyncSetupResult {

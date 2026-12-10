@@ -69,6 +69,8 @@ export interface LoopParams {
   snapshotEveryBytes?: number;
   /** Test seam (and an OS-specific reader): path → exact bytes. */
   readFile?: (path: string) => Promise<Uint8Array>;
+  /** H2: the caller's role for this vault; missing is treated as read. */
+  role?: "owner" | "edit" | "read";
   /** W-8: a safe point between upload commits (vault close). */
   shouldStop?: () => boolean;
   /** Test seam: shrink the commit split. */
@@ -98,6 +100,8 @@ export interface RoundOutcome {
   waiting?: WaitingState;
   /** When the host should retry a waiting round (the earlier wait deadline). */
   retryAt?: string;
+  /** H2: local paths a read-only member could not upload. */
+  notSynced?: string[];
 }
 
 /** Wait limits for an open part group (§8.1 rule 3c/3d), on the receiver's clock. */
@@ -706,6 +710,10 @@ export class VaultSync {
       // always makes a conflict copy when L differs from B.
       if (pulled.longAbsent && row && row.base !== null && local && remote && local.file.hash !== row.base && local.file.hash !== remote.hash) {
         decisions.set(id, [{ action: "conflict-copy", remote }]);
+      } else if (params.role === "read" && row && row.base !== null && local && remote && local.file.hash !== row.base && remote.hash !== row.base) {
+        // H2: a read member never overwrites; a remote change to a locally
+        // edited path arrives as a conflict copy.
+        decisions.set(id, [{ action: "conflict-copy", remote }]);
       } else {
         decisions.set(id, decided);
       }
@@ -834,6 +842,17 @@ export class VaultSync {
     const backups: string[] = [];
     const mergedById = new Map<string, Uint8Array>();
     let applied = 0;
+    const readOnly = params.role === "read";
+    const notSynced: string[] = [];
+    if (readOnly) {
+      for (const [id, actions] of decisions) {
+        if (!actions.some((action) => ["upload", "upload-move", "upload-delete", "upload-remove", "keep-local-new-id"].includes(action.action))) continue;
+        const entry = localById.get(id);
+        // A local delete/move leaves no local file; the base row names the path.
+        const path = entry?.file.path ?? entry?.row?.localPath ?? rowById.get(id)?.localPath ?? rowById.get(id)?.path;
+        if (path) notSynced.push(path);
+      }
+    }
 
     const remoteBytesFor = (entry: ManifestEntry) => readBlob(params.remote, params.vaultId, entry, params.keysByEpoch);
 
@@ -1089,9 +1108,9 @@ export class VaultSync {
     // Names first: rename local files before the POST (§6.3/E6).
     const existingPaths = new Map([...manifest.files.values()].map((entry) => [entry.path.normalize("NFC").toLowerCase(), entry.fileId]));
     const named = resolveNameClashes([...folderChanges, ...outgoing.map((item) => item.change)], existingPaths, params.author.deviceName, now());
-    for (const rename of named.renamed) await port.move(rename.from, rename.to, "rename");
+    if (!readOnly) for (const rename of named.renamed) await port.move(rename.from, rename.to, "rename");
 
-    let result = named.changes.length
+    let result = !readOnly && named.changes.length
       ? await uploadRound({
           remote: params.remote,
           vaultId: params.vaultId,
@@ -1139,7 +1158,7 @@ export class VaultSync {
         for (const path of item.paths) await port.trashRemove?.(path).catch(() => undefined);
       }
     }
-    for (const item of outgoing) {
+    if (!readOnly) for (const item of outgoing) {
       if (item.change.op === "move") {
         if (result.stopped && !committedIds.has(item.change.fileId)) continue;
         const moveId = item.change.fileId;
@@ -1196,7 +1215,7 @@ export class VaultSync {
       : manifest;
     const snapshotSeq = result.commits > 0 ? result.seq - 1 : (pulled.head?.seq ?? 0);
     const snapshotPrev = result.commits > 0 ? result.prev : (pulled.head?.frameHash ?? null);
-    const wroteSnapshot = !result.stopped && snapshotSeq >= 1 && await maybeWriteSnapshot({
+    const wroteSnapshot = !readOnly && !result.stopped && snapshotSeq >= 1 && await maybeWriteSnapshot({
       remote: params.remote,
       vaultId: params.vaultId,
       epoch: params.epoch,
@@ -1215,7 +1234,7 @@ export class VaultSync {
     delete (state as { waiting?: WaitingState }).waiting;
     await saveState(params.bindingDir, state);
     if (!result.stopped) await clearBindingPending(params);
-    return { applied, notes, conflictCopies, backups, tooLarge: [...new Set([...scan.tooLarge, ...result.tooLarge])], uploaded: result.commits, seq: result.seq, longAbsent: pulled.longAbsent, paused: false, drained: false, changed: result.changed, ...(result.stopped ? { stopped: true } : {}) };
+    return { applied, notes, conflictCopies, backups, tooLarge: [...new Set([...scan.tooLarge, ...result.tooLarge])], uploaded: result.commits, seq: result.seq, longAbsent: pulled.longAbsent, paused: false, drained: false, changed: result.changed, ...(readOnly ? { notSynced } : {}), ...(result.stopped ? { stopped: true } : {}) };
   }
 }
 

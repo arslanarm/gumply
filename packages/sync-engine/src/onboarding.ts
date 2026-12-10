@@ -37,6 +37,8 @@ export interface Binding {
    * the onboarding flow) once a round succeeds.
    */
   pending?: boolean;
+  /** H2: the last known role on the server, persisted for a restart. */
+  role?: "owner" | "edit" | "read";
 }
 
 export interface BindingsFile {
@@ -126,6 +128,14 @@ function bindingIdFor(bindings: readonly Binding[]): string {
 export async function addBinding(syncDir: string, binding: Binding): Promise<void> {
   const { bindings } = await loadBindings(syncDir);
   await saveBindings(syncDir, [...bindings.filter((item) => item.localFolder !== binding.localFolder), binding]);
+}
+
+/** H2: persist the binding's last known role (survives a restart). */
+export async function setBindingRole(syncDir: string, bindingId: string, role: "owner" | "edit" | "read"): Promise<void> {
+  const { bindings } = await loadBindings(syncDir);
+  const binding = bindings.find((item) => item.bindingId === bindingId);
+  if (!binding || binding.role === role) return;
+  await saveBindings(syncDir, bindings.map((item) => item.bindingId === bindingId ? { ...item, role } : item));
 }
 
 /** Clear a binding's pending flag after its first successful round. */

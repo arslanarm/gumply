@@ -435,3 +435,20 @@ describe("H1 sharing in the main process", () => {
     expect(serialised).not.toMatch(/wrapping|privateKey|accountPrivate/i);
   });
 });
+
+describe("H2-4: pending rows and revoke", () => {
+  it("members.list carries inviteId; remove is use_revoke; revoke removes the invite", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    const lookup = await w.controllerA.lookup("b@example.test");
+    const { inviteId } = await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit", codeConfirmed: true, qr: lookup.code.qr });
+    const members = await w.controllerA.members(w.vaultId);
+    const pending = members.find((row) => row.accountId === ACCOUNT_B);
+    expect(pending).toMatchObject({ state: "pending", inviteId });
+    await expect(w.controllerA.remove(w.vaultId, ACCOUNT_B)).rejects.toMatchObject({ code: "use_revoke" });
+    await w.controllerA.revoke(w.vaultId, inviteId);
+    const after = await w.controllerA.members(w.vaultId);
+    expect(after.some((row) => row.accountId === ACCOUNT_B)).toBe(false);
+    expect(await w.controllerB.list()).toEqual([]);
+  });
+});

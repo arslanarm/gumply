@@ -199,12 +199,17 @@ export class ShareController {
   }
 
   async remove(vaultId: string, accountId: string): Promise<void> {
+    const row = (await this.members(vaultId)).find((member) => member.accountId === accountId);
+    // H2: a pending row is revoked, not removed.
+    if (row?.state === "pending") throw Object.assign(new Error("use_revoke"), { code: "use_revoke" });
     await requireMethod(this.remote().removeMember, "removeMember").call(this.remote(), vaultId, accountId);
   }
 
-  /** A member removes itself. */
+  /** A member removes itself; the owner can't leave in phase 5. */
   async leave(vaultId: string): Promise<void> {
-    await this.remove(vaultId, this.deps.accountId);
+    const own = (await this.members(vaultId)).find((member) => member.accountId === this.deps.accountId);
+    if (own?.role === "owner") throw Object.assign(new Error("owner_cannot_leave"), { code: "owner_cannot_leave" });
+    await requireMethod(this.remote().removeMember, "removeMember").call(this.remote(), vaultId, this.deps.accountId);
   }
 
   private pendingFile(): string {
@@ -287,6 +292,18 @@ export class ShareController {
   /** The verified member keys kept on this device (plan/sync-sharing §14.3). */
   async verified(): Promise<VerifiedMember[]> {
     return loadMembers(this.deps.syncDir);
+  }
+}
+
+/** H2: drop a vault's pending self-wrapping row (after removal/leave). */
+export async function clearPendingForVault(syncDir: string, vaultId: string): Promise<void> {
+  const path = join(syncDir, "pending-share.json");
+  try {
+    const data = JSON.parse(await readFile(path, "utf8")) as Array<{ vaultId?: unknown }>;
+    if (!Array.isArray(data)) return;
+    await writeFile(path, JSON.stringify(data.filter((row) => row?.vaultId !== vaultId)), { mode: 0o600 });
+  } catch {
+    // No pending file: nothing to clear.
   }
 }
 

@@ -33,6 +33,8 @@ export interface MemberView {
   role: VaultRole;
   state: "pending" | "active";
   email?: string | null;
+  /** H2: the pending invite's id, so the owner can revoke it. */
+  inviteId?: string | null;
 }
 
 export interface Remote {
@@ -41,7 +43,7 @@ export interface Remote {
   /** The account's server vault ids (W-11). */
   listVaults?(): Promise<string[]>;
   /** The vault's current key epoch (W1's key loader). */
-  getVaultInfo?(vaultId: string): Promise<{ id: string; keyEpoch: number } | null>;
+  getVaultInfo?(vaultId: string): Promise<{ id: string; keyEpoch: number; role?: VaultRole } | null>;
   putWrapping?(vaultId: string, epoch: number, blob: Uint8Array): Promise<void>;
   getWrapping?(vaultId: string, epoch: number): Promise<Uint8Array | null>;
   /** M1: owner writes another member's wrapping. */
@@ -123,11 +125,15 @@ export function createHttpRemote(deps: SyncApiDeps): Remote {
     async getVaultInfo(vaultId) {
       const response = await request(`/api/vaults/${vaultId}`);
       if (response.status === 404) return null;
-      const body = (await response.json().catch(() => null)) as { id?: unknown; keyEpoch?: unknown; error?: string } | null;
+      const body = (await response.json().catch(() => null)) as { id?: unknown; keyEpoch?: unknown; role?: unknown; error?: string } | null;
       if (!response.ok || typeof body?.id !== "string" || typeof body.keyEpoch !== "number") {
         throw new SyncApiError(response.status, body?.error ?? "request_failed");
       }
-      return { id: body.id, keyEpoch: body.keyEpoch };
+      return {
+        id: body.id,
+        keyEpoch: body.keyEpoch,
+        ...(body.role === "owner" || body.role === "edit" || body.role === "read" ? { role: body.role } : {}),
+      };
     },
 
     async putWrapping(vaultId, epoch, blob) {
@@ -211,6 +217,7 @@ export function createHttpRemote(deps: SyncApiDeps): Remote {
         role: row.role === "owner" ? "owner" as const : row.role === "read" ? "read" as const : "edit" as const,
         state: row.state === "pending" ? "pending" as const : "active" as const,
         email: typeof row.email === "string" ? row.email : null,
+        ...(typeof row.inviteId === "string" ? { inviteId: row.inviteId } : {}),
       }));
     },
 

@@ -51,6 +51,53 @@ describe("sync bridge command allowlist", () => {
   });
 });
 
+describe("U8: sync.state carries the open vault id", () => {
+  const state = { phase: "ready", accountId: "account-a" };
+  const setup = { state: async () => state } as never;
+  it("includes the bound vault, and omits it without one", async () => {
+    const withBinding = createC3Handlers({
+      setup,
+      publish: () => undefined,
+      host: () => ({ bindingFor: async () => ({ vaultId: "vault-1" }) }) as never,
+      currentRoot: () => "/vault",
+    });
+    expect(await withBinding["sync.state"]!({})).toEqual({ ...state, vaultId: "vault-1" });
+    const without = createC3Handlers({ setup, publish: () => undefined, host: () => ({ bindingFor: async () => undefined }) as never, currentRoot: () => "/vault" });
+    expect(await without["sync.state"]!({})).toEqual(state);
+  });
+
+  it("carries the host's state, role and notSynced for the bound vault", async () => {
+    const withState = createC3Handlers({
+      setup,
+      publish: () => undefined,
+      host: () => ({
+        bindingFor: async () => ({ vaultId: "vault-1" }),
+        state: () => ({ state: "removed", error: "removed", role: "read", notSynced: ["Plan.md"] }),
+      }) as never,
+      currentRoot: () => "/vault",
+    });
+    expect(await withState["sync.state"]!({})).toEqual({
+      ...state,
+      vaultId: "vault-1",
+      state: "removed",
+      role: "read",
+      notSynced: ["Plan.md"],
+    });
+  });
+
+  it("omits it when no vault is open or bindingFor rejects", async () => {
+    const noRoot = createC3Handlers({ setup, publish: () => undefined, host: () => ({ bindingFor: async () => ({ vaultId: "v" }) }) as never, currentRoot: () => null });
+    expect(await noRoot["sync.state"]!({})).toEqual(state);
+    const rejecting = createC3Handlers({
+      setup,
+      publish: () => undefined,
+      host: () => ({ bindingFor: async () => { throw new Error("gone"); } }) as never,
+      currentRoot: () => "/vault",
+    });
+    expect(await rejecting["sync.state"]!({})).toEqual(state);
+  });
+});
+
 describe("C3 handlers resolve the host per call", () => {
   it("works when the host appears after the handlers are built", async () => {
     let host: any = null;

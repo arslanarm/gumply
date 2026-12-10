@@ -7,9 +7,10 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { exportAccountPublicKey, unwrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
 import type { Binding } from "./engine/onboarding.js";
-import { loadBindings, previewLink, saveBindings, startFirstDevice, type FirstDeviceParams, type FirstDeviceResult, type LinkParams } from "./engine/onboarding.js";
+import { loadBindings, previewLink, saveBindings, setBindingRole, startFirstDevice, type FirstDeviceParams, type FirstDeviceResult, type LinkParams } from "./engine/onboarding.js";
 import { detectFolderSync } from "./engine/folder-sync.js";
 import { clearTurnedOff, markTurnedOff, turnedOffVault } from "./turned-off.js";
+import { clearPendingForVault } from "./share.js";
 import { VaultSync, type LoopParams, type RoundOutcome } from "./engine/loop.js";
 import { loadIndex } from "./engine/local-index.js";
 import { createHttpRemote, type Remote } from "./engine/remote.js";
@@ -19,7 +20,7 @@ import type { CommitPlaintext } from "./engine/types.js";
 import type { SyncKeysStore } from "./keys-store.js";
 import type { VaultStore } from "../../../server/src/vault-store.js";
 
-export type HostStateName = "off" | "pending" | "syncing" | "idle" | "paused" | "brake" | "offline" | "error";
+export type HostStateName = "off" | "pending" | "syncing" | "idle" | "paused" | "brake" | "offline" | "error" | "removed" | "left";
 
 export interface HostState {
   bindingId: string;
@@ -31,13 +32,17 @@ export interface HostState {
   conflictCopies?: string[];
   backups?: string[];
   tooLarge?: string[];
+  /** H2: local paths a read-only member could not upload. */
+  notSynced?: string[];
+  /** H2: the vault's role, for the read-only badge. */
+  role?: "owner" | "edit" | "read";
   progress?: { done: number; total: number };
   brake?: Array<{ fileId: string; path: string; action: string; device: string }>;
 }
 
 export interface EngineHostDeps {
   syncDir: string;
-  keys: Pick<SyncKeysStore, "vaultKeysFor" | "setVaultKey">;
+  keys: Pick<SyncKeysStore, "vaultKeysFor" | "setVaultKey" | "deleteVaultKeys">;
   remote: () => Remote;
   storeFor: (root: string) => Promise<VaultStore> | VaultStore;
   author: CommitPlaintext["author"];
@@ -48,6 +53,7 @@ export interface EngineHostDeps {
   isOpen?: (root: string) => boolean;
   now?: () => Date;
   onState?: (state: HostState) => void;
+  log?: (code: string) => void;
   /** Test seam; defaults to VaultSync. */
   runRound?: (params: LoopParams) => Promise<RoundOutcome>;
   /** Test seam; defaults to startFirstDevice. */
@@ -65,6 +71,8 @@ interface Lock {
 export class SyncEngineHost {
   private readonly locks = new Map<string, Lock>();
   private readonly states = new Map<string, HostState>();
+  /** Last known role per vault (H2 removal only applies to non-owners). */
+  private readonly roles = new Map<string, "owner" | "edit" | "read">();
   /** §8.1 rule 4: one retry timer per binding, for any round that waits. */
   private readonly waits = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -161,9 +169,17 @@ export class SyncEngineHost {
       keysByEpoch.set(epoch, key);
     }
     const root = binding.localFolder;
+    // H2: never derive a role from a null 404; persist a real one so a
+    // restart still knows an owner from a member.
+    if (info?.role) {
+      this.roles.set(binding.vaultId, info.role);
+      if (binding.role !== info.role) await setBindingRole(this.deps.syncDir, binding.bindingId, info.role).catch(() => undefined);
+    }
+    const knownRole = info?.role ?? this.roles.get(binding.vaultId) ?? binding.role;
     return {
       root,
       bindingDir: join(this.deps.syncDir, binding.bindingId),
+      role: knownRole ?? "read",
       syncDir: this.deps.syncDir,
       bindingId: binding.bindingId,
       vaultId: binding.vaultId,
@@ -190,6 +206,7 @@ export class SyncEngineHost {
     try {
       const params = await this.paramsFor(binding);
       const outcome: RoundOutcome = this.deps.runRound ? await this.deps.runRound(params) : await new VaultSync(params).run();
+      const role = this.roles.get(binding.vaultId) ?? binding.role;
       const freshNotes = outcome.notes?.length ? await appendNotes(this.deps.syncDir, binding.bindingId, outcome.seq, outcome.notes) : [];
       this.publish({
         bindingId: binding.bindingId,
@@ -200,6 +217,8 @@ export class SyncEngineHost {
         ...(outcome.conflictCopies ? { conflictCopies: outcome.conflictCopies } : {}),
         ...(outcome.backups ? { backups: outcome.backups } : {}),
         ...(outcome.tooLarge ? { tooLarge: outcome.tooLarge } : {}),
+        ...(outcome.notSynced ? { notSynced: outcome.notSynced } : {}),
+        ...(role ? { role } : {}),
         ...(outcome.pending ? { brake: (outcome.pending as { items: Array<{ fileId: string; path: string; action: string; device: string }> }).items } : {}),
       });
       this.scheduleWait(binding, outcome.retryAt);
@@ -227,6 +246,7 @@ export class SyncEngineHost {
       if (status === 401) this.lock(binding.vaultId).stopped = "signed_out";
       else if (deviceRemoved) this.lock(binding.vaultId).stopped = "closed";
       else if (status === 403) this.lock(binding.vaultId).stopped = "refused";
+      else if (status === 404 && code === "vault_not_found") await this.confirmRemoved(binding);
       return undefined;
     }
   }
@@ -289,6 +309,55 @@ export class SyncEngineHost {
     await rm(join(this.deps.syncDir, binding.bindingId), { recursive: true, force: true });
     await markTurnedOff(this.deps.syncDir, binding.localFolder, binding.vaultId);
     this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "off" });
+  }
+
+  /** H2: a 404 is only suspicious; a fresh getVaultInfo 404 confirms removal. */
+  private async confirmRemoved(binding: Binding): Promise<boolean> {
+    // H2: only a known edit/read role can be removed; an owner or an unknown
+    // role (no persisted value, e.g. after a restart) stays an error.
+    const knownRole = this.roles.get(binding.vaultId) ?? binding.role;
+    if (knownRole !== "edit" && knownRole !== "read") return false;
+    const remote = this.deps.remote();
+    if (!remote.getVaultInfo) return false;
+    let info: { id: string } | null | undefined;
+    try {
+      info = await remote.getVaultInfo(binding.vaultId);
+    } catch (error) {
+      // A network error, timeout, 5xx, 401/403 or expired session never confirms.
+      void error;
+      return false;
+    }
+    if (info !== null) return false;
+    await this.deps.keys.deleteVaultKeys(binding.vaultId).catch(() => this.deps.log?.("removed_cleanup_failed"));
+    await clearPendingForVault(this.deps.syncDir, binding.vaultId).catch(() => this.deps.log?.("removed_cleanup_failed"));
+    await markTurnedOff(this.deps.syncDir, binding.localFolder, binding.vaultId).catch(() => this.deps.log?.("removed_cleanup_failed"));
+    this.lock(binding.vaultId).stopped = "closed";
+    this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "removed", error: "removed" });
+    return true;
+  }
+
+  /** H2: this device leaves a shared vault (the server's 2xx is the confirmation). */
+  async left(binding: Binding): Promise<void> {
+    this.clearWait(binding);
+    await this.deps.keys.deleteVaultKeys(binding.vaultId).catch(() => this.deps.log?.("left_cleanup_failed"));
+    await clearPendingForVault(this.deps.syncDir, binding.vaultId).catch(() => this.deps.log?.("left_cleanup_failed"));
+    await markTurnedOff(this.deps.syncDir, binding.localFolder, binding.vaultId).catch(() => this.deps.log?.("left_cleanup_failed"));
+    this.lock(binding.vaultId).stopped = "closed";
+    this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "left", error: "left" });
+  }
+
+  /**
+   * H2: one re-check per non-owner binding. Called at start (a retried key
+   * cleanup) and on a 4403 socket close. Unknown roles are skipped.
+   */
+  async recheckShared(): Promise<void> {
+    const { bindings } = await loadBindings(this.deps.syncDir).catch(() => ({ v: 1 as const, bindings: [] }));
+    for (const binding of bindings) {
+      if (binding.accountId !== this.deps.accountId) continue;
+      const known = this.roles.get(binding.vaultId) ?? binding.role;
+      if (known !== "edit" && known !== "read") continue;
+      await this.confirmRemoved(binding);
+    }
   }
 
   /** Stop the host for a vault; waits for the running round (outbox stays). */
@@ -430,6 +499,7 @@ export function createEngineHost(options: {
   isOpen?: (root: string) => boolean;
   now?: () => Date;
   onState?: (state: HostState) => void;
+  log?: (code: string) => void;
 }): SyncEngineHost {
   return new SyncEngineHost({
     syncDir: options.syncDir,

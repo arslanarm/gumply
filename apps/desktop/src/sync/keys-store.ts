@@ -190,6 +190,21 @@ export class SyncKeysStore {
     });
   }
 
+  /** H2: remove every epoch key for a vault (after a confirmed removal/leave). */
+  async deleteVaultKeys(vaultId: string): Promise<void> {
+    try {
+      await this.update((material) => {
+        if (!material.vaultKeys?.[vaultId]) return null;
+        const vaultKeys = { ...material.vaultKeys };
+        delete vaultKeys[vaultId];
+        return { ...material, vaultKeys };
+      });
+    } catch (error) {
+      if ((error as Error).message === "keys_missing") return;
+      throw error;
+    }
+  }
+
   async clear(): Promise<void> {
     try {
       await unlink(this.filePath);

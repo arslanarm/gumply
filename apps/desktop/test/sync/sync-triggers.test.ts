@@ -196,6 +196,33 @@ describe("W2 watcher trigger", () => {
     }
   });
 
+  it("H2: a 4403 close asks the host to re-check once", async () => {
+    const server = new WebSocketServer({ port: 0 });
+    await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    let forbidden = 0;
+    server.on("connection", (socket) => setTimeout(() => socket.close(4403, "removed"), 10));
+    const triggers = startSyncTriggers({
+      root: () => "/vault",
+      vaultId: () => "v",
+      store: fakeStore(),
+      run: async () => undefined,
+      onForbiddenClose: () => { forbidden += 1; },
+      baseUrl: () => `http://127.0.0.1:${port}`,
+      getAccessToken: async () => "token",
+      getDeviceSession: async () => "session",
+      log: () => undefined,
+      retryMs: 100_000,
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(forbidden).toBe(1);
+    } finally {
+      triggers.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it("a 403 upgrade response stops and logs it", async () => {
     const server = new WebSocketServer({ port: 0, verifyClient: (_info, done) => done(false, 403, "no") });
     await new Promise<void>((resolve) => server.once("listening", () => resolve()));

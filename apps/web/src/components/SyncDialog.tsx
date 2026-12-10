@@ -10,6 +10,7 @@ import {
   syncBridge,
   syncCommand,
   type SyncDevice,
+  type SyncVaultState,
   type SyncRecovery,
   type SyncSetupResult,
   type SyncState,
@@ -21,6 +22,7 @@ import { syncKeychainGuideUrl } from "../lib/user-guide.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
 import { SyncVaultSetup } from "./SyncVaultSetup.js";
+import { SyncShare } from "./SyncShare.js";
 
 /** null in the browser and in non-dev desktop runs (no bridge). */
 export function useDesktopSync(desktop: boolean): [SyncState | null, (state: SyncState) => void, () => void] {
@@ -70,6 +72,8 @@ export function SyncDialog({
   const id = useId();
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState(false);
+  const [focusVaultId, setFocusVaultId] = useState<string | null>(null);
+  const [vault, setVault] = useState<SyncVaultState | null>(null);
   const [error, setError] = useState<{ code?: string; text: string } | null>(null);
   const [recovery, setRecovery] = useState<SyncRecovery | null>(null);
   const [qr, setQr] = useState<string | null>(null);
@@ -95,6 +99,32 @@ export function SyncDialog({
       () => setDevices(null),
     );
   }, []);
+
+  useEffect(() => {
+    // The current binding may already be removed/read-only before this dialog
+    // opens; sync.state carries it, then live vault events keep it fresh.
+    void syncCommand<{ vaultId?: unknown; state?: unknown; role?: unknown; notSynced?: unknown }>("sync.state").then((current) => {
+      if (!current || typeof current.vaultId !== "string" || typeof current.state !== "string") return;
+      setVault({
+        kind: "vault",
+        vaultId: current.vaultId,
+        state: current.state as SyncVaultState["state"],
+        ...(current.role === "owner" || current.role === "edit" || current.role === "read" ? { role: current.role } : {}),
+        ...(Array.isArray(current.notSynced) ? { notSynced: current.notSynced.filter((path): path is string => typeof path === "string") } : {}),
+      });
+    }, () => undefined);
+    const bridge = syncBridge();
+    if (!bridge) return;
+    return bridge.onState((next) => {
+      if (next && typeof next === "object" && (next as { kind?: string }).kind === "vault") setVault(next as SyncVaultState);
+    });
+  }, []);
+
+  const turnOff = async () => {
+    await syncCommand("sync.vault.turnOff").catch(() => undefined);
+    setVault(null);
+    onClose();
+  };
 
   useEffect(() => {
     if (state.phase === "ready") loadDevices();
@@ -308,7 +338,32 @@ export function SyncDialog({
 
         {state.phase === "ready" ? (
           <>
-            <SyncVaultSetup />
+            {vault && (vault.state === "removed" || vault.state === "left") ? (
+              <section className="mcp-section" data-testid="sync-removed">
+                <p className="mcp-note">{t("settings.sync.removed.banner")}</p>
+                <div className="sync-share-actions">
+                  <button type="button" className="button-secondary" data-testid="sync-removed-turn-off" onClick={() => void turnOff()}>
+                    {t("settings.sync.removed.turnOff")}
+                  </button>
+                  <button type="button" className="button-secondary" data-testid="sync-removed-link-again" onClick={() => { if (vault.vaultId) setFocusVaultId(vault.vaultId); }}>
+                    {t("settings.sync.removed.linkAgain")}
+                  </button>
+                </div>
+              </section>
+            ) : null}
+            {vault?.role === "read" ? (
+              <section className="mcp-section" data-testid="sync-read-only">
+                <p className="mcp-note">{t("settings.sync.readOnly.badge")}</p>
+                {vault.notSynced?.length ? (
+                  <div data-testid="sync-not-synced">
+                    <p className="mcp-note">{t("settings.sync.readOnly.notSynced", { count: vault.notSynced.length })}</p>
+                    <ul>{vault.notSynced.map((path) => <li key={path}>{path}</li>)}</ul>
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
+            <SyncVaultSetup focusVaultId={focusVaultId} />
+            <SyncShare vaultId={state.vaultId} accountId={state.accountId} onAccepted={(vaultId) => setFocusVaultId(vaultId)} />
             <section className="mcp-section">
               <div className="sync-devices-head">
                 <h3>{t("settings.sync.devices.title")}</h3>

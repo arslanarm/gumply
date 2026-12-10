@@ -908,8 +908,11 @@ function startSyncHost(publish: (state: SyncEvent) => void): void {
       syncDir: join(app.getPath("userData"), "sync"),
       isOpen: (folder) => folder === vaultPath,
       onState: (state) => publish({ kind: "vault", ...state }),
+      log: (code) => logLine(code),
     });
     syncHost = host;
+    // H2: retry any key cleanup a confirmed removal left behind.
+    void host.recheckShared().catch(() => undefined);
     syncHostAccount = material.accountId;
     syncHostHasAccount = Boolean(account);
   })().catch((error: unknown) => logLine(`sync-host: ${errorTag(error)}`));
@@ -937,6 +940,7 @@ async function runSyncHostForOpenVault(): Promise<void> {
     vaultId: () => binding.vaultId,
     appliedSeq: () => host.appliedSeq(binding),
     onAuthError: (error) => host.stopForAuth(binding, error),
+    onForbiddenClose: () => { void host.recheckShared().catch(() => undefined); },
     store,
     run: () => host.run(binding),
     baseUrl: () => setup.linkConnection().baseUrl(),

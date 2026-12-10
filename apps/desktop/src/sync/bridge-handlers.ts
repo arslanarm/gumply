@@ -65,7 +65,14 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       return { ok: true };
     },
     "sync.members.leave": async (args) => {
-      await (await share()).leave((args as { vaultId: string }).vaultId);
+      const vaultId = (args as { vaultId: string }).vaultId;
+      await (await share()).leave(vaultId);
+      // H2: this device stops with `left`. Another bound folder for the same
+      // vault on this device reaches `removed` on its next round instead.
+      const host = deps.host?.();
+      const root = deps.currentRoot?.();
+      const binding = host && root ? await host.bindingFor(root).catch(() => undefined) : undefined;
+      if (host && binding?.vaultId === vaultId) await host.left(binding);
       return { ok: true };
     },
     "sync.vault.detect": async (args) => {
@@ -102,7 +109,22 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       deps.onVaultOpened?.();
       return { ok: true };
     },
-    "sync.state": () => deps.setup.state(),
+    "sync.state": async () => {
+      const state = await deps.setup.state();
+      // U8: the renderer needs the open vault's id for the sharing commands.
+      const root = deps.currentRoot?.();
+      const host = deps.host?.();
+      const binding = root && host ? await host.bindingFor(root).catch(() => undefined) : undefined;
+      if (!binding) return state;
+      const current = host?.state?.(binding.vaultId);
+      return {
+        ...state,
+        vaultId: binding.vaultId,
+        ...(current?.state ? { state: current.state } : {}),
+        ...(current?.role ? { role: current.role } : {}),
+        ...(current?.notSynced ? { notSynced: current.notSynced } : {}),
+      };
+    },
     "sync.signIn": async () => {
       const next = await deps.setup.signIn();
       deps.publish(next);

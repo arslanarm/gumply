@@ -42,12 +42,15 @@ export interface SyncVaultState {
   kind: "vault";
   bindingId?: string;
   vaultId: string;
-  state: "off" | "pending" | "syncing" | "idle" | "paused" | "brake" | "offline" | "error";
+  state: "off" | "pending" | "syncing" | "idle" | "paused" | "brake" | "offline" | "error" | "removed" | "left";
   lastSyncedAt?: string;
   error?: string;
   progress?: { done: number; total: number };
   notes?: Array<{ kind: string; key?: string; fileId: string; path: string; device: string }>;
   tooLarge?: string[];
+  conflictCopies?: string[];
+  backups?: string[];
+  notSynced?: string[];
   brake?: Array<{ fileId: string; path: string; action: string; device: string }>;
 }
 
