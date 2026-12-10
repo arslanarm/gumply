@@ -217,11 +217,26 @@ export class ShareController {
     const own = before.find((member) => member.accountId === this.deps.accountId);
     const remote = this.remote();
     const getInfo = remote.getVaultInfo;
-    const info = getInfo ? await getInfo.call(remote, vaultId).catch(() => null) : null;
-    const rotateFrom = own?.role === "owner" ? info?.keyEpoch : undefined;
-    // Write ahead: a rotation lost after the removal must be retried.
-    if (rotateFrom !== undefined) await this.recordRotation(vaultId, rotateFrom);
-    await requireMethod(remote.removeMember, "removeMember").call(remote, vaultId, accountId);
+    let rotateFrom: number | undefined;
+    if (own?.role === "owner") {
+      // Never remove without a rotation base: a network error here would leave
+      // the member removed and the vault unrotated.
+      const info = getInfo ? await getInfo.call(remote, vaultId).catch(() => null) : null;
+      if (!info) throw Object.assign(new Error("vault_info_unavailable"), { code: "vault_info_unavailable" });
+      rotateFrom = info.keyEpoch;
+      // Write ahead: a rotation lost after the removal must be retried.
+      await this.recordRotation(vaultId, rotateFrom);
+    }
+    try {
+      await requireMethod(remote.removeMember, "removeMember").call(remote, vaultId, accountId);
+    } catch (error) {
+      const status = (error as { status?: unknown }).status;
+      // A definite 4xx means the member wasn't removed: drop the row.
+      if (rotateFrom !== undefined && typeof status === "number" && status >= 400 && status < 500) {
+        await this.clearRotation(vaultId).catch(() => undefined);
+      }
+      throw error;
+    }
     // The removal stands even if the rotation is still pending; a later
     // list/members/remove call or the next start retries it.
     if (rotateFrom !== undefined) await this.attemptRotation(vaultId, rotateFrom).catch(() => undefined);
@@ -244,7 +259,11 @@ export class ShareController {
 
   private async writeRotations(rows: Array<{ vaultId: string; rotateFrom: number }>): Promise<void> {
     await mkdir(this.deps.syncDir, { recursive: true });
-    await writeFile(this.rotationFile(), JSON.stringify(rows), { mode: 0o600 });
+    const path = this.rotationFile();
+    const temp = `${path}.${process.pid}.tmp`;
+    await writeFile(temp, JSON.stringify(rows), { mode: 0o600 });
+    const { rename } = await import("node:fs/promises");
+    await rename(temp, path);
   }
 
   private async recordRotation(vaultId: string, rotateFrom: number): Promise<void> {

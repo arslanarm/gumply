@@ -527,6 +527,33 @@ describe("R1: verified keys and retry", () => {
     }
   });
 
+  it("R1-M a failed info read refuses the removal before any request", async () => {
+    const { generateAccountKeyPair } = await import("@gumply/sync-crypto");
+    const account = await generateAccountKeyPair();
+    let removed = 0;
+    const dir = await mkdtemp(join(tmpdir(), "gumply-r1m-"));
+    try {
+      const controller = new ShareController({
+        keys: { vaultKeysFor: async () => new Map(), setVaultKey: async () => undefined } as never,
+        account,
+        accountId: "self",
+        remote: () => ({
+          getVaultInfo: async () => null,
+          listMembers: async () => [
+            { accountId: "self", role: "owner" as const, state: "active" as const },
+            { accountId: "other", role: "edit" as const, state: "active" as const },
+          ],
+          removeMember: async () => { removed += 1; },
+        }) as never,
+        syncDir: dir,
+      });
+      await expect(controller.remove("v", "other")).rejects.toMatchObject({ code: "vault_info_unavailable" });
+      expect(removed).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("R1-R a rotation that fails once is retried exactly once", { timeout: 60_000 }, async () => {
     const w = await world();
     await uploadFromA(w);
@@ -541,9 +568,17 @@ describe("R1: verified keys and retry", () => {
     };
     await w.controllerA.remove(w.vaultId, ACCOUNT_B); // resolves despite the failed rotation
     expect((await w.remoteA.getVaultInfo!(w.vaultId))?.keyEpoch).toBe(1);
-    await w.controllerA.list(); // retries the pending rotation
+    // A fresh controller = the next start; its start retry rotates the row.
+    const restarted = new ShareController({
+      keys: w.keysA.store,
+      account: w.pairA,
+      accountId: ACCOUNT_A,
+      remote: () => w.remoteA,
+      syncDir: join(w.dir, "A", "appdata"),
+    });
+    await restarted.retryPendingRotations();
     expect((await w.remoteA.getVaultInfo!(w.vaultId))?.keyEpoch).toBe(2);
-    await w.controllerA.list(); // nothing more to rotate
+    await restarted.retryPendingRotations(); // nothing more to rotate
     expect(calls).toBe(2);
     const pending = await readFile(join(w.dir, "A", "appdata", "pending-rotation.json"), "utf8").catch(() => "[]");
     expect(JSON.parse(pending)).toEqual([]);

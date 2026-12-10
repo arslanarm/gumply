@@ -897,6 +897,7 @@ function startSyncHost(publish: (state: SyncEvent) => void): void {
       });
       // Offline at startup must not delay sync; errors are logged.
       void shareController.repairPending().catch((error: unknown) => logLine(`sync-share: ${errorTag(error)}`));
+      void shareController.retryPendingRotations().catch((error: unknown) => logLine(`sync-share: ${errorTag(error)}`));
     }
     const host = createEngineHost({
       setup,
