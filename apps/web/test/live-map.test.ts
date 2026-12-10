@@ -67,8 +67,7 @@ describe("L-E3 live mapping", () => {
     const result = mapLiveEdit(doc, BASE, current, other, opts);
     expect(result.mapped).toBe(true);
     expect(serialize(doc)).toBe(merged(result));
-    expect(serialize(doc)).toContain("edited outside");
-    expect(serialize(doc)).toContain("edited live");
+    expect(serialize(doc)).toBe("Block one.\n\nLine A, edited outside.\nLine B.\n\nBlock three, edited live.");
     doc.destroy();
     destroy();
   });
@@ -107,8 +106,7 @@ describe("L-E3 edge cases", () => {
     const result = mapLiveEdit(doc, base, base, other, opts);
     expect(result.mapped).toBe(true);
     expect(serialize(doc)).toBe(merged(result));
-    expect(serialize(doc)).toContain("Привет, мир!");
-    expect(serialize(doc)).toContain("Второй блок 🎉!");
+    expect(serialize(doc)).toBe("Привет, мир!\n\nВторой блок 🎉!");
     doc.destroy();
     destroy();
   });
@@ -121,7 +119,7 @@ describe("L-E3 edge cases", () => {
     const result = mapLiveEdit(doc, base, "One.\n\nTwo.", other, opts);
     expect(result.mapped).toBe(true);
     expect(serialize(doc)).toBe(merged(result));
-    expect(serialize(doc)).toContain("One changed.");
+    expect(serialize(doc)).toBe("One changed.\n\nTwo.");
     doc.destroy();
     destroy();
   });
@@ -153,7 +151,7 @@ describe("L-E3 edge cases", () => {
     const doc = ydoc("");
     const { opts, destroy } = options();
     expect(mapLiveEdit(doc, "", "", "Hello.\n\nWorld.", opts).mapped).toBe(true);
-    expect(serialize(doc)).toContain("Hello.");
+    expect(serialize(doc)).toBe("Hello.\n\nWorld.");
     doc.destroy();
     destroy();
   });
@@ -224,6 +222,7 @@ describe("L-E3 edge cases", () => {
     const { opts, destroy } = options();
     const result = mapLiveEdit(doc, base, base, other, opts);
     expect(result.mapped).toBe(true);
+    expect(result.mapped && result.frontmatter).toEqual({ title: "New" });
     expect(serialize(doc)).toBe("Body.");
     doc.destroy();
     destroy();
@@ -241,6 +240,38 @@ describe("L-E3 edge cases", () => {
     const fragment = doc.getXmlFragment("prosemirror");
     const paragraph = fragment.get(0) as Y.XmlElement;
     expect(paragraph.getAttribute("blockSource")).not.toBe(base);
+    doc.destroy();
+    destroy();
+  });
+
+  it("a peer's concurrent edit to an untouched block survives the map", () => {
+    const doc = ydoc(BASE);
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
+    const frag = peer.getXmlFragment("prosemirror");
+    const third = frag.get(2) as Y.XmlElement;
+    const text = third.get(0) as Y.XmlText;
+    peer.transact(() => text.insert(text.length, " PEER"));
+
+    const { opts, destroy } = options();
+    const result = mapLiveEdit(doc, BASE, BASE, "Block one, out.\n\nLine A.\nLine B.\n\nBlock three.", opts);
+    expect(result.mapped).toBe(true);
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer));
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
+    expect(serialize(doc)).toContain("Block one, out.");
+    expect(serialize(doc)).toContain("Block three. PEER");
+    expect(serialize(doc)).toBe(serialize(peer));
+    doc.destroy();
+    peer.destroy();
+    destroy();
+  });
+
+  it("refuses a stale current snapshot instead of erasing newer live typing", () => {
+    const doc = ydoc("Live newer.");
+    const { opts, destroy } = options();
+    const before = serialize(doc);
+    expect(mapLiveEdit(doc, "Old.", "Old.", "Other.", opts).mapped).toBe(false);
+    expect(serialize(doc)).toBe(before);
     doc.destroy();
     destroy();
   });

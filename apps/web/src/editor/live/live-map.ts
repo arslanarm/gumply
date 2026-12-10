@@ -3,9 +3,14 @@
  * live Y document. The phase-2 page merge decides mapping vs conflict; the
  * mapped document is parsed/serialized by the editor itself, and applied to a
  * shadow Y doc first so a mismatch can never half-write the session.
+ *
+ * `current` is the full page (frontmatter + body); the live Y doc holds the body.
+ * Exactly one side maps a change: the joining device for a differing joiner,
+ * and the device whose own disk received an outside write. Others just apply
+ * the resulting Y updates.
  */
 import * as Y from "yjs";
-import { prosemirrorToYDoc, yDocToProsemirrorJSON } from "y-prosemirror";
+import { prosemirrorToYXmlFragment, yDocToProsemirrorJSON } from "y-prosemirror";
 import { parseFrontmatter } from "@gumply/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { mergePage } from "@gumply/sync-engine";
@@ -19,19 +24,18 @@ export interface LiveMapOptions {
   serializeYDoc(doc: Y.Doc): string;
 }
 
-export type LiveMapResult = { mapped: true; merged: string } | { mapped: false };
+export type LiveMapResult =
+  | { mapped: true; merged: string; frontmatter?: unknown }
+  | { mapped: false };
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
-function replaceFragment(target: Y.Doc, pmDoc: PMNode): void {
-  const temp = prosemirrorToYDoc(pmDoc, "prosemirror");
-  const update = Y.encodeStateAsUpdate(temp);
-  temp.destroy();
+/** Update the Y fragment from parsed PM nodes, preserving unchanged Y items
+ * (a peer's concurrent edit to an untouched block survives). */
+function updateFragment(target: Y.Doc, pmDoc: PMNode): void {
   target.transact(() => {
-    const fragment = target.getXmlFragment("prosemirror");
-    if (fragment.length > 0) fragment.delete(0, fragment.length);
-    Y.applyUpdate(target, update, "live-map");
+    prosemirrorToYXmlFragment(pmDoc, target.getXmlFragment("prosemirror"));
   });
 }
 
@@ -41,12 +45,15 @@ function replaceFragment(target: Y.Doc, pmDoc: PMNode): void {
  * and emit `diverged`; the session document is untouched.
  */
 export function mapLiveEdit(doc: Y.Doc, base: string, current: string, other: string, options: LiveMapOptions): LiveMapResult {
+  const currentNote = parseFrontmatter(current);
+  // The caller's `current` must describe the live doc right now; a stale
+  // snapshot would erase newer live typing.
+  if (options.serializeYDoc(doc).trimEnd() !== currentNote.content.trimEnd()) return { mapped: false };
   const merged = mergePage(encoder.encode(base), encoder.encode(current), encoder.encode(other));
   if (!merged.ok) return { mapped: false };
   const mergedText = decoder.decode(merged.bytes);
   const mergedBody = parseFrontmatter(mergedText).content;
   const mergedNote = parseFrontmatter(mergedText);
-  const currentNote = parseFrontmatter(current);
   const frontmatterChanged = JSON.stringify(mergedNote.frontmatter) !== JSON.stringify(currentNote.frontmatter);
   if (frontmatterChanged && mergedNote.content.trimEnd() !== currentNote.content.trimEnd()) {
     // Both body and frontmatter changed: leave the whole file to History + copy.
@@ -54,8 +61,8 @@ export function mapLiveEdit(doc: Y.Doc, base: string, current: string, other: st
   }
   if (frontmatterChanged) {
     // The live Y doc has no frontmatter; a frontmatter-only change maps to no
-    // body edit (the caller keeps/writes the file frontmatter separately).
-    return { mapped: true, merged: currentNote.content };
+    // body edit and returns the merged frontmatter for main to write.
+    return { mapped: true, merged: currentNote.content, frontmatter: mergedNote.frontmatter };
   }
 
   let pmDoc: PMNode;
@@ -65,15 +72,17 @@ export function mapLiveEdit(doc: Y.Doc, base: string, current: string, other: st
     return { mapped: false };
   }
   const expected = options.serialize(pmDoc);
+  // The parsed document must reproduce mergePage's merged body exactly.
+  if (expected.trimEnd() !== mergedBody.trimEnd()) return { mapped: false };
 
   const shadow = new Y.Doc();
   Y.applyUpdate(shadow, Y.encodeStateAsUpdate(doc), "live-map-shadow");
-  replaceFragment(shadow, pmDoc);
+  updateFragment(shadow, pmDoc);
   const actual = options.serializeYDoc(shadow);
   shadow.destroy();
   if (actual.trimEnd() !== expected.trimEnd()) return { mapped: false };
 
-  replaceFragment(doc, pmDoc);
+  updateFragment(doc, pmDoc);
   return { mapped: true, merged: expected };
 }
 
