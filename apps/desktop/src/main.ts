@@ -65,6 +65,7 @@ import { startSyncTriggers } from "./sync/sync-triggers.js";
 import { createLiveBridge, type LiveBridge } from "./sync/live-bridge.js";
 import { createLiveOutbox } from "./sync/live-outbox.js";
 import { snapshotDifferingJoiner } from "./sync/live-bind-snapshot.js";
+import { LiveDocStore } from "./sync/live-doc.js";
 import type { VaultStore } from "../../server/src/vault-store.js";
 import type { Binding } from "./sync/engine/onboarding.js";
 import { loadIndex } from "./sync/engine/local-index.js";
@@ -1016,6 +1017,11 @@ async function runSyncHostForOpenVault(): Promise<void> {
     getDeviceSession: () => setup.linkConnection().getDeviceSession(),
     log: (code) => logLine(code),
   });
+  if (process.env.GUMPLY_SYNC_DEV === "1") {
+    // E2E/dev seam: simulate the network dropping so an edit stays outbox/`.ydoc`-only.
+    (globalThis as Record<string, unknown>).__gumplyDropLiveSocket = () => syncTriggers?.socket.drop();
+  }
+  await startLiveBridgeFor(binding, setup, host, store);
 }
 
 /** L-W1: build the live bridge for the now-open bound vault (one socket, keys from the store). */
@@ -1050,12 +1056,24 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
           return key ? deriveFrameKey(key, binding.vaultId) : null;
         },
       }),
+    docFor: (pageKey) => new LiveDocStore({ dir: liveDir, pageKey }),
     emit: (event) => publishLive?.(event),
     log: (code) => logLine(code),
-    // The 30 s idle end fires after the renderer's autosave has flushed the page, so no separate
-    // flush IPC is needed for the idle path; an explicit close-end is an L-W2 follow-up.
+    // The 30 s idle end and the L-W2 last-close end fire after the renderer's autosave has
+    // flushed the page, so no separate flush IPC is needed for them.
     prepare: async () => {
       await host.run(binding);
+    },
+    // The idle and L-W2 last-close ends run after the renderer flushes its autosave, so the
+    // commit sees the typed text (window.__gumplyFlush waits for the pending PUTs).
+    flush: async () => {
+      await Promise.all(
+        [...windows].map((win) =>
+          win.webContents
+            .executeJavaScript("window.__gumplyFlush ? window.__gumplyFlush() : undefined")
+            .catch(() => undefined),
+        ),
+      );
     },
     commit: async () => {
       await host.run(binding);

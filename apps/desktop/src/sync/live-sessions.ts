@@ -7,6 +7,7 @@
  * stays behind the `LivePage` port (L-E2 fills it in the renderer over the bridge); these
  * tests use a plain Yjs page.
  */
+import * as Y from "yjs";
 import {
   decodeLivePayload,
   decryptLiveFrame,
@@ -65,6 +66,24 @@ export interface LiveSessionsDeps {
   endIdleMs?: number;
   /** Called when this device made the last edit and the session has been idle. */
   onIdleEnd?: () => void;
+  /**
+   * L-E3b seam: consulted before a reset/merge replaces local state. `"mapped"` means L-E3's
+   * diff3 mapping already carried the local file in, so L-W1's History+copy path is skipped;
+   * `"unmapped"`/undefined keeps L-W1's safe start.
+   */
+  mapBeforeReset?: (info: { sessionId: string; rejoin: boolean }) =>
+    | "mapped"
+    | "unmapped"
+    | undefined
+    | Promise<"mapped" | "unmapped" | undefined>;
+  /** L-E3b seam: main's watcher reports an outside edit during a session (bytes to map). */
+  onOutsideWrite?: (info: { sessionId: string; bytes: Uint8Array }) => void;
+  /** L-W2: the session's `.ydoc` (crash-safe merged state; never the outbox). */
+  doc?: {
+    load(): Promise<{ state: Uint8Array; sessionId: string } | null>;
+    write(state: Uint8Array, sessionId: string): Promise<void>;
+    delete(): Promise<void>;
+  };
   /** Run before the join: ensure the page's file equals the manifest version (commit if ahead). */
   prepare?: () => Promise<void>;
   /** Write the page through autosave before the end commit. */
@@ -98,6 +117,10 @@ export interface LiveSession {
   finish(): Promise<void>;
   /** Relay one awareness/cursor update (not stored by the server). */
   awareness(update: Uint8Array): void;
+  /** L-W2 "last close": did this device make the session's most recent edit? */
+  madeLastEdit(): boolean;
+  /** L-E3b: an outside edit from main's watcher, for the mapper (L-W2 leaves the seam). */
+  outsideWrite(bytes: Uint8Array): void;
   /** Compact the room up to `upTo` (absolute index) with a snapshot of the current state. */
   snapshot(upTo: number, state?: Uint8Array): Promise<void>;
   sessionId(): string | undefined;
@@ -133,6 +156,14 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   let lastEditBy: string | null = null;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   const idleMs = deps.endIdleMs ?? 30_000;
+  let sessionDoc = new Y.Doc();
+  let docTimer: ReturnType<typeof setTimeout> | null = null;
+  let docDirty = false;
+  let resumed = false;
+  let resumeState: Uint8Array | null = null;
+  let resumeSessionId: string | null = null;
+  let resendFrames = 0;
+  let resendBytes = 0;
   const queuedRecv: Array<{ kind: LiveFrameKind; frame: Uint8Array; index?: number }> = [];
   const unsubscribers: Array<() => void> = [];
   let resolveStart: (() => void) | null = null;
@@ -172,6 +203,27 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     scheduleIdle();
   };
 
+  const clearDocTimer = (): void => {
+    if (docTimer) clearTimeout(docTimer);
+    docTimer = null;
+  };
+  /** Coalesce `.ydoc` writes: at most one per 250 ms, never on a fixed timer alone. */
+  const scheduleDocWrite = (): void => {
+    if (!deps.doc || deps.readOnly) return;
+    docDirty = true;
+    if (docTimer) return;
+    docTimer = setTimeout(() => {
+      docTimer = null;
+      // Pre-join seed updates have no session id yet; the timer re-arms when `joined` arrives.
+      if (stopped || !session) return;
+      docDirty = false;
+      void deps.doc!.write(Y.encodeStateAsUpdate(sessionDoc), session).catch((error) =>
+        deps.log?.(`live_ydoc_write_failed:${String((error as Error).message ?? error)}`),
+      );
+    }, 250);
+    docTimer.unref?.();
+  };
+
   const buildFrame = async (kind: LiveFrameKind, frameCounter: number, body: Uint8Array): Promise<Uint8Array> => {
     if (!session) throw new Error("live frame before the session started");
     const { epoch, key } = await deps.frameKey();
@@ -203,6 +255,12 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   const sendLocalUpdate = (update: Uint8Array): void => {
     if (stopped || !session || deps.readOnly) return;
     noteEdit(identity.device);
+    try {
+      Y.applyUpdate(sessionDoc, update, "local");
+    } catch (error) {
+      deps.log?.(`live_ydoc_apply_failed:${String((error as Error).message ?? error)}`);
+    }
+    scheduleDocWrite();
     sendChain = sendChain
       .then(async () => {
         if (stopped || !session) return;
@@ -234,9 +292,14 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   /** Apply the server's snapshot + updates, then prune and resend the outbox. */
   const applyServerState = async (header: JoinedHeader): Promise<void> => {
     const loaded = await outbox.load();
+    deps.log?.(`live_outbox_size:${loaded.entries.length}:${loaded.entries.reduce((n, entry) => n + entry.frame.length, 0)}`);
     // A rejoin keeps the local Y document (it already has the server state from the first
     // join) and merges new updates; a fresh join replaces its own file-derived copy.
-    const rejoin = hasJoined || loaded.entries.some((entry) => entry.sessionId === header.sessionId);
+    const outboxRejoin = loaded.entries.some((entry) => entry.sessionId === header.sessionId);
+    // Resume only counts as a rejoin into the same room; a new/other session discards it.
+    const sessionMatches = resumed && resumeState !== null && header.sessionId === resumeSessionId && header.seed === false;
+    const staleResume = resumed && !sessionMatches;
+    const rejoin = hasJoined || sessionMatches || outboxRejoin;
     const snapshot = header.snapshot ? b64(header.snapshot) : null;
     const updateFrames = header.updates.map(b64);
     const updateBodies: Uint8Array[] = [];
@@ -251,9 +314,20 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     }
 
     const serverState = serverStateUpdate(snapshotBody, updateBodies);
-    if (!rejoin && serverState.length > 0) {
-      const copyPath = await deps.onBeforeBind?.(serverState);
-      if (typeof copyPath === "string") deps.onDiverged?.(copyPath);
+    const mapping = await deps.mapBeforeReset?.({ sessionId: header.sessionId, rejoin });
+    if (mapping !== "mapped" && !rejoin) {
+      // A stale resume's unsent bytes are what must be preserved; a fresh joiner's file is.
+      const preserve = staleResume ? resumeState : serverState;
+      if (preserve && preserve.length > 0) {
+        const copyPath = await deps.onBeforeBind?.(preserve);
+        if (typeof copyPath === "string") deps.onDiverged?.(copyPath);
+      }
+    }
+    if (sessionMatches && resumeState) {
+      // True rejoin: merge the resumed local state, then replay the server's updates on top.
+      page.applyUpdate(resumeState);
+      Y.applyUpdate(sessionDoc, resumeState, "resume");
+      noteEdit(identity.device);
     }
 
     if (snapshotBody) {
@@ -272,6 +346,12 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     if (applied < header.baseIndex + updateBodies.length - 1) {
       applied = header.baseIndex + updateBodies.length - 1;
     }
+
+    // The `.ydoc` must hold the full session state, not just this device's deltas: a joiner's
+    // resume would otherwise come back empty (L-W2 review M1). A fresh join replaces it.
+    if (!rejoin) sessionDoc = new Y.Doc();
+    if (serverState.length > 0) Y.applyUpdate(sessionDoc, serverState, "server");
+    scheduleDocWrite();
 
     // Keep the per-session counter monotonic across a restart/rejoin.
     const maxOwn = loaded.entries
@@ -294,15 +374,27 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     if (!deps.readOnly) {
       for (const entry of remaining) {
         if (entry.sessionId !== header.sessionId) continue;
+        resendFrames += 1;
+        resendBytes += entry.frame.length;
         sendBinary(encodeLiveMessage(LIVE_UPDATE, { vault: vaultId, sessionId: header.sessionId, id: joinId }, entry.frame));
       }
     }
+    if (resendFrames > 0) deps.log?.(`live_outbox_resend:${resendFrames}:${resendBytes}`);
+    if (sessionMatches && !deps.readOnly) {
+      // Push the resumed merged state so peers that never saw the unsaved edits converge.
+      const full = Y.encodeStateAsUpdate(sessionDoc);
+      if (full.length > 0) sendLocalUpdate(full);
+    }
+    resumed = false;
+    resumeState = null;
+    resumeSessionId = null;
     hasJoined = true;
   };
 
   const onJoined = (header: JoinedHeader): void => {
     const previous = session;
     session = header.sessionId;
+    if (docDirty && !deps.readOnly) scheduleDocWrite();
     // A rejoin that comes back with a different session id means the room ended or expired:
     // stop cleanly so the next open starts fresh (do not seed or replay into it).
     if (previous && previous !== session) {
@@ -340,6 +432,12 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         if (header.counter <= last) return; // replayed
         seen.set(key, header.counter);
         page.applyUpdate(body);
+        try {
+          Y.applyUpdate(sessionDoc, body, "remote");
+        } catch (error) {
+          deps.log?.(`live_ydoc_apply_failed:${String((error as Error).message ?? error)}`);
+        }
+        scheduleDocWrite();
         noteEdit(header.sender.device);
         if (Number.isInteger(index) && (index as number) > applied) applied = index as number;
       })
@@ -423,12 +521,22 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     sessionId: () => session,
     async start() {
       await deps.prepare?.();
+      if (!deps.readOnly) {
+        const saved = await deps.doc?.load().catch(() => null);
+        if (saved && saved.state.length > 0) {
+          resumeState = saved.state;
+          resumeSessionId = saved.sessionId;
+          resumed = true;
+        }
+      }
       sendJoin();
       await started;
     },
     end(seq: number) {
       if (stopped) return;
       clearIdle();
+      clearDocTimer();
+      void deps.doc?.delete().catch(() => undefined);
       if (session) sendBinary(encodeLiveMessage(LIVE_END, { vault: vaultId, sessionId: session, seq, id: joinId }));
       stopped = true;
       for (const off of unsubscribers) off();
@@ -436,12 +544,20 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     async finish() {
       if (stopped) return;
       clearIdle();
+      clearDocTimer();
       await deps.flush?.();
       const seq = (await deps.commit?.())?.seq ?? 0;
       this.end(seq);
     },
     awareness(update: Uint8Array) {
       sendAwareness(update);
+    },
+    madeLastEdit() {
+      return lastEditBy === identity.device;
+    },
+    outsideWrite(bytes: Uint8Array) {
+      if (!session || stopped) return;
+      deps.onOutsideWrite?.({ sessionId: session, bytes });
     },
     async snapshot(upTo: number, state?: Uint8Array) {
       if (stopped || !session || deps.readOnly) return;
@@ -453,6 +569,8 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     stop() {
       stopped = true;
       clearIdle();
+      clearDocTimer();
+      void deps.doc?.delete().catch(() => undefined);
       for (const off of unsubscribers) off();
       if (session) sendBinary(encodeLiveMessage(LIVE_LEAVE, { vault: vaultId, sessionId: session, id: joinId }));
     },

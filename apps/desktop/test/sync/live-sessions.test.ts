@@ -159,6 +159,13 @@ async function peer(
     endIdleMs?: number;
     readOnly?: boolean;
     onIdleEnd?: () => void;
+    doc?: {
+      load(): Promise<{ state: Uint8Array; sessionId: string } | null>;
+      write(state: Uint8Array, sessionId: string): Promise<void>;
+      delete(): Promise<void>;
+    };
+    flush?: () => Promise<void>;
+    commit?: () => Promise<{ seq: number }>;
   } = {},
 ): Promise<Peer> {
   const socket = startDeviceSocket({
@@ -185,11 +192,36 @@ async function peer(
     ...(options.endIdleMs !== undefined ? { endIdleMs: options.endIdleMs } : {}),
     ...(options.readOnly ? { readOnly: true } : {}),
     ...(options.onIdleEnd ? { onIdleEnd: options.onIdleEnd } : {}),
+    ...(options.doc ? { doc: options.doc } : {}),
+    ...(options.flush ? { flush: options.flush } : {}),
+    ...(options.commit ? { commit: options.commit } : {}),
   });
   return { socket, page, session };
 }
 
 describe("LiveSessions relay (L-W1)", () => {
+  /** A real joining peer's `.ydoc`: B joins A over `base`, goes offline, types `unsent`. */
+  async function offlineJoiner(fileId: string, base: string, unsent: string) {
+    const writes: Array<{ state: Uint8Array; sessionId: string }> = [];
+    const doc = {
+      load: async () => null,
+      write: async (state: Uint8Array, sessionId: string) => { writes.push({ state, sessionId }); },
+      delete: async () => undefined,
+    };
+    const a = await peer(aDevice, "A", base, fileId);
+    await a.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const b = await peer(bDevice, "B", "", fileId, { doc, retryMs: 60_000 });
+    await b.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    b.socket.drop();
+    b.page.text.insert(b.page.text.length, unsent);
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    const expected = writes[writes.length - 1];
+    if (!expected) throw new Error("the joining peer wrote no .ydoc");
+    return { a, b, fixture: expected };
+  }
+
   it("A seeds; B joins the same session and gets the seed (L-W1-1)", async () => {
     const a = await peer(aDevice, "A", "Hello", "page-1");
     await a.session.start();
@@ -511,4 +543,159 @@ describe("LiveSessions relay (L-W1)", () => {
     a.socket.stop();
     b.socket.stop();
   }, 20000);
+
+  it("finish awaits the flush before the end commit (S4)", async () => {
+    const order: string[] = [];
+    const a = await peer(aDevice, "A", "D", "page-flush", {
+      flush: async () => {
+        order.push("flush");
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        order.push("flushDone");
+      },
+      commit: async () => { order.push("commit"); return { seq: 1 }; },
+    });
+    await a.session.start();
+    a.page.text.insert(a.page.text.length, "x");
+    await a.session.finish();
+    expect(order).toEqual(["flush", "flushDone", "commit"]);
+    a.socket.stop();
+  }, 15000);
+
+  it("writes the .ydoc on local edits with its session id and deletes it on end (L-W2)", async () => {
+    const written: Array<{ state: Uint8Array; sessionId: string }> = [];
+    let deleted = false;
+    const doc = {
+      load: async () => null,
+      write: async (state: Uint8Array, sessionId: string) => { written.push({ state, sessionId }); },
+      delete: async () => { deleted = true; },
+    };
+    const a = await peer(aDevice, "A", "D", "page-ydoc", { doc });
+    await a.session.start();
+    a.page.text.insert(a.page.text.length, "!");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(written.length).toBeGreaterThan(0);
+    expect(written[written.length - 1]!.state.length).toBeGreaterThan(0);
+    expect(written[written.length - 1]!.sessionId).toBe(a.session.sessionId());
+    a.session.stop();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(deleted).toBe(true);
+    a.socket.stop();
+  }, 15000);
+
+  it("a joining peer's .ydoc holds the full session state, not just deltas (M1)", async () => {
+    const writes: Array<{ state: Uint8Array; sessionId: string }> = [];
+    const doc = {
+      load: async () => null,
+      write: async (state: Uint8Array, sessionId: string) => { writes.push({ state, sessionId }); },
+      delete: async () => undefined,
+    };
+    const a = await peer(aDevice, "A", "BASE TEXT", "page-full");
+    await a.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const b = await peer(bDevice, "B", "", "page-full", { doc });
+    await b.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    b.page.text.insert(b.page.text.length, "by-B");
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    expect(writes.length).toBeGreaterThan(0);
+    const last = writes[writes.length - 1]!;
+    expect(last.sessionId).toBe(b.session.sessionId());
+    const saved = new YTextPage();
+    Y.applyUpdate(saved.doc, last.state, REMOTE);
+    expect(saved.value()).toContain("BASE TEXT");
+    expect(saved.value()).toContain("by-B");
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 15000);
+
+  it("resumes a real joining peer's .ydoc when the same session is live (M2)", async () => {
+    const { a, b, fixture } = await offlineJoiner("page-real-resume", "BASE", "UNSENT");
+    const doc = {
+      load: async () => ({ state: fixture.state, sessionId: fixture.sessionId }),
+      write: async () => undefined,
+      delete: async () => undefined,
+    };
+    const c = await peer(aDevice, "C", "", "page-real-resume", { doc });
+    await c.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(c.page.value()).toContain("BASE");
+    expect(c.page.value()).toContain("UNSENT");
+    a.session.stop(); b.session.stop(); c.session.stop();
+    a.socket.stop(); b.socket.stop(); c.socket.stop();
+  }, 15000);
+
+  it("never reverts a stale .ydoc; the conflict copy keeps the unsent edit (M3)", async () => {
+    const { a, b, fixture } = await offlineJoiner("page-real-src", "BASE", "UNSENT");
+    let preserved: Uint8Array | null = null;
+    const diverged: string[] = [];
+    const writes: Array<{ state: Uint8Array; sessionId: string }> = [];
+    const doc = {
+      load: async () => ({ state: fixture.state, sessionId: fixture.sessionId }),
+      write: async (state: Uint8Array, sessionId: string) => { writes.push({ state, sessionId }); },
+      delete: async () => undefined,
+    };
+    const c = await peer(aDevice, "C", "B-COMMITTED", "page-real-dst", {
+      doc,
+      onBeforeBind: async (bytes) => { preserved = bytes; return "conflict.md"; },
+      onDiverged: (copyPath) => diverged.push(copyPath),
+    });
+    await c.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(c.page.value()).toBe("B-COMMITTED");
+    expect(c.session.sessionId()).not.toBe(fixture.sessionId);
+    expect(diverged).toEqual(["conflict.md"]);
+    const saved = new YTextPage();
+    Y.applyUpdate(saved.doc, preserved!, REMOTE);
+    expect(saved.value()).toContain("UNSENT");
+    // The stale state must never leak into what this session writes as its own `.ydoc`.
+    c.page.text.insert(c.page.text.length, "NEW");
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    const last = writes[writes.length - 1]!;
+    const decoded = new YTextPage();
+    Y.applyUpdate(decoded.doc, last.state, REMOTE);
+    expect(decoded.value()).toContain("NEW");
+    expect(decoded.value()).not.toContain("UNSENT");
+    a.session.stop(); b.session.stop(); c.session.stop();
+    a.socket.stop(); b.socket.stop(); c.socket.stop();
+  }, 15000);
+
+  it("a stale resume's state never leaks into the new session's .ydoc (M3 leak)", async () => {
+    const { a, b, fixture } = await offlineJoiner("page-leak-src", "BASE", "UNSENT");
+    const writes: Array<{ state: Uint8Array; sessionId: string }> = [];
+    const doc = {
+      load: async () => ({ state: fixture.state, sessionId: fixture.sessionId }),
+      write: async (state: Uint8Array, sessionId: string) => { writes.push({ state, sessionId }); },
+      delete: async () => undefined,
+    };
+    const c = await peer(aDevice, "C", "B-COMMITTED", "page-leak-dst", { doc });
+    await c.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    c.page.text.insert(c.page.text.length, "NEW");
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    const last = writes[writes.length - 1]!;
+    const decoded = new YTextPage();
+    Y.applyUpdate(decoded.doc, last.state, REMOTE);
+    expect(decoded.value()).toContain("NEW");
+    expect(decoded.value()).not.toContain("UNSENT");
+    a.session.stop(); b.session.stop(); c.session.stop();
+    a.socket.stop(); b.socket.stop(); c.socket.stop();
+  }, 15000);
+
+  it("a read member does not load or reset from the .ydoc (Nit 5)", async () => {
+    let loaded = false;
+    const doc = {
+      load: async () => { loaded = true; return { state: new YTextPage("SAVED").encodeState(), sessionId: "s" }; },
+      write: async () => undefined,
+      delete: async () => undefined,
+    };
+    const a = await peer(aDevice, "A", "file", "page-read-resume", { doc, readOnly: true });
+    await a.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(loaded).toBe(false);
+    expect(a.page.value()).toBe("file");
+    a.session.stop();
+    a.socket.stop();
+  }, 15000);
 });

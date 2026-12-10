@@ -56,6 +56,20 @@ export interface LiveBridgeDeps {
   onPageClose?: (path: string) => void;
   /** §3.2.3: end a session after this long with no local edit (default 30 s). */
   endIdleMs?: number;
+  /** L-E3b seam: before a reset, L-E3's mapper can claim it as "mapped" (skips the copy). */
+  mapBeforeReset?: (info: { sessionId: string; rejoin: boolean }) =>
+    | "mapped"
+    | "unmapped"
+    | undefined
+    | Promise<"mapped" | "unmapped" | undefined>;
+  /** L-E3b seam: forwards an outside edit from main's watcher to the session's mapper. */
+  onOutsideWrite?: (info: { sessionId: string; bytes: Uint8Array }) => void;
+  /** L-W2: the crash-safe `.ydoc` store for a page key (the session's merged state). */
+  docFor?: (pageKey: string) => {
+    load(): Promise<{ state: Uint8Array; sessionId: string } | null>;
+    write(state: Uint8Array, sessionId: string): Promise<void>;
+    delete(): Promise<void>;
+  };
   /** A fresh joiner's local file differs: History `before-sync` + a conflict copy, then bind. */
   onBeforeBind?: (info: { path: string; fileId: string; serverState: Uint8Array }) => Promise<string | null | void>;
 }
@@ -69,6 +83,8 @@ export interface LiveBridge {
   awareness(path: string, awareness: string): void;
   /** Leave the room (page closed). */
   close(path: string): void;
+  /** L-E3b seam: report an outside edit to the session's mapper (byte event). */
+  outsideWrite(path: string, bytes: Uint8Array): void;
   /** The last editor settles: flush, one engine round, then `live.end`. */
   end(path: string): Promise<void>;
   closeAll(): void;
@@ -104,6 +120,7 @@ interface Entry {
   session: LiveSession;
   page: BridgePage;
   path: string;
+  readOnly: boolean;
 }
 
 export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
@@ -158,6 +175,9 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         fileId,
         page,
         outbox: deps.outboxFor(fileId),
+        ...(deps.docFor ? { doc: deps.docFor(fileId) } : {}),
+        ...(deps.mapBeforeReset ? { mapBeforeReset: deps.mapBeforeReset } : {}),
+        ...(deps.onOutsideWrite ? { onOutsideWrite: deps.onOutsideWrite } : {}),
         frameKey: deps.frameKey,
         log: deps.log,
         onSession: (id) => {
@@ -197,7 +217,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         throw Object.assign(new Error("no_session"), { code: "no_session" });
       }
       sid = session.sessionId() ?? sid;
-      const entry: Entry = { session, page, path };
+      const entry: Entry = { session, page, path, readOnly };
       sessions.set(path, entry);
       // Only a started session excludes the page from sync rounds; a failed/refused open must
       // leave the page syncing normally.
@@ -210,11 +230,27 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
     awareness(path, awareness) {
       sessions.get(path)?.session.awareness(decode(awareness));
     },
+    outsideWrite(path, bytes) {
+      // L-E3b seam: main's watcher calls this when the file changes outside a live session.
+      sessions.get(path)?.session.outsideWrite(bytes);
+    },
     close(path) {
-      // Last-close end (§3.2.3) is an L-W2 follow-up: closing just leaves the room, and the page
-      // is already released from rounds and syncs normally.
       const entry = sessions.get(path);
       if (!entry) return;
+      // L-W2 "last close": the last editor ends at once (commit then live.end); others leave.
+      if (!entry.readOnly && entry.session.madeLastEdit()) {
+        // If the end commit fails, fall back to a plain close so the page is not left excluded.
+        void ending(path).catch(() => {
+          deps.log?.("live_close_end_failed");
+          const failed = sessions.get(path);
+          if (!failed) return;
+          failed.session.stop();
+          deps.onPageClose?.(path);
+          sessions.delete(path);
+          deps.emit({ kind: "live", path, sessionId: failed.session.sessionId() ?? "", event: "closed" });
+        });
+        return;
+      }
       entry.session.stop();
       deps.onPageClose?.(path);
       sessions.delete(path);
