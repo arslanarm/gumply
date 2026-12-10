@@ -12,8 +12,8 @@ import { expect, test, type Page } from '@playwright/test';
 
 const MEDIA = '?engine-seed=5&engine-fixture=media&engine-test-api=1';
 
-async function boot(page: Page, query = MEDIA): Promise<void> {
-  await page.goto(`/${query}#/${encodeURIComponent('Gallery')}`, { waitUntil: 'load' });
+async function boot(page: Page, query = MEDIA, pageName = 'Gallery'): Promise<void> {
+  await page.goto(`/${query}#/${encodeURIComponent(pageName)}`, { waitUntil: 'load' });
   await page.getByTestId('page-tree').waitFor({ state: 'attached', timeout: 120_000 });
   await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 120_000 });
 }
@@ -92,7 +92,7 @@ test.describe('B6: import', () => {
   test('B6-2: an Obsidian-style vault imports and keeps .obsidian/', async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
-    await boot(page, '?engine-seed=2&engine-test-api=1');
+    await boot(page, '?engine-seed=2&engine-test-api=1', 'Page 1');
     const zip = zipOf({ '.obsidian/app.json': '{}', '.obsidian/workspace.json': '{"x":1}', 'Note.md': '# Note\n' });
     await importZipAndReload(page, zip);
     const paths = (await engineFiles(page)).map((file) => file.path);
@@ -104,7 +104,7 @@ test.describe('B6: import', () => {
   test('B6-3: case-only clashes become conflict copies', async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
-    await boot(page, '?engine-seed=2&engine-test-api=1');
+    await boot(page, '?engine-seed=2&engine-test-api=1', 'Page 1');
     await importZipAndReload(page, zipOf({ 'Note.md': 'one', 'note.md': 'two' }));
     const files = await engineFiles(page);
     const paths = files.map((file) => file.path);
@@ -123,7 +123,7 @@ test.describe('B6: import', () => {
 
       const context = await browser.newContext();
       const page = await context.newPage();
-      await boot(page, '?engine-seed=2&engine-test-api=1');
+      await boot(page, '?engine-seed=2&engine-test-api=1', 'Page 1');
       await page.getByTestId('settings-button').click();
       const navigation = page.waitForNavigation({ waitUntil: 'load', timeout: 180_000 });
       await page.getByTestId('import-folder-input').setInputFiles(join(dir, 'My Vault'));
@@ -142,7 +142,7 @@ test.describe('B6: import', () => {
   test('zip-slip is refused and leaves the vault list unchanged', async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
-    await boot(page, '?engine-seed=2&engine-test-api=1');
+    await boot(page, '?engine-seed=2&engine-test-api=1', 'Page 1');
     const before = await page.evaluate(() => localStorage.getItem('gumply:browser-vaults'));
     await page.getByTestId('settings-button').click();
     await page.getByTestId('import-zip-input').setInputFiles({
