@@ -8,6 +8,7 @@ import { prosemirrorToYDoc } from "y-prosemirror";
 import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
 import { ShortcutHistory } from "../src/editor/shortcut-history.js";
 import { createLiveExtension, liveUndo, type LiveBridge, type LiveEvent } from "../src/editor/live/live-extension.js";
+import { deviceColor } from "../src/editor/live/live-presence-core.js";
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 const unb64 = (value: string) => new Uint8Array(Buffer.from(value, "base64"));
@@ -402,6 +403,72 @@ describe("L-E2 keyboard undo and reset", () => {
     await settle();
     expect(readMarkdown(b.editor)).toContain("replaced state");
     expect(readMarkdown(b.editor)).toContain("MORE");
+    a.editor.destroy();
+    b.editor.destroy();
+  });
+});
+
+describe("L-U1 presence and carets", () => {
+  it("dispatches peer presence on joined/left and clears it with the session", async () => {
+    let listener: ((event: LiveEvent) => void) | null = null;
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "seed" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const seen: Array<Array<{ id: string; name: string }>> = [];
+    const onPresence = (event: Event) => {
+      const detail = (event as CustomEvent<{ pageId?: string; peers?: Array<{ id: string; name: string }> }>).detail;
+      if (detail?.pageId === "page") seen.push(detail.peers ?? []);
+    };
+    window.addEventListener("gumply:live-peers", onPresence);
+    const editor = makeEditor("one", [
+      createLiveExtension({ pageId: "page", path: "page.md", kind: "page", bridge }),
+    ]);
+    try {
+      await settle();
+      expect(seen.flat()).toHaveLength(0);
+      listener!({ event: "peer", peer: "joined", device: "d1", deviceName: "Laptop" });
+      listener!({ event: "peer", peer: "joined", device: "d2", deviceName: "Desktop" });
+      expect(seen.at(-1)).toEqual([{ id: "d1", name: "Laptop" }, { id: "d2", name: "Desktop" }]);
+      listener!({ event: "peer", peer: "left", device: "d1", deviceName: "Laptop" });
+      expect(seen.at(-1)).toEqual([{ id: "d2", name: "Desktop" }]);
+      editor.destroy();
+      expect(seen.at(-1)).toEqual([]);
+    } finally {
+      window.removeEventListener("gumply:live-peers", onPresence);
+      editor.destroy();
+    }
+  });
+
+  it("keeps a peer caret's label and colour across a reset", async () => {
+    const hub = new Hub();
+    const a = liveEditor("one\n", hub, "Laptop A", { announceName: "Laptop A" });
+    await settle();
+    const b = liveEditor("one\n", hub, "Laptop B", { announceName: "Laptop B" });
+    await settle();
+    const select = () => {
+      Object.defineProperty(b.editor.view, "hasFocus", { configurable: true, value: () => true });
+      b.editor.commands.selectAll();
+    };
+    select();
+    await settle();
+    const before = a.editor.view.dom.querySelector(".ProseMirror-yjs-cursor") as HTMLElement | null;
+    expect(before?.textContent).toContain("Laptop B");
+    const colour = before?.style.borderColor;
+    const expected = deviceColor("Laptop B");
+    const rgb = `rgb(${parseInt(expected.slice(1, 3), 16)}, ${parseInt(expected.slice(3, 5), 16)}, ${parseInt(expected.slice(5, 7), 16)})`;
+    expect(colour).toBe(rgb);
+
+    hub.reset("one\n");
+    await settle();
+    select();
+    await settle();
+    const after = a.editor.view.dom.querySelector(".ProseMirror-yjs-cursor") as HTMLElement | null;
+    expect(after?.textContent).toContain("Laptop B");
+    expect(after?.style.borderColor).toBe(colour);
     a.editor.destroy();
     b.editor.destroy();
   });

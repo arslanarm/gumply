@@ -20,6 +20,7 @@ import { EmojiPicker } from "./EmojiPicker.js";
 import { colorRgb } from "./PageCover.js";
 import { backgroundWash } from "../lib/page-background.js";
 import { Icon } from "./Icon.js";
+import { LiveWith } from "../editor/live/LiveWith.js";
 import { dateFormat, t, useT } from "../i18n/index.js";
 
 export interface PageHeaderProps {
@@ -698,6 +699,8 @@ export function PageHeader({
             {page.title}
           </h1>
         )}
+
+        <LiveWith pageId={page.id} />
 
         <div
           className="page-header-actions"
