@@ -10,6 +10,7 @@
  * - Settings (last/recent vaults, window state) live in `userData`, never in
  *   a vault.
  */
+import "@gumply/sync-engine";
 import { appendFileSync, createReadStream, createWriteStream, existsSync, fstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { homedir, hostname, tmpdir } from "node:os";

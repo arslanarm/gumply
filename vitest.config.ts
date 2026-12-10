@@ -15,6 +15,15 @@ export default defineConfig({
         find: "@gumply/sync-crypto",
         replacement: fileURLToPath(new URL("./packages/sync-crypto/src/index.ts", import.meta.url)),
       },
+      {
+        // Subpaths first so the root alias below does not swallow them.
+        find: /^@gumply\/sync-engine\/(.+)$/,
+        replacement: `${fileURLToPath(new URL("./packages/sync-engine/src/", import.meta.url))}$1`,
+      },
+      {
+        find: "@gumply/sync-engine",
+        replacement: fileURLToPath(new URL("./packages/sync-engine/src/index.ts", import.meta.url)),
+      },
       // The markdown-it the editor ships (see apps/web/markdown-it-path.ts).
       markdownItAlias,
     ],
@@ -22,6 +31,9 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["packages/*/test/**/*.test.ts", "apps/*/test/**/*.test.ts", "e2e/support/*.test.ts", "scripts/*.test.ts"],
+    // Install the Node platform once per test file before any engine call. A
+    // missing install is loud: `platform()` throws instead of silently working.
+    setupFiles: [fileURLToPath(new URL("./packages/sync-engine/src/node-platform.ts", import.meta.url))],
     reporters: "default",
   },
 });
