@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.js";
+import { BrowserRoot } from "./components/BrowserRoot.js";
 import { initLanguage } from "./i18n/preference.js";
 import { setDesktopApp } from "./lib/desktop-app.js";
 import { requestRenderCrash } from "./lib/root-error.js";
@@ -49,7 +50,9 @@ void restoreUiState()
       createRoot(container).render(
         <StrictMode>
           <RootErrorBoundary>
-            <App />
+            <BrowserRoot>
+              <App />
+            </BrowserRoot>
           </RootErrorBoundary>
         </StrictMode>,
       );

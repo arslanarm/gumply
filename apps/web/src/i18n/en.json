@@ -2,6 +2,23 @@
   "app": {
     "name": "Gumply"
   },
+  "browser": {
+    "firstRunTitle": "Start Gumply",
+    "firstRunBody": "No account needed. Choose how to begin; your notes stay in this browser.",
+    "startEmpty": "Start with an empty vault",
+    "startDemo": "Try the demo vault",
+    "continue": "Continue",
+    "persistGranted": "Your browser will keep this vault's data.",
+    "persistDenied": "Your browser refused to keep this data permanently; it may clear it when storage is low. Export regularly.",
+    "persistUnsupported": "This browser can't promise to keep the data; it may clear it when storage is low. Export regularly.",
+    "storageTitle": "Browser storage",
+    "storageNote": "Your notes are stored in this browser only. Clearing site data or uninstalling the browser deletes them. Export regularly, or sign in to sync.",
+    "storageUsage": "{{used}} used, {{available}} free.",
+    "reminderNever": "Last exported: never.",
+    "reminderSince": "Last exported: {{when}}.",
+    "reminderExport": "Export now",
+    "reminderDismiss": "Dismiss"
+  },
   "time": {
     "justNow": "just now",
     "recently": "recently",

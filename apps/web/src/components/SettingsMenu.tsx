@@ -27,8 +27,17 @@ import {
 } from "../lib/page-appearance.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
+import { workerTransportEnabled } from "../api/worker-transport.js";
+import { persistMessageKey, storageEstimate, storedPersistResult, type StorageEstimate } from "../lib/browser-start.js";
 
 const THEMES: readonly ThemePreference[] = ["system", "light", "dark"];
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
 
 export function SettingsMenu({
   open,
@@ -63,6 +72,8 @@ export function SettingsMenu({
   const [linkColor, setLinkColor] = useState<LinkColor>(loadLinkColor);
   const [webEmbeds, setWebEmbeds] = useState(webEmbedsShown);
   const [startup, setStartup] = useState<StartupMode>(loadStartupMode);
+  const isBrowser = workerTransportEnabled();
+  const [estimate, setEstimate] = useState<StorageEstimate | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const firstRef = useRef<HTMLSelectElement>(null);
   // A popover, not a modal: focus moves in on open and back to the Settings
@@ -78,6 +89,7 @@ export function SettingsMenu({
     setWidth(loadPageWidth());
     setLinkColor(loadLinkColor());
     setStartup(loadStartupMode());
+    if (isBrowser) void storageEstimate().then(setEstimate);
     firstRef.current?.focus();
     const onPointerDown = (event: PointerEvent) => {
       if (!ref.current?.contains(event.target as Node)) onOpenChange(false);
@@ -312,6 +324,26 @@ export function SettingsMenu({
     </div>
   );
 
+  const persistResult = storedPersistResult();
+  const browserStorageRow = isBrowser ? (
+    <div className="settings-browser" data-testid="settings-browser-storage">
+      <p className="settings-section-title">{t("browser.storageTitle")}</p>
+      <p className="settings-hint" data-testid="settings-browser-note">
+        {t("browser.storageNote")}
+      </p>
+      {persistResult ? (
+        <p className="settings-hint" data-testid="settings-browser-persist">
+          {t(persistMessageKey(persistResult))}
+        </p>
+      ) : null}
+      {estimate && estimate.used !== null && estimate.available !== null ? (
+        <p className="settings-hint" data-testid="settings-browser-usage">
+          {t("browser.storageUsage", { used: formatBytes(estimate.used), available: formatBytes(estimate.available) })}
+        </p>
+      ) : null}
+    </div>
+  ) : null;
+
   return (
     <div className="settings" ref={ref}>
       <button
@@ -352,6 +384,7 @@ export function SettingsMenu({
           </label>
           {/* Layout B (@lead, #if236h9k): startup next to language, then the visual settings together. */}
           {startupRow}
+          {browserStorageRow}
           <p className="settings-section-title">{t("settings.appearance")}</p>
           {themeRow}
           {linkColorRow}
