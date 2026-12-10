@@ -114,6 +114,8 @@ export interface TestSyncServer {
   accountKeys(accountId: string): AccountKeyRow[];
   /** The device-link transport bound to a device, for the link state-machine tests. */
   linkTransport(accountId: string, deviceId: string): LinkTransport;
+  /** Test seam: milliseconds until the ticket's minting device session expires. */
+  wsTicketSessionDelayMs(ticket: string): number | null;
 }
 
 /**
@@ -302,6 +304,11 @@ interface State {
 
 const b64 = (value: Uint8Array | Buffer) => Buffer.from(value).toString("base64");
 const sha256Hex = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
+
+/** The socket lifetime a consumed ticket gets: the minting session's expiry. */
+function ticketSocketEntry(row: { deviceId: string; sessionExpiresAt: number }): { deviceId: string; expiresAt: number } {
+  return { deviceId: row.deviceId, expiresAt: row.sessionExpiresAt };
+}
 
 function keysFor(state: State, accountId: string): AccountKeys {
   let entry = state.keys.get(accountId);
@@ -1938,7 +1945,7 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
           return;
         }
         account = row.accountId;
-        entry = { deviceId: row.deviceId, expiresAt: row.sessionExpiresAt };
+        entry = ticketSocketEntry(row);
       } else {
         // The same token + allowlist gate as `/api/*`, answered with HTTP statuses.
         try {
@@ -2076,6 +2083,10 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
 
     setAccountEmail(owner, email) {
       state.emails.set(owner, email);
+    },
+    wsTicketSessionDelayMs(ticket) {
+      const row = state.wsTickets.get(sha256Hex(Buffer.from(ticket)));
+      return row ? Math.max(0, ticketSocketEntry(row).expiresAt - state.now().getTime()) : null;
     },
 
     accounts() {

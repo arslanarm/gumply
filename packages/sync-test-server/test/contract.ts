@@ -66,6 +66,8 @@ export interface ContractEnv {
   unknownEmail: string;
   /** Advance the servers' injected clock (the live 24 h idle test). */
   clock: { advance(ms: number): void };
+  /** Test seam: ms until the ticket's minting device session expires. */
+  ticketSessionDelayMs(ticket: string): Promise<number | null>;
   /** Diagnostic: the vault's charged frame count for `epoch` (L-S1-4). */
   frameCounter(vaultId: string, epoch: number): Promise<number>;
   close(): Promise<void>;
@@ -686,6 +688,14 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         const t = await ticket(session);
         expect(await probeUpgrade(`${ws()}?ticket=${encodeURIComponent(t)}`, {})).toBe(101);
         expect(await probeUpgrade(`${ws()}?ticket=${encodeURIComponent(t)}`, {})).toBe(401);
+      });
+
+      it("ticket socket lifetime follows the minting session, not the 30 s ticket", async () => {
+        const { session } = await openDevice(env, "ws-ticket-lifetime");
+        const t = await ticket(session);
+        const delay = await env.ticketSessionDelayMs(t);
+        expect(delay).not.toBeNull();
+        expect(delay!).toBeGreaterThan(35_000);
       });
 
       it("rejects an expired ticket", async () => {

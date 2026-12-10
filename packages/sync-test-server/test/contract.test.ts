@@ -77,6 +77,7 @@ runSyncContract("open test server", async () => {
   return {
     baseUrl: server.baseUrl,
     accountId: ACCOUNT,
+    ticketSessionDelayMs: async (ticket) => server.wsTicketSessionDelayMs(ticket),
     token: VALID,
     tokenThatFailsVerification: BAD,
     tokenForUnknownAccount: UNKNOWN,
