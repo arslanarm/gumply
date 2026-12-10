@@ -21,12 +21,8 @@ test.describe('B3: file URLs through the Service Worker', () => {
     const page = await context.newPage();
     await boot(page, `#/${encodeURIComponent('Gallery')}`);
 
-    // Wait for the SW to activate, then reload so it controls this page.
-    await page.evaluate(async () => {
-      await navigator.serviceWorker.ready;
-    });
-    await page.reload({ waitUntil: 'load' });
-    await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 60_000 });
+    // The app waits for the file SW to control the page before mounting, so a
+    // fresh first load already gets its images from the engine (no reload).
     expect(await page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
 
     const cover = page.getByTestId('page-cover-image');
@@ -44,11 +40,17 @@ test.describe('B3: file URLs through the Service Worker', () => {
 
     const fetched = await page.evaluate(async () => {
       const response = await fetch('/api/files/attachments/cover.svg');
-      return { status: response.status, type: response.headers.get('content-type'), size: (await response.arrayBuffer()).byteLength };
+      return {
+        status: response.status,
+        type: response.headers.get('content-type'),
+        size: (await response.arrayBuffer()).byteLength,
+        fromServiceWorker: response.fromServiceWorker(),
+      };
     });
     expect(fetched.status).toBe(200);
     expect(fetched.type).toContain('svg');
     expect(fetched.size).toBeGreaterThan(0);
+    expect(fetched.fromServiceWorker).toBe(true);
 
     await context.close();
   });
@@ -56,7 +58,7 @@ test.describe('B3: file URLs through the Service Worker', () => {
   test('a deeply nested page saves and reloads (long OPFS temp names)', async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
-    const deep = 'a/b/c/d/e/f/g/h/Deep note';
+    const deep = 'Проекты/2026/Клиенты/Итоги года по клиенту номер два';
     await boot(page, `#/${encodeURIComponent(deep)}`);
 
     const marker = `B3-Deep-${Date.now()}`;

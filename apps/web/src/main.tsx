@@ -6,7 +6,7 @@ import { initLanguage } from "./i18n/preference.js";
 import { setDesktopApp } from "./lib/desktop-app.js";
 import { requestRenderCrash } from "./lib/root-error.js";
 import { restoreUiState } from "./lib/ui-state";
-import { installFileServiceWorker } from "./api/file-service-worker.js";
+import { ensureFileServiceWorker, unregisterFileServiceWorker } from "./api/file-service-worker.js";
 import { workerFetch, workerTransportEnabled } from "./api/worker-transport.js";
 import { applyPageAppearance } from "./lib/page-appearance";
 import { applyLinkColor } from "./lib/link-color";
@@ -18,8 +18,9 @@ import "./styles.css";
 if (import.meta.env.DEV) requestRenderCrash();
 
 // Browser build only: serve `<img>`, covers, window.open and fetch(fileUrl())
-// from the engine Worker through a Service Worker (B3).
-if (workerTransportEnabled()) installFileServiceWorker((url, init) => workerFetch(url, init));
+// from the engine Worker through a Service Worker (B3). The server-backed app
+// removes a registration a browser build may have left on this origin.
+if (!workerTransportEnabled()) unregisterFileServiceWorker();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing #root element");
@@ -41,11 +42,16 @@ void restoreUiState()
   .finally(() => applyLinkColor())
   .finally(() => initLanguage())
   .finally(() => {
-    createRoot(container).render(
-      <StrictMode>
-        <RootErrorBoundary>
-          <App />
-        </RootErrorBoundary>
-      </StrictMode>,
-    );
+    const mount = () =>
+      createRoot(container).render(
+        <StrictMode>
+          <RootErrorBoundary>
+            <App />
+          </RootErrorBoundary>
+        </StrictMode>,
+      );
+    // Browser build: wait briefly for the file SW to control the page, so the
+    // first render's images don't go to the network. Never blocks the mount.
+    if (workerTransportEnabled()) void ensureFileServiceWorker((url, init) => workerFetch(url, init)).finally(mount);
+    else mount();
   });

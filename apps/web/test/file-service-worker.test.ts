@@ -43,6 +43,21 @@ describe("file Service Worker bridge", () => {
     expect(String(reply.error)).toContain("engine down");
   });
 
+  it("refuses a non-file path or a write method", async () => {
+    let called = false;
+    const notFile = await replyFor({ type: "gumply-file-request", url: "http://app/api/pages", method: "GET" }, async () => {
+      called = true;
+      return new Response(null);
+    });
+    expect(notFile.ok).toBe(false);
+    const write = await replyFor({ type: "gumply-file-request", url: "http://app/api/files/a.svg", method: "POST" }, async () => {
+      called = true;
+      return new Response(null);
+    });
+    expect(write.ok).toBe(false);
+    expect(called).toBe(false);
+  });
+
   it("ignores messages that are not file requests", async () => {
     const channel = new MessageChannel();
     let replied = false;

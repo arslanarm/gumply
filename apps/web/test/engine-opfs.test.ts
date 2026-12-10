@@ -204,7 +204,7 @@ describe("OPFS backend atomic writes (B1-4)", () => {
     const names: string[] = [];
     const original = tempDir.getFileHandle.bind(tempDir);
     tempDir.getFileHandle = async (name: string, options?: { create?: boolean }) => {
-      if (name.startsWith("w|")) names.push(name);
+      if (name.startsWith("w|") && !name.endsWith(".meta")) names.push(name);
       return original(name, options);
     };
 
@@ -218,9 +218,10 @@ describe("OPFS backend atomic writes (B1-4)", () => {
     const backend = new OpfsBackend("/vault", "v1");
     await backend.init();
     const tempDir = await vaultDir().getDirectoryHandle(".gumply-tmp", { create: true });
-    const name = `c|recover-me|${encodeURIComponent("Dir/Note.md")}`;
-    await tempDir.getFileHandle(name, { create: true });
-    tempDir.files.get(name)!.data = new TextEncoder().encode("recovered");
+    await tempDir.getFileHandle("c|recover-me", { create: true });
+    tempDir.files.get("c|recover-me")!.data = new TextEncoder().encode("recovered");
+    await tempDir.getFileHandle("c|recover-me.meta", { create: true });
+    tempDir.files.get("c|recover-me.meta")!.data = new TextEncoder().encode(JSON.stringify({ path: "Dir/Note.md" }));
 
     const reopened = new OpfsBackend("/vault", "v1");
     await reopened.init();
@@ -235,10 +236,11 @@ describe("OPFS backend atomic writes (B1-4)", () => {
     await backend.init();
     await backend.write("/vault/Note.md", { data: new TextEncoder().encode("current"), mtimeMs: 1, birthtimeMs: 1 });
     const tempDir = await vaultDir().getDirectoryHandle(".gumply-tmp", { create: true });
-    await tempDir.getFileHandle(`w|partial|${encodeURIComponent("Other.md")}`, { create: true });
-    const staleName = `c|stale|${encodeURIComponent("Note.md")}`;
-    await tempDir.getFileHandle(staleName, { create: true });
-    tempDir.files.get(staleName)!.data = new TextEncoder().encode("stale");
+    await tempDir.getFileHandle("w|partial", { create: true });
+    await tempDir.getFileHandle("c|stale", { create: true });
+    tempDir.files.get("c|stale")!.data = new TextEncoder().encode("stale");
+    await tempDir.getFileHandle("c|stale.meta", { create: true });
+    tempDir.files.get("c|stale.meta")!.data = new TextEncoder().encode(JSON.stringify({ path: "Note.md" }));
 
     const reopened = new OpfsBackend("/vault", "v1");
     await reopened.init();

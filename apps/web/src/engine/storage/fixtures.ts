@@ -108,6 +108,7 @@ export function realisticFixtureFiles(count: number, seed = 20261209): Array<{ p
  * an inline image, plus a deeply nested page (OPFS temp names embed the
  * encoded path, so long paths must work).
  */
+// `_count` keeps the generator signature uniform; media always makes one vault.
 export function mediaFixtureFiles(_count = 1): Array<{ path: string; text: string }> {
   const svg =
     '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"><rect width="64" height="48" fill="#4f46e5"/></svg>';
@@ -118,8 +119,10 @@ export function mediaFixtureFiles(_count = 1): Array<{ path: string; text: strin
     },
     { path: `${ROOT}/attachments/cover.svg`, text: svg },
     {
-      path: `${ROOT}/a/b/c/d/e/f/g/h/Deep note.md`,
-      text: "# Deep note\n\nA deeply nested page.\n",
+      // Percent-encodes to 271 characters: past a 255-byte file-name limit, so
+      // the temp name must not embed the path (Cyrillic -> 6 chars each).
+      path: `${ROOT}/Проекты/2026/Клиенты/Итоги года по клиенту номер два.md`,
+      text: "# Итоги года\n\nГлубоко вложенная страница.\n",
     },
   ];
 }

@@ -15,6 +15,8 @@ self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 
 self.addEventListener("fetch", (event) => {
+  // Only file reads; every other method/URL is left to the network.
+  if (event.request.method !== "GET" && event.request.method !== "HEAD") return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin || !url.pathname.startsWith(FILE_PREFIX)) return;
   event.respondWith(serve(event));
@@ -24,7 +26,9 @@ async function serve(event) {
   const client = event.clientId
     ? await self.clients.get(event.clientId)
     : (await self.clients.matchAll({ type: "window", includeUncontrolled: true }))[0];
-  if (!client) return new Response("No page", { status: 503 });
+  // A leftover SW on an origin now serving the server-backed app has no page to
+  // answer: fall back to the network rather than fail.
+  if (!client) return fetch(event.request);
 
   const channel = new MessageChannel();
   const reply = new Promise((resolve) => {
@@ -40,7 +44,8 @@ async function serve(event) {
   );
 
   const answer = await reply;
-  if (!answer || !answer.ok) return new Response("File unavailable", { status: 503 });
+  if (!answer || !answer.ok) return fetch(event.request);
+  // Range isn't forwarded, so audio/video get a full 200 body (fine for now).
   const body = event.request.method === "HEAD" ? null : answer.body;
   return new Response(body, { status: answer.status, statusText: answer.statusText, headers: answer.headers });
 }
