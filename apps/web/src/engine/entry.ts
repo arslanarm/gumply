@@ -24,7 +24,7 @@ interface InitMessage {
   type: "init";
   vaultId: string;
   seedNotes?: number;
-  fixture?: "small" | "realistic";
+  fixture?: "small" | "realistic" | "media";
   /** `false` forces the eager index (B2's comparison). */
   lazyIndex?: boolean;
   /** `false` forces the IndexedDB fallback (B1-5). */
@@ -80,6 +80,8 @@ async function boot(message: InitMessage): Promise<EngineHandle> {
     instanceId: `browser-${message.vaultId || "default"}-0001`,
   });
   post({ type: "ready", backend: engine.backendKind, timings: engine.timings, files: engine.files });
+  // Background warm-up (eager) finished; the e2e can then time warm calls.
+  void engine.store.warmed.then(() => post({ type: "warmed" })).catch(() => undefined);
   return engine;
 }
 

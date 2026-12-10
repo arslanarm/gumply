@@ -20,3 +20,5 @@ apps/desktop/update-test/
 # Browser engine Worker: built from apps/web/src/engine (B1).
 apps/web/public/engine-worker.js
 apps/web/public/engine-worker.js.map
+apps/web/public/sync-engine-worker.js
+apps/web/public/sync-engine-worker.js.map

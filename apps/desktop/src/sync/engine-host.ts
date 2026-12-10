@@ -307,7 +307,7 @@ export class SyncEngineHost {
 
   /** W3c: folder-sync detection for the current vault. */
   async detect(root: string) {
-    return detectFolderSync(root);
+    return detectFolderSync(root, process.env);
   }
 
   /** W3c: first-device turn-on for a folder. */
@@ -328,6 +328,7 @@ export class SyncEngineHost {
       account,
       author: this.deps.author,
       confirmNotSynced,
+      env: process.env,
     });
   }
 
@@ -360,6 +361,7 @@ export class SyncEngineHost {
       author: this.deps.author,
       ...(this.deps.now ? { now: this.deps.now } : {}),
       ...(input.confirmNotSynced ? { confirmNotSynced: true } : {}),
+      env: process.env,
     };
     const preview = await previewLink(params);
     return {

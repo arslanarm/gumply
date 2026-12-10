@@ -1,5 +1,6 @@
 /** Outgoing commit building (`spec/sync-manifest` §3.3, §4, §5). Pure. */
 import { EngineError, type Change, type CommitAuthor, type CommitIntent, type CommitPlaintext } from "./types.js";
+import { utf8Length } from "./encoding.js";
 
 export const MAX_COMMIT_PLAINTEXT_BYTES = 4 * 1024 * 1024;
 
@@ -33,7 +34,7 @@ export function buildCommit(params: BuildCommitParams): CommitPlaintext {
 }
 
 export function plaintextBytes(commit: CommitPlaintext): number {
-  return Buffer.byteLength(JSON.stringify(commit), "utf8");
+  return utf8Length(JSON.stringify(commit));
 }
 
 /** Every blob id referenced by a put in this commit, new or reused, in order. */
@@ -70,7 +71,7 @@ export function splitCommitChanges(
   let currentBytes = 512; // envelope/author/intent overhead
 
   for (const change of changes) {
-    const changeBytes = Buffer.byteLength(JSON.stringify(change), "utf8") + 1;
+    const changeBytes = utf8Length(JSON.stringify(change)) + 1;
     if (changeBytes + 512 > maxBytes) throw new EngineError("change_too_large");
     if (current.length > 0 && currentBytes + changeBytes > maxBytes) {
       parts.push({ changes: current });

@@ -8,11 +8,13 @@
  * writing the target in place — best effort, since an OS-level kill could split
  * that.
  *
- * Temp names carry a state letter, a unique id, and the encoded target path
- * (`w|<id>|<path>` while writing, `c|<id>|<path>` once flushed). On `init`,
- * complete temps whose target is missing are moved back into place (a crash
- * after the flush but before the move), and everything else is cleared. So a
- * crash can neither lose a flushed write nor leave stale temps to pile up.
+ * Temp data files are short (`w|<uuid>` while writing, `c|<uuid>` once
+ * flushed); a sibling `<id>.meta` JSON file holds the relative target path.
+ * That keeps temp names bounded even for deep, non-ASCII paths, where
+ * percent-encoding would otherwise push the name past a file-name limit. On
+ * `init`, a complete temp pair whose target is missing is moved back into
+ * place (a crash after the flush but before the move); everything else is
+ * cleared, so a crash neither loses a flushed write nor piles up temps.
  *
  * A vault is a directory under the OPFS root, `<opfsRoot>/<vaultId>/`, with the
  * desktop layout. Directories are created on demand; empty ones are harmless.
@@ -36,8 +38,8 @@ interface MoveCapableFileHandle extends FileSystemFileHandle {
 }
 
 const TMP_DIR = ".gumply-tmp";
-/** A separator `encodeURIComponent` never produces, so the parts split cleanly. */
-const TMP_SEP = "|";
+/** Suffix of the small JSON file beside a temp that names its target path. */
+const META_SUFFIX = ".meta";
 
 /** A name that cannot collide with a leftover temp from an earlier session. */
 function tempId(): string {
@@ -103,74 +105,86 @@ export class OpfsBackend implements VaultStorageBackend {
   }
 
   /**
-   * On boot: move a complete temp back if its target is missing (a crash after
-   * the flush but before the move), and drop every other temp (`w` = not
-   * flushed, or `c` whose target already landed).
+   * On boot: move a complete temp pair back if its target is missing (a crash
+   * after the flush but before the move), and drop every other temp (`w` = not
+   * flushed, a `c` whose target already landed, or an orphan).
    */
   private async recoverTemps(): Promise<void> {
     const tempDir = await this.root!.getDirectoryHandle(TMP_DIR).catch(() => null);
     if (!tempDir) return;
+    const names = new Set<string>();
     for await (const [name, handle] of entriesOf(tempDir)) {
-      if (handle.kind !== "file") {
-        await tempDir.removeEntry(name, { recursive: true }).catch(() => undefined);
-        continue;
-      }
-      const parts = name.split(TMP_SEP);
-      const state = parts[0];
-      const encoded = parts[2];
+      if (handle.kind === "file") names.add(name);
+      else await tempDir.removeEntry(name, { recursive: true }).catch(() => undefined);
+    }
+    for (const metaName of [...names]) {
+      if (!metaName.endsWith(META_SUFFIX)) continue;
+      const dataName = metaName.slice(0, -META_SUFFIX.length); // `c|<uuid>`
       let target: string | null = null;
-      if (parts.length === 3 && state === "c" && encoded) {
+      if (dataName.startsWith("c|") && names.has(dataName)) {
         try {
-          target = decodeURIComponent(encoded);
+          const meta = await (await tempDir.getFileHandle(metaName)).getFile();
+          const parsed = JSON.parse(new TextDecoder().decode(await meta.arrayBuffer())) as { path?: unknown };
+          if (typeof parsed.path === "string" && parsed.path) target = parsed.path;
         } catch {
           target = null;
         }
       }
       if (!target) {
-        await tempDir.removeEntry(name).catch(() => undefined);
+        await tempDir.removeEntry(metaName).catch(() => undefined);
+        await tempDir.removeEntry(dataName).catch(() => undefined);
         continue;
       }
-
       const parent = await this.directoryFor(dirname(target), true);
       const targetName = basename(target);
       const exists = await parent
         .getFileHandle(targetName)
         .then(() => true)
         .catch(() => false);
-      if (exists) {
-        await tempDir.removeEntry(name).catch(() => undefined);
-        continue;
-      }
-      try {
-        const movable = handle as MoveCapableFileHandle;
-        if (typeof movable.move === "function") {
-          await movable.move(parent, targetName);
-        } else {
-          const file = await (handle as FileSystemFileHandle).getFile();
-          const bytes = new Uint8Array((await file.arrayBuffer()) as ArrayBuffer);
-          await this.writeSync(await parent.getFileHandle(targetName, { create: true }), bytes);
-          await tempDir.removeEntry(name).catch(() => undefined);
+      if (!exists) {
+        try {
+          const handle = await tempDir.getFileHandle(dataName);
+          const movable = handle as MoveCapableFileHandle;
+          if (typeof movable.move === "function") {
+            await movable.move(parent, targetName);
+          } else {
+            const file = await (handle as FileSystemFileHandle).getFile();
+            const bytes = new Uint8Array((await file.arrayBuffer()) as ArrayBuffer);
+            await this.writeSync(await parent.getFileHandle(targetName, { create: true }), bytes);
+          }
+        } catch {
+          // Leave the target alone; drop this temp pair below.
         }
-      } catch {
-        await tempDir.removeEntry(name).catch(() => undefined);
       }
+      await tempDir.removeEntry(dataName).catch(() => undefined);
+      await tempDir.removeEntry(metaName).catch(() => undefined);
     }
+    // Anything left (incomplete `w` temps, orphans) is stale.
+    for (const name of names) await tempDir.removeEntry(name).catch(() => undefined);
   }
 
   private async writeRelative(relative: string, data: Uint8Array): Promise<void> {
     const parent = await this.directoryFor(dirname(relative), true);
     const name = basename(relative);
     const tempDir = await this.root!.getDirectoryHandle(TMP_DIR, { create: true });
-    const id = tempId();
-    const encoded = encodeURIComponent(relative);
+    const uuid = tempId();
+    const writingName = `w|${uuid}`;
+    const completeName = `c|${uuid}`;
+    const writingMeta = `${writingName}${META_SUFFIX}`;
+    const completeMeta = `${completeName}${META_SUFFIX}`;
+    const cleanup = async () => {
+      for (const entry of [writingName, completeName, writingMeta, completeMeta]) {
+        await tempDir.removeEntry(entry).catch(() => undefined);
+      }
+    };
 
-    // Write to a "w" temp (not recoverable: it may be a partial write).
-    const writingName = `w${TMP_SEP}${id}${TMP_SEP}${encoded}`;
     const temp = await tempDir.getFileHandle(writingName, { create: true });
     try {
       await this.writeSync(temp, data);
+      const metaHandle = await tempDir.getFileHandle(writingMeta, { create: true });
+      await this.writeSync(metaHandle, new TextEncoder().encode(JSON.stringify({ path: relative })));
     } catch (error) {
-      await tempDir.removeEntry(writingName).catch(() => undefined);
+      await cleanup();
       throw error;
     }
 
@@ -178,19 +192,20 @@ export class OpfsBackend implements VaultStorageBackend {
     if (typeof movable.move !== "function") {
       // Best effort where the engine has no move(): replace in place.
       await this.writeSync(await parent.getFileHandle(name, { create: true }), data);
-      await tempDir.removeEntry(writingName).catch(() => undefined);
+      await cleanup();
       return;
     }
 
-    // Mark the temp complete, then move it over the target. A crash in between
-    // leaves a "c" temp that `recoverTemps` puts back on the next boot.
-    const completeName = `c${TMP_SEP}${id}${TMP_SEP}${encoded}`;
     try {
+      // Mark the pair complete, then move the data over the target. A crash in
+      // between leaves a `c` pair that `recoverTemps` puts back on the next boot.
       await movable.move(tempDir, completeName);
+      const metaHandle = await tempDir.getFileHandle(writingMeta);
+      await (metaHandle as MoveCapableFileHandle).move!(tempDir, completeMeta);
       await movable.move(parent, name);
+      await tempDir.removeEntry(completeMeta).catch(() => undefined);
     } catch (error) {
-      await tempDir.removeEntry(writingName).catch(() => undefined);
-      await tempDir.removeEntry(completeName).catch(() => undefined);
+      await cleanup();
       throw error;
     }
   }
