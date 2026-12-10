@@ -460,6 +460,17 @@ describe("R1: rotation details", () => {
     expect(aKeys.has(2)).toBe(true);
     // B was removed and gets no new wrapping.
     expect(await w.remoteB.getWrapping!(w.vaultId, 2)).toBeNull();
+    // R1-1: an object written under epoch 2 does not decrypt with the old key.
+    const { encryptBlob, openBlob, computeBlobId } = await import("@gumply/sync-crypto");
+    const epoch2 = aKeys.get(2)!;
+    const plaintext = new TextEncoder().encode("after removal");
+    const blobId = await computeBlobId(epoch2, w.vaultId, plaintext);
+    const container = await encryptBlob({ vaultKey: epoch2, epoch: 2, vaultId: w.vaultId, blobId, plaintext });
+    await expect(openBlob({ keysByEpoch: new Map([[1, aKeys.get(1)!]]), epoch: 1, vaultId: w.vaultId, blobId, container })).rejects.toThrow();
+    // R1-2: an object written before the rotation still opens with epoch 1.
+    const oldId = await computeBlobId(aKeys.get(1)!, w.vaultId, plaintext);
+    const oldContainer = await encryptBlob({ vaultKey: aKeys.get(1)!, epoch: 1, vaultId: w.vaultId, blobId: oldId, plaintext });
+    await expect(openBlob({ keysByEpoch: new Map([[1, aKeys.get(1)!]]), epoch: 1, vaultId: w.vaultId, blobId: oldId, container: oldContainer })).resolves.toEqual(plaintext);
     // A second owner device still on epoch 1 gets epoch_conflict, not a second rotation.
     await expect(w.remoteA.rotateMemberKeys!(w.vaultId, 1, [])).rejects.toMatchObject({ status: 409 });
     expect((await w.remoteA.getVaultInfo!(w.vaultId))?.keyEpoch).toBe(2);
