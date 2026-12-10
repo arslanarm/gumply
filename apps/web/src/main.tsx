@@ -6,7 +6,7 @@ import { initLanguage } from "./i18n/preference.js";
 import { setDesktopApp } from "./lib/desktop-app.js";
 import { requestRenderCrash } from "./lib/root-error.js";
 import { restoreUiState } from "./lib/ui-state";
-import { ensureFileServiceWorker, unregisterFileServiceWorker } from "./api/file-service-worker.js";
+import { ensureFileServiceWorker, refuseFileServiceWorkerRequests, unregisterFileServiceWorker } from "./api/file-service-worker.js";
 import { workerFetch, workerTransportEnabled } from "./api/worker-transport.js";
 import { applyPageAppearance } from "./lib/page-appearance";
 import { applyLinkColor } from "./lib/link-color";
@@ -20,7 +20,10 @@ if (import.meta.env.DEV) requestRenderCrash();
 // Browser build only: serve `<img>`, covers, window.open and fetch(fileUrl())
 // from the engine Worker through a Service Worker (B3). The server-backed app
 // removes a registration a browser build may have left on this origin.
-if (!workerTransportEnabled()) unregisterFileServiceWorker();
+if (!workerTransportEnabled()) {
+  refuseFileServiceWorkerRequests();
+  unregisterFileServiceWorker();
+}
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing #root element");

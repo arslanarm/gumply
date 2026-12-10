@@ -250,6 +250,24 @@ describe("OPFS backend atomic writes (B1-4)", () => {
     expect(vaultDir().dirs.get(".gumply-tmp")!.files.size).toBe(0);
   });
 
+  it("keeps the temp name short for a deep Cyrillic path", async () => {
+    const backend = new OpfsBackend("/vault", "v1");
+    await backend.init();
+    await backend.write("/vault/Seed.md", { data: new TextEncoder().encode("seed"), mtimeMs: 1, birthtimeMs: 1 });
+    const tempDir = vaultDir().dirs.get(".gumply-tmp")!;
+    let tempName = "";
+    const original = tempDir.getFileHandle.bind(tempDir);
+    tempDir.getFileHandle = async (name: string, options?: { create?: boolean }) => {
+      if (name.startsWith("w|") && !name.endsWith(".meta")) tempName = name;
+      return original(name, options);
+    };
+    const deep = "Проекты/2026/Клиенты/Документы/Итоги года по клиенту номер двадцать два.md";
+    await backend.write(`/vault/${deep}`, { data: new TextEncoder().encode("deep"), mtimeMs: 1, birthtimeMs: 1 });
+    expect(tempName.startsWith("w|")).toBe(true);
+    expect(tempName.length).toBeLessThan(64);
+    expect((await backend.loadAll()).some((entry) => entry.path === `/vault/${deep}`)).toBe(true);
+  });
+
   it("clears stale temp files on init", async () => {
     const backend = new OpfsBackend("/vault", "v1");
     await backend.init();

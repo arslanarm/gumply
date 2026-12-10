@@ -31,6 +31,7 @@ interface FileReply {
 }
 
 let listening = false;
+let refusing = false;
 
 function listenForFileRequests(fetchImpl: EngineFetch): void {
   if (listening) return;
@@ -49,7 +50,9 @@ export async function ensureFileServiceWorker(fetchImpl: EngineFetch): Promise<v
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
   const container = navigator.serviceWorker;
   listenForFileRequests(fetchImpl);
-  try {
+  // Race the *whole* register → ready → controllerchange sequence against the
+  // timeout: if install never completes, the app must still mount.
+  const control = (async () => {
     await container.register(FILE_SW_URL, { scope: "/" });
     await container.ready;
     if (!container.controller) {
@@ -59,12 +62,29 @@ export async function ensureFileServiceWorker(fetchImpl: EngineFetch): Promise<v
           resolve();
         };
         container.addEventListener("controllerchange", done);
-        setTimeout(done, CONTROL_TIMEOUT_MS);
       });
     }
-  } catch (error) {
+  })().catch((error) => {
     console.warn("[gumply] file Service Worker registration failed:", error);
-  }
+  });
+  await Promise.race([control, new Promise<void>((resolve) => setTimeout(resolve, CONTROL_TIMEOUT_MS))]);
+}
+
+/**
+ * The desktop/server-backed app: answer any request a leftover file SW posts
+ * with `{ ok: false }` at once (so it falls back to the network immediately,
+ * instead of waiting out the SW's 15 s timeout), and remove the registration
+ * for the next navigation.
+ */
+export function refuseFileServiceWorkerRequests(): void {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+  if (refusing) return;
+  refusing = true;
+  navigator.serviceWorker.addEventListener("message", (event: MessageEvent) => {
+    const data = event.data as FileRequest | undefined;
+    if (!data || data.type !== "gumply-file-request") return;
+    event.ports[0]?.postMessage({ ok: false } satisfies FileReply);
+  });
 }
 
 /** The desktop/server-backed app: remove any file SW a browser build left. */

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { answerFileRequest, unregisterFileServiceWorker } from "../src/api/file-service-worker.js";
+import { answerFileRequest, refuseFileServiceWorkerRequests, unregisterFileServiceWorker } from "../src/api/file-service-worker.js";
 
 /** B3: the page side of the file Service Worker hop (SW → page → Worker). */
 
@@ -13,6 +13,21 @@ function replyFor(data: unknown, fetchImpl: (url: string, init?: RequestInit) =>
 }
 
 describe("file Service Worker bridge", () => {
+  it("answers a leftover SW's file request with ok:false at once (non-worker build)", async () => {
+    const listeners: Array<(event: MessageEvent) => void> = [];
+    vi.stubGlobal("navigator", {
+      serviceWorker: { addEventListener: (_type: string, listener: (event: MessageEvent) => void) => listeners.push(listener) },
+    });
+    refuseFileServiceWorkerRequests();
+    const channel = new MessageChannel();
+    const reply = new Promise<Record<string, unknown>>((resolve) => {
+      channel.port1.onmessage = (event) => resolve(event.data as Record<string, unknown>);
+    });
+    listeners[0]!({ data: { type: "gumply-file-request", url: "http://app/api/files/a.svg", method: "GET" }, ports: [channel.port2] } as unknown as MessageEvent);
+    expect((await reply).ok).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
   it("unregisters only a gumply-file-worker registration (non-worker builds)", async () => {
     const ours = { active: { scriptURL: "https://app/gumply-file-worker.js" }, waiting: null, installing: null, unregister: vi.fn(async () => true) };
     const other = { active: { scriptURL: "https://app/other-sw.js" }, waiting: null, installing: null, unregister: vi.fn(async () => true) };
