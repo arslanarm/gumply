@@ -175,6 +175,15 @@ export function createApiRoutes(store: VaultStore, options: ApiRouteOptions = {}
   let galleryRanking: { version: string; key: string; items: GalleryItem[] } | null = null;
   const api = new Hono();
 
+  // #h6pzsd34: recent renames and moves, so graph pins follow a page renamed elsewhere.
+  // `since`/`epoch` are the client's cursor; a reset asks it to re-check pins by existence.
+  api.get("/moves", (c) => {
+    const sinceRaw = c.req.query("since");
+    const since = sinceRaw === undefined ? undefined : Number(sinceRaw);
+    if (since !== undefined && (!Number.isInteger(since) || since < 0)) throw badRequest("since must be a non-negative integer");
+    return c.json(store.movesSnapshot({ since, epoch: c.req.query("epoch") }));
+  });
+
   api.get("/pages", async (c) => {
     // #93yv3ban: a first run seeds the demo in the app's language first,
     // but only for the app's own fetch. A no-cors GET (`<img src>`, a

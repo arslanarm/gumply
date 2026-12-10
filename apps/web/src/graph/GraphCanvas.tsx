@@ -40,6 +40,7 @@ import { ghostStrokeWidth, linkWidthFor, restingLinkWidth } from "./link-width.j
 import { buildLinkIndex, GHOST_LINK_DASH, linkColorFor, linkDashFor, linkLayerData, linkLayerKey, linkLayerStyle, linksWithin, paintRestingLinks, visibleGraphRect, type LayerLink, type LinkIndex } from "./link-layer.js";
 import { drawnRadius, hasOutline, showsIcon } from "./node-size.js";
 import { startLayout } from "./layout-client.js";
+import { createDragSimulation, dragGroup, linksOutsideGroup, type DragSimulation } from "./drag-group.js";
 import type { GraphPins } from "./graph-pins.js";
 import { GraphNodeMenu } from "./GraphNodeMenu.js";
 import { browserLayoutStore, cachedLayout, cachesLayout, keepLayout, layoutCacheKey, type LayoutStore } from "./layout-cache.js";
@@ -416,6 +417,24 @@ export function GraphCanvas({
   pinsRef.current = pins;
   const pinOnDropRef = useRef(pinOnDrop);
   pinOnDropRef.current = pinOnDrop;
+  const forcesRef = useRef(forces);
+  forcesRef.current = forces;
+  const forcesKeyRef = useRef(forcesKey);
+  forcesKeyRef.current = forcesKey;
+  const linksRef = useRef(links);
+  linksRef.current = links;
+  const reducedMotionRef = useRef(reducedMotion);
+  reducedMotionRef.current = reducedMotion;
+  const weightlessRef = useRef(weightless);
+  weightlessRef.current = weightless;
+  /**
+   * #55nncqiu: a drag on a worker-laid (big) graph: the group it moves (the
+   * page and its neighbours), the links that stay in the cached picture, the
+   * group's own simulation and a dirty-flag frame loop (one redraw per actual
+   * movement, never an idle frame). Null otherwise.
+   */
+  const bigDragRef = useRef<{ token: number; outside: Uint8Array; inside: Uint8Array; sim: DragSimulation; frame: number; dirty: boolean; active: boolean } | null>(null);
+  const bigDragTokens = useRef(0);
   /** #9ig2rdw5: the page menu (right-click on a page), where it opens. */
   const [nodeMenu, setNodeMenu] = useState<{ id: string; x: number; y: number; fromKeyboard?: boolean } | null>(null);
   /** Closing a menu opened from the keyboard hands the focus back to the canvas (still on its page). */
@@ -535,6 +554,9 @@ export function GraphCanvas({
   const linkVisible = useCallback(
     (link: LinkObject<CanvasNode, GraphLink>) => {
       if (gestureRef.current) return false;
+      // #55nncqiu: a big graph's drag: the group's links are painted live in one
+      // batch (onFramePre), the rest is the frozen cached picture.
+      if (bigDragRef.current) return false;
       if (!linkLayerOn()) return true;
       const hovered = hoveredRef.current;
       if (hovered === null) return false;
@@ -1401,6 +1423,104 @@ export function GraphCanvas({
   const handleNodeClickRef = useRef(handleNodeClick);
   handleNodeClickRef.current = handleNodeClick;
 
+  /** The links as typed index pairs (#znabmb8n), once per data version. */
+  const currentLinkIndex = (): LinkIndex => {
+    const version = graphDataVersionRef.current;
+    if (linkIndexRef.current.version !== version) {
+      const data = graphDataRef.current;
+      linkIndexRef.current = {
+        version,
+        index: buildLinkIndex(data.nodes as never, data.links as unknown as LayerLink[], (link) =>
+          linkDashFor(endpointId(link.target as Parameters<typeof endpointId>[0])) !== null,
+        ),
+      };
+    }
+    return linkIndexRef.current.index!;
+  };
+  /** One frame: tick only while the pointer moved (or, after release, until settled); one redraw per tick. */
+  const bigDragStep = (big: NonNullable<typeof bigDragRef.current>): void => {
+    big.frame = 0;
+    if (bigDragRef.current !== big) return;
+    if (big.active && !big.dirty) return;
+    big.dirty = false;
+    const settled = big.sim.tick();
+    positionsRef.current += 1;
+    graphRef.current?.d3ReheatSimulation();
+    if (settled) {
+      finishBigDrag(big);
+      return;
+    }
+    if (!big.active || big.dirty) big.frame = window.requestAnimationFrame(() => bigDragStep(big));
+  };
+  const markBigDrag = (big: NonNullable<typeof bigDragRef.current>): void => {
+    big.dirty = true;
+    if (big.frame === 0) big.frame = window.requestAnimationFrame(() => bigDragStep(big));
+  };
+  /**
+   * #55nncqiu: a drag starts on a big graph: the dragged page and the pages up
+   * to two links away move through a simulation of their own, one redraw per
+   * tick; the rest holds still in the frozen cached picture.
+   */
+  const startBigDrag = (node: CanvasNode): void => {
+    const index = currentLinkIndex();
+    const start = index.nodes.indexOf(node as never);
+    if (start < 0) return;
+    const group = dragGroup(index, start);
+    const { width, height } = sizeRef.current;
+    const strengths = forceStrengths(index.nodes.length, { local: false, width, height, forces: forcesRef.current });
+    const sim = createDragSimulation(index, group, { ...strengths, chargeDistanceMax: LAYOUT_SETTINGS.chargeDistanceMax });
+    const outside = linksOutsideGroup(index, group);
+    bigDragRef.current = {
+      token: (bigDragTokens.current += 1),
+      outside,
+      inside: outside.map((bit) => 1 - bit),
+      sim,
+      frame: 0,
+      dirty: false,
+      active: true,
+    };
+    // Rebuild the frozen picture once, without the group's links.
+    positionsRef.current += 1;
+    // A test/debug probe: set while a big drag is running, cleared when it settles.
+    containerRef.current?.setAttribute("data-graph-bigdrag", "1");
+  };
+  /** The group has settled: the whole picture is drawn again once, and the arrangement kept for next time. */
+  const finishBigDrag = (big: NonNullable<typeof bigDragRef.current>): void => {
+    if (bigDragRef.current !== big) return;
+    if (big.frame) window.cancelAnimationFrame(big.frame);
+    bigDragRef.current = null;
+    containerRef.current?.removeAttribute("data-graph-bigdrag");
+    positionsRef.current += 1;
+    graphRef.current?.d3ReheatSimulation();
+    keepArrangedLayout();
+  };
+  /** After a drag, a big graph's cached layout is what the user arranged (under the pins' key). */
+  const keepArrangedLayout = (): void => {
+    const drawn = nodesRef.current as PositionedNode[];
+    const store = cachesLayout(drawn.length) ? graphLayoutStore() : null;
+    if (!store || centerIdRef.current !== null) return;
+    const { width, height } = sizeRef.current;
+    const input = layoutInputFor(drawn, linksRef.current, {
+      centerId: null,
+      width,
+      height,
+      reducedMotion: false,
+      forces: forcesRef.current,
+      weightless: weightlessRef.current,
+    });
+    const key = layoutCacheKey(drawn.map((node) => node.id), input.links, `|0${forcesKeyRef.current ? `|f${forcesKeyRef.current}` : ""}${pinsVariant(input)}`);
+    void keepLayout(store, key, { x: Float32Array.from(drawn, (node) => node.x ?? 0), y: Float32Array.from(drawn, (node) => node.y ?? 0) });
+  };
+  useEffect(
+    () => () => {
+      const big = bigDragRef.current;
+      if (big?.frame) window.cancelAnimationFrame(big.frame);
+      bigDragRef.current = null;
+      containerRef.current?.removeAttribute("data-graph-bigdrag");
+    },
+    [],
+  );
+
   /**
    * Pointer handling (#74jpajdy): hover, click and drag pick nodes against
    * their live positions with a ≥28 px target (see graph-interaction.ts).
@@ -1516,13 +1636,20 @@ export function GraphCanvas({
           alphaCapRef.current = DRAG_ALPHA;
           showTooltip(null, null);
           setHover(drag.node);
+          if (workerGraphRef.current && !workerRunning.current) startBigDrag(drag.node);
         }
         const g = graph.screen2GraphCoords(point.x, point.y);
         drag.node.fx = drag.node.x = g.x + drag.offsetX;
         drag.node.fy = drag.node.y = g.y + drag.offsetY;
-        positionsRef.current += 1;
-        // Keep the simulation awake (alpha is capped, so this stays calm).
-        graph.d3ReheatSimulation();
+        const big = bigDragRef.current;
+        if (big) {
+          // #55nncqiu: one frame per actual movement; the frozen picture stays put.
+          markBigDrag(big);
+        } else {
+          positionsRef.current += 1;
+          // Keep the simulation awake (alpha is capped, so this stays calm).
+          graph.d3ReheatSimulation();
+        }
         return;
       }
       if (event.buttons !== 0) {
@@ -1556,7 +1683,17 @@ export function GraphCanvas({
         // Let neighbours settle; alpha stays capped until the engine stops. Weightless
         // never stops on its own, so there the cap is lifted when the drag ends.
         if (continuousDriftRef.current) alphaCapRef.current = Number.POSITIVE_INFINITY;
-        graphRef.current?.d3ReheatSimulation();
+        const big = bigDragRef.current;
+        if (big) {
+          // #55nncqiu: release the group's simulation so it settles and the loop
+          // ends (tick only reports settled after release).
+          big.sim.release();
+          big.active = false;
+          big.dirty = true;
+          if (big.frame === 0) big.frame = window.requestAnimationFrame(() => bigDragStep(big));
+        } else {
+          graphRef.current?.d3ReheatSimulation();
+        }
       } else if (!cancelled) {
         handleNodeClickRef.current(node);
       }
@@ -1789,7 +1926,8 @@ export function GraphCanvas({
         transform,
         width,
         height,
-        positions: positionsRef.current,
+        // #55nncqiu: during a big drag the resting picture is frozen (one key for the drag).
+        positions: bigDragRef.current ? -bigDragRef.current.token : positionsRef.current,
         // #yy347xgi (4): the spotlight (a search shown in context) colours the links, so it's part of the key.
         data: linkLayerData(graphDataVersionRef.current, spotlightVersionRef.current),
         style: linkLayerStyle(linkPaint, dpr),
@@ -1829,6 +1967,11 @@ export function GraphCanvas({
         // in the idle colour (the hover picture stays all faded, as before).
         // Each link once: the faded pass leaves out the links between matches (@opus-editor), so they aren't heavier.
         const masks = spot && color === linkPaint.idle ? spotlightMask(index, spot) : null;
+        // #55nncqiu: while a drag moves a group, the picture leaves out the group's links (drawn live below).
+        const still = bigDragRef.current?.outside;
+        const keep = (mask: Uint8Array | undefined): Uint8Array | undefined =>
+          still ? (mask ? mask.map((bit, i) => bit & still[i]!) : still) : mask;
+        const first = keep(masks?.outside);
         paintRestingLinks(lctx, index, {
           color: masks ? linkPaint.faded : color,
           widthCss: restingLinkWidth(dpr),
@@ -1836,13 +1979,13 @@ export function GraphCanvas({
           dash: GHOST_LINK_DASH,
           // Only what can show: zoomed in, most links lie wholly outside the view.
           view,
-          ...(masks ? { only: masks.outside } : {}),
+          ...(first ? { only: first } : {}),
         });
-        if (masks) paintRestingLinks(lctx, index, { color, widthCss: restingLinkWidth(dpr), scale, dash: GHOST_LINK_DASH, view, only: masks.within });
+        if (masks) paintRestingLinks(lctx, index, { color, widthCss: restingLinkWidth(dpr), scale, dash: GHOST_LINK_DASH, view, only: keep(masks.within)! });
         return layer;
       };
       const faded = hoveredRef.current !== null;
-      if (faded && layers.idleOnly) return;
+      if (faded && layers.idleOnly && !bigDragRef.current) return;
       let layer = faded ? layers.faded : layers.idle;
       if (!layer) {
         layer = build(faded ? linkPaint.faded : linkPaint.idle);
@@ -1853,6 +1996,18 @@ export function GraphCanvas({
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.drawImage(layer, 0, 0);
       ctx.restore();
+      // #55nncqiu: the moving group's links, live, in one batch on top of the frozen picture.
+      const big = bigDragRef.current;
+      if (big) {
+        paintRestingLinks(ctx, currentLinkIndex(), {
+          color: faded ? linkPaint.faded : linkPaint.idle,
+          widthCss: restingLinkWidth(dpr),
+          scale,
+          dash: GHOST_LINK_DASH,
+          view: visibleGraphRect(transform, width, height),
+          only: big.inside,
+        });
+      }
       // The faded picture, ahead of the first hover.
       if (!layers.faded && !layers.idleJob && !layers.idleOnly) {
         const wanted = key;

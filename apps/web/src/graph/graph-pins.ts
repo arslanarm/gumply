@@ -5,7 +5,22 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { vaultPath } from "./GraphList.js";
-import { movePinIds, onPinsCarried, parsePins, pinsStorageKey as storageKey, pruneMissingPins, serializePins, type PinPosition } from "../lib/graph-pins-store.js";
+import { api, onPagesPolled } from "../api/client.js";
+import {
+  applyMovesFeed,
+  carryPins,
+  createMovesPoller,
+  handlePinsMessage,
+  movePinIds,
+  onPinsCarried,
+  parsePins,
+  pinsStorageKey as storageKey,
+  pruneMissingPins,
+  serializePins,
+  type MovesPoller,
+  type PinsChange,
+  type PinPosition,
+} from "../lib/graph-pins-store.js";
 
 export { parsePins, serializePins, type PinPosition };
 
@@ -29,9 +44,39 @@ export function useGraphPins(): GraphPins | null {
   const vault = useRef<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [version, setVersion] = useState(0);
+  const poller = useRef<MovesPoller | null>(null);
+  /**
+   * #h6pzsd34/#kb4dwzxq e2e review: a page-list update can drop a renamed page before the
+   * moves feed's carry arrives. Hold the existence prune while a moves request
+   * is in flight, then run it (the carry has landed by then).
+   */
+  const pendingPrune = useRef<((id: string) => boolean) | null>(null);
+  /** #kb4dwzxq: this view's id and the cross-tab channel for its vault's pins. */
+  const source = useRef(`view-${Math.random().toString(36).slice(2)}`);
+  const channel = useRef<BroadcastChannel | null>(null);
 
   useEffect(() => {
     let live = true;
+    // #h6pzsd34: on the page-list cadence and only while there are pins, ask for
+    // renames the app did not make itself and carry their pins (a menu, menu-updated names).
+    poller.current = createMovesPoller({
+      vault: () => vault.current,
+      fetch: (query) => api.moves(query),
+      apply: (feed, folder) => {
+        if (live) applyMovesFeed(feed, folder);
+      },
+      onIdle: () => {
+        const pending = pendingPrune.current;
+        if (pending) {
+          pendingPrune.current = null;
+          pruneNow(pending);
+        }
+      },
+    });
+    const refreshMoves = () => {
+      if (live && vault.current !== null && positions.current.size > 0) poller.current?.poll();
+    };
+    const stopPoll = onPagesPolled(refreshMoves);
     void vaultPath().then((path) => {
       if (!live) return;
       vault.current = path;
@@ -40,15 +85,41 @@ export function useGraphPins(): GraphPins | null {
       } catch {
         positions.current = new Map();
       }
+      poller.current?.pins(positions.current.size);
       setLoaded(true);
+      refreshMoves();
+      // #kb4dwzxq: another tab or window on this vault pins, unpins or carries a pin:
+      // apply it here and save, never rebroadcast (no echo loop).
+      if (typeof BroadcastChannel !== "undefined") {
+        const sync = new BroadcastChannel(`gumply:graph-pins:${path}`);
+        sync.onmessage = (event: MessageEvent) => {
+          if (!live) return;
+          if (!handlePinsMessage(positions.current, event.data, source.current)) return;
+          // A remote carry also tells the view (and the graph model) to catch
+          // up, exactly as a local one from the moves feed does; applying it
+          // again here is idempotent and does not re-broadcast.
+          const change = (event.data as { change?: { op?: string; from?: string; to?: string } }).change;
+          if (change?.op === "carry" && typeof change.from === "string" && typeof change.to === "string") {
+            carryPins(change.from, change.to);
+          }
+          changed();
+        };
+        channel.current = sync;
+      }
     });
     // A rename or move while the graph is open: the pins follow the page.
     const stop = onPinsCarried((from, to) => {
-      if (movePinIds(positions.current, from, to)) changed();
+      // Broadcast the carry too: the moves cursor is shared, so a tab that skips
+      // the feed sequence (another tab carried it) would otherwise drop the pin.
+      if (movePinIds(positions.current, from, to)) changed({ op: "carry", from, to });
     });
     return () => {
       live = false;
+      poller.current = null;
+      channel.current?.close();
+      channel.current = null;
       stop();
+      stopPoll();
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -64,9 +135,22 @@ export function useGraphPins(): GraphPins | null {
       // Private mode: the pins last for this visit.
     }
   }
-  const changed = (): void => {
+  /** Drop pins whose page is gone, keeping the graph's quiet "no toast" rule. */
+  const pruneNow = (exists: (id: string) => boolean): void => {
+    const before = new Set(positions.current.keys());
+    if (pruneMissingPins(positions.current, exists) > 0) {
+      const ids = [...before].filter((id) => !positions.current.has(id));
+      changed({ op: "prune", ids });
+    }
+  };
+
+  /** `change` is this view's own edit: after saving it, tell the other tabs (never on a remote apply). */
+  const changed = (change?: PinsChange): void => {
     setVersion((v) => v + 1);
     save();
+    // #h6pzsd34: a 0 → 1 pin change takes the moves baseline at once (queued if a request is in flight).
+    poller.current?.pins(positions.current.size);
+    if (change && channel.current) channel.current.postMessage({ source: source.current, change });
   };
 
   return useMemo(
@@ -77,22 +161,26 @@ export function useGraphPins(): GraphPins | null {
             version,
             pin: (id, x, y) => {
               positions.current.set(id, [x, y]);
-              changed();
+              changed({ op: "pin", id, x, y });
             },
             unpin: (id) => {
-              if (positions.current.delete(id)) changed();
+              if (positions.current.delete(id)) changed({ op: "unpin", id });
             },
             clear: () => {
               if (positions.current.size === 0) return;
               positions.current.clear();
-              changed();
+              changed({ op: "clear" });
             },
             restore: (pins) => {
               for (const [id, at] of pins) positions.current.set(id, at);
-              changed();
+              changed({ op: "restore", pins: [...pins].map(([id, at]) => [id, [at[0], at[1]]] as [string, [number, number]]) });
             },
             prune: (exists) => {
-              if (pruneMissingPins(positions.current, exists) > 0) changed();
+              if (poller.current?.busy()) {
+                pendingPrune.current = exists;
+                return;
+              }
+              pruneNow(exists);
             },
           }
         : null,
