@@ -86,6 +86,8 @@ export interface BrowserSyncDeps {
   download?: (vaultId: string, material: BrowserKeyMaterial) => Promise<boolean>;
   previewLink?: typeof previewLink;
   runRound?: (params: LoopParams) => Promise<RoundOutcome>;
+  /** Test seam for the socket trigger's connection state. */
+  trigger?: { connected: boolean; start(): void; stop(): void };
 }
 
 export class BrowserSyncService {
@@ -101,7 +103,7 @@ export class BrowserSyncService {
   private closed = false;
   private visible = true;
   private lastState: BrowserSyncState["state"] | undefined;
-  private socketTrigger: SyncSocketTrigger | null = null;
+  private socketTrigger: { connected: boolean; start(): void; stop(): void } | null = null;
 
   constructor(
     private readonly deps: BrowserSyncDeps,
@@ -205,7 +207,7 @@ export class BrowserSyncService {
     await this.runRound();
     // Socket triggers rounds; the 30 s poll is fallback only while it is down.
     this.socketTrigger?.stop();
-    this.socketTrigger = this.createSocketTrigger();
+    this.socketTrigger = this.deps.trigger ?? this.createSocketTrigger();
     this.socketTrigger.start();
     this.timer ??= setInterval(() => {
       if (this.visible && !this.socketTrigger?.connected) void this.runRound();
@@ -224,10 +226,7 @@ export class BrowserSyncService {
         // 4401: the device session is gone; refresh it (and the sign-in) first.
         await this.auth.refreshDeviceSession?.();
       },
-      onEvent: (event) => {
-        const name = (event as { event?: unknown }).event;
-        if (name === "vault.updated" || name === "vault.members") void this.runRound();
-      },
+      onEvent: (event) => this.socketEvent(event),
       onConnection: (connected) => {
         if (connected) void this.runRound();
       },
@@ -245,6 +244,14 @@ export class BrowserSyncService {
       deviceName: material.deviceName,
       ...(this.binding ? { vaultId: this.binding.vaultId, ...(this.lastState ? { state: this.lastState } : {}) } : {}),
     };
+  }
+
+  private socketEvent(event: unknown): void {
+    const name = (event as { event?: unknown }).event;
+    const vault = (event as { vault?: unknown }).vault;
+    if ((name === "vault.updated" || name === "vault.members") && vault === this.binding?.vaultId) {
+      void this.runRound();
+    }
   }
 
   private publishAccount(state: BrowserAccountState): void {

@@ -186,7 +186,7 @@ describe("B10 browser sync service", () => {
     const roundStarted = new Promise<void>((resolve) => {
       started = resolve;
     });
-    const make = () =>
+    const make = (_label?: string) =>
       service(parts, {
         currentBinding: async () => parts.binding,
         runRound: async () => {
@@ -198,8 +198,8 @@ describe("B10 browser sync service", () => {
           return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], seq: 0, uploaded: 0 } as unknown as RoundOutcome;
         },
       });
-    const first = make();
-    const second = make();
+    const first = make("first");
+    const second = make("second");
     for (const sync of [first, second]) {
       (sync as unknown as { binding: Binding | null }).binding = parts.binding;
       (sync as unknown as { remote: Remote | null }).remote = parts.remote;
@@ -241,12 +241,13 @@ describe("B10 browser sync service", () => {
     });
     let binding: Binding | null = null;
     let previews = 0;
+    const rounds = new Map<string, number>();
     let release: (() => void) | null = null;
     let started: (() => void) | null = null;
     const previewStarted = new Promise<void>((resolve) => {
       started = resolve;
     });
-    const make = () =>
+    const make = (label: string) =>
       new BrowserSyncService(
         {
           store: {} as EngineVaultStore,
@@ -254,7 +255,10 @@ describe("B10 browser sync service", () => {
           auth: parts.auth,
           remote: parts.remote,
           currentBinding: async () => binding,
-          runRound: async () => ({ applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], seq: 0, uploaded: 0 }) as unknown as RoundOutcome,
+          runRound: async () => {
+            rounds.set(label, (rounds.get(label) ?? 0) + 1);
+            return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], seq: 0, uploaded: 0 } as unknown as RoundOutcome;
+          },
           previewLink: (async () => {
             previews += 1;
             started!();
@@ -275,8 +279,8 @@ describe("B10 browser sync service", () => {
         },
         { issuer: "https://auth.test", clientId: "c", apiUrl: "https://sync.test", openVaultId: "A" },
       );
-    const first = make();
-    const second = make();
+    const first = make("first");
+    const second = make("second");
     const one = first.start();
     await previewStarted;
     const two = second.start();
@@ -285,6 +289,11 @@ describe("B10 browser sync service", () => {
     await Promise.all([one, two]);
     expect(previews).toBe(1);
     expect(binding).not.toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect((first as unknown as { binding: Binding | null }).binding?.vaultId).toBe("A");
+    expect((second as unknown as { binding: Binding | null }).binding?.vaultId).toBe("A");
+    expect(rounds.get("first")).toBeGreaterThan(0);
+    expect(rounds.get("second")).toBeGreaterThan(0);
     first.stop();
     second.stop();
     vi.unstubAllGlobals();
@@ -320,6 +329,51 @@ describe("B10 browser sync service", () => {
     expect(downloads).toBe(1);
     sync.stop();
   });
+
+  it("runs no 30 s round while the socket is connected", async () => {
+    vi.useFakeTimers();
+    const parts = await fixture();
+    let rounds = 0;
+    const trigger = { connected: true, start: () => undefined, stop: () => undefined };
+    const sync = service(parts, {
+      currentBinding: async () => parts.binding,
+      trigger,
+      runRound: async () => {
+        rounds += 1;
+        return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], seq: 0, uploaded: 0 } as unknown as RoundOutcome;
+      },
+    });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const afterStart = rounds;
+    expect(afterStart).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(rounds).toBe(afterStart);
+    trigger.connected = false;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(rounds).toBe(afterStart + 1);
+    sync.stop();
+    vi.useRealTimers();
+  });
+
+  it("ignores another vault's socket event", async () => {
+    const parts = await fixture();
+    let rounds = 0;
+    const sync = service(parts, {
+      runRound: async () => {
+        rounds += 1;
+        return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], seq: 0, uploaded: 0 } as unknown as RoundOutcome;
+      },
+    });
+    (sync as unknown as { binding: Binding | null }).binding = parts.binding;
+    (sync as unknown as { remote: Remote | null }).remote = parts.remote;
+    (sync as unknown as { socketEvent: (event: unknown) => void }).socketEvent({ event: "vault.updated", vault: "other" });
+    expect(rounds).toBe(0);
+    (sync as unknown as { socketEvent: (event: unknown) => void }).socketEvent({ event: "vault.updated", vault: "A" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(rounds).toBe(1);
+  });
+
   it("does not claim turn-off is supported while the binding is missing", async () => {
     const parts = await fixture();
     const sync = service(parts);

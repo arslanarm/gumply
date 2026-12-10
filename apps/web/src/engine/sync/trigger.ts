@@ -54,7 +54,10 @@ export class SyncSocketTrigger {
     this.stopped = true;
     this.active = false;
     this.deps.onConnection(false);
-    if (this.timer) this.deps.clearTimeout?.(this.timer);
+    if (this.timer) {
+      const clear = this.deps.clearTimeout ?? clearTimeout;
+      clear(this.timer);
+    }
     this.timer = null;
     const socket = this.socket;
     this.socket = null;
@@ -79,7 +82,8 @@ export class SyncSocketTrigger {
     this.socket = socket;
     socket.onopen = () => {
       this.active = true;
-      this.attempt = 0;
+      // Do not reset the backoff on open: a server may accept the ticket and
+      // immediately close 4401; consecutive reauths must still back off.
       this.deps.onConnection(true);
     };
     socket.onmessage = (message) => {
@@ -111,8 +115,7 @@ export class SyncSocketTrigger {
     } catch {
       // The next ticket attempt will surface the real auth state.
     }
-    this.attempt = 0;
-    this.scheduleReconnect(0);
+    this.scheduleReconnect();
   }
 
   private scheduleReconnect(delayMs?: number): void {
