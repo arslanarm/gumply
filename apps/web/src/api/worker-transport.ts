@@ -299,6 +299,8 @@ const singleton = new WorkerTransport({
 if (singleton.enabled && testApi) {
   (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch = (url, init) =>
     singleton.fetch(url, init);
+  (globalThis as { __gumplySyncCommand?: (name: string, args?: unknown) => Promise<unknown> }).__gumplySyncCommand = (name, args) =>
+    singleton.command(name, args);
 }
 
 export function workerCommand<T = unknown>(name: string, args?: unknown): Promise<T> {
