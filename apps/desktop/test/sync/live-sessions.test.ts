@@ -1,0 +1,463 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import { deriveFrameKey, generateVaultKeyBytes } from "@gumply/sync-crypto";
+import { startTestSyncServer, type TestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
+import { startDeviceSocket, type DeviceSocket } from "../../src/sync/device-socket.js";
+import { createLiveOutbox } from "../../src/sync/live-outbox.js";
+import { startLiveSession, type LivePage, type LiveSession } from "../../src/sync/live-sessions.js";
+import { encodeLiveMessage, LIVE_JOIN, LIVE_UPDATE } from "../../src/sync/live-wire.js";
+
+const accountId = "00000000-0000-4000-8000-000000000001";
+const token = "token";
+const REMOTE = { remote: true } as const;
+
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
+const message = (challenge: string, account: string, device: string) =>
+  new TextEncoder().encode(`gumply-device-session/v1\n${challenge}\n${account}\n${device}`);
+
+async function call(baseUrl: string, path: string, options: { method?: string; json?: unknown } = {}) {
+  const headers: Record<string, string> = { authorization: `Bearer ${token}` };
+  let body: string | undefined;
+  if (options.json !== undefined) {
+    headers["content-type"] = "application/json";
+    body = JSON.stringify(options.json);
+  }
+  const res = await fetch(`${baseUrl}${path}`, { method: options.method ?? "GET", headers, body });
+  const text = await res.text();
+  return { status: res.status, body: text ? (JSON.parse(text) as Record<string, unknown>) : null };
+}
+
+/** Register a device over HTTP, prove its Ed25519 key, and open a real device session. */
+async function openDeviceAs(baseUrl: string, name: string): Promise<{ deviceId: string; session: string }> {
+  const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const authPublicKey = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+  const registered = await call(baseUrl, "/api/devices", {
+    method: "POST",
+    json: { name, publicKey: b64(new Uint8Array(32).fill(7)), authPublicKey: b64(authPublicKey) },
+  });
+  if (registered.status !== 201) throw new Error(`register ${registered.status}`);
+  const deviceId = registered.body!.id as string;
+  const challenged = await call(baseUrl, `/api/devices/${deviceId}/challenge`, { method: "POST" });
+  const challenge = challenged.body!.challenge as string;
+  const signature = new Uint8Array(
+    await crypto.subtle.sign({ name: "Ed25519" }, pair.privateKey, message(challenge, accountId, deviceId)),
+  );
+  const opened = await call(baseUrl, `/api/devices/${deviceId}/session`, {
+    method: "POST",
+    json: { challenge, signature: b64(signature) },
+  });
+  if (opened.status !== 200) throw new Error(`session ${opened.status}`);
+  return { deviceId, session: opened.body!.token as string };
+}
+
+class YTextPage implements LivePage {
+  doc = new Y.Doc();
+  text = this.doc.getText("t");
+  private readonly handlers = new Set<(update: Uint8Array, origin: unknown) => void>();
+  constructor(initial = "") {
+    if (initial) this.text.insert(0, initial);
+  }
+  encodeState(): Uint8Array {
+    return Y.encodeStateAsUpdate(this.doc);
+  }
+  resetTo(state: Uint8Array): void {
+    // Replace, don't merge: a joiner must not keep its own independent copy. The local-update
+    // listeners move to the new doc (a real renderer re-binds after a reset too).
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, state, REMOTE);
+    this.doc.destroy();
+    this.doc = doc;
+    this.text = doc.getText("t");
+    for (const handler of this.handlers) this.doc.on("update", handler);
+  }
+  applyUpdate(update: Uint8Array): void {
+    Y.applyUpdate(this.doc, update, REMOTE);
+  }
+  onLocalUpdate(listener: (update: Uint8Array) => void): () => void {
+    const handler = (update: Uint8Array, origin: unknown) => {
+      if (origin !== REMOTE) listener(update);
+    };
+    this.handlers.add(handler);
+    this.doc.on("update", handler);
+    return () => {
+      this.handlers.delete(handler);
+      this.doc.off("update", handler);
+    };
+  }
+  value(): string {
+    return this.text.toString();
+  }
+}
+
+async function waitFor(check: () => boolean, ms = 6000): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > ms) throw new Error("timed out");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+function open(socket: DeviceSocket): Promise<void> {
+  if (socket.isOpen()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const off = socket.onOpen(() => {
+      off();
+      resolve();
+    });
+  });
+}
+
+let dir: string;
+let server: TestSyncServer;
+let vaultId: string;
+let frameKey: CryptoKey;
+let aDevice: { deviceId: string; session: string };
+let bDevice: { deviceId: string; session: string };
+
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), "gumply-live-"));
+  server = await startTestSyncServer({ accountId });
+  vaultId = server.createVault(accountId);
+  aDevice = await openDeviceAs(server.baseUrl, "A");
+  bDevice = await openDeviceAs(server.baseUrl, "B");
+  frameKey = await deriveFrameKey(generateVaultKeyBytes(), vaultId);
+});
+
+afterAll(async () => {
+  await server.close();
+  await rm(dir, { recursive: true, force: true });
+});
+
+function outbox(name: string, fileId: string) {
+  return createLiveOutbox({
+    dir: join(dir, name),
+    vaultId,
+    fileId,
+    keyForEpoch: async () => frameKey,
+  });
+}
+
+interface Peer {
+  socket: DeviceSocket;
+  page: YTextPage;
+  session: LiveSession;
+}
+
+async function peer(
+  device: { deviceId: string; session: string },
+  name: string,
+  initial: string,
+  fileId: string,
+  options: {
+    onPeer?: (info: { device: string; event: "joined" | "left" }) => void;
+    retryMs?: number;
+    onBeforeBind?: (serverState: Uint8Array) => Promise<string | null | void>;
+    onDiverged?: (copyPath: string) => void;
+  } = {},
+): Promise<Peer> {
+  const socket = startDeviceSocket({
+    baseUrl: () => server.baseUrl,
+    getAccessToken: async () => token,
+    getDeviceSession: async () => device.session,
+    onText: () => undefined,
+    log: () => undefined,
+    retryMs: options.retryMs ?? 100,
+  });
+  await open(socket);
+  const page = new YTextPage(initial);
+  const session = startLiveSession({
+    socket,
+    identity: { account: accountId, device: device.deviceId, deviceName: name },
+    vaultId,
+    fileId,
+    page,
+    outbox: outbox(name, fileId),
+    frameKey: async () => ({ epoch: 1, key: frameKey }),
+    onPeer: options.onPeer,
+    onBeforeBind: options.onBeforeBind,
+    onDiverged: options.onDiverged,
+  });
+  return { socket, page, session };
+}
+
+describe("LiveSessions relay (L-W1)", () => {
+  it("A seeds; B joins the same session and gets the seed (L-W1-1)", async () => {
+    const a = await peer(aDevice, "A", "Hello", "page-1");
+    await a.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+
+    const b = await peer(bDevice, "B", "Hello", "page-1");
+    await b.session.start();
+
+    expect(b.session.sessionId()).toBe(a.session.sessionId());
+    expect(b.page.value()).toBe("Hello");
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 15000);
+
+  it("a local edit on A reaches B", async () => {
+    const a = await peer(aDevice, "A", "One", "page-2");
+    await a.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const b = await peer(bDevice, "B", "One", "page-2");
+    await b.session.start();
+    expect(b.page.value()).toBe("One");
+
+    a.page.text.insert(a.page.text.length, "!");
+    await waitFor(() => b.page.value() === "One!");
+    expect(b.page.value()).toBe("One!");
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 15000);
+
+  it("resends an edit made while disconnected, and B converges (L-W1-8)", async () => {
+    const a = await peer(aDevice, "A", "Base", "page-8");
+    await a.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const b = await peer(bDevice, "B", "Base", "page-8");
+    await b.session.start();
+    expect(b.page.value()).toBe("Base");
+
+    // A's socket drops; the session is still open, so the local edit is written to the outbox
+    // before the (failed) send.
+    a.socket.stop();
+    a.page.text.insert(a.page.text.length, "!");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    a.session.stop();
+
+    // Reconnect with a fresh socket + session over the same page and outbox.
+    const socket2 = startDeviceSocket({
+      baseUrl: () => server.baseUrl,
+      getAccessToken: async () => token,
+      getDeviceSession: async () => aDevice.session,
+      onText: () => undefined,
+      log: () => undefined,
+    });
+    await open(socket2);
+    const session2 = startLiveSession({
+      socket: socket2,
+      identity: { account: accountId, device: aDevice.deviceId, deviceName: "A" },
+      vaultId,
+      fileId: "page-8",
+      page: a.page,
+      outbox: outbox("A", "page-8"),
+      frameKey: async () => ({ epoch: 1, key: frameKey }),
+    });
+    await session2.start();
+
+    await waitFor(() => b.page.value() === "Base!");
+    expect(b.page.value()).toBe("Base!");
+
+    session2.stop();
+    socket2.stop();
+    b.session.stop();
+    b.socket.stop();
+  }, 15000);
+
+  it("rejects start on a live.error correlated to the join id (L-W1-10)", async () => {
+    const socket = startDeviceSocket({
+      baseUrl: () => server.baseUrl,
+      getAccessToken: async () => token,
+      getDeviceSession: async () => aDevice.session,
+      onText: () => undefined,
+      log: () => undefined,
+    });
+    await open(socket);
+    const session = startLiveSession({
+      socket,
+      identity: { account: accountId, device: aDevice.deviceId, deviceName: "A" },
+      vaultId: "no-such-vault",
+      fileId: "nowhere",
+      page: new YTextPage("X"),
+      outbox: outbox("A", "error"),
+      frameKey: async () => ({ epoch: 1, key: frameKey }),
+    });
+    await expect(session.start()).rejects.toThrow(/live join failed/);
+    session.stop();
+    socket.stop();
+  }, 10000);
+
+  it("drops a replayed frame by (session, device, counter) (L-W1-7)", async () => {
+    const a = await peer(aDevice, "A", "R", "page-replay");
+    await a.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const b = await peer(bDevice, "B", "R", "page-replay");
+    await b.session.start();
+    expect(b.page.value()).toBe("R");
+
+    a.page.text.insert(a.page.text.length, "1");
+    await waitFor(() => b.page.value() === "R1");
+    const before = b.session.lastApplied();
+
+    // Read A's latest frame from its persisted outbox and replay it through a second socket
+    // authenticated as the same device.
+    const stored = JSON.parse(await readFile(join(dir, "A", "page-replay.outbox"), "utf8")) as {
+      entries: Array<{ frame: string }>;
+    };
+    const frame = new Uint8Array(Buffer.from(stored.entries[stored.entries.length - 1]!.frame, "base64"));
+    const raw = startDeviceSocket({
+      baseUrl: () => server.baseUrl,
+      getAccessToken: async () => token,
+      getDeviceSession: async () => aDevice.session,
+      onText: () => undefined,
+      log: () => undefined,
+    });
+    await open(raw);
+    const sessionId = a.session.sessionId()!;
+    raw.sendBinary(encodeLiveMessage(LIVE_JOIN, { vault: vaultId, fileId: "page-replay", sessionId, id: "raw" }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    raw.sendBinary(encodeLiveMessage(LIVE_UPDATE, { vault: vaultId, sessionId, id: "raw" }, frame));
+    raw.sendBinary(encodeLiveMessage(LIVE_UPDATE, { vault: vaultId, sessionId, id: "raw" }, frame));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    // B already applied that counter, so neither duplicate advances its applied index or text.
+    expect(b.session.lastApplied()).toBe(before);
+    expect(b.page.value()).toBe("R1");
+
+    raw.stop();
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 15000);
+
+  it("leaving relays live.peer to the other device", async () => {
+    const peers: Array<{ device: string; event: string }> = [];
+    const a = await peer(aDevice, "A", "S", "page-leave", { onPeer: (info) => peers.push(info) });
+    await a.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const b = await peer(bDevice, "B", "S", "page-leave");
+    await b.session.start();
+    await waitFor(() => peers.some((p) => p.device === bDevice.deviceId && p.event === "joined"));
+
+    b.session.stop();
+    b.socket.stop();
+    await waitFor(() => peers.some((p) => p.device === bDevice.deviceId && p.event === "left"));
+    expect(peers).toContainEqual({ device: bDevice.deviceId, event: "left" });
+
+    a.session.stop();
+    a.socket.stop();
+  }, 15000);
+
+  it("a dropped socket reconnects and replays what it missed (L-W1-5)", async () => {
+    const a = await peer(aDevice, "A", "RC", "page-reconnect");
+    await a.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const b = await peer(bDevice, "B", "RC", "page-reconnect");
+    await b.session.start();
+    expect(a.page.value()).toBe("RC");
+
+    // Drop A's connection; B keeps editing while A is away.
+    a.socket.drop();
+    b.page.text.insert(b.page.text.length, "!");
+    await waitFor(() => b.page.value() === "RC!");
+
+    // A's DeviceSocket reconnects, LiveSessions re-joins, and the server replays B's update.
+    await waitFor(() => a.page.value() === "RC!");
+    expect(a.page.value()).toBe("RC!");
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 15000);
+
+  it("both devices edit while offline, both rejoin, and converge (L-W1-11/12)", async () => {
+    const a = await peer(aDevice, "A", "B", "page-both");
+    await a.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const b = await peer(bDevice, "B", "B", "page-both");
+    await b.session.start();
+    expect(a.page.value()).toBe("B");
+
+    // Both sockets drop; each device edits while offline (the frame is persisted to its outbox).
+    a.socket.drop();
+    b.socket.drop();
+    a.page.text.insert(a.page.text.length, "A");
+    b.page.text.insert(b.page.text.length, "B");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    // Both reconnect, re-join, replay and resend their outboxes, and converge with nothing lost.
+    await waitFor(() => a.page.value() === b.page.value() && a.page.value().includes("A") && a.page.value().includes("B"));
+    expect(a.page.value()).toBe(b.page.value());
+    expect(a.page.value()).toContain("A");
+    expect(a.page.value()).toContain("B");
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 15000);
+
+  it("applies a snapshot when the room was compacted past its lastApplied (L-W1-9)", async () => {
+    const a = await peer(aDevice, "A", "C", "page-snap");
+    await a.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    // B reconnects slowly (800 ms) so the snapshot lands before it rejoins.
+    const b = await peer(bDevice, "B", "C", "page-snap", { retryMs: 800 });
+    await b.session.start();
+    expect(b.page.value()).toBe("C");
+
+    a.page.text.insert(a.page.text.length, "1");
+    await waitFor(() => b.page.value() === "C1");
+    // B goes offline and stays away long enough for A to edit twice and compact the room.
+    b.socket.drop();
+    a.page.text.insert(a.page.text.length, "2");
+    await waitFor(() => a.page.value() === "C12");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // seed(0) + edit(1) + edit(2) => next index 3; the snapshot covers everything below it.
+    await a.session.snapshot(3);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    // B rejoins with baseIndex 3 > its lastApplied 1: it applies the snapshot then no updates.
+    await waitFor(() => b.page.value() === "C12", 6000);
+    expect(b.page.value()).toBe("C12");
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
+
+  it("a joiner with a different file snapshots it before binding (L-W1 start rule)", async () => {
+    const a = await peer(aDevice, "A", "REMOTE", "page-bind");
+    await a.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+
+    const history: string[] = [];
+    const copies: string[] = [];
+    const diverged: string[] = [];
+    let seenBefore: string | null = null;
+    const b = await peer(bDevice, "B", "LOCAL", "page-bind", {
+      onBeforeBind: async () => {
+        // The document still holds this device's own bytes when the hook runs ...
+        seenBefore = b.page.value();
+        history.push(b.page.value());
+        copies.push(b.page.value());
+        return "Conflicts/LOCAL (Gumply sync conflict).md";
+      },
+      onDiverged: (copyPath) => diverged.push(copyPath),
+    });
+    await b.session.start();
+
+    // ... and only then does it bind to the session state.
+    expect(seenBefore).toBe("LOCAL");
+    expect(history).toEqual(["LOCAL"]);
+    expect(copies).toEqual(["LOCAL"]);
+    expect(diverged).toEqual(["Conflicts/LOCAL (Gumply sync conflict).md"]);
+    expect(b.page.value()).toBe("REMOTE");
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 15000);
+});

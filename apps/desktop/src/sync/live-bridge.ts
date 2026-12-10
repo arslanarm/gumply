@@ -1,0 +1,251 @@
+/**
+ * L-W1: the main-process bridge transport for live editing (`plan/sync-live` §15.3.2).
+ *
+ * The renderer speaks path-based `sync.live.*` commands and gets `kind:"live"` events that carry
+ * both `path` and `sessionId` (so it can subscribe by path before `open` and filter by the
+ * session id once known). It never holds a socket or a key. This maps the commands onto
+ * `LiveSessions` (join/seed/replay/replay-refusal/outbox) with a `LivePage` backed by the
+ * renderer: local updates arrive as commands, remote updates and resets leave as events.
+ */
+import { startLiveSession, type LiveKey, type LivePage, type LiveSession } from "./live-sessions.js";
+import type { DeviceSocket } from "./device-socket.js";
+import type { LiveOutbox } from "./live-outbox.js";
+
+/** Every event carries `path` too: the renderer subscribes by path **before** it calls `open`. */
+export type LiveBridgeEvent = {
+  kind: "live";
+  path: string;
+  sessionId: string;
+  event:
+    | "joined"
+    | "reset"
+    | "update"
+    | "awareness"
+    | "peer"
+    | "offline"
+    | "online"
+    | "diverged"
+    | "ended"
+    | "closed";
+  role?: "seed" | "bind";
+  update?: string;
+  awareness?: string;
+  device?: string;
+  deviceName?: string;
+  peerEvent?: "joined" | "left";
+  seq?: number;
+  copyPath?: string;
+};
+
+export interface LiveBridgeDeps {
+  socket: DeviceSocket;
+  identity: { account: string; device: string; deviceName: string };
+  vaultId: string;
+  frameKey: () => Promise<LiveKey>;
+  outboxFor: (fileId: string) => LiveOutbox;
+  emit: (event: LiveBridgeEvent) => void;
+  log?: (code: string) => void;
+  /** Run before joining: ensure the page is synced (commit if ahead). */
+  prepare?: () => Promise<void>;
+  /** Write the page through autosave before the end commit. */
+  flush?: () => Promise<void>;
+  /** Run one engine round and return the commit seq (the last editor's). */
+  commit?: () => Promise<{ seq: number }>;
+  /** L-W1-6: mark/clear the page a live session holds so rounds leave it alone. */
+  onPageOpen?: (path: string) => void;
+  onPageClose?: (path: string) => void;
+  /** §3.2.3: end a session after this long with no local edit (default 30 s). */
+  endIdleMs?: number;
+  /** A fresh joiner's local file differs: History `before-sync` + a conflict copy, then bind. */
+  onBeforeBind?: (info: { path: string; fileId: string; serverState: Uint8Array }) => Promise<string | null | void>;
+}
+
+export interface LiveBridge {
+  /** Join a page's room; resolves with the room id and the seed/bind role. */
+  open(input: { path: string; fileId: string; readOnly: boolean }): Promise<{ sessionId: string; role: "seed" | "bind" }>;
+  /** A local Yjs update from the renderer (the seed for role `seed`). */
+  update(path: string, update: string): void;
+  /** A local awareness/cursor update. */
+  awareness(path: string, awareness: string): void;
+  /** Leave the room (page closed). */
+  close(path: string): void;
+  /** The last editor settles: flush, one engine round, then `live.end`. */
+  end(path: string): Promise<void>;
+  closeAll(): void;
+}
+
+const encode = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64");
+const decode = (value: string): Uint8Array => new Uint8Array(Buffer.from(value, "base64"));
+
+class BridgePage implements LivePage {
+  private readonly listeners = new Set<(update: Uint8Array) => void>();
+  constructor(
+    private readonly emit: (event: LiveBridgeEvent) => void,
+    private readonly sessionId: () => string,
+    private readonly path: string,
+  ) {}
+  // No `encodeState`: the renderer builds the Y doc and sends its first update as the seed.
+  resetTo(state: Uint8Array): void {
+    this.emit({ kind: "live", path: this.path, sessionId: this.sessionId(), event: "reset", update: encode(state) });
+  }
+  applyUpdate(update: Uint8Array): void {
+    this.emit({ kind: "live", path: this.path, sessionId: this.sessionId(), event: "update", update: encode(update) });
+  }
+  onLocalUpdate(listener: (update: Uint8Array) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+  deliver(update: Uint8Array): void {
+    for (const listener of this.listeners) listener(update);
+  }
+}
+
+interface Entry {
+  session: LiveSession;
+  page: BridgePage;
+  path: string;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
+  const sessions = new Map<string, Entry>();
+  const idleMs = deps.endIdleMs ?? 30_000;
+  let ending: (path: string) => Promise<void>; // key: path
+
+  deps.socket.onDown(() => {
+    for (const entry of sessions.values()) {
+      deps.emit({ kind: "live", path: entry.path, sessionId: entry.session.sessionId() ?? "", event: "offline" });
+    }
+  });
+  deps.socket.onOpen((reconnected) => {
+    if (!reconnected) return;
+    for (const entry of sessions.values()) {
+      deps.emit({ kind: "live", path: entry.path, sessionId: entry.session.sessionId() ?? "", event: "online" });
+    }
+  });
+
+  const touch = (entry: Entry): void => {
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => {
+      entry.timer = null;
+      if (sessions.get(entry.path) === entry) void ending(entry.path).catch(() => undefined);
+    }, idleMs);
+    entry.timer.unref?.();
+  };
+
+  ending = async (path: string): Promise<void> => {
+    const entry = sessions.get(path);
+    if (!entry) return;
+    if (entry.timer) clearTimeout(entry.timer);
+    // §3.2.3: the end commit must include the live page, so release the exclusion first.
+    deps.onPageClose?.(path);
+    try {
+      await entry.session.finish();
+    } catch (error) {
+      // The session is still live; keep the page excluded and retry on the next idle/close.
+      deps.onPageOpen?.(path);
+      touch(entry);
+      throw error;
+    }
+    sessions.delete(path);
+    deps.emit({ kind: "live", path, sessionId: entry.session.sessionId() ?? "", event: "closed" });
+  };
+
+  return {
+    async open({ path, fileId, readOnly }) {
+      // Replacing an existing session for this path must not leak it (or its exclusion).
+      const existing = sessions.get(path);
+      if (existing) {
+        existing.session.stop();
+        deps.onPageClose?.(path);
+        sessions.delete(path);
+      }
+      let sid = "";
+      let seeded = false;
+      let role: "seed" | "bind" = "bind";
+      const page = new BridgePage(deps.emit, () => sid, path);
+      const session = startLiveSession({
+        socket: deps.socket,
+        identity: deps.identity,
+        vaultId: deps.vaultId,
+        fileId,
+        page,
+        outbox: deps.outboxFor(fileId),
+        frameKey: deps.frameKey,
+        log: deps.log,
+        onSession: (id) => {
+          sid = id;
+        },
+        ...(readOnly ? { seedAllowed: false, readOnly: true } : {}),
+        onJoined: (info) => {
+          seeded = info.seed;
+          if (readOnly && info.seed) return;
+          role = info.seed ? "seed" : "bind";
+          deps.emit({ kind: "live", path, sessionId: info.sessionId, event: "joined", role });
+        },
+        onAwareness: (info) =>
+          deps.emit({ kind: "live", path, sessionId: sid, event: "awareness", device: info.device, deviceName: info.deviceName, awareness: encode(info.update) }),
+        onPeer: (info) => deps.emit({ kind: "live", path, sessionId: sid, event: "peer", device: info.device, peerEvent: info.event }),
+        onEnded: (seq) => {
+          deps.emit({ kind: "live", path, sessionId: sid, event: "ended", seq });
+          // The room ended (or changed): stop and release the live page so the next open is clean.
+          const entry = sessions.get(path);
+          if (!entry) return;
+          if (entry.timer) clearTimeout(entry.timer);
+          entry.session.stop();
+          sessions.delete(path);
+          deps.onPageClose?.(path);
+          deps.emit({ kind: "live", path, sessionId: sid, event: "closed" });
+        },
+        ...(deps.prepare ? { prepare: deps.prepare } : {}),
+        ...(deps.flush ? { flush: deps.flush } : {}),
+        ...(deps.commit ? { commit: deps.commit } : {}),
+        ...(deps.onBeforeBind ? { onBeforeBind: (serverState: Uint8Array) => deps.onBeforeBind!({ path, fileId, serverState }) } : {}),
+        onDiverged: (copyPath) => deps.emit({ kind: "live", path, sessionId: sid, event: "diverged", copyPath }),
+      });
+      await session.start();
+      if (readOnly && seeded) {
+        session.stop();
+        throw Object.assign(new Error("no_session"), { code: "no_session" });
+      }
+      sid = session.sessionId() ?? sid;
+      const entry: Entry = { session, page, path, timer: null };
+      sessions.set(path, entry);
+      // Only a started session excludes the page from sync rounds; a failed/refused open must
+      // leave the page syncing normally.
+      deps.onPageOpen?.(path);
+      touch(entry);
+      return { sessionId: sid, role };
+    },
+    update(path, update) {
+      const entry = sessions.get(path);
+      if (!entry) return;
+      entry.page.deliver(decode(update));
+      touch(entry);
+    },
+    awareness(path, awareness) {
+      sessions.get(path)?.session.awareness(decode(awareness));
+    },
+    close(path) {
+      const entry = sessions.get(path);
+      if (!entry) return;
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.session.stop();
+      deps.onPageClose?.(path);
+      sessions.delete(path);
+      deps.emit({ kind: "live", path, sessionId: entry.session.sessionId() ?? "", event: "closed" });
+    },
+    async end(path) {
+      await ending(path);
+    },
+    closeAll() {
+      for (const entry of sessions.values()) {
+        if (entry.timer) clearTimeout(entry.timer);
+        entry.session.stop();
+        deps.onPageClose?.(entry.path);
+        deps.emit({ kind: "live", path: entry.path, sessionId: entry.session.sessionId() ?? "", event: "closed" });
+      }
+      sessions.clear();
+    },
+  };
+}

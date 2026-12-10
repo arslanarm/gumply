@@ -22,7 +22,7 @@ export interface RuleHarness {
   head(): number;
   pruneCommitsBeforeSnapshot(): void;
   remote(): Remote;
-  device(name: string, files?: Record<string, string>, options?: { now?: () => Date; wrapRemote?: (base: Remote) => Remote }): Promise<Device>;
+  device(name: string, files?: Record<string, string>, options?: { now?: () => Date; wrapRemote?: (base: Remote) => Remote; excludePaths?: () => ReadonlySet<string> }): Promise<Device>;
   close(): Promise<void>;
 }
 
@@ -87,6 +87,7 @@ export async function createRuleHarness(): Promise<RuleHarness> {
           deviceName: name,
         } satisfies CommitPlaintext["author"],
         now: options.now ?? (() => new Date()),
+        ...(options.excludePaths ? { excludePaths: options.excludePaths } : {}),
       };
       return { name, root, binding, store, sync: new VaultSync(params) };
     },

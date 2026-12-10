@@ -37,7 +37,12 @@ export type SyncCommandName =
   | "sync.members.revoke"
   | "sync.members.setRole"
   | "sync.members.remove"
-  | "sync.members.leave";
+  | "sync.members.leave"
+  | "sync.live.open"
+  | "sync.live.update"
+  | "sync.live.awareness"
+  | "sync.live.close"
+  | "sync.live.end";
 
 export type SyncCommandArgs =
   | Record<string, never>
@@ -54,7 +59,9 @@ export type SyncCommandArgs =
   | { inviteId: string; codeConfirmed: boolean; qr: string }
   | { vaultId: string }
   | { vaultId: string; inviteId: string }
-  | { vaultId: string; accountId: string };
+  | { vaultId: string; accountId: string }
+  | { path: string }
+  | { path: string; bytes: string };
 
 export interface SyncCommandError {
   error: "unknown_command" | "bad_arguments";
@@ -94,7 +101,8 @@ export function syncCommandFailureLog(command: string, error: unknown): string {
 export function validateSyncCommand(name: unknown, args: unknown): { command: SyncCommandName; args: SyncCommandArgs } {
   if (typeof name !== "string") throw bad("command name must be a string");
   const SHARING: readonly string[] = ["sync.share.lookup", "sync.share.invite", "sync.invites.accept", "sync.invites.decline", "sync.members.list", "sync.members.revoke", "sync.members.setRole", "sync.members.remove", "sync.members.leave"];
-  if (name !== "link.typeCode" && name !== "sync.confirmWords" && name !== "sync.revokeDevice" && name !== "sync.vault.detect" && name !== "sync.vault.turnOn" && name !== "sync.vault.previewLink" && name !== "sync.vault.confirmLink" && !SHARING.includes(name) && !NO_ARGS.has(name as SyncCommandName)) {
+  const LIVE: readonly string[] = ["sync.live.open", "sync.live.update", "sync.live.awareness", "sync.live.close", "sync.live.end"];
+  if (name !== "link.typeCode" && name !== "sync.confirmWords" && name !== "sync.revokeDevice" && name !== "sync.vault.detect" && name !== "sync.vault.turnOn" && name !== "sync.vault.previewLink" && name !== "sync.vault.confirmLink" && !SHARING.includes(name) && !LIVE.includes(name) && !NO_ARGS.has(name as SyncCommandName)) {
     throw bad(`unknown command ${name}`);
   }
   const command = name as SyncCommandName;
@@ -103,6 +111,24 @@ export function validateSyncCommand(name: unknown, args: unknown): { command: Sy
   if (NO_ARGS.has(command)) {
     if (Object.keys(record as object).length > 0) throw bad(`${command} takes no arguments`);
     return { command, args: {} };
+  }
+  if (command === "sync.live.open") {
+    const path = (record as { path?: unknown }).path;
+    if (typeof path !== "string" || path.length === 0) throw bad("path must be a non-empty string");
+    // Extra keys are ignored: main is authoritative for `fileId`/`readOnly`.
+    return { command, args: { path } };
+  }
+  if (command === "sync.live.update" || command === "sync.live.awareness") {
+    const path = (record as { path?: unknown }).path;
+    const bytes = (record as { bytes?: unknown }).bytes;
+    if (typeof path !== "string" || path.length === 0) throw bad("path must be a non-empty string");
+    if (typeof bytes !== "string" || bytes.length === 0) throw bad("bytes must be a non-empty base64 string");
+    return { command, args: { path, bytes } };
+  }
+  if (command === "sync.live.close" || command === "sync.live.end") {
+    const path = (record as { path?: unknown }).path;
+    if (typeof path !== "string" || path.length === 0) throw bad("path must be a non-empty string");
+    return { command, args: { path } };
   }
   if (command === "link.typeCode") {
     const code = (record as { code?: unknown }).code;
