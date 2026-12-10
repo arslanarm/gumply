@@ -24,10 +24,16 @@ import { writeAtomic } from "./temp-files.js";
 
 export const HISTORY_DIR = join(".gumply", "history");
 
-export type HistorySource = "app" | "external" | "mcp" | "import" | "restore" | "sync";
-/** `before-reload` (spec/api v1.34, #chbpc9yb): the editor's unsaved text, kept before a save conflict's Reload dropped it. */
-/** "database" (#7prbquxu phase 4b): the bytes before a database op's write (never coalesced; the table's undo reads them). */
-export type HistoryReason = "edit" | "session" | "rename" | "move" | "trash" | "before-restore" | "conflict" | "before-reload" | "database" | "before-sync" | "sync" | "merge";
+/** Every History source, as a value so the web's labels can be checked against it (#9cdwggcy). */
+export const HISTORY_SOURCES = ["app", "external", "mcp", "import", "restore", "sync"] as const;
+export type HistorySource = (typeof HISTORY_SOURCES)[number];
+/**
+ * Every History reason. `before-reload` (spec/api v1.34, #chbpc9yb): the editor's unsaved text,
+ * kept before a save conflict's Reload dropped it. "database" (#7prbquxu phase 4b): the bytes
+ * before a database op's write (never coalesced; the table's undo reads them).
+ */
+export const HISTORY_REASONS = ["edit", "session", "rename", "move", "trash", "before-restore", "conflict", "before-reload", "database", "before-sync", "sync", "merge"] as const;
+export type HistoryReason = (typeof HISTORY_REASONS)[number];
 
 /** What a restore undid (spec/api v1.34): `keep-copy` is the Undo of a conflict's "Keep copy". */
 export type HistoryUndid = "keep-copy";

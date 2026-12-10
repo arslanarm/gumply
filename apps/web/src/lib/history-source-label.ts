@@ -18,3 +18,14 @@ export function historySourceLabel(item: Pick<HistoryItem, "source" | "reason" |
   }
   return t(`history.source.${item.source}` as const);
 }
+
+/**
+ * The note a reason adds under the row, or null when the reason needs none (an edit, or a sync
+ * reason the source label already says). Renames, moves and restores have their own notes.
+ */
+export function historyReasonNote(reason: HistoryItem["reason"], t: typeof translate): string | null {
+  if (reason === "session" || reason === "trash" || reason === "conflict") return t(`history.reason.${reason}` as const);
+  if (reason === "before-reload") return t("history.reason.beforeReload");
+  if (reason === "database") return t("history.reason.database");
+  return null;
+}

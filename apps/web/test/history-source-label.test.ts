@@ -1,6 +1,45 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { historySourceLabel } from "../src/lib/history-source-label.js";
+import { HISTORY_REASONS, HISTORY_SOURCES, type HistoryReason as ServerReason, type HistorySource as ServerSource } from "../../server/src/history.js";
+import type { HistoryReason, HistorySource } from "../src/api/client.js";
+import { historyReasonNote, historySourceLabel } from "../src/lib/history-source-label.js";
 import { setLanguage, t } from "../src/i18n/index.js";
+
+// The web's History types must stay equal to the server's (typecheck fails otherwise): the raw
+// `history.source.sync` key shipped because the web union had silently fallen behind.
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+const sourcesMatch: Same<HistorySource, ServerSource> = true;
+const reasonsMatch: Same<HistoryReason, ServerReason> = true;
+
+describe("History labels cover every server source and reason (#9cdwggcy)", () => {
+  afterEach(async () => {
+    await setLanguage("en");
+  });
+
+  it("the web types equal the server's", () => {
+    expect([sourcesMatch, reasonsMatch]).toEqual([true, true]);
+  });
+
+  for (const language of ["en", "ru"] as const) {
+    it(`no source or reason renders as a raw message key (${language})`, async () => {
+      await setLanguage(language);
+      const raw = /^history\.|\{\{/;
+      for (const source of HISTORY_SOURCES) {
+        for (const reason of [undefined, ...HISTORY_REASONS]) {
+          for (const client of [undefined, "Laptop (Ann)"]) {
+            const item = { source, ...(reason ? { reason } : {}), ...(client ? { client } : {}) };
+            const label = historySourceLabel(item, t);
+            expect(label, JSON.stringify(item)).not.toMatch(raw);
+            expect(label.trim(), JSON.stringify(item)).not.toBe("");
+          }
+        }
+      }
+      for (const reason of HISTORY_REASONS) {
+        const note = historyReasonNote(reason, t);
+        if (note !== null) expect(note, reason).not.toMatch(raw);
+      }
+    });
+  }
+});
 
 // #9cdwggcy: History names the device (and person) a synced version came from.
 describe("History source label", () => {
