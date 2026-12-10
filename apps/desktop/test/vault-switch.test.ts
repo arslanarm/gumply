@@ -93,6 +93,64 @@ describe("vault switch (#dw2damj8)", () => {
     expect(switcher.switching).toBe(false);
   });
 
+  it("treats a hung start as a failure at the deadline and closes a late server", async () => {
+    vi.useFakeTimers();
+    try {
+      const open = new Set<SwitchedServer>();
+      const discarded: SwitchedServer[] = [];
+      const logs: string[] = [];
+      let releaseB!: (server: SwitchedServer) => void;
+      const hanging = new Promise<SwitchedServer>((resolve) => {
+        releaseB = resolve;
+      });
+      const start = async (path: string) => {
+        if (path === "/b") return hanging;
+        const created = server();
+        open.add(created);
+        return created;
+      };
+      const switcher = new VaultSwitcher({
+        start,
+        close: async (closing) => {
+          open.delete(closing);
+        },
+        discard: async (late) => {
+          open.delete(late);
+          discarded.push(late);
+        },
+        log: (code) => logs.push(code),
+      });
+
+      await switcher.request("/a");
+      const b = switcher.request("/b");
+      const bOutcome = b.then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(switcher.switching).toBe(true);
+
+      // At the deadline the hung start counts as a failure and the old vault returns.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await bOutcome).toMatchObject({ path: "/b", code: "timeout", restored: true });
+      expect(logs).toContain("server-start-failed:timeout");
+      expect(logs).toContain("server-restore-previous");
+      expect(switcher.current?.path).toBe("/a");
+
+      // If the abandoned start arrives later, it is closed, never loaded.
+      const late = server();
+      open.add(late);
+      releaseB(late);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(discarded).toContain(late);
+      expect(switcher.current?.path).toBe("/a");
+      expect(switcher.switching).toBe(false);
+      expect(open.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("drops a request that a newer one replaces before it starts", async () => {
     let releaseB!: () => void;
     const bGate = new Promise<void>((resolve) => {

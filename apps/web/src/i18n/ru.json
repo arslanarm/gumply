@@ -1436,7 +1436,11 @@
       "welcomeCreate": "Создать хранилище…",
       "welcomeQuit": "Выйти",
       "missing": "Этой папки больше нет.",
-      "openFailed": "Не удалось открыть «{{vault}}»: {{reason}}"
+      "openFailed": "Не удалось открыть «{{vault}}»: {{reason}}",
+      "reasonPermission": "У Gumply нет доступа к этой папке.",
+      "reasonMissing": "Этой папки больше нет.",
+      "reasonTimeout": "Открытие заняло слишком много времени.",
+      "reasonGeneric": "Что-то пошло не так."
     },
     "unsaved": {
       "switchVaults": "Всё равно сменить хранилище",
@@ -2631,6 +2635,7 @@
     "remove": "Убрать из списка",
     "hide": "Скрыть панель хранилищ",
     "opening": "Открываем «{{vault}}»…",
+    "openingWait": "Открываем…",
     "failed": "Не удалось переключить хранилище.",
     "errors": {
       "unknownVault": "Этого хранилища больше нет в списке.",

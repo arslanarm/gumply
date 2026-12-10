@@ -21,13 +21,23 @@ export interface SwitchFailure extends Error {
   readonly restored: boolean;
 }
 
+/** After this long a start that hasn't resolved counts as a failure (#r4vx3dvp). */
+export const START_TIMEOUT_MS = 60_000;
+
+const TIMED_OUT = Symbol("start-timeout");
+type StartTimeout = Error & { [TIMED_OUT]?: true };
+
 export interface VaultSwitchDeps<S extends SwitchedServer> {
   /** Start the server for a vault folder. */
   start(path: string): Promise<S>;
   /** Close a server (and its sync binding). Errors are logged, never fatal. */
   close(server: S): Promise<void>;
+  /** Close a server that lost its switch after a timeout; it was never shown or used. */
+  discard?(server: S): Promise<void>;
   /** A structured line in the app log: `server-start-failed:<code>`, `server-restore-previous`, … */
   log(code: string): void;
+  /** How long a start may take before it counts as a hang (default {@link START_TIMEOUT_MS}). */
+  startTimeoutMs?: number;
   /**
    * Called before the old server closes (flush the page). Returning false
    * cancels this switch and leaves the current vault open.
@@ -126,7 +136,7 @@ export class VaultSwitcher<S extends SwitchedServer> {
     }
     let server: S;
     try {
-      server = await this.deps.start(target);
+      server = await this.startWithDeadline(target);
     } catch (error) {
       const code = errorCode(error);
       this.deps.log(`server-start-failed:${code}`);
@@ -148,7 +158,7 @@ export class VaultSwitcher<S extends SwitchedServer> {
     }
     this.deps.log("server-restore-previous");
     try {
-      const server = await this.deps.start(previous.path);
+      const server = await this.startWithDeadline(previous.path);
       this.currentVault = { path: previous.path, server };
       this.lastClosedOriginValue = null;
       if (!this.pending) await this.announce(server, previous.path, true);
@@ -160,6 +170,38 @@ export class VaultSwitcher<S extends SwitchedServer> {
     }
   }
 
+  /**
+   * Start, but never wait forever: a hung start (no `server-started` ever) is a
+   * failure after {@link START_TIMEOUT_MS}. A server that still arrives later is
+   * closed at once and never loaded, so it can't take over the window.
+   */
+  private async startWithDeadline(target: string): Promise<S> {
+    const starting = (async () => this.deps.start(target))();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(startTimeout()), this.deps.startTimeoutMs ?? START_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([starting, deadline]);
+    } catch (error) {
+      if ((error as StartTimeout)[TIMED_OUT]) {
+        starting.then(
+          (late) => this.discardLater(late),
+          () => undefined,
+        );
+      }
+      throw error;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private discardLater(server: S): void {
+    const close = this.deps.discard ?? this.deps.close;
+    void close(server).catch((error) => this.deps.log(`server-close-failed:${errorCode(error)}`));
+  }
+
   private async announce(server: S, path: string, restored: boolean): Promise<void> {
     if (!this.deps.opened) return;
     try {
@@ -168,6 +210,10 @@ export class VaultSwitcher<S extends SwitchedServer> {
       this.deps.log(`server-opened-failed:${errorCode(error)}`);
     }
   }
+}
+
+function startTimeout(): StartTimeout {
+  return Object.assign(new Error("start timed out"), { code: "timeout", [TIMED_OUT]: true as const });
 }
 
 function failure(path: string, code: string, restored: boolean): SwitchFailure {
