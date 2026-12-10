@@ -449,6 +449,23 @@ describe("R1: rotation on removal", () => {
   });
 });
 
+describe("R1: rotation details", () => {
+  it("R1-1/R1-2 the removed device keeps only old keys; old epochs stay readable; a second rotate is refused", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    await inviteAndAccept(w);
+    await w.controllerA.remove(w.vaultId, ACCOUNT_B);
+    const aKeys = await w.keysA.store.vaultKeysFor(w.vaultId);
+    expect(aKeys.has(1)).toBe(true);
+    expect(aKeys.has(2)).toBe(true);
+    // B was removed and gets no new wrapping.
+    expect(await w.remoteB.getWrapping!(w.vaultId, 2)).toBeNull();
+    // A second owner device still on epoch 1 gets epoch_conflict, not a second rotation.
+    await expect(w.remoteA.rotateMemberKeys!(w.vaultId, 1, [])).rejects.toMatchObject({ status: 409 });
+    expect((await w.remoteA.getVaultInfo!(w.vaultId))?.keyEpoch).toBe(2);
+  });
+});
+
 describe("H2-4: pending rows and revoke", () => {
   it("members.list carries inviteId; remove is use_revoke; revoke removes the invite", { timeout: 60_000 }, async () => {
     const w = await world();
