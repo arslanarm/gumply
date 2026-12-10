@@ -52,6 +52,8 @@ describe("History source label", () => {
     expect(historySourceLabel({ source: "sync", reason: "sync", client: "Laptop" }, t)).toBe("From Laptop");
     expect(historySourceLabel({ source: "sync", reason: "sync", client: "Laptop (Ann)" }, t)).toBe("From Laptop (Ann)");
     expect(historySourceLabel({ source: "sync", reason: "merge", client: "Desktop" }, t)).toBe("Merged with Desktop");
+    // #8f59xcxa: a live session's version names the devices it was edited with.
+    expect(historySourceLabel({ source: "sync", reason: "live", client: "Desktop, Laptop (Ann)" }, t)).toBe("Live with Desktop, Laptop (Ann)");
     // A Trash written by a sync keeps its "Before the Trash" note beside the device label.
     expect(historySourceLabel({ source: "sync", reason: "trash", client: "Desktop" }, t)).toBe("From Desktop");
   });
@@ -71,6 +73,7 @@ describe("History source label", () => {
     await setLanguage("ru");
     expect(historySourceLabel({ source: "sync", reason: "sync", client: "Laptop (Ann)" }, t)).toBe("С устройства Laptop (Ann)");
     expect(historySourceLabel({ source: "sync", reason: "merge", client: "Desktop" }, t)).toBe("Слияние с устройством Desktop");
+    expect(historySourceLabel({ source: "sync", reason: "live", client: "Desktop" }, t)).toBe("Совместная правка с устройством Desktop");
     expect(historySourceLabel({ source: "sync", reason: "before-sync" }, t)).toBe("До синхронизации");
     expect(historySourceLabel({ source: "sync" }, t)).toBe("Синхронизация");
   });

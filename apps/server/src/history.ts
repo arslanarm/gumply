@@ -32,7 +32,7 @@ export type HistorySource = (typeof HISTORY_SOURCES)[number];
  * kept before a save conflict's Reload dropped it. "database" (#7prbquxu phase 4b): the bytes
  * before a database op's write (never coalesced; the table's undo reads them).
  */
-export const HISTORY_REASONS = ["edit", "session", "rename", "move", "trash", "before-restore", "conflict", "before-reload", "database", "before-sync", "sync", "merge"] as const;
+export const HISTORY_REASONS = ["edit", "session", "rename", "move", "trash", "before-restore", "conflict", "before-reload", "database", "before-sync", "sync", "merge", "live"] as const;
 export type HistoryReason = (typeof HISTORY_REASONS)[number];
 
 /** What a restore undid (spec/api v1.34): `keep-copy` is the Undo of a conflict's "Keep copy". */
@@ -237,7 +237,11 @@ export async function saveVersion(root: string, input: SaveVersion, dir = histor
   const hash = sha256(input.bytes);
   const { entries } = await readHistory(dir);
   const newest = entries[entries.length - 1];
-  if (newest && newest.sha256 === hash && input.restoredFrom === undefined) return newest;
+  // #8f59xcxa: a live session's version is kept even over equal bytes (autosave already saved
+  // them as "You"); only an identical live version for the same devices is a duplicate.
+  const liveDuplicate = newest?.source === "sync" && newest.reason === "live" && newest.client === input.client;
+  const keepEqual = input.reason === "live" && input.source === "sync" && !liveDuplicate;
+  if (newest && newest.sha256 === hash && input.restoredFrom === undefined && !keepEqual) return newest;
   const base = stamp(now);
   let file = `${base}.${input.ext}`;
   for (let n = 2; existsSync(join(dir, file)); n += 1) file = `${base}-${n}.${input.ext}`;

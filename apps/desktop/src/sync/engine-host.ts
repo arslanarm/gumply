@@ -186,6 +186,12 @@ export class SyncEngineHost {
       .catch(() => undefined);
   }
 
+  /** A1 / #8f59xcxa: a member's display name from the cache (live sessions name their peers). */
+  personNameFor(vaultId: string, account: string): string | undefined {
+    this.ensureNames(vaultId);
+    return this.memberNames.get(vaultId)?.get(account);
+  }
+
   /** A1: re-read the names cache another path (Share) just wrote. */
   async reloadMemberNames(vaultId: string): Promise<void> {
     this.memberNames.set(vaultId, await loadMemberNames(this.deps.syncDir, vaultId));

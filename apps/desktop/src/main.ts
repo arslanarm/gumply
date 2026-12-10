@@ -66,6 +66,7 @@ import { createLiveBridge, type LiveBridge } from "./sync/live-bridge.js";
 import { createLiveOutbox } from "./sync/live-outbox.js";
 import { snapshotDifferingJoiner } from "./sync/live-bind-snapshot.js";
 import { LiveDocStore } from "./sync/live-doc.js";
+import { formatDevice } from "@gumply/sync-engine/device-label";
 import type { VaultStore } from "../../server/src/vault-store.js";
 import type { Binding } from "./sync/engine/onboarding.js";
 import { loadIndex } from "./sync/engine/local-index.js";
@@ -1041,6 +1042,15 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
   // NOTE: frameKey/vaultKeys are captured for this open; a key rotation (R1) must re-derive
   // them, otherwise every frame is stale until the vault is reopened.
   const liveDir = join(app.getPath("userData"), "sync", binding.vaultId, "live");
+  const flushRenderers = async (): Promise<void> => {
+    await Promise.all(
+      [...windows].map((win) =>
+        win.webContents
+          .executeJavaScript("window.__gumplyFlush ? window.__gumplyFlush() : undefined")
+          .catch(() => undefined),
+      ),
+    );
+  };
   liveBridge = createLiveBridge({
     socket,
     identity: { account: material.accountId, device: material.deviceId, deviceName: material.deviceName },
@@ -1059,25 +1069,24 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
     docFor: (pageKey) => new LiveDocStore({ dir: liveDir, pageKey }),
     emit: (event) => publishLive?.(event),
     log: (code) => logLine(code),
-    // The 30 s idle end and the L-W2 last-close end fire after the renderer's autosave has
-    // flushed the page, so no separate flush IPC is needed for them.
     prepare: async () => {
       await host.run(binding);
     },
     // The idle and L-W2 last-close ends run after the renderer flushes its autosave, so the
     // commit sees the typed text (window.__gumplyFlush waits for the pending PUTs).
-    flush: async () => {
-      await Promise.all(
-        [...windows].map((win) =>
-          win.webContents
-            .executeJavaScript("window.__gumplyFlush ? window.__gumplyFlush() : undefined")
-            .catch(() => undefined),
-        ),
-      );
-    },
+    flush: flushRenderers,
     commit: async () => {
       await host.run(binding);
       return { seq: await host.appliedSeq(binding) };
+    },
+    // #8f59xcxa: when this device is done with a session, History gets a "Live with <devices>"
+    // version of the page's final bytes (after the renderer's autosave has landed them).
+    onSessionEnd: async ({ path, peers }) => {
+      await flushRenderers();
+      const client = [...new Set(peers.map((peer) =>
+        formatDevice(peer.account, peer.deviceName, material.accountId, (account) => host.personNameFor(binding.vaultId, account)),
+      ))].join(", ");
+      if (await store.saveLiveVersion({ path, client })) logLine("live_history_saved");
     },
     onPageOpen: (path) => host.addLivePage(binding.vaultId, path),
     onPageClose: (path) => host.removeLivePage(binding.vaultId, path),
