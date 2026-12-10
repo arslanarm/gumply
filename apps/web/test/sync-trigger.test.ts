@@ -21,6 +21,7 @@ function setup(options: { ticket?: (count: number) => Promise<string> } = {}) {
   const urls: string[] = [];
   const timers: Array<() => void> = [];
   const delays: number[] = [];
+  const history: number[] = [];
   let tickets = 0;
   let reauths = 0;
   let connected = false;
@@ -47,6 +48,7 @@ function setup(options: { ticket?: (count: number) => Promise<string> } = {}) {
     setTimeout: (callback, ms) => {
       timers.push(callback);
       delays.push(ms);
+      history.push(ms);
       return 0 as unknown as ReturnType<typeof setTimeout>;
     },
     clearTimeout: () => undefined,
@@ -58,6 +60,7 @@ function setup(options: { ticket?: (count: number) => Promise<string> } = {}) {
     urls,
     timers,
     delays,
+    history,
     get tickets() {
       return tickets;
     },
@@ -68,7 +71,16 @@ function setup(options: { ticket?: (count: number) => Promise<string> } = {}) {
       return connected;
     },
     runTimer: () => {
-      timers.shift()?.();
+      const index = delays.findIndex((delay) => delay !== 30_000);
+      if (index < 0) return;
+      const callback = timers.splice(index, 1)[0];
+      delays.splice(index, 1);
+      callback?.();
+    },
+    runTimerAt: (index: number) => {
+      const callback = timers.splice(index, 1)[0];
+      delays.splice(index, 1);
+      callback?.();
     },
   };
 }
@@ -123,8 +135,35 @@ describe("B10c Worker WebSocket trigger", () => {
     parts.sockets[1]!.onopen!();
     parts.sockets[1]!.onclose!({ code: 4401 });
     await flush();
-    expect(parts.delays[0]).toBe(1000);
-    expect(parts.delays[1]).toBeGreaterThanOrEqual(2000);
+    const reconnect = parts.history.filter((delay) => delay !== 30_000);
+    expect(reconnect[0]).toBe(1000);
+    expect(reconnect[1]).toBeGreaterThanOrEqual(2000);
+    parts.trigger.stop();
+  });
+
+  it("resets the backoff after the socket stayed open", async () => {
+    const parts = setup();
+    parts.trigger.start();
+    await flush();
+    // Grow the backoff with two immediate closes.
+    parts.sockets[0]!.onopen!();
+    parts.sockets[0]!.onclose!({ code: 1006 });
+    parts.runTimer();
+    await flush();
+    parts.sockets[1]!.onopen!();
+    parts.sockets[1]!.onclose!({ code: 1006 });
+    parts.runTimer();
+    await flush();
+    // A stable connection resets it.
+    parts.sockets[2]!.onopen!();
+    const stable = parts.delays.findIndex((delay) => delay === 30_000);
+    expect(stable).toBeGreaterThanOrEqual(0);
+    parts.runTimerAt(stable);
+    parts.sockets[2]!.onclose!({ code: 1006 });
+    parts.runTimer();
+    await flush();
+    const reconnect = parts.history.filter((delay) => delay !== 30_000);
+    expect(reconnect.at(-1)).toBe(1000);
     parts.trigger.stop();
   });
 

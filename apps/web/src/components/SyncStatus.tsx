@@ -1,7 +1,8 @@
 /** U7: the sync status in the sidebar footer. */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { syncBridge, syncCommand, type SyncEvent } from "../lib/sync-bridge.js";
 import { statusLabel, type VaultStatus } from "../lib/sync-status-flow.js";
+import { applySyncStatusEvent } from "../lib/sync-status-event.js";
 import { useT } from "../i18n/index.js";
 import { workerTransportEnabled } from "../api/worker-transport.js";
 
@@ -11,6 +12,12 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
   const [available, setAvailable] = useState(false);
   /** Browser: the bound vault (absent for a local-only or turned-off vault). */
   const [browserVaultId, setBrowserVaultId] = useState<string | null>(null);
+  const view = useRef<{ status: VaultStatus | null; browserVaultId: string | null }>({ status: null, browserVaultId: null });
+  const apply = (next: unknown) => {
+    view.current = applySyncStatusEvent(view.current, workerTransportEnabled(), next);
+    setStatus(view.current.status);
+    setBrowserVaultId(view.current.browserVaultId);
+  };
 
   useEffect(() => {
     const bridge = syncBridge();
@@ -19,6 +26,7 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
       if (account?.phase === "signed-out" || !account?.accountId) return;
       setAvailable(true);
       setBrowserVaultId(account.vaultId ?? null);
+      view.current = { status: account.vaultId ? { state: account.state ?? "idle" } : null, browserVaultId: account.vaultId ?? null };
       if (account.vaultId) setStatus({ state: account.state ?? "idle" });
     }, () => undefined);
     void syncCommand<{ state?: string; vaultId?: string; lastSyncedAt?: string }>("sync.brake.review").then(
@@ -26,19 +34,10 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
       () => undefined,
     );
     return bridge.onState((next: SyncEvent) => {
-      if (next.kind === "vault") {
-        setStatus(next as VaultStatus);
-        const vaultId = (next as { vaultId?: string }).vaultId ?? null;
-        setBrowserVaultId(vaultId);
-        return;
-      }
-      if ("phase" in next) {
+      if (next.kind !== "vault" && "phase" in next) {
         setAvailable(next.phase !== "signed-out" && Boolean(next.accountId));
-        const vaultId = (next as { vaultId?: string }).vaultId ?? null;
-        setBrowserVaultId(vaultId);
-        if (!vaultId) setStatus(null);
-        else if ("state" in next) setStatus({ state: (next as { state?: VaultStatus["state"] }).state ?? "idle" });
       }
+      apply(next);
     });
   }, []);
 
