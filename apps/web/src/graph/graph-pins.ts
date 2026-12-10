@@ -9,15 +9,14 @@ import { api, onPagesPolled } from "../api/client.js";
 import {
   applyMovesFeed,
   baselineAfterPin,
-  clearMovesCursor,
+  createMovesPoller,
   movePinIds,
-  movesQuery,
   onPinsCarried,
   parsePins,
   pinsStorageKey as storageKey,
   pruneMissingPins,
-  readMovesCursor,
   serializePins,
+  type MovesPoller,
   type PinPosition,
 } from "../lib/graph-pins-store.js";
 
@@ -43,34 +42,23 @@ export function useGraphPins(): GraphPins | null {
   const vault = useRef<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [version, setVersion] = useState(0);
-  /** One moves request at a time; the page-list poll can be faster than a slow request. */
-  const movesInFlight = useRef(false);
-  /** The pin count the view last saw, and whether the next poll must take a fresh baseline. */
+  /** The pin count the view last saw; its 0 → 1 change takes a baseline at once. */
   const shownPins = useRef(0);
-  const baselineNext = useRef(false);
+  const poller = useRef<MovesPoller | null>(null);
 
   useEffect(() => {
     let live = true;
     // #h6pzsd34: on the page-list cadence and only while there are pins, ask for
     // renames the app did not make itself and carry their pins (a menu, menu-updated names).
+    poller.current = createMovesPoller({
+      vault: () => vault.current,
+      fetch: (query) => api.moves(query),
+      apply: (feed, folder) => {
+        if (live) applyMovesFeed(feed, folder);
+      },
+    });
     const refreshMoves = () => {
-      const folder = vault.current;
-      if (!live || folder === null || positions.current.size === 0 || movesInFlight.current) return;
-      movesInFlight.current = true;
-      const baseline = baselineNext.current;
-      baselineNext.current = false;
-      // Pins came back after a gap: drop the cursor so the poll takes a fresh
-      // baseline; nothing from the gap can be carried onto a reused id.
-      if (baseline) clearMovesCursor(folder);
-      const query = movesQuery(baseline ? null : readMovesCursor(folder), baseline);
-      void api.moves(query).then(
-        (feed) => {
-          if (live && vault.current !== null) applyMovesFeed(feed, vault.current);
-        },
-        () => undefined,
-      ).finally(() => {
-        movesInFlight.current = false;
-      });
+      if (live && vault.current !== null && positions.current.size > 0) poller.current?.poll();
     };
     const stopPoll = onPagesPolled(refreshMoves);
     void vaultPath().then((path) => {
@@ -91,6 +79,7 @@ export function useGraphPins(): GraphPins | null {
     });
     return () => {
       live = false;
+      poller.current = null;
       stop();
       stopPoll();
     };
@@ -114,7 +103,7 @@ export function useGraphPins(): GraphPins | null {
     // #h6pzsd34: polling stops with 0 pins, so the cursor could grow stale while
     // "Untitled" is renamed and recreated. Re-baseline when pins come back.
     const count = positions.current.size;
-    if (baselineAfterPin(shownPins.current, count)) baselineNext.current = true;
+    if (baselineAfterPin(shownPins.current, count)) poller.current?.baseline();
     shownPins.current = count;
   };
 

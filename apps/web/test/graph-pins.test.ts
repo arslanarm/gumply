@@ -3,6 +3,7 @@ import { parsePins, serializePins } from "../src/graph/graph-pins.js";
 import {
   applyMovesFeed,
   baselineAfterPin,
+  createMovesPoller,
   movePinIds,
   movesQuery,
   nextCursor,
@@ -226,6 +227,64 @@ describe("graph pins: the server's moves feed", () => {
     } finally {
       stop();
     }
+  });
+
+  it("takes the baseline at once when pins return, so a rename right after the pin still carries", async () => {
+    const store = fakeStorage();
+    store.set("gumply:graph-moves:/vault", JSON.stringify({ epoch: "e1", lastSeq: 5 }));
+    const queries: Array<{ since?: number; epoch?: string }> = [];
+    const pending: Array<(feed: MovesFeedResponse) => void> = [];
+    const seen: Array<[string, string]> = [];
+    const stop = onPinsCarried((from, to) => seen.push([from, to]));
+    const poller = createMovesPoller({
+      vault: () => "/vault",
+      fetch: (query) => {
+        queries.push(query);
+        return new Promise<MovesFeedResponse>((resolve) => pending.push(resolve));
+      },
+      apply: (feed, vault) => applyMovesFeed(feed, vault),
+    });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    try {
+      // A pin appeared (0 → 1): the baseline request goes now, without a cursor, and the old one is dropped.
+      poller.baseline();
+      expect(queries).toEqual([{}]);
+      expect(store.has("gumply:graph-moves:/vault")).toBe(false);
+      pending.shift()!(response({ reset: true, seq: 6, moves: [] }));
+      await settle();
+
+      // A rename that lands after the pin is newer than the baseline, so the poll carries it.
+      poller.poll();
+      expect(queries.at(-1)).toEqual({ since: 6, epoch: "e1" });
+      pending.shift()!(response({ seq: 7, moves: [{ seq: 7, from: "Untitled", id: "Foo", at }] }));
+      await settle();
+      expect(seen).toEqual([["Untitled", "Foo"]]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("queues a baseline requested while a poll is in flight", async () => {
+    fakeStorage();
+    const queries: Array<{ since?: number; epoch?: string }> = [];
+    const pending: Array<(feed: MovesFeedResponse) => void> = [];
+    const poller = createMovesPoller({
+      vault: () => "/vault",
+      fetch: (query) => {
+        queries.push(query);
+        return new Promise<MovesFeedResponse>((resolve) => pending.push(resolve));
+      },
+      apply: () => undefined,
+    });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    poller.poll();
+    expect(queries).toEqual([{}]); // no cursor yet: a baseline
+    poller.baseline();
+    expect(queries).toHaveLength(1); // in flight: queued, not dropped
+    pending.shift()!(response({ reset: true, seq: 3 }));
+    await settle();
+    expect(queries.at(-1)).toEqual({}); // the queued baseline ran
   });
 
   it("carries a folder page's pin to every sub-page, including non-ASCII names", () => {

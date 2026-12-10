@@ -205,3 +205,58 @@ export function applyMovesFeed(feed: MovesFeedResponse, vault: string | null = s
   writeCursor(vault, nextCursor(feed));
   return moves.length;
 }
+
+export interface MovesPoller {
+  /** Normal page-list poll: resume after the saved cursor. */
+  poll(): void;
+  /**
+   * Pins came back after none: drop the cursor and ask at once, so the baseline
+   * is taken now and a rename right after the pin is still newer than it. A
+   * request already in flight queues it rather than dropping it.
+   */
+  baseline(): void;
+}
+
+/**
+ * Drives the moves request on the page-list cadence with one in flight at a
+ * time. Fetch and apply are injected, so the timing (baseline immediately on
+ * the 0 → 1 pin change, a queued baseline) is unit-tested without React.
+ */
+export function createMovesPoller(deps: {
+  vault: () => string | null;
+  fetch: (query: { since?: number; epoch?: string }) => Promise<MovesFeedResponse>;
+  apply: (feed: MovesFeedResponse, vault: string) => void;
+  onError?: () => void;
+}): MovesPoller {
+  let inFlight = false;
+  let baselineQueued = false;
+  const send = (baseline: boolean): boolean => {
+    const folder = deps.vault();
+    if (folder === null || inFlight) return false;
+    inFlight = true;
+    if (baseline) {
+      baselineQueued = false;
+      clearMovesCursor(folder);
+    }
+    const query = movesQuery(baseline ? null : readMovesCursor(folder), baseline);
+    void deps.fetch(query).then(
+      (feed) => {
+        const current = deps.vault();
+        if (current !== null) deps.apply(feed, current);
+      },
+      () => deps.onError?.(),
+    ).finally(() => {
+      inFlight = false;
+      if (baselineQueued) send(true);
+    });
+    return true;
+  };
+  return {
+    poll: () => {
+      send(false);
+    },
+    baseline: () => {
+      if (!send(true)) baselineQueued = true;
+    },
+  };
+}
