@@ -3,10 +3,11 @@
  * exchanges opaque Yjs/awareness bytes through the main-process bridge.
  *
  * Bridge shape (agreed with L-W1):
- * - commands: sync.live.open {root,fileId,path}, sync.live.update {sessionId,update},
- *   sync.live.awareness {sessionId,awareness}, sync.live.close {sessionId};
- * - events (kind "live"): seed | joined | update | awareness | closed.
- * Bytes are base64 strings; seed = an authoritative Y update from main.
+ * - commands: live.open {path} -> {sessionId, role:"seed"|"bind"}, live.update
+ *   {path,bytes}, live.awareness {path,bytes}, live.close {path}, live.end {path};
+ * - events (kind "live", filtered by sessionId): joined/seed, reset, update,
+ *   awareness, peer, ended, closed, error.
+ * Bytes are base64 strings; seed is renderer-driven, reset is main-driven.
  */
 import { Extension, type Editor } from "@tiptap/core";
 import * as Y from "yjs";
