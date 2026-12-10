@@ -59,7 +59,8 @@ function applyBlocks(doc: Y.Doc, from: string, to: string): boolean {
  * conflicts or the merged lines cannot be placed on the Y document.
  */
 export function mapLiveEdit(doc: Y.Doc, base: string, current: string, other: string): LiveMapResult {
-  const mergedLines = diff3Lines(base.split("\n"), current.split("\n"), other.split("\n"));
+  const norm = (text: string) => text.replace(/\r\n/g, "\n");
+  const mergedLines = diff3Lines(norm(base).split("\n"), norm(current).split("\n"), norm(other).split("\n"));
   if (mergedLines === null) return { mapped: false };
   const merged = mergedLines.join("\n");
   if (!applyBlocks(doc, current, merged)) return { mapped: false };
