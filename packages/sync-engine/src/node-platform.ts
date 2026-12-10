@@ -15,7 +15,12 @@ import { Readable } from "node:stream";
 import { BLOB_ID_CONTEXT } from "@gumply/sync-crypto";
 import { configurePlatform } from "./platform.js";
 
-/** HKDF(vault key, salt = vault id, info = blob-id v1) + a Node streaming HMAC. */
+/**
+ * HKDF(vault key, salt = vault id, info = blob-id v1) + a Node streaming HMAC.
+ * Deliberately duplicated from `@gumply/sync-crypto/node`: the clean desktop
+ * build has no sync-crypto `dist` and its esbuild alias covers only the root
+ * entry, so importing the subpath would break the clean build. B9-3 guards both.
+ */
 async function nodeBlobIdHasher(vaultKey: Uint8Array, vaultId: string) {
   const ikm = await crypto.subtle.importKey("raw", vaultKey as unknown as BufferSource, "HKDF", false, ["deriveBits"]);
   const raw = new Uint8Array(
