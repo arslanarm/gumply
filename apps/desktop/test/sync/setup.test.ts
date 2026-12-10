@@ -385,7 +385,7 @@ describe("first-device setup", () => {
 });
 
 describe("unreachable is not 'not set up' (rc.4 report)", () => {
-  const MATERIAL = {
+  const MATERIAL: import("../../src/sync/keys-store.js").SyncKeyMaterial = {
     version: 1 as const,
     setupConfirmed: true,
     accountId: "account-a",
@@ -421,6 +421,24 @@ describe("unreachable is not 'not set up' (rc.4 report)", () => {
     const { dir, setup } = await setupWith(true, async () => { throw new TypeError("fetch failed"); });
     try {
       expect(await setup.state()).toMatchObject({ phase: "unreachable", accountId: "account-a", deviceId: "device-1", deviceName: "Plony PC" });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a renewal-required status keeps the device and shows the renew phase", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-sync-renew-"));
+    const store = new SyncKeysStore(join(dir, "keys.json"), fakeSafeStorage(), () => undefined, { allowPlainText: true, platform: "linux" });
+    try {
+      await store.save(MATERIAL);
+      const auth: SyncAuthLike = {
+        signIn: async () => ({ signedIn: true, accountId: "account-a" }),
+        signOut: async () => undefined,
+        status: async () => ({ signedIn: true, accountId: "account-a", needsRenewal: true }),
+        getAccessToken: async () => "token",
+      };
+      const setup = new SyncSetup({ auth, keys: store, deviceName: "Plony PC", baseUrl: () => "http://127.0.0.1:1", clientFactory: () => ({ me: async () => ({ accountId: "account-a" }) }) as never });
+      await expect(setup.state()).resolves.toMatchObject({ phase: "renew", accountId: "account-a", deviceId: "device-1", deviceName: "Plony PC" });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

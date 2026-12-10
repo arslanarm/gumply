@@ -553,16 +553,20 @@ describe("deferred refresh recovery (rc.4 report)", () => {
     expect(h.logs).toContain("refresh_deferred:status_400");
   });
 
-  it("unauthorized_client signs out with the reason", async () => {
+  it("three issuer refusals keep the session but ask for renewal", async () => {
     const h = make();
     const auth = new SyncAuth({
       issuer: ISSUER, clientId: "gumply-desktop", openExternal: () => undefined, store: h.store,
       now: h.now, log: (code) => h.logs.push(code),
       fetch: discovery(() => new Response(JSON.stringify({ error: "unauthorized_client" }), { status: 400, headers: { "content-type": "application/json" } })),
     });
-    await expect(auth.status()).resolves.toEqual({ signedIn: false, signOutReason: "unauthorized_client" });
-    expect(h.current()).toBeNull();
-    expect(h.logs).toContain("session_invalid:unauthorized_client");
+    await auth.status();
+    h.advance(11 * 60 * 1000);
+    await auth.status();
+    h.advance(11 * 60 * 1000);
+    await expect(auth.status()).resolves.toMatchObject({ signedIn: true, needsRenewal: true });
+    expect(h.current()).not.toBeNull();
+    expect(h.logs.filter((line) => line === "refresh_deferred:unauthorized_client")).toHaveLength(3);
   });
 
   it("a long offline spell keeps the session and never signs out", async () => {
@@ -577,6 +581,7 @@ describe("deferred refresh recovery (rc.4 report)", () => {
       h.advance(11 * 60 * 1000);
     }
     expect(h.current()).not.toBeNull();
+    await expect(auth.status()).resolves.not.toMatchObject({ needsRenewal: true });
   });
 
   it("a user retry bypasses the backoff and recovers without a restart", async () => {
@@ -607,5 +612,10 @@ describe("deferred refresh recovery (rc.4 report)", () => {
     expect(h.logs).toContain("refresh_deferred:store_failed");
     expect(h.current()).not.toBeNull();
     await expect(auth.status()).resolves.toMatchObject({ signedIn: true });
+    h.advance(11 * 60 * 1000);
+    await auth.status();
+    h.advance(11 * 60 * 1000);
+    await expect(auth.status()).resolves.toMatchObject({ signedIn: true, needsRenewal: true });
+    expect(h.current()).not.toBeNull();
   });
 });

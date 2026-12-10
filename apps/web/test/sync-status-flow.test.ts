@@ -41,11 +41,12 @@ describe("#57db9c2k unreachable dialog actions", () => {
 
   it("offers Set up only for needs-setup", () => {
     expect(syncDialogActions("needs-setup")).toEqual({ setUp: true, unreachable: false, signOut: true });
+    expect(syncDialogActions("renew")).toEqual({ setUp: false, unreachable: false, signOut: true });
     expect(syncDialogActions("ready").setUp).toBe(false);
   });
 
   it("shows Sign out in every signed-in phase except awaiting recovery confirm", () => {
-    for (const phase of ["needs-setup", "needs-recovery", "unreachable", "ready"]) {
+    for (const phase of ["needs-setup", "needs-recovery", "unreachable", "renew", "ready"]) {
       expect(syncDialogActions(phase).signOut).toBe(true);
     }
     expect(syncDialogActions("awaiting-recovery-confirm").signOut).toBe(false);

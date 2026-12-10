@@ -254,6 +254,7 @@ export function SyncDialog({
         {state.phase === "signed-out" ? (
           <section className="mcp-section">
             <p className="mcp-note">{t("settings.sync.signedOut")}</p>
+            {state.reason ? <p className="mcp-note" data-testid="sync-signed-out-reason">{t("settings.sync.signedOutReason")}</p> : null}
             <button
               type="button"
               className="button-primary"
@@ -304,6 +305,21 @@ export function SyncDialog({
               onClick={() => void run(() => syncCommand<SyncState>("sync.retry"))}
             >
               {busy ? t("settings.sync.retrying") : t("settings.sync.retry")}
+            </button>
+          </section>
+        ) : null}
+
+        {state.phase === "renew" ? (
+          <section className="mcp-section" data-testid="sync-renew">
+            <p className="mcp-note">{t("settings.sync.renew")}</p>
+            <button
+              type="button"
+              className="button-primary"
+              data-testid="sync-sign-in-again"
+              disabled={busy}
+              onClick={() => void run(() => syncCommand<SyncState>("sync.signIn"))}
+            >
+              {busy ? t("settings.sync.signingIn") : t("settings.sync.signInAgain")}
             </button>
           </section>
         ) : null}

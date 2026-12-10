@@ -166,6 +166,18 @@ export class SyncSetup {
     if (!status.signedIn) {
       return { phase: "signed-out", ...(status.signOutReason ? { reason: status.signOutReason } : {}) };
     }
+    const material = await this.options.keys.load();
+    if (status.needsRenewal) {
+      // The issuer kept refusing refreshes: keep the device and ask for a
+      // fresh sign-in instead of pretending the device is not set up.
+      if (!material) return { phase: "needs-setup" };
+      return {
+        phase: "renew",
+        accountId: material.accountId,
+        deviceId: material.deviceId,
+        deviceName: material.deviceName,
+      };
+    }
     // "ready" must be backed by the server's account id; never fall back to
     // the OIDC subject, and never trust stored material if me() is unavailable.
     let serverAccountId: string | null = null;
@@ -180,7 +192,6 @@ export class SyncSetup {
         ? error.status >= 500 || (error.status === 401 && error.code === "not_signed_in")
         : true;
     }
-    const material = await this.options.keys.load();
     // A transient me() failure is not "not set up": keep the device and ask
     // the dialog to show the unreachable/retrying phase instead of Set up.
     if (material && meFailed) {

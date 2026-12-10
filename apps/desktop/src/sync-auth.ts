@@ -15,7 +15,7 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 
 /** An auth failure with a short code; never carries a URL, token or issuer detail. */
 export class SyncAuthError extends Error {
-  constructor(readonly code: string, readonly reason?: string) {
+  constructor(readonly code: string, readonly reason?: string, readonly answered = false) {
     super(code);
     this.name = "SyncAuthError";
   }
@@ -45,6 +45,8 @@ export interface SyncStatus {
   accountId?: string;
   /** Why a signed-in session was ended: only the reason, never a token. */
   signOutReason?: string;
+  /** The issuer answered but refreshes kept failing: ask for a fresh sign-in. */
+  needsRenewal?: boolean;
 }
 
 export type FetchLike = typeof fetch;
@@ -389,6 +391,8 @@ export class SyncAuth {
   private firstDeferredAt: number | null = null;
   private nextRefreshAt = 0;
   private signOutReason: string | undefined;
+  private answeredDeferrals = 0;
+  private renewalRequired = false;
 
   constructor(options: SyncAuthOptions) {
     if (!options.issuer || !options.clientId) throw new Error("issuer and clientId are required");
@@ -462,6 +466,8 @@ export class SyncAuth {
         try {
           await this.store.save(session);
           this.signOutReason = undefined;
+          this.renewalRequired = false;
+          this.answeredDeferrals = 0;
         } catch {
           throw new SyncAuthError("storage_unavailable");
         }
@@ -480,7 +486,7 @@ export class SyncAuth {
   /** Sign-in state for the UI: never a token. Refreshes an expired access token. */
   async status(): Promise<SyncStatus> {
     const current = await this.currentSession();
-    if (current) return { signedIn: true, accountId: current.session.accountId };
+    if (current) return { signedIn: true, accountId: current.session.accountId, ...(this.renewalRequired ? { needsRenewal: true } : {}) };
     return { signedIn: false, ...(this.signOutReason ? { signOutReason: this.signOutReason } : {}) };
   }
 
@@ -553,6 +559,8 @@ export class SyncAuth {
       this.firstDeferredAt = null;
       this.nextRefreshAt = 0;
       this.signOutReason = undefined;
+      this.answeredDeferrals = 0;
+      this.renewalRequired = false;
       return { session: next, usable: true };
     } catch (error) {
       const code = error instanceof SyncAuthError ? error.code : "refresh_unavailable";
@@ -562,19 +570,19 @@ export class SyncAuth {
         this.log("session_expired");
         return null;
       }
-      if (code === "refresh_invalid") {
-        // A known OAuth refusal that a fresh sign-in fixes.
-        await this.store.clear();
-        this.signOutReason = reason;
-        this.log(`session_invalid:${reason}`);
-        return null;
-      }
-      // A transient failure (network, discovery, 5xx, unverifiable id_token,
-      // store write): keep the keys and device, and retry with backoff.
+      // Transient: keep the keys and device, and retry with backoff forever.
       const now = this.now();
       this.deferredCount += 1;
       this.firstDeferredAt ??= now;
       this.log(`refresh_deferred:${reason}`);
+      if (error instanceof SyncAuthError && error.answered) {
+        // The issuer answered but refused repeatedly: keep the session, ask
+        // for a fresh sign-in (the device keys stay).
+        this.answeredDeferrals += 1;
+        if (this.answeredDeferrals >= 3) this.renewalRequired = true;
+      } else {
+        this.answeredDeferrals = 0;
+      }
       const backoff = Math.min(30_000 * 2 ** (this.deferredCount - 1), 10 * 60 * 1000);
       this.nextRefreshAt = now + backoff;
       return { session, usable: false };
@@ -606,12 +614,12 @@ export class SyncAuth {
     if (result.status === 400) {
       const oauth = typeof result.body.error === "string" ? result.body.error : undefined;
       if (oauth === "invalid_grant") throw new SyncAuthError("refresh_rejected", "invalid_grant");
-      // Only a known OAuth code that a new sign-in fixes ends the session; an
-      // unparseable/proxy 400 is transient like any other network trouble.
-      if (oauth === "unauthorized_client") throw new SyncAuthError("refresh_invalid", oauth);
-      throw new SyncAuthError("refresh_unavailable", oauth ?? "status_400");
+      // The issuer answered with a refusal. Keep the session but count it
+      // toward "sign-in needs renewing"; a proxy 400 with no OAuth error is
+      // just transient.
+      throw new SyncAuthError("refresh_unavailable", oauth ?? "status_400", Boolean(oauth));
     }
-    if (result.status < 200 || result.status >= 300) throw new SyncAuthError("refresh_unavailable", `status_${result.status}`);
+    if (result.status < 200 || result.status >= 300) throw new SyncAuthError("refresh_unavailable", `status_${result.status}`, true);
 
     const tokens = readTokens(result.body, false);
     let accountId = session.accountId;
@@ -642,7 +650,7 @@ export class SyncAuth {
     } catch {
       // The issuer may already have spent the old refresh token; do not treat
       // this as a rejected session. Keep it and retry the refresh later.
-      throw new SyncAuthError("refresh_unavailable", "store_failed");
+      throw new SyncAuthError("refresh_unavailable", "store_failed", true);
     }
     return next;
   }

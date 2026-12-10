@@ -3,7 +3,7 @@
  * contextBridge preload only when sync dev mode is on. The renderer gets
  * public state and a fixed command allowlist; never keys or tokens.
  */
-export type SyncPhase = "signed-out" | "unreachable" | "needs-setup" | "awaiting-recovery-confirm" | "ready" | "needs-recovery";
+export type SyncPhase = "signed-out" | "unreachable" | "renew" | "needs-setup" | "awaiting-recovery-confirm" | "ready" | "needs-recovery";
 export type LinkPhase = "starting" | "waiting" | "commit" | "code" | "payload" | "linked" | "failed";
 
 export interface SyncVaultState {
