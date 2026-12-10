@@ -41,7 +41,8 @@ async function switchVault(page: Page, id: string): Promise<void> {
   await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 120_000 });
 }
 
-test('B-E2E-1: demo → edit → export → import as a second vault; both show the edit', async ({ browser }) => {
+test('B-E2E-1: demo → edit → export → import as a second vault; both show the edit', async ({ browser, browserName }) => {
+  test.skip(browserName === 'webkit', 'streamed downloads are not exercised in WebKit');
   const context = await browser.newContext({ acceptDownloads: true });
   // Use the no-showSaveFilePicker path, so the export arrives as a download we
   // can feed into the import input (the real UI path throughout).
@@ -59,7 +60,9 @@ test('B-E2E-1: demo → edit → export → import as a second vault; both show 
   await page.getByTestId('settings-button').click();
   await page.getByTestId('export-vault').click();
   const download = await downloadPromise;
-  expect(download.url()).toContain('/__gumply-export/');
+  // Chromium streams through the file Service Worker; Firefox may take the Blob
+  // fallback. Both are real UI exports; the zip name and contents are checked below.
+  expect(download.url()).toMatch(/\/__gumply-export\/|^blob:/);
   const zipPath = await download.path();
   expect(zipPath).toBeTruthy();
   const zipBytes = readFileSync(zipPath!);
@@ -69,10 +72,7 @@ test('B-E2E-1: demo → edit → export → import as a second vault; both show 
   // Import that zip through Settings; it reloads into the new vault.
   if ((await page.getByTestId('import-zip-input').count()) === 0) await page.getByTestId('settings-button').click();
   const navigation = page.waitForNavigation({ waitUntil: 'load', timeout: 180_000 });
-  await page.getByTestId('import-zip-input').setInputFiles(
-    { name: zipName, mimeType: 'application/zip', buffer: zipBytes },
-    { force: true },
-  );
+  await page.getByTestId('import-zip-input').setInputFiles({ name: zipName, mimeType: 'application/zip', buffer: zipBytes });
   await navigation;
   await page.getByTestId('page-tree').waitFor({ state: 'attached', timeout: 120_000 });
   await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 120_000 });
