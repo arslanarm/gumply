@@ -65,6 +65,19 @@ export class Buffer extends Uint8Array {
     return new Buffer(size);
   }
 
+  /** Node's `Buffer.byteLength` (the sync engine's commit/name sizing uses it). */
+  static byteLength(value: string | Uint8Array, encoding: string = "utf8"): number {
+    if (typeof value !== "string") return value.byteLength;
+    if (encoding === "hex") return Math.floor(value.length / 2);
+    if (encoding === "base64") return base64ToBytes(value).length;
+    if (encoding === "latin1" || encoding === "binary" || encoding === "ascii") return value.length;
+    return encoder.encode(value).length;
+  }
+
+  static allocUnsafe(size: number): Buffer {
+    return new Buffer(size);
+  }
+
   equals(other: Uint8Array): boolean {
     if (this.length !== other.length) return false;
     for (let i = 0; i < this.length; i += 1) if (this[i] !== other[i]) return false;
