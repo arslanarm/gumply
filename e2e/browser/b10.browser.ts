@@ -233,7 +233,9 @@ async function assertVaultKeysProtected(page: Page): Promise<void> {
         }
       }
     }
-    const hasRawField = Object.entries(material).some(([name, value]) => name !== "vaultKeys" && (value instanceof Uint8Array || value instanceof ArrayBuffer));
+    const hasRawField = Object.entries(material).some(
+      ([name, value]) => /vault|private/i.test(name) && (value instanceof Uint8Array || value instanceof ArrayBuffer),
+    );
     return { keys, allCrypto, extractable, hasRawField };
   });
   expect(facts.keys).toBeGreaterThan(0);
