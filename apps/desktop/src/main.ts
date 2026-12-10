@@ -61,6 +61,7 @@ import { closeOpenBinding, runOpenVaultRound } from "./sync/host-start.js";
 import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
 import { linuxPasswordStoreSwitch } from "./sync/password-store.js";
+import { dbusCall, shouldWakeSecretService, wakeSecretService } from "./sync/keyring-wake.js";
 import { plainTextStoreAllowed, resolveSyncConfig, syncConfigured, syncDisabledLogLine } from "./sync/server-config.js";
 
 /**
@@ -119,6 +120,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 /** The built web app, copied next to this bundle by scripts/build.mjs. */
 const WEB_ROOT = join(here, "web");
 const isDev = !app.isPackaged;
+let keyringWakeResult: string | null = null;
 /**
  * Sync sign-in (C2) uses the OS keychain in packaged builds. Dev/tests that run
  * without a keyring ask for Chromium's `basic_text` store; the packaged branch
@@ -132,6 +134,11 @@ if (allowPlainTextStore) {
   // Chromium falls back to basic_text even with a Secret Service running.
   const store = linuxPasswordStoreSwitch({ platform: process.platform, env: process.env, argv: process.argv });
   if (store) app.commandLine.appendSwitch("password-store", store);
+  // L3: wake the Secret Service before Electron picks the backend. Logged once
+  // logging opens; bounded to 2 s and never a hard startup requirement.
+  if (shouldWakeSecretService({ platform: process.platform, store, env: process.env })) {
+    keyringWakeResult = wakeSecretService({ call: dbusCall() });
+  }
 }
 
 /**
@@ -276,6 +283,7 @@ function startLogging(): void {
     // Phases before the log existed ("main-loaded") still get a line.
     for (const [phase, at] of launchPhases) logFile.write(`launch ${phase} ${at} ms`);
     logLine(`log started, version ${app.getVersion()}, pid ${process.pid}`);
+    if (keyringWakeResult) logLine(`keyring: ${keyringWakeResult}`);
   } catch (error) {
     console.error("[gumply-desktop] could not open the log file:", error);
     logFile = null;
