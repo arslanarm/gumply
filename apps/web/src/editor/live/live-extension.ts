@@ -271,10 +271,14 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         }
         if (event.event === "awareness") {
           // The decrypted deviceName is the authoritative presence label.
-          if (event.device && event.deviceName) {
-            const current = peers.get(event.device);
-            peers.set(event.device, { id: event.device, name: event.deviceName });
-            if (!current || current.name !== event.deviceName) emitPresence();
+          if (event.device && event.deviceName && peers.has(event.device)) {
+            // Membership comes only from `peer`; awareness only renames a device
+            // that is still here (a late awareness from a gone client is ignored).
+            const current = peers.get(event.device)!;
+            if (current.name !== event.deviceName) {
+              peers.set(event.device, { id: event.device, name: event.deviceName });
+              emitPresence();
+            }
           }
           if (!event.awareness) return;
           const bytes = base64Bytes(event.awareness);

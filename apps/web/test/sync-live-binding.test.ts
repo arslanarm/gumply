@@ -443,6 +443,9 @@ describe("L-U1 presence and carets", () => {
       expect(seen.at(-1)).toEqual([{ id: "d1", name: "Laptop" }, { id: "d2", name: "Desktop" }]);
       listener!({ event: "peer", peer: "left", device: "d1" });
       expect(seen.at(-1)).toEqual([{ id: "d2", name: "Desktop" }]);
+      // y-protocols also broadcasts the departing client's awareness removal.
+      listener!({ event: "awareness", device: "d1", deviceName: "Laptop" });
+      expect(seen.at(-1)).toEqual([{ id: "d2", name: "Desktop" }]);
       listener!({ event: "ended" });
       expect(seen.at(-1)).toEqual([]);
       editor.destroy();
