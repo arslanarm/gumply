@@ -535,7 +535,7 @@ describe("L-U1 production bridge peer shape", () => {
 });
 
 describe("L-U2 live page states", () => {
-  it("offline/outside events drive the page-state channel and clear on ended", async () => {
+  it("offline/online events drive the page-state channel and ended clears it", async () => {
     let listener: ((event: LiveEvent) => void) | null = null;
     const bridge: LiveBridge = {
       open: async () => ({ sessionId: "s", role: "seed" }),
