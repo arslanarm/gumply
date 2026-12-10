@@ -7,7 +7,7 @@
  * known limit of this step. `epoch` names the server run; each move has a
  * monotonic `seq`, so two moves in one millisecond are both delivered.
  */
-import { randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { PageId } from "@gumply/core";
 
 export interface MovesFeedMove {
@@ -38,7 +38,7 @@ export const MAX_MOVES = 500;
 
 export class MovesFeed {
   /** A random id for this server run. */
-  readonly epoch = randomUUID();
+  readonly epoch = randomBytes(8).toString("hex");
   private seq = 0;
   private moves: MovesFeedMove[] = [];
 
