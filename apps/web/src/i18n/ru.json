@@ -2348,6 +2348,7 @@
   },
   "live": {
     "withOne": "Сейчас здесь {{name}}",
+    "anotherDevice": "другое устройство",
     "withMore": "Сейчас здесь {{name}} и ещё {{count}}"
   },
   "history": {

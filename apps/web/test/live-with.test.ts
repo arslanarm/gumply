@@ -40,7 +40,7 @@ describe("L-U1 LiveWith", () => {
 
     // A peer joined but awareness (the only authoritative name) has not arrived.
     await act(async () => presence("page-a", [{ id: "x", name: "" }]));
-    expect(container.querySelector('[data-testid="live-with"]')).toBeNull();
+    expect(container.querySelector('[data-testid="live-with"]')?.textContent).toBe("Live with another device");
 
     await act(async () => presence("page-a", [{ id: "a", name: "Laptop" }, { id: "b", name: "Desktop" }]));
     const line = container.querySelector('[data-testid="live-with"]');

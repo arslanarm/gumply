@@ -2285,6 +2285,7 @@
   },
   "live": {
     "withOne": "Live with {{name}}",
+    "anotherDevice": "another device",
     "withMore": "Live with {{name}} and {{count}} more"
   },
   "history": {

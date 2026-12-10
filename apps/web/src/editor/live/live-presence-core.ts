@@ -25,10 +25,10 @@ export function liveWithText(
   allPeers: readonly LivePeer[],
   t: (key: any, args?: Record<string, string | number>) => string,
 ): string | null {
-  // A peer joined but its awareness (the only authoritative name) has not
-  // arrived yet: wait instead of showing a raw device id.
-  const peers = allPeers.filter((peer) => peer.name.trim().length > 0);
-  if (peers.length === 0) return null;
+  if (allPeers.length === 0) return null;
+  // Until awareness (the only authoritative name) arrives, never show a raw id.
+  const unnamed = t("live.anotherDevice", {});
+  const peers = allPeers.map((peer) => ({ ...peer, name: peer.name.trim() || unnamed }));
   const first = peers[0]!;
   if (peers.length === 1) return t("live.withOne", { name: first.name });
   return t("live.withMore", { name: first.name, count: peers.length - 1 });
