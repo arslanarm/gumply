@@ -45,7 +45,7 @@ export default defineConfig({
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: {
-    command: `npm run build -w @gumply/core && VITE_GUMPLY_WORKER=1 npm run build -w @gumply/web && node scripts/serve-web-dist.mjs apps/web/dist ${PORT}`,
+    command: `npm run build -w @gumply/core && VITE_GUMPLY_WORKER=1 VITE_GUMPLY_E2E=1 npm run build -w @gumply/web && node scripts/serve-web-dist.mjs apps/web/dist ${PORT}`,
     cwd: repoRoot,
     url: BASE_URL,
     reuseExistingServer: false,

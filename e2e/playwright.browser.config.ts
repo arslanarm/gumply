@@ -61,7 +61,7 @@ export default defineConfig({
     { name: 'webkit', use: { ...devices['Desktop Safari'] } },
   ],
   webServer: {
-    command: `GUMPLY_BUILD_SYNC_WORKER=1 node apps/web/scripts/build-engine-worker.mjs && VITE_GUMPLY_WORKER=1 npx vite apps/web --host 127.0.0.1 --port ${WEB_PORT} --strictPort`,
+    command: `GUMPLY_BUILD_SYNC_WORKER=1 node apps/web/scripts/build-engine-worker.mjs && VITE_GUMPLY_WORKER=1 VITE_GUMPLY_E2E=1 npx vite apps/web --host 127.0.0.1 --port ${WEB_PORT} --strictPort`,
     cwd: repoRoot,
     env: { ...process.env, GUMPLY_SYNC_TEST_URL: SYNC_TEST_URL, GUMPLY_AUTH_TEST_URL: AUTH_TEST_URL },
     url: BASE_URL,

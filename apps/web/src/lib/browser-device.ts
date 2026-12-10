@@ -96,11 +96,12 @@ function normalizeWord(word: string): string {
   return word.normalize("NFKD").toLowerCase().trim();
 }
 
-function pickConfirmIndices(): number[] {
-  const pick = () => crypto.getRandomValues(new Uint8Array(1))[0]! % 12;
+/** Two distinct words (1-based), without a rejection loop. Exported for its test. */
+export function pickConfirmIndices(random: () => number = () => crypto.getRandomValues(new Uint8Array(1))[0]! % 12): number[] {
+  const pick = () => Math.abs(Math.trunc(random())) % 12;
   const first = 1 + pick();
-  // A different word, without a rejection loop (a mocked/zero RNG must not hang).
-  const second = 1 + ((first - 1 + 1 + pick()) % 12);
+  // Offset in 1..11, so the second word is always different.
+  const second = 1 + ((first - 1 + 1 + (random() % 11)) % 12);
   return [first, second];
 }
 
@@ -114,6 +115,8 @@ export interface BrowserDeviceOptions {
   deviceName: string;
   baseUrl: () => string;
   now?: () => number;
+  /** Test seam; defaults to the global fetch. */
+  fetch?: typeof fetch;
 }
 
 export class BrowserDevice {
@@ -129,6 +132,7 @@ export class BrowserDevice {
       baseUrl: options.baseUrl,
       getAccessToken: () => this.accessToken(),
       getDeviceSession: (force) => this.getDeviceSession(force),
+      ...(options.fetch ? { fetch: options.fetch } : {}),
     } satisfies SyncApiDeps);
   }
 
@@ -269,12 +273,14 @@ export class BrowserDevice {
 
     const existingRecovery = await this.client.getRecovery();
     if (existingRecovery.blob) {
+      privatePkcs8.fill(0);
       await this.options.keys.update((latest) => ({ ...latest, setupConfirmed: true }));
       return { words: [], confirmIndices: [] };
     }
     const binding: AccountBinding = { accountId, accountPublicKey: publicKey };
     const recovery = await generateRecoveryKey(binding);
     const wrapped = await wrapAccountPrivateKey(recovery.aesKey, privatePkcs8, binding);
+    privatePkcs8.fill(0);
     const indices = pickConfirmIndices();
     this.pending = { accountId, words: recovery.words, indices, wrapped: toBase64(wrapped) };
     return { words: recovery.words, confirmIndices: indices };
@@ -323,6 +329,7 @@ export class BrowserDevice {
     await this.getDeviceSession(true);
     await this.establish(material, accountPrivateKey);
     await this.putDeviceWrapping(material, privatePkcs8);
+    privatePkcs8.fill(0);
     await this.options.keys.update((latest) => ({ ...latest, setupConfirmed: true }));
     this.removed = false;
   }
@@ -438,6 +445,18 @@ export class BrowserDevice {
   private async listDevicesWithFreshSession(): Promise<void> {
     await this.getDeviceSession(true);
     await this.client.listDevices();
+  }
+
+  /** Revoke this browser's own device row (best effort; used by Forget/sign-out). */
+  async revokeSelfBestEffort(): Promise<void> {
+    const material = await this.options.keys.load();
+    if (!material?.deviceId) return;
+    try {
+      await this.getDeviceSession(false);
+      await this.client.revokeDevice(material.deviceId);
+    } catch {
+      // Offline, expired, or already revoked: local cleanup still proceeds.
+    }
   }
 
   async revoke(deviceId: string): Promise<void> {

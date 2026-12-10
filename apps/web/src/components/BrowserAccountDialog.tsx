@@ -11,6 +11,8 @@ import { browserAuth, browserKeyStore, isSharedComputer, resetBrowserAuthSession
 import { BrowserDevice, type BrowserDeviceState, type LinkPublicState } from "../lib/browser-device.js";
 import { deleteVaultStorage } from "../lib/opfs-vault-sink.js";
 import { forgetVault, listVaults } from "../lib/vaults.js";
+import { browserDeviceName } from "../lib/device-name.js";
+import { clearStoredAuthConfig } from "../lib/auth-config.js";
 import { Icon } from "./Icon.js";
 
 interface AccountStatus {
@@ -47,7 +49,7 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
       new BrowserDevice({
         auth: browserAuth(),
         keys: browserKeyStore(),
-        deviceName: "Browser",
+        deviceName: browserDeviceName(),
         baseUrl: () => authConfig().syncBaseUrl,
       }),
     [open, shared],
@@ -123,6 +125,7 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
 
   const signOut = () =>
     run(async () => {
+      if (shared) await device.revokeSelfBestEffort();
       await browserAuth().signOut();
       if (shared) {
         await browserKeyStore().clear();
@@ -133,8 +136,10 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
 
   const forget = () =>
     run(async () => {
+      await device.revokeSelfBestEffort();
       await browserAuth().signOut();
       await browserKeyStore().clear();
+      clearStoredAuthConfig();
       if (deleteLocal) {
         for (const vault of listVaults()) {
           await deleteVaultStorage(vault.id);

@@ -59,6 +59,10 @@ export function serverProxy(env: NodeJS.ProcessEnv = process.env): Record<string
 }
 
 export default defineConfig({
+  define: {
+    // Test-only sign-in config override; production folds it to false.
+    __GUMPLY_AUTH_OVERRIDES__: JSON.stringify(process.env.VITE_GUMPLY_E2E === "1"),
+  },
   plugins: [react(), bundledModulesManifest()],
   // #g95wkd9y: the graph's layout worker imports d3-force-3d directly (before,
   // it only came inside react-force-graph's bundle). Pre-bundle it up front, or
