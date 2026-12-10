@@ -1,0 +1,460 @@
+/**
+ * L-W1: the live-session service in the desktop main process (`plan/sync-live` L-W1).
+ *
+ * It joins a page's room over the shared `DeviceSocket`, encrypts/decrypts L-C1 frames
+ * with the vault key, seeds when the server asks, replays stored updates by index plus the
+ * persisted outbox on rejoin, refuses replayed counters, and relays awareness. The editor
+ * stays behind the `LivePage` port (L-E2 fills it in the renderer over the bridge); these
+ * tests use a plain Yjs page.
+ */
+import {
+  decodeLivePayload,
+  decryptLiveFrame,
+  encodeLivePayload,
+  encryptLiveFrame,
+  LIVE_KIND_AWARENESS,
+  LIVE_KIND_SNAPSHOT,
+  LIVE_KIND_Y_UPDATE,
+  type LiveFrameKind,
+  type LiveSender,
+} from "@gumply/sync-crypto";
+import { decodeLiveMessage, encodeLiveMessage, LIVE_AWARENESS, LIVE_AWARENESS_OUT, LIVE_END, LIVE_SNAPSHOT, LIVE_ENDED, LIVE_ERROR, LIVE_JOIN, LIVE_JOINED, LIVE_LEAVE, LIVE_PEER, LIVE_UPDATE, LIVE_UPDATE_OUT } from "./live-wire.js";
+import type { DeviceSocket } from "./device-socket.js";
+import { pruneByCounter, type LiveOutbox } from "./live-outbox.js";
+import { pruneByStateVector, serverStateUpdate } from "./live-outbox-prune.js";
+
+export interface LivePage {
+  /**
+   * The full document as one Yjs update (the seed). Optional: a bridge page (L-E2) builds the
+   * Y doc in the renderer and sends it as its first local update, so main need not ask.
+   */
+  encodeState?(): Uint8Array;
+  /** Replace local state with a full server state (a joiner must not merge its own copy). */
+  resetTo(state: Uint8Array): void;
+  /** Apply an incremental remote Y update. */
+  applyUpdate(update: Uint8Array): void;
+  /** Local edits, already de-duplicated from `applyUpdate`/`resetTo`. */
+  onLocalUpdate(listener: (update: Uint8Array) => void): () => void;
+}
+
+export interface LiveIdentity {
+  account: string;
+  device: string;
+  deviceName: string;
+}
+
+export interface LiveKey {
+  epoch: number;
+  key: CryptoKey;
+}
+
+export interface LiveSessionsDeps {
+  socket: DeviceSocket;
+  identity: LiveIdentity;
+  vaultId: string;
+  fileId: string;
+  page: LivePage;
+  outbox: LiveOutbox;
+  /** The vault's current frame key and epoch. */
+  frameKey: () => Promise<LiveKey>;
+  /** A read-only member never seeds a new session (the server must already have one). */
+  seedAllowed?: boolean;
+  /** A read member is receive-only on this device: never send updates/awareness/snapshots. */
+  readOnly?: boolean;
+  /** §3.2.3: end after this long with no edit in the session (default 30 s). */
+  endIdleMs?: number;
+  /** Called when this device made the last edit and the session has been idle. */
+  onIdleEnd?: () => void;
+  /** Run before the join: ensure the page's file equals the manifest version (commit if ahead). */
+  prepare?: () => Promise<void>;
+  /** Write the page through autosave before the end commit. */
+  flush?: () => Promise<void>;
+  /** Run one engine round for the page and return the commit's seq (the last editor's). */
+  commit?: () => Promise<{ seq: number }>;
+  /**
+   * A fresh joiner whose local file differs from the session: snapshot its bytes to History
+   * `before-sync` and keep a conflict copy, *before* the document is replaced. (Mapping the diff
+   * into the Y doc is L-E3; this is the safe first-slice rule.)
+   */
+  onBeforeBind?: (serverState: Uint8Array) => Promise<string | null | void>;
+  /** The vault-relative path of the conflict copy holding this device's bytes (L-U2 `diverged`). */
+  onDiverged?: (copyPath: string) => void;
+  log?: (code: string) => void;
+  /** The room id, available *before* the reset/replay is applied (for the bridge). */
+  onSession?: (sessionId: string) => void;
+  onJoined?: (info: { sessionId: string; seed: boolean }) => void;
+  onPeer?: (info: { device: string; event: "joined" | "left" }) => void;
+  onAwareness?: (info: { device: string; deviceName: string; update: Uint8Array }) => void;
+  /** The room ended with a commit seq (another device, or after our own `end`). */
+  onEnded?: (seq: number) => void;
+}
+
+export interface LiveSession {
+  start(): Promise<void>;
+  stop(): void;
+  /** Send `live.end` bound to the ending device's commit seq, then stop (no leave). */
+  end(seq: number): void;
+  /** The end sequence: flush autosave, run one engine round, then `live.end` with its seq. */
+  finish(): Promise<void>;
+  /** Relay one awareness/cursor update (not stored by the server). */
+  awareness(update: Uint8Array): void;
+  /** Compact the room up to `upTo` (absolute index) with a snapshot of the current state. */
+  snapshot(upTo: number, state?: Uint8Array): Promise<void>;
+  sessionId(): string | undefined;
+  /** The absolute index of the last stored update applied. */
+  lastApplied(): number;
+}
+
+interface JoinedHeader {
+  vault?: string;
+  fileId?: string;
+  sessionId: string;
+  seed: boolean;
+  baseIndex: number;
+  updates: string[];
+  snapshot: string | null;
+}
+
+function b64(value: string): Uint8Array {
+  return new Uint8Array(Buffer.from(value, "base64"));
+}
+
+export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
+  const { socket, identity, vaultId, fileId, page, outbox } = deps;
+  let stopped = false;
+  let session: string | undefined;
+  let counter = 0;
+  let applied = -1;
+  let hasJoined = false;
+  const seen = new Map<string, number>();
+  let sendChain: Promise<void> = Promise.resolve();
+  let recvChain: Promise<void> = Promise.resolve();
+  let joining = false;
+  let lastEditBy: string | null = null;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const idleMs = deps.endIdleMs ?? 30_000;
+  const queuedRecv: Array<{ kind: LiveFrameKind; frame: Uint8Array; index?: number }> = [];
+  const unsubscribers: Array<() => void> = [];
+  let resolveStart: (() => void) | null = null;
+  let rejectStart: ((error: Error) => void) | null = null;
+  const started = new Promise<void>((resolve, reject) => {
+    resolveStart = resolve;
+    rejectStart = reject;
+  });
+  const joinId = `join-${identity.device}-${Math.random().toString(36).slice(2)}`;
+
+  const sender: LiveSender = { account: identity.account, device: identity.device };
+
+  const nextCounter = (): number => {
+    const value = counter;
+    counter += 1;
+    return value;
+  };
+
+  const clearIdle = (): void => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = null;
+  };
+  const scheduleIdle = (): void => {
+    clearIdle();
+    if (!deps.onIdleEnd || stopped) return;
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      if (stopped || !session || deps.readOnly) return;
+      // §3.2.3: only the device that made the session's last edit commits and ends.
+      if (lastEditBy === identity.device) deps.onIdleEnd?.();
+    }, idleMs);
+    idleTimer.unref?.();
+  };
+  /** Any edit in the session (local or remote) resets the idle clock and records who made it. */
+  const noteEdit = (device: string): void => {
+    lastEditBy = device;
+    scheduleIdle();
+  };
+
+  const buildFrame = async (kind: LiveFrameKind, frameCounter: number, body: Uint8Array): Promise<Uint8Array> => {
+    if (!session) throw new Error("live frame before the session started");
+    const { epoch, key } = await deps.frameKey();
+    return encryptLiveFrame({
+      frameKey: key,
+      epoch,
+      sender,
+      counter: frameCounter,
+      vaultId,
+      fileId,
+      sessionId: session,
+      kind,
+      payload: encodeLivePayload(identity.deviceName, body),
+    });
+  };
+
+  const decrypt = async (frame: Uint8Array, kind: LiveFrameKind) => {
+    const { epoch, key } = await deps.frameKey();
+    const result = await decryptLiveFrame({ frameKey: key, epoch, frame, vaultId, fileId, sessionId: session!, kind });
+    const payload = decodeLivePayload(result.payload);
+    // The device name is the decrypted one (the authoritative value), never a renderer-supplied
+    // user name — a peer must not be able to pose as another device (§15.2.5).
+    return { header: result.header, body: payload.body, deviceName: payload.deviceName };
+  };
+
+  const sendBinary = (data: Uint8Array): boolean => socket.sendBinary(data);
+
+  /** Persist a local update before sending it; frames leave in counter order. */
+  const sendLocalUpdate = (update: Uint8Array): void => {
+    if (stopped || !session || deps.readOnly) return;
+    noteEdit(identity.device);
+    sendChain = sendChain
+      .then(async () => {
+        if (stopped || !session) return;
+        const frame = await buildFrame(LIVE_KIND_Y_UPDATE, nextCounter(), update);
+        await outbox.append(frame, session!);
+        sendBinary(encodeLiveMessage(LIVE_UPDATE, { vault: vaultId, sessionId: session!, id: joinId }, frame));
+      })
+      .catch((error) => deps.log?.(`live_send_failed:${String((error as Error).message ?? error)}`));
+  };
+
+  const sendAwareness = (update: Uint8Array): void => {
+    if (stopped || !session || deps.readOnly) return;
+    sendChain = sendChain
+      .then(async () => {
+        if (stopped || !session) return;
+        const frame = await buildFrame(LIVE_KIND_AWARENESS, nextCounter(), update);
+        sendBinary(encodeLiveMessage(LIVE_AWARENESS, { vault: vaultId, sessionId: session!, id: joinId }, frame));
+      })
+      .catch((error) => deps.log?.(`live_awareness_failed:${String((error as Error).message ?? error)}`));
+  };
+
+  const seed = (): void => {
+    if (deps.seedAllowed === false) return;
+    // A bridge page seeds itself (its first local update); a page with `encodeState` hands it over.
+    const state = page.encodeState?.();
+    if (state) sendLocalUpdate(state);
+  };
+
+  /** Apply the server's snapshot + updates, then prune and resend the outbox. */
+  const applyServerState = async (header: JoinedHeader): Promise<void> => {
+    const loaded = await outbox.load();
+    // A rejoin keeps the local Y document (it already has the server state from the first
+    // join) and merges new updates; a fresh join replaces its own file-derived copy.
+    const rejoin = hasJoined || loaded.entries.some((entry) => entry.sessionId === header.sessionId);
+    const snapshot = header.snapshot ? b64(header.snapshot) : null;
+    const updateFrames = header.updates.map(b64);
+    const updateBodies: Uint8Array[] = [];
+    let snapshotBody: Uint8Array | null = null;
+    if (snapshot && header.baseIndex > applied) {
+      const decoded = await decrypt(snapshot, LIVE_KIND_SNAPSHOT);
+      snapshotBody = decoded.body;
+    }
+    for (const frame of updateFrames) {
+      const decoded = await decrypt(frame, LIVE_KIND_Y_UPDATE);
+      updateBodies.push(decoded.body);
+    }
+
+    const serverState = serverStateUpdate(snapshotBody, updateBodies);
+    if (!rejoin && serverState.length > 0) {
+      const copyPath = await deps.onBeforeBind?.(serverState);
+      if (typeof copyPath === "string") deps.onDiverged?.(copyPath);
+    }
+
+    if (snapshotBody) {
+      if (rejoin) page.applyUpdate(snapshotBody);
+      else page.resetTo(snapshotBody);
+    }
+    for (let i = 0; i < updateBodies.length; i += 1) {
+      const index = header.baseIndex + i;
+      if (index <= applied) continue;
+      // On a fresh join with no snapshot the first stored update is the seed: reset, not merge,
+      // so this device's own file copy cannot duplicate the text.
+      if (!rejoin && applied < 0 && !snapshotBody && i === 0) page.resetTo(updateBodies[i]!);
+      else page.applyUpdate(updateBodies[i]!);
+      applied = index;
+    }
+    if (applied < header.baseIndex + updateBodies.length - 1) {
+      applied = header.baseIndex + updateBodies.length - 1;
+    }
+
+    // Keep the per-session counter monotonic across a restart/rejoin.
+    const maxOwn = loaded.entries
+      .filter((entry) => entry.sessionId === header.sessionId)
+      .reduce((max, entry) => Math.max(max, entry.counter), -1);
+    if (maxOwn + 1 > counter) counter = maxOwn + 1;
+
+    // Prune acknowledged outbox entries (rejoin counter rule, then the shadow state vector).
+    const byCounter = pruneByCounter(loaded.entries, header.sessionId, identity.device, updateFrames);
+    let remaining = loaded.entries.filter((entry) => !byCounter.includes(entry.id));
+    const byState = pruneByStateVector(
+      remaining.map((entry) => ({ id: entry.id, update: entry.update })),
+      serverState,
+    );
+    remaining = remaining.filter((entry) => !byState.includes(entry.id));
+    const drop = [...byCounter, ...byState];
+    if (drop.length > 0) await outbox.remove(drop);
+
+    // Resend what is still not on the server (idempotent Y updates). A read member sends nothing.
+    if (!deps.readOnly) {
+      for (const entry of remaining) {
+        if (entry.sessionId !== header.sessionId) continue;
+        sendBinary(encodeLiveMessage(LIVE_UPDATE, { vault: vaultId, sessionId: header.sessionId, id: joinId }, entry.frame));
+      }
+    }
+    hasJoined = true;
+  };
+
+  const onJoined = (header: JoinedHeader): void => {
+    const previous = session;
+    session = header.sessionId;
+    // A rejoin that comes back with a different session id means the room ended or expired:
+    // stop cleanly so the next open starts fresh (do not seed or replay into it).
+    if (previous && previous !== session) {
+      deps.onEnded?.(0);
+      return;
+    }
+    deps.onSession?.(header.sessionId);
+    joining = true;
+    // Apply the server state (a joiner's `reset`) before telling the renderer it has joined, so
+    // the bridge never starts sending local updates over a document it is about to replace.
+    void applyServerState(header)
+      .then(() => {
+        joining = false;
+        for (const item of queuedRecv.splice(0)) applyFrame(item.kind, item.frame, item.index);
+        deps.onJoined?.({ sessionId: header.sessionId, seed: header.seed });
+        if (header.seed) seed();
+        resolveStart?.();
+      })
+      .catch((error) => {
+        joining = false;
+        rejectStart?.(error as Error);
+      });
+  };
+
+  const applyFrame = (kind: LiveFrameKind, frame: Uint8Array, index?: number): void => {
+    recvChain = recvChain
+      .then(async () => {
+        const { header, body, deviceName } = await decrypt(frame, kind);
+        if (kind === LIVE_KIND_AWARENESS) {
+          deps.onAwareness?.({ device: header.sender.device, deviceName, update: body });
+          return;
+        }
+        const key = `${session}:${header.sender.device}`;
+        const last = seen.get(key) ?? -1;
+        if (header.counter <= last) return; // replayed
+        seen.set(key, header.counter);
+        page.applyUpdate(body);
+        noteEdit(header.sender.device);
+        if (Number.isInteger(index) && (index as number) > applied) applied = index as number;
+      })
+      .catch((error) => deps.log?.(`live_decrypt_failed:${String((error as Error).message ?? error)}`));
+  };
+
+  const onMessage = (data: Uint8Array): void => {
+    if (stopped) return;
+    let message;
+    try {
+      message = decodeLiveMessage(data);
+    } catch {
+      return;
+    }
+    switch (message.type) {
+      case LIVE_JOINED:
+        onJoined(message.header as unknown as JoinedHeader);
+        return;
+      case LIVE_UPDATE_OUT: {
+        const frame = message.body;
+        if (!frame) return;
+        const index = Number((message.header as { index?: unknown }).index);
+        const at = Number.isInteger(index) ? index : undefined;
+        if (joining) queuedRecv.push({ kind: LIVE_KIND_Y_UPDATE, frame, ...(at !== undefined ? { index: at } : {}) });
+        else applyFrame(LIVE_KIND_Y_UPDATE, frame, at);
+        return;
+      }
+      case LIVE_AWARENESS_OUT: {
+        const frame = message.body;
+        if (!frame) return;
+        if (joining) queuedRecv.push({ kind: LIVE_KIND_AWARENESS, frame });
+        else applyFrame(LIVE_KIND_AWARENESS, frame);
+        return;
+      }
+      case LIVE_PEER: {
+        const header = message.header as { device?: string; event?: "joined" | "left" };
+        if (header.device && header.event) deps.onPeer?.({ device: header.device, event: header.event });
+        return;
+      }
+      case LIVE_ENDED: {
+        const header = message.header as { seq?: number };
+        if (typeof header.seq === "number") deps.onEnded?.(header.seq);
+        return;
+      }
+      case LIVE_ERROR: {
+        const header = message.header as { id?: string; error?: string };
+        if (header.id === joinId && resolveStart) {
+          rejectStart?.(new Error(`live join failed: ${header.error ?? "unknown"}`));
+        } else {
+          deps.log?.(`live_error:${header.error ?? "unknown"}`);
+        }
+        return;
+      }
+      default:
+        return;
+    }
+  };
+
+  const sendJoin = () =>
+    sendBinary(
+      encodeLiveMessage(LIVE_JOIN, {
+        vault: vaultId,
+        fileId,
+        ...(session ? { sessionId: session } : {}),
+        id: joinId,
+      }),
+    );
+
+  unsubscribers.push(socket.onBinary(onMessage));
+  // A reconnect re-joins the same room so stored updates replay (L-W1-5).
+  unsubscribers.push(
+    socket.onOpen((reconnected) => {
+      if (reconnected && session && !stopped) sendJoin();
+    }),
+  );
+  const offLocal = page.onLocalUpdate(sendLocalUpdate);
+  unsubscribers.push(offLocal);
+
+  return {
+    lastApplied: () => applied,
+    sessionId: () => session,
+    async start() {
+      await deps.prepare?.();
+      sendJoin();
+      await started;
+    },
+    end(seq: number) {
+      if (stopped) return;
+      clearIdle();
+      if (session) sendBinary(encodeLiveMessage(LIVE_END, { vault: vaultId, sessionId: session, seq, id: joinId }));
+      stopped = true;
+      for (const off of unsubscribers) off();
+    },
+    async finish() {
+      if (stopped) return;
+      clearIdle();
+      await deps.flush?.();
+      const seq = (await deps.commit?.())?.seq ?? 0;
+      this.end(seq);
+    },
+    awareness(update: Uint8Array) {
+      sendAwareness(update);
+    },
+    async snapshot(upTo: number, state?: Uint8Array) {
+      if (stopped || !session || deps.readOnly) return;
+      const body = state ?? page.encodeState?.();
+      if (!body) return;
+      const frame = await buildFrame(LIVE_KIND_SNAPSHOT, nextCounter(), body);
+      sendBinary(encodeLiveMessage(LIVE_SNAPSHOT, { vault: vaultId, sessionId: session, upTo, id: joinId }, frame));
+    },
+    stop() {
+      stopped = true;
+      clearIdle();
+      for (const off of unsubscribers) off();
+      if (session) sendBinary(encodeLiveMessage(LIVE_LEAVE, { vault: vaultId, sessionId: session, id: joinId }));
+    },
+  };
+}

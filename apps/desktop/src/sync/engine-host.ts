@@ -80,6 +80,8 @@ export class SyncEngineHost {
   private readonly namesRefreshing = new Set<string>();
   /** §8.1 rule 4: one retry timer per binding, for any round that waits. */
   private readonly waits = new Map<string, ReturnType<typeof setTimeout>>();
+  /** L-W1-6: the page a live session holds per vault; rounds leave it alone. */
+  private readonly livePages = new Map<string, Set<string>>();
 
   constructor(private readonly deps: EngineHostDeps) {}
 
@@ -99,6 +101,29 @@ export class SyncEngineHost {
     }, delay);
     timer.unref?.();
     this.waits.set(binding.vaultId, timer);
+  }
+
+  /** H2: the last known role for a vault (undefined if not fetched yet). */
+  roleFor(vaultId: string): "owner" | "edit" | "read" | undefined {
+    return this.roles.get(vaultId);
+  }
+
+  /** L-W1-6: mark a page a live session holds for a vault (several pages per vault are allowed). */
+  addLivePage(vaultId: string, path: string): void {
+    let set = this.livePages.get(vaultId);
+    if (!set) {
+      set = new Set();
+      this.livePages.set(vaultId, set);
+    }
+    set.add(path);
+  }
+
+  /** L-W1-6: release one page; other live pages in the vault stay excluded. */
+  removeLivePage(vaultId: string, path: string): void {
+    const set = this.livePages.get(vaultId);
+    if (!set) return;
+    set.delete(path);
+    if (set.size === 0) this.livePages.delete(vaultId);
   }
 
   state(vaultId: string): HostState | undefined {
@@ -257,6 +282,7 @@ export class SyncEngineHost {
       epoch,
       author: this.deps.author,
       shouldStop: () => this.locks.get(binding.vaultId)?.stopped === "closed",
+      excludePaths: () => this.livePages.get(binding.vaultId) ?? new Set<string>(),
       onProgress: (done, total) => this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "syncing", progress: { done, total } }),
       ...(this.deps.now ? { now: this.deps.now } : {}),
     };

@@ -129,5 +129,8 @@
       "identity": null,
       "hardenedRuntime": false
     }
+  },
+  "dependencies": {
+    "yjs": "^13.6.33"
   }
 }

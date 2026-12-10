@@ -217,6 +217,9 @@ jobs:
     timeout-minutes: 20
     env:
       VITE_GUMPLY_WORKER: "1"
+      # Public OIDC client id of the browser app (Zitadel "User Agent" app, PKCE,
+      # no secret). Not a secret: it is visible in every browser that loads the app.
+      VITE_GUMPLY_CLIENT_ID: "403378715762950148"
     steps:
       - uses: actions/checkout@v7
 
