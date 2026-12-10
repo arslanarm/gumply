@@ -84,6 +84,13 @@ const NO_ARGS = new Set<SyncCommandName>([
 ]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** A failed sync command's log line: name, code and HTTP status (no secrets). */
+export function syncCommandFailureLog(command: string, error: unknown): string {
+  const code = typeof (error as { code?: unknown } | undefined)?.code === "string" ? (error as { code: string }).code : "failed";
+  const status = (error as { status?: unknown } | undefined)?.status;
+  return `sync_command_failed:${command}:${code}${typeof status === "number" ? `:${status}` : ""}`;
+}
+
 export function validateSyncCommand(name: unknown, args: unknown): { command: SyncCommandName; args: SyncCommandArgs } {
   if (typeof name !== "string") throw bad("command name must be a string");
   const SHARING: readonly string[] = ["sync.share.lookup", "sync.share.invite", "sync.invites.accept", "sync.invites.decline", "sync.members.list", "sync.members.revoke", "sync.members.setRole", "sync.members.remove", "sync.members.leave"];

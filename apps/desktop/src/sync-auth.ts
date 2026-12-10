@@ -393,6 +393,7 @@ export class SyncAuth {
   private signOutReason: string | undefined;
   private answeredDeferrals = 0;
   private renewalRequired = false;
+  private signInAttempt: { cancel: () => void } | null = null;
 
   constructor(options: SyncAuthOptions) {
     if (!options.issuer || !options.clientId) throw new Error("issuer and clientId are required");
@@ -415,8 +416,28 @@ export class SyncAuth {
     return this.discovery;
   }
 
-  /** Run the full Authorization Code + PKCE flow, persist the session, return the status. */
+  /**
+   * One sign-in at a time: a second click cancels the first attempt (closing
+   * its loopback) and starts a fresh browser flow. The superseded attempt
+   * resolves quietly with the current status, so its timeout can never show
+   * an error over a newer success.
+   */
   async signIn(): Promise<SyncStatus> {
+    this.signInAttempt?.cancel();
+    return this.signInAttempted();
+  }
+
+  private async signInAttempted(): Promise<SyncStatus> {
+    let cancelled = false;
+    let cancel!: () => void;
+    const superseded = new Promise<never>((_resolve, reject) => {
+      cancel = () => {
+        cancelled = true;
+        reject(new SyncAuthError("sign_in_superseded"));
+      };
+    });
+    const attempt = { cancel };
+    this.signInAttempt = attempt;
     this.log(`storage backend ${this.storageBackend?.() ?? "unknown"}`);
     try {
       const discovery = await this.endpoints();
@@ -436,7 +457,7 @@ export class SyncAuth {
         });
         await this.openExternal(authorizeUrl);
 
-        const callback = await withTimeout(loopback.waitForCallback(), this.callbackTimeoutMs);
+        const callback = await withTimeout(Promise.race([loopback.waitForCallback(), superseded]), this.callbackTimeoutMs);
         if (callback.iss !== undefined && callback.iss !== discovery.issuer) throw new SyncAuthError("issuer_mismatch");
         if (callback.error) throw new SyncAuthError("authorization_denied");
         if (!callback.code) throw new SyncAuthError("authorization_failed");
@@ -478,8 +499,15 @@ export class SyncAuth {
       }
     } catch (error) {
       const code = error instanceof SyncAuthError ? error.code : "sign_in_failed";
+      if (cancelled || code === "sign_in_superseded") {
+        // A newer click owns the UI now; log only, never surface a stale error.
+        this.log("sign_in_superseded");
+        return this.status();
+      }
       this.log(`sign_in_failed:${code}`);
       throw error instanceof SyncAuthError ? error : new SyncAuthError(code);
+    } finally {
+      if (this.signInAttempt === attempt) this.signInAttempt = null;
     }
   }
 

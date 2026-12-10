@@ -291,8 +291,8 @@ export class SyncSetup {
       accountPrivatePkcs8: toBase64(accountPrivatePkcs8),
     }));
     await this.getDeviceSession(true);
-    await this.establish(material);
-    await this.putDeviceWrapping(material);
+    await this.establish(material!);
+    await this.putDeviceWrapping(material!);
     material = await this.options.keys.update((latest) => ({ ...latest, setupConfirmed: true }));
   }
 
@@ -316,8 +316,19 @@ export class SyncSetup {
     };
   }
 
+  /** Log the failing setup step and rethrow (codes only, never secrets). */
+  private async step<T>(name: string, run: () => Promise<T>): Promise<T> {
+    try {
+      return await run();
+    } catch (error) {
+      const code = typeof (error as { code?: unknown })?.code === "string" ? (error as { code: string }).code : "failed";
+      this.log(`setup_failed:${name}:${code}`);
+      throw error;
+    }
+  }
+
   async setup(): Promise<SetupResult> {
-    const { accountId } = await this.signedIn();
+    const { accountId } = await this.step("me", () => this.signedIn());
     let material = await this.materialFor(accountId);
     if (this.pending && this.pending.accountId === accountId) {
       // Reopening the setup screen must not regenerate the words.
@@ -329,31 +340,49 @@ export class SyncSetup {
     if (!material) {
       // A fresh device only. An account public key already on the server means
       // this is the recovery/link flow, not first-device setup.
-      const existing = await this.client.getAccountPublic();
+      const existing = await this.step("account_public", () => this.client.getAccountPublic());
       if (existing.publicKey) throw new SyncRequestError(409, "needs_recovery");
       material = await this.createMaterial(accountId);
-      const device = await this.client.registerDevice(
-        material.deviceName,
-        material.devicePublicKey,
-        material.deviceAuthPublicKey,
-      );
+      const device = await this.step("register", () => this.client.registerDevice(
+        material!.deviceName,
+        material!.devicePublicKey,
+        material!.deviceAuthPublicKey,
+      ));
       material = { ...material, deviceId: device.id, deviceName: device.name, session: undefined };
-      await this.options.keys.save(material);
+      await this.step("save", () => this.options.keys.save(material!));
+    } else if (!material.accountPublicKey || !material.accountPrivatePkcs8) {
+      // "Add a device…" created device-only material. If the account has no
+      // public key yet, this is still first-device setup: keep the device id
+      // and add account keys. If it does, this is the recovery/link flow.
+      const existing = await this.step("account_public", () => this.client.getAccountPublic());
+      if (existing.publicKey) throw new SyncRequestError(409, "needs_recovery");
+      const account = await generateAccountKeyPair();
+      const accountPublicKey = toBase64(await exportAccountPublicKey(account));
+      const accountPrivatePkcs8 = toBase64(await exportAccountPrivateKey(account));
+      material = await this.step("save", () => this.options.keys.update((latest) => ({
+        ...latest,
+        accountPublicKey,
+        accountPrivatePkcs8,
+      })));
     }
 
     const accountKeys = this.requireAccountKeys(material);
-    await this.getDeviceSession(true);
-    const serverKey = await this.client.getAccountPublic();
-    if (!serverKey.publicKey) {
-      await this.client.putAccountPublic(accountKeys.publicKey);
-    } else if (serverKey.publicKey !== accountKeys.publicKey) {
-      throw new SyncRequestError(409, "account_key_mismatch");
-    }
+    await this.step("session", () => this.getDeviceSession(true));
+    const serverKey = await this.step("put_public", async () => {
+      const serverKey = await this.client.getAccountPublic();
+      if (!serverKey.publicKey) {
+        await this.client.putAccountPublic(accountKeys.publicKey);
+      } else if (serverKey.publicKey !== accountKeys.publicKey) {
+        throw new SyncRequestError(409, "account_key_mismatch");
+      }
+      return serverKey;
+    });
+    void serverKey;
 
-    await this.establish(material);
-    await this.putDeviceWrapping(material);
+    await this.step("establish", () => this.establish(material!));
+    await this.step("wrapping", () => this.putDeviceWrapping(material!));
 
-    const recovery = await this.client.getRecovery();
+    const recovery = await this.step("recovery", () => this.client.getRecovery());
     if (recovery.blob) {
       // A previous run already stored it (and so the words were confirmed).
       material = await this.options.keys.update((latest) => ({ ...latest, setupConfirmed: true }));
@@ -361,12 +390,12 @@ export class SyncSetup {
     }
 
     const binding: AccountBinding = { accountId, accountPublicKey: fromBase64(accountKeys.publicKey) };
-    const recoveryKey = await generateRecoveryKey(binding);
-    const wrapped = await wrapAccountPrivateKey(
+    const recoveryKey = await this.step("recovery", () => generateRecoveryKey(binding));
+    const wrapped = await this.step("recovery", () => wrapAccountPrivateKey(
       recoveryKey.aesKey,
       fromBase64(accountKeys.privatePkcs8),
       binding,
-    );
+    ));
     const indices = pickConfirmIndices();
     this.pending = { accountId, words: recoveryKey.words, indices, wrapped: toBase64(wrapped) };
     const recoveryView: SyncRecovery = { words: recoveryKey.words, confirmIndices: indices };

@@ -231,6 +231,7 @@ jobs:
       - name: Build the browser app
         run: |
           npm run build -w @gumply/core
+          npm run build -w @gumply/sync-crypto
           npm run build -w @gumply/web
 
       - name: Check the artifact

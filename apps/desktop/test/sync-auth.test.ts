@@ -17,6 +17,7 @@ import {
   type TokenStore,
 } from "../src/sync-auth.js";
 import { SafeStorageTokenStore, type SafeStorageLike } from "../src/sync-token-store.js";
+import { DESKTOP_CLIENT_ID, startTestIssuer } from "../e2e/support/oidc-issuer.js";
 
 const SESSION: StoredSession = {
   issuer: "https://auth.example",
@@ -617,5 +618,92 @@ describe("deferred refresh recovery (rc.4 report)", () => {
     h.advance(11 * 60 * 1000);
     await expect(auth.status()).resolves.toMatchObject({ signedIn: true, needsRenewal: true });
     expect(h.current()).not.toBeNull();
+  });
+});
+
+class LoginCookies {
+  private readonly jar = new Map<string, string>();
+  async fetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
+    const headers = new Headers(init.headers);
+    if (this.jar.size > 0) headers.set("cookie", [...this.jar].map(([k, v]) => `${k}=${v}`).join("; "));
+    const response = await fetch(input, { ...init, headers, redirect: "manual" });
+    for (const line of response.headers.getSetCookie()) {
+      const pair = line.split(";")[0] ?? "";
+      const eq = pair.indexOf("=");
+      if (eq > 0) this.jar.set(pair.slice(0, eq), pair.slice(eq + 1));
+    }
+    return response;
+  }
+}
+
+async function completeLogin(issuerUrl: string, authorizeUrl: string, account: string): Promise<URL> {
+  const cookies = new LoginCookies();
+  const origin = new URL(issuerUrl).origin;
+  let current = new URL(authorizeUrl);
+  for (let step = 0; step < 8; step += 1) {
+    const response = await cookies.fetch(current);
+    const location = response.headers.get("location");
+    if (!location) throw new Error(`interaction step ${step}: no redirect`);
+    const next = new URL(location, issuerUrl);
+    if (next.origin !== origin) return next;
+    const uid = next.pathname.match(/^\/interaction\/([^/]+)/)?.[1];
+    if (!uid) throw new Error(`unexpected ${next.pathname}`);
+    const page = await (await cookies.fetch(next)).text();
+    const prompt = page.includes('value="login"') ? "login" : "consent";
+    const body = prompt === "login" ? `prompt=login&login=${encodeURIComponent(account)}` : "prompt=consent";
+    const submitted = await cookies.fetch(next, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body,
+    });
+    const redirect = submitted.headers.get("location");
+    if (!redirect) throw new Error(`${prompt} gave no redirect`);
+    current = new URL(redirect, issuerUrl);
+  }
+  throw new Error("too many interaction steps");
+}
+
+describe("overlapping sign-ins", () => {
+  it("a second click cancels the first; its superseded result is not an error", async () => {
+    const issuer = await startTestIssuer();
+    try {
+      let current: StoredSession | null = null;
+      const store: TokenStore = {
+        load: async () => current,
+        save: async (next) => { current = next; },
+        clear: async () => { current = null; },
+      };
+      const urls: string[] = [];
+      const logs: string[] = [];
+      const auth = new SyncAuth({
+        issuer: issuer.issuer,
+        clientId: DESKTOP_CLIENT_ID,
+        openExternal: async (url) => { urls.push(url); },
+        store,
+        log: (code) => logs.push(code),
+        callbackTimeoutMs: 20_000,
+      });
+      const first = auth.signIn();
+      await expect.poll(() => urls.length, { timeout: 10_000 }).toBe(1);
+      const second = auth.signIn();
+      await expect.poll(() => urls.length, { timeout: 10_000 }).toBe(2);
+
+      const redirect2 = new URL(urls[1]!).searchParams.get("redirect_uri")!;
+      const redirect1 = new URL(urls[0]!).searchParams.get("redirect_uri")!;
+      expect(redirect1).not.toBe(redirect2);
+      // The first loopback is closed by the cancellation.
+      await expect(fetch(redirect1)).rejects.toBeTruthy();
+
+      const callback = await completeLogin(issuer.issuer, urls[1]!, "account-ada");
+      await fetch(callback);
+      await expect(second).resolves.toMatchObject({ signedIn: true, accountId: "account-ada" });
+      // The superseded attempt settles quietly; it never shows an error.
+      await expect(first).resolves.toBeDefined();
+      expect(logs).toContain("sign_in_superseded");
+      expect(logs.some((line) => line.startsWith("sign_in_failed"))).toBe(false);
+      expect(current).not.toBeNull();
+    } finally {
+      await issuer.close();
+    }
   });
 });
