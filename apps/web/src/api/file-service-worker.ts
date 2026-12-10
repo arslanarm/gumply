@@ -11,6 +11,9 @@
  */
 
 export const FILE_SW_URL = "/gumply-file-worker.js";
+
+/** Thrown when the user cancels a streamed download. */
+export class ExportCancelledError extends Error {}
 const CONTROL_TIMEOUT_MS = 4_000;
 
 export type EngineFetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -32,6 +35,87 @@ interface FileReply {
 
 let listening = false;
 let refusing = false;
+/** True when a download can stream through the Service Worker (no Blob in memory). */
+export function canStreamExportDownload(): boolean {
+  return typeof navigator !== "undefined" && "serviceWorker" in navigator && Boolean(navigator.serviceWorker.controller);
+}
+
+/**
+ * Stream a generated file to the browser's download through the SW. The SW
+ * answers `/__gumply-export/<id>` with a ReadableStream fed over this port and
+ * `Content-Disposition: attachment`, so a large vault is never held whole.
+ */
+export async function streamExportDownload(name: string, produce: (write: (chunk: Uint8Array) => Promise<void>) => Promise<void>): Promise<void> {
+  const container = navigator.serviceWorker;
+  const controller = container.controller;
+  if (!controller) throw new Error("No file Service Worker");
+  const id = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  // Register the port with the SW *before* the download navigation: a download
+  // request may have no clientId for the SW to look up.
+  const channel = new MessageChannel();
+  const port = channel.port1;
+  const ready = new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("The file Service Worker did not accept the export stream")), 15_000);
+    port.onmessage = (message: MessageEvent) => {
+      if ((message.data as { ready?: boolean } | undefined)?.ready) {
+        clearTimeout(timer);
+        resolve();
+      }
+    };
+  });
+  controller.postMessage({ type: "gumply-export-register", id }, [channel.port2]);
+  await ready;
+
+  let credits = 0;
+  let cancelled = false;
+  let wake: (() => void) | null = null;
+  const wakeWaiter = () => {
+    const waiter = wake;
+    wake = null;
+    waiter?.();
+  };
+  port.onmessage = (message: MessageEvent) => {
+    const data = message.data as { pull?: boolean; cancelled?: boolean } | undefined;
+    if (data?.pull) {
+      credits += 1;
+      wakeWaiter();
+    } else if (data?.cancelled) {
+      cancelled = true;
+      wakeWaiter();
+    }
+  };
+
+  const nextCredit = async (): Promise<void> => {
+    while (credits === 0) {
+      if (cancelled) throw new ExportCancelledError("Export cancelled");
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+      });
+    }
+    if (cancelled) throw new ExportCancelledError("Export cancelled");
+    credits -= 1;
+  };
+
+  // A top-level navigation is always intercepted by the controlling SW; an
+  // anchor download can bypass it. The attachment header makes it download and
+  // keeps this page in place.
+  window.location.assign(`/__gumply-export/${id}?name=${encodeURIComponent(name)}`);
+  try {
+    await produce(async (chunk) => {
+      await nextCredit();
+      const copy = chunk.slice().buffer;
+      port.postMessage({ chunk: copy }, [copy]);
+    });
+    if (cancelled) throw new ExportCancelledError("Export cancelled");
+    port.postMessage({ done: true });
+  } catch (error) {
+    if (cancelled) throw new ExportCancelledError("Export cancelled");
+    port.postMessage({ error: String(error) });
+    throw error;
+  } finally {
+    port.close();
+  }
+}
 
 function listenForFileRequests(fetchImpl: EngineFetch): void {
   if (listening) return;

@@ -2,6 +2,25 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## 1.1.0-rc.4: sharing a synced vault with another person (2026-12-10)
+
+The fourth test version of Gumply 1.1.
+
+**New**
+- **Share a synced vault (Gumply Sync, invited testers only).** In **Settings → Sync…**, the vault you have open has a **Share** section: enter the other person's email and choose whether they can edit or only read. Both of you then see the same six words: read them to each other over a call or in person, and only if they match does the other person accept. Nobody, the server included, can slip a different key in between. After accepting, they choose a folder for the vault on their computer, and from then on changes go both ways.
+  - Invitations show in the Sync dialog whenever you're signed in.
+  - The owner sees everyone in the vault, can change someone's role, remove them, or take back an invitation that hasn't been accepted. Anyone else can leave.
+  - Someone who can only read never uploads anything. If they change a page anyway, it stays on their computer and is listed under **Not synced**.
+  - If you're removed or leave, sync stops for that vault and its keys are deleted from this computer. The files in your folder stay exactly as they are.
+  - Removing someone stops them from getting anything more from the server straight away. Full protection for changes made after that comes with a later update, and the app says so when you remove someone.
+
+**Updating**
+- Test versions are offered only to test-version installs. Your notes and settings don't change.
+- Sharing needs the matching Gumply Sync server update.
+
+**Quality**
+- Typecheck clean; 3,915 unit tests and 69 desktop tests pass, and all 1,331 end-to-end tests pass.
+
 ## 1.1.0-rc.3: a vault rail, Linux keyring fixes for Gumply Sync (2026-12-10)
 
 The third test version of Gumply 1.1.

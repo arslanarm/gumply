@@ -33,7 +33,7 @@ export function fixtureFiles(count: number): Array<{ path: string; text: string 
   return entries;
 }
 
-export type FixtureKind = "small" | "realistic" | "media";
+export type FixtureKind = "small" | "realistic" | "media" | "large";
 
 /** Deterministic PRNG (mulberry32), so the B2 vault is the same every run. */
 function mulberry32(seed: number): () => number {
@@ -125,4 +125,17 @@ export function mediaFixtureFiles(_count = 1): Array<{ path: string; text: strin
       text: "# Итоги года\n\nГлубоко вложенная страница.\n",
     },
   ];
+}
+
+
+/** B5-3: a moderately large invented vault (default 12 files x 5 MiB = 60 MB). */
+export function largeFixtureFiles(count = 12, sizeBytes = 5 * 1024 * 1024): Array<{ path: string; text: string }> {
+  const paragraph = "Large invented note for the export memory test. ".repeat(100);
+  const files: Array<{ path: string; text: string }> = [];
+  for (let index = 1; index <= count; index += 1) {
+    let text = `# Large ${index}\n\n`;
+    while (text.length < sizeBytes) text += paragraph + "\n\n";
+    files.push({ path: `${ROOT}/Large ${index}.md`, text });
+  }
+  return files;
 }
