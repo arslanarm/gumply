@@ -204,3 +204,37 @@ describe("carried attrs never come from HTML (must 2)", () => {
     expect(out).toContain("| H |");
   });
 });
+
+describe("IME composition (L-E1 regression: image-blocks-format)", () => {
+  function firstParagraph(editor: ReturnType<typeof makeEditor>) {
+    let found: import("@tiptap/pm/model").Node | null = null;
+    let at = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (!found && node.type.name === "paragraph" && node.textContent.startsWith("First")) {
+        found = node;
+        at = pos;
+      }
+      return !found;
+    });
+    if (!found) throw new Error("no paragraph");
+    return { node: found as import("@tiptap/pm/model").Node, pos: at };
+  }
+
+  it("does not add an attribute step on a composition transaction, then clears on the next edit", () => {
+    const editor = makeEditor("First __bold__ block.\n\nSecond block.");
+    const before = firstParagraph(editor);
+    expect(typeof before.node.attrs.blockSource).toBe("string");
+
+    // A composition transaction carries the `composition` meta; the carry plugin must not add a
+    // step during it (an extra step aborts the image block's cancelled-composition handling).
+    const pos = before.pos + before.node.content.size;
+    editor.view.dispatch(editor.state.tr.insertText("x", pos).setMeta("composition", 1));
+    const during = firstParagraph(editor);
+    expect(typeof during.node.attrs.blockSource).toBe("string");
+
+    // A normal edit clears the now-stale source in the same dispatch, as before.
+    const nextPos = during.pos + during.node.content.size;
+    editor.view.dispatch(editor.state.tr.insertText("y", nextPos));
+    expect(firstParagraph(editor).node.attrs.blockSource).toBeNull();
+  });
+});

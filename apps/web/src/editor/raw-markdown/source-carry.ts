@@ -38,6 +38,11 @@ export const MarkdownSourceCarry = Extension.create({
         key: new PluginKey("markdownSourceCarry"),
         appendTransaction(transactions: readonly Transaction[], _oldState: EditorState, newState: EditorState) {
           if (!transactions.some((tr) => tr.docChanged)) return null;
+          // Never add a step during an IME composition: ProseMirror applies the composed text
+          // through its own transactions, and an extra attribute step can abort the composition
+          // (the image-block cancel path then deletes the wrong range). Stale sources stay ignored
+          // by `keptBlockSource` until the next non-composition transaction clears them.
+          if (transactions.some((tr) => tr.getMeta("composition"))) return null;
           // S2: attribute clears are bookkeeping, not user edits; keep them out of undo.
           const tr = newState.tr.setMeta("addToHistory", false);
           const blocks = clearStaleBlockSources(transactions, tr);
