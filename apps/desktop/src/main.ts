@@ -878,6 +878,17 @@ function startSyncHost(publish: (state: SyncEvent) => void): void {
     const material = await setup.keys.load();
     if (!material) return;
     const account = material.accountPublicKey && material.accountPrivatePkcs8 ? await setup.accountKeyPair().catch(() => undefined) : undefined;
+    // H1: repair any self-wrappings a failed accept left behind, at startup.
+    if (!shareController && account) {
+      shareController = new ShareController({
+        keys: setup.keys,
+        account,
+        accountId: material.accountId,
+        remote: () => createHttpRemote(setup.linkConnection()),
+        syncDir: join(app.getPath("userData"), "sync"),
+      });
+      await shareController.repairPending().catch((error: unknown) => logLine(`sync-share: ${errorTag(error)}`));
+    }
     const host = createEngineHost({
       setup,
       keys: setup.keys,

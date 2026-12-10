@@ -309,10 +309,23 @@ describe("H1 sharing in the main process", () => {
     // The server still holds the owner's wrapping until the repair runs.
     const before = (await w.remoteB.getWrapping!(w.vaultId, 1))!;
     expect(Buffer.compare(Buffer.from(before.slice(1, 33)), Buffer.from(w.pubA))).toBe(0);
-    await w.controllerB.list(); // repairs pending self-wrappings
+    // A fresh controller = the next start; list() repairs, idempotently.
+    const restarted = new ShareController({
+      keys: w.keysB.store,
+      account: w.pairB,
+      accountId: ACCOUNT_B,
+      remote: () => w.remoteB,
+      syncDir: join(w.dir, "B", "appdata"),
+    });
+    await restarted.list();
     const after = (await w.remoteB.getWrapping!(w.vaultId, 1))!;
     expect(Buffer.compare(Buffer.from(after.slice(1, 33)), Buffer.from(w.pubB))).toBe(0);
-    const key = await unwrapVaultKey({ wrapped: after, recipient: w.pairB, trustedSenderPublicKey: w.pubB, vaultId: w.vaultId, epoch: 1 });
+    await restarted.list();
+    const again = (await w.remoteB.getWrapping!(w.vaultId, 1))!;
+    expect(Buffer.compare(Buffer.from(again.slice(1, 33)), Buffer.from(w.pubB))).toBe(0);
+    const pending = await readFile(join(w.dir, "B", "appdata", "pending-share.json"), "utf8").catch(() => "[]");
+    expect(JSON.parse(pending)).toEqual([]);
+    const key = await unwrapVaultKey({ wrapped: again, recipient: w.pairB, trustedSenderPublicKey: w.pubB, vaultId: w.vaultId, epoch: 1 });
     expect(Buffer.from(key).equals(Buffer.from(w.vaultKey))).toBe(true);
   });
 
