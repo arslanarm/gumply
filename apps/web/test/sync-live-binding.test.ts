@@ -430,12 +430,18 @@ describe("L-U1 presence and carets", () => {
     try {
       await settle();
       expect(seen.flat()).toHaveLength(0);
-      listener!({ event: "peer", peer: "joined", device: "d1", deviceName: "Laptop" });
-      listener!({ event: "peer", peer: "joined", device: "d2", deviceName: "Desktop" });
+      // Membership comes from peer (device id only) …
+      listener!({ event: "peer", peer: "joined", device: "d1" });
+      expect(seen.at(-1)).toEqual([{ id: "d1", name: "" }]);
+      // … and the name only from the decrypted awareness event.
+      listener!({ event: "awareness", device: "d1", deviceName: "Laptop" });
+      expect(seen.at(-1)).toEqual([{ id: "d1", name: "Laptop" }]);
+      listener!({ event: "peer", peer: "joined", device: "d2" });
+      listener!({ event: "awareness", device: "d2", deviceName: "Desktop" });
       expect(seen.at(-1)).toEqual([{ id: "d1", name: "Laptop" }, { id: "d2", name: "Desktop" }]);
       listener!({ event: "peer", device: "ghost", deviceName: "Ghost" });
       expect(seen.at(-1)).toEqual([{ id: "d1", name: "Laptop" }, { id: "d2", name: "Desktop" }]);
-      listener!({ event: "peer", peer: "left", device: "d1", deviceName: "Laptop" });
+      listener!({ event: "peer", peer: "left", device: "d1" });
       expect(seen.at(-1)).toEqual([{ id: "d2", name: "Desktop" }]);
       listener!({ event: "ended" });
       expect(seen.at(-1)).toEqual([]);
@@ -499,5 +505,28 @@ describe("L-U1 presence and carets", () => {
     expect(after?.style.borderColor).toBe(colour);
     a.editor.destroy();
     b.editor.destroy();
+  });
+});
+
+describe("L-U1 production bridge peer shape", () => {
+  it("reads peerEvent joined/left from the kind:live channel", async () => {
+    setupDom();
+    let emit: ((state: unknown) => void) | null = null;
+    (window as unknown as { gumplySync: unknown }).gumplySync = {
+      onState: (callback: (state: unknown) => void) => { emit = callback; return () => { emit = null; }; },
+      command: async () => ({ ok: true, result: { sessionId: "s", role: "seed" } }),
+    };
+    const { windowLiveBridge } = await import("../src/editor/live/live-extension.js");
+    const bridge = windowLiveBridge();
+    expect(bridge).not.toBeNull();
+    const events: LiveEvent[] = [];
+    bridge!.subscribe("s", "page.md", (event) => events.push(event));
+    emit!({ kind: "live", sessionId: "s", event: "peer", device: "d1", peerEvent: "joined" });
+    emit!({ kind: "live", sessionId: "s", event: "peer", device: "d1", peerEvent: "left" });
+    expect(events).toEqual([
+      expect.objectContaining({ event: "peer", peer: "joined", device: "d1" }),
+      expect.objectContaining({ event: "peer", peer: "left", device: "d1" }),
+    ]);
+    delete (window as unknown as { gumplySync?: unknown }).gumplySync;
   });
 });

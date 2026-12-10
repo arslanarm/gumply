@@ -99,7 +99,7 @@ export function windowLiveBridge(): LiveBridge | null {
     subscribe(sessionId, path, listener) {
       return bridge.onState((next: SyncEvent) => {
         if (!next || typeof next !== "object") return;
-        const event = next as { kind?: string; sessionId?: unknown; filePath?: unknown; path?: unknown; event?: unknown; peer?: unknown; subevent?: unknown; state?: unknown; update?: unknown; awareness?: unknown; device?: unknown; deviceName?: unknown; seq?: unknown; code?: unknown; reason?: unknown };
+        const event = next as { kind?: string; sessionId?: unknown; filePath?: unknown; path?: unknown; event?: unknown; peer?: unknown; peerEvent?: unknown; subevent?: unknown; state?: unknown; update?: unknown; awareness?: unknown; device?: unknown; deviceName?: unknown; seq?: unknown; code?: unknown; reason?: unknown };
         if (event.kind !== "live" || typeof event.event !== "string") return;
         const sameSession = event.sessionId === sessionId;
         const samePath = event.filePath === path || event.path === path;
@@ -110,7 +110,7 @@ export function windowLiveBridge(): LiveBridge | null {
           peer = name === "peer.joined" ? "joined" : "left";
           name = "peer";
         } else if (name === "peer") {
-          const sub = event.peer ?? event.subevent ?? event.state;
+          const sub = event.peerEvent ?? event.peer ?? event.subevent ?? event.state;
           peer = sub === "joined" || sub === "left" ? sub : undefined;
         }
         listener({
@@ -269,7 +269,14 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           // vector, or the joined delta would skip our unsent local structs.
           return;
         }
-        if (event.event === "awareness" && event.awareness) {
+        if (event.event === "awareness") {
+          // The decrypted deviceName is the authoritative presence label.
+          if (event.device && event.deviceName) {
+            const current = peers.get(event.device);
+            peers.set(event.device, { id: event.device, name: event.deviceName });
+            if (!current || current.name !== event.deviceName) emitPresence();
+          }
+          if (!event.awareness) return;
           const bytes = base64Bytes(event.awareness);
           if (!awareness) {
             // No binding yet: there is nothing to apply this to.
@@ -286,7 +293,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           if (event.peer !== "joined" && event.peer !== "left") return;
           const id = event.device ?? event.deviceName ?? "peer";
           if (event.peer === "left") peers.delete(id);
-          else peers.set(id, { id, name: event.deviceName ?? id });
+          else peers.set(id, { id, name: event.deviceName ?? "" });
           emitPresence();
           return;
         }
