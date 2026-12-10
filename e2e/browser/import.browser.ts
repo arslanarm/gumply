@@ -155,7 +155,7 @@ test.describe('B6: import', () => {
           const write = (writable as { write: (chunk: unknown) => Promise<void> }).write.bind(writable);
           (writable as { write: (chunk: unknown) => Promise<void> }).write = async (chunk: unknown) => {
             writes += 1;
-            if (writes === 3) throw Object.assign(new Error("quota"), { name: "QuotaExceededError" });
+            if (writes === 2) throw Object.assign(new Error("quota"), { name: "QuotaExceededError" });
             return write(chunk);
           };
           return writable;
