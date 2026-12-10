@@ -288,7 +288,9 @@ export function clearSyncOpen(): void {
 const env = (import.meta as unknown as { env?: Record<string, string | boolean | undefined> }).env;
 // e2e only (`?engine-test-api=1`): diagnostics on `globalThis`. They grant
 // nothing the app doesn't already have, but must not ship exposed.
-const testApi = (env?.DEV === true || env?.DEV === "true" || env?.MODE === "test") && urlParams().get("engine-test-api") === "1";
+const testApi =
+  env?.VITE_GUMPLY_E2E === "1" ||
+  ((env?.DEV === true || env?.DEV === "true" || env?.MODE === "test") && urlParams().get("engine-test-api") === "1");
 const singleton = new WorkerTransport({
   enabled: env?.VITE_GUMPLY_WORKER === "1",
   // A thunk: evaluated when the Worker is created, after the first-visit choice.

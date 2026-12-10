@@ -86,6 +86,7 @@ export class BrowserSyncService {
   }
 
   async start(): Promise<void> {
+    this.closed = false;
     if (this.config.sharedComputer) {
       this.publishAccount({ phase: "signed-out" });
       return;
@@ -341,6 +342,14 @@ export class BrowserSyncService {
       case "sync.retry":
         await this.runRound();
         return this.accountState();
+      case "sync.authChanged": {
+        // B8 sign-in/setup can happen after this Worker booted.
+        if (this.timer) clearInterval(this.timer);
+        this.timer = null;
+        this.binding = null;
+        await this.start();
+        return this.accountState();
+      }
       case "sync.focus":
         if (this.visible) await this.runRound();
         return this.accountState();

@@ -64,6 +64,7 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
       const next = await device.status();
       setStatus(next);
       if (next.state === "ready") {
+        await workerCommand("sync.authChanged").catch(() => undefined);
         setDevices(await device.devices());
         setServerVaults((await workerCommand("sync.vault.list").catch(() => [])) as typeof serverVaults);
       } else {
@@ -294,6 +295,38 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
             <p className="mcp-note" data-testid="browser-account-device">
               {t("browserAccount.thisDevice", { name: status.deviceName ?? "Browser" })}
             </p>
+            {serverVaults.length > 0 ? (
+              <>
+                <p className="settings-section-title" data-testid="browser-account-server-vaults">
+                  {t("browserAccount.serverVaults")}
+                </p>
+                <ul className="settings-list">
+                  {serverVaults.map((vault) => (
+                    <li key={vault.vaultId} className="settings-list-row" data-testid={`browser-account-server-${vault.vaultId}`}>
+                      <span>
+                        {vault.deviceName ?? vault.vaultId}
+                        {vault.fileCount !== undefined ? ` · ${vault.fileCount}` : ""}
+                      </span>
+                      <button
+                        type="button"
+                        className="settings-link"
+                        data-testid={`browser-account-open-${vault.vaultId}`}
+                        disabled={busy || !vault.readable}
+                        onClick={() => {
+                          const created = createVault(vault.deviceName ? `${vault.deviceName} (browser)` : "Synced vault");
+                          setActiveVault(created.id);
+                          setSyncOpen(vault.vaultId);
+                          window.location.assign("/");
+                        }}
+                      >
+                        {t("browserAccount.openVault")}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <p className="mcp-note">{t("browserAccount.syncedWhileOpen")}</p>
+              </>
+            ) : null}
             <p className="settings-section-title">{t("settings.sync.devices.title")}</p>
             <ul className="settings-list" data-testid="browser-account-devices">
               {devices.map((entry) => (

@@ -9,6 +9,7 @@ import {
   unwrapAccountPrivateKey,
   type AccountKeyPair,
 } from "@gumply/sync-crypto";
+import "@gumply/sync-engine"; // Node platform install (test-side desktop A)
 import { SyncApiClient } from "@gumply/sync-engine/client";
 import { createHttpRemote } from "@gumply/sync-engine/remote";
 import { startFirstDevice, type Binding } from "@gumply/sync-engine/onboarding";
@@ -155,6 +156,21 @@ async function createDesktopA(browser: { deviceId: string; session: string }, wo
 
 async function openServerVault(page: Page, vaultId: string): Promise<void> {
   await page.getByTestId("browser-account-close").click();
+  // The Worker may still be restarting its sync service; wait until it lists
+  // the vault, then reopen the dialog so the UI renders it.
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    const listed = await page.evaluate(async (id) => {
+      try {
+        const facts = (await (globalThis as { __gumplySyncCommand?: (name: string) => Promise<unknown> }).__gumplySyncCommand!("sync.vault.list")) as Array<{ vaultId: string }>;
+        return facts.some((fact) => fact.vaultId === id);
+      } catch {
+        return false;
+      }
+    }, vaultId);
+    if (listed) break;
+    await page.waitForTimeout(500);
+  }
   await page.getByTestId("settings-button").click();
   await page.getByTestId("settings-account").click();
   await page.getByTestId(`browser-account-open-${vaultId}`).click({ timeout: 20_000 });
