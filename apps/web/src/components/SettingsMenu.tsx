@@ -81,8 +81,9 @@ export function SettingsMenu({
   const [exportWarning, setExportWarning] = useState(false);
   const zipInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
-  const [importState, setImportState] = useState<"idle" | "working" | "done" | "quota" | "failed">("idle");
+  const [importState, setImportState] = useState<"idle" | "working" | "done" | "quota" | "failed" | "cleanup">("idle");
   const [importTooLarge, setImportTooLarge] = useState(0);
+  const [importSkipped, setImportSkipped] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
   const firstRef = useRef<HTMLSelectElement>(null);
   // A popover, not a modal: focus moves in on open and back to the Settings
@@ -351,16 +352,23 @@ export function SettingsMenu({
     }
   };
 
-  const runImport = async (run: () => Promise<{ result: { tooLarge: string[] } }>) => {
+  const runImport = async (run: () => Promise<{ result: { tooLarge: string[]; refused: string[] } }>) => {
     setImportState("working");
     try {
       const outcome = await run();
       setImportTooLarge(outcome.result.tooLarge.length);
+      setImportSkipped(outcome.result.refused.length);
       setImportState("done");
       // The imported vault is now active: boot the app on it.
       setTimeout(() => location.reload(), 300);
     } catch (error) {
-      setImportState(error instanceof ImportError && error.code === "quota" ? "quota" : "failed");
+      setImportState(
+        error instanceof ImportError && error.code === "quota"
+          ? "quota"
+          : error instanceof ImportError && error.code === "cleanup"
+            ? "cleanup"
+            : "failed",
+      );
     }
   };
 
@@ -405,9 +413,11 @@ export function SettingsMenu({
         <p className="settings-hint" data-testid="import-status">
           {t("browser.importDone")}
           {importTooLarge > 0 ? ` ${t("browser.importTooLarge", { count: importTooLarge })}` : ""}
+          {importSkipped > 0 ? ` ${t("browser.importSkipped", { count: importSkipped })}` : ""}
         </p>
       ) : null}
       {importState === "quota" ? <p className="settings-hint" data-testid="import-status">{t("browser.importQuota")}</p> : null}
+      {importState === "cleanup" ? <p className="settings-hint" data-testid="import-status">{t("browser.importCleanupFailed")}</p> : null}
       {importState === "failed" ? <p className="settings-hint" data-testid="import-status">{t("browser.importFailed")}</p> : null}
     </div>
   ) : null;

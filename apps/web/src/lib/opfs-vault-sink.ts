@@ -41,6 +41,7 @@ export async function createOpfsVaultSink(vaultId: string): Promise<VaultSink> {
   // Writables still open: a quota failure must close/abort them before the
   // directory can be removed, or the half-made vault stays behind.
   const openWritables = new Set<OpfsWritable>();
+  let aborting = false;
 
   const directoryFor = async (relative: string): Promise<OpfsDirectory> => {
     const parts = relative.split("/").filter(Boolean);
@@ -68,6 +69,10 @@ export async function createOpfsVaultSink(vaultId: string): Promise<VaultSink> {
       const name = relative.slice(relative.lastIndexOf("/") + 1);
       const handle = await dir.getFileHandle(name, { create: true });
       const writable = await handle.createWritable();
+      if (aborting) {
+        await writable.abort?.().catch(() => undefined);
+        throw new Error("Import aborted");
+      }
       openWritables.add(writable);
       return {
         write: (chunk) => writable.write(chunk),
@@ -82,6 +87,7 @@ export async function createOpfsVaultSink(vaultId: string): Promise<VaultSink> {
       await writeFile(TOO_LARGE_PATH, new TextEncoder().encode(JSON.stringify({ files: [...tooLarge].sort() }, null, 2)));
     },
     async abort(): Promise<void> {
+      aborting = true;
       for (const writable of [...openWritables]) {
         openWritables.delete(writable);
         await writable.abort?.().catch(() => undefined);

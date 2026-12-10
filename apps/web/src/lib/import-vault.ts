@@ -15,7 +15,7 @@ export interface ImportOutcome {
 export class ImportError extends Error {
   constructor(
     message: string,
-    readonly code: "quota" | "unsupported" | "failed",
+    readonly code: "quota" | "unsupported" | "failed" | "cleanup",
   ) {
     super(message);
   }
@@ -75,7 +75,7 @@ async function importIntoNewVault(name: string, run: (sink: Awaited<ReturnType<t
     try {
       await sink.abort();
     } catch {
-      throw new ImportError("Import failed and the partly created vault could not be removed.", "failed");
+      throw new ImportError("Import failed and part of it may remain in browser storage.", "cleanup");
     }
     throw mapError(error);
   }

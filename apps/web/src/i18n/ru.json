@@ -35,6 +35,11 @@
     "importTooLarge_few": "{{count}} файла слишком велики для синхронизации.",
     "importTooLarge_many": "{{count}} файлов слишком велики для синхронизации.",
     "importTooLarge_other": "{{count}} файла слишком велики для синхронизации.",
+    "importSkipped_one": "{{count}} файл пропущен.",
+    "importSkipped_few": "{{count}} файла пропущены.",
+    "importSkipped_many": "{{count}} файлов пропущены.",
+    "importSkipped_other": "{{count}} файла пропущены.",
+    "importCleanupFailed": "Импорт не удался, и часть данных может остаться в хранилище браузера.",
     "importQuota": "Не хватает места в браузере; ничего не импортировано.",
     "importFailed": "Не удалось выполнить импорт; ничего не импортировано.",
     "reminderDismiss": "Скрыть"

@@ -196,10 +196,37 @@ describe("B6-5: memory stays bounded inside one large entry", () => {
   });
 });
 
+describe("B6-5b: the deflate path is bounded too", () => {
+  it("keeps pending decompressed bytes small for a level-6 entry", async () => {
+    const size = 20 * 1024 * 1024;
+    const payload = new Uint8Array(size);
+    for (let index = 0; index < size; index += 1) payload[index] = (index * 31 + (index >> 8)) % 251;
+    const zip = zipSync({ "big.bin": payload }); // default compression (level 6)
+    let peak = 0;
+    const sink: VaultSink = {
+      open: async () => ({
+        write: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        },
+        close: async () => undefined,
+      }),
+      markTooLarge: async () => undefined,
+      abort: async () => undefined,
+    };
+    async function* source(): AsyncGenerator<Uint8Array> {
+      // A smaller input chunk bounds the decompressed expansion per push.
+      for (let at = 0; at < zip.length; at += 8 * 1024) yield zip.subarray(at, Math.min(at + 8 * 1024, zip.length));
+    }
+    await importZip(source(), sink, { onPending: (pending) => (peak = Math.max(peak, pending)) });
+    expect(peak).toBeLessThanOrEqual(2 * 1024 * 1024);
+  });
+});
+
 describe("B6-6: .gumply-tmp entries are refused", () => {
   it("skips them and lists them in refused", async () => {
     expect(isReservedImportPath(".gumply-tmp/x.md")).toBe(true);
     expect(isReservedImportPath(".gumply-tmp")).toBe(true);
+    expect(isReservedImportPath(".GUMPLY-TMP/x.md")).toBe(true); // case-insensitive
     expect(isReservedImportPath(".gumply/types.json")).toBe(false);
     const sink = new MemorySink();
     const result = await importZip(chunked(zipOf({ ".gumply-tmp/evil.md": "x", "A.md": "a" })), sink);

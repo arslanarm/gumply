@@ -41,7 +41,8 @@ const RESERVED_TEMP_PREFIX = ".gumply-tmp";
 
 /** True for the engine's temp folder, which `recoverTemps` owns. */
 export function isReservedImportPath(path: string): boolean {
-  return path === RESERVED_TEMP_PREFIX || path.startsWith(`${RESERVED_TEMP_PREFIX}/`);
+  const lower = path.toLowerCase();
+  return lower === RESERVED_TEMP_PREFIX || lower.startsWith(`${RESERVED_TEMP_PREFIX}/`);
 }
 
 /** A vault-relative path, or null when the entry is unsafe (zip-slip). */
@@ -78,13 +79,14 @@ export function resolveImportPath(path: string, takenLower: Set<string>): string
 export async function importZip(
   source: AsyncIterable<Uint8Array>,
   sink: VaultSink,
-  options: { maxBytes?: number } = {},
+  options: { maxBytes?: number; onPending?: (bytes: number) => void } = {},
 ): Promise<ImportResult> {
   const maxBytes = options.maxBytes ?? MAX_SYNC_BYTES;
   const takenLower = new Set<string>();
   const tooLarge: string[] = [];
   const refused: string[] = [];
   const chains: Array<Promise<void>> = [];
+  const allChains = new Set<Promise<void>>();
   let failure: unknown = null;
   // The file currently being inflated; draining it after every input chunk
   // keeps memory bounded even for one huge entry.
@@ -115,6 +117,7 @@ export async function importZip(
     const writer = sink.open(path);
     let chain: Promise<void> = Promise.resolve();
     let size = 0;
+    let pending = 0;
     activePromise = chain;
     file.ondata = (error, chunk, final) => {
       if (error) {
@@ -123,7 +126,13 @@ export async function importZip(
       }
       if (chunk.length > 0) {
         size += chunk.length;
-        chain = chain.then(async () => (await writer).write(chunk));
+        pending += chunk.length;
+        options.onPending?.(pending);
+        chain = chain.then(async () => {
+          await (await writer).write(chunk);
+          pending -= chunk.length;
+          options.onPending?.(pending);
+        });
         activePromise = chain;
       }
       if (final) {
@@ -136,6 +145,8 @@ export async function importZip(
         });
         activePromise = chain;
         chains.push(chain);
+        allChains.add(chain);
+        chain.then(() => allChains.delete(chain), () => allChains.delete(chain));
         activePromise = null;
       }
     };
@@ -158,6 +169,10 @@ export async function importZip(
     await Promise.all([...chains.splice(0), ...(lastActive ? [lastActive] : [])]);
     if (failure) throw failure;
   } catch (error) {
+    // Let any writer that is still opening finish, so abort can close it and
+    // remove the directory instead of racing a locked file.
+    const active = activeNow();
+    await Promise.allSettled([...allChains, ...(active ? [active] : [])]);
     await sink.abort().catch(() => undefined);
     throw error;
   }
@@ -175,7 +190,7 @@ export interface ImportFileEntry {
 export async function importEntries(
   entries: AsyncIterable<ImportFileEntry>,
   sink: VaultSink,
-  options: { maxBytes?: number } = {},
+  options: { maxBytes?: number; onPending?: (bytes: number) => void } = {},
 ): Promise<ImportResult> {
   const maxBytes = options.maxBytes ?? MAX_SYNC_BYTES;
   const takenLower = new Set<string>();

@@ -33,6 +33,9 @@
     "importDone": "Imported into a new vault.",
     "importTooLarge_one": "{{count}} file is too large to sync.",
     "importTooLarge_other": "{{count}} files are too large to sync.",
+    "importSkipped_one": "{{count}} file was skipped.",
+    "importSkipped_other": "{{count}} files were skipped.",
+    "importCleanupFailed": "The import failed and part of it may remain in browser storage.",
     "importQuota": "Not enough browser storage; nothing was imported.",
     "importFailed": "Import failed; nothing was imported.",
     "reminderDismiss": "Dismiss"
