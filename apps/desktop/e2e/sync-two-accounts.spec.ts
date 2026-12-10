@@ -1,8 +1,10 @@
-import { removeScratch } from './support/teardown';
 /**
  * U-E2E-2: two app instances, two accounts, share by email, compare words,
  * accept, link, and edit both ways. Real desktop under xvfb; the open test
  * server plus the issuer double. Run via `npm run desktop:test`.
+ *
+ * Edits go through `PUT /api/pages/:id` (not the editor): this spec is about
+ * sync/sharing; the editor typing path has its own e2e.
  */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { startTestSyncServer, type TestSyncServer } from '../../../packages/sync-test-server/src/index.js';
+import { removeScratch } from './support/teardown';
 import { DESKTOP_CLIENT_ID, startTestIssuer, type TestIssuer } from './support/oidc-issuer';
 
 const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -219,31 +222,9 @@ async function turnOn(window: Page): Promise<void> {
   await expect(window.getByTestId('sync-vault-progress')).toHaveCount(0, { timeout: 30_000 });
 }
 
-async function linkFolder(window: Page): Promise<void> {
-  // Accepting an invite opens the link preview for that vault directly; a
-  // plain link goes through Start → Link → vault row.
-  if (!(await window.getByTestId('sync-vault-preview').isVisible().catch(() => false))) {
-    await window.getByTestId('sync-vault-start').click();
-    await window.getByTestId('sync-vault-link').click();
-  }
-  const row = window.getByTestId(/^sync-vault-[0-9a-f-]{36}$/).first();
-  if (await window.getByTestId('sync-vault-preview').isVisible().catch(() => false)) {
-    await window.getByTestId('sync-vault-continue').click();
-    await expect(window.getByTestId('sync-vault-preview')).toHaveCount(0, { timeout: 30_000 });
-    return;
-  }
-  try {
-    await expect(row).toBeVisible({ timeout: 20_000 });
-  } catch (failure) {
-    // The list loads on the button click; retry once before failing, and show
-    // the dialog's error line (if any) in the failure.
-    await window.getByTestId('sync-vault-link').click().catch(() => undefined);
-    const error = await window.getByTestId('sync-vault-error').textContent({ timeout: 1_000 }).catch(() => null);
-    if (error) throw new Error(`vault list empty: ${error}`);
-    throw failure;
-  }
-  await row.click();
-  await expect(window.getByTestId('sync-vault-preview')).toBeVisible();
+/** Accept opens the link preview for the accepted vault directly. */
+async function continueAcceptedPreview(window: Page): Promise<void> {
+  await expect(window.getByTestId('sync-vault-preview')).toBeVisible({ timeout: 60_000 });
   await window.getByTestId('sync-vault-continue').click();
   await expect(window.getByTestId('sync-vault-preview')).toHaveCount(0, { timeout: 30_000 });
 }
@@ -278,6 +259,18 @@ async function content(window: Page, id: string): Promise<string> {
   }, id);
 }
 
+async function titles(window: Page): Promise<string[]> {
+  return window.evaluate(async () => {
+    const items = (await (await fetch('/api/pages')).json()) as Array<{ title: string; children?: Array<{ title: string }> }>;
+    const all: string[] = [];
+    for (const item of items) {
+      all.push(item.title);
+      for (const child of item.children ?? []) all.push(child.title);
+    }
+    return all.sort();
+  });
+}
+
 async function historyClients(window: Page, id: string): Promise<string[]> {
   return window.evaluate(async (id) => {
     const response = await fetch(`/api/history/${encodeURIComponent(id)}`);
@@ -303,6 +296,9 @@ test('U-E2E-2: setup, share by email, same words, accept, link, edit both ways, 
   rmSync(join(a.vault, '.gumply'), { recursive: true, force: true });
   await turnOn(a.window);
   const aDevice = await deviceName(a.window);
+  // A has one real page before sharing, so B's link has something to download.
+  const pageA = await createPage(a.window, 'From A');
+  await expect.poll(() => titles(a.window), { timeout: 30_000 }).toContain('From A');
 
   // Negative: B has not set up yet, so the email does not resolve.
   await a.window.getByTestId('sync-share-email').fill(BOB_EMAIL);
@@ -315,6 +311,9 @@ test('U-E2E-2: setup, share by email, same words, accept, link, edit both ways, 
   await openSync(b.window);
   await setupFirstDevice(b.window);
   const bDevice = await deviceName(b.window);
+  await resetVault(b.window);
+  rmSync(join(b.vault, '.gumply'), { recursive: true, force: true });
+  expect(await titles(b.window)).toEqual([]);
 
   // Now the owner finds B; both screens show the same six words.
   await a.window.getByTestId('sync-share-email').fill(BOB_EMAIL);
@@ -325,7 +324,7 @@ test('U-E2E-2: setup, share by email, same words, accept, link, edit both ways, 
   expect(ownerWords.split(/\s+/)).toHaveLength(6);
   await a.window.getByTestId('sync-share-confirmed').check();
   await a.window.getByTestId('sync-share-invite').click();
-  await expect(a.window.getByTestId('sync-members')).toContainText(BOB_EMAIL, { timeout: 30_000 }).catch(() => undefined);
+  await expect(a.window.getByTestId('sync-members')).toContainText(BOB_EMAIL, { timeout: 30_000 });
 
   // B sees the invitation, confirms the same words, accepts, then links a folder.
   await closeSync(b.window);
@@ -338,10 +337,13 @@ test('U-E2E-2: setup, share by email, same words, accept, link, edit both ways, 
   expect(inviteeWords).toBe(ownerWords);
   await b.window.getByTestId('sync-invite-confirmed').check();
   await b.window.getByTestId('sync-invite-accept').click();
-  await expect(b.window.getByTestId('sync-vault-setup')).toBeVisible({ timeout: 60_000 });
   await expect(b.window.getByTestId('sync-share-error')).toHaveCount(0);
-  await linkFolder(b.window);
+  // Accept opens the link chooser/preview itself.
+  await continueAcceptedPreview(b.window);
   await closeSync(b.window);
+  const afterLink = await titles(b.window);
+  expect(afterLink).toContain('From A');
+  expect(afterLink).toEqual(await titles(a.window));
 
   // Refresh A's member cache (names for History) after B accepted.
   await closeSync(a.window);
@@ -349,7 +351,6 @@ test('U-E2E-2: setup, share by email, same words, accept, link, edit both ways, 
   await closeSync(a.window);
 
   // A edits, B sees it.
-  const pageA = await createPage(a.window, 'From A');
   await edit(a.window, pageA, 'edited on A\n');
   await expect.poll(() => content(b.window, pageA), { timeout: 120_000 }).toContain('edited on A');
 
