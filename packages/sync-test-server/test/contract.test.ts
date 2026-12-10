@@ -35,8 +35,17 @@ runSyncContract("open test server", async () => {
   const publicB = b64(await exportAccountPublicKey(bKeys));
   const privateB = b64(await exportAccountPrivateKey(bKeys));
 
+  let clockMs = Date.now();
+  const clock = {
+    now: () => new Date(clockMs),
+    advance: (ms: number) => {
+      clockMs += ms;
+    },
+  };
+
   const server = await startTestSyncServer({
     accountId: ACCOUNT,
+    now: clock.now,
     auth: {
       verify: async (token) => {
         if (token === BAD) throw new Error("bad token");
@@ -85,6 +94,8 @@ runSyncContract("open test server", async () => {
     disallowedAccountId: ADMIN,
     disallowedEmail: EMAIL_ADMIN,
     unknownEmail: UNKNOWN_EMAIL,
+    clock: { advance: clock.advance },
+    frameCounter: async (vaultId, epoch) => server.frameCounter(vaultId, epoch),
     close: () => server.close(),
   };
 });
