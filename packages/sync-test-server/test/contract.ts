@@ -1526,10 +1526,44 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
           const ja = await joinLive(ca, vault, file);
           const account = Buffer.from(env.accountId, "utf8");
           const device = Buffer.alloc(200, 0x61);
-          const header = Buffer.alloc(1 + 4 + 4 + account.length + 4 + device.length);
+          // L-C1b layout: [magic 3][epoch][counter][account][device][nonce][tag].
+          const header = Buffer.alloc(1 + 4 + 4 + 4 + account.length + 4 + device.length);
           let offset = 0;
-          header[offset++] = 2; // LIVE_FRAME_MAGIC
+          header[offset++] = 3; // LIVE_FRAME_MAGIC
           header.writeUInt32BE(1, offset);
+          offset += 4;
+          header.writeUInt32BE(0, offset); // counter
+          offset += 4;
+          header.writeUInt32BE(account.length, offset);
+          offset += 4;
+          account.copy(header, offset);
+          offset += account.length;
+          header.writeUInt32BE(device.length, offset);
+          offset += 4;
+          device.copy(header, offset);
+          const frame = Buffer.concat([header, Buffer.alloc(12), Buffer.alloc(16)]);
+          ca.sendBinary(liveEncode(LIVE.update, { vault, sessionId: ja.sessionId }, frame));
+          await expectError(ca, 403, "bad_live_frame");
+        } finally {
+          ca.destroy();
+        }
+      });
+
+      it("L-S1-3d a live frame with the old magic 2 is refused (L-C1b)", async () => {
+        const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "magic-a");
+        const vault = await newVault(a.session);
+        const file = "file-magic";
+        const ca = await liveClient(env.token, a.session);
+        try {
+          const ja = await joinLive(ca, vault, file);
+          const account = Buffer.from(env.accountId, "utf8");
+          const device = Buffer.from(a.deviceId, "utf8");
+          const header = Buffer.alloc(1 + 4 + 4 + 4 + account.length + 4 + device.length);
+          let offset = 0;
+          header[offset++] = 2; // the old magic
+          header.writeUInt32BE(1, offset);
+          offset += 4;
+          header.writeUInt32BE(0, offset);
           offset += 4;
           header.writeUInt32BE(account.length, offset);
           offset += 4;
