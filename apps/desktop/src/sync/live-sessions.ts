@@ -66,6 +66,18 @@ export interface LiveSessionsDeps {
   endIdleMs?: number;
   /** Called when this device made the last edit and the session has been idle. */
   onIdleEnd?: () => void;
+  /**
+   * L-E3b seam: consulted before a reset/merge replaces local state. `"mapped"` means L-E3's
+   * diff3 mapping already carried the local file in, so L-W1's History+copy path is skipped;
+   * `"unmapped"`/undefined keeps L-W1's safe start.
+   */
+  mapBeforeReset?: (info: { sessionId: string; rejoin: boolean }) =>
+    | "mapped"
+    | "unmapped"
+    | undefined
+    | Promise<"mapped" | "unmapped" | undefined>;
+  /** L-E3b seam: main's watcher reports an outside edit during a session (bytes to map). */
+  onOutsideWrite?: (info: { sessionId: string; bytes: Uint8Array }) => void;
   /** L-W2: the session's `.ydoc` (crash-safe merged state; never the outbox). */
   doc?: { load(): Promise<Uint8Array | null>; write(state: Uint8Array): Promise<void>; delete(): Promise<void> };
   /** Run before the join: ensure the page's file equals the manifest version (commit if ahead). */
@@ -103,6 +115,8 @@ export interface LiveSession {
   awareness(update: Uint8Array): void;
   /** L-W2 "last close": did this device make the session's most recent edit? */
   madeLastEdit(): boolean;
+  /** L-E3b: an outside edit from main's watcher, for the mapper (L-W2 leaves the seam). */
+  outsideWrite(bytes: Uint8Array): void;
   /** Compact the room up to `upTo` (absolute index) with a snapshot of the current state. */
   snapshot(upTo: number, state?: Uint8Array): Promise<void>;
   sessionId(): string | undefined;
@@ -285,7 +299,8 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     }
 
     const serverState = serverStateUpdate(snapshotBody, updateBodies);
-    if (!rejoin && serverState.length > 0) {
+    const mapping = await deps.mapBeforeReset?.({ sessionId: header.sessionId, rejoin });
+    if (mapping !== "mapped" && !rejoin && serverState.length > 0) {
       const copyPath = await deps.onBeforeBind?.(serverState);
       if (typeof copyPath === "string") deps.onDiverged?.(copyPath);
     }
@@ -497,6 +512,10 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     },
     madeLastEdit() {
       return lastEditBy === identity.device;
+    },
+    outsideWrite(bytes: Uint8Array) {
+      if (!session || stopped) return;
+      deps.onOutsideWrite?.({ sessionId: session, bytes });
     },
     async snapshot(upTo: number, state?: Uint8Array) {
       if (stopped || !session || deps.readOnly) return;
