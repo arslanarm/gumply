@@ -9,6 +9,7 @@
  * kept in localStorage.
  */
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import { withRefreshLock } from "./refresh-lock.js";
 
 export class BrowserAuthError extends Error {
   constructor(readonly code: string) {
@@ -167,11 +168,6 @@ interface Attempt {
   redirectUri: string;
 }
 
-async function withRefreshLock<T>(run: () => Promise<T>): Promise<T> {
-  const locks = (typeof navigator === "undefined" ? undefined : (navigator as unknown as { locks?: LockManager }).locks);
-  if (!locks?.request) return run();
-  return locks.request("gumply:oidc-refresh", run) as Promise<T>;
-}
 
 export class BrowserAuth {
   private discoveryCache: Discovery | null = null;

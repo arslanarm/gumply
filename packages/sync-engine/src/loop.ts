@@ -3,6 +3,7 @@
  * decide, brake, apply incoming, upload outgoing, record bases. App data lives
  * in the binding directory; no sync state goes into the vault.
  */
+import type { VaultKey } from "@gumply/sync-crypto";
 import { createHash, randomBytes } from "./platform-crypto.js";
 import { createReadStream, mkdir, open, readdir, readFile, rename, rm, stat, unlink, writeFile } from "./platform-fs.js";
 import { dirname, join } from "./platform-path.js";
@@ -59,8 +60,8 @@ export interface LoopParams {
   vaultId: string;
   remote: Remote;
   store: EngineVaultStore;
-  vaultKey: Uint8Array;
-  keysByEpoch: ReadonlyMap<number, Uint8Array>;
+  vaultKey: VaultKey;
+  keysByEpoch: ReadonlyMap<number, VaultKey>;
   epoch: number;
   author: CommitPlaintext["author"];
   now?: () => Date;
@@ -222,7 +223,7 @@ async function bytesOf(params: LoopParams, file: ScannedFile): Promise<Uint8Arra
   return readScannedBytes(params.root, file, params.readFile);
 }
 
-async function readBlob(remote: Remote, vaultId: string, entry: ManifestEntry, keys: ReadonlyMap<number, Uint8Array>): Promise<Uint8Array> {
+async function readBlob(remote: Remote, vaultId: string, entry: ManifestEntry, keys: ReadonlyMap<number, VaultKey>): Promise<Uint8Array> {
   if (!remote.getBlob) throw new EngineError("no_blob_read");
   const { container, epoch } = await remote.getBlob(vaultId, entry.blobId);
   if (epoch !== entry.epoch) throw new EngineError("unknown_epoch");
@@ -308,7 +309,7 @@ class ByteSource {
  * (HMAC) is checked before returning; any failure removes the temp.
  */
 export async function streamBlobToTemp(
-  params: { root: string; vaultId: string; keysByEpoch: ReadonlyMap<number, Uint8Array> },
+  params: { root: string; vaultId: string; keysByEpoch: ReadonlyMap<number, VaultKey> },
   entry: { blobId: string; epoch: number },
   remote: Remote,
 ): Promise<{ path: string }> {

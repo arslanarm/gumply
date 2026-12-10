@@ -31,8 +31,11 @@ export interface BrowserKeyMaterial {
   deviceAuthPrivateKey: CryptoKey;
   /** Non-extractable HKDF base key for this device's wrapping. */
   deviceWrapSecretKey: CryptoKey;
-  /** Per-vault, per-epoch keys, imported as non-extractable HKDF base keys. */
-  vaultKeys: Map<number, CryptoKey>;
+  /**
+   * Per-vault, per-epoch keys, imported as non-extractable HKDF base keys.
+   * Keyed by vaultId first: epochs collide between vaults.
+   */
+  vaultKeys: Map<string, Map<number, CryptoKey>>;
   setupConfirmed: boolean;
   session?: BrowserSessionToken;
 }
@@ -160,6 +163,24 @@ export async function createDeviceMaterial(
 }
 
 /** The AES-GCM key that wraps this device's copy of the account private key. */
+/**
+ * The epoch keys for one vault. Migrates the B8 epoch-only map: an epoch key
+ * has no vault identity, so drop it and let the server wrapping be unwrapped
+ * again (safe: the wrapping is the authoritative copy).
+ */
+export function vaultKeysFor(material: BrowserKeyMaterial, vaultId: string): Map<number, CryptoKey> {
+  const raw = material.vaultKeys as unknown;
+  if (raw instanceof Map && typeof raw.keys().next().value === "number") {
+    material.vaultKeys = new Map();
+  }
+  let keys = material.vaultKeys.get(vaultId);
+  if (!keys) {
+    keys = new Map();
+    material.vaultKeys.set(vaultId, keys);
+  }
+  return keys;
+}
+
 export async function deriveDeviceWrapKey(material: BrowserKeyMaterial): Promise<CryptoKey> {
   const info = new TextEncoder().encode(`gumply-sync/device-wrap/v1\n${material.accountId}\n${material.deviceId}`);
   return crypto.subtle.deriveKey(
