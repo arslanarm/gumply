@@ -74,6 +74,8 @@ export interface PageHeaderProps {
   onPreviewBackground?: (background: PageBackground | null | undefined) => void;
   /** Shown when the page has no icon of its own (the Banners plugin's `banner_icon`), read-only. */
   fallbackIcon?: string | null;
+  /** L-U2: a conflict copy of this page appeared while live (Compare target). */
+  liveConflictCopyId?: string | null;
 }
 
 /** Same background choice (used for the pressed state and preview). */
@@ -119,6 +121,7 @@ export function PageHeader({
   onSetBackground,
   onPreviewBackground,
   fallbackIcon = null,
+  liveConflictCopyId = null,
 }: PageHeaderProps) {
   useT();
   const isEmpty = page.content.trim().length === 0;
@@ -702,7 +705,7 @@ export function PageHeader({
         )}
 
         <LiveWith pageId={page.id} />
-        <LivePageStates pageId={page.id} />
+        <LivePageStates pageId={page.id} conflictCopyId={liveConflictCopyId} />
 
         <div
           className="page-header-actions"

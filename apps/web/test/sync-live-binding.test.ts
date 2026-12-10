@@ -544,7 +544,7 @@ describe("L-U2 live page states", () => {
       close: () => undefined,
       subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
     };
-    const states: Array<{ offline?: boolean; readOnly?: boolean; outside?: unknown }> = [];
+    const states: Array<{ active?: boolean; offline?: boolean; readOnly?: boolean }> = [];
     const onState = (event: Event) => {
       const detail = (event as CustomEvent<{ pageId?: string }>).detail;
       if (detail?.pageId === "page") states.push(detail as never);
@@ -555,14 +555,13 @@ describe("L-U2 live page states", () => {
     ]);
     try {
       await settle();
+      expect(states.at(-1)?.active).toBe(true);
       listener!({ event: "offline" });
       expect(states.at(-1)?.offline).toBe(true);
       listener!({ event: "online" });
       expect(states.at(-1)?.offline).toBe(false);
-      listener!({ event: "outside", copyId: "copy-1", copyPath: "copy-1.md" });
-      expect(states.at(-1)?.outside).toEqual({ copyId: "copy-1", copyPath: "copy-1.md" });
       listener!({ event: "ended", seq: 1 });
-      expect(states.at(-1)?.outside).toBeNull();
+      expect(states.at(-1)?.active).toBe(false);
     } finally {
       window.removeEventListener("gumply:live-page-state", onState);
       editor.destroy();

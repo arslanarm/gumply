@@ -17,7 +17,7 @@ import * as Y from "yjs";
 import { defaultCursorBuilder, prosemirrorToYDoc, yCursorPlugin, ySyncPlugin, yUndoPlugin, ySyncPluginKey, yCursorPluginKey, yUndoPluginKey } from "y-prosemirror";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import { syncBridge, syncCommand, type SyncEvent } from "../../lib/sync-bridge.js";
-import { learnAwarenessPeers, rememberPeers, type LivePeer } from "./live-presence-core.js";
+import { learnAwarenessPeers, rememberLivePageState, rememberPeers, type LivePeer } from "./live-presence-core.js";
 
 const REMOTE = Symbol("live-remote");
 
@@ -53,14 +53,11 @@ export interface LiveBridge {
 }
 
 export interface LiveEvent {
-  event: "joined" | "reset" | "update" | "awareness" | "peer" | "offline" | "online" | "outside" | "ended" | "closed" | "error";
+  event: "joined" | "reset" | "update" | "awareness" | "peer" | "offline" | "online" | "ended" | "closed" | "error";
   update?: string;
   awareness?: string;
   /** For `event:"peer"`: whether that device joined or left. */
   peer?: "joined" | "left";
-  /** An outside change during the session; the copy Compare opens. */
-  copyId?: string;
-  copyPath?: string;
   device?: string;
   deviceName?: string;
   seq?: number;
@@ -109,7 +106,6 @@ export function windowLiveBridge(): LiveBridge | null {
         if (!sameSession && !samePath) return;
         let name = event.event;
         let peer: "joined" | "left" | undefined;
-        if (name === "conflict" || name === "outside-change") name = "outside";
         if (name === "peer.joined" || name === "peer.left") {
           peer = name === "peer.joined" ? "joined" : "left";
           name = "peer";
@@ -127,8 +123,6 @@ export function windowLiveBridge(): LiveBridge | null {
           ...(typeof event.seq === "number" ? { seq: event.seq } : {}),
           ...(typeof event.code === "string" ? { code: event.code } : {}),
           ...(typeof event.reason === "string" ? { reason: event.reason } : {}),
-          ...(typeof event.copyId === "string" ? { copyId: event.copyId } : {}),
-          ...(typeof event.copyPath === "string" ? { copyPath: event.copyPath } : {}),
         });
       });
     },
@@ -158,6 +152,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       const bridge = options.bridge ?? windowLiveBridge();
       if (!bridge) return;
       const wasEditable = editor.isEditable;
+      // Nothing may be typed before the role says this page can be edited.
+      if (wasEditable) editor.setEditable(false);
       let doc: Y.Doc | null = null;
       let awareness: Awareness | null = null;
       let sessionId: string | null = null;
@@ -172,11 +168,13 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       const peerColors = new Map<number, string>();
       const peers = new Map<string, LivePeer>();
       let offline = false;
-      let readOnlyBall = false;
-      let outside: { copyId?: string; copyPath?: string } | null = null;
+      let readOnly = false;
+      let active = false;
       const emitPageState = () => {
+        const snapshot = { active, offline, readOnly };
+        rememberLivePageState(options.pageId, snapshot);
         window.dispatchEvent(new CustomEvent("gumply:live-page-state", {
-          detail: { pageId: options.pageId, offline, readOnly: readOnlyBall, outside },
+          detail: { pageId: options.pageId, ...snapshot },
         }));
       };
       const emitPresence = () => {
@@ -331,19 +329,12 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           return;
         }
-        if (event.event === "outside") {
-          outside = { ...(event.copyId ? { copyId: event.copyId } : {}), ...(event.copyPath ? { copyPath: event.copyPath } : {}) };
-          emitPageState();
-          return;
-        }
         if (event.event === "closed" || event.event === "error" || event.event === "ended") {
-          if (offline || outside) {
-            offline = false;
-            outside = null;
-            emitPageState();
-          }
+          active = false;
+          if (offline) offline = false;
+          emitPageState();
           // Never leave the page frozen or say "Live with …" after it ended.
-          if (!readOnlyBall && wasEditable) editor.setEditable(true);
+          if (!readOnly && wasEditable) editor.setEditable(true);
           if (peers.size > 0) {
             peers.clear();
             emitPresence();
@@ -353,6 +344,15 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
 
       void (async () => {
         try {
+          // The role decides editability before anything can be seeded/sent.
+          const current = await syncCommand<{ role?: unknown }>("sync.state").catch(() => null);
+          if (disposed) return;
+          if (current?.role === "read") {
+            readOnly = true;
+            editor.setEditable(false);
+            editor.view.setProps({ editable: () => false });
+            emitPageState();
+          }
           const result = await bridge.open({ path: options.path });
           if ("error" in result) {
             if (wasEditable) editor.setEditable(true);
@@ -371,8 +371,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             const full = Y.encodeStateAsUpdate(base);
             base.destroy();
             bind(full);
-            send(full);
+            if (!readOnly) send(full);
             markSent();
+            if (!readOnly && wasEditable) editor.setEditable(true);
           } else {
             // Bind role: no editing until the server state arrives.
             editor.setEditable(false);
@@ -391,14 +392,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             }, 15_000);
           }
           state();
-          // Read members can see carets but not edit. Main knows the role.
-          void syncCommand<{ role?: unknown }>("sync.state").then((current) => {
-            if (disposed || current?.role !== "read") return;
-            readOnlyBall = true;
-            editor.setEditable(false);
-            editor.view.setProps({ editable: () => false });
-            emitPageState();
-          }, () => undefined);
+          active = true;
           emitPageState();
         } catch {
           if (wasEditable) editor.setEditable(true);
@@ -421,9 +415,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         opened = false;
         joined = false;
         offline = false;
-        outside = null;
+        active = false;
         emitPageState();
-        if (!readOnlyBall && wasEditable) editor.setEditable(true);
+        if (!readOnly && wasEditable) editor.setEditable(true);
       };
       (editor as Editor & { __liveCleanup?: () => void }).__liveCleanup = cleanup;
     },
