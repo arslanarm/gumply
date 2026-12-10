@@ -996,6 +996,7 @@ async function runSyncHostForOpenVault(): Promise<void> {
     onAuthError: (error) => host.stopForAuth(binding, error),
     onForbiddenClose: () => { void host.recheckShared().catch(() => undefined); },
     onMembers: (vaultId) => { void host.refreshMemberNames(vaultId).catch(() => undefined); },
+    onInvite: (inviteId) => { if (mainWindow) publishSyncState(mainWindow, { kind: "invite", inviteId }); },
     store,
     run: () => host.run(binding),
     baseUrl: () => setup.linkConnection().baseUrl(),

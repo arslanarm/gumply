@@ -575,3 +575,36 @@ describe("live relay rejects a stale device session", () => {
     }
   });
 });
+
+describe("U8: invite.created reaches onInvite", () => {
+  it("forwards an invite id and ignores a message without one", async () => {
+    const server = new WebSocketServer({ port: 0 });
+    await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const invites: string[] = [];
+    const triggers = startSyncTriggers({
+      root: () => "/vault",
+      vaultId: () => "v",
+      store: fakeStore(),
+      run: async () => undefined,
+      onInvite: (id) => invites.push(id),
+      baseUrl: () => `http://127.0.0.1:${port}`,
+      getAccessToken: async () => "token",
+      getDeviceSession: async () => "session",
+      log: () => undefined,
+      retryMs: 100_000,
+    });
+    try {
+      await new Promise<void>((resolve) => server.once("connection", (socket) => {
+        socket.send(JSON.stringify({ event: "invite.created", inviteId: "invite-1" }));
+        socket.send(JSON.stringify({ event: "invite.created" }));
+        socket.send(JSON.stringify({ event: "invite.created", inviteId: 42 }));
+        setTimeout(resolve, 100);
+      }));
+      expect(invites).toEqual(["invite-1"]);
+    } finally {
+      triggers.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});

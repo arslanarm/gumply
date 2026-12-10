@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canChoose, createVaultFlow, syncErrorKey, vaultRow } from "../src/lib/sync-vault-flow.js";
+import { canChoose, createVaultFlow, syncErrorKey, vaultRow, waitForVault } from "../src/lib/sync-vault-flow.js";
 
 describe("U-1: detection gates turning on", () => {
   it("block has no way forward, warn needs the not-synced tick", () => {
@@ -48,5 +48,31 @@ describe("L2: a missing keychain has its own message", () => {
     expect(syncErrorKey("needs_setup")).toBe("settings.sync.needsSetup");
     expect(syncErrorKey("something_else")).toBe("settings.sync.error");
     expect(syncErrorKey(undefined)).toBe("settings.sync.error");
+  });
+});
+
+describe("U8 nit b: wait for the accepted vault", () => {
+  it("polls until the vault appears, then stops", async () => {
+    let calls = 0;
+    const vault = await waitForVault(async () => {
+      calls += 1;
+      return calls >= 3 ? [{ vaultId: "v", readable: true }] : [];
+    }, "v", { intervalMs: 1, sleep: async () => undefined });
+    expect(vault?.vaultId).toBe("v");
+    expect(calls).toBe(3);
+  });
+
+  it("stops when the dialog closes", async () => {
+    let calls = 0;
+    const vault = await waitForVault(async () => { calls += 1; return []; }, "v", { sleep: async () => undefined, shouldStop: () => calls >= 2 });
+    expect(vault).toBeNull();
+    expect(calls).toBe(2);
+  });
+
+  it("gives up at the deadline", async () => {
+    let calls = 0;
+    const vault = await waitForVault(async () => { calls += 1; return []; }, "v", { timeoutMs: 0, sleep: async () => undefined });
+    expect(vault).toBeNull();
+    expect(calls).toBe(1);
   });
 });

@@ -11,6 +11,8 @@ export interface SyncTriggerDeps {
   onForbiddenClose?: () => void;
   /** A1: a vault.members event asks the host to refresh display names. */
   onMembers?: (vaultId: string) => void;
+  /** U8: a new invitation for this account (id only; no keys). */
+  onInvite?: (inviteId: string) => void;
   store: { onExternalActivity(listener: (path: string) => void): () => void };
   run: () => Promise<{ retryAt?: string } | void>;
   baseUrl: () => string;
@@ -88,8 +90,10 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void } {
       });
       ws.on("message", (data) => {
         try {
-          const event = JSON.parse(String(data)) as { event?: string; vault?: string; seq?: number };
-          if (event.event === "vault.members" && event.vault === deps.vaultId()) {
+          const event = JSON.parse(String(data)) as { event?: string; vault?: string; seq?: number; inviteId?: string };
+          if (event.event === "invite.created" && typeof event.inviteId === "string") {
+            deps.onInvite?.(event.inviteId);
+          } else if (event.event === "vault.members" && event.vault === deps.vaultId()) {
             deps.onMembers?.(event.vault!);
           } else if (event.event === "vault.updated" && event.vault === deps.vaultId()) {
             void (async () => {

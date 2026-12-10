@@ -55,3 +55,23 @@ export function createVaultFlow(send: (command: string, args?: Record<string, un
     cancel() { preview = null; },
   };
 }
+
+/** U8 nit b: after Accept, wait for the accepted vault to appear in the list. */
+export async function waitForVault(
+  load: () => Promise<VaultFact[]>,
+  vaultId: string,
+  options: { timeoutMs?: number; intervalMs?: number; sleep?: (ms: number) => Promise<void>; shouldStop?: () => boolean } = {},
+): Promise<VaultFact | null> {
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  const intervalMs = options.intervalMs ?? 1_000;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (options.shouldStop?.()) return null;
+    const list = await load();
+    const found = list.find((vault) => vault.vaultId === vaultId);
+    if (found) return found;
+    if (Date.now() >= deadline) return null;
+    await sleep(intervalMs);
+  }
+}

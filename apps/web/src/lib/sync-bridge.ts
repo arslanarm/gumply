@@ -110,3 +110,9 @@ export async function syncCommand<T>(name: string, args?: unknown): Promise<T> {
   if (!response.ok) throw Object.assign(new Error(response.error ?? "sync_command_failed"), { code: response.error, ...(response.vaultId ? { vaultId: response.vaultId } : {}) });
   return response.result as T;
 }
+
+/** Only an account/phase event may replace the dialog's SyncState; not vault,
+ * link or invite toasts (those share the same channel). */
+export function isAccountSyncState(next: unknown): next is SyncState {
+  return !!next && typeof next === "object" && typeof (next as { kind?: unknown }).kind === "undefined";
+}
