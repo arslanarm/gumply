@@ -1,6 +1,6 @@
 import { zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
-import { importEntries, importZip, MAX_SYNC_BYTES, resolveImportPath, safeImportPath, type VaultSink, type VaultWriter } from "../src/lib/import-archive.js";
+import { importEntries, importZip, MAX_SYNC_BYTES, isReservedImportPath, resolveImportPath, safeImportPath, type VaultSink, type VaultWriter } from "../src/lib/import-archive.js";
 import { streamZip, type ZipEntry } from "../src/lib/export-zip.js";
 
 /**
@@ -158,5 +158,52 @@ describe("B6: too large and quota", () => {
     await expect(importZip(chunked(zipOf({ "A.md": "x" })), quotaSink)).rejects.toThrow(/quota/);
     expect(sink.aborted).toBe(true);
     expect(sink.files.size).toBe(0);
+  });
+});
+
+
+describe("B6-5: memory stays bounded inside one large entry", () => {
+  it("keeps pulled − written near a few chunks for a 50 MB entry", async () => {
+    const size = 50 * 1024 * 1024;
+    const payload = new Uint8Array(size);
+    for (let index = 0; index < size; index += 4096) payload[index] = index % 251;
+    const zip = zipSync({ "big.bin": payload }, { level: 0 }); // stored: input ≈ output
+    let pulled = 0;
+    let written = 0;
+    let peak = 0;
+    const sink: VaultSink = {
+      open: async () => ({
+        write: async (chunk) => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          written += chunk.length;
+          peak = Math.max(peak, pulled - written);
+        },
+        close: async () => undefined,
+      }),
+      markTooLarge: async () => undefined,
+      abort: async () => undefined,
+    };
+    async function* source(): AsyncGenerator<Uint8Array> {
+      for (let at = 0; at < zip.length; at += 64 * 1024) {
+        const chunk = zip.subarray(at, Math.min(at + 64 * 1024, zip.length));
+        pulled += chunk.length;
+        yield chunk;
+      }
+    }
+    await importZip(source(), sink);
+    expect(written).toBeGreaterThanOrEqual(size);
+    expect(peak).toBeLessThanOrEqual(2 * 1024 * 1024); // not the 50 MB entry
+  });
+});
+
+describe("B6-6: .gumply-tmp entries are refused", () => {
+  it("skips them and lists them in refused", async () => {
+    expect(isReservedImportPath(".gumply-tmp/x.md")).toBe(true);
+    expect(isReservedImportPath(".gumply-tmp")).toBe(true);
+    expect(isReservedImportPath(".gumply/types.json")).toBe(false);
+    const sink = new MemorySink();
+    const result = await importZip(chunked(zipOf({ ".gumply-tmp/evil.md": "x", "A.md": "a" })), sink);
+    expect([...sink.files.keys()]).toEqual(["A.md"]);
+    expect(result.refused).toEqual([".gumply-tmp/evil.md"]);
   });
 });

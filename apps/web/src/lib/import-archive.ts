@@ -33,6 +33,15 @@ export interface VaultSink {
 export interface ImportResult {
   files: number;
   tooLarge: string[];
+  /** Entries under `.gumply-tmp/` (the engine's temp folder): refused, not written. */
+  refused: string[];
+}
+
+const RESERVED_TEMP_PREFIX = ".gumply-tmp";
+
+/** True for the engine's temp folder, which `recoverTemps` owns. */
+export function isReservedImportPath(path: string): boolean {
+  return path === RESERVED_TEMP_PREFIX || path.startsWith(`${RESERVED_TEMP_PREFIX}/`);
 }
 
 /** A vault-relative path, or null when the entry is unsafe (zip-slip). */
@@ -74,8 +83,13 @@ export async function importZip(
   const maxBytes = options.maxBytes ?? MAX_SYNC_BYTES;
   const takenLower = new Set<string>();
   const tooLarge: string[] = [];
+  const refused: string[] = [];
   const chains: Array<Promise<void>> = [];
   let failure: unknown = null;
+  // The file currently being inflated; draining it after every input chunk
+  // keeps memory bounded even for one huge entry.
+  let activePromise: Promise<void> | null = null;
+  const activeNow = (): Promise<void> | null => activePromise;
 
   const onFile = (file: { name: string; ondata: ((error: unknown, chunk: Uint8Array, final: boolean) => void) | null; start: () => void; terminate?: () => void }) => {
     if (file.name.endsWith("/")) {
@@ -90,11 +104,18 @@ export async function importZip(
       file.terminate?.();
       return;
     }
+    if (isReservedImportPath(safe)) {
+      refused.push(safe);
+      file.ondata = () => undefined;
+      file.start();
+      return;
+    }
     const path = resolveImportPath(safe, takenLower);
     takenLower.add(path.toLowerCase());
     const writer = sink.open(path);
     let chain: Promise<void> = Promise.resolve();
     let size = 0;
+    activePromise = chain;
     file.ondata = (error, chunk, final) => {
       if (error) {
         failure ??= error;
@@ -103,6 +124,7 @@ export async function importZip(
       if (chunk.length > 0) {
         size += chunk.length;
         chain = chain.then(async () => (await writer).write(chunk));
+        activePromise = chain;
       }
       if (final) {
         chain = chain.then(async () => {
@@ -112,7 +134,9 @@ export async function importZip(
             await sink.markTooLarge(path);
           }
         });
+        activePromise = chain;
         chains.push(chain);
+        activePromise = null;
       }
     };
     file.start();
@@ -124,17 +148,20 @@ export async function importZip(
     for await (const chunk of source) {
       if (failure) break;
       unzip.push(chunk, false);
-      // Drain the writes for this input chunk: backpressure, bounded memory.
-      await Promise.all(chains.splice(0));
+      // Drain finished files AND the file currently inflating: without the
+      // latter a single huge entry would queue in memory until its last chunk.
+      const active = activeNow();
+      await Promise.all([...chains.splice(0), ...(active ? [active] : [])]);
     }
     unzip.push(new Uint8Array(0), true);
-    await Promise.all(chains.splice(0));
+    const lastActive = activeNow();
+    await Promise.all([...chains.splice(0), ...(lastActive ? [lastActive] : [])]);
     if (failure) throw failure;
   } catch (error) {
     await sink.abort().catch(() => undefined);
     throw error;
   }
-  return { files: takenLower.size, tooLarge };
+  return { files: takenLower.size, tooLarge, refused };
 }
 
 export interface ImportFileEntry {
@@ -153,10 +180,15 @@ export async function importEntries(
   const maxBytes = options.maxBytes ?? MAX_SYNC_BYTES;
   const takenLower = new Set<string>();
   const tooLarge: string[] = [];
+  const refused: string[] = [];
   try {
     for await (const entry of entries) {
       const safe = safeImportPath(entry.path);
       if (safe === null) throw new Error(`Unsafe path: ${entry.path}`);
+      if (isReservedImportPath(safe)) {
+        refused.push(safe);
+        continue;
+      }
       const path = resolveImportPath(safe, takenLower);
       takenLower.add(path.toLowerCase());
       const writer = await sink.open(path);
@@ -175,5 +207,5 @@ export async function importEntries(
     await sink.abort().catch(() => undefined);
     throw error;
   }
-  return { files: takenLower.size, tooLarge };
+  return { files: takenLower.size, tooLarge, refused };
 }

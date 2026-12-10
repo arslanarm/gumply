@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { activeVaultId, createVault, DEFAULT_VAULT_ID, forgetVault, listVaults, newVaultId, setActiveVault } from "../src/lib/vaults.js";
+import { vaultNameFromPaths } from "../src/lib/import-vault.js";
 
 class MemoryStorage implements Storage {
   private readonly map = new Map<string, string>();
@@ -44,5 +45,13 @@ describe("B6: browser vault registry", () => {
     forgetVault(a.id);
     expect(listVaults().map((vault) => vault.id)).toEqual([b.id]);
     expect(activeVaultId()).toBe(DEFAULT_VAULT_ID);
+  });
+});
+
+
+describe("B6-7: the vault is named after the chosen folder", () => {
+  it("takes the first path segment", () => {
+    expect(vaultNameFromPaths(["My Vault/Note.md", "My Vault/.obsidian/app.json"])).toBe("My Vault");
+    expect(vaultNameFromPaths([], "Imported vault")).toBe("Imported vault");
   });
 });

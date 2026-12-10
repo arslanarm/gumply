@@ -12,8 +12,13 @@ interface OpfsDirectory {
   getFileHandle(name: string, options?: { create?: boolean }): Promise<OpfsFile>;
   removeEntry(name: string, options?: { recursive?: boolean }): Promise<void>;
 }
+interface OpfsWritable {
+  write(data: Uint8Array): Promise<void>;
+  close(): Promise<void>;
+  abort?(): Promise<void>;
+}
 interface OpfsFile {
-  createWritable(): Promise<{ write(data: Uint8Array): Promise<void>; close(): Promise<void> }>;
+  createWritable(): Promise<OpfsWritable>;
 }
 
 export const TOO_LARGE_PATH = ".gumply/too-large.json";
@@ -33,6 +38,9 @@ export async function createOpfsVaultSink(vaultId: string): Promise<VaultSink> {
   const root = await opfsRoot();
   const vault = await root.getDirectoryHandle(vaultId, { create: true });
   const tooLarge = new Set<string>();
+  // Writables still open: a quota failure must close/abort them before the
+  // directory can be removed, or the half-made vault stays behind.
+  const openWritables = new Set<OpfsWritable>();
 
   const directoryFor = async (relative: string): Promise<OpfsDirectory> => {
     const parts = relative.split("/").filter(Boolean);
@@ -60,9 +68,13 @@ export async function createOpfsVaultSink(vaultId: string): Promise<VaultSink> {
       const name = relative.slice(relative.lastIndexOf("/") + 1);
       const handle = await dir.getFileHandle(name, { create: true });
       const writable = await handle.createWritable();
+      openWritables.add(writable);
       return {
         write: (chunk) => writable.write(chunk),
-        close: () => writable.close(),
+        close: async () => {
+          openWritables.delete(writable);
+          await writable.close();
+        },
       };
     },
     async markTooLarge(relative: string): Promise<void> {
@@ -70,7 +82,22 @@ export async function createOpfsVaultSink(vaultId: string): Promise<VaultSink> {
       await writeFile(TOO_LARGE_PATH, new TextEncoder().encode(JSON.stringify({ files: [...tooLarge].sort() }, null, 2)));
     },
     async abort(): Promise<void> {
-      await root.removeEntry(vaultId, { recursive: true }).catch(() => undefined);
+      for (const writable of [...openWritables]) {
+        openWritables.delete(writable);
+        await writable.abort?.().catch(() => undefined);
+      }
+      let lastError: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          await root.removeEntry(vaultId, { recursive: true });
+          return;
+        } catch (error) {
+          if ((error as { name?: string } | null)?.name === "NotFoundError") return;
+          lastError = error;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      }
+      throw lastError;
     },
   };
 }

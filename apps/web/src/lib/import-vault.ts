@@ -46,6 +46,15 @@ function nameWithoutExtension(name: string): string {
   return (dot > 0 ? name.slice(0, dot) : name) || "Imported vault";
 }
 
+/** The chosen folder's name for the new vault (the first path segment). */
+export function vaultNameFromPaths(paths: readonly string[], fallback = "Imported vault"): string {
+  for (const path of paths) {
+    const first = path.split("/").filter(Boolean)[0];
+    if (first) return first;
+  }
+  return fallback;
+}
+
 function mapError(error: unknown): ImportError {
   const name = (error as { name?: string } | null)?.name ?? "";
   const message = error instanceof Error ? error.message : String(error);
@@ -63,7 +72,11 @@ async function importIntoNewVault(name: string, run: (sink: Awaited<ReturnType<t
     setActiveVault(id);
     return { vault, result };
   } catch (error) {
-    await sink.abort().catch(() => undefined);
+    try {
+      await sink.abort();
+    } catch {
+      throw new ImportError("Import failed and the partly created vault could not be removed.", "failed");
+    }
     throw mapError(error);
   }
 }
@@ -73,14 +86,15 @@ export function importVaultFromZip(file: File): Promise<ImportOutcome> {
 }
 
 /** `files` are from `<input webkitdirectory>`; strip the chosen folder's name. */
-export function importVaultFromFiles(files: File[], name = "Imported vault"): Promise<ImportOutcome> {
+export function importVaultFromFiles(files: File[], name?: string): Promise<ImportOutcome> {
+  const relatives = files.map((file) => (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name);
+  const vaultName = name ?? vaultNameFromPaths(relatives, files[0] ? nameWithoutExtension(files[0].name) : "Imported vault");
   const entries = (async function* (): AsyncGenerator<ImportFileEntry> {
-    for (const file of files) {
-      const relative = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
-      const parts = relative.split("/").filter(Boolean);
+    for (let index = 0; index < files.length; index += 1) {
+      const parts = relatives[index]!.split("/").filter(Boolean);
       const path = (parts.length > 1 ? parts.slice(1) : parts).join("/");
-      yield { path, chunks: streamOf(file) };
+      yield { path, chunks: streamOf(files[index]!) };
     }
   })();
-  return importIntoNewVault(name, (sink) => importEntries(entries, sink));
+  return importIntoNewVault(vaultName, (sink) => importEntries(entries, sink));
 }

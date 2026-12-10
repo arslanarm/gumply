@@ -82,10 +82,11 @@ test.describe('B6: import', () => {
     expect(after).not.toBe(before); // a new vault became active
 
     const files = await engineFiles(page);
+    // Path sets in both directions: no exported file missing, no extra seeded file.
+    expect(files.map((file) => file.path).sort()).toEqual(Object.keys(exported).sort());
     for (const [path, bytes] of Object.entries(exported)) {
-      const imported = files.find((file) => file.path === path);
-      expect(imported, path).toBeDefined();
-      expect(Buffer.from(imported!.b64, 'base64').equals(Buffer.from(bytes)), path).toBe(true);
+      const imported = files.find((file) => file.path === path)!;
+      expect(Buffer.from(imported.b64, 'base64').equals(Buffer.from(bytes)), path).toBe(true);
     }
     await context.close();
   });
@@ -138,6 +139,52 @@ test.describe('B6: import', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  test('B6-4: a quota error mid-file aborts and leaves no vault directory', async ({ browser, browserName }) => {
+    test.skip(browserName !== 'chromium', 'stubbing OPFS createWritable is Chromium-only here');
+    const context = await browser.newContext();
+    await context.addInitScript(() => {
+      const proto = (globalThis as unknown as { FileSystemFileHandle?: { prototype: { createWritable: (...args: unknown[]) => Promise<Record<string, unknown>> } } })
+        .FileSystemFileHandle?.prototype;
+      if (!proto) return;
+      const original = proto.createWritable;
+      let writes = 0;
+      proto.createWritable = function (this: unknown, ...args: unknown[]) {
+        return original.apply(this, args).then((writable) => {
+          const write = (writable as { write: (chunk: unknown) => Promise<void> }).write.bind(writable);
+          (writable as { write: (chunk: unknown) => Promise<void> }).write = async (chunk: unknown) => {
+            writes += 1;
+            if (writes === 3) throw Object.assign(new Error("quota"), { name: "QuotaExceededError" });
+            return write(chunk);
+          };
+          return writable;
+        });
+      };
+    });
+    const page = await context.newPage();
+    await boot(page, '?engine-seed=2&engine-test-api=1', 'Page 1');
+    const dirs = () =>
+      page.evaluate(async () => {
+        const root = await navigator.storage.getDirectory();
+        const names: string[] = [];
+        for await (const [name] of (root as unknown as { entries(): AsyncIterable<[string, unknown]> }).entries()) names.push(name);
+        return names.sort();
+      });
+    const before = await dirs();
+
+    await page.getByTestId('settings-button').click();
+    await page.getByTestId('import-zip-input').setInputFiles(
+      {
+        name: 'quota.zip',
+        mimeType: 'application/zip',
+        buffer: Buffer.from(zipOf({ 'A.md': 'a', 'B.bin': 'x'.repeat(512 * 1024) })),
+      },
+      { force: true },
+    );
+    await expect(page.getByTestId('import-status')).toHaveText(/Not enough browser storage|Не хватает/i, { timeout: 60_000 });
+    expect(await dirs()).toEqual(before); // the half-made vault directory is gone
+    await context.close();
   });
 
   test('zip-slip is refused and leaves the vault list unchanged', async ({ browser }) => {
