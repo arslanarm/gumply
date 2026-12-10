@@ -63,6 +63,7 @@ import { closeOpenBinding, runOpenVaultRound } from "./sync/host-start.js";
 import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
 import { createLiveBridge, type LiveBridge } from "./sync/live-bridge.js";
+import { BaseCache } from "@gumply/sync-engine/local-index";
 import { createLiveOutbox } from "./sync/live-outbox.js";
 import { snapshotDifferingJoiner } from "./sync/live-bind-snapshot.js";
 import { LiveDocStore } from "./sync/live-doc.js";
@@ -885,6 +886,7 @@ let syncHostHasAccount = false;
 let syncTriggers: ReturnType<typeof startSyncTriggers> | null = null;
 let liveBridge: LiveBridge | null = null;
 let liveOutsideWatchOff: Array<() => void> = [];
+const liveOpenPaths = new Set<string>();
 let publishLive: ((event: SyncEvent) => void) | null = null;
 /** Safety switch (§15.2.7/§15.7 item 14): off in packaged builds until L-E2E passes. */
 const liveEditingEnabled = !app.isPackaged || process.env.GUMPLY_LIVE_EDITING === "1";
@@ -1046,7 +1048,7 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
   const liveDir = join(app.getPath("userData"), "sync", binding.vaultId, "live");
   liveOutsideWatchOff.push(store.onExternalActivity((changed) => {
     const rel = relative(resolve(binding.localFolder), resolve(changed));
-    if (!rel || rel.startsWith("..")) return;
+    if (!rel || rel.startsWith("..") || !liveOpenPaths.has(rel)) return;
     void readFile(changed).then((bytes) => liveBridge?.outsideWrite(rel, new Uint8Array(bytes)), () => undefined);
   }));
   liveBridge = createLiveBridge({
@@ -1087,30 +1089,37 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
       await host.run(binding);
       return { seq: await host.appliedSeq(binding) };
     },
-    onPageOpen: (path) => host.addLivePage(binding.vaultId, path),
-    onPageClose: (path) => host.removeLivePage(binding.vaultId, path),
-    mapBeforeReset: async ({ path, serverState, rejoin }) => {
+    onPageOpen: (path) => { liveOpenPaths.add(path); host.addLivePage(binding.vaultId, path); },
+    onPageClose: (path) => { liveOpenPaths.delete(path); host.removeLivePage(binding.vaultId, path); },
+    mapBeforeReset: async ({ path, fileId, serverState, rejoin }) => {
       if (rejoin || !mainWindow) return undefined;
       const target = mainWindow.webContents;
-      const base = await readFile(join(binding.localFolder, path), "utf8").catch(() => null);
-      if (base === null) return "unmapped" as const;
+      const index = await loadIndex(join(app.getPath("userData"), "sync", binding.bindingId, "index.json")).catch(() => null);
+      const row = index?.rows.find((entry) => entry.fileId === fileId || entry.localPath === path || entry.path === path);
+      const baseBytes = row?.base ? await new BaseCache(join(app.getPath("userData"), "sync", binding.bindingId, "base")).get(row.base).catch(() => null) : null;
+      if (!baseBytes) return "unmapped" as const;
+      const base = Buffer.from(baseBytes).toString("utf8");
       const result = await target.executeJavaScript(
-        `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({ mode: "join", serverState: Buffer.from(serverState).toString("base64"), base })}) : Promise.resolve({mapped:false})`,
+        `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({ mode: "join", pageId: path, serverState: Buffer.from(serverState).toString("base64"), base })}) : Promise.resolve({mapped:false})`,
       ).catch(() => ({ mapped: false }));
       return result && result.mapped === true ? "mapped" as const : "unmapped" as const;
     },
-    onOutsideWrite: async ({ path, bytes }) => {
+    onOutsideWrite: async ({ path, fileId, bytes }) => {
       if (!mainWindow) return null;
+      const index = await loadIndex(join(app.getPath("userData"), "sync", binding.bindingId, "index.json")).catch(() => null);
+      const row = index?.rows.find((entry) => entry.fileId === fileId || entry.localPath === path || entry.path === path);
+      const baseBytes = row?.base ? await new BaseCache(join(app.getPath("userData"), "sync", binding.bindingId, "base")).get(row.base).catch(() => null) : null;
+      if (!baseBytes) return null;
       const text = Buffer.from(bytes).toString("utf8");
       const result = await mainWindow.webContents.executeJavaScript(
-        `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({ mode: "outside", text })}) : Promise.resolve({mapped:false})`,
+        `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({ mode: "outside", pageId: path, base: Buffer.from(baseBytes).toString("utf8"), text })}) : Promise.resolve({mapped:false})`,
       ).catch(() => ({ mapped: false }));
       if (result && result.mapped === true) return null;
       return snapshotDifferingJoiner({
         bindingDir: join(app.getPath("userData"), "sync", binding.bindingId),
         root: binding.localFolder,
         path,
-        fileId: path.replace(/\.md$/i, ""),
+        fileId,
         deviceName: material.deviceName,
         loadIndexFile: (file) => loadIndex(file).catch(() => null),
         readBytes: async (absolute) => {

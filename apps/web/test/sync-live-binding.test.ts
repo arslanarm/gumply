@@ -767,7 +767,7 @@ describe("L-E3b renderer mapping seam", () => {
       await settle();
       const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
       expect(map).toBeTypeOf("function");
-      await expect(map!({ mode: "join", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Base line." })).resolves.toEqual({ mapped: true });
+      await expect(map!({ mode: "join", pageId: "page", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Base line." })).resolves.toEqual({ mapped: true });
       listener!({ event: "reset", update: b64(Y.encodeStateAsUpdate(session)) });
       await new Promise((resolve) => setTimeout(resolve, 200));
       expect(readMarkdown(editor)).toBe("Base line, changed.");
@@ -783,7 +783,7 @@ describe("L-E3b renderer mapping seam", () => {
     try {
       await settle();
       const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
-      await expect(map!({ mode: "outside", text: "Base line, outside." })).resolves.toEqual({ mapped: true });
+      await expect(map!({ mode: "outside", pageId: "page", base: "Base line.", text: "Base line, outside." })).resolves.toEqual({ mapped: true });
       await settle();
       expect(readMarkdown(editor)).toBe("Base line, outside.");
     } finally {

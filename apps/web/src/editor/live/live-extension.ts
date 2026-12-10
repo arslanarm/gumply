@@ -180,7 +180,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         return restoreSliceEscapes(normalizeEditorMarkdown(storage.markdown.serializer.serialize(editor.state.doc)));
       };
       const yText = (target: Y.Doc) => mapOptions ? mapOptions.serializeYDoc(target) : "";
-      (window as unknown as { __gumplyLiveMap?: unknown }).__gumplyLiveMap = async (request: { mode: "join" | "outside"; serverState?: string; base?: string; text?: string }) => {
+      const liveMaps = ((window as unknown as { __gumplyLiveMaps?: Map<string, (request: unknown) => Promise<{ mapped: boolean }>> }).__gumplyLiveMaps ??= new Map());
+      const liveMap = async (request: { mode: "join" | "outside"; pageId?: string; serverState?: string; base?: string; text?: string }) => {
+        if (request.pageId !== options.pageId) return { mapped: false };
         if (!mapOptions) return { mapped: false };
         if (request.mode === "join" && typeof request.serverState === "string") {
           const server = new Y.Doc();
@@ -195,13 +197,16 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           server.destroy();
           return { mapped: true };
         }
-        if (request.mode === "outside" && typeof request.text === "string" && doc) {
-          const base = mapOptions.serializeYDoc(doc);
-          const result = mapLiveEdit(doc, base, base, request.text, mapOptions);
+        if (request.mode === "outside" && typeof request.text === "string" && typeof request.base === "string" && doc) {
+          const current = mapOptions.serializeYDoc(doc);
+          const result = mapLiveEdit(doc, request.base, current, request.text, mapOptions);
           return { mapped: result.mapped };
         }
         return { mapped: false };
       };
+      liveMaps.set(options.pageId, liveMap);
+      (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap = async (request) =>
+        (await liveMaps.get((request as { pageId?: string }).pageId ?? options.pageId)?.(request)) ?? { mapped: false };
       let doc: Y.Doc | null = null;
       let awareness: Awareness | null = null;
       let sessionId: string | null = null;
@@ -507,7 +512,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
 
       const cleanup = () => {
         disposed = true;
-        delete (window as unknown as { __gumplyLiveMap?: unknown }).__gumplyLiveMap;
+        liveMaps.delete(options.pageId);
+        if (liveMaps.size === 0) delete (window as unknown as { __gumplyLiveMap?: unknown }).__gumplyLiveMap;
         if (bindTimer) clearTimeout(bindTimer);
         bindTimer = null;
         unsubscribe?.();

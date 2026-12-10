@@ -314,7 +314,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     }
 
     const serverState = serverStateUpdate(snapshotBody, updateBodies);
-    const mapping = await deps.mapBeforeReset?.({ sessionId: header.sessionId, rejoin, serverState });
+    const mapping = staleResume ? undefined : await deps.mapBeforeReset?.({ sessionId: header.sessionId, rejoin, serverState });
     if (mapping !== "mapped" && !rejoin) {
       // A stale resume's unsent bytes are what must be preserved; a fresh joiner's file is.
       const preserve = staleResume ? resumeState : serverState;
