@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createEngineHost, SyncEngineHost } from "../../src/sync/engine-host.js";
 import { SyncSetup } from "../../src/sync/setup.js";
@@ -488,6 +491,55 @@ describe("W1: engine host", () => {
     await engine.left(binding);
     expect(deleted).toBe(1);
     expect(states).toContain("left");
+  });
+
+  it("H2-1 the local folder and its files stay untouched when removal is confirmed", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gumply-h2-"));
+    try {
+      await writeFile(join(root, "Plan.md"), "local edit\n");
+      let deleted = 0;
+      let infoCalls = 0;
+      const removedBinding = { ...binding, localFolder: root };
+      const { host: engine } = host({
+        keys: { vaultKeysFor: async () => new Map([[1, new Uint8Array(32)]]), setVaultKey: async () => undefined, deleteVaultKeys: async () => { deleted += 1; } },
+        remote: () => ({ getVaultInfo: async () => { infoCalls += 1; return infoCalls === 1 ? { id: "v", keyEpoch: 1, role: "read" } : null; } }) as never,
+        runRound: async () => { throw Object.assign(new Error("vault_not_found"), { status: 404, code: "vault_not_found" }); },
+        syncDir: join(root, "appdata"),
+      });
+      await engine.run(removedBinding);
+      expect(deleted).toBe(1);
+      expect(await readFile(join(root, "Plan.md"), "utf8")).toBe("local edit\n");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("H2-5 leave stops this device; another device reaches removed on its re-check", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gumply-h2b-"));
+    try {
+      let leftDeleted = 0;
+      let removedDeleted = 0;
+      let infoCalls = 0;
+      const shared = { ...binding, localFolder: root };
+      const first = host({
+        keys: { vaultKeysFor: async () => new Map([[1, new Uint8Array(32)]]), setVaultKey: async () => undefined, deleteVaultKeys: async () => { leftDeleted += 1; } },
+        syncDir: join(root, "a"),
+      });
+      await first.host.left(shared);
+      expect(leftDeleted).toBe(1);
+      expect(first.states).toContain("left");
+      const second = host({
+        keys: { vaultKeysFor: async () => new Map([[1, new Uint8Array(32)]]), setVaultKey: async () => undefined, deleteVaultKeys: async () => { removedDeleted += 1; } },
+        remote: () => ({ getVaultInfo: async () => { infoCalls += 1; return infoCalls === 1 ? { id: "v", keyEpoch: 1, role: "edit" } : null; } }) as never,
+        runRound: async () => { throw Object.assign(new Error("vault_not_found"), { status: 404, code: "vault_not_found" }); },
+        syncDir: join(root, "b"),
+      });
+      await second.host.run(shared);
+      expect(removedDeleted).toBe(1);
+      expect(second.states).toContain("removed");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("reports no_vault_key and 401/403 as refused states", async () => {
