@@ -436,6 +436,9 @@ export class SyncAuth {
         reject(new SyncAuthError("sign_in_superseded"));
       };
     });
+    // Nothing may have raced this yet when a second click cancels it: keep the
+    // rejection handled so the main process never sees an unhandled rejection.
+    superseded.catch(() => undefined);
     const attempt = { cancel };
     this.signInAttempt = attempt;
     this.log(`storage backend ${this.storageBackend?.() ?? "unknown"}`);
@@ -455,6 +458,7 @@ export class SyncAuth {
           codeChallenge: pkce.challenge,
           ...(this.resource ? { resource: this.resource } : {}),
         });
+        if (cancelled) return this.status();
         await this.openExternal(authorizeUrl);
 
         const callback = await withTimeout(Promise.race([loopback.waitForCallback(), superseded]), this.callbackTimeoutMs);
