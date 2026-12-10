@@ -138,20 +138,28 @@ export function stampTableSources(tr: Transaction): boolean {
   return stamp.length > 0 || clear.length > 0;
 }
 
-/** Clear every stale carried table source in the document (deferred sweep after a composition). */
-export function clearAllStaleTableSources(tr: Transaction): boolean {
-  const stale: number[] = [];
-  tr.doc.descendants((node, pos) => {
-    if (node.type.name !== "table") return true;
-    if (typeof node.attrs.source === "string" && node.attrs.sourceHash !== nodeFingerprint(node)) stale.push(pos);
-    return false;
-  });
+/** Clear stale carried table sources only inside the given new-document ranges. */
+export function clearStaleTableSourcesAtRanges(
+  ranges: ReadonlyArray<readonly [number, number]>,
+  tr: Transaction,
+): boolean {
+  const stale = new Set<number>();
+  for (const [from, to] of ranges) {
+    const start = Math.max(0, from - 1);
+    const end = Math.min(tr.doc.content.size, to + 1);
+    if (end <= start) continue;
+    tr.doc.nodesBetween(start, end, (node, pos) => {
+      if (node.type.name !== "table") return true;
+      if (typeof node.attrs.source === "string" && node.attrs.sourceHash !== nodeFingerprint(node)) stale.add(pos);
+      return false;
+    });
+  }
   for (const pos of stale) {
     const node = tr.doc.nodeAt(pos);
     if (!node) continue;
     tr.setNodeMarkup(pos, undefined, { ...node.attrs, source: null, sourceHash: null });
   }
-  return stale.length > 0;
+  return stale.size > 0;
 }
 
 /** L-E1: drop carried table sources whose fingerprint no longer matches (an edited table). */

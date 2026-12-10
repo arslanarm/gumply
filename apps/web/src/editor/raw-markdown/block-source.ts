@@ -318,22 +318,33 @@ export function stampBlockSources(tr: Transaction): boolean {
   return stamp.length > 0 || clear.length > 0;
 }
 
-/** Clear every stale carried block source in the document (deferred sweep after a composition). */
-export function clearAllStaleBlockSources(tr: Transaction): boolean {
-  const stale: number[] = [];
-  tr.doc.descendants((node, pos) => {
-    if (node.type.name !== "paragraph" && node.type.name !== "heading") return true;
-    if (typeof node.attrs.blockSource === "string" && node.attrs.blockSourceHash !== nodeFingerprint(node)) {
-      stale.push(pos);
-    }
-    return true;
-  });
+/**
+ * Clear stale carried block sources only inside the given new-document ranges
+ * (the deferred composition sweep, O(changed)).
+ */
+export function clearStaleBlockSourcesAtRanges(
+  ranges: ReadonlyArray<readonly [number, number]>,
+  tr: Transaction,
+): boolean {
+  const stale = new Set<number>();
+  for (const [from, to] of ranges) {
+    const start = Math.max(0, from - 1);
+    const end = Math.min(tr.doc.content.size, to + 1);
+    if (end <= start) continue;
+    tr.doc.nodesBetween(start, end, (node, pos) => {
+      if (node.type.name !== "paragraph" && node.type.name !== "heading") return true;
+      if (typeof node.attrs.blockSource === "string" && node.attrs.blockSourceHash !== nodeFingerprint(node)) {
+        stale.add(pos);
+      }
+      return true;
+    });
+  }
   for (const pos of stale) {
     const node = tr.doc.nodeAt(pos);
     if (!node) continue;
     tr.setNodeMarkup(pos, undefined, { ...node.attrs, blockSource: null, blockSourceHash: null });
   }
-  return stale.length > 0;
+  return stale.size > 0;
 }
 
 /**

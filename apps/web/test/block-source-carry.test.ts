@@ -219,37 +219,50 @@ describe("IME composition (L-E1 regression: image-blocks-format)", () => {
     if (!found) throw new Error(`no paragraph ${prefix}`);
     return { node: found as import("@tiptap/pm/model").Node, pos: at };
   }
+  const endOf = (editor: ReturnType<typeof makeEditor>, prefix: string) => {
+    const p = paragraphByPrefix(editor, prefix);
+    return p.pos + p.node.content.size;
+  };
 
-  it("defers the stale clear during a composition and sweeps on the first edit after it", () => {
+  it("clears a composed paragraph when the next edit is in a different paragraph", () => {
     const editor = makeEditor("First __bold__ block.\n\nSecond block.");
-    const before = paragraphByPrefix(editor, "First");
-    expect(typeof before.node.attrs.blockSource).toBe("string");
+    expect(typeof paragraphByPrefix(editor, "First").node.attrs.blockSource).toBe("string");
+    editor.view.dispatch(editor.state.tr.insertText("に", endOf(editor, "First")).setMeta("composition", 1));
+    expect(paragraphByPrefix(editor, "First").node.textContent).toContain("に");
+    expect(typeof paragraphByPrefix(editor, "First").node.attrs.blockSource).toBe("string");
 
-    // Composition text arrives on a transaction carrying ProseMirror's `composition` meta.
-    const pos = before.pos + before.node.content.size;
-    editor.view.dispatch(editor.state.tr.insertText("に", pos).setMeta("composition", 1));
-    const during = paragraphByPrefix(editor, "First");
-    expect(during.node.textContent).toContain("に");
-    // Not rewritten mid-composition (that redraws the DOM and breaks the IME) ...
-    expect(typeof during.node.attrs.blockSource).toBe("string");
-
-    // ... the first non-composition edit sweeps the whole document, so the touched block clears.
-    const second = paragraphByPrefix(editor, "Second");
-    editor.view.dispatch(editor.state.tr.insertText("x", second.pos + second.node.content.size));
+    // A normal edit in B (a different paragraph) sweeps A's deferred composition range.
+    editor.view.dispatch(editor.state.tr.insertText("x", endOf(editor, "Second")));
+    // A's deferred composition range is swept; B was edited so its own source clears too.
     expect(paragraphByPrefix(editor, "First").node.attrs.blockSource).toBeNull();
+    expect(paragraphByPrefix(editor, "Second").node.attrs.blockSource).toBeNull();
   });
 
-  it("a cancelled composition keeps the text and the still-matching source", () => {
+  it("does not rewrite attrs on a non-composition change that lands while composing (Must 1)", () => {
     const editor = makeEditor("First __bold__ block.\n\nSecond block.");
-    const before = paragraphByPrefix(editor, "First");
-    const pos = before.pos + before.node.content.size;
+    expect(typeof paragraphByPrefix(editor, "First").node.attrs.blockSource).toBe("string");
+
+    // `view.composing` is a getter; shadow it to simulate the real composing state.
+    Object.defineProperty(editor.view, "composing", { configurable: true, get: () => true });
+    // A remote/plugin doc change carries no composition meta; the real composing state must gate it.
+    editor.view.dispatch(editor.state.tr.insertText("x", endOf(editor, "Second")));
+    expect(typeof paragraphByPrefix(editor, "First").node.attrs.blockSource).toBe("string");
+    expect(typeof paragraphByPrefix(editor, "Second").node.attrs.blockSource).toBe("string");
+
+    Object.defineProperty(editor.view, "composing", { configurable: true, get: () => false });
+    editor.view.dispatch(editor.state.tr.insertText("y", endOf(editor, "Second")));
+    // The deferred sweep runs now; Second was edited so its source clears, First keeps its own.
+    expect(paragraphByPrefix(editor, "Second").node.attrs.blockSource).toBeNull();
+  });
+
+  it("keeps the text and the still-matching source when a composition is cancelled", () => {
+    const editor = makeEditor("First __bold__ block.\n\nSecond block.");
+    const pos = endOf(editor, "First");
     editor.view.dispatch(editor.state.tr.insertText("に", pos).setMeta("composition", 1));
     editor.view.dispatch(editor.state.tr.delete(pos, pos + 1).setMeta("composition", 1));
     expect(paragraphByPrefix(editor, "First").node.textContent).toBe("First bold block.");
 
-    const second = paragraphByPrefix(editor, "Second");
-    editor.view.dispatch(editor.state.tr.insertText("x", second.pos + second.node.content.size));
-    // The text is back to the original, so the carried source still matches and is kept.
+    editor.view.dispatch(editor.state.tr.insertText("x", endOf(editor, "Second")));
     expect(typeof paragraphByPrefix(editor, "First").node.attrs.blockSource).toBe("string");
   });
 });

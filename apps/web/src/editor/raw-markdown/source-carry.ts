@@ -7,45 +7,64 @@
  * clears such sources in the same transaction, so the document (and the Yjs state) does not keep
  * carrying stale bytes for an edited block.
  *
- * **Never during an IME composition.** ProseMirror applies composed text through transactions;
- * rewriting a node's attrs mid-composition redraws its DOM and breaks the in-flight composition
- * (the image-block cancelled-composition path then deletes the wrong range). While composing, the
- * clear is deferred; on the first non-composition doc-changing transaction afterwards the whole
- * document is swept, so a block touched during the composition is not missed.
+ * **Never rewrite node attrs while an IME composition is in flight** (the real `view.composing`
+ * state, not just a transaction meta): a redraw breaks the composition, and the image-block
+ * cancelled-composition path then deletes the wrong range. Deferred composition ranges are
+ * accumulated and mapped through later transactions, then cleared on the first transaction that
+ * arrives after the composition ends — O(changed), never a whole-document sweep.
  */
 import { Extension, type Editor } from "@tiptap/core";
 import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
-import { clearAllStaleBlockSources, clearStaleBlockSources, stampBlockSources } from "./block-source.js";
-import { clearAllStaleTableSources, clearStaleTableSources, stampTableSources } from "../table/table.js";
+import type { EditorView } from "@tiptap/pm/view";
+import { changedRanges, clearStaleBlockSourcesAtRanges, stampBlockSources } from "./block-source.js";
+import { clearStaleTableSourcesAtRanges, stampTableSources } from "../table/table.js";
 
-const carryKey = new PluginKey<boolean>("markdownSourceCarry");
+const carryKey = new PluginKey("markdownSourceCarry");
 
 export const MarkdownSourceCarry = Extension.create({
   name: "markdownSourceCarry",
   addProseMirrorPlugins() {
+    let view: EditorView | null = null;
+    /** Ranges (in current-document coordinates) changed while a composition was in flight. */
+    let pending: Array<[number, number]> = [];
+
+    const mapThrough = (transactions: readonly Transaction[], pos: number, assoc: number): number => {
+      let at = pos;
+      for (const tr of transactions) at = tr.mapping.map(at, assoc);
+      return at;
+    };
+
     return [
-      new Plugin<boolean>({
+      new Plugin({
         key: carryKey,
-        // `true` while a composition changed the document and its sweep has not run yet.
-        state: {
-          init: () => false,
-          apply(tr, pending) {
-            if (!tr.docChanged) return pending;
-            return Boolean(tr.getMeta("composition")) ? true : false;
-          },
+        view(instance) {
+          view = instance;
+          return {
+            destroy() {
+              if (view === instance) view = null;
+            },
+          };
         },
-        appendTransaction(transactions: readonly Transaction[], oldState: EditorState, newState: EditorState) {
+        appendTransaction(transactions: readonly Transaction[], _oldState: EditorState, newState: EditorState) {
           if (!transactions.some((tr) => tr.docChanged)) return null;
-          // Still inside a composition: defer (see the header).
-          if (transactions.some((tr) => tr.getMeta("composition"))) return null;
+          // Move the deferred ranges into this batch's coordinates first.
+          pending = pending.map(
+            ([from, to]) => [mapThrough(transactions, from, -1), mapThrough(transactions, to, 1)] as [number, number],
+          );
+          const composing = (view?.composing ?? false) || transactions.some((tr) => tr.getMeta("composition"));
+          if (composing) {
+            // Sticky: keep the ranges until a transaction arrives after the composition ends
+            // (a batch that mixes composition and non-composition steps must not lose them).
+            pending.push(...changedRanges(transactions));
+            return null;
+          }
+          const ranges = [...pending, ...changedRanges(transactions)];
+          pending = [];
+          if (ranges.length === 0) return null;
           // S2: attribute clears are bookkeeping, not user edits; keep them out of undo.
           const tr = newState.tr.setMeta("addToHistory", false);
-          // Was a composition pending before this transaction? Then sweep the whole document so
-          // blocks touched during the composition are cleared too; otherwise clear only the
-          // blocks this transaction changed.
-          const pending = carryKey.getState(oldState) === true;
-          const blocks = pending ? clearAllStaleBlockSources(tr) : clearStaleBlockSources(transactions, tr);
-          const tables = pending ? clearAllStaleTableSources(tr) : clearStaleTableSources(transactions, tr);
+          const blocks = clearStaleBlockSourcesAtRanges(ranges, tr);
+          const tables = clearStaleTableSourcesAtRanges(ranges, tr);
           return blocks || tables ? tr : null;
         },
       }),
