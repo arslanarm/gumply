@@ -267,7 +267,7 @@ interface State {
   deviceChallenges: Map<string, { deviceId: string; accountId: string; expiresAt: number }>;
   deviceSessions: Map<string, { deviceId: string; accountId: string; expiresAt: number }>;
   /** The close deadline each live socket was actually scheduled with. */
-  socketExpiries: Map<Socket, number | null>;
+  socketExpiries: WeakMap<Socket, number | null>;
   /** One-time WebSocket tickets, keyed by sha256(ticket). */
   wsTickets: Map<string, { accountId: string; deviceId: string; expiresAt: number; sessionExpiresAt: number | null }>;
   deviceKeyChallenges: Map<
@@ -1886,7 +1886,7 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
     deviceChallenges: new Map(),
     deviceSessions: new Map(),
     wsTickets: new Map(),
-    socketExpiries: new Map(),
+    socketExpiries: new WeakMap(),
     deviceKeyChallenges: new Map(),
     keys: new Map(),
     emails: new Map(),
