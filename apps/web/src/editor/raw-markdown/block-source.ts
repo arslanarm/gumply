@@ -318,6 +318,24 @@ export function stampBlockSources(tr: Transaction): boolean {
   return stamp.length > 0 || clear.length > 0;
 }
 
+/** Clear every stale carried block source in the document (deferred sweep after a composition). */
+export function clearAllStaleBlockSources(tr: Transaction): boolean {
+  const stale: number[] = [];
+  tr.doc.descendants((node, pos) => {
+    if (node.type.name !== "paragraph" && node.type.name !== "heading") return true;
+    if (typeof node.attrs.blockSource === "string" && node.attrs.blockSourceHash !== nodeFingerprint(node)) {
+      stale.push(pos);
+    }
+    return true;
+  });
+  for (const pos of stale) {
+    const node = tr.doc.nodeAt(pos);
+    if (!node) continue;
+    tr.setNodeMarkup(pos, undefined, { ...node.attrs, blockSource: null, blockSourceHash: null });
+  }
+  return stale.length > 0;
+}
+
 /**
  * The new-document ranges a set of transactions changed (S1: clear only what changed).
  * Ranges from each step are mapped forward through the later steps of the same dispatch.

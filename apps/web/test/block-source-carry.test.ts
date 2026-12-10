@@ -206,35 +206,50 @@ describe("carried attrs never come from HTML (must 2)", () => {
 });
 
 describe("IME composition (L-E1 regression: image-blocks-format)", () => {
-  function firstParagraph(editor: ReturnType<typeof makeEditor>) {
+  function paragraphByPrefix(editor: ReturnType<typeof makeEditor>, prefix: string) {
     let found: import("@tiptap/pm/model").Node | null = null;
     let at = -1;
     editor.state.doc.descendants((node, pos) => {
-      if (!found && node.type.name === "paragraph" && node.textContent.startsWith("First")) {
+      if (!found && node.type.name === "paragraph" && node.textContent.startsWith(prefix)) {
         found = node;
         at = pos;
       }
       return !found;
     });
-    if (!found) throw new Error("no paragraph");
+    if (!found) throw new Error(`no paragraph ${prefix}`);
     return { node: found as import("@tiptap/pm/model").Node, pos: at };
   }
 
-  it("does not add an attribute step on a composition transaction, then clears on the next edit", () => {
+  it("defers the stale clear during a composition and sweeps on the first edit after it", () => {
     const editor = makeEditor("First __bold__ block.\n\nSecond block.");
-    const before = firstParagraph(editor);
+    const before = paragraphByPrefix(editor, "First");
     expect(typeof before.node.attrs.blockSource).toBe("string");
 
-    // A composition transaction carries the `composition` meta; the carry plugin must not add a
-    // step during it (an extra step aborts the image block's cancelled-composition handling).
+    // Composition text arrives on a transaction carrying ProseMirror's `composition` meta.
     const pos = before.pos + before.node.content.size;
-    editor.view.dispatch(editor.state.tr.insertText("x", pos).setMeta("composition", 1));
-    const during = firstParagraph(editor);
+    editor.view.dispatch(editor.state.tr.insertText("に", pos).setMeta("composition", 1));
+    const during = paragraphByPrefix(editor, "First");
+    expect(during.node.textContent).toContain("に");
+    // Not rewritten mid-composition (that redraws the DOM and breaks the IME) ...
     expect(typeof during.node.attrs.blockSource).toBe("string");
 
-    // A normal edit clears the now-stale source in the same dispatch, as before.
-    const nextPos = during.pos + during.node.content.size;
-    editor.view.dispatch(editor.state.tr.insertText("y", nextPos));
-    expect(firstParagraph(editor).node.attrs.blockSource).toBeNull();
+    // ... the first non-composition edit sweeps the whole document, so the touched block clears.
+    const second = paragraphByPrefix(editor, "Second");
+    editor.view.dispatch(editor.state.tr.insertText("x", second.pos + second.node.content.size));
+    expect(paragraphByPrefix(editor, "First").node.attrs.blockSource).toBeNull();
+  });
+
+  it("a cancelled composition keeps the text and the still-matching source", () => {
+    const editor = makeEditor("First __bold__ block.\n\nSecond block.");
+    const before = paragraphByPrefix(editor, "First");
+    const pos = before.pos + before.node.content.size;
+    editor.view.dispatch(editor.state.tr.insertText("に", pos).setMeta("composition", 1));
+    editor.view.dispatch(editor.state.tr.delete(pos, pos + 1).setMeta("composition", 1));
+    expect(paragraphByPrefix(editor, "First").node.textContent).toBe("First bold block.");
+
+    const second = paragraphByPrefix(editor, "Second");
+    editor.view.dispatch(editor.state.tr.insertText("x", second.pos + second.node.content.size));
+    // The text is back to the original, so the carried source still matches and is kept.
+    expect(typeof paragraphByPrefix(editor, "First").node.attrs.blockSource).toBe("string");
   });
 });
