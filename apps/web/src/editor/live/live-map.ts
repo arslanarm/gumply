@@ -1,68 +1,79 @@
 /**
  * L-E3: map a differing file (a joiner's file or an outside write) onto the
- * live Y document as edits. Diff3 by line decides mapping vs conflict; the
- * applied edits are block-level XmlText replacements so concurrent edits in
- * other blocks survive.
+ * live Y document. The phase-2 page merge decides mapping vs conflict; the
+ * mapped document is parsed/serialized by the editor itself, and applied to a
+ * shadow Y doc first so a mismatch can never half-write the session.
  */
 import * as Y from "yjs";
-import { diff3Lines } from "@gumply/sync-engine";
+import { prosemirrorToYDoc, yDocToProsemirrorJSON } from "y-prosemirror";
+import { parseFrontmatter } from "@gumply/core";
+import type { Node as PMNode } from "@tiptap/pm/model";
+import { mergePage } from "@gumply/sync-engine";
+
+export interface LiveMapOptions {
+  /** Parse markdown body into the editor's ProseMirror document. */
+  parse(markdown: string): PMNode;
+  /** Serialize a ProseMirror document exactly as the editor would. */
+  serialize(doc: PMNode): string;
+  /** Serialize the live Y document's body (same serializer). */
+  serializeYDoc(doc: Y.Doc): string;
+}
 
 export type LiveMapResult = { mapped: true; merged: string } | { mapped: false };
 
-function blocks(markdown: string): string[] {
-  return markdown.replace(/\n+$/, "").split(/\n{2,}/);
-}
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
-function plain(text: string): string {
-  // Whitespace-insensitive: Yjs joins soft line breaks without a gap.
-  return text.replace(/[*_`#>\\\s]/g, "");
-}
-
-function elementText(node: Y.XmlElement): string {
-  return node.toString().replace(/<[^>]+>/g, "");
-}
-
-/** Apply the block differences between `from` and `to` to the Y doc; false if unmappable. */
-function applyBlocks(doc: Y.Doc, from: string, to: string): boolean {
-  const before = blocks(from);
-  const after = blocks(to);
-  if (before.length !== after.length) return false;
-  const fragment = doc.getXmlFragment("prosemirror");
-  const targets: Array<[Y.XmlText, string]> = [];
-  for (let index = 0; index < before.length; index += 1) {
-    if (before[index] === after[index]) continue;
-    const want = plain(before[index]!);
-    let found: Y.XmlElement | null = null;
-    for (let j = 0; j < fragment.length; j += 1) {
-      const child = fragment.get(j);
-      if (!(child instanceof Y.XmlElement)) continue;
-      if (child.nodeName !== "paragraph" && child.nodeName !== "heading") continue;
-      if (plain(elementText(child)) !== want) continue;
-      if (found) return false;
-      found = child;
-    }
-    if (!found) return false;
-    const text = found.get(found.length - 1);
-    if (!(text instanceof Y.XmlText)) return false;
-    targets.push([text, after[index]!]);
-  }
-  for (const [text, replacement] of targets) {
-    text.delete(0, text.length);
-    text.insert(0, replacement);
-  }
-  return true;
+function replaceFragment(target: Y.Doc, pmDoc: PMNode): void {
+  const temp = prosemirrorToYDoc(pmDoc, "prosemirror");
+  const update = Y.encodeStateAsUpdate(temp);
+  temp.destroy();
+  target.transact(() => {
+    const fragment = target.getXmlFragment("prosemirror");
+    if (fragment.length > 0) fragment.delete(0, fragment.length);
+    Y.applyUpdate(target, update, "live-map");
+  });
 }
 
 /**
  * `base` = the bytes Gumply last wrote/committed; `current` = the session text
- * now; `other` = the differing file/outside bytes. Returns unmapped when diff3
- * conflicts or the merged lines cannot be placed on the Y document.
+ * now; `other` = the differing/outside bytes. Unmapped means: write the copy
+ * and emit `diverged`; the session document is untouched.
  */
-export function mapLiveEdit(doc: Y.Doc, base: string, current: string, other: string): LiveMapResult {
-  const norm = (text: string) => text.replace(/\r\n/g, "\n");
-  const mergedLines = diff3Lines(norm(base).split("\n"), norm(current).split("\n"), norm(other).split("\n"));
-  if (mergedLines === null) return { mapped: false };
-  const merged = mergedLines.join("\n");
-  if (!applyBlocks(doc, current, merged)) return { mapped: false };
-  return { mapped: true, merged };
+export function mapLiveEdit(doc: Y.Doc, base: string, current: string, other: string, options: LiveMapOptions): LiveMapResult {
+  const merged = mergePage(encoder.encode(base), encoder.encode(current), encoder.encode(other));
+  if (!merged.ok) return { mapped: false };
+  const mergedText = decoder.decode(merged.bytes);
+  const mergedBody = parseFrontmatter(mergedText).content;
+  // Frontmatter has no Y representation here: a real frontmatter change is a
+  // conflict copy rather than a silent body rewrite.
+  if (JSON.stringify(parseFrontmatter(mergedText).frontmatter) !== JSON.stringify(parseFrontmatter(current).frontmatter)) return { mapped: false };
+
+  let pmDoc: PMNode;
+  try {
+    pmDoc = options.parse(mergedBody);
+  } catch {
+    return { mapped: false };
+  }
+  const expected = options.serialize(pmDoc);
+
+  const shadow = new Y.Doc();
+  Y.applyUpdate(shadow, Y.encodeStateAsUpdate(doc), "live-map-shadow");
+  replaceFragment(shadow, pmDoc);
+  const actual = options.serializeYDoc(shadow);
+  shadow.destroy();
+  if (actual.trimEnd() !== expected.trimEnd()) return { mapped: false };
+
+  replaceFragment(doc, pmDoc);
+  return { mapped: true, merged: expected };
+}
+
+/** Build the options from an editor-like schema + serializer (used by tests and the renderer). */
+export function liveMapOptions(schema: { nodeFromJSON(json: unknown): PMNode }, parser: { parse(markdown: string): PMNode } | ((markdown: string) => PMNode), serialize: (doc: PMNode) => string): LiveMapOptions {
+  const parse = typeof parser === "function" ? parser : (markdown: string) => parser.parse(markdown);
+  return {
+    parse,
+    serialize,
+    serializeYDoc: (doc) => serialize(schema.nodeFromJSON(yDocToProsemirrorJSON(doc, "prosemirror"))),
+  };
 }

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { prosemirrorToYDoc, yDocToProsemirrorJSON } from "y-prosemirror";
 import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
-import { mapLiveEdit } from "../src/editor/live/live-map.js";
+import { liveMapOptions, mapLiveEdit } from "../src/editor/live/live-map.js";
 
 function ydoc(text: string): Y.Doc {
   const editor = makeEditor(text);
@@ -20,6 +20,23 @@ function serialize(doc: Y.Doc): string {
   return text;
 }
 
+function options() {
+  const serializer = makeEditor("");
+  return {
+    opts: liveMapOptions(
+      serializer.schema,
+      (markdown: string) => {
+        const parsed = makeEditor(markdown);
+        const doc = parsed.state.doc;
+        parsed.destroy();
+        return doc;
+      },
+      (doc) => readMarkdown(serializer, doc),
+    ),
+    destroy: () => serializer.destroy(),
+  };
+}
+
 const BASE = "Block one.\n\nLine A.\nLine B.\n\nBlock three.";
 
 beforeEach(() => setupDom());
@@ -27,36 +44,40 @@ beforeEach(() => setupDom());
 describe("L-E3 live mapping", () => {
   it("maps a two-line edit inside one block without a copy", () => {
     const doc = ydoc(BASE);
+    const { opts, destroy } = options();
     const other = "Block one.\n\nLine A2.\nLine B2.\n\nBlock three.";
-    const result = mapLiveEdit(doc, BASE, BASE, other);
+    const result = mapLiveEdit(doc, BASE, BASE, other, opts);
     expect(result.mapped).toBe(true);
-    const text = serialize(doc);
-    expect(text).toContain("Line A2.");
-    expect(text).toContain("Line B2.");
-    expect(text).toContain("Block one.");
-    expect(text).toContain("Block three.");
+    expect(serialize(doc)).toBe(result.merged);
+    expect(serialize(doc)).toBe("Block one.\n\nLine A2.\nLine B2.\n\nBlock three.");
     doc.destroy();
+    destroy();
   });
 
   it("maps an outside rewrite of another block while a concurrent live edit survives", () => {
     const current = "Block one.\n\nLine A.\nLine B.\n\nBlock three, edited live.";
     const other = "Block one.\n\nLine A, edited outside.\nLine B.\n\nBlock three.";
     const doc = ydoc(current);
-    const result = mapLiveEdit(doc, BASE, current, other);
+    const { opts, destroy } = options();
+    const result = mapLiveEdit(doc, BASE, current, other, opts);
     expect(result.mapped).toBe(true);
-    const text = serialize(doc);
-    expect(text).toContain("edited outside");
-    expect(text).toContain("edited live");
+    expect(serialize(doc)).toBe(result.merged);
+    expect(serialize(doc)).toContain("edited outside");
+    expect(serialize(doc)).toContain("edited live");
     doc.destroy();
+    destroy();
   });
 
   it("an unmappable whole-file rewrite is not applied to the session", () => {
     const doc = ydoc(BASE);
+    const { opts, destroy } = options();
     const other = "A completely different page.\n\nWith no line in common.";
-    const result = mapLiveEdit(doc, BASE, BASE, other);
+    const current = "Block one, live.\n\nLine A.\nLine B.\n\nBlock three.";
+    const result = mapLiveEdit(doc, BASE, current, other, opts);
     expect(result.mapped).toBe(false);
     expect(serialize(doc).trim()).toBe(BASE.trim());
     doc.destroy();
+    destroy();
   });
 });
 
@@ -65,54 +86,104 @@ describe("L-E3 edge cases", () => {
     const base = "First line.\nSecond line.\n\nNext block.";
     const other = "First line, changed.\nSecond line.\n\nNext block.";
     const doc = ydoc(base);
-    expect(mapLiveEdit(doc, base, base, other).mapped).toBe(true);
-    expect(serialize(doc)).toContain("First line, changed.");
+    const { opts, destroy } = options();
+    const result = mapLiveEdit(doc, base, base, other, opts);
+    expect(result.mapped).toBe(true);
+    expect(serialize(doc)).toBe(result.merged);
     doc.destroy();
+    destroy();
   });
 
   it("keeps Cyrillic and emoji text", () => {
     const base = "Привет, мир.\n\nВторой блок 🎉.";
     const other = "Привет, мир!\n\nВторой блок 🎉!";
     const doc = ydoc(base);
-    expect(mapLiveEdit(doc, base, base, other).mapped).toBe(true);
-    const text = serialize(doc);
-    expect(text).toContain("Привет, мир!");
-    expect(text).toContain("Второй блок 🎉!");
+    const { opts, destroy } = options();
+    const result = mapLiveEdit(doc, base, base, other, opts);
+    expect(result.mapped).toBe(true);
+    expect(serialize(doc)).toBe(result.merged);
+    expect(serialize(doc)).toContain("Привет, мир!");
+    expect(serialize(doc)).toContain("Второй блок 🎉!");
     doc.destroy();
+    destroy();
   });
 
   it("normalises CRLF before mapping", () => {
     const base = "One.\r\n\r\nTwo.";
     const other = "One changed.\r\n\r\nTwo.";
     const doc = ydoc("One.\n\nTwo.");
-    expect(mapLiveEdit(doc, base, "One.\n\nTwo.", other).mapped).toBe(true);
+    const { opts, destroy } = options();
+    const result = mapLiveEdit(doc, base, "One.\n\nTwo.", other, opts);
+    expect(result.mapped).toBe(true);
+    expect(serialize(doc)).toBe(result.merged);
     expect(serialize(doc)).toContain("One changed.");
     doc.destroy();
+    destroy();
   });
 
-  it("does not half-apply when one of two blocks is unmappable", () => {
+  it("maps duplicate blocks exactly instead of guessing a target", () => {
     const current = "Same.\n\nSame.";
     const other = "Same A.\n\nSame B.";
     const doc = ydoc(current);
-    const before = serialize(doc);
-    expect(mapLiveEdit(doc, current, current, other).mapped).toBe(false);
-    expect(serialize(doc)).toBe(before);
+    const { opts, destroy } = options();
+    expect(mapLiveEdit(doc, current, current, other, opts).mapped).toBe(true);
+    expect(serialize(doc)).toBe("Same A.\n\nSame B.");
     doc.destroy();
+    destroy();
   });
 
-  it("an empty page with no block to edit is unmappable (copy, never guessed in)", () => {
-    const doc = ydoc("");
+  it("rolls back and reports unmapped when the post-check fails", () => {
+    const base = "One.\n\nTwo.";
+    const doc = ydoc(base);
+    const { opts, destroy } = options();
     const before = serialize(doc);
-    expect(mapLiveEdit(doc, "", "", "Hello.\n\nWorld.").mapped).toBe(false);
+    const result = mapLiveEdit(doc, base, base, "One changed.\n\nTwo.", { ...opts, serializeYDoc: () => "different" });
+    expect(result.mapped).toBe(false);
     expect(serialize(doc)).toBe(before);
     doc.destroy();
+    destroy();
+  });
+
+  it("maps new content onto an empty page", () => {
+    const doc = ydoc("");
+    const { opts, destroy } = options();
+    expect(mapLiveEdit(doc, "", "", "Hello.\n\nWorld.", opts).mapped).toBe(true);
+    expect(serialize(doc)).toContain("Hello.");
+    doc.destroy();
+    destroy();
+  });
+
+  it("keeps bold, heading, escape, link and hard-break markdown through the parser", () => {
+    const base = "Hello **world** there.\n\n# Title";
+    const other = "Hello **world** there, bold.\n\n# Title2";
+    const doc = ydoc(base);
+    const { opts, destroy } = options();
+    const result = mapLiveEdit(doc, base, base, other, opts);
+    expect(result.mapped).toBe(true);
+    const text = serialize(doc);
+    expect(text).toBe(result.merged);
+    expect(text).toContain("**world**");
+    expect(text).not.toContain("\\*\\*");
+    expect(text).toContain("# Title2");
+
+    const doc2 = ydoc("a  \nb");
+    const { opts: opts2, destroy: destroy2 } = options();
+    const result2 = mapLiveEdit(doc2, "a  \nb", "a  \nb", "a  \nb, changed", opts2);
+    expect(result2.mapped).toBe(true);
+    expect(serialize(doc2)).toBe(result2.merged);
+    doc.destroy();
+    destroy();
+    doc2.destroy();
+    destroy2();
   });
 
   it("returns unmapped for overlapping concurrent edits", () => {
     const current = "Line one, live.\n\nRest.";
     const other = "Line one, outside.\n\nRest.";
     const doc = ydoc(current);
-    expect(mapLiveEdit(doc, "Line one.\n\nRest.", current, other).mapped).toBe(false);
+    const { opts, destroy } = options();
+    expect(mapLiveEdit(doc, "Line one.\n\nRest.", current, other, opts).mapped).toBe(false);
     doc.destroy();
+    destroy();
   });
 });
