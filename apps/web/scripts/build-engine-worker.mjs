@@ -74,6 +74,8 @@ await build({
   plugins: [nodeShimPlugin],
   define: { "process.env.NODE_ENV": '"production"' },
 });
+// A map left over from an earlier dev build must not be copied into a shipped dist.
+if (!smoke && !devMaps) rmSync(`${outfile}.map`, { force: true });
 
 const syncWorkerOut = resolve(webRoot, "public", "sync-engine-worker.js");
 if (!smoke && process.env.GUMPLY_BUILD_SYNC_WORKER === "1") {
