@@ -48,7 +48,7 @@ export type SyncCommandArgs =
   | { root: string; vaultId: string; confirmNotSynced?: boolean }
   | { previewId: string }
   | { email: string }
-  | { vaultId: string; accountId: string; role: "edit" | "read" }
+  | { vaultId: string; accountId: string; role: "edit" | "read"; codeConfirmed: boolean; qr: string }
   | { inviteId: string }
   | { inviteId: string; codeConfirmed: boolean }
   | { vaultId: string }
@@ -147,7 +147,7 @@ export function validateSyncCommand(name: unknown, args: unknown): { command: Sy
     const codeConfirmed = (record as { codeConfirmed?: unknown }).codeConfirmed;
     const allowed: Record<string, readonly string[]> = {
       "sync.share.lookup": ["email"],
-      "sync.share.invite": ["vaultId", "accountId", "role"],
+      "sync.share.invite": ["vaultId", "accountId", "role", "codeConfirmed", "qr"],
       "sync.invites.accept": ["inviteId", "codeConfirmed"],
       "sync.invites.decline": ["inviteId"],
       "sync.members.list": ["vaultId"],
@@ -164,6 +164,8 @@ export function validateSyncCommand(name: unknown, args: unknown): { command: Sy
     if (keys.includes("role") && role !== "edit" && role !== "read") throw bad("role must be edit or read");
     if (keys.includes("email") && (typeof email !== "string" || email.length > 320 || !/^[^@\s]+@[^@\s]+$/.test(email))) throw bad("email is invalid");
     if (keys.includes("codeConfirmed") && typeof codeConfirmed !== "boolean") throw bad("codeConfirmed must be boolean");
+    const qr = (record as { qr?: unknown }).qr;
+    if (keys.includes("qr") && (typeof qr !== "string" || !/^gumply-member:v1:[A-Za-z0-9_-]{43}$/.test(qr))) throw bad("qr is invalid");
     return { command, args: record as never };
   }
   const deviceId = (record as { deviceId?: unknown }).deviceId;

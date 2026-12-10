@@ -5,7 +5,7 @@
  * re-wrap every epoch to itself, then accept. No UI here; U8 is later.
  */
 import { memberFingerprint, wrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
-import type { MemberView, Remote, VaultRole } from "@gumply/sync-engine";
+import type { InviteView, MemberView, Remote, VaultRole } from "@gumply/sync-engine";
 import type { SyncKeysStore } from "./keys-store.js";
 import { loadMembers, recordMember, type VerifiedMember } from "./members-store.js";
 
@@ -37,8 +37,10 @@ function requireMethod<T>(value: T | undefined, name: string): T {
 }
 
 export class ShareController {
-  /** Public keys from the last lookups; invite() takes the account id, per the bridge API. */
-  private readonly lookedUp = new Map<string, Uint8Array>();
+  /** Public keys and codes from the last lookups; invite() needs the confirmed one. */
+  private readonly lookedUp = new Map<string, { publicKey: Uint8Array; qr: string }>();
+  /** Invites listed in this session: the key whose words the invitee confirmed. */
+  private readonly listed = new Map<string, { invite: InviteView; key: Uint8Array }>();
   private ownPublic: Uint8Array | null = null;
 
   constructor(private readonly deps: ShareDeps) {}
@@ -59,15 +61,18 @@ export class ShareController {
   async lookup(email: string): Promise<{ accountId: string; code: MemberCode }> {
     if (!/^[^@\s]+@[^@\s]+$/.test(email)) throw Object.assign(new Error("bad_email"), { code: "bad_email" });
     const found = await requireMethod(this.remote().lookupAccount, "lookupAccount").call(this.remote(), email);
-    this.lookedUp.set(found.accountId, found.publicKey);
     const code = await memberFingerprint(await this.ownPublicKey(), found.publicKey);
+    this.lookedUp.set(found.accountId, { publicKey: found.publicKey, qr: code.qr });
     return { accountId: found.accountId, code };
   }
 
   /** Owner: wrap every epoch we hold to the invitee, then create the invite. */
-  async invite(input: { vaultId: string; accountId: string; role: "edit" | "read" }): Promise<{ inviteId: string }> {
-    const recipientPublicKey = this.lookedUp.get(input.accountId);
-    if (!recipientPublicKey) throw Object.assign(new Error("member_not_found"), { code: "member_not_found" });
+  async invite(input: { vaultId: string; accountId: string; role: "edit" | "read"; codeConfirmed: boolean; qr: string }): Promise<{ inviteId: string }> {
+    if (!input.codeConfirmed) throw Object.assign(new Error("member_code_required"), { code: "member_code_required" });
+    const recipient = this.lookedUp.get(input.accountId);
+    if (!recipient) throw Object.assign(new Error("member_not_found"), { code: "member_not_found" });
+    if (recipient.qr !== input.qr) throw Object.assign(new Error("member_key_mismatch"), { code: "member_key_mismatch" });
+    const recipientPublicKey = recipient.publicKey;
     const epochs = await this.deps.keys.vaultKeysFor(input.vaultId);
     if (epochs.size === 0) throw Object.assign(new Error("no_vault_key"), { code: "no_vault_key" });
     const remote = this.remote();
@@ -101,6 +106,8 @@ export class ShareController {
     for (const invite of invites) {
       if (!invite.inviterPublicKey) continue;
       const code = await memberFingerprint(own, invite.inviterPublicKey);
+      // The words were shown from this key; accept must use exactly this key.
+      this.listed.set(invite.id, { invite, key: invite.inviterPublicKey });
       out.push({ id: invite.id, vaultId: invite.vaultId, role: invite.role, inviterEmail: invite.inviterEmail ?? null, code });
     }
     return out;
@@ -110,12 +117,12 @@ export class ShareController {
   async accept(inviteId: string, options: { codeConfirmed: boolean }): Promise<{ vaultId: string; role: "edit" | "read" }> {
     if (options.codeConfirmed !== true) throw Object.assign(new Error("member_code_required"), { code: "member_code_required" });
     const remote = this.remote();
-    const invites = await requireMethod(remote.listInvites, "listInvites").call(remote);
-    const invite = invites.find((row) => row.id === inviteId);
-    if (!invite) throw Object.assign(new Error("invite_not_found"), { code: "invite_not_found" });
-    if (!invite.inviterPublicKey) throw Object.assign(new Error("member_key_mismatch"), { code: "member_key_mismatch" });
-    // The displayed words were derived from this key, so it is the verified one.
-    const trustedSender = invite.inviterPublicKey;
+    // Only a key listed in this session (whose words the person confirmed) is
+    // trusted; a fresh server response at accept time is never used.
+    const cached = this.listed.get(inviteId);
+    if (!cached) throw Object.assign(new Error("member_key_mismatch"), { code: "member_key_mismatch" });
+    const invite = cached.invite;
+    const trustedSender = cached.key;
 
     const { unwrapVaultKey } = await import("@gumply/sync-crypto");
     const { getWrapping } = remote;
@@ -139,6 +146,7 @@ export class ShareController {
     if (unwrapped.size === 0) throw Object.assign(new Error("member_key_mismatch"), { code: "member_key_mismatch" });
 
     const accepted = await requireMethod(remote.acceptInvite, "acceptInvite").call(remote, inviteId);
+    this.listed.delete(inviteId);
 
     // Active now: write our own wrapping for every epoch, sender = us.
     const own = await this.ownPublicKey();

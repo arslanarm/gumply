@@ -36,8 +36,8 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
   return {
     "sync.share.lookup": async (args) => (await share()).lookup(String((args as { email?: unknown }).email)),
     "sync.share.invite": async (args) => {
-      const { vaultId, accountId, role } = args as { vaultId: string; accountId: string; role: "edit" | "read" };
-      return (await share()).invite({ vaultId, accountId, role });
+      const { vaultId, accountId, role, codeConfirmed, qr } = args as { vaultId: string; accountId: string; role: "edit" | "read"; codeConfirmed: boolean; qr: string };
+      return (await share()).invite({ vaultId, accountId, role, codeConfirmed, qr });
     },
     "sync.invites.list": async () => (await share()).list(),
     "sync.invites.accept": async (args) => {

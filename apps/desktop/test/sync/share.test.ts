@@ -7,6 +7,7 @@ import {
   generateAccountKeyPair,
   generateVaultKeyBytes,
   unwrapVaultKey,
+  wrapVaultKey,
   type AccountKeyPair,
 } from "@gumply/sync-crypto";
 import {
@@ -151,8 +152,9 @@ async function uploadFromA(w: World): Promise<void> {
 }
 
 async function inviteAndAccept(w: World): Promise<{ inviteId: string; accepted: { vaultId: string; role: "edit" | "read" } }> {
-  await w.controllerA.lookup("b@example.test");
-  const { inviteId } = await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit" });
+  const lookup = await w.controllerA.lookup("b@example.test");
+  const { inviteId } = await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit", codeConfirmed: true, qr: lookup.code.qr });
+  await w.controllerB.list();
   const accepted = await w.controllerB.accept(inviteId, { codeConfirmed: true });
   return { inviteId, accepted };
 }
@@ -198,12 +200,13 @@ describe("H1 sharing in the main process", () => {
   it("H1-2 the wrapping B used came from A, and after accepting B's own wrapping is self-sent", { timeout: 60_000 }, async () => {
     const w = await world();
     await uploadFromA(w);
-    await w.controllerA.lookup("b@example.test");
-    const { inviteId } = await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit" });
+    const lookup = await w.controllerA.lookup("b@example.test");
+    const { inviteId } = await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit", codeConfirmed: true, qr: lookup.code.qr });
 
     const before = (await w.remoteB.getWrapping!(w.vaultId, 1))!;
     expect(Buffer.compare(Buffer.from(before.slice(1, 33)), Buffer.from(w.pubA))).toBe(0);
 
+    await w.controllerB.list();
     await w.controllerB.accept(inviteId, { codeConfirmed: true });
     const after = (await w.remoteB.getWrapping!(w.vaultId, 1))!;
     expect(Buffer.compare(Buffer.from(after.slice(1, 33)), Buffer.from(w.pubB))).toBe(0);
@@ -212,8 +215,8 @@ describe("H1 sharing in the main process", () => {
   it("H1-3 accepting without confirming the code is refused and stores nothing", { timeout: 60_000 }, async () => {
     const w = await world();
     await uploadFromA(w);
-    await w.controllerA.lookup("b@example.test");
-    const { inviteId } = await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit" });
+    const lookup = await w.controllerA.lookup("b@example.test");
+    const { inviteId } = await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit", codeConfirmed: true, qr: lookup.code.qr });
     await expect(w.controllerB.accept(inviteId, { codeConfirmed: false })).rejects.toMatchObject({ code: "member_code_required" });
     expect(w.keysB.map.size).toBe(0);
     expect(await w.remoteB.listVaults!()).toEqual([]);
@@ -224,7 +227,7 @@ describe("H1 sharing in the main process", () => {
     await uploadFromA(w);
     const lookup = await w.controllerA.lookup("b@example.test");
     const invites = await (async () => {
-      await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit" });
+      await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit", codeConfirmed: true, qr: lookup.code.qr });
       return w.controllerB.list();
     })();
     expect(invites[0]!.code.words).toEqual(lookup.code.words);
@@ -237,6 +240,41 @@ describe("H1 sharing in the main process", () => {
     expect(swapped[0]!.code.words).not.toEqual(lookup.code.words);
     await expect(w.controllerB.accept(swapped[0]!.id, { codeConfirmed: true })).rejects.toMatchObject({ code: "member_key_mismatch" });
     expect(w.keysB.map.size).toBe(0);
+  });
+
+  it("H1-4b a server that swaps the key and wrappings at accept is refused", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    const lookup = await w.controllerA.lookup("b@example.test");
+    await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit", codeConfirmed: true, qr: lookup.code.qr });
+    // B lists first: the real inviter key and words are confirmed here.
+    const listed = await w.controllerB.list();
+    expect(listed[0]!.code.words).toEqual(lookup.code.words);
+
+    // Now the server serves its own key and a wrapping it made, around its key.
+    const attacker = await generateAccountKeyPair();
+    const attackerPub = await exportAccountPublicKey(attacker);
+    server!.putAccountPublic(ACCOUNT_A, attackerPub);
+    const crafted = await wrapVaultKey({
+      vaultKey: generateVaultKeyBytes(),
+      sender: attacker,
+      recipientPublicKey: w.pubB,
+      vaultId: w.vaultId,
+      epoch: 1,
+    });
+    await w.remoteA.putMemberWrapping!(w.vaultId, 1, ACCOUNT_B, crafted);
+
+    await expect(w.controllerB.accept(listed[0]!.id, { codeConfirmed: true })).rejects.toMatchObject({ code: "member_key_mismatch" });
+    expect(w.keysB.map.size).toBe(0);
+    expect(await w.remoteB.listVaults!()).toEqual([]);
+  });
+
+  it("H1-3b the owner must confirm the lookup code before inviting", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    const lookup = await w.controllerA.lookup("b@example.test");
+    await expect(w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit", codeConfirmed: false, qr: lookup.code.qr })).rejects.toMatchObject({ code: "member_code_required" });
+    await expect(w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit", codeConfirmed: true, qr: "gumply-member:v1:" + "A".repeat(43) })).rejects.toMatchObject({ code: "member_key_mismatch" });
   });
 
   it("H1-5 a second device of the invitee needs no member-code step", { timeout: 60_000 }, async () => {
@@ -260,7 +298,7 @@ describe("H1 sharing in the main process", () => {
     const w = await world();
     await uploadFromA(w);
     const lookup = await w.controllerA.lookup("b@example.test");
-    await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit" });
+    await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_B, role: "edit", codeConfirmed: true, qr: lookup.code.qr });
     const invites = await w.controllerB.list();
     const members = await w.controllerA.members(w.vaultId);
     const serialised = JSON.stringify({ lookup, invites, members });
