@@ -142,6 +142,8 @@ export interface TestServerOptions {
    * Return null to reject with `device_session_required`.
    */
   deviceSession?: (req: IncomingMessage) => string | null;
+  /** Fixed listen port (the browser Worker test proxies to it); 0 = random. */
+  port?: number;
   /** Injectable clock (tests). */
   now?: () => Date;
   /** Fault injection for the client's retry path: answer the next matched request with 503 retry. */
@@ -1960,7 +1962,7 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
   await new Promise<void>((resolve, reject) => {
     server.once("listening", () => resolve());
     server.once("error", reject);
-    server.listen(0, "127.0.0.1");
+    server.listen(options.port ?? 0, "127.0.0.1");
   });
   const address = server.address() as AddressInfo;
 
