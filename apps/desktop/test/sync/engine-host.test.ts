@@ -5,11 +5,10 @@ import { describe, expect, it, vi } from "vitest";
 import { createEngineHost, SyncEngineHost } from "../../src/sync/engine-host.js";
 import { SyncSetup } from "../../src/sync/setup.js";
 import { SyncKeysStore } from "../../src/sync/keys-store.js";
-import { ShareController } from "../../src/sync/share.js";
-import { generateAccountKeyPair } from "@gumply/sync-crypto";
 import type { Binding } from "../../src/sync/engine/onboarding.js";
 import type { RoundOutcome } from "../../src/sync/engine/loop.js";
 import { loadBindings, saveBindings } from "../../src/sync/engine/onboarding.js";
+import { cacheMemberNames } from "../../src/sync/member-names.js";
 
 const binding: Binding = { localFolder: "/vault", vaultId: "v", accountId: "a", bindingId: "b" };
 const outcome = (overrides: Partial<RoundOutcome> = {}): RoundOutcome => ({
@@ -602,17 +601,22 @@ describe("W1: engine host", () => {
   });
 });
 
-describe("A1: names reach the round from start and from a members fetch", () => {
-  const hostFor = async (syncDir: string, seen: { person?: (account: string) => string | undefined }) => {
-    const names = new SyncEngineHost({
+describe("A1: names reach the round from start and from a cache re-read", () => {
+  const one: Binding = { localFolder: "/vault", vaultId: "v", accountId: "a", bindingId: "b" };
+
+  const hostFor = (syncDir: string, seen: { person?: (account: string) => string | undefined }, calls: { list: number }) =>
+    new SyncEngineHost({
       syncDir,
       keys: { vaultKeysFor: async () => new Map([[1, new Uint8Array(32)]]), setVaultKey: async () => undefined, deleteVaultKeys: async () => undefined },
       remote: () => ({
         getVaultInfo: async () => ({ id: "v", keyEpoch: 1, role: "owner" as const }),
-        listMembers: async () => [
-          { accountId: "a", role: "owner" as const, state: "active" as const, email: "a@example.test" },
-          { accountId: "b", role: "edit" as const, state: "active" as const, email: "b@example.test" },
-        ],
+        listMembers: async () => {
+          calls.list += 1;
+          return [
+            { accountId: "a", role: "owner" as const, state: "active" as const, email: "a@example.test" },
+            { accountId: "account-b", role: "edit" as const, state: "active" as const, email: "b@example.test" },
+          ];
+        },
       }) as never,
       storeFor: () => ({}) as never,
       author: { account: "a", device: "d", deviceName: "A" },
@@ -620,44 +624,38 @@ describe("A1: names reach the round from start and from a members fetch", () => 
       isOpen: () => true,
       runRound: async (params) => { seen.person = params.personNameFor; return outcome(); },
     });
-    return names;
-  };
 
-  it("an empty cache is refreshed on start, so the next round knows the name", async () => {
+  it("refreshes an empty cache once on start, then the next round knows the name", async () => {
     const syncDir = await mkdtemp(join(tmpdir(), "gumply-a1-host-"));
     try {
-      const one: Binding = { localFolder: "/vault", vaultId: "v", accountId: "a", bindingId: "b" };
       await saveBindings(syncDir, [one]);
       const seen: { person?: (account: string) => string | undefined } = {};
-      const engine = await hostFor(syncDir, seen);
-      await engine.refreshMemberNames("v");
+      const calls = { list: 0 };
+      const engine = hostFor(syncDir, seen, calls);
       await engine.run(one);
-      expect(seen.person?.("b")).toBe("b@example.test");
+      await vi.waitFor(() => expect(calls.list).toBe(1));
+      await engine.run(one);
+      expect(seen.person?.("account-b")).toBe("b@example.test");
+      expect(calls.list).toBe(1);
     } finally {
       await rm(syncDir, { recursive: true, force: true });
     }
   });
 
-  it("a members() fetch makes the host re-read the cache for the next round", async () => {
+  it("a written cache re-read by reloadMemberNames reaches the next round", async () => {
     const syncDir = await mkdtemp(join(tmpdir(), "gumply-a1-host-"));
     try {
-      const one: Binding = { localFolder: "/vault", vaultId: "v", accountId: "a", bindingId: "b" };
       await saveBindings(syncDir, [one]);
+      await cacheMemberNames(syncDir, "v", [
+        { accountId: "a", role: "owner", state: "active", email: "a@example.test" } as never,
+        { accountId: "account-b", role: "edit", state: "active", email: "new-b@example.test" } as never,
+      ]);
       const seen: { person?: (account: string) => string | undefined } = {};
-      const engine = await hostFor(syncDir, seen);
-      let reloaded: Promise<void> | undefined;
-      const controller = new ShareController({
-        keys: { vaultKeysFor: async () => new Map(), setVaultKey: async () => undefined, deleteVaultKeys: async () => undefined } as never,
-        account: await generateAccountKeyPair(),
-        accountId: "a",
-        remote: () => ({ listMembers: async () => [{ accountId: "a", role: "owner" as const, state: "active" as const, email: "a@example.test" }, { accountId: "b", role: "edit" as const, state: "active" as const, email: "new-b@example.test" }] }) as never,
-        syncDir,
-        onMemberNames: (vaultId) => { reloaded = engine.reloadMemberNames(vaultId); },
-      });
-      await controller.members("v");
-      await reloaded;
+      const calls = { list: 0 };
+      const engine = hostFor(syncDir, seen, calls);
+      await engine.reloadMemberNames("v");
       await engine.run(one);
-      expect(seen.person?.("b")).toBe("new-b@example.test");
+      expect(seen.person?.("account-b")).toBe("new-b@example.test");
     } finally {
       await rm(syncDir, { recursive: true, force: true });
     }
