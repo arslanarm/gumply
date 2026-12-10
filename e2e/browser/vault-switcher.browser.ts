@@ -37,7 +37,10 @@ test('vault switcher: create, keep vaults apart, switch back, rename, delete', a
   await editor.click();
   await page.keyboard.press('Control+End');
   await page.keyboard.type(` ${marker}`);
-  await expect(page.getByTestId('save-status')).toHaveAttribute('data-state', 'saved', { timeout: 30_000 });
+  // Type a second marker and switch at once (no "saved" wait): the switcher must
+  // flush pending saves before reloading.
+  const lateMarker = `${marker}-LATE`;
+  await page.keyboard.insertText(` ${lateMarker}`);
 
   const firstVault = await page.evaluate(() => localStorage.getItem('gumply:browser-vault') ?? 'default');
 
@@ -59,13 +62,18 @@ test('vault switcher: create, keep vaults apart, switch back, rename, delete', a
   // Back to the first vault: the edit is still there (switching keeps them apart).
   await switchTo(page, firstVault);
   await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 120_000 });
-  expect(await page.getByTestId('editor-content').innerText()).toContain(marker);
+  const firstText = await page.getByTestId('editor-content').innerText();
+  expect(firstText).toContain(marker);
+  expect(firstText).toContain(lateMarker); // the unsaved edit was flushed before the switch
 
-  // Rename the second vault.
+  // Rename the second vault; a space typed in the input must not switch vaults.
   await openSwitcher(page);
-  const secondRow = page.locator(`[data-testid="vault-switcher-item"][data-vault-id="${secondVault}"]`);
+  const secondRow = page.locator(`[data-testid="vault-switcher-row"][data-vault-id="${secondVault}"]`);
   await secondRow.getByTestId('vault-switcher-rename').click();
-  await page.getByTestId('vault-switcher-rename-input').fill('Renamed vault');
+  const renameInput = page.getByTestId('vault-switcher-rename-input');
+  await renameInput.fill('Work');
+  await renameInput.press('Space');
+  await renameInput.type('notes');
   await page.getByTestId('vault-switcher-rename-save').click();
   await expect
     .poll(async () =>
@@ -77,7 +85,7 @@ test('vault switcher: create, keep vaults apart, switch back, rename, delete', a
         secondVault,
       ),
     )
-    .toBe('Renamed vault');
+    .toBe('Work notes');
 
   // The OPFS directory exists before the delete.
   const vaultDirs = () =>
@@ -91,8 +99,11 @@ test('vault switcher: create, keep vaults apart, switch back, rename, delete', a
 
   // Delete it (with the confirm); its storage and registry entry are gone.
   await openSwitcher(page);
-  await secondRow.getByTestId('vault-switcher-delete').click();
+  const beforeDelete = await page.evaluate(() => localStorage.getItem('gumply:browser-vault'));
+  await secondRow.getByTestId('vault-switcher-delete').focus();
+  await secondRow.getByTestId('vault-switcher-delete').press('Enter');
   await expect(page.getByTestId('vault-switcher-confirm')).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('gumply:browser-vault'))).toBe(beforeDelete);
   await page.getByTestId('vault-switcher-delete-confirm').click();
   await expect
     .poll(async () =>
@@ -107,5 +118,22 @@ test('vault switcher: create, keep vaults apart, switch back, rename, delete', a
     .toBe(false);
   await expect.poll(vaultDirs).not.toContain(secondVault);
   expect(await page.evaluate(() => localStorage.getItem('gumply:browser-vault') ?? 'default')).toBe(firstVault);
+
+  // Deleting the ACTIVE vault: switch to a fresh one, delete it from itself.
+  await openSwitcher(page);
+  await page.getByTestId('vault-switcher-new-name').fill('Third vault');
+  const thirdNav = page.waitForNavigation({ waitUntil: 'load', timeout: 120_000 });
+  await page.getByTestId('vault-switcher-create').click();
+  await thirdNav;
+  await page.getByTestId('page-tree').waitFor({ state: 'attached', timeout: 120_000 });
+  const thirdVault = await page.evaluate(() => localStorage.getItem('gumply:browser-vault') ?? 'default');
+  expect(await vaultDirs()).toContain(thirdVault);
+  await openSwitcher(page);
+  const thirdRow = page.locator(`[data-testid="vault-switcher-row"][data-vault-id="${thirdVault}"]`);
+  await thirdRow.getByTestId('vault-switcher-delete').click();
+  await page.getByTestId('vault-switcher-delete-confirm').click();
+  await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 120_000 });
+  expect(await page.evaluate(() => localStorage.getItem('gumply:browser-vault') ?? 'default')).toBe(firstVault);
+  expect((await vaultDirs())).not.toContain(thirdVault);
   await context.close();
 });

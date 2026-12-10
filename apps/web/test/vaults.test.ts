@@ -67,6 +67,13 @@ describe("B3: vault switcher data", () => {
     expect(listVaults().find((vault) => vault.id === a.id)?.name).toBe("Renamed");
   });
 
+  it("registers the default vault when it is renamed, and never marks it deletable", () => {
+    renameVault(DEFAULT_VAULT_ID, "Main vault");
+    expect(listVaults().find((vault) => vault.id === DEFAULT_VAULT_ID)?.name).toBe("Main vault");
+    const entries = switcherVaults(listVaults(), DEFAULT_VAULT_ID, "Default vault");
+    expect(entries.find((vault) => vault.id === DEFAULT_VAULT_ID)).toMatchObject({ name: "Main vault", deletable: false });
+  });
+
   it("always lists the default vault and marks the active one, without deleting the default", () => {
     createVault("A", { id: "vault-a", now: 1 });
     const entries = switcherVaults(listVaults(), "vault-a", "Default vault");

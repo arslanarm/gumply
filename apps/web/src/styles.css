@@ -8976,7 +8976,20 @@ div.history-error > p {
 }
 .vault-switcher-row:hover, .vault-switcher-row.is-active { background: var(--hover); }
 .vault-switcher-row.is-active { font-weight: 600; }
-.vault-switcher-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vault-switcher-name-button {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .vault-switcher-actions { display: flex; gap: 2px; }
 .vault-switcher-edit { display: flex; flex: 1; gap: 6px; }
 .vault-switcher-input {

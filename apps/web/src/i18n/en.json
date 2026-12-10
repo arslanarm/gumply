@@ -14,6 +14,8 @@
     "cancel": "Cancel",
     "delete": "Delete",
     "deleteConfirm": "Delete this vault? Its files in this browser will be gone for good. Export it first if you need a copy.",
+    "saveFirst": "Couldn't save your changes. Try again before switching.",
+    "deleteFailed": "Couldn't delete this vault. Try again.",
     "deleteConfirmAction": "Delete forever"
   },
   "browser": {
