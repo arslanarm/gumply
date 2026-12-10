@@ -3,8 +3,9 @@
  * exchanges opaque Yjs/awareness bytes through the main-process bridge.
  *
  * Bridge shape (agreed with L-W1):
- * - commands: live.open {path} -> {sessionId, role:"seed"|"bind"}, live.update
- *   {path,bytes}, live.awareness {path,bytes}, live.close {path}, live.end {path};
+ * - commands: sync.live.open {path} -> {sessionId, role:"seed"|"bind"},
+ *   sync.live.update {path,bytes}, sync.live.awareness {path,bytes},
+ *   sync.live.close {path}, sync.live.end {path};
  * - events (kind "live", filtered by sessionId): joined/seed, reset, update,
  *   awareness, peer, ended, closed, error.
  * Bytes are base64 strings; seed is renderer-driven, reset is main-driven.
@@ -72,10 +73,10 @@ export function windowLiveBridge(): LiveBridge | null {
       if (row.role !== "seed" && row.role !== "bind") return { error: "live_unavailable" };
       return { sessionId: row.sessionId, role: row.role };
     },
-    update(path, update) { void syncCommand("live.update", { path, bytes: update }); },
-    awareness(path, awareness) { void syncCommand("live.awareness", { path, bytes: awareness }); },
-    close(path) { void syncCommand("live.close", { path }); },
-    end(path) { void syncCommand("live.end", { path }); },
+    update(path, update) { void syncCommand("sync.live.update", { path, bytes: update }); },
+    awareness(path, awareness) { void syncCommand("sync.live.awareness", { path, bytes: awareness }); },
+    close(path) { void syncCommand("sync.live.close", { path }); },
+    end(path) { void syncCommand("sync.live.end", { path }); },
     subscribe(sessionId, listener) {
       return bridge.onState((next: SyncEvent) => {
         if (!next || typeof next !== "object") return;
