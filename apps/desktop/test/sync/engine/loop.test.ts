@@ -1515,3 +1515,26 @@ describe("H2: read-only members", () => {
     expect(serialised).not.toMatch(/privateKey|wrapping|pkcs8/i);
   });
 });
+
+describe("A1: people's names in History", () => {
+  it("another person's version shows '<device> (<person>)'; an unknown author keeps the device", { timeout: 60_000 }, async () => {
+    const a = await device("A", { "Plan.md": "one\n" });
+    const b = await device("B", {}, undefined, { author: { account: "account-b", device: "device-b", deviceName: "B" } });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(b.root, "Plan.md"), "two\n");
+    await b.sync.run();
+
+    const withPerson = a.restart({ personNameFor: (account: string) => account === "account-b" ? "b@example.test" : undefined });
+    await withPerson.run();
+    const named = await readHistory(historyDir(a.root, "Plan"));
+    expect(named.entries.some((entry) => entry.client === "B (b@example.test)")).toBe(true);
+    expect(named.entries.some((entry) => entry.client === "B")).toBe(false);
+
+    await writeFile(join(b.root, "Plan.md"), "three\n");
+    await b.sync.run();
+    await a.restart({}).run();
+    const unknown = await readHistory(historyDir(a.root, "Plan"));
+    expect(unknown.entries.some((entry) => entry.client === "B")).toBe(true);
+  });
+});

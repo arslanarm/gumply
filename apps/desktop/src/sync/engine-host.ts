@@ -19,6 +19,7 @@ import { appendNotes, listNotes, type StoredSyncNote } from "./notes-store.js";
 import type { CommitPlaintext } from "./engine/types.js";
 import type { SyncKeysStore } from "./keys-store.js";
 import { loadMembers } from "./members-store.js";
+import { loadMemberNames, refreshMemberNames } from "./member-names.js";
 import type { VaultStore } from "../../../server/src/vault-store.js";
 
 export type HostStateName = "off" | "pending" | "syncing" | "idle" | "paused" | "brake" | "offline" | "error" | "removed" | "left";
@@ -192,6 +193,10 @@ export class SyncEngineHost {
       }
     }
     const root = binding.localFolder;
+    const bindingDir = join(this.deps.syncDir, binding.bindingId);
+    // A1: refresh the display names each round; fall back to the cached ones.
+    const memberNames = await refreshMemberNames(bindingDir, remote, binding.vaultId)
+      .catch(() => loadMemberNames(bindingDir));
     // H2: never derive a role from a null 404; persist a real one so a
     // restart still knows an owner from a member.
     if (info?.role) {
@@ -201,8 +206,9 @@ export class SyncEngineHost {
     const knownRole = info?.role ?? this.roles.get(binding.vaultId) ?? binding.role;
     return {
       root,
-      bindingDir: join(this.deps.syncDir, binding.bindingId),
+      bindingDir,
       role: knownRole ?? "read",
+      personNameFor: (account: string) => memberNames.get(account),
       syncDir: this.deps.syncDir,
       bindingId: binding.bindingId,
       vaultId: binding.vaultId,
