@@ -1,6 +1,6 @@
 import { zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
-import { importZip, MAX_SYNC_BYTES, resolveImportPath, safeImportPath, type VaultSink, type VaultWriter } from "../src/lib/import-archive.js";
+import { importEntries, importZip, MAX_SYNC_BYTES, resolveImportPath, safeImportPath, type VaultSink, type VaultWriter } from "../src/lib/import-archive.js";
 import { streamZip, type ZipEntry } from "../src/lib/export-zip.js";
 
 /**
@@ -107,6 +107,30 @@ describe("B6-1 export → import is byte-identical", () => {
     const sink = new MemorySink();
     await importZip(chunked(zipOf({ ".obsidian/app.json": "{}", ".obsidian/workspace.json": "{}", "Note.md": "n" })), sink);
     expect([...sink.files.keys()].sort()).toEqual([".obsidian/app.json", ".obsidian/workspace.json", "Note.md"]);
+  });
+});
+
+describe("B6: folder import shares the rules", () => {
+  it("keeps files, applies case clashes, refuses .. entries", async () => {
+    const sink = new MemorySink();
+    const enc = (value: string) => (async function* () {
+      yield new TextEncoder().encode(value);
+    })();
+    const entries = async function* () {
+      yield { path: "Notes/a.md", chunks: enc("a") };
+      yield { path: "Notes/A.md", chunks: enc("A") };
+    };
+    const result = await importEntries(entries(), sink);
+    expect(result.files).toBe(2);
+    expect(text(sink.files.get("Notes/a.md"))).toBe("a");
+    expect(text(sink.files.get("Notes/A (imported copy 2).md"))).toBe("A");
+
+    const bad = async function* () {
+      yield { path: "../escape.md", chunks: enc("x") };
+    };
+    const badSink = new MemorySink();
+    await expect(importEntries(bad(), badSink)).rejects.toThrow(/Unsafe path/);
+    expect(badSink.aborted).toBe(true);
   });
 });
 

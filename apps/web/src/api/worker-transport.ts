@@ -12,6 +12,7 @@
  */
 
 import { browserStartMode } from "../lib/browser-start.js";
+import { activeVaultId } from "../lib/vaults.js";
 
 export interface WorkerInit {
   type: "init";
@@ -173,7 +174,7 @@ function initFromLocation(): WorkerInit {
   const seed = Number(params.get("engine-seed") ?? "");
   return {
     type: "init",
-    vaultId: params.get("engine-vault") ?? "default",
+    vaultId: params.get("engine-vault") ?? activeVaultId(),
     ...(Number.isInteger(seed) && seed > 0 ? { seedNotes: seed } : {}),
     ...(params.get("engine-opfs") === "0" ? { opfs: false } : {}),
     ...(["realistic", "media", "large"].includes(params.get("engine-fixture") ?? "")

@@ -1,0 +1,76 @@
+/**
+ * B3/B6: the browser's vault registry. Vaults are OPFS directories keyed by an
+ * id; the active one is what the Worker boots. The default vault keeps the id
+ * "default" so earlier B1–B5 profiles keep working.
+ */
+const VAULTS_KEY = "gumply:browser-vaults";
+const ACTIVE_KEY = "gumply:browser-vault";
+
+export const DEFAULT_VAULT_ID = "default";
+
+export interface BrowserVault {
+  id: string;
+  name: string;
+  createdAt: number;
+}
+
+function store(): Storage | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function listVaults(): BrowserVault[] {
+  const raw = store()?.getItem(VAULTS_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is BrowserVault => {
+      const vault = item as Partial<BrowserVault>;
+      return typeof vault?.id === "string" && typeof vault.name === "string" && typeof vault.createdAt === "number";
+    });
+  } catch {
+    return [];
+  }
+}
+
+function saveVaults(vaults: BrowserVault[]): void {
+  store()?.setItem(VAULTS_KEY, JSON.stringify(vaults));
+}
+
+export function activeVaultId(): string {
+  const id = store()?.getItem(ACTIVE_KEY);
+  return id && id.length > 0 ? id : DEFAULT_VAULT_ID;
+}
+
+export function setActiveVault(id: string): void {
+  store()?.setItem(ACTIVE_KEY, id);
+}
+
+/** A new, unused vault id (a valid OPFS directory name). */
+export function newVaultId(now = Date.now()): string {
+  const random = Math.floor(Math.random() * 1e9).toString(36);
+  const taken = new Set(listVaults().map((vault) => vault.id).concat(DEFAULT_VAULT_ID));
+  let id = `vault-${now.toString(36)}-${random}`;
+  while (taken.has(id)) id = `${id}x`;
+  return id;
+}
+
+export function createVault(name: string, options: { id?: string; now?: number } = {}): BrowserVault {
+  const vault: BrowserVault = {
+    id: options.id ?? newVaultId(options.now),
+    name: name.trim() || "Vault",
+    createdAt: options.now ?? Date.now(),
+  };
+  saveVaults([...listVaults(), vault]);
+  return vault;
+}
+
+/** Forget a vault's metadata (its storage is removed separately). */
+export function forgetVault(id: string): void {
+  saveVaults(listVaults().filter((vault) => vault.id !== id));
+  if (activeVaultId() === id) setActiveVault(DEFAULT_VAULT_ID);
+}

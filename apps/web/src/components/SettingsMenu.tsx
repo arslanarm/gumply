@@ -29,6 +29,7 @@ import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
 import { apiTransportFetch, workerTransportEnabled } from "../api/worker-transport.js";
 import { ExportError, exportVault } from "../lib/export-vault.js";
+import { ImportError, importVaultFromFiles, importVaultFromZip } from "../lib/import-vault.js";
 import { persistMessageKey, storageEstimate, storedPersistResult, type StorageEstimate } from "../lib/browser-start.js";
 
 const THEMES: readonly ThemePreference[] = ["system", "light", "dark"];
@@ -78,6 +79,10 @@ export function SettingsMenu({
   const [includeHistory, setIncludeHistory] = useState(false);
   const [exportState, setExportState] = useState<"idle" | "working" | "done" | "cancelled" | "zip64" | "error">("idle");
   const [exportWarning, setExportWarning] = useState(false);
+  const zipInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const [importState, setImportState] = useState<"idle" | "working" | "done" | "quota" | "failed">("idle");
+  const [importTooLarge, setImportTooLarge] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
   const firstRef = useRef<HTMLSelectElement>(null);
   // A popover, not a modal: focus moves in on open and back to the Settings
@@ -346,7 +351,67 @@ export function SettingsMenu({
     }
   };
 
+  const runImport = async (run: () => Promise<{ result: { tooLarge: string[] } }>) => {
+    setImportState("working");
+    try {
+      const outcome = await run();
+      setImportTooLarge(outcome.result.tooLarge.length);
+      setImportState("done");
+      // The imported vault is now active: boot the app on it.
+      setTimeout(() => location.reload(), 300);
+    } catch (error) {
+      setImportState(error instanceof ImportError && error.code === "quota" ? "quota" : "failed");
+    }
+  };
+
   const persistResult = storedPersistResult();
+  const browserImportRow = isBrowser ? (
+    <div className="settings-browser" data-testid="settings-browser-import">
+      <p className="settings-section-title">{t("browser.importTitle")}</p>
+      <input
+        ref={zipInputRef}
+        type="file"
+        accept=".zip,application/zip"
+        hidden
+        data-testid="import-zip-input"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) void runImport(() => importVaultFromZip(file));
+        }}
+      />
+      <input
+        ref={folderInputRef}
+        type="file"
+        hidden
+        {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+        data-testid="import-folder-input"
+        onChange={(event) => {
+          const files = Array.from(event.target.files ?? []);
+          event.target.value = "";
+          if (files.length > 0) void runImport(() => importVaultFromFiles(files));
+        }}
+      />
+      <div className="settings-browser-actions">
+        <button type="button" className="button-secondary" data-testid="import-zip" disabled={importState === "working"} onClick={() => zipInputRef.current?.click()}>
+          {t("browser.importZip")}
+        </button>
+        <button type="button" className="button-secondary" data-testid="import-folder" disabled={importState === "working"} onClick={() => folderInputRef.current?.click()}>
+          {t("browser.importFolder")}
+        </button>
+      </div>
+      {importState === "working" ? <p className="settings-hint" data-testid="import-status">{t("browser.importInProgress")}</p> : null}
+      {importState === "done" ? (
+        <p className="settings-hint" data-testid="import-status">
+          {t("browser.importDone")}
+          {importTooLarge > 0 ? ` ${t("browser.importTooLarge", { count: importTooLarge })}` : ""}
+        </p>
+      ) : null}
+      {importState === "quota" ? <p className="settings-hint" data-testid="import-status">{t("browser.importQuota")}</p> : null}
+      {importState === "failed" ? <p className="settings-hint" data-testid="import-status">{t("browser.importFailed")}</p> : null}
+    </div>
+  ) : null;
+
   const browserExportRow = isBrowser ? (
     <div className="settings-browser" data-testid="settings-browser-export">
       <p className="settings-section-title">{t("browser.exportTitle")}</p>
@@ -431,6 +496,7 @@ export function SettingsMenu({
           {startupRow}
           {browserStorageRow}
           {browserExportRow}
+          {browserImportRow}
           <p className="settings-section-title">{t("settings.appearance")}</p>
           {themeRow}
           {linkColorRow}

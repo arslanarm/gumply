@@ -136,3 +136,44 @@ export async function importZip(
   }
   return { files: takenLower.size, tooLarge };
 }
+
+export interface ImportFileEntry {
+  /** As named by the source (folder path); sanitized here. */
+  path: string;
+  /** The file's bytes in chunks (streamed from disk). */
+  chunks: AsyncIterable<Uint8Array>;
+}
+
+/** Import a set of files (a folder) with the same rules as the zip path. */
+export async function importEntries(
+  entries: AsyncIterable<ImportFileEntry>,
+  sink: VaultSink,
+  options: { maxBytes?: number } = {},
+): Promise<ImportResult> {
+  const maxBytes = options.maxBytes ?? MAX_SYNC_BYTES;
+  const takenLower = new Set<string>();
+  const tooLarge: string[] = [];
+  try {
+    for await (const entry of entries) {
+      const safe = safeImportPath(entry.path);
+      if (safe === null) throw new Error(`Unsafe path: ${entry.path}`);
+      const path = resolveImportPath(safe, takenLower);
+      takenLower.add(path.toLowerCase());
+      const writer = await sink.open(path);
+      let size = 0;
+      for await (const chunk of entry.chunks) {
+        size += chunk.length;
+        if (chunk.length > 0) await writer.write(chunk);
+      }
+      await writer.close();
+      if (size > maxBytes) {
+        tooLarge.push(path);
+        await sink.markTooLarge(path);
+      }
+    }
+  } catch (error) {
+    await sink.abort().catch(() => undefined);
+    throw error;
+  }
+  return { files: takenLower.size, tooLarge };
+}
