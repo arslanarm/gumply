@@ -174,9 +174,8 @@ async function openServerVault(page: Page, vaultId: string): Promise<void> {
   await page.getByTestId("settings-button").click();
   await page.getByTestId("settings-account").click();
   await page.getByTestId(`browser-account-open-${vaultId}`).click({ timeout: 20_000 });
-  // Open assigns "/" in the same tab (a reload), so wait for the app to boot
-  // into the new vault before polling the engine.
-  await page.waitForTimeout(2_000);
+  // Open reloads into the new vault; wait for the Worker to be ready.
+  await page.waitForFunction(() => Boolean((globalThis as { __gumplyEngineReady?: unknown }).__gumplyEngineReady), null, { timeout: 30_000 });
 }
 
 async function waitForPage(page: Page, marker: string): Promise<{ id: string; content: string }> {
@@ -201,6 +200,55 @@ async function waitForPage(page: Page, marker: string): Promise<{ id: string; co
     await page.waitForTimeout(300);
   }
   throw new Error(`page with ${marker} did not arrive`);
+}
+
+
+async function assertVaultKeysProtected(page: Page): Promise<void> {
+  const facts = await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("gumply-keys");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const material = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const request = db.transaction("keys", "readonly").objectStore("keys").get("material");
+      request.onsuccess = () => resolve(request.result as Record<string, unknown>);
+      request.onerror = () => reject(request.error);
+    });
+    db.close();
+    const byVault = material.vaultKeys as Map<string, Map<number, CryptoKey>>;
+    let keys = 0;
+    let allCrypto = true;
+    let extractable = false;
+    for (const epochs of byVault.values()) {
+      for (const key of epochs.values()) {
+        keys += 1;
+        if (!(key instanceof CryptoKey)) allCrypto = false;
+        if (key.extractable) extractable = true;
+        try {
+          await crypto.subtle.exportKey("raw", key);
+          extractable = true;
+        } catch {
+          // expected
+        }
+      }
+    }
+    const hasRawField = Object.entries(material).some(([name, value]) => name !== "vaultKeys" && (value instanceof Uint8Array || value instanceof ArrayBuffer));
+    return { keys, allCrypto, extractable, hasRawField };
+  });
+  expect(facts.keys).toBeGreaterThan(0);
+  expect(facts.allCrypto).toBe(true);
+  expect(facts.extractable).toBe(false);
+  expect(facts.hasRawField).toBe(false);
+}
+
+async function browserFileBytes(page: Page, path: string): Promise<number[]> {
+  return await page.evaluate(async (path) => {
+    const hook = (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch!;
+    const response = await hook(`/api/files/${path.split("/").map(encodeURIComponent).join("/")}`);
+    if (!response.ok) throw new Error(`file ${path}: ${response.status}`);
+    return Array.from(new Uint8Array(await response.arrayBuffer()));
+  }, path);
 }
 
 async function putPage(page: Page, id: string, content: string): Promise<void> {
@@ -249,6 +297,8 @@ test.describe("B10a: synced vaults in the browser", () => {
       await openServerVault(page, desktop.vaultId);
       const opened = await waitForPage(page, "hello B10");
       expect(opened.content).toContain("hello B10");
+      expect(await browserFileBytes(page, "note.md")).toEqual(Array.from(await readFile(join(desktop.root, "note.md"))));
+      await assertVaultKeysProtected(page);
     } finally {
       await desktop?.close();
       await context.close();
@@ -266,9 +316,15 @@ test.describe("B10a: synced vaults in the browser", () => {
       await openServerVault(page, desktop.vaultId);
       const opened = await waitForPage(page, "hello B10");
       await putPage(page, opened.id, `${opened.content}\nbrowser edit\n`);
-      await page.waitForTimeout(2_500);
-      await new VaultSync(desktop.params).run();
-      expect(await readFile(join(desktop.root, "note.md"), "utf8")).toContain("browser edit");
+      await expect
+        .poll(
+          async () => {
+            await new VaultSync(desktop.params).run();
+            return readFile(join(desktop.root, "note.md"), "utf8");
+          },
+          { timeout: 20_000, intervals: [500] },
+        )
+        .toContain("browser edit");
 
       await writeFile(join(desktop.root, "note.md"), `${await readFile(join(desktop.root, "note.md"), "utf8")}desktop edit\n`);
       await new VaultSync(desktop.params).run();
@@ -295,11 +351,18 @@ test.describe("B10a: synced vaults in the browser", () => {
       // then the tab closes. The next open must finish it.
       await context.setOffline(true);
       await putPage(page, opened.id, `${opened.content}\nclosed-tab edit\n`);
-      await page.waitForTimeout(2_500);
-      const headWhileOffline = server.headSeq(desktop.vaultId);
-      await page.waitForTimeout(1_000);
-      expect(server.headSeq(desktop.vaultId)).toBe(headWhileOffline);
-      // The offline round must not have reached the server yet.
+      // Wait for the offline round to fail (state "error"), which means the
+      // outbox is written; nothing can have reached the server.
+      await expect
+        .poll(
+          () =>
+            page.evaluate(async () => {
+              const state = (await (globalThis as { __gumplySyncCommand?: (name: string) => Promise<unknown> }).__gumplySyncCommand!("sync.state")) as { state?: string };
+              return state.state ?? "";
+            }),
+          { timeout: 20_000, intervals: [250] },
+        )
+        .toBe("error");
       await new VaultSync(desktop.params).run();
       expect(await readFile(join(desktop.root, "note.md"), "utf8")).not.toContain("closed-tab edit");
       await page.close();

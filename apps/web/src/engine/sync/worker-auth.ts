@@ -7,6 +7,7 @@ import { SyncApiClient, SyncApiError, deviceSessionMessage } from "@gumply/sync-
 import type { BrowserKeyMaterial } from "../../lib/browser-keys.js";
 import { createIndexedDbKeyStore, type BrowserKeyStore } from "../../lib/browser-keys.js";
 import { createIndexedDbTokenStore } from "../../lib/browser-token-store.js";
+import { withRefreshLock } from "../../lib/refresh-lock.js";
 import type { BrowserTokenStore } from "../../lib/browser-auth.js";
 
 export interface WorkerAuthConfig {
@@ -60,32 +61,45 @@ export class WorkerAuth {
 
   async getAccessToken(): Promise<string | null> {
     if (this.accessToken && this.accessExpiresAt - Date.now() > 30_000) return this.accessToken;
-    const stored = await this.tokens.load();
-    if (!stored?.refreshToken) return null;
-    this.discovery ??= await this.discover();
-    const response = await fetch(this.discovery.tokenEndpoint, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-      body: new URLSearchParams({
-        grant_type: "refresh_token",
-        refresh_token: stored.refreshToken,
-        client_id: this.config.clientId,
-      }).toString(),
+    // Same lock as the page: refresh tokens rotate, and page + Worker (or two
+    // tabs) must not present the same token twice.
+    return withRefreshLock(async () => {
+      if (this.accessToken && this.accessExpiresAt - Date.now() > 30_000) return this.accessToken;
+      // Re-read inside the lock; another context may have rotated it.
+      const stored = await this.tokens.load();
+      if (!stored?.refreshToken) return null;
+      this.discovery ??= await this.discover();
+      const response = await fetch(this.discovery.tokenEndpoint, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: stored.refreshToken,
+          client_id: this.config.clientId,
+        }).toString(),
+      });
+      if (!response.ok) {
+        let code = "";
+        try {
+          code = String(((await response.json()) as { error?: unknown }).error ?? "");
+        } catch {
+          // not JSON
+        }
+        // Only a definitively invalid grant ends the session.
+        if (response.status === 400 && code === "invalid_grant") await this.tokens.clear();
+        this.accessToken = null;
+        return null;
+      }
+      const body = (await response.json()) as { access_token?: string; refresh_token?: string; expires_in?: number };
+      if (typeof body.access_token !== "string") return null;
+      this.accessToken = body.access_token;
+      this.accessExpiresAt = Date.now() + (typeof body.expires_in === "number" ? body.expires_in : 3600) * 1000;
+      await this.tokens.save({
+        ...stored,
+        ...(typeof body.refresh_token === "string" ? { refreshToken: body.refresh_token } : {}),
+      });
+      return this.accessToken;
     });
-    if (!response.ok) {
-      if (response.status === 400) await this.tokens.clear();
-      this.accessToken = null;
-      return null;
-    }
-    const body = (await response.json()) as { access_token?: string; refresh_token?: string; expires_in?: number };
-    if (typeof body.access_token !== "string") return null;
-    this.accessToken = body.access_token;
-    this.accessExpiresAt = Date.now() + (typeof body.expires_in === "number" ? body.expires_in : 3600) * 1000;
-    await this.tokens.save({
-      ...stored,
-      ...(typeof body.refresh_token === "string" ? { refreshToken: body.refresh_token } : {}),
-    });
-    return this.accessToken;
   }
 
   private async discover(): Promise<Discovery> {

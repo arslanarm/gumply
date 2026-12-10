@@ -19,10 +19,10 @@ import {
   previewLink,
   type Binding,
 } from "@gumply/sync-engine/onboarding";
-import { VaultSync, type LoopParams } from "@gumply/sync-engine/loop";
+import { VaultSync, type LoopParams, type RoundOutcome } from "@gumply/sync-engine/loop";
 import type { EngineVaultStore } from "@gumply/sync-engine/vault-port";
 import type { CommitPlaintext } from "@gumply/sync-engine/types";
-import type { BrowserKeyMaterial } from "../../lib/browser-keys.js";
+import { vaultKeysFor, type BrowserKeyMaterial } from "../../lib/browser-keys.js";
 import { WorkerAuth, type WorkerAuthConfig } from "./worker-auth.js";
 
 export const ROOT = "/vault";
@@ -62,31 +62,47 @@ export interface BrowserAccountState {
   state?: BrowserSyncState["state"];
 }
 
+export interface SyncAuth {
+  material(): Promise<BrowserKeyMaterial | null>;
+  updateMaterial(change: (latest: BrowserKeyMaterial) => BrowserKeyMaterial): Promise<BrowserKeyMaterial>;
+  getAccessToken(): Promise<string | null>;
+  deviceSession(force?: boolean): Promise<string>;
+}
+
 export interface BrowserSyncDeps {
   store: EngineVaultStore;
   post: (message: unknown) => void;
   now?: () => Date;
+  /** Test seams; production builds the real Worker auth/remote/round. */
+  auth?: SyncAuth;
+  remote?: Remote;
+  currentBinding?: () => Promise<Binding | null>;
+  download?: (vaultId: string, material: BrowserKeyMaterial) => Promise<boolean>;
+  runRound?: (params: LoopParams) => Promise<RoundOutcome>;
 }
 
 export class BrowserSyncService {
-  private readonly auth: WorkerAuth;
+  private readonly auth: SyncAuth;
   private remote: Remote | null = null;
   private binding: Binding | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private debounce: ReturnType<typeof setTimeout> | null = null;
   private running = false;
+  private rerun = false;
   private closed = false;
   private visible = true;
+  private lastState: BrowserSyncState["state"] | undefined;
 
   constructor(
     private readonly deps: BrowserSyncDeps,
     private readonly config: BrowserSyncConfig,
   ) {
-    this.auth = new WorkerAuth(config);
+    this.auth = deps.auth ?? new WorkerAuth(config);
   }
 
   async start(): Promise<void> {
     this.closed = false;
+    let phase: BrowserAccountState["phase"] = "needs-setup";
     if (this.config.sharedComputer) {
       this.publishAccount({ phase: "signed-out" });
       return;
@@ -98,10 +114,22 @@ export class BrowserSyncService {
         return;
       }
       this.remote = this.remoteFor();
+      phase = "ready";
       this.publishAccount(await this.accountState());
       if (this.config.openVaultId) {
-        await this.download(this.config.openVaultId, material);
-        this.deps.post({ type: "sync-open-done", vaultId: this.config.openVaultId });
+        const openVaultId = this.config.openVaultId;
+        // A binding already there means the download happened (or the marker
+        // was lost); never download twice or add a second binding.
+        const exists = await this.currentBinding();
+        const downloaded = exists
+          ? true
+          : this.deps.download
+            ? await this.deps.download(openVaultId, material)
+            : await this.download(openVaultId, material);
+        if (downloaded) {
+          this.config.openVaultId = undefined;
+          this.deps.post({ type: "sync-open-done", vaultId: openVaultId });
+        }
       }
       this.binding = await this.currentBinding();
       if (this.binding) {
@@ -113,7 +141,11 @@ export class BrowserSyncService {
         }, 30_000);
       }
     } catch (error) {
-      this.publishAccount({ phase: "ready", state: "error", ...(messageCode(error) ? { error: messageCode(error)! } : {}) } as unknown as BrowserAccountState);
+      this.publishAccount(
+        phase === "ready"
+          ? ({ phase, state: "error", ...(messageCode(error) ? { error: messageCode(error)! } : {}) } as unknown as BrowserAccountState)
+          : { phase },
+      );
     }
   }
 
@@ -141,6 +173,7 @@ export class BrowserSyncService {
   }
 
   private remoteFor(): Remote {
+    if (this.deps.remote) return this.deps.remote;
     return createHttpRemote({
       baseUrl: () => this.config.apiUrl,
       getAccessToken: () => this.auth.getAccessToken(),
@@ -157,7 +190,7 @@ export class BrowserSyncService {
       accountId: material.accountId,
       deviceId: material.deviceId,
       deviceName: material.deviceName,
-      ...(this.binding ? { vaultId: this.binding.vaultId } : {}),
+      ...(this.binding ? { vaultId: this.binding.vaultId, ...(this.lastState ? { state: this.lastState } : {}) } : {}),
     };
   }
 
@@ -167,6 +200,7 @@ export class BrowserSyncService {
 
   private publishVault(patch: Partial<BrowserSyncState> & Pick<BrowserSyncState, "state">): void {
     if (!this.binding) return;
+    this.lastState = patch.state;
     this.deps.post({
       type: "sync-state",
       state: {
@@ -179,6 +213,7 @@ export class BrowserSyncService {
   }
 
   private async currentBinding(): Promise<Binding | null> {
+    if (this.deps.currentBinding) return this.deps.currentBinding();
     const { bindings } = await loadBindings(SYNC_DIR);
     return bindings.find((binding) => binding.localFolder === ROOT) ?? null;
   }
@@ -188,8 +223,9 @@ export class BrowserSyncService {
   }
 
   private async keysFor(material: BrowserKeyMaterial, vaultId: string, epoch: number): Promise<Map<number, VaultKey>> {
+    const owned = vaultKeysFor(material, vaultId);
     const keys = new Map<number, VaultKey>();
-    for (const [keyEpoch, key] of material.vaultKeys) keys.set(keyEpoch, key);
+    for (const [keyEpoch, key] of owned) keys.set(keyEpoch, key);
     if (keys.has(epoch)) return keys;
     if (!this.remote?.getWrapping || !material.accountPrivateKey) throw new Error("no_vault_key");
     for (let e = 1; e <= epoch; e += 1) {
@@ -208,7 +244,8 @@ export class BrowserSyncService {
       keys.set(e, await importVaultKeyBase(raw));
       raw.fill(0);
     }
-    const next = await this.auth.updateMaterial((latest) => ({ ...latest, vaultKeys: keys as Map<number, CryptoKey> }));
+    for (const [keyEpoch, key] of keys) owned.set(keyEpoch, key as CryptoKey);
+    const next = await this.auth.updateMaterial((latest) => ({ ...latest, vaultKeys: material.vaultKeys }));
     Object.assign(material, next);
     return keys;
   }
@@ -238,32 +275,76 @@ export class BrowserSyncService {
     };
   }
 
+  /** Cross-tab writer lock: a busy lock skips, it never queues a second writer. */
+  private async withBindingLock<T>(run: () => Promise<T>): Promise<T | undefined> {
+    const bindingId = this.binding?.bindingId;
+    const locks = typeof navigator === "undefined" ? undefined : (navigator as unknown as { locks?: LockManager }).locks;
+    if (!bindingId || !locks?.request) return run();
+    return locks.request(`gumply:sync:${bindingId}`, { ifAvailable: true }, async (lock) => (lock ? run() : undefined)) as Promise<T | undefined>;
+  }
+
   private async runRound(): Promise<void> {
-    if (this.running || this.closed || !this.binding) return;
+    if (this.running) {
+      // A local edit during a round must not wait for the next poll.
+      this.rerun = true;
+      return;
+    }
+    if (this.closed || !this.binding) return;
     this.running = true;
-    this.publishVault({ state: "syncing" });
     try {
-      const outcome = await new VaultSync(await this.params(this.binding)).run();
-      this.publishVault({
-        state: outcome.pending ? "paused" : outcome.waiting ? "syncing" : "idle",
-        lastSyncedAt: (this.deps.now?.() ?? new Date()).toISOString(),
+      await this.withBindingLock(async () => {
+        if (this.closed || !this.binding) return;
+        this.publishVault({ state: "syncing" });
+        try {
+          const params = await this.params(this.binding);
+          const outcome = this.deps.runRound ? await this.deps.runRound(params) : await new VaultSync(params).run();
+          this.publishVault({
+            state: outcome.pending ? "paused" : outcome.waiting ? "syncing" : "idle",
+            lastSyncedAt: (this.deps.now?.() ?? new Date()).toISOString(),
+          });
+        } catch (error) {
+          this.publishVault({ state: "error", error: messageCode(error) ?? "internal" });
+        }
       });
-    } catch (error) {
-      this.publishVault({ state: "error", error: messageCode(error) ?? "internal" });
     } finally {
       this.running = false;
+      if (this.rerun) {
+        this.rerun = false;
+        void this.runRound();
+      }
     }
   }
 
   /** B10a open: download a server vault into the current (fresh) browser vault. */
-  private async download(vaultId: string, material: BrowserKeyMaterial): Promise<void> {
+  private async download(vaultId: string, material: BrowserKeyMaterial): Promise<boolean> {
     if (!this.remote?.getVaultInfo || !this.remote.getWrapping) throw new Error("not_ready");
     const info = await this.remote.getVaultInfo(vaultId);
     if (!info) throw new Error("vault_not_found");
     const keysByEpoch = await this.keysFor(material, vaultId, info.keyEpoch);
-    const vaultKey = keysByEpoch.get(info.keyEpoch);
-    if (!vaultKey) throw new Error("no_vault_key");
+    if (!keysByEpoch.get(info.keyEpoch)) throw new Error("no_vault_key");
     const bindingId = base64Url(crypto.getRandomValues(new Uint8Array(16)));
+    const locks = typeof navigator === "undefined" ? undefined : (navigator as unknown as { locks?: LockManager }).locks;
+    if (locks?.request) {
+      return (await locks.request(`gumply:sync:${bindingId}`, { ifAvailable: true }, async (lock) => {
+        if (!lock) return false;
+        await this.downloadWith(vaultId, material, bindingId, keysByEpoch, info.keyEpoch);
+        return true;
+      })) as boolean;
+    }
+    await this.downloadWith(vaultId, material, bindingId, keysByEpoch, info.keyEpoch);
+    return true;
+  }
+
+  private async downloadWith(
+    vaultId: string,
+    material: BrowserKeyMaterial,
+    bindingId: string,
+    keysByEpoch: Map<number, VaultKey>,
+    epoch: number,
+  ): Promise<void> {
+    const vaultKey = keysByEpoch.get(epoch);
+    if (!vaultKey) throw new Error("no_vault_key");
+    const info = { keyEpoch: epoch };
     const params = {
       syncDir: SYNC_DIR,
       root: ROOT,
@@ -358,8 +439,8 @@ export class BrowserSyncService {
         this.setVisible((args as { visible?: unknown } | null)?.visible !== false);
         return this.accountState();
       case "sync.vault.turnOff":
-        this.stop();
-        return { ok: true };
+        // B10b adds real unbind/turn-off; until then the UI must not claim off.
+        throw Object.assign(new Error("unsupported_command"), { code: "unsupported_command" });
       case "sync.notes.list":
         return [];
       default:
