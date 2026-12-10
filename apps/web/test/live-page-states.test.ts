@@ -47,7 +47,7 @@ describe("L-U2 LivePageStates", () => {
     expect(container.querySelector('[data-testid="live-offline"]')).toBeNull();
   });
 
-  it("shows the outside banner and Compare emits the copy id", async () => {
+  it("shows the outside banner and Compare emits the copy path", async () => {
     await act(async () => root.render(createElement(LivePageStates, { pageId: "p" })));
     await act(async () => state("p", { active: true, outside: { copyPath: "notes/copy.md" } }));
     expect(container.querySelector('[data-testid="live-outside"]')?.textContent).toContain("changed outside Gumply");
