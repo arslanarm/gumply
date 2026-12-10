@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 /**
  * B3: the file Service Worker script itself, run in a small sandbox. Proves it
@@ -135,22 +135,19 @@ describe("gumply-file-worker.js: streamed export", () => {
     const fromSw: Array<Record<string, unknown>> = [];
     channel.port1.onmessage = (message) => fromSw.push(message.data as Record<string, unknown>);
     messageHandler({ data: { type: "gumply-export-register", id: "e1" }, ports: [channel.port2] } as unknown);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(fromSw).toContainEqual({ ready: true });
+    await vi.waitFor(() => expect(fromSw).toContainEqual({ ready: true }));
 
     const event = fetchEvent("http://app/__gumply-export/e1?name=x.zip");
     fetchHandler(event);
     const response = await event.result!;
     const reader = response.body!.getReader();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(fromSw).toContainEqual({ pull: true }); // the stream asks for a chunk
+    await vi.waitFor(() => expect(fromSw).toContainEqual({ pull: true })); // the stream asks for a chunk
 
     channel.port1.postMessage({ chunk: new Uint8Array([1, 2, 3]).buffer });
     const first = await reader.read();
     expect([...first.value!]).toEqual([1, 2, 3]);
 
     await reader.cancel();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(fromSw).toContainEqual({ cancelled: true });
+    await vi.waitFor(() => expect(fromSw).toContainEqual({ cancelled: true }));
   });
 });
