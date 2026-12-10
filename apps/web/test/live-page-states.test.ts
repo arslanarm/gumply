@@ -1,0 +1,77 @@
+/** L-U2: the live-state notes render and Compare asks the app for the copy. */
+import { createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { act } from "react-dom/test-utils";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { setupDom } from "./support/editor.js";
+import { LivePageStates } from "../src/editor/live/LivePageStates.js";
+import { liveCompareTarget } from "../src/editor/live/live-compare.js";
+import { setLanguage } from "../src/i18n/index.js";
+
+let container: HTMLDivElement;
+let root: ReturnType<typeof createRoot>;
+const state = (pageId: string, detail: Record<string, unknown>) =>
+  window.dispatchEvent(new CustomEvent("gumply:live-page-state", { detail: { pageId, ...detail } }));
+
+beforeEach(async () => {
+  setupDom();
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  await setLanguage("en");
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+});
+
+describe("L-U2 LivePageStates", () => {
+  it("shows offline and read-only notes, and clears offline on online", async () => {
+    await act(async () => root.render(createElement(LivePageStates, { pageId: "p" })));
+    await act(async () => state("other", { offline: true }));
+    expect(container.querySelector('[data-testid="live-offline"]')).toBeNull();
+    await act(async () => state("p", { offline: true, readOnly: true }));
+    expect(container.querySelector('[data-testid="live-offline"]')?.textContent).toContain("Live editing paused");
+    expect(container.querySelector('[data-testid="live-read-only"]')?.textContent).toContain("You can only read");
+    await act(async () => state("p", { offline: false, readOnly: true }));
+    expect(container.querySelector('[data-testid="live-offline"]')).toBeNull();
+  });
+
+  it("shows the outside banner and Compare emits the copy id", async () => {
+    await act(async () => root.render(createElement(LivePageStates, { pageId: "p" })));
+    await act(async () => state("p", { outside: { copyId: "copy-1", copyPath: "copy-1.md" } }));
+    expect(container.querySelector('[data-testid="live-outside"]')?.textContent).toContain("changed outside Gumply");
+    const seen: Array<{ copyId?: string; copyPath?: string }> = [];
+    const onCompare = (event: Event) => seen.push((event as CustomEvent<{ copyId?: string; copyPath?: string }>).detail);
+    window.addEventListener("gumply:live-compare", onCompare);
+    await act(async () => (container.querySelector('[data-testid="live-outside-compare"]') as HTMLButtonElement).click());
+    expect(seen[0]).toEqual({ pageId: "p", copyId: "copy-1", copyPath: "copy-1.md" });
+    window.removeEventListener("gumply:live-compare", onCompare);
+    await act(async () => state("p", { outside: null }));
+    expect(container.querySelector('[data-testid="live-outside"]')).toBeNull();
+  });
+});
+
+describe("L-U2 LivePageStates (ru)", () => {
+  it("has Russian strings for every note", async () => {
+    await setLanguage("ru");
+    await act(async () => root.render(createElement(LivePageStates, { pageId: "p" })));
+    await act(async () => state("p", { offline: true, readOnly: true, outside: { copyId: "c" } }));
+    expect(container.querySelector('[data-testid="live-offline"]')?.textContent).toContain("приостановлено");
+    expect(container.querySelector('[data-testid="live-read-only"]')?.textContent).toContain("только для чтения");
+    expect(container.querySelector('[data-testid="live-outside"]')?.textContent).toContain("вне Gumply");
+    expect(container.querySelector('[data-testid="live-outside-compare"]')?.textContent).toBe("Сравнить");
+    await setLanguage("en");
+  });
+});
+
+describe("L-U2 Compare target", () => {
+  it("opens the conflict copy when the event names it, else the open page", () => {
+    const pages = [{ id: "page" }, { id: "page (conflict copy 2026-12-10)" }, { id: "notes/Plan" }];
+    expect(liveCompareTarget(pages, pages[0]!, { copyId: "page (conflict copy 2026-12-10)" })?.id).toBe("page (conflict copy 2026-12-10)");
+    expect(liveCompareTarget(pages, pages[0]!, { copyPath: "notes/Plan.md" })?.id).toBe("notes/Plan");
+    expect(liveCompareTarget(pages, pages[0]!, {})?.id).toBe("page");
+  });
+});

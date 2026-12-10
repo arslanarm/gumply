@@ -533,3 +533,68 @@ describe("L-U1 production bridge peer shape", () => {
     delete (window as unknown as { gumplySync?: unknown }).gumplySync;
   });
 });
+
+describe("L-U2 live page states", () => {
+  it("offline/outside events drive the page-state channel and clear on ended", async () => {
+    let listener: ((event: LiveEvent) => void) | null = null;
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "seed" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const states: Array<{ offline?: boolean; readOnly?: boolean; outside?: unknown }> = [];
+    const onState = (event: Event) => {
+      const detail = (event as CustomEvent<{ pageId?: string }>).detail;
+      if (detail?.pageId === "page") states.push(detail as never);
+    };
+    window.addEventListener("gumply:live-page-state", onState);
+    const editor = makeEditor("one", [
+      createLiveExtension({ pageId: "page", path: "page.md", kind: "page", bridge }),
+    ]);
+    try {
+      await settle();
+      listener!({ event: "offline" });
+      expect(states.at(-1)?.offline).toBe(true);
+      listener!({ event: "online" });
+      expect(states.at(-1)?.offline).toBe(false);
+      listener!({ event: "outside", copyId: "copy-1", copyPath: "copy-1.md" });
+      expect(states.at(-1)?.outside).toEqual({ copyId: "copy-1", copyPath: "copy-1.md" });
+      listener!({ event: "ended", seq: 1 });
+      expect(states.at(-1)?.outside).toBeNull();
+    } finally {
+      window.removeEventListener("gumply:live-page-state", onState);
+      editor.destroy();
+    }
+  });
+
+  it("a read-role member is bound but the editor rejects input", async () => {
+    setupDom();
+    (window as unknown as { gumplySync: unknown }).gumplySync = {
+      onState: () => () => undefined,
+      command: async () => ({ ok: true, result: { phase: "ready", role: "read", deviceName: "Laptop" } }),
+    };
+    let listener: ((event: LiveEvent) => void) | null = null;
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "seed" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const editor = makeEditor("read me", [
+      createLiveExtension({ pageId: "page", path: "page.md", kind: "page", bridge }),
+    ]);
+    try {
+      await settle();
+      await expect.poll(() => editor.isEditable, { timeout: 2_000 }).toBe(false);
+      expect(editor.view.editable).toBe(false);
+      // The session is still bound, so awareness/carets can arrive.
+      expect(listener).not.toBeNull();
+    } finally {
+      editor.destroy();
+      delete (window as unknown as { gumplySync?: unknown }).gumplySync;
+    }
+  });
+});
