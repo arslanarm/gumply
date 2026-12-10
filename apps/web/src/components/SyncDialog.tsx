@@ -133,10 +133,10 @@ export function SyncDialog({
   }, [state.phase, loadDevices]);
 
   useEffect(() => {
-    // The banner belongs to the state it was raised in; a newer state (for
-    // example a sign-in that succeeded) must not keep a stale error.
+    // The banner belongs to the phase/account it was raised in; a moved-on
+    // state (for example a sign-in that succeeded) must not keep a stale error.
     setError(null);
-  }, [state]);
+  }, [state.phase, state.accountId]);
 
   useEffect(() => {
     if (state.phase !== "unreachable") return;

@@ -368,16 +368,14 @@ export class SyncSetup {
 
     const accountKeys = this.requireAccountKeys(material);
     await this.step("session", () => this.getDeviceSession(true));
-    const serverKey = await this.step("put_public", async () => {
+    await this.step("put_public", async () => {
       const serverKey = await this.client.getAccountPublic();
       if (!serverKey.publicKey) {
         await this.client.putAccountPublic(accountKeys.publicKey);
       } else if (serverKey.publicKey !== accountKeys.publicKey) {
         throw new SyncRequestError(409, "account_key_mismatch");
       }
-      return serverKey;
     });
-    void serverKey;
 
     await this.step("establish", () => this.establish(material!));
     await this.step("wrapping", () => this.putDeviceWrapping(material!));
