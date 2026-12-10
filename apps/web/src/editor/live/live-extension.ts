@@ -17,7 +17,7 @@ import * as Y from "yjs";
 import { defaultCursorBuilder, prosemirrorToYDoc, yCursorPlugin, ySyncPlugin, yUndoPlugin, ySyncPluginKey, yCursorPluginKey, yUndoPluginKey } from "y-prosemirror";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import { syncBridge, syncCommand, type SyncEvent } from "../../lib/sync-bridge.js";
-import { learnAwarenessPeers, rememberPeers, type LivePeer } from "./live-presence-core.js";
+import { learnAwarenessPeers, rememberLivePageState, rememberPeers, type LivePeer } from "./live-presence-core.js";
 
 const REMOTE = Symbol("live-remote");
 
@@ -53,7 +53,9 @@ export interface LiveBridge {
 }
 
 export interface LiveEvent {
-  event: "joined" | "reset" | "update" | "awareness" | "peer" | "ended" | "closed" | "error";
+  event: "joined" | "reset" | "update" | "awareness" | "peer" | "offline" | "online" | "diverged" | "ended" | "closed" | "error";
+  /** L-W1/L-E3: the conflict copy holding the other bytes (vault-relative). */
+  copyPath?: string;
   update?: string;
   awareness?: string;
   /** For `event:"peer"`: whether that device joined or left. */
@@ -99,7 +101,7 @@ export function windowLiveBridge(): LiveBridge | null {
     subscribe(sessionId, path, listener) {
       return bridge.onState((next: SyncEvent) => {
         if (!next || typeof next !== "object") return;
-        const event = next as { kind?: string; sessionId?: unknown; filePath?: unknown; path?: unknown; event?: unknown; peer?: unknown; peerEvent?: unknown; subevent?: unknown; state?: unknown; update?: unknown; awareness?: unknown; device?: unknown; deviceName?: unknown; seq?: unknown; code?: unknown; reason?: unknown };
+        const event = next as { kind?: string; sessionId?: unknown; filePath?: unknown; path?: unknown; event?: unknown; peer?: unknown; peerEvent?: unknown; subevent?: unknown; state?: unknown; update?: unknown; awareness?: unknown; device?: unknown; deviceName?: unknown; seq?: unknown; code?: unknown; reason?: unknown; copyPath?: unknown };
         if (event.kind !== "live" || typeof event.event !== "string") return;
         const sameSession = event.sessionId === sessionId;
         const samePath = event.filePath === path || event.path === path;
@@ -123,6 +125,7 @@ export function windowLiveBridge(): LiveBridge | null {
           ...(typeof event.seq === "number" ? { seq: event.seq } : {}),
           ...(typeof event.code === "string" ? { code: event.code } : {}),
           ...(typeof event.reason === "string" ? { reason: event.reason } : {}),
+          ...(typeof event.copyPath === "string" ? { copyPath: event.copyPath } : {}),
         });
       });
     },
@@ -165,6 +168,17 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       const peerNames = new Map<number, string>();
       const peerColors = new Map<number, string>();
       const peers = new Map<string, LivePeer>();
+      let offline = false;
+      let readOnly = false;
+      let active = false;
+      let outside: { copyPath: string } | null = null;
+      const emitPageState = () => {
+        const snapshot = { active, offline, readOnly, outside };
+        rememberLivePageState(options.pageId, snapshot);
+        window.dispatchEvent(new CustomEvent("gumply:live-page-state", {
+          detail: { pageId: options.pageId, ...snapshot },
+        }));
+      };
       const emitPresence = () => {
         const list = [...peers.values()];
         rememberPeers(options.pageId, list);
@@ -249,6 +263,10 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         }
         if (event.event === "joined") {
           joined = true;
+          if (offline) {
+            offline = false;
+            emitPageState();
+          }
           if (doc) {
             const missing = Y.encodeStateAsUpdate(doc, sentSv);
             if (missing.length > 2) send(missing);
@@ -301,9 +319,30 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           emitPresence();
           return;
         }
+        if (event.event === "offline") {
+          offline = true;
+          emitPageState();
+          return;
+        }
+        if (event.event === "online") {
+          if (offline) {
+            offline = false;
+            emitPageState();
+          }
+          return;
+        }
+        if (event.event === "diverged") {
+          outside = typeof event.copyPath === "string" ? { copyPath: event.copyPath } : null;
+          emitPageState();
+          return;
+        }
         if (event.event === "closed" || event.event === "error" || event.event === "ended") {
+          active = false;
+          if (offline) offline = false;
+          outside = null;
+          emitPageState();
           // Never leave the page frozen or say "Live with …" after it ended.
-          if (wasEditable) editor.setEditable(true);
+          if (!readOnly && wasEditable) editor.setEditable(true);
           if (peers.size > 0) {
             peers.clear();
             emitPresence();
@@ -313,6 +352,27 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
 
       void (async () => {
         try {
+          // Only a bound (synced) vault can be live. Unsynchronized pages stay
+          // editable at once; a read member is gated before open/seed.
+          let current: { role?: unknown; vaultId?: unknown } | null = null;
+          let known = false;
+          try {
+            current = await syncCommand<{ role?: unknown; vaultId?: unknown }>("sync.state");
+            known = true;
+          } catch {
+            known = false;
+          }
+          if (disposed) return;
+          if (known && typeof current?.vaultId !== "string") {
+            // Not synced: no session, no editability change.
+            return;
+          }
+          if (current?.role === "read") {
+            readOnly = true;
+            editor.setEditable(false);
+            editor.view.setProps({ editable: () => false });
+            emitPageState();
+          }
           const result = await bridge.open({ path: options.path });
           if ("error" in result) {
             if (wasEditable) editor.setEditable(true);
@@ -331,7 +391,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             const full = Y.encodeStateAsUpdate(base);
             base.destroy();
             bind(full);
-            send(full);
+            if (!readOnly) send(full);
             markSent();
           } else {
             // Bind role: no editing until the server state arrives.
@@ -351,6 +411,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             }, 15_000);
           }
           state();
+          active = true;
+          emitPageState();
         } catch {
           if (wasEditable) editor.setEditable(true);
           // Live editing is an enhancement; a failed open leaves the page as it was.
@@ -371,7 +433,11 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         sessionId = null;
         opened = false;
         joined = false;
-        if (wasEditable) editor.setEditable(true);
+        offline = false;
+        active = false;
+        outside = null;
+        emitPageState();
+        if (!readOnly && wasEditable) editor.setEditable(true);
       };
       (editor as Editor & { __liveCleanup?: () => void }).__liveCleanup = cleanup;
     },

@@ -123,6 +123,7 @@ import { McpSettingsDialog } from "./components/McpSettingsDialog.js";
 import { UpdateNotice, updateNoticeKey } from "./components/UpdateNotice.js";
 import { UpdatesDialog, useDesktopUpdates } from "./components/UpdatesDialog.js";
 import { SyncDialog, useDesktopSync } from "./components/SyncDialog.js";
+import { liveCompareTarget } from "./editor/live/live-compare.js";
 import { DeviceLinkDialog } from "./components/DeviceLinkDialog.js";
 import { SyncBrake } from "./components/SyncBrake.js";
 import { SyncStatus } from "./components/SyncStatus.js";
@@ -2896,6 +2897,16 @@ export function App() {
     [pages, otherConflicts],
   );
   const selectedMeta = useMemo(() => (selectedId ? (pages.find((item) => item.id === selectedId) ?? null) : null), [pages, selectedId]);
+
+  useEffect(() => {
+    const onCompare = (event: Event) => {
+      const detail = (event as CustomEvent<{ copyId?: unknown; copyPath?: unknown }>).detail;
+      const target = liveCompareTarget(pages, selectedMeta, detail);
+      if (target) setHistoryTarget(target);
+    };
+    window.addEventListener("gumply:live-compare", onCompare);
+    return () => window.removeEventListener("gumply:live-compare", onCompare);
+  }, [pages, selectedMeta]);
   const showingCopy = showingPage && typeof selectedMeta?.conflictOf === "string";
   const showingBoard = showingPage && isBoardId(page.id) && boardDoc !== null;
   const showingBase = showingPage && isBaseId(page.id) && baseDoc !== null && baseDoc.meta.id === page.id;
