@@ -66,7 +66,7 @@ import { createLiveBridge, type LiveBridge } from "./sync/live-bridge.js";
 import { createLiveOutbox } from "./sync/live-outbox.js";
 import { snapshotDifferingJoiner } from "./sync/live-bind-snapshot.js";
 import { LiveDocStore } from "./sync/live-doc.js";
-import { formatDevice } from "@gumply/sync-engine/device-label";
+import { recordLiveSession } from "./sync/live-history.js";
 import type { VaultStore } from "../../server/src/vault-store.js";
 import type { Binding } from "./sync/engine/onboarding.js";
 import { loadIndex } from "./sync/engine/local-index.js";
@@ -1082,11 +1082,15 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
     // #8f59xcxa: when this device is done with a session, History gets a "Live with <devices>"
     // version of the page's final bytes (after the renderer's autosave has landed them).
     onSessionEnd: async ({ path, peers }) => {
-      await flushRenderers();
-      const client = [...new Set(peers.map((peer) =>
-        formatDevice(peer.account, peer.deviceName, material.accountId, (account) => host.personNameFor(binding.vaultId, account)),
-      ))].join(", ");
-      if (await store.saveLiveVersion({ path, client })) logLine("live_history_saved");
+      const saved = await recordLiveSession({
+        path,
+        peers,
+        ownAccount: material.accountId,
+        personNameFor: (account) => host.personNameFor(binding.vaultId, account),
+        flush: flushRenderers,
+        save: (input) => store.saveLiveVersion(input),
+      });
+      if (saved) logLine("live_history_saved");
     },
     onPageOpen: (path) => host.addLivePage(binding.vaultId, path),
     onPageClose: (path) => host.removeLivePage(binding.vaultId, path),
