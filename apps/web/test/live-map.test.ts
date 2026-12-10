@@ -175,7 +175,7 @@ describe("L-E3 edge cases", () => {
     const { opts: opts2, destroy: destroy2 } = options();
     const result2 = mapLiveEdit(doc2, "a  \nb", "a  \nb", "a  \nb, changed", opts2);
     expect(result2.mapped).toBe(true);
-    expect(serialize(doc2)).toBe(result2.merged);
+    expect(serialize(doc2)).toBe(merged(result2));
     doc.destroy();
     destroy();
     doc2.destroy();
