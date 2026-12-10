@@ -8946,3 +8946,48 @@ div.history-error > p {
 .sync-status { display: inline-flex; margin: 4px 8px; font-size: 12px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel); color: var(--text); }
 .sync-toasts { position: fixed; right: 12px; bottom: 48px; z-index: 50; display: flex; flex-direction: column; gap: 8px; max-width: 360px; }
 .sync-toasts > div { display: flex; gap: 8px; align-items: center; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+
+
+/* Browser vault switcher (plan/web-app §2/§8 B3). */
+.vault-switcher { position: relative; }
+.vault-switcher-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: min(340px, 90vw);
+  max-height: 70vh;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.vault-switcher-list { display: flex; flex-direction: column; gap: 4px; }
+.vault-switcher-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.vault-switcher-row:hover, .vault-switcher-row.is-active { background: var(--hover); }
+.vault-switcher-row.is-active { font-weight: 600; }
+.vault-switcher-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vault-switcher-actions { display: flex; gap: 2px; }
+.vault-switcher-edit { display: flex; flex: 1; gap: 6px; }
+.vault-switcher-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--text);
+}
+.vault-switcher-confirm { flex-basis: 100%; margin-top: 4px; font-size: 12px; }
+.vault-switcher-confirm-actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 6px; }
+.vault-switcher-create { display: flex; gap: 6px; margin-top: 10px; }

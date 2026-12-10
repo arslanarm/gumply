@@ -2,6 +2,20 @@
   "app": {
     "name": "Gumply"
   },
+  "vaultSwitcher": {
+    "title": "Browser vaults",
+    "defaultVault": "Default vault",
+    "current": "Vault: {{name}}",
+    "newDefault": "New vault",
+    "newName": "New vault name",
+    "create": "Create",
+    "rename": "Rename",
+    "save": "Save",
+    "cancel": "Cancel",
+    "delete": "Delete",
+    "deleteConfirm": "Delete this vault? Its files in this browser will be gone for good. Export it first if you need a copy.",
+    "deleteConfirmAction": "Delete forever"
+  },
   "browser": {
     "firstRunTitle": "Start Gumply",
     "firstRunBody": "No account needed. Choose how to begin; your notes stay in this browser.",

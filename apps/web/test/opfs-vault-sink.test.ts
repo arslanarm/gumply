@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createOpfsVaultSink } from "../src/lib/opfs-vault-sink.js";
+import { createOpfsVaultSink, deleteVaultStorage } from "../src/lib/opfs-vault-sink.js";
 
 /** B6: abort closes open writables and reports a failed directory removal. */
 
@@ -101,5 +101,18 @@ describe("B6: OPFS vault sink abort", () => {
     const sink = await createOpfsVaultSink("v1");
     await sink.abort();
     await expect(sink.open("Late.md")).rejects.toThrow(/aborted/);
+  });
+});
+
+
+describe("B3: deleting a vault removes its OPFS directory", () => {
+  it("removes the directory (and tolerates a missing one)", async () => {
+    install();
+    await deleteVaultStorage("v1");
+    expect(root.removeCalls).toBe(1);
+    expect(root.dirs.has("v1")).toBe(false);
+    // A second delete ignores NotFound.
+    root.removeFailures = 0;
+    await expect(deleteVaultStorage("v1")).resolves.toBeUndefined();
   });
 });
