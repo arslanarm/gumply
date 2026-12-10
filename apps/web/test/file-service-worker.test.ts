@@ -1,5 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
-import { answerFileRequest, refuseFileServiceWorkerRequests, unregisterFileServiceWorker } from "../src/api/file-service-worker.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  answerFileRequest,
+  ensureFileServiceWorker,
+  refuseFileServiceWorkerRequests,
+  unregisterFileServiceWorker,
+} from "../src/api/file-service-worker.js";
 
 /** B3: the page side of the file Service Worker hop (SW → page → Worker). */
 
@@ -12,12 +17,39 @@ function replyFor(data: unknown, fetchImpl: (url: string, init?: RequestInit) =>
   return received;
 }
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
 describe("file Service Worker bridge", () => {
+  it("settles within the timeout when serviceWorker.ready never resolves", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("navigator", {
+      serviceWorker: {
+        register: async () => ({}),
+        ready: new Promise(() => undefined), // install never completes
+        controller: null,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      },
+    });
+    let settled = false;
+    const done = ensureFileServiceWorker(async () => new Response(null)).then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(4000);
+    await done;
+    expect(settled).toBe(true);
+  });
+
   it("answers a leftover SW's file request with ok:false at once (non-worker build)", async () => {
     const listeners: Array<(event: MessageEvent) => void> = [];
     vi.stubGlobal("navigator", {
       serviceWorker: { addEventListener: (_type: string, listener: (event: MessageEvent) => void) => listeners.push(listener) },
     });
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
     refuseFileServiceWorkerRequests();
     const channel = new MessageChannel();
     const reply = new Promise<Record<string, unknown>>((resolve) => {
@@ -25,7 +57,7 @@ describe("file Service Worker bridge", () => {
     });
     listeners[0]!({ data: { type: "gumply-file-request", url: "http://app/api/files/a.svg", method: "GET" }, ports: [channel.port2] } as unknown as MessageEvent);
     expect((await reply).ok).toBe(false);
-    vi.unstubAllGlobals();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it("unregisters only a gumply-file-worker registration (non-worker builds)", async () => {
@@ -36,7 +68,6 @@ describe("file Service Worker bridge", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(ours.unregister).toHaveBeenCalledTimes(1);
     expect(other.unregister).not.toHaveBeenCalled();
-    vi.unstubAllGlobals();
   });
 
   it("runs /api/files/* in the engine and replies with status, headers and bytes", async () => {

@@ -255,16 +255,20 @@ describe("OPFS backend atomic writes (B1-4)", () => {
     await backend.init();
     await backend.write("/vault/Seed.md", { data: new TextEncoder().encode("seed"), mtimeMs: 1, birthtimeMs: 1 });
     const tempDir = vaultDir().dirs.get(".gumply-tmp")!;
-    let tempName = "";
+    const tempNames: string[] = [];
     const original = tempDir.getFileHandle.bind(tempDir);
     tempDir.getFileHandle = async (name: string, options?: { create?: boolean }) => {
-      if (name.startsWith("w|") && !name.endsWith(".meta")) tempName = name;
+      if (name.startsWith("w|")) tempNames.push(name);
       return original(name, options);
     };
     const deep = "Проекты/2026/Клиенты/Документы/Итоги года по клиенту номер двадцать два.md";
     await backend.write(`/vault/${deep}`, { data: new TextEncoder().encode("deep"), mtimeMs: 1, birthtimeMs: 1 });
-    expect(tempName.startsWith("w|")).toBe(true);
-    expect(tempName.length).toBeLessThan(64);
+    const dataName = tempNames.find((name) => !name.endsWith(".meta"));
+    const metaName = tempNames.find((name) => name.endsWith(".meta"));
+    expect(dataName?.startsWith("w|")).toBe(true);
+    expect(metaName?.startsWith("w|")).toBe(true);
+    expect(dataName!.length).toBeLessThan(64);
+    expect(metaName!.length).toBeLessThan(64);
     expect((await backend.loadAll()).some((entry) => entry.path === `/vault/${deep}`)).toBe(true);
   });
 
