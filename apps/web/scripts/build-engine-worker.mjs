@@ -43,6 +43,14 @@ const nodeShimPlugin = {
     buildApi.onResolve({ filter: /^@gumply\/core$/ }, () => ({
       path: resolve(repoRoot, "packages", "core", "src", "index.ts"),
     }));
+    buildApi.onResolve({ filter: /^@gumply\/sync-crypto$/ }, () => ({
+      path: resolve(repoRoot, "packages", "sync-crypto", "src", "index.ts"),
+    }));
+    // Root and subpaths (core, browser, platform-fs, ...) from source.
+    buildApi.onResolve({ filter: /^@gumply\/sync-engine(\/.*)?$/ }, (args) => {
+      const sub = args.path === "@gumply/sync-engine" ? "index" : args.path.slice("@gumply/sync-engine/".length);
+      return { path: resolve(repoRoot, "packages", "sync-engine", "src", `${sub}.ts`) };
+    });
   },
 };
 
@@ -62,5 +70,22 @@ await build({
   plugins: [nodeShimPlugin],
   define: { "process.env.NODE_ENV": '"production"' },
 });
+
+if (!smoke) {
+  // B9-2: the sync engine in a Worker, same shims, next to the app worker.
+  await build({
+    entryPoints: [resolve(engine, "sync-worker.ts")],
+    outfile: resolve(webRoot, "public", "sync-engine-worker.js"),
+    bundle: true,
+    format: "iife",
+    platform: "browser",
+    target: ["es2020"],
+    sourcemap: true,
+    logLevel: "info",
+    inject: [resolve(engine, "shims", "inject-globals.js")],
+    plugins: [nodeShimPlugin],
+    define: { "process.env.NODE_ENV": '"production"' },
+  });
+}
 
 if (smoke) console.log(outfile);

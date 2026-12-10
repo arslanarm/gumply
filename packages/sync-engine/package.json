@@ -5,7 +5,10 @@
   "description": "The Gumply sync engine, extracted from the desktop main process behind platform ports (plan/web-app §8 B9).",
   "license": "MIT",
   "type": "module",
-  "sideEffects": ["./src/index.ts", "./src/node-platform.ts"],
+  "sideEffects": [
+    "./src/index.ts",
+    "./src/node-platform.ts"
+  ],
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
@@ -32,6 +35,7 @@
   "dependencies": {
     "@gumply/core": "*",
     "@gumply/sync-crypto": "*",
+    "@noble/hashes": "^1.8.0",
     "fflate": "^0.8.3"
   }
 }
