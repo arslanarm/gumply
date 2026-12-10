@@ -353,7 +353,12 @@ test("L-W2-1: an unsaved live edit survives a SIGKILL and reaches both files", a
   await a.window.waitForTimeout(2000);
 
   // Take A offline so the edit stays in the outbox/`.ydoc` and never reaches the server.
-  await a.app.evaluate(() => (globalThis as { __gumplyDropLiveSocket?: () => void }).__gumplyDropLiveSocket?.());
+  // The main-side seam is dev-gated; fail loudly if it is missing rather than silently no-op.
+  await a.app.evaluate(() => {
+    const drop = (globalThis as { __gumplyDropLiveSocket?: () => void }).__gumplyDropLiveSocket;
+    if (typeof drop !== "function") throw new Error("__gumplyDropLiveSocket is missing");
+    drop();
+  });
   // Type and kill A immediately, before autosave/commit could write the file.
   await typeInto(a.window, "survives-kill");
   // Let the coalesced `.ydoc` (≤250 ms) and the outbox write; autosave is slower.
@@ -392,8 +397,8 @@ test("Should 4: a close-end commit contains an edit typed just before leaving", 
   await openPage(a.window, "Close page 1");
   await a.window.waitForTimeout(1000);
 
-  // Type and leave at once (the autosave debounce has not fired): the close end must flush first.
-  // B never opened the page, so only the end commit can carry the text to B's file.
+  // Type and leave at once. B never opened the page, so this checks that the end commit's
+  // text reaches B's file; it does not prove the main-side flush ordering (the unit test does).
   await typeInto(a.window, "typed-then-close");
   await dismissDialogs(a.window);
   await openPage(a.window, "Close page 0");

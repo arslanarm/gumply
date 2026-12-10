@@ -1017,6 +1017,10 @@ async function runSyncHostForOpenVault(): Promise<void> {
     getDeviceSession: () => setup.linkConnection().getDeviceSession(),
     log: (code) => logLine(code),
   });
+  if (process.env.GUMPLY_SYNC_DEV === "1") {
+    // E2E/dev seam: simulate the network dropping so an edit stays outbox/`.ydoc`-only.
+    (globalThis as Record<string, unknown>).__gumplyDropLiveSocket = () => syncTriggers?.socket.drop();
+  }
   await startLiveBridgeFor(binding, setup, host, store);
 }
 

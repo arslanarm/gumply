@@ -630,9 +630,10 @@ describe("LiveSessions relay (L-W1)", () => {
     const { a, b, fixture } = await offlineJoiner("page-real-src", "BASE", "UNSENT");
     let preserved: Uint8Array | null = null;
     const diverged: string[] = [];
+    const writes: Array<{ state: Uint8Array; sessionId: string }> = [];
     const doc = {
       load: async () => ({ state: fixture.state, sessionId: fixture.sessionId }),
-      write: async () => undefined,
+      write: async (state: Uint8Array, sessionId: string) => { writes.push({ state, sessionId }); },
       delete: async () => undefined,
     };
     const c = await peer(aDevice, "C", "B-COMMITTED", "page-real-dst", {
@@ -648,6 +649,14 @@ describe("LiveSessions relay (L-W1)", () => {
     const saved = new YTextPage();
     Y.applyUpdate(saved.doc, preserved!, REMOTE);
     expect(saved.value()).toContain("UNSENT");
+    // The stale state must never leak into what this session writes as its own `.ydoc`.
+    c.page.text.insert(c.page.text.length, "NEW");
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    const last = writes[writes.length - 1]!;
+    const decoded = new YTextPage();
+    Y.applyUpdate(decoded.doc, last.state, REMOTE);
+    expect(decoded.value()).toContain("NEW");
+    expect(decoded.value()).not.toContain("UNSENT");
     a.session.stop(); b.session.stop(); c.session.stop();
     a.socket.stop(); b.socket.stop(); c.socket.stop();
   }, 15000);
