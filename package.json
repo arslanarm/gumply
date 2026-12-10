@@ -18,7 +18,7 @@
     "dev:core": "npm run dev -w @gumply/core",
     "dev:server": "npm run dev -w @gumply/server",
     "dev:web": "npm run dev -w @gumply/web",
-    "build": "npm run build -w @gumply/core && npm run build -w @gumply/server && npm run build -w @gumply/web",
+    "build": "npm run build -w @gumply/core && npm run build -w @gumply/sync-crypto && npm run build -w @gumply/server && npm run build -w @gumply/web",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test --config e2e/playwright.config.ts",

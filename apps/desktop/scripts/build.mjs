@@ -23,6 +23,10 @@ try {
 }
 
 if (process.env.GUMPLY_DESKTOP_SKIP_WEB !== "1") {
+  // The web app (and the sync engine it bundles) imports @gumply/sync-crypto
+  // through its package entry, so its dist has to exist on a clean checkout.
+  console.log("[desktop] building sync-crypto…");
+  execSync("npm run build -w @gumply/sync-crypto", { cwd: repo, stdio: "inherit" });
   console.log("[desktop] building the web app…");
   execSync("npm run build -w @gumply/web", { cwd: repo, stdio: "inherit" });
 }
