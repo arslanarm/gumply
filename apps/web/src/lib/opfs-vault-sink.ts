@@ -34,6 +34,26 @@ export function opfsImportSupported(): boolean {
   return Boolean(storage && typeof storage.getDirectory === "function");
 }
 
+/** Remove a browser vault's storage: its OPFS directory and IndexedDB fallback. */
+export async function deleteVaultStorage(vaultId: string): Promise<void> {
+  if (opfsImportSupported()) {
+    const root = await opfsRoot();
+    try {
+      await root.removeEntry(vaultId, { recursive: true });
+    } catch (error) {
+      if ((error as { name?: string } | null)?.name !== "NotFoundError") throw error;
+    }
+  }
+  if (typeof indexedDB !== "undefined") {
+    await new Promise<void>((resolve) => {
+      const request = indexedDB.deleteDatabase(`gumply-vault-${vaultId}`);
+      request.onsuccess = () => resolve();
+      request.onerror = () => resolve();
+      request.onblocked = () => resolve();
+    });
+  }
+}
+
 export async function createOpfsVaultSink(vaultId: string): Promise<VaultSink> {
   const root = await opfsRoot();
   const vault = await root.getDirectoryHandle(vaultId, { create: true });
