@@ -13,8 +13,12 @@ export function canChoose(detection: VaultDetection | "none" | null, notSynced: 
 type Translate = (key: any, args?: Record<string, string | number>) => string;
 
 /** L2: a failed sync command's own message, never the generic one. */
-export function syncErrorKey(code: string | undefined): "settings.sync.storageUnavailable" | "settings.sync.recovery.mismatch" | "settings.sync.needsRecovery" | "settings.sync.error" {
-  if (code === "storage_unavailable") return "settings.sync.storageUnavailable";
+export function isLinuxRuntime(): boolean {
+  return typeof navigator !== "undefined" && /linux/i.test(`${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`);
+}
+
+export function syncErrorKey(code: string | undefined, options: { linux?: boolean } = {}): "settings.sync.storageUnavailable" | "settings.sync.storageUnavailableLinux" | "settings.sync.recovery.mismatch" | "settings.sync.needsRecovery" | "settings.sync.error" {
+  if (code === "storage_unavailable") return options.linux ? "settings.sync.storageUnavailableLinux" : "settings.sync.storageUnavailable";
   if (code === "recovery_mismatch") return "settings.sync.recovery.mismatch";
   if (code === "needs_recovery") return "settings.sync.needsRecovery";
   return "settings.sync.error";

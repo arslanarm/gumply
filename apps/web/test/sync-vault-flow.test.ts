@@ -42,6 +42,7 @@ describe("U-2: link preview and confirm", () => {
 describe("L2: a missing keychain has its own message", () => {
   it("storage_unavailable is not the generic error", () => {
     expect(syncErrorKey("storage_unavailable")).toBe("settings.sync.storageUnavailable");
+    expect(syncErrorKey("storage_unavailable", { linux: true })).toBe("settings.sync.storageUnavailableLinux");
     expect(syncErrorKey("recovery_mismatch")).toBe("settings.sync.recovery.mismatch");
     expect(syncErrorKey("needs_recovery")).toBe("settings.sync.needsRecovery");
     expect(syncErrorKey("something_else")).toBe("settings.sync.error");

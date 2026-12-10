@@ -127,6 +127,7 @@ Gumply читает хранилище Obsidian, ничего не преобр�
 
 - **macOS и Windows** используют системную связку ключей (Keychain / Credential Manager) без настройки.
 - **В Linux** используется запущенный Secret Service: GNOME Keyring, KeePassXC с включённой «интеграцией с Secret Service» или KDE Wallet (через ksecretd). На рабочих столах, кроме KDE (GNOME, sway, Hyprland, i3…), Gumply запрашивает Secret Service (libsecret); в KDE используется KDE Wallet.
+  - **Hyprland:** добавьте `exec-once = kwalletd6` (или ваш Secret Service), чтобы связка ключей запускалась при входе; Gumply пытается запустить её при старте, но не может, если она не активируема.
 - **KDE Wallet:** если при первом запуске предлагается выбор, выберите **Classic**, если у вас ещё нет ключа GPG.
 
 Если при входе Gumply сообщает, что не удалось найти подходящее хранилище ключей, создайте или разблокируйте связку ключей (KDE Wallet или GNOME Keyring, либо KeePassXC с Secret Service) и повторите попытку. Если связка ключей есть, но заблокирована или ещё не создана, сообщение будет тем же. В релизной сборке Gumply никогда не переходит на открытый текст.

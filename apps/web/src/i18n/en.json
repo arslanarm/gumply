@@ -1145,7 +1145,8 @@
       "account": "Account",
       "signOut": "Sign out",
       "error": "Something went wrong. Try again.",
-      "storageUnavailable": "Gumply couldn't find a usable secure keychain on this computer to keep your sync sign-in. On Linux, create or unlock a keyring (e.g. KDE Wallet or GNOME Keyring, or KeePassXC with Secret Service) and try again.",
+      "storageUnavailable": "Gumply couldn't find a usable secure keychain on this computer to keep your sync sign-in. Create or unlock a keyring and try again.",
+      "storageUnavailableLinux": "Your system keyring isn't available or is locked. Unlock it (for example KWallet or GNOME Keyring) and restart Gumply.",
       "learnMore": "Learn more",
       "recovery": {
         "title": "Your recovery key",

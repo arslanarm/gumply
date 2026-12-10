@@ -16,7 +16,7 @@ import {
   type SyncEvent,
 } from "../lib/sync-bridge.js";
 import { useLanguage, useT } from "../i18n/index.js";
-import { syncErrorKey } from "../lib/sync-vault-flow.js";
+import { isLinuxRuntime, syncErrorKey } from "../lib/sync-vault-flow.js";
 import { syncKeychainGuideUrl } from "../lib/user-guide.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
@@ -124,7 +124,7 @@ export function SyncDialog({
       onChange(await work());
     } catch (failure) {
       const code = (failure as { code?: string }).code;
-      setError({ code, text: t(syncErrorKey(code)) });
+      setError({ code, text: t(syncErrorKey(code, { linux: isLinuxRuntime() })) });
     } finally {
       setBusy(false);
     }
@@ -142,7 +142,7 @@ export function SyncDialog({
       }
     } catch (failure) {
       const code = (failure as { code?: string }).code;
-      setError({ code, text: t(syncErrorKey(code)) });
+      setError({ code, text: t(syncErrorKey(code, { linux: isLinuxRuntime() })) });
     } finally {
       setBusy(false);
     }
