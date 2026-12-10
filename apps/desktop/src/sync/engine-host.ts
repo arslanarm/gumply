@@ -31,6 +31,8 @@ export interface HostState {
   conflictCopies?: string[];
   backups?: string[];
   tooLarge?: string[];
+  /** H2: local paths a read-only member could not upload. */
+  notSynced?: string[];
   progress?: { done: number; total: number };
   brake?: Array<{ fileId: string; path: string; action: string; device: string }>;
 }
@@ -201,6 +203,7 @@ export class SyncEngineHost {
         ...(outcome.conflictCopies ? { conflictCopies: outcome.conflictCopies } : {}),
         ...(outcome.backups ? { backups: outcome.backups } : {}),
         ...(outcome.tooLarge ? { tooLarge: outcome.tooLarge } : {}),
+        ...(outcome.notSynced ? { notSynced: outcome.notSynced } : {}),
         ...(outcome.pending ? { brake: (outcome.pending as { items: Array<{ fileId: string; path: string; action: string; device: string }> }).items } : {}),
       });
       this.scheduleWait(binding, outcome.retryAt);

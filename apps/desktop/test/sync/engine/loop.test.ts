@@ -1461,3 +1461,31 @@ describe("§8.1 one incoming brake per split round", () => {
     await aRun;
   });
 });
+
+describe("H2: read-only members", () => {
+  it("H2-2 a read member never uploads; a remote edit to a local edit becomes a copy", { timeout: 60_000 }, async () => {
+    const files = { "Plan.md": "one\n" };
+    const a = await device("A", files);
+    const b = await device("B", files, undefined, { role: "read" });
+    await a.sync.run();
+    await b.sync.run();
+    const before = server!.commits(vaultId).length;
+
+    await writeFile(join(b.root, "Plan.md"), "local edit\n");
+    const quiet = await b.sync.run();
+    expect(quiet.notSynced).toContain("Plan.md");
+    expect(server!.commits(vaultId)).toHaveLength(before);
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("local edit\n");
+
+    await writeFile(join(a.root, "Plan.md"), "remote edit\n");
+    await a.sync.run();
+    const copied = await b.sync.run();
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("local edit\n");
+    const copies = async () => (await readdir(b.root)).filter((name) => name.includes("Gumply sync conflict"));
+    expect(await copies()).toHaveLength(1);
+
+    await b.sync.run();
+    expect(await copies()).toHaveLength(1);
+    expect(copied.applied).toBeGreaterThan(0);
+  });
+});
