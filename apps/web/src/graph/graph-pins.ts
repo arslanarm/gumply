@@ -5,7 +5,18 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { vaultPath } from "./GraphList.js";
-import { movePinIds, onPinsCarried, parsePins, pinsStorageKey as storageKey, pruneMissingPins, serializePins, type PinPosition } from "../lib/graph-pins-store.js";
+import { api, onPagesPolled } from "../api/client.js";
+import {
+  applyMovesFeed,
+  movePinIds,
+  onPinsCarried,
+  parsePins,
+  pinsStorageKey as storageKey,
+  pruneMissingPins,
+  readMovesCursor,
+  serializePins,
+  type PinPosition,
+} from "../lib/graph-pins-store.js";
 
 export { parsePins, serializePins, type PinPosition };
 
@@ -29,9 +40,29 @@ export function useGraphPins(): GraphPins | null {
   const vault = useRef<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [version, setVersion] = useState(0);
+  /** One moves request at a time; the page-list poll can be faster than a slow request. */
+  const movesInFlight = useRef(false);
 
   useEffect(() => {
     let live = true;
+    // #h6pzsd34: on the page-list cadence and only while there are pins, ask for
+    // renames the app did not make itself and carry their pins (a menu, menu-updated names).
+    const refreshMoves = () => {
+      const folder = vault.current;
+      if (!live || folder === null || positions.current.size === 0 || movesInFlight.current) return;
+      movesInFlight.current = true;
+      const cursor = readMovesCursor(folder);
+      const query = cursor ? { since: cursor.lastSeq, epoch: cursor.epoch } : {};
+      void api.moves(query).then(
+        (feed) => {
+          if (live && vault.current !== null) applyMovesFeed(feed, vault.current);
+        },
+        () => undefined,
+      ).finally(() => {
+        movesInFlight.current = false;
+      });
+    };
+    const stopPoll = onPagesPolled(refreshMoves);
     void vaultPath().then((path) => {
       if (!live) return;
       vault.current = path;
@@ -41,6 +72,7 @@ export function useGraphPins(): GraphPins | null {
         positions.current = new Map();
       }
       setLoaded(true);
+      refreshMoves();
     });
     // A rename or move while the graph is open: the pins follow the page.
     const stop = onPinsCarried((from, to) => {
@@ -49,6 +81,7 @@ export function useGraphPins(): GraphPins | null {
     return () => {
       live = false;
       stop();
+      stopPoll();
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 

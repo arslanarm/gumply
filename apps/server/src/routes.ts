@@ -52,7 +52,6 @@ import { badRequest, notFound, payloadTooLarge } from "./errors.js";
 import { readGraphSettings, writeGraphSettings } from "./graph-settings.js";
 import { importAllowList, importRemoteImage } from "./remote-image.js";
 import { GalleryFiles } from "./gallery-files.js";
-import { encodeMovesFeed } from "./moves-feed.js";
 
 // Tests only: host:port pairs the image import may reach on localhost.
 const importAllow = importAllowList(process.env.GUMPLY_IMPORT_ALLOW);
@@ -176,6 +175,15 @@ export function createApiRoutes(store: VaultStore, options: ApiRouteOptions = {}
   let galleryRanking: { version: string; key: string; items: GalleryItem[] } | null = null;
   const api = new Hono();
 
+  // #h6pzsd34: recent renames and moves, so graph pins follow a page renamed elsewhere.
+  // `since`/`epoch` are the client's cursor; a reset asks it to re-check pins by existence.
+  api.get("/moves", (c) => {
+    const sinceRaw = c.req.query("since");
+    const since = sinceRaw === undefined ? undefined : Number(sinceRaw);
+    if (since !== undefined && (!Number.isInteger(since) || since < 0)) throw badRequest("since must be a non-negative integer");
+    return c.json(store.movesSnapshot({ since, epoch: c.req.query("epoch") }));
+  });
+
   api.get("/pages", async (c) => {
     // #93yv3ban: a first run seeds the demo in the app's language first,
     // but only for the app's own fetch. A no-cors GET (`<img src>`, a
@@ -207,9 +215,6 @@ export function createApiRoutes(store: VaultStore, options: ApiRouteOptions = {}
     // an `[[Old]]` link not yet rewritten opens the renamed page (JSON, percent-encoded).
     const renames = store.renamesInProgress;
     if (renames.length > 0) c.header("X-Gumply-Renaming", encodeURIComponent(JSON.stringify(renames)));
-    // #h6pzsd34: recent renames and moves, so graph pins follow a page renamed elsewhere.
-    const moves = store.movesFeedSnapshot();
-    if (moves.moves.length > 0) c.header("X-Gumply-Moves", encodeMovesFeed(moves));
     // v1.12: opt-in properties per page (database views); the default stays light.
     if (c.req.query("include") === "properties") return c.json(await store.listWithProperties());
     return c.json<PageMeta[]>(store.list());

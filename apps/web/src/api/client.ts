@@ -47,7 +47,7 @@ import type {
 } from "@gumply/core";
 import { expandGraphLinks, type IndexedGraphData } from "@gumply/core";
 import { currentLanguage, t } from "../i18n/index.js";
-import { applyMovesFeed, carryPins, parseMovesFeed } from "../lib/graph-pins-store.js";
+import { carryPins, type MovesFeedResponse } from "../lib/graph-pins-store.js";
 import { apiTransportFetch } from "./worker-transport.js";
 
 /** #9ig2rdw5: a renamed or moved page (a new id) takes its graph pins along, and its sub-pages theirs. */
@@ -189,10 +189,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     vaultIndexing = response.headers.get("x-gumply-indexing") === "1";
     renamesInProgress = parseRenames(response.headers.get("x-gumply-renaming"));
     conflictFileCount = Number(response.headers.get("x-gumply-conflicts") ?? "0") || 0;
-    // #h6pzsd34: renames and moves made by the app's other paths, Obsidian, MCP or another window:
-    // the graph pins follow them, in order, without a replay.
-    const moves = parseMovesFeed(response.headers.get("x-gumply-moves"));
-    if (moves) applyMovesFeed(moves);
+    for (const listener of pagesPollListeners) listener();
   }
 
   if (!response.ok) {
@@ -399,6 +396,18 @@ let galleryVersion: string | null = null;
 export function getGalleryVersion(): string | null {
   return galleryVersion;
 }
+const pagesPollListeners = new Set<() => void>();
+
+/**
+ * #h6pzsd34: call `listener` after each successful page-list poll, so the
+ * graph's pins can ask `GET /api/moves` on the same cadence (only while they
+ * have pins). The listener runs before the list's body is parsed.
+ */
+export function onPagesPolled(listener: () => void): () => void {
+  pagesPollListeners.add(listener);
+  return () => pagesPollListeners.delete(listener);
+}
+
 const galleryListeners = new Set<() => void>();
 
 /**
@@ -451,6 +460,15 @@ export const api = {
   health: (): Promise<HealthResponse> => request("/health"),
 
   listPages: (): Promise<PageMeta[]> => request("/pages"),
+
+  /** #h6pzsd34: recent renames and moves since the graph's cursor (the pins follow them). */
+  moves: (options: { since?: number; epoch?: string } = {}): Promise<MovesFeedResponse> => {
+    const params = new URLSearchParams();
+    if (options.since !== undefined) params.set("since", String(options.since));
+    if (options.epoch !== undefined) params.set("epoch", options.epoch);
+    const query = params.toString();
+    return request<MovesFeedResponse>(`/moves${query ? `?${query}` : ""}`);
+  },
 
   getPage: (id: PageId): Promise<Page> => request(pagePath(id)),
 

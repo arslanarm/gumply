@@ -180,7 +180,7 @@ import {
   type HistoryUndid,
   type HistoryUsage,
 } from "./history.js";
-import { MovesFeed, type MovesFeedSnapshot } from "./moves-feed.js";
+import { MovesFeed, type MovesFeedResponse } from "./moves-feed.js";
 import {
   dropInk,
   readInk as readInkFile,
@@ -6903,7 +6903,7 @@ export class VaultStore {
         }
         // #4n2j4irt: the new item there set this one's history aside when it was created; take it back.
         const aside = await trashedItemHistory(this.root, from, entry.deletedAt);
-        if (aside) await moveHistoryDir(this.root, aside, from, to, parentOf(from) === parentOf(to) ? "rename" : "move");
+        if (aside) await moveHistoryDir(this.root, aside, from, to, parentOf(from) === parentOf(to) ? "rename" : "move", new Date(), this.noteMove);
       }
       // D23: in another folder now, so attachment links are rewritten.
       await this.relinkMoved(moves);
@@ -6922,7 +6922,7 @@ export class VaultStore {
         const aside = await trashedItemHistory(this.root, id, entry.deletedAt);
         if (!aside) continue;
         if (existsSync(historyDir(this.root, id))) await setAsideHistory(this.root, id);
-        await moveHistoryDir(this.root, aside, id, id, "move");
+        await moveHistoryDir(this.root, aside, id, id, "move", new Date(), this.noteMove);
       }
     }
 
@@ -7070,7 +7070,7 @@ export class VaultStore {
         }
         // #4n2j4irt: the new item there set this one's history aside when it was created; take it back.
         const aside = await trashedItemHistory(this.root, from, entry.deletedAt);
-        if (aside) await moveHistoryDir(this.root, aside, from, to, parentOf(from) === parentOf(to) ? "rename" : "move");
+        if (aside) await moveHistoryDir(this.root, aside, from, to, parentOf(from) === parentOf(to) ? "rename" : "move", new Date(), this.noteMove);
       }
       await this.relinkMoved(moves);
       await this.rewriteBoardCards(moves.filter(({ from }) => !this.pages.has(from)));
@@ -8703,7 +8703,7 @@ export class VaultStore {
       const target = this.filePathFor(newId);
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, bytes, { flag: "wx" });
-      await moveHistoryDir(this.root, dir, orphan.lastId, newId, parentOf(newId) === parent ? "rename" : "move");
+      await moveHistoryDir(this.root, dir, orphan.lastId, newId, parentOf(newId) === parent ? "rename" : "move", new Date(), this.noteMove);
       await this.rebuild();
       const record = this.require(newId);
       if (pageEntry) await saveVersion(this.root, { id: newId, ext: historyExt(kind), bytes, version: record.updated, source: "app", restoredFrom: pageEntry.file });
@@ -9386,17 +9386,20 @@ export class VaultStore {
     }
     const event = parentOf(from) === parentOf(to) ? "rename" : "move";
     try {
-      await moveHistory(this.root, from, to, event);
+      await moveHistory(this.root, from, to, event, new Date(), this.noteMove);
     } catch (error) {
       console.warn(`[gumply] history of ${from} didn't follow it to ${to}:`, error);
     }
-    // The rename or move happened even if its history write failed, so the feed always notes it.
-    this.movesFeed.note(event, from, to);
   }
 
-  /** #h6pzsd34: the recent renames and moves the app's `GET /pages` poll carries. */
-  movesFeedSnapshot(): MovesFeedSnapshot {
-    return this.movesFeed.snapshot();
+  /** #h6pzsd34: note a rename or move for `GET /api/moves` (the graph pins follow it). */
+  private readonly noteMove = (move: HistoryMove): void => {
+    this.movesFeed.note(move.from, move.id, move.at);
+  };
+
+  /** #h6pzsd34: the moves a client with this cursor hasn't seen. */
+  movesSnapshot(query: { since?: number | undefined; epoch?: string | undefined } = {}): MovesFeedResponse {
+    return this.movesFeed.snapshot(query);
   }
 
   /** The daily vault-wide prune (§2.4–2.5), a minute after start and then every day. */

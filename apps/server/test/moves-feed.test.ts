@@ -1,44 +1,77 @@
-import { describe, expect, it } from "vitest";
-import { encodeMovesFeed, MAX_MOVES, MAX_MOVES_BYTES, MovesFeed } from "../src/moves-feed";
+import { afterEach, describe, expect, it } from "vitest";
+import { MAX_MOVES, MovesFeed } from "../src/moves-feed";
+import { cleanupVaults, createPage, createTestServer, jsonRequest } from "./helpers";
 
-// #h6pzsd34: the in-memory ring of recent renames/moves behind `X-Gumply-Moves`.
+// #h6pzsd34: the ring behind `GET /api/moves`, which carries graph pins across renames.
 describe("moves feed (#h6pzsd34)", () => {
-  it("numbers moves in order, per server run, and ignores the same id", () => {
+  const at = "2026-12-10T00:00:00.000Z";
+
+  it("numbers moves in order per epoch, keeps non-ASCII paths, and ignores the same id", () => {
     const feed = new MovesFeed();
-    expect(feed.note("rename", "Old", "New")).toMatchObject({ seq: 1, event: "rename", from: "Old", id: "New" });
-    expect(feed.note("move", "New", "Folder/New")).toMatchObject({ seq: 2, event: "move" });
-    expect(feed.note("rename", "Same", "Same")).toBeNull();
-    expect(feed.snapshot()).toEqual({
-      boot: feed.boot,
+    expect(feed.note("Старое", "Новое 🌿", at)).toMatchObject({ seq: 1, from: "Старое", id: "Новое 🌿", at });
+    expect(feed.note("Новое 🌿", "Папка/Новое 🌿", at)).toMatchObject({ seq: 2 });
+    expect(feed.note("Same", "Same", at)).toBeNull();
+    expect(feed.snapshot({ since: 0 })).toEqual({
+      epoch: feed.epoch,
+      seq: 2,
       moves: [
-        { seq: 1, event: "rename", from: "Old", id: "New" },
-        { seq: 2, event: "move", from: "New", id: "Folder/New" },
+        { seq: 1, from: "Старое", id: "Новое 🌿", at },
+        { seq: 2, from: "Новое 🌿", id: "Папка/Новое 🌿", at },
       ],
+      reset: false,
     });
-    // Two runs get different boots, so a client starts the ring over.
-    expect(new MovesFeed().boot).not.toBe(feed.boot);
+    // Two server runs get different epochs, so a stale cursor is rejected.
+    expect(new MovesFeed().epoch).not.toBe(feed.epoch);
   });
 
-  it("keeps a bounded, newest window of moves", () => {
+  it("resumes after since, and bounds the ring to the newest MAX_MOVES moves", () => {
     const feed = new MovesFeed();
-    for (let i = 0; i < MAX_MOVES + 7; i += 1) feed.note("rename", "o", "n");
-    const { moves } = feed.snapshot();
-    // Never more than the count cap, and only the newest survive (the byte cap may trim further).
-    expect(moves.length).toBeLessThanOrEqual(MAX_MOVES);
-    expect(moves.length).toBeGreaterThan(0);
-    expect(moves[0]!.seq).toBeGreaterThan(1);
-    expect(moves.at(-1)!.seq).toBe(MAX_MOVES + 7);
+    for (let i = 0; i < MAX_MOVES + 7; i += 1) feed.note("o", `n${i}`, at);
+    const resumed = feed.snapshot({ since: MAX_MOVES + 5 });
+    expect(resumed.reset).toBe(false);
+    expect(resumed.moves.map((move) => move.seq)).toEqual([MAX_MOVES + 6, MAX_MOVES + 7]);
+    expect(resumed.seq).toBe(MAX_MOVES + 7);
   });
 
-  it("drops the oldest moves until the encoded header fits the byte cap", () => {
+  it("asks for a reset when the cursor is absent, too old, or from another epoch", () => {
     const feed = new MovesFeed();
-    const long = "x".repeat(200);
-    for (let i = 0; i < MAX_MOVES; i += 1) feed.note("rename", `${long}/${i}`, `${long}/new-${i}`);
-    const snapshot = feed.snapshot();
-    expect(encodeMovesFeed(snapshot).length).toBeLessThanOrEqual(MAX_MOVES_BYTES);
-    expect(snapshot.moves.length).toBeGreaterThan(0);
-    expect(snapshot.moves.length).toBeLessThan(MAX_MOVES);
-    // Nothing before the oldest kept move leaked into the snapshot.
-    expect(snapshot.moves[0]!.seq).toBeGreaterThan(1);
+    for (let i = 0; i < MAX_MOVES + 1; i += 1) feed.note("o", `n${i}`, at);
+    // No cursor: establish one, apply nothing.
+    expect(feed.snapshot()).toMatchObject({ moves: [], reset: true, seq: MAX_MOVES + 1 });
+    // Older than the ring's oldest entry (seq 2 after trimming): entries were missed.
+    expect(feed.snapshot({ since: 0 })).toMatchObject({ moves: [], reset: true });
+    // The newest in the ring resumes.
+    expect(feed.snapshot({ since: MAX_MOVES })).toMatchObject({ reset: false });
+    // Another server run's epoch is always a reset, even with a plausible since.
+    expect(feed.snapshot({ since: MAX_MOVES, epoch: "old-run" })).toMatchObject({ moves: [], reset: true });
+    expect(feed.snapshot({ since: MAX_MOVES, epoch: feed.epoch })).toMatchObject({ reset: false });
+  });
+});
+
+// The route and the wiring: a real rename through the store reaches `GET /api/moves`.
+describe("GET /api/moves (#h6pzsd34)", () => {
+  afterEach(cleanupVaults);
+
+  it("reports an app rename and answers a cursor", async () => {
+    const { app } = await createTestServer();
+    const page = await createPage(app, { title: "Old", content: "Body" });
+    const from = page.id as string;
+    const renamed = await jsonRequest(app, "PUT", `/api/pages/${encodeURIComponent(from)}`, { title: "New" });
+    expect(renamed.status).toBe(200);
+    const to = ((await renamed.json()) as { id: string }).id;
+
+    // No cursor: a baseline, so old moves are never replayed.
+    const baseline = (await (await app.request("/api/moves")).json()) as { epoch: string; seq: number; reset: boolean; moves: unknown[] };
+    expect(baseline).toMatchObject({ reset: true, moves: [] });
+    expect(baseline.seq).toBeGreaterThan(0);
+
+    const response = await app.request(`/api/moves?since=0&epoch=${encodeURIComponent(baseline.epoch)}`);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { epoch: string; reset: boolean; moves: Array<{ from: string; id: string }> };
+    expect(body).toMatchObject({ epoch: baseline.epoch, reset: false });
+    expect(body.moves).toContainEqual(expect.objectContaining({ from, id: to }));
+
+    // A bad cursor is a clear 400.
+    expect((await app.request("/api/moves?since=abc")).status).toBe(400);
   });
 });

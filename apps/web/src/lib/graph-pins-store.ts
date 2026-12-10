@@ -98,79 +98,56 @@ export function carryPins(from: string, to: string): void {
 // --- #h6pzsd34: renames and moves the app did not make itself -----------------
 
 export interface MovesFeedMove {
-  /** Monotonic within one server `boot`. */
+  /** Monotonic within one server `epoch`. */
   seq: number;
-  event: "rename" | "move" | "recreated";
   from: string;
   id: string;
+  at?: string;
 }
 
-export interface MovesFeed {
-  boot: string;
+/** `GET /api/moves`: the server's recent renames and moves since a cursor. */
+export interface MovesFeedResponse {
+  epoch: string;
+  /** The newest seq; a reset response sets the cursor here without applying moves. */
+  seq: number;
   moves: MovesFeedMove[];
+  /** The cursor was too old, from another epoch, or absent: re-check pins by existence, apply nothing. */
+  reset: boolean;
 }
 
 export interface MovesCursor {
-  boot: string;
+  epoch: string;
   lastSeq: number;
 }
-
-const MOVES_EVENTS = new Set(["rename", "move", "recreated"]);
 
 /** Where the last applied server move is remembered, per vault (pins are per vault too). */
 export const movesCursorKey = (vault: string): string => `gumply:graph-moves:${vault}`;
 
 /**
- * The `X-Gumply-Moves` header (percent-encoded JSON, `{boot, moves}`), like
- * `parseRenames`. Anything malformed is no moves, never an error. Moves come
- * sorted by `seq`.
+ * The moves this client should carry, oldest first. A reset applies nothing:
+ * the client cannot know the gap, so it keeps its pins and lets the graph drop
+ * the ones whose page no longer exists.
  */
-export function parseMovesFeed(header: string | null): MovesFeed | null {
-  if (!header) return null;
-  try {
-    const data = JSON.parse(decodeURIComponent(header)) as { boot?: unknown; moves?: unknown };
-    if (!data || typeof data.boot !== "string" || !Array.isArray(data.moves)) return null;
-    const moves: MovesFeedMove[] = [];
-    for (const value of data.moves) {
-      if (!value || typeof value !== "object") continue;
-      const move = value as Record<string, unknown>;
-      if (typeof move.seq !== "number" || !Number.isFinite(move.seq)) continue;
-      if (typeof move.event !== "string" || !MOVES_EVENTS.has(move.event)) continue;
-      if (typeof move.from !== "string" || move.from === "") continue;
-      if (typeof move.id !== "string" || move.id === "") continue;
-      moves.push({ seq: move.seq, event: move.event as MovesFeedMove["event"], from: move.from, id: move.id });
-    }
-    moves.sort((a, b) => a.seq - b.seq);
-    return { boot: data.boot, moves };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The moves this client has not applied yet, oldest first. `recreated` never
- * moves a pin. A changed `boot` (a new server run or vault) starts the ring
- * over; a skipped tail (`lastSeq` below the ring's oldest) simply drops those.
- */
-export function pendingMoves(feed: MovesFeed, cursor: MovesCursor | null): MovesFeedMove[] {
-  const last = cursor !== null && cursor.boot === feed.boot ? cursor.lastSeq : 0;
-  return feed.moves.filter((move) => move.event !== "recreated" && move.seq > last).sort((a, b) => a.seq - b.seq);
+export function pendingMoves(feed: MovesFeedResponse, cursor: MovesCursor | null): MovesFeedMove[] {
+  if (feed.reset) return [];
+  const last = cursor !== null && cursor.epoch === feed.epoch ? cursor.lastSeq : 0;
+  return feed.moves.filter((move) => move.seq > last).sort((a, b) => a.seq - b.seq);
 }
 
 /** The cursor after seeing a snapshot; even a gap advances it, so nothing is replayed. */
-export function nextCursor(feed: MovesFeed, cursor: MovesCursor | null): MovesCursor {
-  const last = cursor !== null && cursor.boot === feed.boot ? cursor.lastSeq : 0;
-  return { boot: feed.boot, lastSeq: feed.moves.reduce((max, move) => Math.max(max, move.seq), last) };
+export function nextCursor(feed: MovesFeedResponse): MovesCursor {
+  return { epoch: feed.epoch, lastSeq: feed.seq };
 }
 
-function readCursor(vault: string): MovesCursor | null {
+/** The saved cursor, or null for a fresh one (the next request then asks for a baseline). */
+export function readMovesCursor(vault: string): MovesCursor | null {
   try {
     const data = JSON.parse(window.localStorage.getItem(movesCursorKey(vault)) ?? "null") as Partial<MovesCursor> | null;
-    if (data && typeof data.boot === "string" && typeof data.lastSeq === "number" && Number.isFinite(data.lastSeq)) {
-      return { boot: data.boot, lastSeq: data.lastSeq };
+    if (data && typeof data.epoch === "string" && typeof data.lastSeq === "number" && Number.isFinite(data.lastSeq)) {
+      return { epoch: data.epoch, lastSeq: data.lastSeq };
     }
   } catch {
-    // A broken cursor starts over; applying a move twice is harmless.
+    // A broken cursor starts over; the server answers reset and nothing is replayed.
   }
   return null;
 }
@@ -179,21 +156,22 @@ function writeCursor(vault: string, cursor: MovesCursor): void {
   try {
     window.localStorage.setItem(movesCursorKey(vault), JSON.stringify(cursor));
   } catch {
-    // Private mode: the next page-list poll tries again.
+    // Private mode: the next poll starts over.
   }
 }
 
 /**
- * Apply a moves snapshot to the pins, in `seq` order, so a chain A→B→C lands
- * on C. Idempotent: a pin already on the new id, or none on `from`, does
- * nothing. A rename seen while no graph view is open is written to storage;
- * an open view is told and saves its own copy. Returns how many moves ran.
+ * Apply the server's moves feed to the pins, in `seq` order, so a chain A→B→C
+ * lands on C. Idempotent: a pin already on the new id, or none on `from`, does
+ * nothing. A rename seen while no graph view is open is written to storage; an
+ * open view is told through `carryPins` and saves its own copy. Returns how
+ * many moves ran.
  */
-export function applyMovesFeed(feed: MovesFeed, vault: string | null = startupVaultPath): number {
+export function applyMovesFeed(feed: MovesFeedResponse, vault: string | null = startupVaultPath): number {
   if (vault === null) return 0;
-  const cursor = readCursor(vault);
+  const cursor = readMovesCursor(vault);
   const moves = pendingMoves(feed, cursor);
   for (const move of moves) carryPins(move.from, move.id);
-  writeCursor(vault, nextCursor(feed, cursor));
+  writeCursor(vault, nextCursor(feed));
   return moves.length;
 }

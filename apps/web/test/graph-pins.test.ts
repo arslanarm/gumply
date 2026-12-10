@@ -5,11 +5,9 @@ import {
   movePinIds,
   nextCursor,
   onPinsCarried,
-  parseMovesFeed,
   pendingMoves,
-  pinsStorageKey,
   pruneMissingPins,
-  type MovesFeed,
+  type MovesFeedResponse,
 } from "../src/lib/graph-pins-store.js";
 
 // #9ig2rdw5: pinned pages' stored form. Synthetic ids only.
@@ -114,15 +112,22 @@ describe("graph pins: only live pages count", () => {
   });
 });
 
-// #h6pzsd34: renames and moves the app did not make itself, from `X-Gumply-Moves`.
+// #h6pzsd34: renames and moves the app did not make itself, from `GET /api/moves`.
 describe("graph pins: the server's moves feed", () => {
   afterEach(() => {
     delete (globalThis as { window?: unknown }).window;
   });
 
-  const feed = (boot: string, moves: Array<[number, "rename" | "move" | "recreated", string, string]>): MovesFeed => ({
-    boot,
-    moves: moves.map(([seq, event, from, id]) => ({ seq, event, from, id })),
+  const at = "2026-12-10T00:00:00.000Z";
+  const response = (over: Partial<MovesFeedResponse> = {}): MovesFeedResponse => ({
+    epoch: "e1",
+    seq: 3,
+    reset: false,
+    moves: [
+      { seq: 1, from: "A", id: "B", at },
+      { seq: 3, from: "B", id: "C", at },
+    ],
+    ...over,
   });
 
   const fakeStorage = (): Map<string, string> => {
@@ -137,59 +142,27 @@ describe("graph pins: the server's moves feed", () => {
     return store;
   };
 
-  it("parses the header, sorts by seq, and treats a broken one as no moves", () => {
-    const ok = parseMovesFeed(encodeURIComponent(JSON.stringify({ boot: "b1", moves: [
-      { seq: 2, event: "move", from: "B", id: "C" },
-      { seq: 1, event: "rename", from: "A", id: "B" },
-      { seq: 3, event: "recreated", from: "X", id: "X" },
-    ] })))!;
-    expect(ok.boot).toBe("b1");
-    expect(ok.moves.map((move) => move.seq)).toEqual([1, 2, 3]);
-
-    expect(parseMovesFeed(null)).toBeNull();
-    expect(parseMovesFeed("%")).toBeNull();
-    expect(parseMovesFeed(encodeURIComponent("[]"))).toBeNull();
-    expect(parseMovesFeed(encodeURIComponent(JSON.stringify({ moves: [] })))).toBeNull();
-    // Bad entries are skipped, good ones kept.
-    const mixed = parseMovesFeed(encodeURIComponent(JSON.stringify({ boot: "b2", moves: [
-      { seq: 1, event: "rename", from: "", id: "B" },
-      { seq: 2, event: "delete", from: "A", id: "B" },
-      { seq: 3, event: "rename", from: "A", id: "B" },
-    ] })))!;
-    expect(mixed.moves).toEqual([{ seq: 3, event: "rename", from: "A", id: "B" }]);
+  it("resumes after the last seq of the same epoch, and a reset applies nothing", () => {
+    expect(pendingMoves(response(), null).map((move) => move.seq)).toEqual([1, 3]);
+    expect(pendingMoves(response(), { epoch: "e1", lastSeq: 1 }).map((move) => move.seq)).toEqual([3]);
+    // Another epoch, an absent cursor or a dropped tail: the server marks it reset.
+    expect(pendingMoves(response({ reset: true }), { epoch: "old", lastSeq: 9 })).toEqual([]);
+    expect(nextCursor(response())).toEqual({ epoch: "e1", lastSeq: 3 });
   });
 
-  it("resumes after the last seq, ignores recreated, and starts over on a new boot", () => {
-    const moves = feed("b1", [
-      [1, "rename", "A", "B"],
-      [2, "recreated", "A", "B"],
-      [3, "move", "B", "C"],
-    ]);
-    expect(pendingMoves(moves, null).map((move) => move.seq)).toEqual([1, 3]);
-    expect(pendingMoves(moves, { boot: "b1", lastSeq: 1 }).map((move) => move.seq)).toEqual([3]);
-    expect(nextCursor(moves, { boot: "b1", lastSeq: 1 })).toEqual({ boot: "b1", lastSeq: 3 });
-    // A skipped tail is not an error; the cursor still advances to the newest seen.
-    expect(nextCursor(moves, { boot: "b1", lastSeq: 0 })).toEqual({ boot: "b1", lastSeq: 3 });
-    // A restarted server has a new boot: everything it sends is applied once.
-    expect(pendingMoves(feed("b2", [[1, "rename", "C", "D"]]), { boot: "b1", lastSeq: 3 })).toHaveLength(1);
-  });
-
-  it("applies a chain in order, once (a repeat, or a pin already gone, does nothing)", () => {
+  it("carries a chain in order, once (a repeat, or a pin already gone, does nothing)", () => {
     fakeStorage();
     const seen: Array<[string, string]> = [];
     const stop = onPinsCarried((from, to) => seen.push([from, to]));
     try {
-      const moves = feed("b1", [
-        [1, "rename", "A", "B"],
-        [2, "move", "B", "C"],
-      ]);
-      expect(applyMovesFeed(moves, "/vault")).toBe(2);
+      const feed = response();
+      expect(applyMovesFeed(feed, "/vault")).toBe(2);
       expect(seen).toEqual([
         ["A", "B"],
         ["B", "C"],
       ]);
       // The same snapshot again is a no-op: the cursor remembers every seq.
-      expect(applyMovesFeed(moves, "/vault")).toBe(0);
+      expect(applyMovesFeed(feed, "/vault")).toBe(0);
       expect(seen).toHaveLength(2);
 
       // Idempotent carry: no pin on `from` means nothing changes.
@@ -201,21 +174,35 @@ describe("graph pins: the server's moves feed", () => {
     }
   });
 
-  it("carries a folder page's pin to every sub-page, through the moves feed", () => {
+  it("advances its cursor on a reset without carrying a (possibly wrong) move", () => {
     const store = fakeStorage();
-    const pins = new Map<string, readonly [number, number]>([
-      ["Garden", [0, 0]],
-      ["Garden/Basil", [1, 1]],
-      ["Garden/Basil/Notes", [2, 2]],
-    ]);
-    const stop = onPinsCarried((from, to) => movePinIds(pins, from, to));
+    const seen: Array<[string, string]> = [];
+    const stop = onPinsCarried((from, to) => seen.push([from, to]));
     try {
-      applyMovesFeed(feed("b1", [[1, "move", "Garden", "Outdoors/Garden"]]), "/vault");
+      expect(applyMovesFeed(response({ reset: true }), "/vault")).toBe(0);
+      expect(seen).toEqual([]);
+      // The pins are kept; the graph drops a pin only when its page no longer exists.
+      expect(JSON.parse(store.get("gumply:graph-moves:/vault") ?? "null")).toEqual({ epoch: "e1", lastSeq: 3 });
     } finally {
       stop();
     }
-    expect([...pins.keys()].sort()).toEqual(["Outdoors/Garden", "Outdoors/Garden/Basil", "Outdoors/Garden/Basil/Notes"]);
+  });
+
+  it("carries a folder page's pin to every sub-page, including non-ASCII names", () => {
+    const store = fakeStorage();
+    const pins = new Map<string, readonly [number, number]>([
+      ["Сады", [0, 0]],
+      ["Сады/Базилик", [1, 1]],
+      ["Сады/Базилик/Заметки", [2, 2]],
+    ]);
+    const stop = onPinsCarried((from, to) => movePinIds(pins, from, to));
+    try {
+      applyMovesFeed(response({ moves: [{ seq: 1, from: "Сады", id: "Улица/Сады", at }] }), "/vault");
+    } finally {
+      stop();
+    }
+    expect([...pins.keys()].sort()).toEqual(["Улица/Сады", "Улица/Сады/Базилик", "Улица/Сады/Базилик/Заметки"]);
     // The cursor is remembered per vault, so a reload resumes after the last move.
-    expect(JSON.parse(store.get("gumply:graph-moves:/vault") ?? "null")).toEqual({ boot: "b1", lastSeq: 1 });
+    expect(JSON.parse(store.get("gumply:graph-moves:/vault") ?? "null")).toEqual({ epoch: "e1", lastSeq: 3 });
   });
 });

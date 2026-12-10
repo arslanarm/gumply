@@ -311,9 +311,16 @@ export async function setPinned(root: string, id: string, file: string, pinned: 
  * If `to` already has a history (an older, deleted page of that name), that
  * one is kept aside as an orphan `<key>~<stamp>`.
  */
-export async function moveHistory(root: string, from: string, to: string, event: "rename" | "move", now = new Date()): Promise<void> {
+export async function moveHistory(
+  root: string,
+  from: string,
+  to: string,
+  event: "rename" | "move",
+  now = new Date(),
+  onMove?: (move: HistoryMove) => void,
+): Promise<void> {
   if (from === to) return;
-  await moveHistoryDir(root, historyDir(root, from), from, to, event, now);
+  await moveHistoryDir(root, historyDir(root, from), from, to, event, now, onMove);
 }
 
 /**
@@ -321,7 +328,15 @@ export async function moveHistory(root: string, from: string, to: string, event:
  * history already at `to` is kept aside as an orphan first, even when there's
  * nothing to move in: it belonged to another page of that name.
  */
-export async function moveHistoryDir(root: string, source: string, from: string, to: string, event: "rename" | "move", now = new Date()): Promise<void> {
+export async function moveHistoryDir(
+  root: string,
+  source: string,
+  from: string,
+  to: string,
+  event: "rename" | "move",
+  now = new Date(),
+  onMove?: (move: HistoryMove) => void,
+): Promise<void> {
   const target = historyDir(root, to);
   if (source === target) return;
   if (existsSync(target)) await rename(target, `${target}~${stamp(now)}`);
@@ -330,6 +345,7 @@ export async function moveHistoryDir(root: string, source: string, from: string,
   await rename(source, target);
   const line: HistoryMove = { event, from, id: to, at: now.toISOString() };
   await appendFile(join(target, INDEX_FILE), `${JSON.stringify(line)}\n`);
+  onMove?.(line);
 }
 
 /**
