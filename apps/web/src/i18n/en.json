@@ -1409,7 +1409,8 @@
       "welcomeOpen": "Open a folder…",
       "welcomeCreate": "Create a new vault…",
       "welcomeQuit": "Quit",
-      "missing": "That folder doesn't exist anymore."
+      "missing": "That folder doesn't exist anymore.",
+      "openFailed": "Couldn't open “{{vault}}”: {{reason}}"
     },
     "unsaved": {
       "switchVaults": "Switch vaults anyway",
@@ -2552,6 +2553,7 @@
     "showInFolder": "Show in folder",
     "remove": "Remove from list",
     "hide": "Hide vault rail",
+    "opening": "Opening {{vault}}…",
     "failed": "Couldn't switch vaults.",
     "errors": {
       "unknownVault": "That vault is no longer in the list.",

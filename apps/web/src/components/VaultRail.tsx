@@ -25,6 +25,8 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
   const [addOpen, setAddOpen] = useState(false);
   const [menu, setMenu] = useState<{ path: string; x: number; y: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // #dw2damj8: the vault being opened; the rail says so and stops taking clicks.
+  const [switching, setSwitching] = useState<string | null>(null);
   const dragged = useRef<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
@@ -65,9 +67,18 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
       await action;
     } catch (failure) {
       const code = (failure as { code?: unknown }).code;
+      // A switch is already running: the rail is showing "Opening…", not an error.
+      if (code === "switching") return;
       const key = typeof code === "string" ? ERROR_KEY[code] : undefined;
       setError(t((key ?? "vaultRail.errors.failed") as never));
     }
+  };
+
+  const switchTo = (vault: VaultRailEntry) => {
+    if (vault.current || switching) return;
+    setError(null);
+    setSwitching(vault.path);
+    void run(vaultRailCommand("vault.switch", { path: vault.path })).finally(() => setSwitching(null));
   };
 
   const move = (from: string, to: string) => {
@@ -98,7 +109,7 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <nav className="vault-rail" data-testid="vault-rail" aria-label={t("vaultRail.label")}>
+    <nav className="vault-rail" data-testid="vault-rail" aria-label={t("vaultRail.label")} aria-busy={switching !== null}>
       <div ref={listRef} className="vault-rail-list" role="listbox" aria-label={t("vaultRail.label")} onKeyDown={onKeyDown}>
         {(vaults ?? []).map((vault, index) => (
           <button
@@ -113,7 +124,8 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
               className={`vault-rail-item${vault.current ? " is-current" : ""}`}
               tabIndex={index === active ? 0 : -1}
               title={vault.name}
-              draggable
+              disabled={switching !== null}
+              draggable={switching === null}
               onFocus={() => setActive(index)}
               onDragStart={() => {
                 dragged.current = vault.path;
@@ -124,9 +136,7 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
                 if (dragged.current) move(dragged.current, vault.path);
                 dragged.current = null;
               }}
-              onClick={() => {
-                if (!vault.current) void run(vaultRailCommand("vault.switch", { path: vault.path }));
-              }}
+              onClick={() => switchTo(vault)}
               onContextMenu={(event) => {
                 event.preventDefault();
                 setMenu({ path: vault.path, x: event.clientX, y: event.clientY });
@@ -143,6 +153,7 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
         type="button"
         className="vault-rail-add"
         data-testid="vault-rail-add"
+        disabled={switching !== null}
         aria-label={t("vaultRail.add")}
         title={t("vaultRail.add")}
         onClick={(event) => {
@@ -154,24 +165,24 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
       </button>
       {addOpen ? (
         <div className="vault-rail-menu" role="menu" onPointerDown={(event) => event.stopPropagation()}>
-          <button type="button" role="menuitem" data-testid="vault-rail-open-dialog" onClick={() => void run(vaultRailCommand("vault.openDialog"))}>
+          <button type="button" role="menuitem" data-testid="vault-rail-open-dialog" disabled={switching !== null} onClick={() => void run(vaultRailCommand("vault.openDialog"))}>
             {t("vaultRail.open")}
           </button>
-          <button type="button" role="menuitem" data-testid="vault-rail-create-dialog" onClick={() => void run(vaultRailCommand("vault.createDialog"))}>
+          <button type="button" role="menuitem" data-testid="vault-rail-create-dialog" disabled={switching !== null} onClick={() => void run(vaultRailCommand("vault.createDialog"))}>
             {t("vaultRail.create")}
           </button>
         </div>
       ) : null}
       {menu ? (
         <div className="vault-rail-menu" role="menu" style={{ left: menu.x, top: menu.y }} onPointerDown={(event) => event.stopPropagation()}>
-          <button type="button" role="menuitem" data-testid="vault-rail-show-in-folder" onClick={() => void run(vaultRailCommand("vault.showInFolder", { path: menu.path }))}>
+          <button type="button" role="menuitem" data-testid="vault-rail-show-in-folder" disabled={switching !== null} onClick={() => void run(vaultRailCommand("vault.showInFolder", { path: menu.path }))}>
             {t("vaultRail.showInFolder")}
           </button>
           <button
             type="button"
             role="menuitem"
             data-testid="vault-rail-remove"
-            disabled={vaults?.find((vault) => vault.path === menu.path)?.current === true}
+            disabled={switching !== null || vaults?.find((vault) => vault.path === menu.path)?.current === true}
             onClick={() => void run(vaultRailCommand("vault.remove", { path: menu.path }))}
           >
             {t("vaultRail.remove")}
@@ -181,6 +192,11 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
       <button type="button" className="vault-rail-hide" data-testid="vault-rail-hide" aria-label={t("vaultRail.hide")} title={t("vaultRail.hide")} onClick={onClose}>
         ‹
       </button>
+      {switching ? (
+        <span className="vault-rail-opening" role="status" data-testid="vault-rail-opening">
+          {t("vaultRail.opening", { vault: vaults?.find((vault) => vault.path === switching)?.name ?? "" })}
+        </span>
+      ) : null}
       {error ? (
         <span className="vault-rail-error" role="alert" data-testid="vault-rail-error">
           {error}

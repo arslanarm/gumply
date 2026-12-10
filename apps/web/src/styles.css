@@ -406,12 +406,20 @@ input {
   background: var(--hover);
 }
 
-.vault-rail-error {
+.vault-rail-error,
+.vault-rail-opening {
   position: absolute;
   left: 0.25rem;
   bottom: 0.25rem;
-  color: var(--danger);
   font-size: 0.7rem;
+}
+
+.vault-rail-error {
+  color: var(--danger);
+}
+
+.vault-rail-opening {
+  color: var(--muted);
 }
 
 .app.sidebar-collapsed .sidebar {
