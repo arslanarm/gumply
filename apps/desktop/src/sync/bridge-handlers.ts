@@ -43,7 +43,8 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
   return {
     "sync.live.open": async (args) => {
       // Safety switch: live editing is off until L-E2E passes; every page syncs normally.
-      if (deps.liveEnabled && !deps.liveEnabled()) throw Object.assign(new Error("not_live"), { code: "not_live" });
+      // Fail closed: a caller that doesn't wire the switch gets live editing off.
+      if (!(deps.liveEnabled?.() ?? false)) throw Object.assign(new Error("not_live"), { code: "not_live" });
       const live = liveOrThrow();
       const path = String((args as { path: string }).path);
       const fileId = (await deps.liveFileId?.(path)) ?? null;

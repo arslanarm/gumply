@@ -247,6 +247,7 @@ describe("L-W1 live bridge commands", () => {
       live: () => live,
       liveFileId: async () => "f",
       liveReadOnly: () => false,
+      liveEnabled: () => true,
     });
     await handlers["sync.live.open"]!({ path: "N.md" });
     await handlers["sync.live.update"]!({ path: "N.md", bytes: "u" });
@@ -274,6 +275,7 @@ describe("L-W1 live bridge commands", () => {
       }),
       liveFileId: async () => null,
       liveReadOnly: () => false,
+      liveEnabled: () => true,
     });
     await expect(handlers["sync.live.open"]!({ path: "Missing.md" })).rejects.toMatchObject({ code: "not_live" });
     expect(opened).toBe(false);
@@ -297,6 +299,7 @@ describe("L-W1 live bridge commands", () => {
       }),
       liveFileId: async () => "f",
       liveReadOnly: () => true,
+      liveEnabled: () => true,
     });
     await handlers["sync.live.open"]!({ path: "N.md" });
     expect(seen).toEqual([true]);
@@ -322,6 +325,7 @@ describe("L-W1 live bridge commands", () => {
       liveReadOnly: () => {
         throw new Error("role unavailable");
       },
+      liveEnabled: () => true,
     });
     await handlers["sync.live.open"]!({ path: "N.md" });
     expect(seen).toEqual([true]);
