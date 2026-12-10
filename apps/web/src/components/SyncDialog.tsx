@@ -59,10 +59,13 @@ export function SyncDialog({
   onChange,
   onClose,
   onAddDevice,
+  focusInviteId,
 }: {
   state: SyncState;
   onChange: (state: SyncState) => void;
   onClose: () => void;
+  /** U8 toast Open: the invitation to select in Invitations. */
+  focusInviteId?: string | null;
   /** C5: opens the shared DeviceLinkDialog for the new-device flow. */
   onAddDevice?: () => void;
 }) {
@@ -415,7 +418,7 @@ export function SyncDialog({
               </section>
             ) : null}
             <SyncVaultSetup focusVaultId={focusVaultId} />
-            <SyncShare vaultId={state.vaultId} accountId={state.accountId} onAccepted={(vaultId) => setFocusVaultId(vaultId)} />
+            <SyncShare vaultId={state.vaultId} accountId={state.accountId} focusInviteId={focusInviteId} onAccepted={(vaultId) => setFocusVaultId(vaultId)} />
             <section className="mcp-section">
               <div className="sync-devices-head">
                 <h3>{t("settings.sync.devices.title")}</h3>

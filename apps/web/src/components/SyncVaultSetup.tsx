@@ -5,7 +5,7 @@ import { isDesktopApp } from "../lib/desktop-app.js";
 import { syncBridge, syncCommand } from "../lib/sync-bridge.js";
 import { startupVaultPath } from "../lib/ui-state.js";
 import { useT } from "../i18n/index.js";
-import { canChoose, createVaultFlow, vaultRow } from "../lib/sync-vault-flow.js";
+import { canChoose, createVaultFlow, vaultRow, waitForVault } from "../lib/sync-vault-flow.js";
 import { mergeNotes, tooLargeLine, type StoredNote } from "../lib/sync-status-flow.js";
 
 interface Detection { tool: string; level: "block" | "warn"; at?: string }
@@ -28,6 +28,7 @@ export function SyncVaultSetup({ focusVaultId }: { focusVaultId?: string | null 
   const [tooLarge, setTooLarge] = useState<string[]>([]);
   const [recent, setRecent] = useState<StoredNote[]>([]);
   const [showTooLarge, setShowTooLarge] = useState(false);
+  const [finishing, setFinishing] = useState(false);
   const desktop = isDesktopApp();
   const confirming = useRef(false);
   const selectedVault = useRef<string | null>(null);
@@ -120,13 +121,27 @@ export function SyncVaultSetup({ focusVaultId }: { focusVaultId?: string | null 
   useEffect(() => {
     if (!focusVaultId) return;
     setChoice("link");
+    setFinishing(false);
     void (async () => {
       try {
         const list = await flow.current.list();
         setVaults(list);
-        if (list.some((vault) => vault.vaultId === focusVaultId)) await openPreview(focusVaultId);
+        if (list.some((vault) => vault.vaultId === focusVaultId)) {
+          await openPreview(focusVaultId);
+          return;
+        }
+        // The server accepted, but the list can lag a moment: say what is
+        // happening and poll instead of leaving an empty chooser.
+        setFinishing(true);
+        const found = await waitForVault(() => flow.current.list(), focusVaultId);
+        if (found) {
+          setVaults(await flow.current.list().catch(() => list));
+          await openPreview(focusVaultId);
+        }
       } catch (failure) {
         fail(failure);
+      } finally {
+        setFinishing(false);
       }
     })();
   }, [focusVaultId]);
@@ -182,6 +197,7 @@ export function SyncVaultSetup({ focusVaultId }: { focusVaultId?: string | null 
       ) : null}
       {error ? <p className="mcp-error" role="alert" data-testid="sync-vault-error">{error}</p> : null}
       {(pending || vaultState === "pending" || vaultState === "syncing") ? <p className="mcp-note" data-testid="sync-vault-progress">{progress ? t("settings.sync.vault.progress", { done: progress.done, total: progress.total }) : t("settings.sync.vault.uploading")}</p> : null}
+      {finishing ? <p className="mcp-note" data-testid="sync-vault-finishing">{t("settings.sync.share.finishing")}</p> : null}
       {!detection ? (
         <button type="button" className="button-primary" data-testid="sync-vault-start" onClick={() => void detect()}>
           {t("settings.sync.vault.syncThisVault")}

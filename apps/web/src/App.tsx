@@ -273,6 +273,19 @@ export function App() {
    */
   /** The Settings popover (language, theme; #7h5utv23). */
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [syncFocusInvite, setSyncFocusInvite] = useState<string | null>(null);
+
+  useEffect(() => {
+    const open = (event: Event) => {
+      const inviteId = (event as CustomEvent<{ inviteId?: unknown }>).detail?.inviteId;
+      if (typeof inviteId !== "string") return;
+      setSyncFocusInvite(inviteId);
+      setSyncOpen(true);
+      refreshSync();
+    };
+    window.addEventListener("gumply:open-sync-invite", open);
+    return () => window.removeEventListener("gumply:open-sync-invite", open);
+  }, []);
   /** A3: Settings → AI apps (MCP). */
   const [mcpOpen, setMcpOpen] = useState(false);
   const [updatesOpen, setUpdatesOpen] = useState(false);
@@ -3842,7 +3855,8 @@ export function App() {
         <SyncDialog
           state={sync}
           onChange={setSync}
-          onClose={() => setSyncOpen(false)}
+          focusInviteId={syncFocusInvite}
+          onClose={() => { setSyncOpen(false); setSyncFocusInvite(null); }}
           onAddDevice={() => {
             setSyncOpen(false);
             setDeviceLinkMode("new");

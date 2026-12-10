@@ -4,11 +4,12 @@
  * Edit-only invites, and no role change/remove until H2 (plan/sync-sharing
  * §14.6 item 10). Renderer only; keys and wrappings stay in the main process.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { useT } from "../i18n/index.js";
 import { syncBridge, syncCommand, type SyncInvite, type SyncMember, type SyncMemberCode } from "../lib/sync-bridge.js";
 import { canAccept, canInvite, codeText, memberLabel, roleLabelKey, shareErrorKey } from "../lib/sync-share-flow.js";
+import { vaultIdAfter } from "../lib/sync-invite-toasts.js";
 
 /** Trust nothing from the bridge: a missing command or null result is empty. */
 function asInvites(value: unknown): SyncInvite[] {
@@ -29,7 +30,7 @@ interface LookupResult {
   code: SyncMemberCode;
 }
 
-export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { vaultId?: string; accountId?: string; onAccepted?: (vaultId: string) => void }) {
+export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted, focusInviteId }: { vaultId?: string; accountId?: string; onAccepted?: (vaultId: string) => void; focusInviteId?: string | null }) {
   const t = useT();
   const [vaultId, setVaultId] = useState<string | undefined>(givenVaultId);
   const [error, setError] = useState<string | null>(null);
@@ -44,6 +45,7 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { va
   const [acceptConfirmed, setAcceptConfirmed] = useState(false);
   const [acceptQr, setAcceptQr] = useState<string | null>(null);
   const [members, setMembers] = useState<SyncMember[]>([]);
+  const lastFocused = useRef<string | null>(null);
 
   // The Share section fetches vaultId itself, on mount and on vault events.
   useEffect(() => {
@@ -61,7 +63,7 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { va
       const event = next as { vaultId?: unknown; state?: unknown };
       if (typeof event.vaultId !== "string") return;
       // Turning a vault off removes the Share/Members sections (nit a).
-      setVaultId(event.state === "off" ? undefined : event.vaultId);
+      setVaultId(vaultIdAfter(event, event.vaultId));
     });
   }, []);
 
@@ -88,6 +90,16 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { va
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // U8 toast Open: select the invitation the toast named (once per id).
+  useEffect(() => {
+    if (!focusInviteId || focusInviteId === lastFocused.current) return;
+    const invite = invites.find((row) => row.id === focusInviteId);
+    if (!invite) return;
+    lastFocused.current = focusInviteId;
+    setSelected(invite);
+    setAcceptConfirmed(false);
+  }, [focusInviteId, invites]);
 
   const own = members.find((member) => member.accountId === accountId);
   const isOwner = own?.role === "owner";
