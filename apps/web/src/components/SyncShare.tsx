@@ -7,8 +7,22 @@
 import { useCallback, useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { useT } from "../i18n/index.js";
-import { syncBridge, syncCommand, type SyncInvite, type SyncMember, type SyncMemberCode } from "../lib/sync-bridge.js";
+import { syncCommand, type SyncInvite, type SyncMember, type SyncMemberCode } from "../lib/sync-bridge.js";
 import { canAccept, canInvite, codeText, memberLabel, roleLabelKey, shareErrorKey } from "../lib/sync-share-flow.js";
+
+/** Trust nothing from the bridge: a missing command or null result is empty. */
+function asInvites(value: unknown): SyncInvite[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((row): row is SyncInvite =>
+    !!row && typeof row === "object" && typeof (row as SyncInvite).id === "string" &&
+    !!(row as SyncInvite).code && Array.isArray((row as SyncInvite).code.words));
+}
+function asMembers(value: unknown): SyncMember[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((row): row is SyncMember =>
+    !!row && typeof row === "object" && typeof (row as SyncMember).accountId === "string" &&
+    typeof (row as SyncMember).role === "string");
+}
 
 interface LookupResult {
   accountId: string;
@@ -35,14 +49,11 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { va
     if (givenVaultId) setVaultId(givenVaultId);
   }, [givenVaultId]);
   useEffect(() => {
-    void syncCommand<{ vaultId?: string }>("sync.state").then((state) => { if (state?.vaultId) setVaultId(state.vaultId); }, () => undefined);
-    const bridge = syncBridge();
-    if (!bridge) return;
-    return bridge.onState((next) => {
-      if (next && typeof next === "object" && (next as { kind?: string }).kind === "vault" && "vaultId" in next && typeof next.vaultId === "string") {
-        setVaultId(next.vaultId);
-      }
-    });
+    // Vault events reach this dialog through `state.vaultId`; this on-mount
+    // fetch covers the case where the dialog opened before the binding did.
+    void syncCommand<{ vaultId?: unknown }>("sync.state").then((state) => {
+      if (state && typeof state === "object" && typeof state.vaultId === "string") setVaultId(state.vaultId);
+    }, () => undefined);
   }, []);
 
   const fail = useCallback((failure: unknown, invitee = false) => {
@@ -51,13 +62,14 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { va
   }, [t]);
 
   const refresh = useCallback(async () => {
+    const failed = () => { setError(t("settings.sync.error")); return null; };
     const [nextInvites, nextMembers] = await Promise.all([
-      syncCommand<SyncInvite[]>("sync.invites.list").catch(() => []),
-      vaultId ? syncCommand<SyncMember[]>("sync.members.list", { vaultId }).catch(() => []) : Promise.resolve([]),
+      syncCommand<unknown>("sync.invites.list").catch(failed),
+      vaultId ? syncCommand<unknown>("sync.members.list", { vaultId }).catch(failed) : Promise.resolve([]),
     ]);
-    setInvites(nextInvites);
-    setMembers(nextMembers);
-  }, [vaultId]);
+    setInvites(asInvites(nextInvites));
+    setMembers(asMembers(nextMembers));
+  }, [vaultId, t]);
 
   useEffect(() => {
     void refresh();
@@ -92,7 +104,13 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { va
     setLookup(null);
     setConfirmed(false);
     try {
-      setLookup(await syncCommand<LookupResult>("sync.share.lookup", { email }));
+      const result = await syncCommand<unknown>("sync.share.lookup", { email });
+      if (result && typeof result === "object" && typeof (result as LookupResult).accountId === "string" &&
+        (result as LookupResult).code && Array.isArray((result as LookupResult).code.words)) {
+        setLookup(result as LookupResult);
+      } else {
+        setError(t(shareErrorKey(undefined)));
+      }
     } catch (failure) {
       fail(failure);
     } finally {
@@ -135,8 +153,17 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { va
     setBusy(true);
     setError(null);
     try {
-      const accepted = await syncCommand<{ vaultId: string }>("sync.invites.accept", { inviteId: selected.id, codeConfirmed: true, qr: selected.code.qr });
-      finishAccept(accepted.vaultId);
+      const accepted = await syncCommand<unknown>("sync.invites.accept", { inviteId: selected.id, codeConfirmed: true, qr: selected.code.qr });
+      const nextVaultId = accepted && typeof accepted === "object" && typeof (accepted as { vaultId?: unknown }).vaultId === "string"
+        ? (accepted as { vaultId: string }).vaultId
+        : null;
+      if (nextVaultId) {
+        finishAccept(nextVaultId);
+      } else {
+        setSelected(null);
+        setAcceptConfirmed(false);
+        await refresh();
+      }
     } catch (failure) {
       if ((failure as { code?: string }).code === "wrapping_incomplete") {
         const nextVaultId = (failure as { vaultId?: string }).vaultId;

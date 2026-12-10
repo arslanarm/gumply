@@ -155,3 +155,41 @@ test('U8: the members list shows an edit member read-only', async ({ page }) => 
   await expect(page.getByTestId(`sync-member-${OTHER}`)).toContainText('Can edit');
   await expect(page.getByTestId(`sync-member-${ACCOUNT}`)).toContainText('Owner');
 });
+
+/** Older doubles: every unknown command answers ok:null; sharing commands are absent. */
+async function oldDouble(page: import('@playwright/test').Page, shareError = false) {
+  await page.addInitScript((failSharing) => {
+    (window as any).gumplySync = {
+      onState() { return () => undefined; },
+      async command(command: string) {
+        if (command === 'sync.state') return { ok: true, result: { phase: 'ready', accountId: '33333333-3333-4333-8333-333333333333' } };
+        if (command.startsWith('sync.invites.') || command.startsWith('sync.members.') || command === 'sync.share.lookup' || command === 'sync.share.invite') {
+          return failSharing ? { error: 'bad_command' } : { ok: true, result: null };
+        }
+        return { ok: true, result: null };
+      },
+    };
+  }, shareError);
+  await page.route('**/api/health', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ desktop: true, vaultPath: '/vault' }) }));
+}
+
+test('U8: an older double without sharing commands still renders the dialog', async ({ page }) => {
+  await oldDouble(page);
+  await page.goto('/');
+  await page.getByTestId('settings-button').click();
+  await page.getByTestId('settings-sync').click();
+  await expect(page.getByTestId('sync-dialog')).toBeVisible();
+  await expect(page.getByTestId('sync-share')).toBeVisible();
+  await expect(page.getByTestId('sync-invites-empty')).toBeVisible();
+  await expect(page.getByTestId('sync-share-error')).toHaveCount(0);
+});
+
+test('U8: a sharing command error renders instead of throwing', async ({ page }) => {
+  await oldDouble(page, true);
+  await page.goto('/');
+  await page.getByTestId('settings-button').click();
+  await page.getByTestId('settings-sync').click();
+  await expect(page.getByTestId('sync-dialog')).toBeVisible();
+  await expect(page.getByTestId('sync-share')).toBeVisible();
+  await expect(page.getByTestId('sync-share-error')).toContainText('Something went wrong');
+});
