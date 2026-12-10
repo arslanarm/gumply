@@ -76,6 +76,7 @@ import { Carousel, Gallery } from "../editor/image-blocks/nodes.js";
 import { lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.js";
 import { MarkdownBlockSource, registerBlockSources, restoreSliceEscapes, stripBlockSourceMarkers } from "../editor/raw-markdown/block-source.js";
 import { carrySourcesOnLoad, MarkdownSourceCarry } from "../editor/raw-markdown/source-carry.js";
+import { createLiveExtension } from "../editor/live/live-extension.js";
 import { applyMergedRenameLinks, type RenameMergeIo } from "../editor/rename-merge-apply.js";
 import { mergeRenameLinks } from "@gumply/core";
 import {
@@ -821,6 +822,7 @@ export function Editor({
   const emojiExtension = useMemo(() => createEmojiExtension(emojiHandlersRef), []);
 
   // `/emoji`: the full picker at the caret.
+  const [liveUnavailable, setLiveUnavailable] = useState(false);
   const [emojiPicker, setEmojiPicker] = useState<{ left: number; top: number; pos: number } | null>(
     null,
   );
@@ -946,6 +948,12 @@ export function Editor({
       BreakAwareEnter,
       RawBlock,
       RawInline,
+      createLiveExtension({
+        pageId: page.id,
+        path: `${page.id}.md`,
+        kind: page.kind ?? "page",
+        enabled: !readOnly,
+      }),
       Callout,
       CalloutTitle,
       // spec/columns: Pandoc fenced-div columns (#d93qerr7).
@@ -1096,6 +1104,15 @@ export function Editor({
   });
 
   editorRef.current = editor;
+
+  useEffect(() => {
+    const onUnavailable = (event: Event) => {
+      const detail = (event as CustomEvent<{ pageId?: unknown }>).detail;
+      if (detail?.pageId === page.id) setLiveUnavailable(true);
+    };
+    window.addEventListener("gumply:live-unavailable", onUnavailable);
+    return () => window.removeEventListener("gumply:live-unavailable", onUnavailable);
+  }, [page.id]);
 
   useEffect(() => {
     // Reload, close and quit flush this page too (#3t6v62cb).
@@ -1400,6 +1417,7 @@ export function Editor({
           }
         }}
       />
+      {liveUnavailable ? <p className="mcp-note" data-testid="live-unavailable">{t("settings.sync.liveUnavailable")}</p> : null}
       <EditorContent editor={editor} />
       {/* After the editor in DOM order, so the ink toolbar never sits before the
           body in the Tab order; its fixed position is unchanged. */}

@@ -88,10 +88,12 @@ export function setupDom(): void {
     }
   }
   define("ClipboardEvent", ClipboardEventShim);
+  define("CustomEvent", dom.window.CustomEvent);
+  define("KeyboardEvent", dom.window.KeyboardEvent);
   define("DataTransfer", dom.window.DataTransfer);
 }
 
-function extensions() {
+export function editorExtensions() {
   return [
     StarterKit.configure({
       heading: false,
@@ -167,10 +169,10 @@ function extensions() {
   ];
 }
 
-export function createEditor(content: string, onUpdate?: () => void): Editor {
+export function createEditor(content: string, onUpdate?: () => void, extra: import("@tiptap/core").AnyExtension[] = []): Editor {
   return new Editor({
     element: document.createElement("div"),
-    extensions: extensions(),
+    extensions: [...editorExtensions(), ...extra],
     content,
     // A defined `onUpdate` only: tiptap registers every `on*` option as a handler.
     ...(onUpdate ? { onUpdate } : {}),
@@ -184,8 +186,8 @@ export function registerSources(editor: Editor, content: string): void {
   registerBlockSources(editor.state.doc);
 }
 
-export function makeEditor(content: string): Editor {
-  const editor = createEditor(content);
+export function makeEditor(content: string, extra: import("@tiptap/core").AnyExtension[] = []): Editor {
+  const editor = createEditor(content, undefined, extra);
   registerSources(editor, content);
   carrySourcesOnLoad(editor);
   return editor;

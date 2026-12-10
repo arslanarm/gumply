@@ -11,6 +11,7 @@
  */
 import { Extension } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
+import { yUndoPluginKey } from "y-prosemirror";
 import { Plugin, type EditorState } from "@tiptap/pm/state";
 import type { Transaction } from "@tiptap/pm/state";
 
@@ -32,16 +33,33 @@ export const ShortcutHistory = Extension.create({
       // Always consume the key: after a manual `undoInputRule` the history
       // redo branch is empty, and letting the browser do a native undo on the
       // contenteditable desyncs it from ProseMirror.
+      // While a live page is bound, PM history must never run (it would revert
+      // a peer's text): always consume the key and use the Yjs undo manager.
       "Mod-z": () => {
+        const live = yUndoPluginKey.getState(this.editor.state);
+        if (live) {
+          if (live.undoManager.canUndo()) live.undoManager.undo();
+          return true;
+        }
         if (this.editor.commands.undoInputRule()) return true;
         this.editor.commands.undo();
         return true;
       },
       "Shift-Mod-z": () => {
+        const live = yUndoPluginKey.getState(this.editor.state);
+        if (live) {
+          if (live.undoManager.canRedo()) live.undoManager.redo();
+          return true;
+        }
         this.editor.commands.redo();
         return true;
       },
       "Mod-y": () => {
+        const live = yUndoPluginKey.getState(this.editor.state);
+        if (live) {
+          if (live.undoManager.canRedo()) live.undoManager.redo();
+          return true;
+        }
         this.editor.commands.redo();
         return true;
       },

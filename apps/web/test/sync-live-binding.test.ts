@@ -1,0 +1,408 @@
+/**
+ * L-E2: the renderer live binding over a bridge double. No socket and no key
+ * in this process: only base64 Yjs/awareness bytes cross the double.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import { prosemirrorToYDoc } from "y-prosemirror";
+import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
+import { ShortcutHistory } from "../src/editor/shortcut-history.js";
+import { createLiveExtension, liveUndo, type LiveBridge, type LiveEvent } from "../src/editor/live/live-extension.js";
+
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
+const unb64 = (value: string) => new Uint8Array(Buffer.from(value, "base64"));
+
+/** One relay for every client; holds delivery to model an offline spell. */
+class Hub {
+  doc = new Y.Doc();
+  clients = new Map<string, (event: LiveEvent) => void>();
+  roles = new Map<string, "seed" | "bind">();
+  names = new Map<string, string>();
+  manualJoin = false;
+  hold = false;
+  queued: Array<{ except: string; update: string }> = [];
+  private nextId = 0;
+
+  client(name = "Laptop"): LiveBridge {
+    const id = `c${(this.nextId += 1)}`;
+    this.names.set(id, name);
+    return {
+      open: async () => {
+        const role = this.doc.store.clients.size > 0 ? "bind" : "seed";
+        this.roles.set(id, role);
+        return { sessionId: id, role };
+      },
+      update: (_path, update) => {
+        Y.applyUpdate(this.doc, unb64(update), "hub");
+        if (this.hold) this.queued.push({ except: id, update });
+        else this.broadcast(id, { event: "update", update });
+      },
+      awareness: (_path, awareness) => {
+        for (const [other, listener] of this.clients) if (other !== id) listener({ event: "awareness", awareness, deviceName: this.names.get(id) });
+      },
+      close: (sessionId) => { this.clients.delete(sessionId); },
+      subscribe: (sessionId, _path, listener) => {
+        this.clients.set(sessionId, listener);
+        if (!this.manualJoin) setTimeout(() => this.join(sessionId), 0);
+        return () => this.clients.delete(sessionId);
+      },
+    };
+  }
+
+  private join(sessionId: string) {
+    const listener = this.clients.get(sessionId);
+    if (!listener) return;
+    if (this.roles.get(sessionId) === "bind") listener({ event: "reset", update: b64(Y.encodeStateAsUpdate(this.doc)) });
+    listener({ event: "joined" });
+  }
+
+  joinAll() {
+    for (const id of this.clients.keys()) this.join(id);
+  }
+
+  broadcast(except: string, event: LiveEvent) {
+    for (const [id, listener] of this.clients) if (id !== except) listener(event);
+  }
+
+  /** A raw peer update that changes text without touching blockSource attrs. */
+  remoteInsert(text: string) {
+    const frag = this.doc.getXmlFragment("prosemirror");
+    const paragraph = frag.get(0) as Y.XmlElement;
+    const node = paragraph.get(0) as Y.XmlText;
+    this.doc.transact(() => { node.insert(node.length, text); }, "peer");
+    const update = b64(Y.encodeStateAsUpdate(this.doc));
+    for (const listener of this.clients.values()) listener({ event: "update", update });
+  }
+
+  /** A main-driven reset that replaces every client's local state. */
+  reset(text: string) {
+    const temp = makeEditor(text);
+    const ydoc = prosemirrorToYDoc(temp.state.doc, "prosemirror");
+    const update = b64(Y.encodeStateAsUpdate(ydoc));
+    ydoc.destroy();
+    temp.destroy();
+    this.doc = new Y.Doc();
+    Y.applyUpdate(this.doc, unb64(update), "reset");
+    for (const listener of this.clients.values()) listener({ event: "reset", update });
+  }
+
+  release() {
+    this.hold = false;
+    for (const { except, update } of this.queued) this.broadcast(except, { event: "update", update });
+    this.queued = [];
+  }
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 40));
+
+function liveEditor(content: string, hub: Hub, name = "Laptop", options: { kind?: string; enabled?: boolean; announceName?: string } = {}) {
+  const states: Array<{ sessionId: string | null; joined: boolean }> = [];
+  const editor = makeEditor(content, [
+    createLiveExtension({
+      pageId: "page",
+      path: "page.md",
+      kind: options.kind ?? "page",
+      enabled: options.enabled ?? true,
+      bridge: hub.client(options.announceName ?? name),
+      ...(options.announceName === undefined ? { user: { name } } : {}),
+      onState: (state) => states.push(state),
+    }),
+    ShortcutHistory,
+  ]);
+  return { editor, states };
+}
+
+beforeEach(() => setupDom());
+afterEach(() => { vi.useRealTimers(); });
+
+describe("L-E2 live binding", () => {
+  it("concurrent edits on two editors converge and serialize byte-identically", async () => {
+    const hub = new Hub();
+    hub.hold = true;
+    const a = liveEditor("base\n", hub, "Laptop A");
+    await settle();
+    const b = liveEditor("base\n", hub, "Laptop B");
+    await settle();
+    expect(a.states.some((state) => state.joined)).toBe(true);
+    expect(b.states.some((state) => state.joined)).toBe(true);
+
+    a.editor.view.dispatch(a.editor.state.tr.insertText("A", a.editor.state.doc.content.size - 1));
+    b.editor.view.dispatch(b.editor.state.tr.insertText("B", b.editor.state.doc.content.size - 1));
+    hub.release();
+    await settle();
+
+    const left = readMarkdown(a.editor);
+    const right = readMarkdown(b.editor);
+    expect(left).toBe(right);
+    expect(left).toContain("A");
+    expect(left).toContain("B");
+    a.editor.destroy();
+    b.editor.destroy();
+  });
+
+  it("flushes edits made before joined so a later peer gets them", async () => {
+    const hub = new Hub();
+    hub.manualJoin = true;
+    const a = liveEditor("base\n", hub, "Laptop A");
+    await settle();
+    a.editor.view.dispatch(a.editor.state.tr.insertText("EARLY", a.editor.state.doc.content.size - 1));
+    await settle();
+    hub.joinAll();
+    await settle();
+    a.editor.view.dispatch(a.editor.state.tr.insertText("LATE", a.editor.state.doc.content.size - 1));
+    await settle();
+
+    hub.manualJoin = false;
+    const b = liveEditor("base\n", hub, "Laptop B");
+    await settle();
+    const text = readMarkdown(b.editor);
+    expect(text).toContain("EARLY");
+    expect(text).toContain("LATE");
+    a.editor.destroy();
+    b.editor.destroy();
+  });
+
+  it("a bind-role editor is read-only until reset, then shows the server state", async () => {
+    const hub = new Hub();
+    hub.manualJoin = true;
+    const a = liveEditor("server state\n", hub, "Laptop A");
+    await settle();
+    hub.joinAll();
+    await settle();
+
+    const b = liveEditor("local file\n", hub, "Laptop B");
+    await settle();
+    expect(b.editor.isEditable).toBe(false);
+    ;(hub as unknown as { joinAll(): void }).joinAll();
+    await settle();
+    expect(b.editor.isEditable).toBe(true);
+    expect(readMarkdown(b.editor)).toContain("server state");
+    expect(readMarkdown(b.editor)).not.toContain("local file");
+    a.editor.destroy();
+    b.editor.destroy();
+  });
+
+  it("cursors appear with the device name from main's awareness metadata", async () => {
+    const hub = new Hub();
+    const a = liveEditor("one\n", hub, "Laptop A", { announceName: "Laptop A" });
+    await settle();
+    const b = liveEditor("one\n", hub, "Laptop B", { announceName: "Laptop B" });
+    await settle();
+    Object.defineProperty(b.editor.view, "hasFocus", { configurable: true, value: () => true });
+    b.editor.commands.selectAll();
+    await settle();
+    const cursors = a.editor.view.dom.querySelectorAll(".ProseMirror-yjs-cursor");
+    expect(cursors.length).toBeGreaterThan(0);
+    expect(a.editor.view.dom.textContent).toContain("Laptop B");
+    a.editor.destroy();
+    b.editor.destroy();
+  });
+
+  it("a non-page file never starts a session", async () => {
+    const hub = new Hub();
+    const opened = vi.fn();
+    const spy = hub.client();
+    spy.open = async () => { opened(); return { sessionId: "x", role: "seed" }; };
+    const editor = makeEditor("canvas", [
+      createLiveExtension({ pageId: "Map.canvas", path: "Map.canvas", kind: "whiteboard", bridge: spy }),
+    ]);
+    await settle();
+    expect(opened).not.toHaveBeenCalled();
+    expect(editor.state.doc.textContent.length).toBeGreaterThan(0);
+    editor.destroy();
+  });
+
+  it("a remote update to the composing block defers its source clear until composition ends", async () => {
+    const hub = new Hub();
+    const a = liveEditor("First __bold__ block.\n\nSecond block.", hub, "Laptop A");
+    await settle();
+    const b = liveEditor("First __bold__ block.\n\nSecond block.", hub, "Laptop B");
+    await settle();
+
+    Object.defineProperty(a.editor.view, "composing", { configurable: true, get: () => true });
+    hub.remoteInsert("x");
+    await settle();
+
+    expect(a.editor.state.doc.child(0).attrs.blockSource).toBeTruthy();
+    expect(a.editor.state.doc.textContent).toContain("x");
+
+    Object.defineProperty(a.editor.view, "composing", { configurable: true, get: () => false });
+    a.editor.view.dispatch(a.editor.state.tr.insertText("y", a.editor.state.doc.child(0).nodeSize - 1));
+    expect(a.editor.state.doc.child(0).attrs.blockSource).toBeNull();
+    a.editor.destroy();
+    b.editor.destroy();
+  });
+
+  it("closes a session that resolves after the editor was destroyed", async () => {
+    let resolveOpen!: (value: { sessionId: string; role: "seed" }) => void;
+    const closed: string[] = [];
+    const bridge: LiveBridge = {
+      open: () => new Promise((resolve) => { resolveOpen = resolve; }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => { closed.push("close"); },
+      subscribe: () => () => undefined,
+    };
+    const editor = makeEditor("x", [
+      createLiveExtension({ pageId: "p", path: "p.md", kind: "page", bridge }),
+    ]);
+    await settle();
+    editor.destroy();
+    resolveOpen({ sessionId: "s", role: "seed" });
+    await settle();
+    expect(closed).toContain("close");
+  });
+});
+
+describe("L-E2 reset and undo", () => {
+  it("A's undo reverts only A's edit, never B's", async () => {
+    const hub = new Hub();
+    const a = liveEditor("base\n", hub, "Laptop A");
+    await settle();
+    const b = liveEditor("base\n", hub, "Laptop B");
+    await settle();
+    a.editor.view.dispatch(a.editor.state.tr.insertText("AAA", a.editor.state.doc.content.size - 1));
+    await settle();
+    b.editor.view.dispatch(b.editor.state.tr.insertText("BBB", b.editor.state.doc.content.size - 1));
+    await settle();
+    expect(readMarkdown(a.editor)).toContain("AAA");
+    expect(readMarkdown(a.editor)).toContain("BBB");
+    expect(liveUndo(a.editor)).toBe(true);
+    await settle();
+    expect(readMarkdown(a.editor)).not.toContain("AAA");
+    expect(readMarkdown(a.editor)).toContain("BBB");
+    expect(readMarkdown(b.editor)).not.toContain("AAA");
+    expect(readMarkdown(b.editor)).toContain("BBB");
+    a.editor.destroy();
+    b.editor.destroy();
+  });
+});
+
+describe("L-E2 review probes", () => {
+  it("keeps a bind-role local edit when a remote update lands before joined", async () => {
+    const baseEditor = makeEditor("base");
+    const base = prosemirrorToYDoc(baseEditor.state.doc, "prosemirror");
+    baseEditor.destroy();
+    let listener: ((event: LiveEvent) => void) | null = null;
+    const sent: string[] = [];
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: (_path, update) => { sent.push(update); },
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const editor = makeEditor("base", [
+      createLiveExtension({ pageId: "p", path: "p.md", kind: "page", bridge }),
+    ]);
+    try {
+      await settle();
+      listener!({ event: "reset", update: b64(Y.encodeStateAsUpdate(base)) });
+      await settle();
+      expect(editor.isEditable).toBe(true);
+      editor.view.dispatch(editor.state.tr.insertText("BGAP", editor.state.doc.content.size - 1));
+
+      const remote = new Y.Doc();
+      Y.applyUpdate(remote, Y.encodeStateAsUpdate(base));
+      const frag = remote.getXmlFragment("prosemirror");
+      const text = (frag.get(0) as Y.XmlElement).get(0) as Y.XmlText;
+      remote.transact(() => { text.insert(text.length, "AREMOTE"); }, "peer");
+      listener!({ event: "update", update: b64(Y.encodeStateAsUpdate(remote)) });
+      listener!({ event: "joined" });
+      await settle();
+
+      expect(sent.length).toBeGreaterThan(0);
+      const merged = new Y.Doc();
+      Y.applyUpdate(merged, Y.encodeStateAsUpdate(base));
+      Y.applyUpdate(merged, unb64(sent.at(-1)!));
+      const mergedText = merged.getXmlFragment("prosemirror").toString();
+      expect(mergedText).toContain("BGAP");
+      expect(mergedText).toContain("AREMOTE");
+      remote.destroy();
+      merged.destroy();
+    } finally {
+      editor.destroy();
+      base.destroy();
+    }
+  });
+
+  it("after the bind timeout, closes the session and ignores a late reset", async () => {
+    vi.useFakeTimers();
+    const closed: string[] = [];
+    let listener: ((event: LiveEvent) => void) | null = null;
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => { closed.push("close"); },
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const editor = makeEditor("local", [
+      createLiveExtension({ pageId: "p", path: "p.md", kind: "page", bridge }),
+    ]);
+    try {
+      await vi.advanceTimersByTimeAsync(20);
+      expect(editor.isEditable).toBe(false);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(editor.isEditable).toBe(true);
+      expect(closed).toContain("close");
+      editor.view.dispatch(editor.state.tr.insertText("TYPED", editor.state.doc.content.size - 1));
+      const other = makeEditor("remote");
+      const resetDoc = prosemirrorToYDoc(other.state.doc, "prosemirror");
+      other.destroy();
+      (listener as ((event: LiveEvent) => void) | null)?.({ event: "reset", update: b64(Y.encodeStateAsUpdate(resetDoc)) });
+      resetDoc.destroy();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(readMarkdown(editor)).toContain("TYPED");
+      expect(readMarkdown(editor)).not.toContain("remote");
+    } finally {
+      editor.destroy();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("L-E2 keyboard undo and reset", () => {
+  it("Mod-Z from the keyboard uses Yjs undo while live", async () => {
+    const hub = new Hub();
+    const a = liveEditor("base\n", hub, "Laptop A");
+    await settle();
+    const b = liveEditor("base\n", hub, "Laptop B");
+    await settle();
+    a.editor.view.dispatch(a.editor.state.tr.insertText("AAA", a.editor.state.doc.content.size - 1));
+    await settle();
+    b.editor.view.dispatch(b.editor.state.tr.insertText("BBB", b.editor.state.doc.content.size - 1));
+    await settle();
+
+    const view = a.editor.view;
+    const event = new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true });
+    const handled = view.someProp("handleKeyDown", (handler) => handler(view, event));
+    expect(handled).toBe(true);
+    await settle();
+    expect(readMarkdown(a.editor)).not.toContain("AAA");
+    expect(readMarkdown(a.editor)).toContain("BBB");
+    expect(readMarkdown(b.editor)).not.toContain("AAA");
+    expect(readMarkdown(b.editor)).toContain("BBB");
+    a.editor.destroy();
+    b.editor.destroy();
+  });
+
+  it("a reset after joined replaces the text and sync keeps working", async () => {
+    const hub = new Hub();
+    const a = liveEditor("original state\n", hub, "Laptop A");
+    await settle();
+    hub.reset("replaced state\n");
+    await settle();
+    expect(readMarkdown(a.editor)).toContain("replaced state");
+    expect(readMarkdown(a.editor)).not.toContain("original state");
+
+    const b = liveEditor("local copy\n", hub, "Laptop B");
+    await settle();
+    a.editor.view.dispatch(a.editor.state.tr.insertText("MORE", a.editor.state.doc.content.size - 1));
+    await settle();
+    expect(readMarkdown(b.editor)).toContain("replaced state");
+    expect(readMarkdown(b.editor)).toContain("MORE");
+    a.editor.destroy();
+    b.editor.destroy();
+  });
+});

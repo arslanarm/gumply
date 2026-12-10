@@ -1190,6 +1190,7 @@
       "open": "Sync…",
       "title": "Sync",
       "signedOut": "Not signed in.",
+      "liveUnavailable": "Live editing is unavailable for this page. Your edits are saved normally.",
       "inviteToast": "{{email}} invites you to a shared vault",
       "signedOutReason": "Your session expired. Sign in again to keep syncing.",
       "renew": "Sign-in needs renewing.",
