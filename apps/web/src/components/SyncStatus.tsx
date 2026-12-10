@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { syncBridge, syncCommand, type SyncEvent } from "../lib/sync-bridge.js";
 import { statusLabel, type VaultStatus } from "../lib/sync-status-flow.js";
-import { applySyncStatusEvent } from "../lib/sync-status-event.js";
+import { applyAccountSnapshot, applyBrakeSnapshot, applySyncStatusEvent } from "../lib/sync-status-event.js";
 import { useT } from "../i18n/index.js";
 import { workerTransportEnabled } from "../api/worker-transport.js";
 
@@ -25,12 +25,17 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
     void syncCommand<{ phase?: string; accountId?: string; vaultId?: string; state?: VaultStatus["state"] }>("sync.state").then((account) => {
       if (account?.phase === "signed-out" || !account?.accountId) return;
       setAvailable(true);
-      setBrowserVaultId(account.vaultId ?? null);
-      view.current = { status: account.vaultId ? { state: account.state ?? "idle" } : null, browserVaultId: account.vaultId ?? null };
-      if (account.vaultId) setStatus({ state: account.state ?? "idle" });
+      view.current = applyAccountSnapshot(view.current, workerTransportEnabled(), account);
+      setBrowserVaultId(view.current.browserVaultId);
+      setStatus(view.current.status);
     }, () => undefined);
     void syncCommand<{ state?: string; vaultId?: string; lastSyncedAt?: string }>("sync.brake.review").then(
-      (current) => setStatus({ state: current?.state, ...(current?.lastSyncedAt ? { lastSyncedAt: current.lastSyncedAt } : {}) }),
+      (current) => {
+        // Keep the desktop's initial paused/error state in the ref too: the
+        // first account/link phase event must not reset it.
+        view.current = applyBrakeSnapshot(view.current, current as { state?: VaultStatus["state"]; lastSyncedAt?: string });
+        setStatus(view.current.status);
+      },
       () => undefined,
     );
     return bridge.onState((next: SyncEvent) => {

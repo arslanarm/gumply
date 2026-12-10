@@ -20,3 +20,25 @@ export function applySyncStatusEvent(view: SyncStatusView, browser: boolean, eve
     browserVaultId: vaultId,
   };
 }
+
+/** Startup: `sync.state` (account) — only browser resets status without a binding. */
+export function applyAccountSnapshot(
+  view: SyncStatusView,
+  browser: boolean,
+  account: { vaultId?: string; state?: VaultStatus["state"] } | null | undefined,
+): SyncStatusView {
+  const vaultId = account?.vaultId ?? null;
+  if (!browser) return view;
+  return { status: vaultId ? { state: account?.state ?? "idle" } : null, browserVaultId: vaultId };
+}
+
+/** Startup: `sync.brake.review` (the initial vault status on desktop and browser). */
+export function applyBrakeSnapshot(
+  view: SyncStatusView,
+  brake: { state?: VaultStatus["state"]; lastSyncedAt?: string } | null | undefined,
+): SyncStatusView {
+  return {
+    ...view,
+    status: { state: brake?.state, ...(brake?.lastSyncedAt ? { lastSyncedAt: brake.lastSyncedAt } : {}) },
+  };
+}
