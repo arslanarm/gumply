@@ -180,6 +180,7 @@ import {
   type HistoryUndid,
   type HistoryUsage,
 } from "./history.js";
+import { MovesFeed, type MovesFeedSnapshot } from "./moves-feed.js";
 import {
   dropInk,
   readInk as readInkFile,
@@ -1417,6 +1418,8 @@ export class VaultStore {
    * labelled as the AI app's, and it keeps no editing-session timer).
    */
   private readonly historySource: HistorySource;
+  /** #h6pzsd34: recent renames and moves for the app's page-list poll (in memory, per server run). */
+  private readonly movesFeed = new MovesFeed();
   /** B2: on-demand derived caches (browser engine); default eager warm-up. */
   private readonly lazyIndex: boolean;
   /** The reason the current queued operation's writes get in history (default "edit"). */
@@ -9381,11 +9384,19 @@ export class VaultStore {
     } catch (error) {
       console.warn(`[gumply] ink of ${from} didn't follow it to ${to}:`, error);
     }
+    const event = parentOf(from) === parentOf(to) ? "rename" : "move";
     try {
-      await moveHistory(this.root, from, to, parentOf(from) === parentOf(to) ? "rename" : "move");
+      await moveHistory(this.root, from, to, event);
     } catch (error) {
       console.warn(`[gumply] history of ${from} didn't follow it to ${to}:`, error);
     }
+    // The rename or move happened even if its history write failed, so the feed always notes it.
+    this.movesFeed.note(event, from, to);
+  }
+
+  /** #h6pzsd34: the recent renames and moves the app's `GET /pages` poll carries. */
+  movesFeedSnapshot(): MovesFeedSnapshot {
+    return this.movesFeed.snapshot();
   }
 
   /** The daily vault-wide prune (§2.4–2.5), a minute after start and then every day. */

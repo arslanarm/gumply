@@ -52,6 +52,7 @@ import { badRequest, notFound, payloadTooLarge } from "./errors.js";
 import { readGraphSettings, writeGraphSettings } from "./graph-settings.js";
 import { importAllowList, importRemoteImage } from "./remote-image.js";
 import { GalleryFiles } from "./gallery-files.js";
+import { encodeMovesFeed } from "./moves-feed.js";
 
 // Tests only: host:port pairs the image import may reach on localhost.
 const importAllow = importAllowList(process.env.GUMPLY_IMPORT_ALLOW);
@@ -206,6 +207,9 @@ export function createApiRoutes(store: VaultStore, options: ApiRouteOptions = {}
     // an `[[Old]]` link not yet rewritten opens the renamed page (JSON, percent-encoded).
     const renames = store.renamesInProgress;
     if (renames.length > 0) c.header("X-Gumply-Renaming", encodeURIComponent(JSON.stringify(renames)));
+    // #h6pzsd34: recent renames and moves, so graph pins follow a page renamed elsewhere.
+    const moves = store.movesFeedSnapshot();
+    if (moves.moves.length > 0) c.header("X-Gumply-Moves", encodeMovesFeed(moves));
     // v1.12: opt-in properties per page (database views); the default stays light.
     if (c.req.query("include") === "properties") return c.json(await store.listWithProperties());
     return c.json<PageMeta[]>(store.list());

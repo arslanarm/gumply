@@ -47,7 +47,7 @@ import type {
 } from "@gumply/core";
 import { expandGraphLinks, type IndexedGraphData } from "@gumply/core";
 import { currentLanguage, t } from "../i18n/index.js";
-import { carryPins } from "../lib/graph-pins-store.js";
+import { applyMovesFeed, carryPins, parseMovesFeed } from "../lib/graph-pins-store.js";
 import { apiTransportFetch } from "./worker-transport.js";
 
 /** #9ig2rdw5: a renamed or moved page (a new id) takes its graph pins along, and its sub-pages theirs. */
@@ -189,6 +189,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     vaultIndexing = response.headers.get("x-gumply-indexing") === "1";
     renamesInProgress = parseRenames(response.headers.get("x-gumply-renaming"));
     conflictFileCount = Number(response.headers.get("x-gumply-conflicts") ?? "0") || 0;
+    // #h6pzsd34: renames and moves made by the app's other paths, Obsidian, MCP or another window:
+    // the graph pins follow them, in order, without a replay.
+    const moves = parseMovesFeed(response.headers.get("x-gumply-moves"));
+    if (moves) applyMovesFeed(moves);
   }
 
   if (!response.ok) {
