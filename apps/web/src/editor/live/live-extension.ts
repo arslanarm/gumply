@@ -53,7 +53,9 @@ export interface LiveBridge {
 }
 
 export interface LiveEvent {
-  event: "joined" | "reset" | "update" | "awareness" | "peer" | "offline" | "online" | "ended" | "closed" | "error";
+  event: "joined" | "reset" | "update" | "awareness" | "peer" | "offline" | "online" | "diverged" | "ended" | "closed" | "error";
+  /** L-W1/L-E3: the conflict copy holding the other bytes (vault-relative). */
+  copyPath?: string;
   update?: string;
   awareness?: string;
   /** For `event:"peer"`: whether that device joined or left. */
@@ -99,7 +101,7 @@ export function windowLiveBridge(): LiveBridge | null {
     subscribe(sessionId, path, listener) {
       return bridge.onState((next: SyncEvent) => {
         if (!next || typeof next !== "object") return;
-        const event = next as { kind?: string; sessionId?: unknown; filePath?: unknown; path?: unknown; event?: unknown; peer?: unknown; peerEvent?: unknown; subevent?: unknown; state?: unknown; update?: unknown; awareness?: unknown; device?: unknown; deviceName?: unknown; seq?: unknown; code?: unknown; reason?: unknown; copyId?: unknown; copyPath?: unknown };
+        const event = next as { kind?: string; sessionId?: unknown; filePath?: unknown; path?: unknown; event?: unknown; peer?: unknown; peerEvent?: unknown; subevent?: unknown; state?: unknown; update?: unknown; awareness?: unknown; device?: unknown; deviceName?: unknown; seq?: unknown; code?: unknown; reason?: unknown; copyPath?: unknown };
         if (event.kind !== "live" || typeof event.event !== "string") return;
         const sameSession = event.sessionId === sessionId;
         const samePath = event.filePath === path || event.path === path;
@@ -123,6 +125,7 @@ export function windowLiveBridge(): LiveBridge | null {
           ...(typeof event.seq === "number" ? { seq: event.seq } : {}),
           ...(typeof event.code === "string" ? { code: event.code } : {}),
           ...(typeof event.reason === "string" ? { reason: event.reason } : {}),
+          ...(typeof event.copyPath === "string" ? { copyPath: event.copyPath } : {}),
         });
       });
     },
@@ -170,8 +173,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let offline = false;
       let readOnly = false;
       let active = false;
+      let outside: { copyPath: string } | null = null;
       const emitPageState = () => {
-        const snapshot = { active, offline, readOnly };
+        const snapshot = { active, offline, readOnly, outside };
         rememberLivePageState(options.pageId, snapshot);
         window.dispatchEvent(new CustomEvent("gumply:live-page-state", {
           detail: { pageId: options.pageId, ...snapshot },
@@ -329,9 +333,15 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           return;
         }
+        if (event.event === "diverged") {
+          outside = typeof event.copyPath === "string" ? { copyPath: event.copyPath } : null;
+          emitPageState();
+          return;
+        }
         if (event.event === "closed" || event.event === "error" || event.event === "ended") {
           active = false;
           if (offline) offline = false;
+          outside = null;
           emitPageState();
           // Never leave the page frozen or say "Live with …" after it ended.
           if (!readOnly && wasEditable) editor.setEditable(true);
@@ -416,6 +426,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         joined = false;
         offline = false;
         active = false;
+        outside = null;
         emitPageState();
         if (!readOnly && wasEditable) editor.setEditable(true);
       };

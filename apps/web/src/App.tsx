@@ -2897,10 +2897,6 @@ export function App() {
     [pages, otherConflicts],
   );
   const selectedMeta = useMemo(() => (selectedId ? (pages.find((item) => item.id === selectedId) ?? null) : null), [pages, selectedId]);
-  const liveConflictCopyId = useMemo(
-    () => (selectedId ? (pages.find((item) => item.conflictOf === selectedId)?.id ?? null) : null),
-    [pages, selectedId],
-  );
 
   useEffect(() => {
     const onCompare = (event: Event) => {
@@ -3426,7 +3422,6 @@ export function App() {
                     editTitleOnOpen={editTitleId === page.id}
                     focusTitleSignal={titleFocusSignal}
                     sessionKey={sessionKeyOf(page.id)}
-                    liveConflictCopyId={liveConflictCopyId}
                   />
                   <BaseView
                     key={`${sessionKeyOf(page.id)}:${editorRevision}`}

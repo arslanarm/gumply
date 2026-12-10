@@ -16,6 +16,7 @@ const state = (pageId: string, detail: Record<string, unknown>) => {
     active: detail.active === true,
     offline: detail.offline === true,
     readOnly: detail.readOnly === true,
+    outside: detail.outside && typeof detail.outside === "object" ? detail.outside as { copyPath: string } : null,
   });
   window.dispatchEvent(new CustomEvent("gumply:live-page-state", { detail: { pageId, ...detail } }));
 };
@@ -47,14 +48,14 @@ describe("L-U2 LivePageStates", () => {
   });
 
   it("shows the outside banner and Compare emits the copy id", async () => {
-    await act(async () => root.render(createElement(LivePageStates, { pageId: "p", conflictCopyId: "copy-1" })));
-    await act(async () => state("p", { active: true }));
+    await act(async () => root.render(createElement(LivePageStates, { pageId: "p" })));
+    await act(async () => state("p", { active: true, outside: { copyPath: "notes/copy.md" } }));
     expect(container.querySelector('[data-testid="live-outside"]')?.textContent).toContain("changed outside Gumply");
     const seen: Array<{ copyId?: string; copyPath?: string }> = [];
     const onCompare = (event: Event) => seen.push((event as CustomEvent<{ copyId?: string; copyPath?: string }>).detail);
     window.addEventListener("gumply:live-compare", onCompare);
     await act(async () => (container.querySelector('[data-testid="live-outside-compare"]') as HTMLButtonElement).click());
-    expect(seen[0]).toEqual({ pageId: "p", copyId: "copy-1" });
+    expect(seen[0]).toEqual({ pageId: "p", copyPath: "notes/copy.md" });
     window.removeEventListener("gumply:live-compare", onCompare);
     await act(async () => state("p", { active: false }));
     expect(container.querySelector('[data-testid="live-outside"]')).toBeNull();
@@ -73,8 +74,8 @@ describe("L-U2 LivePageStates mount", () => {
 describe("L-U2 LivePageStates (ru)", () => {
   it("has Russian strings for every note", async () => {
     await setLanguage("ru");
-    await act(async () => root.render(createElement(LivePageStates, { pageId: "p", conflictCopyId: "c" })));
-    await act(async () => state("p", { active: true, offline: true, readOnly: true }));
+    await act(async () => root.render(createElement(LivePageStates, { pageId: "p" })));
+    await act(async () => state("p", { active: true, offline: true, readOnly: true, outside: { copyPath: "c.md" } }));
     expect(container.querySelector('[data-testid="live-offline"]')?.textContent).toContain("приостановлено");
     expect(container.querySelector('[data-testid="live-read-only"]')?.textContent).toContain("только для чтения");
     expect(container.querySelector('[data-testid="live-outside"]')?.textContent).toContain("вне Gumply");

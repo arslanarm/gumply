@@ -526,9 +526,11 @@ describe("L-U1 production bridge peer shape", () => {
     bridge!.subscribe("s", "page.md", (event) => events.push(event));
     emit!({ kind: "live", sessionId: "s", event: "peer", device: "d1", peerEvent: "joined" });
     emit!({ kind: "live", sessionId: "s", event: "peer", device: "d1", peerEvent: "left" });
+    emit!({ kind: "live", sessionId: "s", event: "diverged", copyPath: "notes/copy.md" });
     expect(events).toEqual([
       expect.objectContaining({ event: "peer", peer: "joined", device: "d1" }),
       expect.objectContaining({ event: "peer", peer: "left", device: "d1" }),
+      expect.objectContaining({ event: "diverged", copyPath: "notes/copy.md" }),
     ]);
     delete (window as unknown as { gumplySync?: unknown }).gumplySync;
   });
@@ -560,8 +562,10 @@ describe("L-U2 live page states", () => {
       expect(states.at(-1)?.offline).toBe(true);
       listener!({ event: "online" });
       expect(states.at(-1)?.offline).toBe(false);
+      listener!({ event: "diverged", copyPath: "notes/copy.md" });
+      expect((states.at(-1) as { outside?: unknown }).outside).toEqual({ copyPath: "notes/copy.md" });
       listener!({ event: "ended", seq: 1 });
-      expect(states.at(-1)?.active).toBe(false);
+      expect((states.at(-1) as { outside?: unknown }).outside).toBeNull();
     } finally {
       window.removeEventListener("gumply:live-page-state", onState);
       editor.destroy();
