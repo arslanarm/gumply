@@ -37,8 +37,6 @@ const SYNC_TEST_URL = process.env.GUMPLY_SYNC_TEST_URL ?? `http://127.0.0.1:${aw
 process.env.GUMPLY_SYNC_TEST_URL = SYNC_TEST_URL;
 console.log(`[browser] sync test server: ${SYNC_TEST_URL}`);
 
-process.env.GUMPLY_SYNC_TEST_URL = SYNC_TEST_URL;
-
 export default defineConfig({
   testDir: './browser',
   testMatch: /.*\.browser\.ts$/,
