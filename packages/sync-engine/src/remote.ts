@@ -160,7 +160,7 @@ export function createHttpRemote(deps: SyncApiDeps): Remote {
       if (!response.ok || typeof body?.accountId !== "string" || typeof body.publicKey !== "string") {
         throw new SyncApiError(response.status, body?.error ?? "account_not_found");
       }
-      return { accountId: body.accountId, publicKey: new Uint8Array(Buffer.from(body.publicKey, "base64")) };
+      return { accountId: body.accountId, publicKey: base64ToBytes(body.publicKey) };
     },
 
     async createInvite(vaultId, accountId, role) {
@@ -180,7 +180,7 @@ export function createHttpRemote(deps: SyncApiDeps): Remote {
         role: row.role === "read" ? "read" as const : "edit" as const,
         invitedBy: String(row.invitedBy),
         inviterEmail: typeof row.inviterEmail === "string" ? row.inviterEmail : null,
-        inviterPublicKey: typeof row.inviterPublicKey === "string" ? new Uint8Array(Buffer.from(row.inviterPublicKey, "base64")) : null,
+        inviterPublicKey: typeof row.inviterPublicKey === "string" ? base64ToBytes(row.inviterPublicKey) : null,
         createdAt: String(row.createdAt),
       }));
     },
