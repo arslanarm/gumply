@@ -43,6 +43,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("B4: first-visit choice and persistence", () => {
@@ -95,6 +96,22 @@ describe("B4: first-visit choice and persistence", () => {
     const pending = requestPersistence();
     await vi.advanceTimersByTimeAsync(3000);
     expect(await pending).toBe("unsupported");
+  });
+
+  it("callers never store a timed-out result", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("navigator", { storage: { persist: () => new Promise<boolean>(() => undefined) } });
+    const firstVisit = chooseBrowserStart("empty");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await firstVisit).toBe("unsupported");
+    expect(storedPersistResult()).toBeNull(); // the next boot asks again
+
+    localStorage.setItem("gumply:browser-started", "1");
+    localStorage.removeItem("gumply:persist-result");
+    const boot = ensurePersistenceResult();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await boot).toBe("unsupported");
+    expect(storedPersistResult()).toBeNull();
   });
 
   it("asks for persistence on boot when no result was stored (tab closed mid-prompt)", async () => {

@@ -56,7 +56,11 @@ export function persistMessageKey(result: PersistResult): "browser.persistGrante
  */
 export async function requestPersistence(): Promise<PersistResult> {
   const api = typeof navigator === "undefined" ? undefined : navigator.storage;
-  if (!api || typeof api.persist !== "function") return "unsupported";
+  if (!api || typeof api.persist !== "function") {
+    // A genuine "this browser can't": safe to remember.
+    storage()?.setItem(PERSIST_KEY, "unsupported");
+    return "unsupported";
+  }
   const answer = Promise.resolve()
     .then(() => api.persist())
     .then((granted) => (granted ? "granted" : "denied") as PersistResult)
@@ -76,6 +80,8 @@ export async function requestPersistence(): Promise<PersistResult> {
   });
   const result = await Promise.race([answer, timeout]);
   if (timer !== undefined) clearTimeout(timer);
+  // A timeout is NOT stored here: the `answer` above stores the real result if
+  // it ever arrives, and the next boot asks again meanwhile.
   return result;
 }
 
@@ -87,9 +93,7 @@ export async function ensurePersistenceResult(): Promise<PersistResult | null> {
   const stored = storedPersistResult();
   if (stored) return stored;
   if (!browserStarted()) return null; // the first-visit choice will ask
-  const result = await requestPersistence();
-  storage()?.setItem(PERSIST_KEY, result);
-  return result;
+  return requestPersistence();
 }
 
 /** Record the first-visit choice, ask for persistence and remember its result. */
@@ -98,9 +102,7 @@ export async function chooseBrowserStart(mode: StartMode): Promise<PersistResult
   store?.setItem(STARTED_KEY, "1");
   store?.setItem(DEMO_KEY, mode === "demo" ? "1" : "0");
   if (!store?.getItem(FIRST_SEEN_KEY)) store?.setItem(FIRST_SEEN_KEY, String(Date.now()));
-  const result = await requestPersistence();
-  store?.setItem(PERSIST_KEY, result);
-  return result;
+  return requestPersistence();
 }
 
 export interface StorageEstimate {
