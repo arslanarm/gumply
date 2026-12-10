@@ -311,10 +311,6 @@ test("L-E2E: two desktop instances edit one live page at once", async () => {
   await a.window.waitForTimeout(1500);
 
   const b = await openSecondDevice(a, "b", "");
-  for (const w of [a.window, b.window]) {
-    w.on("console", (m) => console.log("renderer console", m.type(), m.text()));
-    w.on("pageerror", (e) => console.log("renderer pageerror", String(e)));
-  }
   // Wait for the page to exist in both local vaults before opening it live.
   await expect.poll(() => noteByPrefix(a.vault, "Live page 0") !== null, { timeout: 60_000 }).toBe(true);
   await expect.poll(() => noteByPrefix(b.vault, "Live page 0") !== null, { timeout: 120_000 }).toBe(true);
@@ -322,26 +318,21 @@ test("L-E2E: two desktop instances edit one live page at once", async () => {
   await a.window.waitForTimeout(1500);
   await openPage(b.window, "Live page 0");
   await a.window.waitForTimeout(4000);
-  for (const [label, app] of [["A", a], ["B", b]] as const) {
-    const dir = join(app.userData, "logs");
-    const lines: string[] = [];
-    if (existsSync(dir)) for (const f of readdirSync(dir)) if (f.endsWith(".log")) for (const l of readFileSync(join(dir, f), "utf8").split("\n")) if (/live|not_live|read.?only|role/i.test(l)) lines.push(l.trim());
-    console.log(label, "live logs:", JSON.stringify(lines.slice(-15)));
-    console.log(label, "live-with count:", await app.window.getByTestId("live-with").count());
-    console.log(label, "live-unavailable:", await app.window.getByTestId("live-unavailable").count());
-    const st = await app.window.evaluate(async () => {
-      const bridge = (window as unknown as { gumplySync?: { command: (n: string) => Promise<unknown> } }).gumplySync;
-      if (!bridge) return "no bridge";
-      return bridge.command("sync.state").catch((e: unknown) => `state error: ${String(e)}`);
-    });
-    console.log(label, "sync.state:", JSON.stringify(st));
-  }
+  // Move the caret in each editor so both publish awareness (a late joiner only learns
+  // an already-idle peer from a fresh awareness update).
+  await a.window.getByTestId("editor").locator(".ProseMirror").getByText("Middle paragraph stays.", { exact: false }).click();
+  await b.window.getByTestId("editor").locator(".ProseMirror").getByText("Middle paragraph stays.", { exact: false }).click();
 
   // Presence: each sees the other device via the "Live with" line.
   for (const [window, other] of [[a.window, "Desktop"], [b.window, "Laptop"]] as const) {
     const line = window.getByTestId("live-with");
     await expect(line).toBeVisible({ timeout: 30_000 });
     await expect(line).toContainText(other);
+    // The remote caret label also carries the peer's device name.
+    await expect.poll(async () => {
+      const labels = await window.getByTestId("editor").locator(".ProseMirror-yjs-cursor").allInnerTexts();
+      return labels.join(" ");
+    }, { timeout: 30_000 }).toContain(other);
   }
 
   // Concurrent typing in different paragraphs.

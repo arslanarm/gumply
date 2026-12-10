@@ -294,8 +294,6 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         if (event.event === "awareness") {
           // The decrypted deviceName is the authoritative presence label.
           if (event.device && event.deviceName && peers.has(event.device)) {
-            // Membership comes only from `peer`; awareness only renames a device
-            // that is still here (a late awareness from a gone client is ignored).
             const current = peers.get(event.device)!;
             if (current.name !== event.deviceName) {
               peers.set(event.device, { id: event.device, name: event.deviceName });
@@ -310,6 +308,15 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           const before = new Set(awareness.getStates().keys());
           applyAwarenessUpdate(awareness, bytes, REMOTE);
+          // A late joiner never gets a `peer joined` for devices already in the room, so a
+          // named awareness that *adds* a client establishes membership. A removal (a
+          // departing client) adds nothing and must not resurrect it.
+          const after = awareness.getStates();
+          const gained = [...after.keys()].some((client) => !before.has(client));
+          if (gained && event.device && event.deviceName && !peers.has(event.device)) {
+            peers.set(event.device, { id: event.device, name: event.deviceName });
+            emitPresence();
+          }
           if (event.deviceName) {
             learnAwarenessPeers(before, awareness.getStates().keys(), event.deviceName, event.device ?? event.deviceName, peerNames, peerColors);
           }
