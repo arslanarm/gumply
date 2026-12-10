@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * B3: the file Service Worker script itself, run in a small sandbox. Proves it
@@ -121,6 +121,9 @@ describe("gumply-file-worker.js", () => {
 
 
 describe("gumply-file-worker.js: streamed export", () => {
+  beforeEach(() => vi.useRealTimers());
+  afterEach(() => vi.useRealTimers());
+
   it("answers 204 for an export id with no registered port", async () => {
     const { fetchHandler } = loadSw({});
     const event = fetchEvent("http://app/__gumply-export/missing?name=x.zip");
@@ -132,22 +135,41 @@ describe("gumply-file-worker.js: streamed export", () => {
   it("pulls one chunk per credit and honours cancellation", async () => {
     const { fetchHandler, messageHandler } = loadSw({});
     const channel = new MessageChannel();
-    const fromSw: Array<Record<string, unknown>> = [];
-    channel.port1.onmessage = (message) => fromSw.push(message.data as Record<string, unknown>);
-    messageHandler({ data: { type: "gumply-export-register", id: "e1" }, ports: [channel.port2] } as unknown);
-    await vi.waitFor(() => expect(fromSw).toContainEqual({ ready: true }));
+    // Await the real MessageChannel post instead of a timer tick: under load a
+    // fixed tick raced the SW's async delivery (and a leaked fake timer broke it).
+    const queue: Array<Record<string, unknown>> = [];
+    const waiters: Array<{ predicate: (message: Record<string, unknown>) => boolean; resolve: (message: Record<string, unknown>) => void }> = [];
+    channel.port1.onmessage = (message: MessageEvent) => {
+      const data = message.data as Record<string, unknown>;
+      const index = waiters.findIndex((waiter) => waiter.predicate(data));
+      if (index >= 0) waiters.splice(index, 1)[0]!.resolve(data);
+      else queue.push(data);
+    };
+    const nextMessage = (predicate: (message: Record<string, unknown>) => boolean = () => true) => {
+      const index = queue.findIndex(predicate);
+      if (index >= 0) return Promise.resolve(queue.splice(index, 1)[0]!);
+      return new Promise<Record<string, unknown>>((resolve) => waiters.push({ predicate, resolve }));
+    };
 
-    const event = fetchEvent("http://app/__gumply-export/e1?name=x.zip");
-    fetchHandler(event);
-    const response = await event.result!;
-    const reader = response.body!.getReader();
-    await vi.waitFor(() => expect(fromSw).toContainEqual({ pull: true })); // the stream asks for a chunk
+    try {
+      messageHandler({ data: { type: "gumply-export-register", id: "e1" }, ports: [channel.port2] } as unknown);
+      await nextMessage(); // { ready: true }
 
-    channel.port1.postMessage({ chunk: new Uint8Array([1, 2, 3]).buffer });
-    const first = await reader.read();
-    expect([...first.value!]).toEqual([1, 2, 3]);
+      const event = fetchEvent("http://app/__gumply-export/e1?name=x.zip");
+      fetchHandler(event);
+      const response = await event.result!;
+      const reader = response.body!.getReader();
+      await nextMessage((message) => message.pull === true); // the stream asks for a chunk
 
-    await reader.cancel();
-    await vi.waitFor(() => expect(fromSw).toContainEqual({ cancelled: true }));
+      channel.port1.postMessage({ chunk: new Uint8Array([1, 2, 3]).buffer });
+      const first = await reader.read();
+      expect([...first.value!]).toEqual([1, 2, 3]);
+
+      await reader.cancel();
+      await nextMessage((message) => message.cancelled === true);
+    } finally {
+      channel.port1.close();
+      channel.port2.close();
+    }
   });
 });
