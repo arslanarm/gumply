@@ -172,6 +172,33 @@ test('#9ig2rdw5: P pins the focused page (a ru «з» too) and says so; Shift+F1
   await expect(canvas).toHaveAttribute('data-graph-focused', 'Hub');
 });
 
+test('#kb4dwzxq: a pin in one tab appears in another tab of the same vault, without a reload', async ({ page, context, vault }) => {
+  await seed(vault);
+  const canvas = await openGraph(page);
+  const other = await context.newPage();
+  try {
+    await other.goto('/#graph');
+    const otherCanvas = other.getByTestId('graph-canvas');
+    await expect(otherCanvas).toHaveAttribute('data-graph-ready', 'true', { timeout: 15_000 });
+    await openForces(other);
+    await expect(other.getByTestId('graph-pins-count')).toHaveText('No pages pinned');
+
+    // Pin on the first tab: the BroadcastChannel/its saved storage reach the second.
+    const box = (await canvas.boundingBox())!;
+    await drag(page, 'Gamma', { x: box.x + box.width * 0.15, y: box.y + box.height * 0.2 });
+    await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
+    await expect(other.getByTestId('graph-pins-count')).toHaveText(/^1 page pinned/, { timeout: 10_000 });
+
+    // Unpin there: the first tab follows, and no echo loop keeps re-pinning it.
+    await other.getByTestId('graph-unpin-all').click();
+    await expect(other.getByTestId('graph-pins-count')).toHaveText('No pages pinned');
+    await expect(canvas).not.toHaveAttribute('data-graph-engine', 'running');
+    await expect(page.getByTestId('graph-pins-count')).toHaveText('No pages pinned', { timeout: 10_000 });
+  } finally {
+    await other.close();
+  }
+});
+
 test('#g2zntfs8: a pin whose page is deleted is dropped quietly, not counted', async ({ page, vault, request }) => {
   await seed(vault);
   const canvas = await openGraph(page);
