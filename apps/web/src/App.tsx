@@ -20,6 +20,7 @@ import {
   type DeleteSource,
 } from "@gumply/core";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { workerTransportEnabled } from "./api/worker-transport.js";
 import { api, ApiRequestError, consumeNewVaultPage, fileUrl, getConflictFileCount, isVaultSyncing, onLinksNotRewritten, renamedTargetFor, takeUnreachableSeen, type BaseDocument } from "./api/client.js";
 // Only the board's shell: the editor (React Flow) is code-split inside it.
 import { BoardView, type BoardViewControls } from "./board/BoardView.js";
@@ -125,6 +126,7 @@ import { UpdatesDialog, useDesktopUpdates } from "./components/UpdatesDialog.js"
 import { SyncDialog, useDesktopSync } from "./components/SyncDialog.js";
 import { liveCompareTarget } from "./editor/live/live-compare.js";
 import { DeviceLinkDialog } from "./components/DeviceLinkDialog.js";
+import { BrowserAccountDialog } from "./components/BrowserAccountDialog.js";
 import { SyncBrake } from "./components/SyncBrake.js";
 import { SyncStatus } from "./components/SyncStatus.js";
 import { SyncToasts } from "./components/SyncToasts.js";
@@ -292,6 +294,20 @@ export function App() {
   const [mcpOpen, setMcpOpen] = useState(false);
   const [updatesOpen, setUpdatesOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem("gumply:open-account") === "1") sessionStorage.removeItem("gumply:open-account");
+    } catch {
+      // ignore
+    }
+  }, []);
+  const [accountOpen, setAccountOpen] = useState(() => {
+    try {
+      return sessionStorage.getItem("gumply:open-account") === "1";
+    } catch {
+      return false;
+    }
+  });
   /** C5: the device-link dialog ("new" on this device, "existing" for an incoming request). */
   const [deviceLinkMode, setDeviceLinkMode] = useState<"new" | "existing" | null>(null);
   /** B4: "Import from Notion…" is open, importing into this page or folder by default (null: the top level). */
@@ -3165,6 +3181,7 @@ export function App() {
           onOpenChange={setSettingsOpen}
           onOpenMcp={() => setMcpOpen(true)}
           onOpenHistory={() => setHistorySettingsOpen(true)}
+          {...(workerTransportEnabled() ? { onOpenAccount: () => setAccountOpen(true) } : {})}
           {...(updates ? { onOpenUpdates: () => setUpdatesOpen(true) } : {})}
           {...(sync
             ? {
@@ -3878,6 +3895,7 @@ export function App() {
       ) : null}
 
       {deviceLinkMode ? <DeviceLinkDialog mode={deviceLinkMode} onClose={() => setDeviceLinkMode(null)} /> : null}
+      {accountOpen && workerTransportEnabled() ? <BrowserAccountDialog open={accountOpen} onClose={() => setAccountOpen(false)} /> : null}
       <SyncBrake />
       <SyncToasts />
 

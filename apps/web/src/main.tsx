@@ -1,6 +1,7 @@
-import { StrictMode } from "react";
+import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { AuthCallback } from "./components/AuthCallback.js";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.js";
 import { BrowserRoot } from "./components/BrowserRoot.js";
 import { initLanguage } from "./i18n/preference.js";
@@ -12,6 +13,20 @@ import { workerFetch, workerTransportEnabled } from "./api/worker-transport.js";
 import { applyPageAppearance } from "./lib/page-appearance";
 import { applyLinkColor } from "./lib/link-color";
 import "./styles.css";
+import { isAuthCallbackPath } from "./lib/routing.js";
+
+function Root() {
+  // B8: the OIDC redirect lands on a real path, not a hash. Keep the app
+  // mounted in place after the callback so a shared-computer session (memory
+  // only) survives the return from the issuer.
+  const [done, setDone] = useState(() => !isAuthCallbackPath());
+  if (!done) return <AuthCallback onDone={() => setDone(true)} />;
+  return (
+    <BrowserRoot>
+      <App />
+    </BrowserRoot>
+  );
+}
 
 // Test hook (#e6zd94ma): take `?__gumplyRenderCrash` out of the address bar
 // before anything renders, so Reload comes back to a normal app. Development
@@ -50,9 +65,7 @@ void restoreUiState()
       createRoot(container).render(
         <StrictMode>
           <RootErrorBoundary>
-            <BrowserRoot>
-              <App />
-            </BrowserRoot>
+            <Root />
           </RootErrorBoundary>
         </StrictMode>,
       );

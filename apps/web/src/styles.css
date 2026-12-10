@@ -9004,3 +9004,64 @@ div.history-error > p {
 .vault-switcher-confirm { flex-basis: 100%; margin-top: 4px; font-size: 12px; }
 .vault-switcher-confirm-actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 6px; }
 .vault-switcher-create { display: flex; gap: 6px; margin-top: 10px; }
+
+/* B8: the browser account dialog (sign-in, device, shared computer, forget). */
+.account-dialog .mcp-actions,
+.account-dialog .account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.75rem 0;
+}
+
+.account-dialog .settings-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin: 0.5rem 0;
+}
+
+.account-dialog .text-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0.35rem 0;
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.account-dialog .recovery-words {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.25rem 0.75rem;
+  margin: 0.5rem 0;
+  padding-left: 1.5rem;
+}
+
+.account-dialog .settings-list {
+  list-style: none;
+  margin: 0.35rem 0;
+  padding: 0;
+}
+
+.account-dialog .settings-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.3rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.account-dialog .settings-threat {
+  margin-top: 0.9rem;
+  font-size: 0.88rem;
+}
+
+.account-dialog .settings-threat summary {
+  cursor: pointer;
+  font-weight: 600;
+}

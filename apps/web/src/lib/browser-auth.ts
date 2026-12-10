@@ -184,7 +184,9 @@ export class BrowserAuth {
   private live: BrowserSession | null = null;
 
   constructor(private readonly options: BrowserAuthOptions) {
-    this.fetchImpl = options.fetch ?? fetch;
+    // Bind the browser fetch: calling an unbound `fetch` as a method throws
+    // "Illegal invocation" in Chromium.
+    this.fetchImpl = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.now = options.now ?? Date.now;
     this.transient = options.transient ?? (typeof sessionStorage === "undefined" ? null : sessionStorage);
     this.navigate = options.navigate ?? ((url) => window.location.assign(url));
