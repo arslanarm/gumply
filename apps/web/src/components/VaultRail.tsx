@@ -1,7 +1,18 @@
 /** The desktop vault rail (#5iyfksze): one click between known vaults. */
 import { useEffect, useRef, useState } from "react";
 import { useT } from "../i18n/index.js";
-import { vaultRailBridge, vaultRailCommand, vaultRailInitial, type VaultRailEntry, type VaultRailStatus } from "../lib/vault-rail.js";
+import {
+  currentRailVault,
+  settleOpening,
+  vaultRailBridge,
+  vaultRailCommand,
+  vaultRailInitial,
+  type VaultRailEntry,
+  type VaultRailStatus,
+} from "../lib/vault-rail.js";
+
+/** #u2cjtuku: how soon a generic "Opening…" re-checks whether its switch already ended. */
+const OPENING_RECHECK_MS = 1_500;
 
 const ERROR_KEY: Record<string, string> = {
   unknown_vault: "vaultRail.errors.unknownVault",
@@ -25,10 +36,66 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
   const [addOpen, setAddOpen] = useState(false);
   const [menu, setMenu] = useState<{ path: string; x: number; y: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // #dw2damj8: the vault being opened; the rail says so and stops taking clicks.
+  // #dw2damj8: the vault being opened; "" is a generic switch started elsewhere.
   const [switching, setSwitching] = useState<string | null>(null);
+  const switchingRef = useRef<string | null>(null);
+  // The vault shown when the generic "Opening…" began: if it is still current, the switch was abandoned.
+  const beforeSwitch = useRef<string | null>(null);
+  const recheckTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragged = useRef<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+
+  const updateSwitching = (value: string | null) => {
+    switchingRef.current = value;
+    setSwitching(value);
+  };
+
+  const clearRecheck = () => {
+    if (recheckTimer.current !== null) {
+      clearTimeout(recheckTimer.current);
+      recheckTimer.current = null;
+    }
+  };
+
+  /** A successful list means no switch is running: settle the generic marker. */
+  const recheckOpening = () => {
+    void vaultRailCommand("vault.list").then(
+      (result) => {
+        if (!Array.isArray(result?.vaults)) return;
+        // A successful list means the switch ended: the old vault clears the marker,
+        // a new one is about to reload the window.
+        updateSwitching(settleOpening(switchingRef.current, beforeSwitch.current, result.vaults));
+      },
+      (failure) => {
+        // Still switching: ask again shortly. Any other error leaves the marker until the page changes.
+        if ((failure as { code?: unknown }).code === "switching") scheduleRecheck();
+      },
+    );
+  };
+
+  function scheduleRecheck(): void {
+    clearRecheck();
+    recheckTimer.current = setTimeout(() => {
+      recheckTimer.current = null;
+      recheckOpening();
+    }, OPENING_RECHECK_MS);
+  }
+
+  const beginGenericOpening = () => {
+    beforeSwitch.current = currentRailVault(vaults ?? []);
+    updateSwitching("");
+    scheduleRecheck();
+  };
+
+  /** A pushed rail update while a switch runs: clear "Opening…" once the old vault is current again. */
+  const settleFromUpdate = (updated: VaultRailEntry[]) => {
+    const next = settleOpening(switchingRef.current, beforeSwitch.current, updated);
+    if (next === switchingRef.current) return;
+    updateSwitching(next);
+    if (next === null) clearRecheck();
+  };
+
+  useEffect(() => () => clearRecheck(), []);
 
   useEffect(() => {
     let live = true;
@@ -37,7 +104,11 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
       () => live && setError(t("vaultRail.failed")),
     );
     const bridge = vaultRailBridge();
-    const off = bridge?.onChanged((payload) => live && Array.isArray(payload?.vaults) && setVaults(payload.vaults));
+    const off = bridge?.onChanged((payload) => {
+      if (!live || !Array.isArray(payload?.vaults)) return;
+      setVaults(payload.vaults);
+      settleFromUpdate(payload.vaults);
+    });
     return () => {
       live = false;
       off?.();
@@ -70,7 +141,7 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
       // A switch is already running (perhaps from the menu): show a generic
       // "Opening…" and stay disabled until the window comes back on the new vault.
       if (code === "switching") {
-        setSwitching("");
+        beginGenericOpening();
         return;
       }
       const key = typeof code === "string" ? ERROR_KEY[code] : undefined;
@@ -79,11 +150,13 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
   };
 
   const switchTo = (vault: VaultRailEntry) => {
-    if (vault.current || switching) return;
+    if (vault.current || switching !== null) return;
     setError(null);
-    setSwitching(vault.path);
+    updateSwitching(vault.path);
     // Keep a generic "Opening…" set by a "switching" answer; clear our own once done.
-    void run(vaultRailCommand("vault.switch", { path: vault.path })).then(() => setSwitching((value) => (value === "" ? value : null)));
+    void run(vaultRailCommand("vault.switch", { path: vault.path })).then(() => {
+      if (switchingRef.current !== "") updateSwitching(null);
+    });
   };
 
   const move = (from: string, to: string) => {
