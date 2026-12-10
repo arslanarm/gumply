@@ -16,7 +16,7 @@ export interface WorkerInit {
   vaultId: string;
   seedNotes?: number;
   opfs?: boolean;
-  fixture?: "small" | "realistic";
+  fixture?: "small" | "realistic" | "media";
   lazyIndex?: boolean;
 }
 
@@ -56,6 +56,8 @@ export interface WorkerTransportOptions {
   /** Builds the Worker on first use (defaults to `new Worker(baseUrl + engine-worker.js)`). */
   createWorker?: () => WorkerLike;
   init?: WorkerInit;
+  /** Expose diagnostics on `globalThis` (e2e only, `?engine-test-api=1`). */
+  exposeTestState?: boolean;
 }
 
 export class WorkerTransport {
@@ -85,7 +87,7 @@ export class WorkerTransport {
       return;
     }
     if (message.type === "warmed") {
-      (globalThis as { __gumplyEngineWarmed?: boolean }).__gumplyEngineWarmed = true;
+      if (this.options.exposeTestState) (globalThis as { __gumplyEngineWarmed?: boolean }).__gumplyEngineWarmed = true;
       return;
     }
     const entry = this.pending.get(message.id);
@@ -171,18 +173,21 @@ function initFromLocation(): WorkerInit {
     vaultId: params.get("engine-vault") ?? "default",
     ...(Number.isInteger(seed) && seed > 0 ? { seedNotes: seed } : {}),
     ...(params.get("engine-opfs") === "0" ? { opfs: false } : {}),
-    ...(params.get("engine-fixture") === "realistic" ? { fixture: "realistic" as const } : {}),
+    ...(["realistic", "media"].includes(params.get("engine-fixture") ?? "") ? { fixture: params.get("engine-fixture") as "realistic" | "media" } : {}),
     ...(params.get("engine-index") === "lazy" ? { lazyIndex: true } : {}),
   };
 }
 
 const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
-const singleton = new WorkerTransport({ enabled: env?.VITE_GUMPLY_WORKER === "1", init: initFromLocation() });
-
-// Browser build only, and only in an e2e build that asks for it
-// (`?engine-test-api=1`): let the B2 measurement call the Worker directly. It
-// grants nothing the app doesn't already have, but it must not ship exposed.
+// e2e only (`?engine-test-api=1`): diagnostics on `globalThis`. They grant
+// nothing the app doesn't already have, but must not ship exposed.
 const testApi = urlParams().get("engine-test-api") === "1";
+const singleton = new WorkerTransport({
+  enabled: env?.VITE_GUMPLY_WORKER === "1",
+  init: initFromLocation(),
+  exposeTestState: testApi,
+});
+
 if (singleton.enabled && testApi) {
   (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch = (url, init) =>
     singleton.fetch(url, init);

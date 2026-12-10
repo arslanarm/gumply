@@ -24,7 +24,7 @@ interface InitMessage {
   type: "init";
   vaultId: string;
   seedNotes?: number;
-  fixture?: "small" | "realistic";
+  fixture?: "small" | "realistic" | "media";
   /** `false` forces the eager index (B2's comparison). */
   lazyIndex?: boolean;
   /** `false` forces the IndexedDB fallback (B1-5). */

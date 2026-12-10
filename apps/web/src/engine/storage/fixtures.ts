@@ -33,7 +33,7 @@ export function fixtureFiles(count: number): Array<{ path: string; text: string 
   return entries;
 }
 
-export type FixtureKind = "small" | "realistic";
+export type FixtureKind = "small" | "realistic" | "media";
 
 /** Deterministic PRNG (mulberry32), so the B2 vault is the same every run. */
 function mulberry32(seed: number): () => number {
@@ -100,4 +100,26 @@ export function realisticFixtureFiles(count: number, seed = 20261209): Array<{ p
     entries.push({ path: `${ROOT}/Page ${index}.md`, text: parts.join("\n") });
   }
   return entries;
+}
+
+
+/**
+ * B3: a tiny vault with an image attachment used both as a page cover and as
+ * an inline image, plus a deeply nested page (OPFS temp names embed the
+ * encoded path, so long paths must work).
+ */
+export function mediaFixtureFiles(_count = 1): Array<{ path: string; text: string }> {
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"><rect width="64" height="48" fill="#4f46e5"/></svg>';
+  return [
+    {
+      path: `${ROOT}/Gallery.md`,
+      text: ["---", "cover: attachments/cover.svg", "---", "# Gallery", "", "![[attachments/cover.svg]]", ""].join("\n"),
+    },
+    { path: `${ROOT}/attachments/cover.svg`, text: svg },
+    {
+      path: `${ROOT}/a/b/c/d/e/f/g/h/Deep note.md`,
+      text: "# Deep note\n\nA deeply nested page.\n",
+    },
+  ];
 }

@@ -165,7 +165,7 @@ test('B2: heap and latency at 10k realistic notes (lazy vs eager)', async ({ bro
     return sessionId;
   }
 
-  async function measure(): Promise<{ cold: { search: number; mentions: number }; latency: Record<string, { median: number; p95: number }>; heapUsed: number; heapBacking: number }> {
+  async function measure(): Promise<{ warmed: boolean; cold: { search: number; mentions: number }; latency: Record<string, { median: number; p95: number }>; heapUsed: number; heapBacking: number }> {
     const raw = await page.evaluate(async () => {
       const engineFetch = (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch!;
       async function once(url: string): Promise<number> {
@@ -224,12 +224,13 @@ test('B2: heap and latency at 10k realistic notes (lazy vs eager)', async ({ bro
       heapBacking = Math.max(heapBacking, heap.backingStorageSize ?? 0);
       await page.waitForTimeout(200);
     }
-    return { cold: { search: Math.round(raw.cold.search), mentions: Math.round(raw.cold.mentions) }, latency, heapUsed, heapBacking };
+    return { warmed: raw.warmed, cold: { search: Math.round(raw.cold.search), mentions: Math.round(raw.cold.mentions) }, latency, heapUsed, heapBacking };
   }
 
   // Default browser build = eager index (the B2 ruling): this is the asserted one.
   await boot(page, '?engine-seed=10000&engine-fixture=realistic&engine-test-api=1');
   const eager = await measure();
+  expect(eager.warmed).toBe(true); // the eager warm-up really finished
 
   // Same vault, opt-in lazy index: reported as an info line, not asserted.
   await boot(page, '?engine-fixture=realistic&engine-test-api=1&engine-index=lazy');

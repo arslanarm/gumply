@@ -1,0 +1,56 @@
+import { describe, expect, it } from "vitest";
+import { answerFileRequest } from "../src/api/file-service-worker.js";
+
+/** B3: the page side of the file Service Worker hop (SW → page → Worker). */
+
+function replyFor(data: unknown, fetchImpl: (url: string, init?: RequestInit) => Promise<Response>): Promise<Record<string, unknown>> {
+  const channel = new MessageChannel();
+  const received = new Promise<Record<string, unknown>>((resolve) => {
+    channel.port1.onmessage = (event) => resolve(event.data as Record<string, unknown>);
+  });
+  void answerFileRequest({ data, ports: [channel.port2] } as unknown as MessageEvent, fetchImpl);
+  return received;
+}
+
+describe("file Service Worker bridge", () => {
+  it("runs /api/files/* in the engine and replies with status, headers and bytes", async () => {
+    const seen: string[] = [];
+    const reply = await replyFor({ type: "gumply-file-request", url: "http://app/api/files/a.svg", method: "GET" }, async (url) => {
+      seen.push(url);
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "content-type": "image/svg+xml" } });
+    });
+    expect(seen).toEqual(["http://app/api/files/a.svg"]);
+    expect(reply).toMatchObject({ ok: true, status: 200 });
+    expect((reply.headers as Array<[string, string]>).find(([key]) => key === "content-type")).toEqual(["content-type", "image/svg+xml"]);
+    expect(new Uint8Array(reply.body as ArrayBuffer)).toEqual(new Uint8Array([1, 2, 3]));
+  });
+
+  it("asks the engine with GET for a HEAD request (metadata only)", async () => {
+    const methods: string[] = [];
+    const reply = await replyFor({ type: "gumply-file-request", url: "http://app/api/files/a.svg", method: "HEAD" }, async (_url, init) => {
+      methods.push(init?.method ?? "");
+      return new Response(new Uint8Array([9]), { status: 200 });
+    });
+    expect(methods).toEqual(["GET"]);
+    expect(reply.body).toBeNull();
+  });
+
+  it("reports a failure instead of throwing", async () => {
+    const reply = await replyFor({ type: "gumply-file-request", url: "http://app/api/files/a.svg", method: "GET" }, async () => {
+      throw new Error("engine down");
+    });
+    expect(reply.ok).toBe(false);
+    expect(String(reply.error)).toContain("engine down");
+  });
+
+  it("ignores messages that are not file requests", async () => {
+    const channel = new MessageChannel();
+    let replied = false;
+    channel.port1.onmessage = () => {
+      replied = true;
+    };
+    await answerFileRequest({ data: { type: "something-else" }, ports: [channel.port2] } as unknown as MessageEvent, async () => new Response(null));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(replied).toBe(false);
+  });
+});
