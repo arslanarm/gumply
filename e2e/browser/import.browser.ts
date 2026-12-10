@@ -1,0 +1,129 @@
+import { zipSync, unzipSync } from 'fflate';
+import { expect, test, type Page } from '@playwright/test';
+
+/**
+ * B6: import creates a new browser vault. Covers export→import byte equality,
+ * an Obsidian-style folder, case-only clashes, and a zip-slip entry leaving
+ * the vault list untouched.
+ */
+
+const MEDIA = '?engine-seed=5&engine-fixture=media&engine-test-api=1';
+
+async function boot(page: Page, query = MEDIA): Promise<void> {
+  await page.goto(`/${query}#/${encodeURIComponent('Gallery')}`, { waitUntil: 'load' });
+  await page.getByTestId('page-tree').waitFor({ state: 'attached', timeout: 120_000 });
+  await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 120_000 });
+}
+
+async function exportBytes(page: Page): Promise<Uint8Array> {
+  await page.evaluate(() => {
+    const w = window as unknown as { __zipChunks: number[]; showSaveFilePicker: unknown };
+    w.__zipChunks = [];
+    w.showSaveFilePicker = async () => ({
+      createWritable: async () => ({
+        write: async (chunk: Uint8Array) => {
+          for (const byte of chunk) w.__zipChunks.push(byte);
+        },
+        close: async () => undefined,
+      }),
+    });
+  });
+  await page.getByTestId('settings-button').click();
+  await page.getByTestId('export-vault').click();
+  await expect(page.getByTestId('export-status')).toHaveText(/Exported|Экспорт завершён/i, { timeout: 120_000 });
+  const bytes = await page.evaluate(() => (window as unknown as { __zipChunks: number[] }).__zipChunks);
+  return Uint8Array.from(bytes);
+}
+
+async function importZipAndReload(page: Page, bytes: Uint8Array): Promise<void> {
+  await page.getByTestId('settings-button').click(); // ensure the popover is open
+  const navigation = page.waitForNavigation({ waitUntil: 'load', timeout: 180_000 });
+  await page.getByTestId('import-zip-input').setInputFiles({ name: 'vault.zip', mimeType: 'application/zip', buffer: Buffer.from(bytes) });
+  await navigation;
+  await page.getByTestId('page-tree').waitFor({ state: 'attached', timeout: 120_000 });
+}
+
+async function engineFiles(page: Page): Promise<Array<{ path: string; b64: string }>> {
+  return page.evaluate(async () => {
+    const engineFetch = (globalThis as { __gumplyEngineFetch?: (url: string) => Promise<Response> }).__gumplyEngineFetch!;
+    const manifest = (await (await engineFetch('/api/export/manifest')).json()) as { files: Array<{ path: string }> };
+    const out: Array<{ path: string; b64: string }> = [];
+    for (const file of manifest.files) {
+      const response = await engineFetch(`/api/export/file?path=${encodeURIComponent(file.path)}`);
+      const buffer = new Uint8Array(await response.arrayBuffer());
+      let binary = '';
+      for (const byte of buffer) binary += String.fromCharCode(byte);
+      out.push({ path: file.path, b64: btoa(binary) });
+    }
+    return out;
+  });
+}
+
+function zipOf(files: Record<string, string>): Uint8Array {
+  const zippable: Record<string, Uint8Array> = {};
+  for (const [path, text] of Object.entries(files)) zippable[path] = new TextEncoder().encode(text);
+  return zipSync(zippable);
+}
+
+test.describe('B6: import', () => {
+  test('B6-1: export → import gives a byte-identical tree in a new vault', async ({ browser }) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await boot(page);
+    const zip = await exportBytes(page);
+    const exported = unzipSync(zip);
+    const before = await page.evaluate(() => localStorage.getItem('gumply:browser-vault'));
+    await importZipAndReload(page, zip);
+    const after = await page.evaluate(() => localStorage.getItem('gumply:browser-vault'));
+    expect(after).not.toBe(before); // a new vault became active
+
+    const files = await engineFiles(page);
+    for (const [path, bytes] of Object.entries(exported)) {
+      const imported = files.find((file) => file.path === path);
+      expect(imported, path).toBeDefined();
+      expect(Buffer.from(imported!.b64, 'base64').equals(Buffer.from(bytes)), path).toBe(true);
+    }
+    await context.close();
+  });
+
+  test('B6-2: an Obsidian-style vault imports and keeps .obsidian/', async ({ browser }) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await boot(page, '?engine-seed=2&engine-test-api=1');
+    const zip = zipOf({ '.obsidian/app.json': '{}', '.obsidian/workspace.json': '{"x":1}', 'Note.md': '# Note\n' });
+    await importZipAndReload(page, zip);
+    const paths = (await engineFiles(page)).map((file) => file.path);
+    expect(paths).toContain('.obsidian/app.json');
+    expect(paths).toContain('Note.md');
+    await context.close();
+  });
+
+  test('B6-3: case-only clashes become conflict copies', async ({ browser }) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await boot(page, '?engine-seed=2&engine-test-api=1');
+    await importZipAndReload(page, zipOf({ 'Note.md': 'one', 'note.md': 'two' }));
+    const files = await engineFiles(page);
+    const paths = files.map((file) => file.path);
+    expect(paths).toContain('Note.md');
+    expect(paths).toContain('note (imported copy 2).md');
+    expect(Buffer.from(files.find((file) => file.path === 'note (imported copy 2).md')!.b64, 'base64').toString()).toBe('two');
+    await context.close();
+  });
+
+  test('zip-slip is refused and leaves the vault list unchanged', async ({ browser }) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await boot(page, '?engine-seed=2&engine-test-api=1');
+    const before = await page.evaluate(() => localStorage.getItem('gumply:browser-vaults'));
+    await page.getByTestId('settings-button').click();
+    await page.getByTestId('import-zip-input').setInputFiles({
+      name: 'evil.zip',
+      mimeType: 'application/zip',
+      buffer: Buffer.from(zipOf({ '../evil.md': 'x' })),
+    });
+    await expect(page.getByTestId('import-status')).toHaveText(/failed|Не удалось/i, { timeout: 30_000 });
+    expect(await page.evaluate(() => localStorage.getItem('gumply:browser-vaults'))).toBe(before);
+    await context.close();
+  });
+});
