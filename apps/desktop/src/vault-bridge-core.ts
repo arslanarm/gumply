@@ -11,6 +11,32 @@ export type VaultRailCommand =
   | "vault.remove"
   | "vault.reorder";
 
+/** Why a rail command was turned away, or null when the sender may act. */
+export type VaultBridgeRejection = "switching" | "refused" | null;
+
+/**
+ * The bridge's answer for an untrusted sender (#dw2damj8). While a vault switch
+ * runs, the page still showing belongs to the vault just closed: its rail
+ * commands say "switching" instead of a refusal, so the rail can show
+ * "Opening…" rather than a silent error.
+ */
+export function vaultBridgeRejection(options: {
+  trusted: boolean;
+  senderFrame: { url: string } | null | undefined;
+  mainFrame: { url: string } | null | undefined;
+  switching: boolean;
+  closedOrigin: string | null | undefined;
+}): VaultBridgeRejection {
+  if (options.trusted) return null;
+  const { senderFrame, mainFrame, closedOrigin } = options;
+  if (!options.switching || !closedOrigin || !senderFrame || !mainFrame || senderFrame !== mainFrame) return "refused";
+  try {
+    return new URL(senderFrame.url).origin === closedOrigin ? "switching" : "refused";
+  } catch {
+    return "refused";
+  }
+}
+
 export type VaultRailArgs =
   | Record<string, never>
   | { path: string }
