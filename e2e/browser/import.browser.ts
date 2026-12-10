@@ -39,7 +39,8 @@ async function exportBytes(page: Page): Promise<Uint8Array> {
 }
 
 async function importZipAndReload(page: Page, bytes: Uint8Array): Promise<void> {
-  await page.getByTestId('settings-button').click(); // ensure the popover is open
+  // The popover may already be open (the export step opened it): don't toggle it shut.
+  if ((await page.getByTestId('import-zip-input').count()) === 0) await page.getByTestId('settings-button').click();
   const navigation = page.waitForNavigation({ waitUntil: 'load', timeout: 180_000 });
   await page.getByTestId('import-zip-input').setInputFiles({ name: 'vault.zip', mimeType: 'application/zip', buffer: Buffer.from(bytes) }, { force: true });
   await navigation;
