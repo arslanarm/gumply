@@ -51,6 +51,7 @@ export interface EngineHostDeps {
   isOpen?: (root: string) => boolean;
   now?: () => Date;
   onState?: (state: HostState) => void;
+  log?: (code: string) => void;
   /** Test seam; defaults to VaultSync. */
   runRound?: (params: LoopParams) => Promise<RoundOutcome>;
   /** Test seam; defaults to startFirstDevice. */
@@ -323,9 +324,9 @@ export class SyncEngineHost {
       return false;
     }
     if (info !== null) return false;
-    await this.deps.keys.deleteVaultKeys(binding.vaultId).catch(() => undefined);
-    await clearPendingForVault(this.deps.syncDir, binding.vaultId).catch(() => undefined);
-    await markTurnedOff(this.deps.syncDir, binding.localFolder, binding.vaultId).catch(() => undefined);
+    await this.deps.keys.deleteVaultKeys(binding.vaultId).catch(() => this.deps.log?.("removed_cleanup_failed"));
+    await clearPendingForVault(this.deps.syncDir, binding.vaultId).catch(() => this.deps.log?.("removed_cleanup_failed"));
+    await markTurnedOff(this.deps.syncDir, binding.localFolder, binding.vaultId).catch(() => this.deps.log?.("removed_cleanup_failed"));
     this.lock(binding.vaultId).stopped = "closed";
     this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "removed", error: "removed" });
     return true;
@@ -334,11 +335,25 @@ export class SyncEngineHost {
   /** H2: this device leaves a shared vault (the server's 2xx is the confirmation). */
   async left(binding: Binding): Promise<void> {
     this.clearWait(binding);
-    await this.deps.keys.deleteVaultKeys(binding.vaultId).catch(() => undefined);
-    await clearPendingForVault(this.deps.syncDir, binding.vaultId).catch(() => undefined);
-    await markTurnedOff(this.deps.syncDir, binding.localFolder, binding.vaultId).catch(() => undefined);
+    await this.deps.keys.deleteVaultKeys(binding.vaultId).catch(() => this.deps.log?.("left_cleanup_failed"));
+    await clearPendingForVault(this.deps.syncDir, binding.vaultId).catch(() => this.deps.log?.("left_cleanup_failed"));
+    await markTurnedOff(this.deps.syncDir, binding.localFolder, binding.vaultId).catch(() => this.deps.log?.("left_cleanup_failed"));
     this.lock(binding.vaultId).stopped = "closed";
     this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "left", error: "left" });
+  }
+
+  /**
+   * H2: one re-check per non-owner binding. Called at start (a retried key
+   * cleanup) and on a 4403 socket close. Unknown roles are skipped.
+   */
+  async recheckShared(): Promise<void> {
+    const { bindings } = await loadBindings(this.deps.syncDir).catch(() => ({ v: 1 as const, bindings: [] }));
+    for (const binding of bindings) {
+      if (binding.accountId !== this.deps.accountId) continue;
+      const known = this.roles.get(binding.vaultId) ?? binding.role;
+      if (known !== "edit" && known !== "read") continue;
+      await this.confirmRemoved(binding);
+    }
   }
 
   /** Stop the host for a vault; waits for the running round (outbox stays). */
@@ -480,6 +495,7 @@ export function createEngineHost(options: {
   isOpen?: (root: string) => boolean;
   now?: () => Date;
   onState?: (state: HostState) => void;
+  log?: (code: string) => void;
 }): SyncEngineHost {
   return new SyncEngineHost({
     syncDir: options.syncDir,

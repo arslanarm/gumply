@@ -509,6 +509,23 @@ describe("W1: engine host", () => {
     expect(states).not.toContain("removed");
   });
 
+  it("H2-recheck recheckShared retries key cleanup for a persisted non-owner", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-h2r-"));
+    try {
+      await saveBindings(dir, [{ ...binding, role: "read" }]);
+      let deleted = 0;
+      const { host: engine } = host({
+        syncDir: dir,
+        keys: { vaultKeysFor: async () => new Map([[1, new Uint8Array(32)]]), setVaultKey: async () => undefined, deleteVaultKeys: async () => { deleted += 1; } },
+        remote: () => ({ getVaultInfo: async () => null }) as never,
+      });
+      await engine.recheckShared();
+      expect(deleted).toBe(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("H2-5 this device stops with left and forgets its keys", async () => {
     let deleted = 0;
     const { host: engine, states } = host({
