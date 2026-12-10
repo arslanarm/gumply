@@ -1,0 +1,191 @@
+/** The desktop vault rail (#5iyfksze): one click between known vaults. */
+import { useEffect, useRef, useState } from "react";
+import { useT } from "../i18n/index.js";
+import { vaultRailBridge, vaultRailCommand, vaultRailInitial, type VaultRailEntry, type VaultRailStatus } from "../lib/vault-rail.js";
+
+const ERROR_KEY: Record<string, string> = {
+  unknown_vault: "vaultRail.errors.unknownVault",
+  refused: "vaultRail.errors.refused",
+  bad_command: "vaultRail.errors.badCommand",
+  vault_rail_unavailable: "vaultRail.errors.unavailable",
+  failed: "vaultRail.errors.failed",
+};
+
+const STATUS_KEY: Record<VaultRailStatus, string> = {
+  synced: "vaultRail.status.synced",
+  syncing: "vaultRail.status.syncing",
+  attention: "vaultRail.status.attention",
+  off: "vaultRail.status.off",
+};
+
+export function VaultRail({ onClose }: { onClose: () => void }) {
+  const t = useT();
+  const [vaults, setVaults] = useState<VaultRailEntry[] | null>(null);
+  const [active, setActive] = useState(0);
+  const [addOpen, setAddOpen] = useState(false);
+  const [menu, setMenu] = useState<{ path: string; x: number; y: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const dragged = useRef<string | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    vaultRailCommand("vault.list").then(
+      (result) => live && setVaults(result.vaults),
+      () => live && setError(t("vaultRail.failed")),
+    );
+    const bridge = vaultRailBridge();
+    const off = bridge?.onChanged((payload) => live && Array.isArray(payload?.vaults) && setVaults(payload.vaults));
+    return () => {
+      live = false;
+      off?.();
+    };
+  }, [t]);
+
+  useEffect(() => {
+    if (!addOpen && !menu) return;
+    const close = () => {
+      setAddOpen(false);
+      setMenu(null);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [addOpen, menu]);
+
+  const run = async (action: Promise<unknown>) => {
+    setError(null);
+    try {
+      await action;
+    } catch (failure) {
+      const code = (failure as { code?: unknown }).code;
+      const key = typeof code === "string" ? ERROR_KEY[code] : undefined;
+      setError(t((key ?? "vaultRail.errors.failed") as never));
+    }
+  };
+
+  const move = (from: string, to: string) => {
+    if (!vaults || from === to) return;
+    const order = vaults.map((vault) => vault.path);
+    const fromAt = order.indexOf(from);
+    const toAt = order.indexOf(to);
+    if (fromAt < 0 || toAt < 0) return;
+    order.splice(toAt, 0, order.splice(fromAt, 1)[0]!);
+    setVaults(vaults.slice().sort((a, b) => order.indexOf(a.path) - order.indexOf(b.path)));
+    void run(vaultRailCommand("vault.reorder", { paths: order }));
+  };
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!vaults?.length) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      const next = (active + step + vaults.length) % vaults.length;
+      setActive(next);
+      listRef.current?.querySelectorAll<HTMLElement>("[data-vault-index]")[next]?.focus();
+    } else if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      const next = event.key === "Home" ? 0 : vaults.length - 1;
+      setActive(next);
+      listRef.current?.querySelectorAll<HTMLElement>("[data-vault-index]")[next]?.focus();
+    }
+  };
+
+  return (
+    <nav className="vault-rail" data-testid="vault-rail" aria-label={t("vaultRail.label")}>
+      <div ref={listRef} className="vault-rail-list" role="listbox" aria-label={t("vaultRail.label")} onKeyDown={onKeyDown}>
+        {(vaults ?? []).map((vault, index) => (
+          <button
+              key={vault.path}
+              type="button"
+              role="option"
+              aria-selected={vault.current}
+              aria-label={`${vault.name} — ${t(STATUS_KEY[vault.status] as never)}`}
+              data-vault-index={index}
+              data-testid="vault-rail-item"
+              data-vault-path={vault.path}
+              className={`vault-rail-item${vault.current ? " is-current" : ""}`}
+              tabIndex={index === active ? 0 : -1}
+              title={vault.name}
+              draggable
+              onFocus={() => setActive(index)}
+              onDragStart={() => {
+                dragged.current = vault.path;
+              }}
+              onDragOver={(event) => event.preventDefault()}
+              onDrop={(event) => {
+                event.preventDefault();
+                if (dragged.current) move(dragged.current, vault.path);
+                dragged.current = null;
+              }}
+              onClick={() => {
+                if (!vault.current) void run(vaultRailCommand("vault.switch", { path: vault.path }));
+              }}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setMenu({ path: vault.path, x: event.clientX, y: event.clientY });
+              }}
+            >
+              <span className="vault-rail-initial" aria-hidden="true">
+                {vaultRailInitial(vault.name)}
+              </span>
+              <span className={`vault-rail-dot is-${vault.status}`} data-testid="vault-rail-status" title={t(STATUS_KEY[vault.status] as never)} />
+            </button>
+        ))}
+      </div>
+      <button
+        type="button"
+        className="vault-rail-add"
+        data-testid="vault-rail-add"
+        aria-label={t("vaultRail.add")}
+        title={t("vaultRail.add")}
+        onClick={(event) => {
+          event.stopPropagation();
+          setAddOpen((value) => !value);
+        }}
+      >
+        +
+      </button>
+      {addOpen ? (
+        <div className="vault-rail-menu" role="menu" onPointerDown={(event) => event.stopPropagation()}>
+          <button type="button" role="menuitem" data-testid="vault-rail-open-dialog" onClick={() => void run(vaultRailCommand("vault.openDialog"))}>
+            {t("vaultRail.open")}
+          </button>
+          <button type="button" role="menuitem" data-testid="vault-rail-create-dialog" onClick={() => void run(vaultRailCommand("vault.createDialog"))}>
+            {t("vaultRail.create")}
+          </button>
+        </div>
+      ) : null}
+      {menu ? (
+        <div className="vault-rail-menu" role="menu" style={{ left: menu.x, top: menu.y }} onPointerDown={(event) => event.stopPropagation()}>
+          <button type="button" role="menuitem" data-testid="vault-rail-show-in-folder" onClick={() => void run(vaultRailCommand("vault.showInFolder", { path: menu.path }))}>
+            {t("vaultRail.showInFolder")}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="vault-rail-remove"
+            disabled={vaults?.find((vault) => vault.path === menu.path)?.current === true}
+            onClick={() => void run(vaultRailCommand("vault.remove", { path: menu.path }))}
+          >
+            {t("vaultRail.remove")}
+          </button>
+        </div>
+      ) : null}
+      <button type="button" className="vault-rail-hide" data-testid="vault-rail-hide" aria-label={t("vaultRail.hide")} title={t("vaultRail.hide")} onClick={onClose}>
+        ‹
+      </button>
+      {error ? (
+        <span className="vault-rail-error" role="alert" data-testid="vault-rail-error">
+          {error}
+        </span>
+      ) : null}
+    </nav>
+  );
+}

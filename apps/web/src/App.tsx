@@ -126,6 +126,8 @@ import { DeviceLinkDialog } from "./components/DeviceLinkDialog.js";
 import { SyncBrake } from "./components/SyncBrake.js";
 import { SyncStatus } from "./components/SyncStatus.js";
 import { SyncToasts } from "./components/SyncToasts.js";
+import { VaultRail } from "./components/VaultRail.js";
+import { vaultRailBridge, vaultRailCommand, type VaultRailEntry } from "./lib/vault-rail.js";
 import { syncBridge } from "./lib/sync-bridge.js";
 import { NotionImportDialog } from "./components/NotionImportDialog.js";
 
@@ -365,6 +367,34 @@ export function App() {
   >(null);
   // The desktop app offers "Show in file manager" (GET /api/health, v1.9).
   const [desktop, setDesktop] = useState(false);
+  // #5iyfksze: the desktop vault rail's open state survives a relaunch.
+  const [vaultRailOpen, setVaultRailOpen] = useState(() => {
+    try {
+      return localStorage.getItem("gumply:vault-rail") !== "closed";
+    } catch {
+      return true;
+    }
+  });
+  const vaultRailVisible = desktop && Boolean(vaultRailBridge()) && vaultRailOpen;
+  /** #5iyfksze: known vaults for the palette's "Switch to vault: <name>" rows. */
+  const [paletteVaults, setPaletteVaults] = useState<VaultRailEntry[]>([]);
+  useEffect(() => {
+    if (!desktop) return;
+    const bridge = vaultRailBridge();
+    if (!bridge) return;
+    let live = true;
+    vaultRailCommand("vault.list").then(
+      (result) => live && setPaletteVaults(result.vaults),
+      () => undefined,
+    );
+    const off = bridge.onChanged((payload) => {
+      if (live && Array.isArray(payload?.vaults)) setPaletteVaults(payload.vaults);
+    });
+    return () => {
+      live = false;
+      off?.();
+    };
+  }, [desktop]);
   // spec/auto-update: the desktop app's update state (null in the browser).
   const [updates, setUpdates] = useDesktopUpdates(desktop);
   // C3 (dev flag): first-device setup and Settings → Devices.
@@ -630,6 +660,14 @@ export function App() {
       // storage unavailable: keep the in-memory state
     }
   }, [sidebarOpen]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("gumply:vault-rail", vaultRailOpen ? "open" : "closed");
+    } catch {
+      // storage unavailable: keep the in-memory state
+    }
+  }, [vaultRailOpen]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -2985,6 +3023,7 @@ export function App() {
       window.dispatchEvent(new Event(SHOW_TAGS_EVENT));
     },
     "view.sidebar": () => setSidebarOpen((open) => !open),
+    "view.vault-rail": () => setVaultRailOpen((open) => !open),
     "settings.theme-system": () => chooseTheme("system"),
     "settings.theme-light": () => chooseTheme("light"),
     "settings.theme-dark": () => chooseTheme("dark"),
@@ -3009,6 +3048,10 @@ export function App() {
   };
   /** Run a command by id: a registry id, a desktop menu's older id, or a family member. */
   const runCommand = (id: string) => {
+    if (id.startsWith("vault.switch:")) {
+      void vaultRailCommand("vault.switch", { path: id.slice("vault.switch:".length) }).catch(() => undefined);
+      return;
+    }
     const known = isStaticCommandId(id) ? id : LEGACY_DESKTOP_IDS[id];
     if (known) {
       commandHandlers[known]();
@@ -3025,6 +3068,7 @@ export function App() {
         insert: SLASH_ITEMS.map((item) => ({ key: item.key, label: item.title, keywords: item.keywords })),
         turnInto: TURN_INTO.map((item) => ({ key: item.kind, label: item.label })),
         boardTools: BOARD_TOOLS.map((item) => ({ key: item.tool, label: t(`board.tools.${item.tool}`) })),
+        vaults: paletteVaults.map((vault) => ({ path: vault.path, name: vault.name })),
       })
     : [];
 
@@ -3041,7 +3085,7 @@ export function App() {
         : t("sidebar.show");
 
   return (
-    <div className={`app${sidebarOpen ? "" : " sidebar-collapsed"}`}>
+    <div className={`app${sidebarOpen ? "" : " sidebar-collapsed"}${vaultRailVisible ? " has-vault-rail" : ""}`}>
       <header className="topbar">
         <button
           type="button"
@@ -3126,6 +3170,7 @@ export function App() {
       <div
         className={`layout${!graphOpen && showingPage && rightPanel ? " layout-with-panel" : ""}`}
       >
+        {vaultRailVisible ? <VaultRail onClose={() => setVaultRailOpen(false)} /> : null}
         <Sidebar
           footer={<><UpdateNotice state={updates} hidden={hiddenUpdate} onHide={setHiddenUpdate} /><SyncStatus onOpen={() => { setSyncOpen(true); refreshSync(); }} /></>}
           onCreateBoard={closingSidebar((parentId: PageId | null) => setGalleryParent({ parentId }))}

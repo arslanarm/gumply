@@ -72,10 +72,10 @@ await build({
   banner: { js: "import { createRequire as __gumplyRequire } from 'node:module'; const require = __gumplyRequire(import.meta.url);" },
   logLevel: "warning",
 });
-// Dev-only sync bridge preload (C5/C3). Context-isolated and sandboxed.
+// The window bridges: the vault rail, and the sync dev bridge (C5/C3). Context-isolated and sandboxed.
 await build({
-  entryPoints: [join(desktop, "src/preload-sync.ts")],
-  outfile: join(dist, "preload-sync.cjs"),
+  entryPoints: [join(desktop, "src/preload-desktop.ts")],
+  outfile: join(dist, "preload-desktop.cjs"),
   bundle: true,
   platform: "node",
   format: "cjs",
@@ -84,4 +84,4 @@ await build({
   logLevel: "warning",
 });
 cpSync(join(repo, "apps/web/dist"), join(dist, "web"), { recursive: true });
-console.log("[desktop] built dist/main.mjs, dist/preload-sync.cjs and dist/web");
+console.log("[desktop] built dist/main.mjs, dist/preload-desktop.cjs and dist/web");
