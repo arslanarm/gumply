@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import QRCode from "qrcode";
 import {
+  isAccountSyncState,
   syncBridge,
   syncCommand,
   type SyncDevice,
@@ -37,8 +38,8 @@ export function useDesktopSync(desktop: boolean): [SyncState | null, (state: Syn
     if (!bridge) return;
     let live = true;
     const off = bridge.onState((next) => {
-      // Link states are consumed by the device-link screen, not this dialog.
-      if (live && next && typeof next === "object" && next.kind !== "link" && next.kind !== "vault") setState(next as SyncState);
+      // Link/vault/invite events share the channel; only account state is ours.
+      if (live && isAccountSyncState(next)) setState(next);
     });
     syncCommand<SyncState>("sync.state").then(
       (next) => {

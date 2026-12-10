@@ -29,6 +29,7 @@ export function SyncVaultSetup({ focusVaultId }: { focusVaultId?: string | null 
   const [recent, setRecent] = useState<StoredNote[]>([]);
   const [showTooLarge, setShowTooLarge] = useState(false);
   const [finishing, setFinishing] = useState(false);
+  const [finishTimedOut, setFinishTimedOut] = useState(false);
   const desktop = isDesktopApp();
   const confirming = useRef(false);
   const selectedVault = useRef<string | null>(null);
@@ -122,6 +123,8 @@ export function SyncVaultSetup({ focusVaultId }: { focusVaultId?: string | null 
     if (!focusVaultId) return;
     setChoice("link");
     setFinishing(false);
+    setFinishTimedOut(false);
+    let cancelled = false;
     void (async () => {
       try {
         const list = await flow.current.list();
@@ -133,17 +136,21 @@ export function SyncVaultSetup({ focusVaultId }: { focusVaultId?: string | null 
         // The server accepted, but the list can lag a moment: say what is
         // happening and poll instead of leaving an empty chooser.
         setFinishing(true);
-        const found = await waitForVault(() => flow.current.list(), focusVaultId);
+        const found = await waitForVault(() => flow.current.list(), focusVaultId, { shouldStop: () => cancelled });
+        if (cancelled) return;
         if (found) {
           setVaults(await flow.current.list().catch(() => list));
           await openPreview(focusVaultId);
+        } else {
+          setFinishTimedOut(true);
         }
       } catch (failure) {
         fail(failure);
       } finally {
-        setFinishing(false);
+        if (!cancelled) setFinishing(false);
       }
     })();
+    return () => { cancelled = true; };
   }, [focusVaultId]);
 
   const confirm = async () => {
@@ -198,6 +205,7 @@ export function SyncVaultSetup({ focusVaultId }: { focusVaultId?: string | null 
       {error ? <p className="mcp-error" role="alert" data-testid="sync-vault-error">{error}</p> : null}
       {(pending || vaultState === "pending" || vaultState === "syncing") ? <p className="mcp-note" data-testid="sync-vault-progress">{progress ? t("settings.sync.vault.progress", { done: progress.done, total: progress.total }) : t("settings.sync.vault.uploading")}</p> : null}
       {finishing ? <p className="mcp-note" data-testid="sync-vault-finishing">{t("settings.sync.share.finishing")}</p> : null}
+      {finishTimedOut ? <p className="mcp-note" data-testid="sync-vault-finish-timeout">{t("settings.sync.share.stillFinishing")}</p> : null}
       {!detection ? (
         <button type="button" className="button-primary" data-testid="sync-vault-start" onClick={() => void detect()}>
           {t("settings.sync.vault.syncThisVault")}

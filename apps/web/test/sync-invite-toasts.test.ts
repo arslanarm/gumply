@@ -41,3 +41,15 @@ describe("U8 nit a: vault off clears the share vault id", () => {
     expect(vaultIdAfter(null, "v1")).toBe("v1");
   });
 });
+
+import { isAccountSyncState } from "../src/lib/sync-bridge.js";
+
+describe("U8: invite toasts are not dialog state", () => {
+  it("accepts only account/phase events", () => {
+    expect(isAccountSyncState({ phase: "ready", accountId: "a" })).toBe(true);
+    expect(isAccountSyncState({ kind: "invite", inviteId: "i" })).toBe(false);
+    expect(isAccountSyncState({ kind: "vault", state: "off" })).toBe(false);
+    expect(isAccountSyncState({ kind: "link", step: "started" })).toBe(false);
+    expect(isAccountSyncState(null)).toBe(false);
+  });
+});

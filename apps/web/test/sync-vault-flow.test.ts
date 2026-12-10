@@ -62,6 +62,13 @@ describe("U8 nit b: wait for the accepted vault", () => {
     expect(calls).toBe(3);
   });
 
+  it("stops when the dialog closes", async () => {
+    let calls = 0;
+    const vault = await waitForVault(async () => { calls += 1; return []; }, "v", { sleep: async () => undefined, shouldStop: () => calls >= 2 });
+    expect(vault).toBeNull();
+    expect(calls).toBe(2);
+  });
+
   it("gives up at the deadline", async () => {
     let calls = 0;
     const vault = await waitForVault(async () => { calls += 1; return []; }, "v", { timeoutMs: 0, sleep: async () => undefined });

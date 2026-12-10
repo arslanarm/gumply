@@ -1300,6 +1300,7 @@
             "mismatchAccept": "The code changed; don't accept. Compare again.",
             "declineWhy": "If the words differ, someone may be intercepting; don't accept.",
             "finishing": "The invite was accepted; finishing the secure setup in the background.",
+            "stillFinishing": "Still finishing in the background — try again shortly.",
             "someone": "Someone",
             "inviteGone": "That invitation is no longer available.",
             "alreadyMember": "That account is already a member.",
