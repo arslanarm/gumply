@@ -10,6 +10,7 @@ import type { Binding } from "./engine/onboarding.js";
 import { loadBindings, previewLink, saveBindings, startFirstDevice, type FirstDeviceParams, type FirstDeviceResult, type LinkParams } from "./engine/onboarding.js";
 import { detectFolderSync } from "./engine/folder-sync.js";
 import { clearTurnedOff, markTurnedOff, turnedOffVault } from "./turned-off.js";
+import { clearPendingForVault } from "./share.js";
 import { VaultSync, type LoopParams, type RoundOutcome } from "./engine/loop.js";
 import { loadIndex } from "./engine/local-index.js";
 import { createHttpRemote, type Remote } from "./engine/remote.js";
@@ -19,7 +20,7 @@ import type { CommitPlaintext } from "./engine/types.js";
 import type { SyncKeysStore } from "./keys-store.js";
 import type { VaultStore } from "../../../server/src/vault-store.js";
 
-export type HostStateName = "off" | "pending" | "syncing" | "idle" | "paused" | "brake" | "offline" | "error";
+export type HostStateName = "off" | "pending" | "syncing" | "idle" | "paused" | "brake" | "offline" | "error" | "removed" | "left";
 
 export interface HostState {
   bindingId: string;
@@ -39,7 +40,7 @@ export interface HostState {
 
 export interface EngineHostDeps {
   syncDir: string;
-  keys: Pick<SyncKeysStore, "vaultKeysFor" | "setVaultKey">;
+  keys: Pick<SyncKeysStore, "vaultKeysFor" | "setVaultKey" | "deleteVaultKeys">;
   remote: () => Remote;
   storeFor: (root: string) => Promise<VaultStore> | VaultStore;
   author: CommitPlaintext["author"];
@@ -67,6 +68,8 @@ interface Lock {
 export class SyncEngineHost {
   private readonly locks = new Map<string, Lock>();
   private readonly states = new Map<string, HostState>();
+  /** Last known role per vault (H2 removal only applies to non-owners). */
+  private readonly roles = new Map<string, "owner" | "edit" | "read">();
   /** §8.1 rule 4: one retry timer per binding, for any round that waits. */
   private readonly waits = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -163,6 +166,7 @@ export class SyncEngineHost {
       keysByEpoch.set(epoch, key);
     }
     const root = binding.localFolder;
+    this.roles.set(binding.vaultId, info?.role ?? "read");
     return {
       root,
       bindingDir: join(this.deps.syncDir, binding.bindingId),
@@ -231,6 +235,7 @@ export class SyncEngineHost {
       if (status === 401) this.lock(binding.vaultId).stopped = "signed_out";
       else if (deviceRemoved) this.lock(binding.vaultId).stopped = "closed";
       else if (status === 403) this.lock(binding.vaultId).stopped = "refused";
+      else if (status === 404 && code === "vault_not_found") await this.confirmRemoved(binding);
       return undefined;
     }
   }
@@ -293,6 +298,38 @@ export class SyncEngineHost {
     await rm(join(this.deps.syncDir, binding.bindingId), { recursive: true, force: true });
     await markTurnedOff(this.deps.syncDir, binding.localFolder, binding.vaultId);
     this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "off" });
+  }
+
+  /** H2: a 404 is only suspicious; a fresh getVaultInfo 404 confirms removal. */
+  private async confirmRemoved(binding: Binding): Promise<boolean> {
+    if (this.roles.get(binding.vaultId) === "owner") return false;
+    const remote = this.deps.remote();
+    if (!remote.getVaultInfo) return false;
+    let info: { id: string } | null | undefined;
+    try {
+      info = await remote.getVaultInfo(binding.vaultId);
+    } catch (error) {
+      // A network error, timeout, 5xx, 401/403 or expired session never confirms.
+      void error;
+      return false;
+    }
+    if (info !== null) return false;
+    await this.deps.keys.deleteVaultKeys(binding.vaultId).catch(() => undefined);
+    await clearPendingForVault(this.deps.syncDir, binding.vaultId).catch(() => undefined);
+    await markTurnedOff(this.deps.syncDir, binding.localFolder, binding.vaultId).catch(() => undefined);
+    this.lock(binding.vaultId).stopped = "closed";
+    this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "removed", error: "removed" });
+    return true;
+  }
+
+  /** H2: this device leaves a shared vault (the server's 2xx is the confirmation). */
+  async left(binding: Binding): Promise<void> {
+    this.clearWait(binding);
+    await this.deps.keys.deleteVaultKeys(binding.vaultId).catch(() => undefined);
+    await clearPendingForVault(this.deps.syncDir, binding.vaultId).catch(() => undefined);
+    await markTurnedOff(this.deps.syncDir, binding.localFolder, binding.vaultId).catch(() => undefined);
+    this.lock(binding.vaultId).stopped = "closed";
+    this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "left", error: "left" });
   }
 
   /** Stop the host for a vault; waits for the running round (outbox stays). */
