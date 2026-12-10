@@ -3,9 +3,10 @@
  *
  * The desktop client (apps/desktop/src/sync-auth.ts) uses a loopback listener;
  * here the browser leaves the page for the issuer and comes back to
- * `/auth/callback`. The transient PKCE state lives in **sessionStorage**; the
- * session (refresh token included) lives in an IndexedDB store, or only in
- * memory in "shared computer" mode. Nothing is kept in localStorage.
+ * `/auth/callback`. The transient PKCE state lives in **sessionStorage**; only
+ * the refresh token and identity are persisted (IndexedDB, or memory-only in
+ * "shared computer" mode). **The access token stays in memory.** Nothing is
+ * kept in localStorage.
  */
 import { createRemoteJWKSet, jwtVerify } from "jose";
 
@@ -16,20 +17,25 @@ export class BrowserAuthError extends Error {
   }
 }
 
-export interface BrowserSession {
+/** What the store persists: no access token, no expiry. */
+export interface PersistedSession {
   issuer: string;
   clientId: string;
   accountId: string;
-  accessToken: string;
   refreshToken?: string;
   idToken?: string;
+}
+
+/** What the app sees while the tab is open. */
+export interface BrowserSession extends PersistedSession {
+  accessToken: string;
   /** Unix ms after which the access token should be refreshed. */
   expiresAt: number;
 }
 
 export interface BrowserTokenStore {
-  load(): Promise<BrowserSession | null>;
-  save(session: BrowserSession): Promise<void>;
+  load(): Promise<PersistedSession | null>;
+  save(session: PersistedSession): Promise<void>;
   clear(): Promise<void>;
 }
 
@@ -50,6 +56,11 @@ export interface BrowserAuthOptions {
   scopes?: readonly string[];
   resource?: string;
   store: BrowserTokenStore;
+  /**
+   * "Shared computer": no `offline_access`, no refresh token kept anywhere,
+   * and the store should be the memory one.
+   */
+  sharedComputer?: boolean;
   fetch?: FetchLike;
   now?: () => number;
   /** PKCE/state/nonce for the round trip; defaults to sessionStorage. */
@@ -65,6 +76,8 @@ export interface Pkce {
 
 const encoder = new TextEncoder();
 const TRANSIENT_KEY = "gumply:oidc-attempt";
+const DEFAULT_SCOPES = ["openid", "offline_access"] as const;
+const KNOWN_CALLBACK_ERRORS = new Set(["access_denied", "login_required", "consent_required", "interaction_required"]);
 
 export function base64Url(bytes: Uint8Array): string {
   let binary = "";
@@ -113,6 +126,11 @@ export function buildAuthorizeUrl(authorizationEndpoint: string, params: Authori
   return url.toString();
 }
 
+function persisted(session: BrowserSession): PersistedSession {
+  const { accessToken: _accessToken, expiresAt: _expiresAt, ...rest } = session;
+  return rest;
+}
+
 async function postForm(fetchImpl: FetchLike, url: string, form: Record<string, string>): Promise<{ status: number; body: Record<string, unknown> }> {
   const response = await fetchImpl(url, {
     method: "POST",
@@ -149,6 +167,12 @@ interface Attempt {
   redirectUri: string;
 }
 
+async function withRefreshLock<T>(run: () => Promise<T>): Promise<T> {
+  const locks = (typeof navigator === "undefined" ? undefined : (navigator as unknown as { locks?: LockManager }).locks);
+  if (!locks?.request) return run();
+  return locks.request("gumply:oidc-refresh", run) as Promise<T>;
+}
+
 export class BrowserAuth {
   private discoveryCache: Discovery | null = null;
   private readonly fetchImpl: FetchLike;
@@ -156,18 +180,22 @@ export class BrowserAuth {
   private readonly scopes: readonly string[];
   private readonly transient: Storage | null;
   private readonly navigate: (url: string) => void;
+  /** The access token lives only here (never in the store). */
+  private live: BrowserSession | null = null;
 
   constructor(private readonly options: BrowserAuthOptions) {
     this.fetchImpl = options.fetch ?? fetch;
     this.now = options.now ?? Date.now;
-    this.scopes = options.scopes ?? ["openid", "offline_access"];
     this.transient = options.transient ?? (typeof sessionStorage === "undefined" ? null : sessionStorage);
     this.navigate = options.navigate ?? ((url) => window.location.assign(url));
+    const scopes = options.scopes ?? DEFAULT_SCOPES;
+    this.scopes = options.sharedComputer ? scopes.filter((scope) => scope !== "offline_access") : scopes;
   }
 
   async discover(): Promise<Discovery> {
     if (this.discoveryCache) return this.discoveryCache;
-    const url = `${this.options.issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`;
+    const expected = this.options.issuer.replace(/\/+$/, "");
+    const url = `${expected}/.well-known/openid-configuration`;
     const response = await this.fetchImpl(url, { headers: { accept: "application/json" } });
     if (!response.ok) throw new BrowserAuthError("discovery_failed");
     const body = (await response.json()) as Record<string, unknown>;
@@ -176,8 +204,11 @@ export class BrowserAuth {
       if (typeof value !== "string" || value.length === 0) throw new BrowserAuthError("discovery_failed");
       return value;
     };
+    const issuer = required("issuer");
+    // OIDC Discovery §4.3: the document's issuer must match exactly.
+    if (issuer.replace(/\/+$/, "") !== expected) throw new BrowserAuthError("issuer_mismatch");
     this.discoveryCache = {
-      issuer: required("issuer"),
+      issuer,
       authorizationEndpoint: required("authorization_endpoint"),
       tokenEndpoint: required("token_endpoint"),
       jwksUri: required("jwks_uri"),
@@ -185,7 +216,6 @@ export class BrowserAuth {
     return this.discoveryCache;
   }
 
-  /** Start the redirect flow; the page leaves for the issuer. */
   async signIn(): Promise<void> {
     const discovery = await this.discover();
     const pkce = await createPkce();
@@ -220,11 +250,14 @@ export class BrowserAuth {
     }
   }
 
-  /** Finish the redirect: exchange the code and verify the id_token. */
   async handleCallback(search: string): Promise<BrowserSession> {
-    const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
-    if (params.get("error")) throw new BrowserAuthError(params.get("error") ?? "sign_in_failed");
     const attempt = this.takeAttempt();
+    const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+    const error = params.get("error");
+    if (error) {
+      // Never surface an issuer-supplied string as a code.
+      throw new BrowserAuthError(KNOWN_CALLBACK_ERRORS.has(error) ? error : "sign_in_failed");
+    }
     if ((params.get("state") ?? "") !== attempt.state) throw new BrowserAuthError("state_mismatch");
     const code = params.get("code");
     if (!code) throw new BrowserAuthError("no_code");
@@ -245,10 +278,12 @@ export class BrowserAuth {
       accountId: subject,
       accessToken: tokens.accessToken,
       expiresAt: this.now() + tokens.expiresIn * 1000,
-      ...(tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
+      // Shared computer: keep no refresh token, even if the issuer sent one.
+      ...(!this.options.sharedComputer && tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
       ...(tokens.idToken ? { idToken: tokens.idToken } : {}),
     };
-    await this.options.store.save(session);
+    this.live = session;
+    await this.options.store.save(persisted(session));
     return session;
   }
 
@@ -270,43 +305,53 @@ export class BrowserAuth {
     }
   }
 
-  /** The stored session, refreshed if the access token is (nearly) expired. */
+  /** The live session, refreshed if the access token is (nearly) expired. */
   async current(): Promise<BrowserSession | null> {
-    const session = await this.options.store.load();
-    if (!session) return null;
-    if (session.expiresAt - this.now() > 30_000) return session;
-    if (!session.refreshToken) return session; // cannot refresh; caller decides
-    return this.refresh(session);
+    if (this.live && this.live.expiresAt - this.now() > 30_000) return { ...this.live };
+    const stored = await this.options.store.load();
+    if (!stored) return null;
+    if (!stored.refreshToken) return null; // cannot get a new access token
+    return this.refresh();
   }
 
-  async refresh(session?: BrowserSession): Promise<BrowserSession> {
-    const current = session ?? (await this.options.store.load());
-    if (!current?.refreshToken) throw new BrowserAuthError("needs_signin");
-    const discovery = await this.discover();
-    const { status, body } = await postForm(this.fetchImpl, discovery.tokenEndpoint, {
-      grant_type: "refresh_token",
-      refresh_token: current.refreshToken,
-      client_id: this.options.clientId,
+  async refresh(): Promise<BrowserSession> {
+    return withRefreshLock(async () => {
+      // Re-read inside the lock: another tab may have rotated the token already.
+      const stored = await this.options.store.load();
+      if (!stored?.refreshToken) throw new BrowserAuthError("needs_signin");
+      const discovery = await this.discover();
+      const { status, body } = await postForm(this.fetchImpl, discovery.tokenEndpoint, {
+        grant_type: "refresh_token",
+        refresh_token: stored.refreshToken,
+        client_id: this.options.clientId,
+      });
+      if (status !== 200) {
+        const code = typeof body.error === "string" ? body.error : "";
+        // Only a definitively invalid grant ends the session; a 5xx/429 is transient.
+        if (status === 400 && code === "invalid_grant") {
+          await this.options.store.clear();
+          this.live = null;
+          throw new BrowserAuthError("refresh_failed");
+        }
+        throw new BrowserAuthError("refresh_transient");
+      }
+      const tokens = readTokens(body, false);
+      // A refreshed id_token is not verified here, so it is not stored.
+      const next: BrowserSession = {
+        ...stored,
+        accessToken: tokens.accessToken,
+        expiresAt: this.now() + tokens.expiresIn * 1000,
+        ...(!this.options.sharedComputer && tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
+      };
+      this.live = next;
+      await this.options.store.save(persisted(next));
+      return next;
     });
-    if (status !== 200) {
-      await this.options.store.clear();
-      throw new BrowserAuthError("refresh_failed");
-    }
-    const tokens = readTokens(body, false);
-    const next: BrowserSession = {
-      ...current,
-      accessToken: tokens.accessToken,
-      expiresAt: this.now() + tokens.expiresIn * 1000,
-      // Rotation: use the new refresh token when the issuer returns one.
-      ...(tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
-      ...(tokens.idToken ? { idToken: tokens.idToken } : {}),
-    };
-    await this.options.store.save(next);
-    return next;
   }
 
   async signOut(): Promise<void> {
     this.transient?.removeItem(TRANSIENT_KEY);
+    this.live = null;
     await this.options.store.clear();
   }
 }

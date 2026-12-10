@@ -1,14 +1,15 @@
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BrowserAuth,
   buildAuthorizeUrl,
   codeChallengeS256,
   type BrowserSession,
+  type PersistedSession,
 } from "../src/lib/browser-auth.js";
-import { createMemoryTokenStore } from "../src/lib/browser-token-store.js";
+import { createIndexedDbTokenStore, createMemoryTokenStore } from "../src/lib/browser-token-store.js";
 
-/** B8 step 1: PKCE, the redirect callback, tokens and refresh, without localStorage. */
+/** B8 step 1: PKCE, redirect callback, refresh, and what the stores hold. */
 
 class MemoryStorage implements Storage {
   private readonly map = new Map<string, string>();
@@ -33,9 +34,31 @@ class MemoryStorage implements Storage {
 }
 
 const ISSUER = "https://auth.test";
+const CLIENT = "client";
 
-async function issuerFetch(state: { nonce?: string; tokens: { access?: string; refresh?: string; idToken?: string } }) {
-  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+async function makeIssuer() {
+  const { privateKey, publicKey } = await generateKeyPair("RS256");
+  const jwk = await exportJWK(publicKey);
+  const state = {
+    idTokenNonce: null as string | null,
+    idTokenIssuer: ISSUER,
+    idTokenAudience: CLIENT,
+    useWrongKey: false,
+    usedRefresh: new Set<string>(),
+    tokenCalls: 0,
+  };
+  const signIdToken = async (nonce: string, wrongKey = false) => {
+    const signer = wrongKey ? (await generateKeyPair("RS256")).privateKey : privateKey;
+    return new SignJWT({ nonce })
+      .setProtectedHeader({ alg: "RS256" })
+      .setIssuer(state.idTokenIssuer)
+      .setAudience(state.idTokenAudience)
+      .setSubject("user-1")
+      .setIssuedAt()
+      .setExpirationTime("1h")
+      .sign(signer);
+  };
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith("/.well-known/openid-configuration")) {
       return new Response(
@@ -45,145 +68,229 @@ async function issuerFetch(state: { nonce?: string; tokens: { access?: string; r
           token_endpoint: `${ISSUER}/token`,
           jwks_uri: `${ISSUER}/jwks`,
         }),
-        { status: 200, headers: { "content-type": "application/json" } },
+        { status: 200 },
       );
     }
-    if (url.endsWith("/token")) {
-      const body = new URLSearchParams(String(init?.body ?? ""));
-      if (body.get("grant_type") === "refresh_token") {
-        return new Response(JSON.stringify({ access_token: "access-2", token_type: "Bearer", expires_in: 3600, refresh_token: "refresh-2" }), { status: 200 });
+    if (url === `${ISSUER}/jwks`) return new Response(JSON.stringify({ keys: [jwk] }), { status: 200 });
+    if (url === `${ISSUER}/token`) {
+      state.tokenCalls += 1;
+      const form = new URLSearchParams(String(init?.body ?? ""));
+      if (form.get("grant_type") === "refresh_token") {
+        const refresh = form.get("refresh_token") ?? "";
+        if (state.usedRefresh.has(refresh)) return new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 });
+        state.usedRefresh.add(refresh);
+        const next = `refresh-${state.tokenCalls}`;
+        return new Response(
+          JSON.stringify({ access_token: `access-${state.tokenCalls}`, token_type: "Bearer", expires_in: 3600, refresh_token: next }),
+          { status: 200 },
+        );
       }
+      const idToken = state.idTokenNonce === null ? null : await signIdToken(state.idTokenNonce, state.useWrongKey);
       return new Response(
-        JSON.stringify({
-          access_token: "access-1",
-          token_type: "Bearer",
-          expires_in: 3600,
-          refresh_token: "refresh-1",
-          id_token: state.tokens.idToken,
-        }),
+        JSON.stringify({ access_token: "access-1", token_type: "Bearer", expires_in: 3600, refresh_token: "refresh-0", ...(idToken ? { id_token: idToken } : {}) }),
         { status: 200 },
       );
     }
     throw new Error(`unexpected fetch ${url}`);
   });
+  vi.stubGlobal("fetch", fetchImpl as unknown as typeof fetch);
+  return { fetchImpl: fetchImpl as unknown as typeof fetch, state, signIdToken };
 }
+
+interface FlowOptions {
+  sharedComputer?: boolean;
+  wrongNonce?: boolean;
+  wrongAudience?: boolean;
+  wrongIssuer?: boolean;
+  wrongKey?: boolean;
+}
+
+async function runFlow(options: FlowOptions = {}) {
+  const issuer = await makeIssuer();
+  issuer.state.idTokenAudience = options.wrongAudience ? "other-client" : CLIENT;
+  issuer.state.idTokenIssuer = options.wrongIssuer ? "https://evil.test" : ISSUER;
+  issuer.state.useWrongKey = options.wrongKey === true;
+  const store = options.sharedComputer ? createMemoryTokenStore() : createMemoryTokenStore();
+  const transient = new MemoryStorage();
+  let authorizeUrl = "";
+  const auth = new BrowserAuth({
+    issuer: ISSUER,
+    clientId: CLIENT,
+    redirectUri: "https://app.test/auth/callback",
+    store,
+    transient,
+    sharedComputer: options.sharedComputer,
+    fetch: issuer.fetchImpl,
+    navigate: (url) => {
+      authorizeUrl = url;
+    },
+  });
+  await auth.signIn();
+  const parsed = new URL(authorizeUrl);
+  issuer.state.idTokenNonce = options.wrongNonce ? "wrong" : parsed.searchParams.get("nonce")!;
+  const state = parsed.searchParams.get("state")!;
+  const session = await auth.handleCallback(`?code=abc&state=${state}`);
+  return { auth, store, session, authorizeUrl, issuer, transient };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("B8: browser PKCE", () => {
   it("matches RFC 7636's S256 test vector", async () => {
     expect(await codeChallengeS256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")).toBe("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
   });
 
-  it("builds an authorize URL with S256, state and nonce", () => {
-    const url = new URL(
-      buildAuthorizeUrl("https://auth.test/authorize", {
-        clientId: "client",
-        redirectUri: "https://app.test/auth/callback",
-        scopes: ["openid", "offline_access"],
-        state: "state",
-        nonce: "nonce",
-        codeChallenge: "challenge",
-      }),
-    );
-    expect(url.searchParams.get("response_type")).toBe("code");
-    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
-    expect(url.searchParams.get("code_challenge")).toBe("challenge");
-    expect(url.searchParams.get("state")).toBe("state");
-    expect(url.searchParams.get("nonce")).toBe("nonce");
-    expect(url.searchParams.get("prompt")).toBe("consent");
+  it("builds an authorize URL; shared mode asks for no offline_access", () => {
+    const base = {
+      clientId: CLIENT,
+      redirectUri: "https://app.test/auth/callback",
+      state: "state",
+      nonce: "nonce",
+      codeChallenge: "challenge",
+    };
+    const normal = new URL(buildAuthorizeUrl(`${ISSUER}/authorize`, { ...base, scopes: ["openid", "offline_access"] }));
+    expect(normal.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(normal.searchParams.get("scope")).toContain("offline_access");
+    expect(normal.searchParams.get("prompt")).toBe("consent");
+    const shared = new URL(buildAuthorizeUrl(`${ISSUER}/authorize`, { ...base, scopes: ["openid"] }));
+    expect(shared.searchParams.get("scope")).not.toContain("offline_access");
+    expect(shared.searchParams.get("prompt")).toBeNull();
   });
 });
 
 describe("B8: the redirect callback", () => {
-  it("exchanges the code, verifies the id_token nonce and stores the session", async () => {
-    const { privateKey, publicKey } = await generateKeyPair("RS256");
-    const jwk = await exportJWK(publicKey);
-    const fetchState: { tokens: { idToken?: string } } = { tokens: {} };
-    const fetchImpl = await issuerFetch(fetchState);
-    // jose's JWKS fetch goes through global fetch.
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        if (String(input) === `${ISSUER}/jwks`) return new Response(JSON.stringify({ keys: [jwk] }), { status: 200 });
-        return fetchImpl(input, init);
-      }),
-    );
-
-    let authorizeUrl = "";
-    const store = createMemoryTokenStore();
-    const transient = new MemoryStorage();
-    const auth = new BrowserAuth({
-      issuer: ISSUER,
-      clientId: "client",
-      redirectUri: "https://app.test/auth/callback",
-      store,
-      transient,
-      fetch: fetchImpl as unknown as typeof fetch,
-      navigate: (url) => {
-        authorizeUrl = url;
-      },
-    });
-    await auth.signIn();
-    const parsed = new URL(authorizeUrl);
-    const nonce = parsed.searchParams.get("nonce")!;
-    const state = parsed.searchParams.get("state")!;
-    fetchState.tokens.idToken = await new SignJWT({ nonce })
-      .setProtectedHeader({ alg: "RS256" })
-      .setIssuer(ISSUER)
-      .setAudience("client")
-      .setSubject("user-1")
-      .setIssuedAt()
-      .setExpirationTime("1h")
-      .sign(privateKey);
-
-    const session = await auth.handleCallback(`?code=abc&state=${state}`);
-    expect(session).toMatchObject({ accountId: "user-1", accessToken: "access-1", refreshToken: "refresh-1" });
-    expect(await store.load()).toMatchObject({ accountId: "user-1" });
+  it("stores only identity + refresh token; the access token stays in memory", async () => {
+    const { session, store, transient } = await runFlow();
+    expect(session).toMatchObject({ accountId: "user-1", accessToken: "access-1", refreshToken: "refresh-0" });
+    const persisted = (await store.load()) as PersistedSession & { accessToken?: unknown; expiresAt?: unknown };
+    expect(persisted).toMatchObject({ accountId: "user-1", refreshToken: "refresh-0" });
+    expect(persisted.accessToken).toBeUndefined();
+    expect(persisted.expiresAt).toBeUndefined();
     expect(transient.getItem("gumply:oidc-attempt")).toBeNull();
-    vi.unstubAllGlobals();
   });
 
-  it("rejects a state mismatch", async () => {
+  it("shared computer keeps no refresh token anywhere", async () => {
+    const { session, store, authorizeUrl } = await runFlow({ sharedComputer: true });
+    expect(new URL(authorizeUrl).searchParams.get("scope")).not.toContain("offline_access");
+    expect((session as BrowserSession).refreshToken).toBeUndefined();
+    expect((await store.load())?.refreshToken).toBeUndefined();
+  });
+
+  it("rejects a state mismatch (and clears the attempt)", async () => {
     const store = createMemoryTokenStore();
     const transient = new MemoryStorage();
-    const auth = new BrowserAuth({ issuer: ISSUER, clientId: "client", redirectUri: "https://app.test/auth/callback", store, transient, navigate: () => undefined, fetch: (async () => new Response("{}")) as typeof fetch });
+    const manager = await makeIssuer();
     transient.setItem("gumply:oidc-attempt", JSON.stringify({ state: "a", nonce: "n", verifier: "v", redirectUri: "https://app.test/auth/callback" }));
+    const auth = new BrowserAuth({ issuer: ISSUER, clientId: CLIENT, redirectUri: "https://app.test/auth/callback", store, transient, fetch: manager.fetchImpl });
     await expect(auth.handleCallback("?code=x&state=b")).rejects.toMatchObject({ code: "state_mismatch" });
+    expect(transient.getItem("gumply:oidc-attempt")).toBeNull();
+  });
+
+  it("rejects a wrong nonce, audience, issuer or signing key", async () => {
+    await expect(runFlow({ wrongNonce: true })).rejects.toMatchObject({ code: "nonce_mismatch" });
+    await expect(runFlow({ wrongAudience: true })).rejects.toMatchObject({ code: "id_token_invalid" });
+    await expect(runFlow({ wrongIssuer: true })).rejects.toMatchObject({ code: "id_token_invalid" });
+    await expect(runFlow({ wrongKey: true })).rejects.toMatchObject({ code: "id_token_invalid" });
+  });
+
+  it("requires the discovery issuer to match exactly", async () => {
+    const manager = await makeIssuer();
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes(".well-known")) {
+        return new Response(JSON.stringify({ issuer: "https://other.test", authorization_endpoint: `${ISSUER}/a`, token_endpoint: `${ISSUER}/t`, jwks_uri: `${ISSUER}/j` }), { status: 200 });
+      }
+      return manager.fetchImpl(input);
+    });
+    const auth = new BrowserAuth({ issuer: ISSUER, clientId: CLIENT, redirectUri: "https://app.test/auth/callback", store: createMemoryTokenStore(), fetch: fetchImpl as unknown as typeof fetch });
+    await expect(auth.discover()).rejects.toMatchObject({ code: "issuer_mismatch" });
   });
 });
 
 describe("B8: refresh and storage", () => {
-  it("rotates the refresh token and keeps the access token in the session", async () => {
-    const expired: BrowserSession = {
+  it("rotates the refresh token, keeps the access token in memory, and keeps the session on a transient error", async () => {
+    const issuer = await makeIssuer();
+    const persisted: PersistedSession = { issuer: ISSUER, clientId: CLIENT, accountId: "user-1", refreshToken: "refresh-0" };
+    const store = createMemoryTokenStore(persisted);
+    const auth = new BrowserAuth({ issuer: ISSUER, clientId: CLIENT, redirectUri: "https://app.test/auth/callback", store, fetch: issuer.fetchImpl, now: () => 1_000 });
+    const refreshed = await auth.refresh();
+    expect(refreshed).toMatchObject({ accessToken: "access-1", refreshToken: "refresh-1", expiresAt: 1_000 + 3_600_000 });
+    expect((await store.load())?.refreshToken).toBe("refresh-1");
+
+    // A 500 is transient: the session stays.
+    const failing = new BrowserAuth({
       issuer: ISSUER,
-      clientId: "client",
-      accountId: "user-1",
-      accessToken: "access-1",
-      refreshToken: "refresh-1",
-      expiresAt: 0,
-    };
-    const store = createMemoryTokenStore(expired);
-    const fetchImpl = await issuerFetch({ tokens: {} });
-    const auth = new BrowserAuth({
-      issuer: ISSUER,
-      clientId: "client",
+      clientId: CLIENT,
       redirectUri: "https://app.test/auth/callback",
       store,
-      fetch: fetchImpl as unknown as typeof fetch,
-      now: () => 1_000,
+      fetch: (async (input: RequestInfo | URL) => (String(input).endsWith("/token") ? new Response("{}", { status: 500 }) : issuer.fetchImpl(input))) as unknown as typeof fetch,
     });
-    const refreshed = await auth.refresh();
-    expect(refreshed).toMatchObject({ accessToken: "access-2", refreshToken: "refresh-2", expiresAt: 1_000 + 3_600_000 });
-    expect(await store.load()).toMatchObject({ accessToken: "access-2", refreshToken: "refresh-2" });
+    await expect(failing.refresh()).rejects.toMatchObject({ code: "refresh_transient" });
+    expect(await store.load()).not.toBeNull();
   });
 
-  it("uses no localStorage", async () => {
-    const localStorageSpy = vi.fn(() => {
-      throw new Error("localStorage must not be used");
+  it("serializes concurrent refreshes across tabs (rotating tokens)", async () => {
+    const issuer = await makeIssuer();
+    const persisted: PersistedSession = { issuer: ISSUER, clientId: CLIENT, accountId: "user-1", refreshToken: "refresh-0" };
+    const store = createMemoryTokenStore(persisted);
+    let tail: Promise<unknown> = Promise.resolve();
+    vi.stubGlobal("navigator", {
+      locks: {
+        request: (_name: string, run: () => Promise<unknown>) => {
+          const next = tail.then(run, run);
+          tail = next.catch(() => undefined);
+          return next;
+        },
+      },
     });
-    vi.stubGlobal("localStorage", { getItem: localStorageSpy, setItem: localStorageSpy, removeItem: localStorageSpy });
-    const store = createMemoryTokenStore();
-    await store.save({ issuer: ISSUER, clientId: "client", accountId: "u", accessToken: "a", expiresAt: Date.now() + 60_000 });
-    expect(localStorageSpy).not.toHaveBeenCalled();
-    vi.unstubAllGlobals();
+    const make = () => new BrowserAuth({ issuer: ISSUER, clientId: CLIENT, redirectUri: "https://app.test/auth/callback", store, fetch: issuer.fetchImpl });
+    const [a, b] = await Promise.all([make().refresh(), make().refresh()]);
+    expect(a.accessToken).toBeTruthy();
+    expect(b.accessToken).toBeTruthy();
+    expect((await store.load())?.refreshToken).toBe(`refresh-${issuer.state.tokenCalls}`);
+  });
+
+  it("the IndexedDB store holds the persisted session without an access token", async () => {
+    const rows = new Map<string, unknown>();
+    vi.stubGlobal("indexedDB", {
+      open: () => {
+        const request: Record<string, unknown> = {};
+        const db = {
+          objectStoreNames: { contains: () => true },
+          createObjectStore: () => undefined,
+          transaction: () => {
+            const tx: Record<string, unknown> = {};
+            const store = {
+              get: (key: string) => {
+                const get: Record<string, unknown> = {};
+                queueMicrotask(() => {
+                  get.result = rows.get(key);
+                  (get.onsuccess as (() => void) | undefined)?.();
+                });
+                return get;
+              },
+              put: (value: unknown, key: string) => rows.set(key, value),
+              delete: (key: string) => rows.delete(key),
+            };
+            tx.objectStore = () => store;
+            queueMicrotask(() => (tx.oncomplete as (() => void) | undefined)?.());
+            return tx;
+          },
+        };
+        queueMicrotask(() => {
+          request.result = db;
+          (request.onsuccess as (() => void) | undefined)?.();
+        });
+        return request;
+      },
+    });
+    const store = createIndexedDbTokenStore("test-auth");
+    const session: PersistedSession = { issuer: ISSUER, clientId: CLIENT, accountId: "u", refreshToken: "r" };
+    await store.save(session);
+    expect(await store.load()).toEqual(session);
+    expect(Object.keys(rows.get("current") as object)).not.toContain("accessToken");
+    await store.clear();
+    expect(await store.load()).toBeNull();
   });
 });

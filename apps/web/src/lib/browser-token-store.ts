@@ -5,9 +5,9 @@
  * - `createMemoryTokenStore`: "shared computer" mode — nothing after the tab
  *   closes, and no refresh token is written anywhere.
  */
-import type { BrowserSession, BrowserTokenStore } from "./browser-auth.js";
+import type { BrowserTokenStore, PersistedSession } from "./browser-auth.js";
 
-export function createMemoryTokenStore(initial: BrowserSession | null = null): BrowserTokenStore {
+export function createMemoryTokenStore(initial: PersistedSession | null = null): BrowserTokenStore {
   let session = initial;
   return {
     load: async () => (session ? structuredClone(session) : null),
@@ -57,7 +57,7 @@ export function createIndexedDbTokenStore(dbName = "gumply-auth"): BrowserTokenS
       const database = await open();
       const tx = database.transaction(STORE, "readonly");
       const value = await requestDone(tx.objectStore(STORE).get(KEY));
-      return (value as BrowserSession | undefined) ?? null;
+      return (value as PersistedSession | undefined) ?? null;
     },
     async save(session) {
       const database = await open();
