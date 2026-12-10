@@ -396,6 +396,26 @@ describe("B10 browser sync service", () => {
     expect((sync as unknown as { binding: Binding | null }).binding).toBeNull();
   });
 
+
+  it("stops when turn-off is followed by a turn-on with a new binding", async () => {
+    const parts = await fixture();
+    const oldBinding = { ...parts.binding, bindingId: "old-binding" };
+    const newBinding = { ...parts.binding, bindingId: "new-binding" };
+    let rounds = 0;
+    const sync = service(parts, {
+      currentBinding: async () => newBinding,
+      runRound: async () => {
+        rounds += 1;
+        return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], seq: 0, uploaded: 0 } as unknown as RoundOutcome;
+      },
+    });
+    (sync as unknown as { binding: Binding | null }).binding = oldBinding;
+    (sync as unknown as { remote: Remote | null }).remote = parts.remote;
+    await (sync as unknown as { runRound: () => Promise<void> }).runRound();
+    expect(rounds).toBe(0);
+    expect((sync as unknown as { binding: Binding | null }).binding).toBeNull();
+  });
+
   it("two concurrent turn-on calls create one server vault", async () => {
     const parts = await fixture();
     const held = new Set<string>();

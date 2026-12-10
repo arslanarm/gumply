@@ -378,8 +378,10 @@ export class BrowserSyncService {
     try {
       const ran = await this.withBindingLock(async () => {
         if (this.closed || !this.binding) return;
-        // Another tab may have turned this vault off while we held it in memory.
-        if (!(await this.currentBinding())) {
+        // Another tab may have turned this vault off (or off and on again,
+        // which creates a new binding) while we held the old one in memory.
+        const current = await this.currentBinding();
+        if (!current || current.bindingId !== this.binding.bindingId) {
           this.binding = null;
           this.lastState = "off";
           this.publishAccount({ phase: "ready", state: "off" });
