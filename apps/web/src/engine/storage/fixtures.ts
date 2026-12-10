@@ -33,7 +33,7 @@ export function fixtureFiles(count: number): Array<{ path: string; text: string 
   return entries;
 }
 
-export type FixtureKind = "small" | "realistic" | "media" | "large";
+export type FixtureKind = "small" | "realistic" | "media" | "large" | "csp";
 
 /** Deterministic PRNG (mulberry32), so the B2 vault is the same every run. */
 function mulberry32(seed: number): () => number {
@@ -138,4 +138,19 @@ export function largeFixtureFiles(count = 12, sizeBytes = 5 * 1024 * 1024): Arra
     files.push({ path: `${ROOT}/Large ${index}.md`, text });
   }
   return files;
+}
+
+
+/** B7: pages that render KaTeX and Mermaid, to prove the CSP allows them. */
+export function cspFixtureFiles(_count = 1): Array<{ path: string; text: string }> {
+  return [
+    {
+      path: `${ROOT}/Math.md`,
+      text: ["# Math", "", "Inline $E = mc^2$ and a display block:", "", "$$", "\\int_0^1 x\\,dx = \\frac{1}{2}", "$$", ""].join("\n"),
+    },
+    {
+      path: `${ROOT}/Diagram.md`,
+      text: ["# Diagram", "", "```mermaid", "graph TD;", "  A-->B;", "```", ""].join("\n"),
+    },
+  ];
 }

@@ -153,7 +153,7 @@ describe("gumply-file-worker.js: streamed export", () => {
 
     try {
       messageHandler({ data: { type: "gumply-export-register", id: "e1" }, ports: [channel.port2] } as unknown);
-      await nextMessage(); // { ready: true }
+      await nextMessage((message) => message.ready === true);
 
       const event = fetchEvent("http://app/__gumply-export/e1?name=x.zip");
       fetchHandler(event);
