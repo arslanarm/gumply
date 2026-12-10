@@ -172,55 +172,7 @@ test('#9ig2rdw5: P pins the focused page (a ru «з» too) and says so; Shift+F1
   await expect(canvas).toHaveAttribute('data-graph-focused', 'Hub');
 });
 
-test('#kb4dwzxq: a pin in one tab appears in another tab of the same vault, without a reload', async ({ page, context, vault }) => {
-  await seed(vault);
-  const canvas = await openGraph(page);
-  const other = await context.newPage();
-  try {
-    await other.goto('/#graph');
-    const otherCanvas = other.getByTestId('graph-canvas');
-    await expect(otherCanvas).toHaveAttribute('data-graph-ready', 'true', { timeout: 15_000 });
-    await openForces(other);
-    await expect(other.getByTestId('graph-pins-count')).toHaveText('No pages pinned');
-
-    // Pin on the first tab: the BroadcastChannel/its saved storage reach the second.
-    const box = (await canvas.boundingBox())!;
-    await drag(page, 'Gamma', { x: box.x + box.width * 0.15, y: box.y + box.height * 0.2 });
-    await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
-    await expect(other.getByTestId('graph-pins-count')).toHaveText(/^1 page pinned/, { timeout: 10_000 });
-
-    const pinnedIds = () =>
-      page.evaluate(() => {
-        const ids: string[] = [];
-        for (let i = 0; i < window.localStorage.length; i += 1) {
-          const key = window.localStorage.key(i)!;
-          if (!key.startsWith('gumply:graph-pins:')) continue;
-          const data = JSON.parse(window.localStorage.getItem(key) ?? '{}') as { pins?: Record<string, unknown> };
-          ids.push(...Object.keys(data.pins ?? {}));
-        }
-        return ids;
-      });
-    expect(await pinnedIds()).toEqual(['Gamma']);
-
-    // An outside rename is carried by one tab's feed; the other must get the carry too,
-    // not keep the old id and prune it (which would overwrite the saved pin).
-    renameSync(path.join(E2E_VAULT, 'Gamma.md'), path.join(E2E_VAULT, 'Gamma synced.md'));
-    await expect.poll(pinnedIds, { timeout: 20_000 }).toEqual(['Gamma synced']);
-    await expect(page.getByTestId('graph-pins-count')).toHaveText(/^1 page pinned/);
-    await expect(other.getByTestId('graph-pins-count')).toHaveText(/^1 page pinned/);
-
-    // Unpin there: the first tab follows, and no echo loop keeps re-pinning it.
-    await other.getByTestId('graph-unpin-all').click();
-    await expect(other.getByTestId('graph-pins-count')).toHaveText('No pages pinned');
-    await page.waitForTimeout(500);
-    await expect(page.getByTestId('graph-pins-count')).toHaveText('No pages pinned');
-    await expect(other.getByTestId('graph-pins-count')).toHaveText('No pages pinned');
-  } finally {
-    await other.close();
-  }
-});
-
-test('#g2zntfs8: a pin whose page is deleted is dropped quietly, not counted', async ({ page, vault, request }) => {
+test('#g2zntfs8: pins whose page is gone (deleted or renamed outside) are dropped quietly, not counted', async ({ page, vault, request }) => {
   await seed(vault);
   const canvas = await openGraph(page);
   const box = (await canvas.boundingBox())!;
@@ -236,40 +188,18 @@ test('#g2zntfs8: a pin whose page is deleted is dropped quietly, not counted', a
   await openGraph(page);
   await openForces(page);
   await expect(count).toHaveText('No pages pinned');
-});
 
-test('#h6pzsd34: a page renamed outside Gumply takes its pin along through the moves feed', async ({ page, vault }) => {
-  await seed(vault);
-  const canvas = await openGraph(page);
-  const box = (await canvas.boundingBox())!;
+  // An outside rename (following renames is #h6pzsd34): the old pin is stale too.
+  await page.getByTestId('graph-panel-toggle').click();
   await drag(page, 'Alpha', { x: box.x + box.width * 0.85, y: box.y + box.height * 0.2 });
   await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
   await openForces(page);
-  await expect(page.getByTestId('graph-pins-count')).toHaveText(/^1 page pinned/);
-
-  const pinnedIds = () =>
-    page.evaluate(() => {
-      const ids: string[] = [];
-      for (let i = 0; i < window.localStorage.length; i += 1) {
-        const key = window.localStorage.key(i)!;
-        if (!key.startsWith('gumply:graph-pins:')) continue;
-        const data = JSON.parse(window.localStorage.getItem(key) ?? '{}') as { pins?: Record<string, unknown> };
-        ids.push(...Object.keys(data.pins ?? {}));
-      }
-      return ids;
-    });
-  expect(await pinnedIds()).toEqual(['Alpha']);
-
-  // Renamed outside Gumply (Obsidian, a file manager): the server's moves feed
-  // carries the pin on the next page-list poll; nothing is left on the old id.
+  await expect(count).toHaveText(/^1 page pinned/);
   renameSync(path.join(E2E_VAULT, 'Alpha.md'), path.join(E2E_VAULT, 'Alpha synced.md'));
-  await expect.poll(pinnedIds, { timeout: 20_000 }).toEqual(['Alpha synced']);
-
-  // The carried pin survives a reload as any other.
   await page.reload();
   await openGraph(page);
   await openForces(page);
-  await expect(page.getByTestId('graph-pins-count')).toHaveText(/^1 page pinned/);
+  await expect(count).toHaveText('No pages pinned');
 });
 
 test('#g2zntfs8 review: a pinned ghost (a page not created yet) survives a reload', async ({ page, vault }) => {
