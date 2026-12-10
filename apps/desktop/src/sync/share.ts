@@ -399,6 +399,29 @@ export class ShareController {
   }
 }
 
+/** Record an epoch whose self-wrapping PUT failed, so repairPending retries it. */
+export async function recordPendingSelfWrap(syncDir: string, vaultId: string, epoch: number): Promise<void> {
+  const path = join(syncDir, "pending-share.json");
+  let rows: Array<{ vaultId: string; epochs: number[] }> = [];
+  try {
+    const data = JSON.parse(await readFile(path, "utf8")) as Array<{ vaultId?: unknown; epochs?: unknown }>;
+    if (Array.isArray(data)) {
+      rows = data.filter((row) => typeof row.vaultId === "string" && Array.isArray(row.epochs))
+        .map((row) => ({ vaultId: String(row.vaultId), epochs: (row.epochs as unknown[]).filter((value): value is number => typeof value === "number") }));
+    }
+  } catch {
+    rows = [];
+  }
+  const existing = rows.find((row) => row.vaultId === vaultId);
+  if (existing) {
+    if (!existing.epochs.includes(epoch)) existing.epochs.push(epoch);
+  } else {
+    rows.push({ vaultId, epochs: [epoch] });
+  }
+  await mkdir(syncDir, { recursive: true });
+  await writeFile(path, JSON.stringify(rows), { mode: 0o600 });
+}
+
 /** H2: drop a vault's pending self-wrapping row (after removal/leave). */
 export async function clearPendingForVault(syncDir: string, vaultId: string): Promise<void> {
   const path = join(syncDir, "pending-share.json");

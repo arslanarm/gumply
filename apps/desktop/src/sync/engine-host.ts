@@ -10,7 +10,7 @@ import type { Binding } from "./engine/onboarding.js";
 import { loadBindings, previewLink, saveBindings, setBindingRole, startFirstDevice, type FirstDeviceParams, type FirstDeviceResult, type LinkParams } from "./engine/onboarding.js";
 import { detectFolderSync } from "./engine/folder-sync.js";
 import { clearTurnedOff, markTurnedOff, turnedOffVault } from "./turned-off.js";
-import { clearPendingForVault } from "./share.js";
+import { clearPendingForVault, recordPendingSelfWrap } from "./share.js";
 import { VaultSync, type LoopParams, type RoundOutcome } from "./engine/loop.js";
 import { loadIndex } from "./engine/local-index.js";
 import { createHttpRemote, type Remote } from "./engine/remote.js";
@@ -168,7 +168,10 @@ export class SyncEngineHost {
           const row = verified.find((member) => Buffer.from(member.publicKey, "base64").equals(Buffer.from(sender)));
           if (row) trusted = Buffer.from(row.publicKey, "base64");
         }
-        if (!trusted) throw Object.assign(new Error("untrusted_member_key"), { code: "untrusted_member_key" });
+        if (!trusted) {
+          this.deps.log?.(`untrusted_member_key:${binding.vaultId}`);
+          throw Object.assign(new Error("untrusted_member_key"), { code: "untrusted_member_key" });
+        }
         let key: Uint8Array;
         try {
           key = await unwrapVaultKey({ wrapped, recipient: this.deps.account, trustedSenderPublicKey: trusted, vaultId: binding.vaultId, epoch: e });
@@ -181,7 +184,10 @@ export class SyncEngineHost {
         // owner's wrapping again.
         if (remote.putWrapping && !Buffer.from(sender).equals(Buffer.from(ownPublic))) {
           const self = await wrapVaultKey({ vaultKey: key, sender: this.deps.account, recipientPublicKey: ownPublic, vaultId: binding.vaultId, epoch: e });
-          await remote.putWrapping(binding.vaultId, e, self).catch(() => undefined);
+          await remote.putWrapping(binding.vaultId, e, self).catch(() => {
+            // R1: remember it, so repairPending rewrites the self-wrap later.
+            void recordPendingSelfWrap(this.deps.syncDir, binding.vaultId, e).catch(() => undefined);
+          });
         }
       }
     }
