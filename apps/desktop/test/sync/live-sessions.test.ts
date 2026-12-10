@@ -156,6 +156,9 @@ async function peer(
     retryMs?: number;
     onBeforeBind?: (serverState: Uint8Array) => Promise<string | null | void>;
     onDiverged?: (copyPath: string) => void;
+    endIdleMs?: number;
+    readOnly?: boolean;
+    onIdleEnd?: () => void;
   } = {},
 ): Promise<Peer> {
   const socket = startDeviceSocket({
@@ -179,6 +182,9 @@ async function peer(
     onPeer: options.onPeer,
     onBeforeBind: options.onBeforeBind,
     onDiverged: options.onDiverged,
+    ...(options.endIdleMs !== undefined ? { endIdleMs: options.endIdleMs } : {}),
+    ...(options.readOnly ? { readOnly: true } : {}),
+    ...(options.onIdleEnd ? { onIdleEnd: options.onIdleEnd } : {}),
   });
   return { socket, page, session };
 }
@@ -460,4 +466,49 @@ describe("LiveSessions relay (L-W1)", () => {
     a.socket.stop();
     b.socket.stop();
   }, 15000);
+
+  it("only the device that made the last edit ends an idle session (Must 2)", async () => {
+    const aEnds: number[] = [];
+    const bEnds: number[] = [];
+    const a = await peer(aDevice, "A", "Z", "page-idle", { endIdleMs: 150, onIdleEnd: () => aEnds.push(1) });
+    await a.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const b = await peer(bDevice, "B", "Z", "page-idle", { endIdleMs: 150, onIdleEnd: () => bEnds.push(1) });
+    await b.session.start();
+
+    a.page.text.insert(a.page.text.length, "A");
+    await waitFor(() => b.page.value() === "ZA");
+    // Wait past the idle window: A edited last, so only A asks to end.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(aEnds.length).toBeGreaterThan(0);
+    expect(bEnds).toHaveLength(0);
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
+
+  it("a read member never ends a session", async () => {
+    const readEnds: number[] = [];
+    const a = await peer(aDevice, "A", "R", "page-read-idle");
+    await a.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const b = await peer(bDevice, "B", "R", "page-read-idle", {
+      readOnly: true,
+      endIdleMs: 100,
+      onIdleEnd: () => readEnds.push(1),
+    });
+    await b.session.start();
+
+    a.page.text.insert(a.page.text.length, "x");
+    await waitFor(() => b.page.value() === "Rx");
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(readEnds).toHaveLength(0);
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
 });

@@ -61,6 +61,10 @@ export interface LiveSessionsDeps {
   seedAllowed?: boolean;
   /** A read member is receive-only on this device: never send updates/awareness/snapshots. */
   readOnly?: boolean;
+  /** §3.2.3: end after this long with no edit in the session (default 30 s). */
+  endIdleMs?: number;
+  /** Called when this device made the last edit and the session has been idle. */
+  onIdleEnd?: () => void;
   /** Run before the join: ensure the page's file equals the manifest version (commit if ahead). */
   prepare?: () => Promise<void>;
   /** Write the page through autosave before the end commit. */
@@ -126,6 +130,9 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   let sendChain: Promise<void> = Promise.resolve();
   let recvChain: Promise<void> = Promise.resolve();
   let joining = false;
+  let lastEditBy: string | null = null;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const idleMs = deps.endIdleMs ?? 30_000;
   const queuedRecv: Array<{ kind: LiveFrameKind; frame: Uint8Array; index?: number }> = [];
   const unsubscribers: Array<() => void> = [];
   let resolveStart: (() => void) | null = null;
@@ -142,6 +149,27 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     const value = counter;
     counter += 1;
     return value;
+  };
+
+  const clearIdle = (): void => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = null;
+  };
+  const scheduleIdle = (): void => {
+    clearIdle();
+    if (!deps.onIdleEnd || stopped) return;
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      if (stopped || !session || deps.readOnly) return;
+      // §3.2.3: only the device that made the session's last edit commits and ends.
+      if (lastEditBy === identity.device) deps.onIdleEnd?.();
+    }, idleMs);
+    idleTimer.unref?.();
+  };
+  /** Any edit in the session (local or remote) resets the idle clock and records who made it. */
+  const noteEdit = (device: string): void => {
+    lastEditBy = device;
+    scheduleIdle();
   };
 
   const buildFrame = async (kind: LiveFrameKind, frameCounter: number, body: Uint8Array): Promise<Uint8Array> => {
@@ -174,6 +202,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   /** Persist a local update before sending it; frames leave in counter order. */
   const sendLocalUpdate = (update: Uint8Array): void => {
     if (stopped || !session || deps.readOnly) return;
+    noteEdit(identity.device);
     sendChain = sendChain
       .then(async () => {
         if (stopped || !session) return;
@@ -311,6 +340,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         if (header.counter <= last) return; // replayed
         seen.set(key, header.counter);
         page.applyUpdate(body);
+        noteEdit(header.sender.device);
         if (Number.isInteger(index) && (index as number) > applied) applied = index as number;
       })
       .catch((error) => deps.log?.(`live_decrypt_failed:${String((error as Error).message ?? error)}`));
@@ -398,12 +428,14 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     },
     end(seq: number) {
       if (stopped) return;
+      clearIdle();
       if (session) sendBinary(encodeLiveMessage(LIVE_END, { vault: vaultId, sessionId: session, seq, id: joinId }));
       stopped = true;
       for (const off of unsubscribers) off();
     },
     async finish() {
       if (stopped) return;
+      clearIdle();
       await deps.flush?.();
       const seq = (await deps.commit?.())?.seq ?? 0;
       this.end(seq);
@@ -420,6 +452,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     },
     stop() {
       stopped = true;
+      clearIdle();
       for (const off of unsubscribers) off();
       if (session) sendBinary(encodeLiveMessage(LIVE_LEAVE, { vault: vaultId, sessionId: session, id: joinId }));
     },

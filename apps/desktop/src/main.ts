@@ -1052,6 +1052,8 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
       }),
     emit: (event) => publishLive?.(event),
     log: (code) => logLine(code),
+    // The 30 s idle end fires after the renderer's autosave has flushed the page, so no separate
+    // flush IPC is needed for the idle path; an explicit close-end is an L-W2 follow-up.
     prepare: async () => {
       await host.run(binding);
     },

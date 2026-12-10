@@ -104,12 +104,10 @@ interface Entry {
   session: LiveSession;
   page: BridgePage;
   path: string;
-  timer: ReturnType<typeof setTimeout> | null;
 }
 
 export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
   const sessions = new Map<string, Entry>();
-  const idleMs = deps.endIdleMs ?? 30_000;
   let ending: (path: string) => Promise<void>; // key: path
 
   deps.socket.onDown(() => {
@@ -124,19 +122,9 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
     }
   });
 
-  const touch = (entry: Entry): void => {
-    if (entry.timer) clearTimeout(entry.timer);
-    entry.timer = setTimeout(() => {
-      entry.timer = null;
-      if (sessions.get(entry.path) === entry) void ending(entry.path).catch(() => undefined);
-    }, idleMs);
-    entry.timer.unref?.();
-  };
-
   ending = async (path: string): Promise<void> => {
     const entry = sessions.get(path);
     if (!entry) return;
-    if (entry.timer) clearTimeout(entry.timer);
     // §3.2.3: the end commit must include the live page, so release the exclusion first.
     deps.onPageClose?.(path);
     try {
@@ -144,7 +132,6 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
     } catch (error) {
       // The session is still live; keep the page excluded and retry on the next idle/close.
       deps.onPageOpen?.(path);
-      touch(entry);
       throw error;
     }
     sessions.delete(path);
@@ -177,6 +164,8 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
           sid = id;
         },
         ...(readOnly ? { seedAllowed: false, readOnly: true } : {}),
+        ...(deps.endIdleMs !== undefined ? { endIdleMs: deps.endIdleMs } : {}),
+        onIdleEnd: () => { void ending(path).catch(() => undefined); },
         onJoined: (info) => {
           seeded = info.seed;
           if (readOnly && info.seed) return;
@@ -191,7 +180,6 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
           // The room ended (or changed): stop and release the live page so the next open is clean.
           const entry = sessions.get(path);
           if (!entry) return;
-          if (entry.timer) clearTimeout(entry.timer);
           entry.session.stop();
           sessions.delete(path);
           deps.onPageClose?.(path);
@@ -209,27 +197,24 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         throw Object.assign(new Error("no_session"), { code: "no_session" });
       }
       sid = session.sessionId() ?? sid;
-      const entry: Entry = { session, page, path, timer: null };
+      const entry: Entry = { session, page, path };
       sessions.set(path, entry);
       // Only a started session excludes the page from sync rounds; a failed/refused open must
       // leave the page syncing normally.
       deps.onPageOpen?.(path);
-      touch(entry);
       return { sessionId: sid, role };
     },
     update(path, update) {
-      const entry = sessions.get(path);
-      if (!entry) return;
-      entry.page.deliver(decode(update));
-      touch(entry);
+      sessions.get(path)?.page.deliver(decode(update));
     },
     awareness(path, awareness) {
       sessions.get(path)?.session.awareness(decode(awareness));
     },
     close(path) {
+      // Last-close end (§3.2.3) is an L-W2 follow-up: closing just leaves the room, and the page
+      // is already released from rounds and syncs normally.
       const entry = sessions.get(path);
       if (!entry) return;
-      if (entry.timer) clearTimeout(entry.timer);
       entry.session.stop();
       deps.onPageClose?.(path);
       sessions.delete(path);
@@ -240,7 +225,6 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
     },
     closeAll() {
       for (const entry of sessions.values()) {
-        if (entry.timer) clearTimeout(entry.timer);
         entry.session.stop();
         deps.onPageClose?.(entry.path);
         deps.emit({ kind: "live", path: entry.path, sessionId: entry.session.sessionId() ?? "", event: "closed" });
