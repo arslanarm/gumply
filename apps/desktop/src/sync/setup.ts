@@ -43,8 +43,8 @@ export interface SyncAuthLike {
   signOut(): Promise<void>;
   status(): Promise<SyncStatus>;
   getAccessToken(): Promise<string | null>;
-  /** A user Retry may bypass the deferral backoff. */
-  retry?(): void;
+  /** A user Retry bypasses the deferral backoff. */
+  retry(): void;
 }
 
 export interface SyncSetupOptions {

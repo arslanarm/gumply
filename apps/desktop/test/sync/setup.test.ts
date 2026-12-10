@@ -19,6 +19,7 @@ import { createJwtVerifier, startTestIssuer } from "../../e2e/support/oidc-issue
 import type { SafeStorageLike } from "../../src/sync-token-store.js";
 import { SyncKeysStore } from "../../src/sync/keys-store.js";
 import { SyncSetup, type SyncAuthLike } from "../../src/sync/setup.js";
+import { SyncAuth, type StoredSession, type TokenStore } from "../../src/sync-auth.js";
 import { SyncApiClient, SyncApiError } from "../../src/sync/client.js";
 import { createEngineHost } from "../../src/sync/engine-host.js";
 import { loadBindings, saveBindings } from "../../src/sync/engine/onboarding.js";
@@ -66,6 +67,7 @@ async function harness() {
     signOut: async () => undefined,
     status: async () => ({ signedIn: true, accountId }),
     getAccessToken: async () => token,
+    retry: () => undefined,
   };
   const setup = new SyncSetup({ auth, keys: store, deviceName: "Test laptop", baseUrl: () => baseUrl });
   const handle: {
@@ -100,7 +102,7 @@ describe("first-device setup", () => {
     try {
       let raced = false;
       const setup = new SyncSetup({
-        auth: { signIn: async () => ({ signedIn: true, accountId: h.accountId }), signOut: async () => undefined, status: async () => ({ signedIn: true, accountId: h.accountId }), getAccessToken: async () => h.token },
+        auth: { signIn: async () => ({ signedIn: true, accountId: h.accountId }), signOut: async () => undefined, status: async () => ({ signedIn: true, accountId: h.accountId }), getAccessToken: async () => h.token, retry: () => undefined },
         keys: h.store,
         deviceName: "Test laptop",
         baseUrl: () => h.baseUrl,
@@ -312,6 +314,7 @@ describe("first-device setup", () => {
           signOut: async () => undefined,
           status: async () => ({ signedIn: true, accountId: h.accountId }),
           getAccessToken: async () => h.token,
+          retry: () => undefined,
         },
         keys: restartedStore,
         deviceName: "Test laptop",
@@ -359,6 +362,7 @@ describe("first-device setup", () => {
       signOut: async () => undefined,
       status: async () => ({ signedIn: true, accountId: "subject-a" }),
       getAccessToken: async () => "token",
+      retry: () => undefined,
     };
     const setup = new SyncSetup({
       auth,
@@ -406,6 +410,7 @@ describe("unreachable is not 'not set up' (rc.4 report)", () => {
       signOut: async () => undefined,
       status: async () => ({ signedIn: true, accountId: "account-a" }),
       getAccessToken: async () => "token",
+      retry: () => undefined,
     };
     const setup = new SyncSetup({
       auth,
@@ -457,6 +462,7 @@ describe("unreachable is not 'not set up' (rc.4 report)", () => {
         signOut: async () => undefined,
         status: async () => ({ signedIn: true, accountId: "account-a", needsRenewal: true }),
         getAccessToken: async () => "token",
+        retry: () => undefined,
       };
       const setup = new SyncSetup({ auth, keys: store, deviceName: "Plony PC", baseUrl: () => "http://127.0.0.1:1", clientFactory: () => ({ me: async () => ({ accountId: "account-a" }) }) as never });
       await expect(setup.state()).resolves.toMatchObject({ phase: "renew", accountId: "account-a", deviceId: "device-1", deviceName: "Plony PC" });
@@ -476,6 +482,7 @@ describe("unreachable is not 'not set up' (rc.4 report)", () => {
         signOut: async () => undefined,
         status: async () => ({ signedIn: true, accountId: "account-a", ...(renew ? { needsRenewal: true } : {}) }),
         getAccessToken: async () => "token",
+        retry: () => undefined,
       };
       const setup = new SyncSetup({ auth, keys: store, deviceName: "Plony PC", baseUrl: () => "http://127.0.0.1:1", clientFactory: () => ({ me: async () => ({ accountId: "account-a" }) }) as never });
       expect((await setup.state()).phase).toBe("renew");
@@ -499,6 +506,68 @@ describe("unreachable is not 'not set up' (rc.4 report)", () => {
     const { dir, setup } = await setupWith(false, async () => { throw new TypeError("fetch failed"); });
     try {
       expect((await setup.state()).phase).toBe("needs-setup");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("retry through a real SyncAuth (Must A)", () => {
+  it("setup.retry recovers to ready without advancing the backoff clock", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-sync-real-retry-"));
+    const keys = new SyncKeysStore(join(dir, "keys.json"), fakeSafeStorage(), () => undefined, { allowPlainText: true, platform: "linux" });
+    const NOW = 1_700_000_000_000;
+    let current: StoredSession | null = {
+      issuer: "https://auth.example",
+      clientId: "gumply-desktop",
+      accountId: "account-a",
+      accessToken: "old",
+      refreshToken: "refresh-1",
+      expiresAt: NOW - 1000,
+    };
+    const store: TokenStore = {
+      load: async () => current,
+      save: async (next) => { current = next; },
+      clear: async () => { current = null; },
+    };
+    let online = false;
+    const doFetch = (async (input: unknown) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : (input as { url: string }).url;
+      if (url.endsWith("/.well-known/openid-configuration")) {
+        return new Response(JSON.stringify({ issuer: "https://auth.example", authorization_endpoint: "https://auth.example/authorize", token_endpoint: "https://auth.example/token", jwks_uri: "https://auth.example/jwks" }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (!online) throw new TypeError("fetch failed");
+      return new Response(JSON.stringify({ access_token: "fresh", token_type: "Bearer", expires_in: 3600 }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+    try {
+      await keys.save({ ...({
+        version: 1 as const,
+        setupConfirmed: true,
+        accountId: "account-a",
+        deviceId: "device-1",
+        deviceName: "Plony PC",
+        devicePublicKey: "x",
+        devicePrivatePkcs8: "x",
+        deviceAuthPublicKey: "x",
+        deviceAuthPrivatePkcs8: "x",
+      }) });
+      const auth = new SyncAuth({ issuer: "https://auth.example", clientId: "gumply-desktop", openExternal: () => undefined, store, fetch: doFetch, now: () => NOW, log: () => undefined });
+      const setup = new SyncSetup({
+        auth,
+        keys,
+        deviceName: "Plony PC",
+        baseUrl: () => "https://sync.test",
+        clientFactory: (deps) => ({
+          me: async () => {
+            const token = await deps.getAccessToken();
+            if (!token) throw new SyncApiError(401, "not_signed_in");
+            return { accountId: "account-a" };
+          },
+        }) as never,
+      });
+      expect((await setup.state()).phase).toBe("unreachable");
+      online = true;
+      expect((await setup.retry()).phase).toBe("ready");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
