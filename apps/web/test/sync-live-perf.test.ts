@@ -3,37 +3,37 @@
  * Perf/measurement test: run only in a quiet window (no TRIAL_RUNNING, no other
  * e2e/perf). The target is the per-keystroke average at the document end.
  */
-import { existsSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { makeEditor, setupDom } from "./support/editor.js";
 import { createLiveExtension, type LiveBridge, type LiveEvent } from "../src/editor/live/live-extension.js";
 
-const trial = existsSync(join(homedir(), ".swarm/swarm-data/TRIAL_RUNNING"));
+// Opt-in only: this is a measurement, not a routine unit test. Run with
+// `GUMPLY_LIVE_PERF=1 npx vitest run apps/web/test/sync-live-perf.test.ts`
+// in a quiet window (no other e2e/perf).
+const enabled = process.env.GUMPLY_LIVE_PERF === "1";
 
 function bridgeDouble(): LiveBridge {
   return {
     open: async () => {
-      setTimeout(() => listeners?.({ event: "joined", seed: true }), 0);
+      setTimeout(() => listeners?.({ event: "joined" }), 0);
       return { sessionId: "perf", role: "seed" };
     },
     update: () => undefined,
     awareness: () => undefined,
     close: () => undefined,
-    subscribe: (_id, listener) => { listeners = listener; return () => { listeners = null; }; },
+    subscribe: (_id, _path, listener) => { listeners = listener; return () => { listeners = null; }; },
   };
 }
 let listeners: ((event: LiveEvent) => void) | null = null;
 
-describe.skipIf(trial)("L-E2 keystroke budget", () => {
+describe.skipIf(!enabled)("L-E2 keystroke budget", () => {
   it("stays at or under 16 ms per keystroke with the binding on", { timeout: 180_000 }, async () => {
     setupDom();
     const line = "The quick brown fox jumps over the lazy dog, twice. ".repeat(8);
     const text = Array.from({ length: 4_500 }, () => line).join("\n\n");
     expect(Buffer.byteLength(text, "utf8")).toBeGreaterThan(1_700_000);
     const editor = makeEditor(text, [
-      createLiveExtension({ pageId: "big", path: "big.md", root: "/vault", kind: "page", bridge: bridgeDouble(), user: { name: "Perf" } }),
+      createLiveExtension({ pageId: "big", path: "big.md", kind: "page", bridge: bridgeDouble(), user: { name: "Perf" } }),
     ]);
     try {
       await new Promise((resolve) => setTimeout(resolve, 50));

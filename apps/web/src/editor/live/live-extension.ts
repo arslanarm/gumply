@@ -6,13 +6,15 @@
  * - commands: sync.live.open {path} -> {sessionId, role:"seed"|"bind"},
  *   sync.live.update {path,bytes}, sync.live.awareness {path,bytes},
  *   sync.live.close {path}, sync.live.end {path};
- * - events (kind "live", filtered by sessionId): joined/seed, reset, update,
- *   awareness, peer, ended, closed, error.
+ * - events (kind "live", matched by sessionId/filePath): joined/seed, reset,
+ *   update, awareness {device,deviceName}, peer, ended, closed, error.
  * Bytes are base64 strings; seed is renderer-driven, reset is main-driven.
+ * `sync.live.open` is attempted for every page editor; main refuses it when the
+ * vault is not synced or the file is not a page, and the page stays as it was.
  */
 import { Extension, type Editor } from "@tiptap/core";
 import * as Y from "yjs";
-import { prosemirrorToYDoc, yCursorPlugin, ySyncPlugin } from "y-prosemirror";
+import { defaultCursorBuilder, prosemirrorToYDoc, yCursorPlugin, ySyncPlugin } from "y-prosemirror";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import { syncBridge, syncCommand, type SyncEvent } from "../../lib/sync-bridge.js";
 
@@ -31,12 +33,11 @@ export interface LiveBridge {
   awareness(path: string, awareness: string): void | Promise<void>;
   close(path: string): void | Promise<void>;
   end?(path: string): void | Promise<void>;
-  subscribe(sessionId: string, listener: (event: LiveEvent) => void): () => void;
+  subscribe(sessionId: string, path: string, listener: (event: LiveEvent) => void): () => void;
 }
 
 export interface LiveEvent {
   event: "joined" | "reset" | "update" | "awareness" | "peer" | "ended" | "closed" | "error";
-  seed?: boolean;
   update?: string;
   awareness?: string;
   device?: string;
@@ -77,14 +78,16 @@ export function windowLiveBridge(): LiveBridge | null {
     awareness(path, awareness) { void syncCommand("sync.live.awareness", { path, bytes: awareness }); },
     close(path) { void syncCommand("sync.live.close", { path }); },
     end(path) { void syncCommand("sync.live.end", { path }); },
-    subscribe(sessionId, listener) {
+    subscribe(sessionId, path, listener) {
       return bridge.onState((next: SyncEvent) => {
         if (!next || typeof next !== "object") return;
-        const event = next as { kind?: string; sessionId?: unknown; event?: unknown; seed?: unknown; update?: unknown; awareness?: unknown; device?: unknown; deviceName?: unknown; seq?: unknown; code?: unknown; reason?: unknown };
-        if (event.kind !== "live" || event.sessionId !== sessionId || typeof event.event !== "string") return;
+        const event = next as { kind?: string; sessionId?: unknown; filePath?: unknown; path?: unknown; event?: unknown; update?: unknown; awareness?: unknown; device?: unknown; deviceName?: unknown; seq?: unknown; code?: unknown; reason?: unknown };
+        if (event.kind !== "live" || typeof event.event !== "string") return;
+        const sameSession = event.sessionId === sessionId;
+        const samePath = event.filePath === path || event.path === path;
+        if (!sameSession && !samePath) return;
         listener({
           event: event.event as LiveEvent["event"],
-          ...(event.seed === true ? { seed: true } : {}),
           ...(typeof event.update === "string" ? { update: event.update } : {}),
           ...(typeof event.awareness === "string" ? { awareness: event.awareness } : {}),
           ...(typeof event.device === "string" ? { device: event.device } : {}),
@@ -101,8 +104,6 @@ export function windowLiveBridge(): LiveBridge | null {
 export interface LiveExtensionOptions {
   pageId: string;
   path: string;
-  /** Kept for callers that know it; the main side resolves the file from the open vault. */
-  root?: string;
   kind?: string;
   /** Read-only copies never open a session. */
   enabled?: boolean;
@@ -122,45 +123,72 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       if (options.kind && options.kind !== "page") return; // boards/bases/attachments never go live
       const bridge = options.bridge ?? windowLiveBridge();
       if (!bridge) return;
+      const wasEditable = editor.isEditable;
       let doc: Y.Doc | null = null;
       let awareness: Awareness | null = null;
       let sessionId: string | null = null;
+      let opened = false;
       let joined = false;
-      let unsubscribe: (() => void) | null = null;
       let disposed = false;
+      let unsubscribe: (() => void) | null = null;
+      let bindTimer: ReturnType<typeof setTimeout> | null = null;
+      let sentSv: Uint8Array = Y.encodeStateVector(new Y.Doc());
+      const peerNames = new Map<number, string>();
       const state = () => options.onState?.({ sessionId, joined });
+
+      const markSent = () => { if (doc) sentSv = Y.encodeStateVector(doc); };
+      const send = (bytes: Uint8Array) => { if (sessionId) void bridge.update(options.path, bytesBase64(bytes)); };
 
       const bind = (seed: Uint8Array | null) => {
         if (doc) return;
         doc = new Y.Doc();
         doc.on("update", (update: Uint8Array, origin: unknown) => {
-          if (origin !== REMOTE && joined && sessionId) void bridge.update(options.path, bytesBase64(update));
+          if (origin !== REMOTE && joined && sessionId) {
+            send(update);
+            markSent();
+          }
+          // Before `joined`, local structs stay in the doc; `joined` sends the
+          // delta from `sentSv`, so nothing typed in the gap is lost.
         });
         if (seed) Y.applyUpdate(doc, seed, REMOTE);
+        markSent();
         awareness = new Awareness(doc);
         awareness.setLocalStateField("user", { name: options.user?.name ?? "Gumply", color: options.user?.color ?? "#5B8DEF" });
         awareness.on("update", ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) => {
-          if (origin === REMOTE || !joined || !sessionId || !awareness) return;
+          if (origin === REMOTE || !joined || !awareness) return;
           void bridge.awareness(options.path, bytesBase64(encodeAwarenessUpdate(awareness, [...added, ...updated, ...removed])));
         });
+        const cursorBuilder = (user: { name: string; color: string }, clientId: number) =>
+          defaultCursorBuilder({ ...user, name: peerNames.get(clientId) ?? user?.name ?? "Gumply" });
         editor.registerPlugin(ySyncPlugin(doc.getXmlFragment("prosemirror")));
-        editor.registerPlugin(yCursorPlugin(awareness));
+        editor.registerPlugin(yCursorPlugin(awareness, { cursorBuilder }));
+        if (!options.user) {
+          void syncCommand<{ deviceName?: unknown }>("sync.state").then((current) => {
+            const name = current && typeof current.deviceName === "string" ? current.deviceName.trim() : "";
+            if (name && awareness && !disposed) awareness.setLocalStateField("user", { name, color: "#5B8DEF" });
+          }, () => undefined);
+        }
         state();
       };
 
       const onEvent = (event: LiveEvent) => {
         if (disposed) return;
         if (event.event === "reset" && event.update) {
-          // A joiner replaces its file-derived state with the server's.
+          // A bind-role editor is non-editable and unbound until here, so the
+          // reset is its only state; it replaces the file-derived document.
           const bytes = base64Bytes(event.update);
-          if (doc) Y.applyUpdate(doc, bytes, REMOTE);
-          else bind(bytes);
+          bind(bytes);
+          if (wasEditable) editor.setEditable(true);
           return;
         }
         if (event.event === "joined") {
           joined = true;
-          // Announce this device's cursor to everyone (it was set before joining).
-          if (awareness && sessionId) {
+          if (doc) {
+            const missing = Y.encodeStateAsUpdate(doc, sentSv);
+            if (missing.length > 2) send(missing);
+            markSent();
+          }
+          if (awareness) {
             const ids = [...awareness.getStates().keys()];
             void bridge.awareness(options.path, bytesBase64(encodeAwarenessUpdate(awareness, ids)));
           }
@@ -171,44 +199,81 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           const bytes = base64Bytes(event.update);
           if (!doc) bind(bytes);
           else Y.applyUpdate(doc, bytes, REMOTE);
+          if (doc) markSent();
           return;
         }
-        if (event.event === "awareness" && event.awareness && awareness) {
-          applyAwarenessUpdate(awareness, base64Bytes(event.awareness), REMOTE);
+        if (event.event === "awareness" && event.awareness) {
+          const bytes = base64Bytes(event.awareness);
+          if (!awareness) {
+            // An awareness message before bind: keep it for after the reset.
+            return;
+          }
+          const before = new Set(awareness.getStates().keys());
+          applyAwarenessUpdate(awareness, bytes, REMOTE);
+          if (event.deviceName) {
+            for (const [id, clientState] of awareness.getStates()) {
+              if (!before.has(id) || before.has(id) !== true) peerNames.set(id, event.deviceName);
+              else if (clientState && (clientState as { user?: unknown }).user) peerNames.set(id, peerNames.get(id) ?? event.deviceName);
+            }
+          }
+          return;
+        }
+        if (event.event === "closed" || event.event === "error" || event.event === "ended") {
+          // Never leave the page frozen if a bind session ends before reset.
+          if (wasEditable) editor.setEditable(true);
         }
       };
 
       void (async () => {
         try {
-          const opened = await bridge.open({ path: options.path });
-          if ("error" in opened || disposed) return;
-          sessionId = opened.sessionId;
-          unsubscribe = bridge.subscribe(sessionId, onEvent);
-          if (opened.role === "seed") {
-            // Renderer-driven seed: build the Y doc from the parsed file and send it first.
+          const result = await bridge.open({ path: options.path });
+          if ("error" in result) {
+            if (wasEditable) editor.setEditable(true);
+            return;
+          }
+          if (disposed) {
+            // The editor closed while open was in flight: release the session.
+            void bridge.close(options.path);
+            return;
+          }
+          opened = true;
+          sessionId = result.sessionId;
+          unsubscribe = bridge.subscribe(sessionId, options.path, onEvent);
+          if (result.role === "seed") {
             const base = prosemirrorToYDoc(editor.state.doc, "prosemirror");
             const full = Y.encodeStateAsUpdate(base);
             base.destroy();
             bind(full);
-            void bridge.update(options.path, bytesBase64(full));
+            send(full);
+            markSent();
+          } else {
+            // Bind role: no editing until the server state arrives.
+            editor.setEditable(false);
+            bindTimer = setTimeout(() => {
+              if (!disposed && !doc && wasEditable) editor.setEditable(true);
+            }, 15_000);
           }
-          // role "bind" waits for `reset` (the server state) before binding.
           state();
         } catch {
+          if (wasEditable) editor.setEditable(true);
           // Live editing is an enhancement; a failed open leaves the page as it was.
         }
       })();
 
       const cleanup = () => {
         disposed = true;
+        if (bindTimer) clearTimeout(bindTimer);
+        bindTimer = null;
         unsubscribe?.();
-        void bridge.close(options.path);
+        if (opened) void bridge.close(options.path);
         awareness?.destroy();
         awareness = null;
         doc?.destroy();
         doc = null;
         sessionId = null;
+        opened = false;
         joined = false;
+        if (wasEditable) editor.setEditable(true);
       };
       (editor as Editor & { __liveCleanup?: () => void }).__liveCleanup = cleanup;
     },
