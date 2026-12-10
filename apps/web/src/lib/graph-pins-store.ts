@@ -94,3 +94,169 @@ export function carryPins(from: string, to: string): void {
     // Private mode: nothing kept, nothing to carry.
   }
 }
+
+// --- #h6pzsd34: renames and moves the app did not make itself -----------------
+
+export interface MovesFeedMove {
+  /** Monotonic within one server `epoch`. */
+  seq: number;
+  from: string;
+  id: string;
+  at?: string;
+}
+
+/** `GET /api/moves`: the server's recent renames and moves since a cursor. */
+export interface MovesFeedResponse {
+  epoch: string;
+  /** The newest seq; a reset response sets the cursor here without applying moves. */
+  seq: number;
+  moves: MovesFeedMove[];
+  /** The cursor was too old, from another epoch, or absent: re-check pins by existence, apply nothing. */
+  reset: boolean;
+}
+
+export interface MovesCursor {
+  epoch: string;
+  lastSeq: number;
+}
+
+/** Where the last applied server move is remembered, per vault (pins are per vault too). */
+export const movesCursorKey = (vault: string): string => `gumply:graph-moves:${vault}`;
+
+/**
+ * The moves this client should carry, oldest first. A reset applies nothing:
+ * the client cannot know the gap, so it keeps its pins and lets the graph drop
+ * the ones whose page no longer exists.
+ */
+export function pendingMoves(feed: MovesFeedResponse, cursor: MovesCursor | null): MovesFeedMove[] {
+  if (feed.reset) return [];
+  const last = cursor !== null && cursor.epoch === feed.epoch ? cursor.lastSeq : 0;
+  return feed.moves.filter((move) => move.seq > last).sort((a, b) => a.seq - b.seq);
+}
+
+/** The cursor after seeing a snapshot; even a gap advances it, so nothing is replayed. */
+export function nextCursor(feed: MovesFeedResponse): MovesCursor {
+  return { epoch: feed.epoch, lastSeq: feed.seq };
+}
+
+/**
+ * Query for the next poll. `baseline` (pins went 0 → 1, or no cursor yet) asks
+ * without a cursor: the server answers `reset`, so the current seq is taken as
+ * the baseline and moves made while nothing was pinned are never replayed onto
+ * a reused id such as "Untitled".
+ */
+export function movesQuery(cursor: MovesCursor | null, baseline: boolean): { since?: number; epoch?: string } {
+  if (baseline || cursor === null) return {};
+  return { since: cursor.lastSeq, epoch: cursor.epoch };
+}
+
+/** Whether a pin-count change must re-baseline: nothing was pinned and now something is. */
+export function baselineAfterPin(previousCount: number, nextCount: number): boolean {
+  return previousCount === 0 && nextCount > 0;
+}
+
+/** The saved cursor, or null for a fresh one (the next request then asks for a baseline). */
+export function readMovesCursor(vault: string): MovesCursor | null {
+  try {
+    const data = JSON.parse(window.localStorage.getItem(movesCursorKey(vault)) ?? "null") as Partial<MovesCursor> | null;
+    if (data && typeof data.epoch === "string" && typeof data.lastSeq === "number" && Number.isFinite(data.lastSeq)) {
+      return { epoch: data.epoch, lastSeq: data.lastSeq };
+    }
+  } catch {
+    // A broken cursor starts over; the server answers reset and nothing is replayed.
+  }
+  return null;
+}
+
+function writeCursor(vault: string, cursor: MovesCursor): void {
+  try {
+    window.localStorage.setItem(movesCursorKey(vault), JSON.stringify(cursor));
+  } catch {
+    // Private mode: the next poll starts over.
+  }
+}
+
+/** Drop the saved cursor before a baseline request, so nothing can replay the gap meanwhile. */
+export function clearMovesCursor(vault: string): void {
+  try {
+    window.localStorage.removeItem(movesCursorKey(vault));
+  } catch {
+    // Private mode: there was nothing to drop.
+  }
+}
+
+/**
+ * Apply the server's moves feed to the pins, in `seq` order, so a chain A→B→C
+ * lands on C. Idempotent: a pin already on the new id, or none on `from`, does
+ * nothing. A rename seen while no graph view is open is written to storage; an
+ * open view is told through `carryPins` and saves its own copy. Returns how
+ * many moves ran.
+ *
+ * A `reset` (no cursor yet, a stale epoch, or a gap in the ring) sets the
+ * cursor to the server's `seq` and applies nothing: the first poll must take a
+ * baseline, never replay the ring onto ids that may since be reused. Keep that
+ * if the ring ever becomes persistent.
+ */
+export function applyMovesFeed(feed: MovesFeedResponse, vault: string | null = startupVaultPath): number {
+  if (vault === null) return 0;
+  const cursor = readMovesCursor(vault);
+  const moves = pendingMoves(feed, cursor);
+  for (const move of moves) carryPins(move.from, move.id);
+  writeCursor(vault, nextCursor(feed));
+  return moves.length;
+}
+
+export interface MovesPoller {
+  /** Normal page-list poll: resume after the saved cursor. */
+  poll(): void;
+  /**
+   * Pins came back after none: drop the cursor and ask at once, so the baseline
+   * is taken now and a rename right after the pin is still newer than it. A
+   * request already in flight queues it rather than dropping it.
+   */
+  baseline(): void;
+}
+
+/**
+ * Drives the moves request on the page-list cadence with one in flight at a
+ * time. Fetch and apply are injected, so the timing (baseline immediately on
+ * the 0 → 1 pin change, a queued baseline) is unit-tested without React.
+ */
+export function createMovesPoller(deps: {
+  vault: () => string | null;
+  fetch: (query: { since?: number; epoch?: string }) => Promise<MovesFeedResponse>;
+  apply: (feed: MovesFeedResponse, vault: string) => void;
+  onError?: () => void;
+}): MovesPoller {
+  let inFlight = false;
+  let baselineQueued = false;
+  const send = (baseline: boolean): boolean => {
+    const folder = deps.vault();
+    if (folder === null || inFlight) return false;
+    inFlight = true;
+    if (baseline) {
+      baselineQueued = false;
+      clearMovesCursor(folder);
+    }
+    const query = movesQuery(baseline ? null : readMovesCursor(folder), baseline);
+    void deps.fetch(query).then(
+      (feed) => {
+        const current = deps.vault();
+        if (current !== null) deps.apply(feed, current);
+      },
+      () => deps.onError?.(),
+    ).finally(() => {
+      inFlight = false;
+      if (baselineQueued) send(true);
+    });
+    return true;
+  };
+  return {
+    poll: () => {
+      send(false);
+    },
+    baseline: () => {
+      if (!send(true)) baselineQueued = true;
+    },
+  };
+}

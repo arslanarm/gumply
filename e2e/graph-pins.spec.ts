@@ -172,7 +172,7 @@ test('#9ig2rdw5: P pins the focused page (a ru «з» too) and says so; Shift+F1
   await expect(canvas).toHaveAttribute('data-graph-focused', 'Hub');
 });
 
-test('#g2zntfs8: pins whose page is gone (deleted or renamed outside) are dropped quietly, not counted', async ({ page, vault, request }) => {
+test('#g2zntfs8: a pin whose page is deleted is dropped quietly, not counted', async ({ page, vault, request }) => {
   await seed(vault);
   const canvas = await openGraph(page);
   const box = (await canvas.boundingBox())!;
@@ -188,18 +188,40 @@ test('#g2zntfs8: pins whose page is gone (deleted or renamed outside) are droppe
   await openGraph(page);
   await openForces(page);
   await expect(count).toHaveText('No pages pinned');
+});
 
-  // An outside rename (following renames is #h6pzsd34): the old pin is stale too.
-  await page.getByTestId('graph-panel-toggle').click();
+test('#h6pzsd34: a page renamed outside Gumply takes its pin along through the moves feed', async ({ page, vault }) => {
+  await seed(vault);
+  const canvas = await openGraph(page);
+  const box = (await canvas.boundingBox())!;
   await drag(page, 'Alpha', { x: box.x + box.width * 0.85, y: box.y + box.height * 0.2 });
   await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
   await openForces(page);
-  await expect(count).toHaveText(/^1 page pinned/);
+  await expect(page.getByTestId('graph-pins-count')).toHaveText(/^1 page pinned/);
+
+  const pinnedIds = () =>
+    page.evaluate(() => {
+      const ids: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const key = window.localStorage.key(i)!;
+        if (!key.startsWith('gumply:graph-pins:')) continue;
+        const data = JSON.parse(window.localStorage.getItem(key) ?? '{}') as { pins?: Record<string, unknown> };
+        ids.push(...Object.keys(data.pins ?? {}));
+      }
+      return ids;
+    });
+  expect(await pinnedIds()).toEqual(['Alpha']);
+
+  // Renamed outside Gumply (Obsidian, a file manager): the server's moves feed
+  // carries the pin on the next page-list poll; nothing is left on the old id.
   renameSync(path.join(E2E_VAULT, 'Alpha.md'), path.join(E2E_VAULT, 'Alpha synced.md'));
+  await expect.poll(pinnedIds, { timeout: 20_000 }).toEqual(['Alpha synced']);
+
+  // The carried pin survives a reload as any other.
   await page.reload();
   await openGraph(page);
   await openForces(page);
-  await expect(count).toHaveText('No pages pinned');
+  await expect(page.getByTestId('graph-pins-count')).toHaveText(/^1 page pinned/);
 });
 
 test('#g2zntfs8 review: a pinned ghost (a page not created yet) survives a reload', async ({ page, vault }) => {

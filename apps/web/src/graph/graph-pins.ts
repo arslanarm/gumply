@@ -5,7 +5,20 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { vaultPath } from "./GraphList.js";
-import { movePinIds, onPinsCarried, parsePins, pinsStorageKey as storageKey, pruneMissingPins, serializePins, type PinPosition } from "../lib/graph-pins-store.js";
+import { api, onPagesPolled } from "../api/client.js";
+import {
+  applyMovesFeed,
+  baselineAfterPin,
+  createMovesPoller,
+  movePinIds,
+  onPinsCarried,
+  parsePins,
+  pinsStorageKey as storageKey,
+  pruneMissingPins,
+  serializePins,
+  type MovesPoller,
+  type PinPosition,
+} from "../lib/graph-pins-store.js";
 
 export { parsePins, serializePins, type PinPosition };
 
@@ -29,9 +42,25 @@ export function useGraphPins(): GraphPins | null {
   const vault = useRef<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [version, setVersion] = useState(0);
+  /** The pin count the view last saw; its 0 → 1 change takes a baseline at once. */
+  const shownPins = useRef(0);
+  const poller = useRef<MovesPoller | null>(null);
 
   useEffect(() => {
     let live = true;
+    // #h6pzsd34: on the page-list cadence and only while there are pins, ask for
+    // renames the app did not make itself and carry their pins (a menu, menu-updated names).
+    poller.current = createMovesPoller({
+      vault: () => vault.current,
+      fetch: (query) => api.moves(query),
+      apply: (feed, folder) => {
+        if (live) applyMovesFeed(feed, folder);
+      },
+    });
+    const refreshMoves = () => {
+      if (live && vault.current !== null && positions.current.size > 0) poller.current?.poll();
+    };
+    const stopPoll = onPagesPolled(refreshMoves);
     void vaultPath().then((path) => {
       if (!live) return;
       vault.current = path;
@@ -40,7 +69,9 @@ export function useGraphPins(): GraphPins | null {
       } catch {
         positions.current = new Map();
       }
+      shownPins.current = positions.current.size;
       setLoaded(true);
+      refreshMoves();
     });
     // A rename or move while the graph is open: the pins follow the page.
     const stop = onPinsCarried((from, to) => {
@@ -48,7 +79,9 @@ export function useGraphPins(): GraphPins | null {
     });
     return () => {
       live = false;
+      poller.current = null;
       stop();
+      stopPoll();
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -67,6 +100,11 @@ export function useGraphPins(): GraphPins | null {
   const changed = (): void => {
     setVersion((v) => v + 1);
     save();
+    // #h6pzsd34: polling stops with 0 pins, so the cursor could grow stale while
+    // "Untitled" is renamed and recreated. Re-baseline when pins come back.
+    const count = positions.current.size;
+    if (baselineAfterPin(shownPins.current, count)) poller.current?.baseline();
+    shownPins.current = count;
   };
 
   return useMemo(
