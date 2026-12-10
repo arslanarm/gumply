@@ -233,7 +233,7 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { va
   };
 
   const removeMember = async (member: SyncMember) => {
-    if (!window.confirm(t("settings.sync.share.removeConfirmR1"))) return;
+    if (!window.confirm(t("settings.sync.share.removeConfirmR1", { who: memberLabel(member) }))) return;
     setBusy(true);
     setError(null);
     try {
@@ -252,7 +252,10 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { va
     setError(null);
     try {
       await syncCommand("sync.members.leave", { vaultId });
-      if (vaultId) onAccepted?.(vaultId);
+      // No link chooser after leaving: the vault is no longer ours. The host's
+      // `left` event shows the banner.
+      setSelected(null);
+      await refresh();
     } catch (failure) {
       fail(failure);
     } finally {
@@ -351,17 +354,17 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted }: { va
                 <span>{memberLabel(member)}{member.state === "pending" ? ` · ${t("settings.sync.share.pending")}` : ""}</span>
                 <span className="sync-device-tag">{t(roleLabelKey(member.role))}</span>
                 {isOwner && member.role !== "owner" && member.state === "pending" && member.inviteId ? (
-                  <button type="button" className="button-secondary" data-testid={`sync-member-revoke-${member.accountId}`} onClick={() => void revoke(member)}>
+                  <button type="button" className="button-secondary" data-testid={`sync-member-revoke-${member.accountId}`} disabled={busy} onClick={() => void revoke(member)}>
                     {t("settings.sync.share.revoke")}
                   </button>
                 ) : null}
                 {isOwner && member.role !== "owner" && member.state === "active" ? (
                   <>
-                    <select aria-label={t("settings.sync.share.role")} data-testid={`sync-member-role-${member.accountId}`} value={member.role === "read" ? "read" : "edit"} onChange={(event) => void setMemberRole(member, event.target.value === "read" ? "read" : "edit")}>
+                    <select aria-label={t("settings.sync.share.role")} data-testid={`sync-member-role-${member.accountId}`} disabled={busy} value={member.role === "read" ? "read" : "edit"} onChange={(event) => void setMemberRole(member, event.target.value === "read" ? "read" : "edit")}>
                       <option value="edit">{t("settings.sync.share.roleEdit")}</option>
                       <option value="read">{t("settings.sync.share.roleRead")}</option>
                     </select>
-                    <button type="button" className="button-secondary" data-testid={`sync-member-remove-${member.accountId}`} onClick={() => void removeMember(member)}>
+                    <button type="button" className="button-secondary" data-testid={`sync-member-remove-${member.accountId}`} disabled={busy} onClick={() => void removeMember(member)}>
                       {t("settings.sync.share.remove")}
                     </button>
                   </>

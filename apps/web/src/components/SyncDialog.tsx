@@ -101,6 +101,18 @@ export function SyncDialog({
   }, []);
 
   useEffect(() => {
+    // The current binding may already be removed/read-only before this dialog
+    // opens; sync.state carries it, then live vault events keep it fresh.
+    void syncCommand<{ vaultId?: unknown; state?: unknown; role?: unknown; notSynced?: unknown }>("sync.state").then((current) => {
+      if (!current || typeof current.vaultId !== "string" || typeof current.state !== "string") return;
+      setVault({
+        kind: "vault",
+        vaultId: current.vaultId,
+        state: current.state as SyncVaultState["state"],
+        ...(current.role === "owner" || current.role === "edit" || current.role === "read" ? { role: current.role } : {}),
+        ...(Array.isArray(current.notSynced) ? { notSynced: current.notSynced.filter((path): path is string => typeof path === "string") } : {}),
+      });
+    }, () => undefined);
     const bridge = syncBridge();
     if (!bridge) return;
     return bridge.onState((next) => {

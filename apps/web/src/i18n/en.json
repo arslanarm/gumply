@@ -1242,7 +1242,7 @@
             "remove": "Remove",
             "removeConfirm": "Remove {{who}} from this vault?",
 
-            "removeConfirmR1": "They can no longer get anything from the server. Full protection for new changes comes with the next app update.",
+            "removeConfirmR1": "Remove {{who}} from this vault? They can no longer get anything from the server. Full protection for new changes comes with the next app update.",
             "revoke": "Revoke",
             "leave": "Leave this vault",
             "leaveConfirm": "Leave this shared vault? Your files on this computer stay as they are.",            "notFound": "No account with that email can sync here.",

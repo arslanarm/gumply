@@ -115,7 +115,15 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       const root = deps.currentRoot?.();
       const host = deps.host?.();
       const binding = root && host ? await host.bindingFor(root).catch(() => undefined) : undefined;
-      return binding ? { ...state, vaultId: binding.vaultId } : state;
+      if (!binding) return state;
+      const current = host?.state?.(binding.vaultId);
+      return {
+        ...state,
+        vaultId: binding.vaultId,
+        ...(current?.state ? { state: current.state } : {}),
+        ...(current?.role ? { role: current.role } : {}),
+        ...(current?.notSynced ? { notSynced: current.notSynced } : {}),
+      };
     },
     "sync.signIn": async () => {
       const next = await deps.setup.signIn();

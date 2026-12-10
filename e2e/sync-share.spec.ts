@@ -19,7 +19,7 @@ async function setup(page: import('@playwright/test').Page, scenario: Record<str
       async command(command: string, args?: unknown) {
         calls.push({ command, args });
         const s = (window as any).__shareScenario;
-        if (command === 'sync.state') return { ok: true, result: { phase: 'ready', accountId: s.accountId ?? '33333333-3333-4333-8333-333333333333', deviceName: 'Laptop', ...(s.noVault ? {} : { vaultId: s.vaultId ?? '11111111-1111-4111-8111-111111111111' }) } };
+        if (command === 'sync.state') return { ok: true, result: { phase: 'ready', accountId: s.accountId ?? '33333333-3333-4333-8333-333333333333', deviceName: 'Laptop', ...(s.noVault ? {} : { vaultId: s.vaultId ?? '11111111-1111-4111-8111-111111111111' }), ...(s.vaultState ?? {}) } };
         if (command === 'sync.listDevices') return { ok: true, result: [] };
         if (command === 'sync.brake.review') return { ok: true, result: { tooLarge: [] } };
         if (command === 'sync.notes.list') return { ok: true, result: [] };
@@ -102,6 +102,11 @@ test('U8-5: a non-owner viewer sees the members list but no invite form', async 
   await expect(page.getByTestId(`sync-member-remove-${OTHER}`)).toHaveCount(0);
   await expect(page.getByTestId(`sync-member-revoke-${OTHER}`)).toHaveCount(0);
   await expect(page.getByTestId('sync-members-leave')).toBeVisible();
+  page.once('dialog', async (dialog) => { await dialog.accept(); });
+  await page.getByTestId('sync-members-leave').click();
+  const calls = await page.evaluate(() => (window as any).__syncCalls as Array<{ command: string }>);
+  expect(calls.filter((call) => call.command === 'sync.members.leave')).toHaveLength(1);
+  expect(calls.some((call) => call.command === 'sync.vault.previewLink')).toBe(false);
 });
 
 test('U8: the invitee cannot accept before confirming; No declines once and says why', async ({ page }) => {
@@ -284,4 +289,11 @@ test('U9-3: a read binding shows the badge and the not-synced list', async ({ pa
   await expect(page.getByTestId('sync-read-only')).toContainText('Can read');
   await expect(page.getByTestId('sync-not-synced')).toContainText('Plan.md');
   await expect(page.getByTestId('sync-not-synced')).toContainText('Draft.md');
+});
+
+test('U9-3b: opening the dialog on an already-removed binding shows the banner', async ({ page }) => {
+  await setup(page, { vaultState: { state: 'removed', role: 'read' } });
+  await page.goto('/');
+  await openSync(page);
+  await expect(page.getByTestId('sync-removed')).toBeVisible();
 });
