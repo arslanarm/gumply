@@ -286,10 +286,12 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
   });
   expect(pulledId).not.toBe("");
   const aDeviceName = hostname().trim().slice(0, 100) || "This device";
-  if (!(await b.window.getByTestId(`page-item-${pulledId}`).isVisible())) await b.window.getByTestId("sidebar-toggle").click();
-  await b.window.getByTestId(`page-item-${pulledId}`).hover();
-  await b.window.getByTestId(`page-menu-button-${pulledId}`).click();
-  await b.window.getByTestId(`page-history-${pulledId}`).click();
+  // Open the page, then History through Cmd+K (as e2e/version-history.spec.ts does).
+  await b.window.evaluate((id) => { window.location.hash = `#/${encodeURIComponent(id)}`; }, pulledId);
+  await expect(b.window.getByTestId("editor-content")).toContainText("edited on A");
+  await b.window.keyboard.press("Control+k");
+  await b.window.getByTestId("quick-switcher-input").fill("history");
+  await b.window.getByRole("option", { name: "Show page history" }).click();
   const history = b.window.getByTestId("history-dialog");
   await expect(history).toBeVisible();
   await expect(history.locator('[data-testid="history-item"][data-source="sync"]').filter({ hasText: `From ${aDeviceName}` }).first()).toBeVisible();
