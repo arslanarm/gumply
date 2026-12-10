@@ -7,9 +7,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "predev": "node scripts/build-engine-worker.mjs",
     "build": "tsc --noEmit && vite build",
+    "prebuild": "node scripts/build-engine-worker.mjs",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit --pretty false"
+    "typecheck": "tsc --noEmit --pretty false",
+    "build:engine-worker": "node scripts/build-engine-worker.mjs"
   },
   "dependencies": {
     "@gumply/core": "*",

@@ -1417,6 +1417,8 @@ export class VaultStore {
    * labelled as the AI app's, and it keeps no editing-session timer).
    */
   private readonly historySource: HistorySource;
+  /** B2: on-demand derived caches (browser engine); default eager warm-up. */
+  private readonly lazyIndex: boolean;
   /** The reason the current queued operation's writes get in history (default "edit"). */
   private historyReason: HistoryReason | null = null;
   /** Per page: the editing session's end (10 min without an app save). */
@@ -1491,13 +1493,30 @@ export class VaultStore {
   /** Test counter (N11): kept frontmatter YAML blocks parsed for properties. */
   propertyYamlParses = 0;
 
-  constructor(root: string, options: { historySource?: HistorySource; sessionBytesCap?: number; instanceId?: string | InstanceId; racyStatMs?: number; syncBurstEvents?: number } = {}) {
+  constructor(
+    root: string,
+    options: {
+      historySource?: HistorySource;
+      sessionBytesCap?: number;
+      instanceId?: string | InstanceId;
+      racyStatMs?: number;
+      syncBurstEvents?: number;
+      /**
+       * B2: build the derived search/mention caches on demand instead of
+       * warming every page at boot, and cache nothing per page for search. The
+       * browser engine sets this to keep a 10k vault's index off the heap;
+       * desktop and the server keep the eager warm-up (default).
+       */
+      lazyIndex?: boolean;
+    } = {},
+  ) {
     this.root = resolve(root);
     const instance = options.instanceId ?? "local";
     this.instance = typeof instance === "string" ? fixedInstanceId(instance) : instance;
     this.renameJournal = new RenameJournal(this.root);
     this.propertyTypes = new PropertyTypesStore(this.root);
     this.historySource = options.historySource ?? "app";
+    this.lazyIndex = options.lazyIndex === true;
     this.sessionBytesCap = options.sessionBytesCap ?? SESSION_BYTES_CAP;
     this.racyStatMs = options.racyStatMs ?? RACY_STAT_MS;
     this.syncBurstEvents = options.syncBurstEvents ?? SYNC_BURST_EVENTS;
@@ -1536,7 +1555,8 @@ export class VaultStore {
         }
       });
       // After the index, never part of it: links don't wait for the warm-up.
-      this.warmed = this.indexDone.then(() => this.warmCaches());
+      // B2 lazy mode skips the eager warm-up: derived text is built on demand.
+      this.warmed = this.lazyIndex ? Promise.resolve() : this.indexDone.then(() => this.warmCaches());
       this.renamesResumed = this.indexDone.then(() => this.resumePendingRenames());
     } else {
       await this.rebuild();
@@ -4041,6 +4061,9 @@ export class VaultStore {
       links,
       foldedLinks: links.map((link) => foldAccents(link.target)),
     };
+    // B2 lazy mode: search builds each page's text for the request and keeps
+    // none of them, so a search over 10k notes cannot grow the heap.
+    if (this.lazyIndex) return entry;
     this.searchTexts.set(record.id, entry);
     if (this.searchTexts.size > this.pages.size * 2 + 100) {
       for (const id of this.searchTexts.keys()) if (!this.pages.has(id)) this.searchTexts.delete(id);
@@ -5992,6 +6015,26 @@ export class VaultStore {
       const target = this.require(this.resolveId(id));
       if (target.kind !== "page") throw badRequest("Unlinked mentions are for pages");
       const terms = await this.mentionTermsOf(target.id);
+      const out: PageMentions[] = [];
+      let counts: Map<PageId, number> | undefined;
+      if (this.lazyIndex) {
+        // B2: no inverted word index on the heap. Scan the pages' text (the
+        // mentionable check is `findMentions` anyway), in page order.
+        for (const record of this.pages.values()) {
+          if (record.id === target.id || record.kind !== "page") continue;
+          const found = findMentions(record.content, terms);
+          if (found.length === 0) continue;
+          out.push({
+            page: metaOf(record, (counts ??= this.childCounts()).get(record.id) ?? 0),
+            updated: record.updated,
+            mentions: found.map((mention) => ({ ...mention, snippet: mentionSnippet(record.content, mention) })),
+          });
+        }
+        // The store's copies are excluded (they are not pages of the tree).
+        return out
+          .filter((entry) => !this.copyIds().has(entry.page.id))
+          .sort((a, b) => a.page.title.localeCompare(b.page.title) || a.page.id.localeCompare(b.page.id));
+      }
       this.syncMentionIndex();
       // Candidates: pages holding every word of some term (posting lists intersected).
       const candidates = new Set<PageId>();
@@ -6002,8 +6045,6 @@ export class VaultStore {
         for (const page of first ?? []) if (rest.every((list) => list.has(page))) candidates.add(page);
       }
       candidates.delete(target.id);
-      const out: PageMentions[] = [];
-      let counts: Map<PageId, number> | undefined;
       for (const pageId of candidates) {
         const record = this.pages.get(pageId);
         if (!record) continue;

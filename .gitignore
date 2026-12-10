@@ -16,3 +16,7 @@ apps/desktop/release/
 apps/desktop/update-test/
 
 # Gumply Sync staging: secrets generated on the host
+
+# Browser engine Worker: built from apps/web/src/engine (B1).
+apps/web/public/engine-worker.js
+apps/web/public/engine-worker.js.map

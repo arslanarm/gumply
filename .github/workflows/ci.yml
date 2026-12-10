@@ -159,3 +159,48 @@ jobs:
             test-results/
           retention-days: 7
           if-no-files-found: ignore
+
+  # B1 (plan/web-app §8): the static app with the engine in a Worker over
+  # OPFS/IndexedDB. Chromium and Firefox are required (ruling 7); WebKit stays
+  # best-effort and is not in CI. The config starts its own Vite dev server
+  # with VITE_GUMPLY_WORKER=1 and builds the Worker bundle first.
+  browser-engine:
+    name: browser engine (B1, ${{ matrix.project }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chromium, firefox]
+    env:
+      CI: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Playwright system deps
+        run: npx playwright install-deps chromium firefox
+
+      - name: Install Playwright browsers
+        run: npx playwright install chromium firefox
+
+      - name: Browser engine B1 (${{ matrix.project }})
+        run: npx playwright test --config e2e/playwright.browser.config.ts --project=${{ matrix.project }}
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-engine-report-${{ matrix.project }}
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+          if-no-files-found: ignore
