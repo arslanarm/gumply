@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -25,6 +25,8 @@ const TOKEN_A = "token-a";
 const TOKEN_B = "token-b";
 const ACCOUNT_A = "account-a";
 const ACCOUNT_B = "account-b";
+const TOKEN_C = "token-c";
+const ACCOUNT_C = "account-c";
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 
 interface Keys {
@@ -66,14 +68,19 @@ interface World {
   vaultKey: Uint8Array;
   pairA: AccountKeyPair;
   pairB: AccountKeyPair;
+  pairC: AccountKeyPair;
   pubA: Uint8Array;
   pubB: Uint8Array;
+  pubC: Uint8Array;
   keysA: Keys;
   keysB: Keys;
+  keysC: Keys;
   remoteA: Remote;
   remoteB: Remote;
+  remoteC: Remote;
   controllerA: ShareController;
   controllerB: ShareController;
+  controllerC: ShareController;
   rootA: string;
   rootB: string;
   storeA: VaultStore;
@@ -89,12 +96,12 @@ async function world(): Promise<World> {
     accountId: ACCOUNT_A,
     auth: {
       verify: async (token) => {
-        if (token === TOKEN_A || token === TOKEN_B) return { subject: token };
+        if (token === TOKEN_A || token === TOKEN_B || token === TOKEN_C) return { subject: token };
         throw new Error("bad token");
       },
       resolveAccount: async (identity) => {
         const subject = (identity as { subject: string }).subject;
-        return { id: subject === TOKEN_A ? ACCOUNT_A : ACCOUNT_B };
+        return { id: subject === TOKEN_A ? ACCOUNT_A : subject === TOKEN_C ? ACCOUNT_C : ACCOUNT_B };
       },
       isAllowlisted: async () => true,
     },
@@ -104,16 +111,22 @@ async function world(): Promise<World> {
     },
   });
   server.createAccount(ACCOUNT_B);
+  server.createAccount(ACCOUNT_C);
   const pairA = await generateAccountKeyPair();
   const pairB = await generateAccountKeyPair();
+  const pairC = await generateAccountKeyPair();
   const pubA = await exportAccountPublicKey(pairA);
   const pubB = await exportAccountPublicKey(pairB);
+  const pubC = await exportAccountPublicKey(pairC);
   const devA = server.registerDevice(ACCOUNT_A, { name: "A", publicKey: pubA, established: true });
   const devB = server.registerDevice(ACCOUNT_B, { name: "B", publicKey: pubB, established: true });
+  const devC = server.registerDevice(ACCOUNT_C, { name: "C", publicKey: pubC, established: true });
   server.putAccountPublic(ACCOUNT_A, pubA);
   server.putAccountPublic(ACCOUNT_B, pubB);
+  server.putAccountPublic(ACCOUNT_C, pubC);
   server.setAccountEmail(ACCOUNT_A, "a@example.test");
   server.setAccountEmail(ACCOUNT_B, "b@example.test");
+  server.setAccountEmail(ACCOUNT_C, "c@example.test");
   void deviceA;
   void deviceB;
   const vaultId = server.createVault(ACCOUNT_A);
@@ -121,8 +134,10 @@ async function world(): Promise<World> {
   const keysA = keysStore();
   keysA.map.set(1, vaultKey);
   const keysB = keysStore();
+  const keysC = keysStore();
   const remoteA = remoteFor(server, TOKEN_A, devA);
   const remoteB = remoteFor(server, TOKEN_B, devB);
+  const remoteC = remoteFor(server, TOKEN_C, devC);
   const rootA = join(dir, "A", "vault");
   const rootB = join(dir, "B", "vault");
   const { mkdir } = await import("node:fs/promises");
@@ -132,7 +147,8 @@ async function world(): Promise<World> {
   await storeA.init();
   const controllerA = new ShareController({ keys: keysA.store, account: pairA, accountId: ACCOUNT_A, remote: () => remoteA, syncDir: join(dir, "A", "appdata") });
   const controllerB = new ShareController({ keys: keysB.store, account: pairB, accountId: ACCOUNT_B, remote: () => remoteB, syncDir: join(dir, "B", "appdata") });
-  return { dir, vaultId, vaultKey, pairA, pairB, pubA, pubB, keysA, keysB, remoteA, remoteB, controllerA, controllerB, rootA, rootB, storeA };
+  const controllerC = new ShareController({ keys: keysC.store, account: pairC, accountId: ACCOUNT_C, remote: () => remoteC, syncDir: join(dir, "C", "appdata") });
+  return { dir, vaultId, vaultKey, pairA, pairB, pairC, pubA, pubB, pubC, keysA, keysB, keysC, remoteA, remoteB, remoteC, controllerA, controllerB, controllerC, rootA, rootB, storeA };
 }
 
 async function uploadFromA(w: World): Promise<void> {
@@ -436,6 +452,125 @@ describe("H1 sharing in the main process", () => {
   });
 });
 
+describe("R1: rotation on removal", () => {
+  it("R1-a the owner rotates to e+1 after removing a member", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    await inviteAndAccept(w);
+    expect((await w.remoteA.getVaultInfo!(w.vaultId))?.keyEpoch).toBe(1);
+    await w.controllerA.remove(w.vaultId, ACCOUNT_B);
+    const info = await w.remoteA.getVaultInfo!(w.vaultId);
+    expect(info?.keyEpoch).toBe(2);
+    expect((await w.keysA.store.vaultKeysFor(w.vaultId)).has(2)).toBe(true);
+  });
+});
+
+describe("R1: rotation details", () => {
+  it("R1-1/R1-2 the removed device keeps only old keys; old epochs stay readable; a second rotate is refused", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    await inviteAndAccept(w);
+    await w.controllerA.remove(w.vaultId, ACCOUNT_B);
+    const aKeys = await w.keysA.store.vaultKeysFor(w.vaultId);
+    expect(aKeys.has(1)).toBe(true);
+    expect(aKeys.has(2)).toBe(true);
+    // B was removed and gets no new wrapping.
+    expect(await w.remoteB.getWrapping!(w.vaultId, 2)).toBeNull();
+    // R1-1: an object written under epoch 2 does not decrypt with the old key.
+    const { encryptBlob, openBlob, computeBlobId } = await import("@gumply/sync-crypto");
+    const epoch2 = aKeys.get(2)!;
+    const plaintext = new TextEncoder().encode("after removal");
+    const blobId = await computeBlobId(epoch2, w.vaultId, plaintext);
+    const container = await encryptBlob({ vaultKey: epoch2, epoch: 2, vaultId: w.vaultId, blobId, plaintext });
+    await expect(openBlob({ keysByEpoch: new Map([[1, aKeys.get(1)!]]), epoch: 1, vaultId: w.vaultId, blobId, container })).rejects.toThrow();
+    // R1-2: an object written before the rotation still opens with epoch 1.
+    const oldId = await computeBlobId(aKeys.get(1)!, w.vaultId, plaintext);
+    const oldContainer = await encryptBlob({ vaultKey: aKeys.get(1)!, epoch: 1, vaultId: w.vaultId, blobId: oldId, plaintext });
+    await expect(openBlob({ keysByEpoch: new Map([[1, aKeys.get(1)!]]), epoch: 1, vaultId: w.vaultId, blobId: oldId, container: oldContainer })).resolves.toEqual(plaintext);
+    // A second owner device still on epoch 1 gets epoch_conflict, not a second rotation.
+    await expect(w.remoteA.rotateMemberKeys!(w.vaultId, 1, [])).rejects.toMatchObject({ status: 409 });
+    expect((await w.remoteA.getVaultInfo!(w.vaultId))?.keyEpoch).toBe(2);
+  });
+});
+
+describe("R1: late joiners", () => {
+  it("R1-2 a device joining after the rotation downloads a pre-rotation blob", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    await inviteAndAccept(w);
+    await w.controllerA.remove(w.vaultId, ACCOUNT_B);
+    const lookup = await w.controllerA.lookup("c@example.test");
+    const { inviteId } = await w.controllerA.invite({ vaultId: w.vaultId, accountId: ACCOUNT_C, role: "edit", codeConfirmed: true, qr: lookup.code.qr });
+    void inviteId;
+    const listed = await w.controllerC.list();
+    await w.controllerC.accept(listed[0]!.id, { codeConfirmed: true, qr: listed[0]!.code.qr });
+    const keysByEpoch = await w.keysC.store.vaultKeysFor(w.vaultId);
+    expect(keysByEpoch.has(1)).toBe(true);
+    expect(keysByEpoch.has(2)).toBe(true);
+    const rootC = join(w.dir, "C", "vault");
+    await mkdir(rootC, { recursive: true });
+    const storeC = new VaultStore(rootC);
+    await storeC.init();
+    const epoch = Math.max(...keysByEpoch.keys());
+    const link = await previewLink({
+      syncDir: join(w.dir, "C", "appdata"),
+      root: rootC,
+      bindingId: "binding-c",
+      remote: w.remoteC,
+      store: storeC,
+      vaultId: w.vaultId,
+      accountId: ACCOUNT_C,
+      vaultKey: keysByEpoch.get(epoch)!,
+      keysByEpoch,
+      epoch,
+      author: author(ACCOUNT_C, "device-c", "C"),
+      env: {},
+    });
+    await link.execute();
+    await new VaultSync({
+      root: rootC,
+      bindingDir: join(w.dir, "C", "appdata"),
+      vaultId: w.vaultId,
+      remote: w.remoteC,
+      store: storeC,
+      vaultKey: keysByEpoch.get(epoch)!,
+      keysByEpoch,
+      epoch,
+      author: author(ACCOUNT_C, "device-c", "C"),
+    }).run();
+    expect(await readFile(join(rootC, "Plan.md"), "utf8")).toBe("shared page\n");
+
+    // R1-1: A's engine writes a new page under e+1; C receives it.
+    const aKeys = await w.keysA.store.vaultKeysFor(w.vaultId);
+    const aEpoch = Math.max(...aKeys.keys());
+    expect(aEpoch).toBe(2);
+    await writeFile(join(w.rootA, "Plan2.md"), "after rotation\n");
+    await new VaultSync({
+      root: w.rootA,
+      bindingDir: join(w.dir, "A", "appdata"),
+      vaultId: w.vaultId,
+      remote: w.remoteA,
+      store: w.storeA,
+      vaultKey: aKeys.get(aEpoch)!,
+      keysByEpoch: aKeys,
+      epoch: aEpoch,
+      author: author(ACCOUNT_A, "device-a", "A"),
+    }).run();
+    await new VaultSync({
+      root: rootC,
+      bindingDir: join(w.dir, "C", "appdata"),
+      vaultId: w.vaultId,
+      remote: w.remoteC,
+      store: storeC,
+      vaultKey: keysByEpoch.get(epoch)!,
+      keysByEpoch,
+      epoch,
+      author: author(ACCOUNT_C, "device-c", "C"),
+    }).run();
+    expect(await readFile(join(rootC, "Plan2.md"), "utf8")).toBe("after rotation\n");
+  });
+});
+
 describe("H2-4: pending rows and revoke", () => {
   it("members.list carries inviteId; remove is use_revoke; revoke removes the invite", { timeout: 60_000 }, async () => {
     const w = await world();
@@ -450,5 +585,136 @@ describe("H2-4: pending rows and revoke", () => {
     const after = await w.controllerA.members(w.vaultId);
     expect(after.some((row) => row.accountId === ACCOUNT_B)).toBe(false);
     expect(await w.controllerB.list()).toEqual([]);
+  });
+});
+
+describe("R1: verified keys and retry", () => {
+  it("R1-V refuses the rotation when a remaining member's key is not verified", async () => {
+    const { generateAccountKeyPair, generateVaultKeyBytes } = await import("@gumply/sync-crypto");
+    const dir = await mkdtemp(join(tmpdir(), "gumply-r1v-"));
+    const account = await generateAccountKeyPair();
+    const map = new Map<number, Uint8Array>([[1, generateVaultKeyBytes()]]);
+    let rotations = 0;
+    const logs: string[] = [];
+    let members = [
+      { accountId: "self", role: "owner" as const, state: "active" as const },
+      { accountId: "other", role: "edit" as const, state: "active" as const, email: "o@example.test" },
+      { accountId: "third", role: "edit" as const, state: "active" as const, email: "t@example.test" },
+    ];
+    const remote = {
+      getVaultInfo: async () => ({ id: "v", keyEpoch: 1, role: "owner" as const }),
+      listMembers: async () => members,
+      removeMember: async (_v: string, account: string) => { members = members.filter((row) => row.accountId !== account); },
+      rotateMemberKeys: async () => { rotations += 1; return { keyEpoch: 2 }; },
+    };
+    try {
+      const controller = new ShareController({
+        keys: { vaultKeysFor: async () => new Map(map), setVaultKey: async (_v: string, e: number, k: Uint8Array) => { map.set(e, k); } } as never,
+        account,
+        accountId: "self",
+        remote: () => remote as never,
+        syncDir: dir,
+        log: (code: string) => logs.push(code),
+      });
+      await controller.remove("v", "other");
+      expect(rotations).toBe(0);
+      const pending = JSON.parse(await readFile(join(dir, "pending-rotation.json"), "utf8")) as unknown[];
+      expect(pending).toHaveLength(1);
+      expect(logs.some((line) => line.startsWith("rotation_failed:member_key_unverified"))).toBe(true);
+      const rows = await controller.members("v");
+      expect(rows[0]?.rotationPending).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("R1-M a failed info read refuses the removal before any request", async () => {
+    const { generateAccountKeyPair } = await import("@gumply/sync-crypto");
+    const account = await generateAccountKeyPair();
+    let removed = 0;
+    const dir = await mkdtemp(join(tmpdir(), "gumply-r1m-"));
+    try {
+      const controller = new ShareController({
+        keys: { vaultKeysFor: async () => new Map(), setVaultKey: async () => undefined } as never,
+        account,
+        accountId: "self",
+        remote: () => ({
+          getVaultInfo: async () => null,
+          listMembers: async () => [
+            { accountId: "self", role: "owner" as const, state: "active" as const },
+            { accountId: "other", role: "edit" as const, state: "active" as const },
+          ],
+          removeMember: async () => { removed += 1; },
+        }) as never,
+        syncDir: dir,
+      });
+      await expect(controller.remove("v", "other")).rejects.toMatchObject({ code: "vault_info_unavailable" });
+      expect(removed).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("R1-R a rotation that fails once is retried exactly once", { timeout: 60_000 }, async () => {
+    const w = await world();
+    await uploadFromA(w);
+    await inviteAndAccept(w);
+    const real = w.remoteA.rotateMemberKeys!.bind(w.remoteA);
+    let fail = true;
+    let calls = 0;
+    w.remoteA.rotateMemberKeys = async (...args: Parameters<NonNullable<Remote["rotateMemberKeys"]>>) => {
+      calls += 1;
+      if (fail) { fail = false; throw new Error("offline"); }
+      return real(...args);
+    };
+    await w.controllerA.remove(w.vaultId, ACCOUNT_B); // resolves despite the failed rotation
+    expect((await w.remoteA.getVaultInfo!(w.vaultId))?.keyEpoch).toBe(1);
+    // A fresh controller = the next start; its start retry rotates the row.
+    const restarted = new ShareController({
+      keys: w.keysA.store,
+      account: w.pairA,
+      accountId: ACCOUNT_A,
+      remote: () => w.remoteA,
+      syncDir: join(w.dir, "A", "appdata"),
+    });
+    await restarted.retryPendingRotations();
+    expect((await w.remoteA.getVaultInfo!(w.vaultId))?.keyEpoch).toBe(2);
+    await restarted.retryPendingRotations(); // nothing more to rotate
+    expect(calls).toBe(2);
+    const pending = await readFile(join(w.dir, "A", "appdata", "pending-rotation.json"), "utf8").catch(() => "[]");
+    expect(JSON.parse(pending)).toEqual([]);
+  });
+});
+
+describe("R1: two owner devices", () => {
+  it("R1-4 two pending controllers bump the epoch once", async () => {
+    const { generateAccountKeyPair, generateVaultKeyBytes } = await import("@gumply/sync-crypto");
+    const account = await generateAccountKeyPair();
+    const state = { epoch: 1, rotations: 0 };
+    const fakeRemote = () => ({
+      getVaultInfo: async () => ({ id: "v", keyEpoch: state.epoch, role: "owner" as const }),
+      listMembers: async () => [{ accountId: "self", role: "owner" as const, state: "active" as const }],
+      rotateMemberKeys: async (_v: string, from: number) => {
+        if (from !== state.epoch) throw Object.assign(new Error("epoch_conflict"), { status: 409, code: "epoch_conflict" });
+        state.epoch = from + 1;
+        state.rotations += 1;
+        return { keyEpoch: state.epoch };
+      },
+    });
+    const dirs = await Promise.all([mkdtemp(join(tmpdir(), "gumply-r14a-")), mkdtemp(join(tmpdir(), "gumply-r14b-"))]);
+    try {
+      for (const dir of dirs) await writeFile(join(dir, "pending-rotation.json"), JSON.stringify([{ vaultId: "v", rotateFrom: 1 }]));
+      const keys = () => {
+        const map = new Map<number, Uint8Array>([[1, generateVaultKeyBytes()]]);
+        return { vaultKeysFor: async () => new Map(map), setVaultKey: async (_v: string, e: number, k: Uint8Array) => { map.set(e, k); } };
+      };
+      const left = new ShareController({ keys: keys() as never, account, accountId: "self", remote: () => fakeRemote() as never, syncDir: dirs[0]! });
+      const right = new ShareController({ keys: keys() as never, account, accountId: "self", remote: () => fakeRemote() as never, syncDir: dirs[1]! });
+      await Promise.all([left.retryPendingRotations(), right.retryPendingRotations()]);
+      expect(state.epoch).toBe(2);
+      expect(state.rotations).toBe(1);
+    } finally {
+      await Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true })));
+    }
   });
 });

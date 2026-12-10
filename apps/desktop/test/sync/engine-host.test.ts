@@ -333,7 +333,7 @@ describe("W1: engine host", () => {
       runRound: async () => outcome(),
     });
     await engine.run(binding);
-    expect(engine.state("v")?.error).toBe("untrusted_wrapping");
+    expect(engine.state("v")?.error).toBe("untrusted_member_key");
     expect(stored).toBe(false);
   });
 

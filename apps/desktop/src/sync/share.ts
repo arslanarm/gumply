@@ -4,7 +4,7 @@
  * invite. Invitee: confirm the code, unwrap with the inviter's verified key,
  * re-wrap every epoch to itself, then accept. No UI here; U8 is later.
  */
-import { memberFingerprint, wrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
+import { generateVaultKeyBytes, memberFingerprint, wrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
 import type { InviteView, MemberView, Remote, VaultRole } from "@gumply/sync-engine";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -18,6 +18,7 @@ export interface ShareDeps {
   remote: () => Remote;
   syncDir: string;
   now?: () => Date;
+  log?: (code: string) => void;
 }
 
 export interface MemberCode {
@@ -99,11 +100,20 @@ export class ShareController {
       await remote.revokeInvite?.(input.vaultId, created.inviteId).catch(() => undefined);
       throw error;
     }
+    // The confirmed QR binds this key: record it so R1 rotations wrap only
+    // to verified keys, never to a server answer at rotation time.
+    await recordMember(this.deps.syncDir, {
+      accountId: input.accountId,
+      publicKey: Buffer.from(recipientPublicKey).toString("base64"),
+      verifiedAt: (this.deps.now?.() ?? new Date()).toISOString(),
+      how: "member-code",
+    });
     return created;
   }
 
   /** Invitee: pending invites, each with the words to compare with the inviter. */
   async list(): Promise<InviteListItem[]> {
+    await this.retryPendingRotations().catch(() => undefined);
     await this.repairPending(this.remote());
     const invites = await requireMethod(this.remote().listInvites, "listInvites").call(this.remote());
     const own = await this.ownPublicKey();
@@ -187,7 +197,10 @@ export class ShareController {
   }
 
   async members(vaultId: string): Promise<MemberView[]> {
-    return requireMethod(this.remote().listMembers, "listMembers").call(this.remote(), vaultId);
+    await this.retryPendingRotations().catch(() => undefined);
+    const rows = await requireMethod(this.remote().listMembers, "listMembers").call(this.remote(), vaultId);
+    const pending = (await this.readRotations()).some((row) => row.vaultId === vaultId);
+    return pending ? rows.map((row) => ({ ...row, rotationPending: true })) : rows;
   }
 
   async revoke(vaultId: string, inviteId: string): Promise<void> {
@@ -199,10 +212,129 @@ export class ShareController {
   }
 
   async remove(vaultId: string, accountId: string): Promise<void> {
-    const row = (await this.members(vaultId)).find((member) => member.accountId === accountId);
+    await this.retryPendingRotations().catch(() => undefined);
+    const before = await this.members(vaultId);
+    const row = before.find((member) => member.accountId === accountId);
     // H2: a pending row is revoked, not removed.
     if (row?.state === "pending") throw Object.assign(new Error("use_revoke"), { code: "use_revoke" });
-    await requireMethod(this.remote().removeMember, "removeMember").call(this.remote(), vaultId, accountId);
+    const own = before.find((member) => member.accountId === this.deps.accountId);
+    const remote = this.remote();
+    const getInfo = remote.getVaultInfo;
+    let rotateFrom: number | undefined;
+    if (own?.role === "owner") {
+      // Never remove without a rotation base: a network error here would leave
+      // the member removed and the vault unrotated.
+      const info = getInfo ? await getInfo.call(remote, vaultId).catch(() => null) : null;
+      if (!info) throw Object.assign(new Error("vault_info_unavailable"), { code: "vault_info_unavailable" });
+      rotateFrom = info.keyEpoch;
+      // Write ahead: a rotation lost after the removal must be retried.
+      await this.recordRotation(vaultId, rotateFrom);
+    }
+    try {
+      await requireMethod(remote.removeMember, "removeMember").call(remote, vaultId, accountId);
+    } catch (error) {
+      const status = (error as { status?: unknown }).status;
+      // A definite 4xx means the member wasn't removed: drop the row.
+      if (rotateFrom !== undefined && typeof status === "number" && status >= 400 && status < 500) {
+        await this.clearRotation(vaultId).catch(() => undefined);
+      }
+      throw error;
+    }
+    // The removal stands even if the rotation is still pending; a later
+    // list/members/remove call or the next start retries it.
+    if (rotateFrom !== undefined) {
+      await this.attemptRotation(vaultId, rotateFrom).catch((error) => {
+        this.deps.log?.(`rotation_failed:${(error as { code?: string }).code ?? "internal"}`);
+      });
+    }
+  }
+
+  private rotationFile(): string {
+    return join(this.deps.syncDir, "pending-rotation.json");
+  }
+
+  private async readRotations(): Promise<Array<{ vaultId: string; rotateFrom: number }>> {
+    try {
+      const data = JSON.parse(await readFile(this.rotationFile(), "utf8")) as Array<{ vaultId?: unknown; rotateFrom?: unknown }>;
+      if (!Array.isArray(data)) return [];
+      return data.filter((row) => typeof row.vaultId === "string" && typeof row.rotateFrom === "number")
+        .map((row) => ({ vaultId: String(row.vaultId), rotateFrom: Number(row.rotateFrom) }));
+    } catch {
+      return [];
+    }
+  }
+
+  private async writeRotations(rows: Array<{ vaultId: string; rotateFrom: number }>): Promise<void> {
+    await mkdir(this.deps.syncDir, { recursive: true });
+    const path = this.rotationFile();
+    const temp = `${path}.${process.pid}.tmp`;
+    await writeFile(temp, JSON.stringify(rows), { mode: 0o600 });
+    const { rename } = await import("node:fs/promises");
+    await rename(temp, path);
+  }
+
+  private async recordRotation(vaultId: string, rotateFrom: number): Promise<void> {
+    const rows = (await this.readRotations()).filter((row) => row.vaultId !== vaultId);
+    rows.push({ vaultId, rotateFrom });
+    await this.writeRotations(rows);
+  }
+
+  private async clearRotation(vaultId: string): Promise<void> {
+    await this.writeRotations((await this.readRotations()).filter((row) => row.vaultId !== vaultId));
+  }
+
+  /** R1: retry rotations left pending by a failure after the removal. */
+  async retryPendingRotations(): Promise<void> {
+    for (const row of await this.readRotations()) {
+      await this.attemptRotation(row.vaultId, row.rotateFrom).catch((error) => {
+        this.deps.log?.(`rotation_failed:${(error as { code?: string }).code ?? "internal"}`);
+      });
+    }
+  }
+
+  /** R1: new epoch e+1 wrapped to every remaining member's VERIFIED key. */
+  private async attemptRotation(vaultId: string, from: number): Promise<void> {
+    const remote = this.remote();
+    const rotate = remote.rotateMemberKeys;
+    const info = remote.getVaultInfo ? await remote.getVaultInfo(vaultId) : null;
+    if (!rotate || !info) return;
+    if (info.keyEpoch > from) {
+      await this.clearRotation(vaultId);
+      return;
+    }
+    const vaultKey = (await this.deps.keys.vaultKeysFor(vaultId)).get(from);
+    if (!vaultKey) throw Object.assign(new Error("no_vault_key"), { code: "no_vault_key" });
+    const members = await requireMethod(remote.listMembers, "listMembers").call(remote, vaultId);
+    const verified = new Map((await loadMembers(this.deps.syncDir)).map((row) => [row.accountId, Buffer.from(row.publicKey, "base64")]));
+    const own = await this.ownPublicKey();
+    const newKey = generateVaultKeyBytes();
+    const wrappings: Array<{ member: string; blob: Uint8Array }> = [];
+    for (const member of members) {
+      let recipient = own;
+      if (member.accountId !== this.deps.accountId) {
+        // §14.3: a server answer at rotation time is not trusted.
+        const key = verified.get(member.accountId);
+        if (!key) throw Object.assign(new Error("member_key_unverified"), { code: "member_key_unverified" });
+        recipient = key;
+      }
+      wrappings.push({
+        member: member.accountId,
+        blob: await wrapVaultKey({ vaultKey: newKey, sender: this.deps.account, recipientPublicKey: recipient, vaultId, epoch: from + 1 }),
+      });
+    }
+    try {
+      await rotate.call(remote, vaultId, from, wrappings);
+    } catch (error) {
+      // Another owner device may have rotated first; if so it is done.
+      const after = remote.getVaultInfo ? await remote.getVaultInfo(vaultId).catch(() => null) : null;
+      if (after && after.keyEpoch > from) {
+        await this.clearRotation(vaultId);
+        return;
+      }
+      throw error;
+    }
+    await this.deps.keys.setVaultKey(vaultId, from + 1, newKey);
+    await this.clearRotation(vaultId);
   }
 
   /** A member removes itself; the owner can't leave in phase 5. */
@@ -293,6 +425,29 @@ export class ShareController {
   async verified(): Promise<VerifiedMember[]> {
     return loadMembers(this.deps.syncDir);
   }
+}
+
+/** Record an epoch whose self-wrapping PUT failed, so repairPending retries it. */
+export async function recordPendingSelfWrap(syncDir: string, vaultId: string, epoch: number): Promise<void> {
+  const path = join(syncDir, "pending-share.json");
+  let rows: Array<{ vaultId: string; epochs: number[] }> = [];
+  try {
+    const data = JSON.parse(await readFile(path, "utf8")) as Array<{ vaultId?: unknown; epochs?: unknown }>;
+    if (Array.isArray(data)) {
+      rows = data.filter((row) => typeof row.vaultId === "string" && Array.isArray(row.epochs))
+        .map((row) => ({ vaultId: String(row.vaultId), epochs: (row.epochs as unknown[]).filter((value): value is number => typeof value === "number") }));
+    }
+  } catch {
+    rows = [];
+  }
+  const existing = rows.find((row) => row.vaultId === vaultId);
+  if (existing) {
+    if (!existing.epochs.includes(epoch)) existing.epochs.push(epoch);
+  } else {
+    rows.push({ vaultId, epochs: [epoch] });
+  }
+  await mkdir(syncDir, { recursive: true });
+  await writeFile(path, JSON.stringify(rows), { mode: 0o600 });
 }
 
 /** H2: drop a vault's pending self-wrapping row (after removal/leave). */
