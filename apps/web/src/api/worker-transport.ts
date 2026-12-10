@@ -19,7 +19,7 @@ export interface WorkerInit {
   vaultId: string;
   seedNotes?: number;
   opfs?: boolean;
-  fixture?: "small" | "realistic" | "media" | "large";
+  fixture?: "small" | "realistic" | "media" | "large" | "csp";
   lazyIndex?: boolean;
 }
 
@@ -159,7 +159,7 @@ function bodyOf(init: RequestInit | undefined): string | ArrayBuffer | undefined
 }
 
 function defaultWorker(): WorkerLike {
-  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+  const env = (import.meta as unknown as { env?: Record<string, string | boolean | undefined> }).env;
   return new Worker(`${env?.BASE_URL ?? "/"}engine-worker.js`) as unknown as WorkerLike;
 }
 
@@ -177,18 +177,18 @@ function initFromLocation(): WorkerInit {
     vaultId: params.get("engine-vault") ?? activeVaultId(),
     ...(Number.isInteger(seed) && seed > 0 ? { seedNotes: seed } : {}),
     ...(params.get("engine-opfs") === "0" ? { opfs: false } : {}),
-    ...(["realistic", "media", "large"].includes(params.get("engine-fixture") ?? "")
-      ? { fixture: params.get("engine-fixture") as "realistic" | "media" | "large" }
+    ...(["realistic", "media", "large", "csp"].includes(params.get("engine-fixture") ?? "")
+      ? { fixture: params.get("engine-fixture") as "realistic" | "media" | "large" | "csp" }
       : {}),
     ...(params.get("engine-index") === "lazy" ? { lazyIndex: true } : {}),
     ...(params.get("engine-seed") ? {} : { demo: browserStartMode() === "demo" }),
   };
 }
 
-const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+const env = (import.meta as unknown as { env?: Record<string, string | boolean | undefined> }).env;
 // e2e only (`?engine-test-api=1`): diagnostics on `globalThis`. They grant
 // nothing the app doesn't already have, but must not ship exposed.
-const testApi = urlParams().get("engine-test-api") === "1";
+const testApi = (env?.DEV === true || env?.DEV === "true" || env?.MODE === "test") && urlParams().get("engine-test-api") === "1";
 const singleton = new WorkerTransport({
   enabled: env?.VITE_GUMPLY_WORKER === "1",
   // A thunk: evaluated when the Worker is created, after the first-visit choice.

@@ -207,3 +207,45 @@ jobs:
             test-results/
           retention-days: 7
           if-no-files-found: ignore
+
+  # B7 (plan/web-app §7/§8): the browser-mode static app as a deployable
+  # artifact, with the engine Worker and the shipped headers. No e2e-only test
+  # Worker or test hook (scripts/check-web-dist.mjs enforces it).
+  web-artifact:
+    name: web artifact (browser build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VITE_GUMPLY_WORKER: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: Build the browser app
+        run: |
+          npm run build -w @gumply/core
+          npm run build -w @gumply/web
+
+      - name: Check the artifact
+        run: node scripts/check-web-dist.mjs apps/web/dist
+
+      - name: Package
+        id: package
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          name="gumply-web-${version}.tar.gz"
+          tar czf "$name" -C apps/web/dist .
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gumply-web
+          path: ${{ steps.package.outputs.name }}
+          retention-days: 14

@@ -23,6 +23,7 @@ export function BrowserNotices({ now = Date.now() }: { now?: number }) {
   const [dismissedAt, setDismissedAt] = useState<number | null>(() => exportReminderDismissedAt());
   const [lastExport, setLastExport] = useState<number | null>(() => lastExportAt());
   const [exportFailed, setExportFailed] = useState(false);
+  const [exportWarning, setExportWarning] = useState(false);
   const show = shouldShowExportReminder({
     now,
     firstSeen: firstSeenAt(),
@@ -41,7 +42,13 @@ export function BrowserNotices({ now = Date.now() }: { now?: number }) {
         className="button-secondary"
         data-testid="export-reminder-export"
         onClick={() => {
-          void exportVault({ includeHistory: false, fetchImpl: apiTransportFetch })
+          void exportVault({
+            includeHistory: false,
+            fetchImpl: apiTransportFetch,
+            onWarning: (code) => {
+              if (code === "no-stream") setExportWarning(true);
+            },
+          })
             .then((result) => {
               if (result === "exported") setLastExport(Date.now());
               else setExportFailed(false);
@@ -54,6 +61,11 @@ export function BrowserNotices({ now = Date.now() }: { now?: number }) {
       >
         {t("browser.reminderExport")}
       </button>
+      {exportWarning ? (
+        <span className="settings-hint" data-testid="export-reminder-warning">
+          {t("browser.exportNoStreamWarning")}
+        </span>
+      ) : null}
       {exportFailed ? (
         <span className="settings-hint" data-testid="export-reminder-error">
           {t("browser.exportFailed")}
