@@ -1481,12 +1481,15 @@ export function GraphCanvas({
     };
     // Rebuild the frozen picture once, without the group's links.
     positionsRef.current += 1;
+    // A test/debug probe: set while a big drag is running, cleared when it settles.
+    containerRef.current?.setAttribute("data-graph-bigdrag", "1");
   };
   /** The group has settled: the whole picture is drawn again once, and the arrangement kept for next time. */
   const finishBigDrag = (big: NonNullable<typeof bigDragRef.current>): void => {
     if (bigDragRef.current !== big) return;
     if (big.frame) window.cancelAnimationFrame(big.frame);
     bigDragRef.current = null;
+    containerRef.current?.removeAttribute("data-graph-bigdrag");
     positionsRef.current += 1;
     graphRef.current?.d3ReheatSimulation();
     keepArrangedLayout();
@@ -1513,6 +1516,7 @@ export function GraphCanvas({
       const big = bigDragRef.current;
       if (big?.frame) window.cancelAnimationFrame(big.frame);
       bigDragRef.current = null;
+      containerRef.current?.removeAttribute("data-graph-bigdrag");
     },
     [],
   );
@@ -1681,7 +1685,9 @@ export function GraphCanvas({
         if (continuousDriftRef.current) alphaCapRef.current = Number.POSITIVE_INFINITY;
         const big = bigDragRef.current;
         if (big) {
-          // #55nncqiu: release: the group keeps settling, a frame at a time, until it stops.
+          // #55nncqiu: release the group's simulation so it settles and the loop
+          // ends (tick only reports settled after release).
+          big.sim.release();
           big.active = false;
           big.dirty = true;
           if (big.frame === 0) big.frame = window.requestAnimationFrame(() => bigDragStep(big));

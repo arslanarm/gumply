@@ -51,4 +51,17 @@ describe("a big graph's drag group (#9ig2rdw5)", () => {
     expect(settled).toBe(true);
     expect(nodes.every((node) => Number.isFinite(node.x) && Number.isFinite(node.y))).toBe(true);
   });
+
+  it("only reports settled after release, so GraphCanvas must call release() (#55nncqiu Must)", () => {
+    const { index } = graph();
+    const sim = createDragSimulation(index, dragGroup(index, 2, 1), { linkDistance: 40, linkStrength: 0.5, chargeStrength: -60, chargeDistanceMax: 400 });
+    // While the pointer is down the simulation runs indefinitely: 5,000 ticks never settle.
+    let settled = false;
+    for (let i = 0; i < 5_000 && !settled; i += 1) settled = sim.tick();
+    expect(settled).toBe(false);
+    // After release it settles (alpha decays or the tick cap), so the frame loop can stop.
+    sim.release();
+    for (let i = 0; i < 500 && !settled; i += 1) settled = sim.tick();
+    expect(settled).toBe(true);
+  });
 });
