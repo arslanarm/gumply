@@ -35,7 +35,8 @@ test.describe('B3: file URLs through the Service Worker', () => {
       .poll(() => cover.evaluate((img) => (img as HTMLImageElement).naturalWidth), { timeout: 20_000 })
       .toBeGreaterThan(0);
 
-    const inline = page.getByTestId('inline-image').first();
+    // `![[attachments/cover.svg]]` becomes an image block.
+    const inline = page.getByTestId('image-block-img').first();
     await inline.waitFor({ state: 'visible', timeout: 30_000 });
     await expect
       .poll(() => inline.evaluate((img) => (img as HTMLImageElement).naturalWidth), { timeout: 20_000 })
