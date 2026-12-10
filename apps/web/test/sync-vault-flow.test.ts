@@ -45,6 +45,7 @@ describe("L2: a missing keychain has its own message", () => {
     expect(syncErrorKey("storage_unavailable", { linux: true })).toBe("settings.sync.storageUnavailableLinux");
     expect(syncErrorKey("recovery_mismatch")).toBe("settings.sync.recovery.mismatch");
     expect(syncErrorKey("needs_recovery")).toBe("settings.sync.needsRecovery");
+    expect(syncErrorKey("needs_setup")).toBe("settings.sync.needsSetup");
     expect(syncErrorKey("something_else")).toBe("settings.sync.error");
     expect(syncErrorKey(undefined)).toBe("settings.sync.error");
   });

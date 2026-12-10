@@ -21,6 +21,7 @@ import { SyncKeysStore } from "../../src/sync/keys-store.js";
 import { SyncSetup, type SyncAuthLike } from "../../src/sync/setup.js";
 import { SyncAuth, type StoredSession, type TokenStore } from "../../src/sync-auth.js";
 import { SyncApiClient, SyncApiError } from "../../src/sync/client.js";
+import { SyncRequestError } from "../../src/sync/types.js";
 import { createEngineHost } from "../../src/sync/engine-host.js";
 import { loadBindings, saveBindings } from "../../src/sync/engine/onboarding.js";
 import { turnedOffVault } from "../../src/sync/turned-off.js";
@@ -570,6 +571,63 @@ describe("retry through a real SyncAuth (Must A)", () => {
       expect((await setup.retry()).phase).toBe("ready");
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("setup logging and device-only material (Kaktuzz rc.4)", () => {
+  it("logs the failing setup step and its code", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-sync-step-log-"));
+    const store = new SyncKeysStore(join(dir, "keys.json"), fakeSafeStorage(), () => undefined, { allowPlainText: true, platform: "linux" });
+    const logs: string[] = [];
+    try {
+      const auth: SyncAuthLike = {
+        signIn: async () => ({ signedIn: true, accountId: "account-a" }),
+        signOut: async () => undefined,
+        status: async () => ({ signedIn: true, accountId: "account-a" }),
+        getAccessToken: async () => "token",
+        retry: () => undefined,
+      };
+      const setup = new SyncSetup({
+        auth,
+        keys: store,
+        deviceName: "Plony PC",
+        baseUrl: () => "http://127.0.0.1:1",
+        log: (code) => logs.push(code),
+        clientFactory: () => ({ me: async () => { throw new SyncRequestError(409, "needs_setup"); } }) as never,
+      });
+      await expect(setup.setup()).rejects.toMatchObject({ code: "needs_setup" });
+      await expect.poll(() => logs).toContain("setup_failed:me:needs_setup");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("device-only material plus an empty server completes setup and keeps the device id", { timeout: 30_000 }, async () => {
+    const h = await harness();
+    try {
+      await h.setup.ensureDeviceForAccount();
+      const deviceId = (await h.store.load())?.deviceId;
+      expect(deviceId).toBeTruthy();
+      const result = await h.setup.setup();
+      expect(result.recovery?.words).toHaveLength(12);
+      const material = await h.store.load();
+      expect(material?.deviceId).toBe(deviceId);
+      expect(material?.accountPublicKey).toBeTruthy();
+      expect(material?.accountPrivatePkcs8).toBeTruthy();
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("device-only material with a server account key is the recovery flow", { timeout: 30_000 }, async () => {
+    const h = await harness();
+    try {
+      await h.setup.ensureDeviceForAccount();
+      h.server.putAccountPublic(h.accountId, new Uint8Array(32).fill(7));
+      await expect(h.setup.setup()).rejects.toMatchObject({ code: "needs_recovery" });
+    } finally {
+      await h.close();
     }
   });
 });

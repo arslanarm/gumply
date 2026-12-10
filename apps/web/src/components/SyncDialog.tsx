@@ -133,6 +133,12 @@ export function SyncDialog({
   }, [state.phase, loadDevices]);
 
   useEffect(() => {
+    // The banner belongs to the state it was raised in; a newer state (for
+    // example a sign-in that succeeded) must not keep a stale error.
+    setError(null);
+  }, [state]);
+
+  useEffect(() => {
     if (state.phase !== "unreachable") return;
     // Recover without a restart: poll after the backoff, and retry at once
     // when the network comes back.
