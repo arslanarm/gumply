@@ -307,6 +307,17 @@ export function workerCommand<T = unknown>(name: string, args?: unknown): Promis
   return singleton.command<T>(name, args);
 }
 
+/** B10a interim triggers: a focused, visible tab syncs on focus/visibility. */
+if (singleton.enabled && typeof document !== "undefined") {
+  const report = () => {
+    void singleton.command("sync.visibility", { visible: document.visibilityState === "visible" }).catch(() => undefined);
+  };
+  document.addEventListener("visibilitychange", report);
+  window.addEventListener("focus", () => {
+    void singleton.command("sync.focus").catch(() => undefined);
+  });
+}
+
 export function onWorkerSyncState(listener: (state: unknown) => void): () => void {
   return singleton.onSyncState(listener);
 }

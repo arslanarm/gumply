@@ -142,6 +142,9 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
       const body = new Uint8Array(await response.arrayBuffer());
       const headers: Array<[string, string]> = [];
       response.headers.forEach((value, key) => headers.push([key, value]));
+      if (syncService && ["POST", "PUT", "PATCH", "DELETE"].includes(message.method.toUpperCase()) && response.ok) {
+        syncService.noteLocalChange();
+      }
       post(
         { type: "response", id: message.id, status: response.status, statusText: response.statusText, headers, body: body.buffer },
         [body.buffer],

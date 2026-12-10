@@ -73,8 +73,10 @@ export class BrowserSyncService {
   private remote: Remote | null = null;
   private binding: Binding | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private debounce: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private closed = false;
+  private visible = true;
 
   constructor(
     private readonly deps: BrowserSyncDeps,
@@ -102,7 +104,11 @@ export class BrowserSyncService {
       this.binding = await this.currentBinding();
       if (this.binding) {
         await this.runRound();
-        this.timer ??= setInterval(() => void this.runRound(), 3_000);
+        // Interim trigger (ruling on #b9rqk2uh): poll every 30 s while the tab
+        // is visible, plus focus/visibility changes and local edits.
+        this.timer ??= setInterval(() => {
+          if (this.visible) void this.runRound();
+        }, 30_000);
       }
     } catch (error) {
       this.publishAccount({ phase: "ready", state: "error", ...(messageCode(error) ? { error: messageCode(error)! } : {}) } as unknown as BrowserAccountState);
@@ -112,7 +118,24 @@ export class BrowserSyncService {
   stop(): void {
     this.closed = true;
     if (this.timer) clearInterval(this.timer);
+    if (this.debounce) clearTimeout(this.debounce);
     this.timer = null;
+    this.debounce = null;
+  }
+
+  /** A local write just landed; run soon (coalesced). */
+  noteLocalChange(): void {
+    if (this.closed) return;
+    if (this.debounce) clearTimeout(this.debounce);
+    this.debounce = setTimeout(() => {
+      this.debounce = null;
+      void this.runRound();
+    }, 750);
+  }
+
+  setVisible(visible: boolean): void {
+    this.visible = visible;
+    if (visible) void this.runRound();
   }
 
   private remoteFor(): Remote {
@@ -317,6 +340,12 @@ export class BrowserSyncService {
         return this.listVaults();
       case "sync.retry":
         await this.runRound();
+        return this.accountState();
+      case "sync.focus":
+        if (this.visible) await this.runRound();
+        return this.accountState();
+      case "sync.visibility":
+        this.setVisible((args as { visible?: unknown } | null)?.visible !== false);
         return this.accountState();
       case "sync.vault.turnOff":
         this.stop();
