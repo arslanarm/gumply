@@ -375,6 +375,30 @@ export async function deriveBlobIdKey(vaultKey: Uint8Array, vaultId: string): Pr
   );
 }
 
+/** Blob id key from a vault key held as a non-extractable HKDF base key. */
+export async function deriveBlobIdKeyFromBaseKey(vaultKey: CryptoKey, vaultId: string): Promise<CryptoKey> {
+  assertVault(vaultId);
+  return subtle().deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: bs(textEncoder.encode(vaultId)),
+      info: bs(textEncoder.encode(BLOB_ID_CONTEXT)),
+    },
+    vaultKey,
+    { name: "HMAC", hash: "SHA-256", length: 256 },
+    false,
+    ["sign"],
+  );
+}
+
+/** `computeBlobId` from a vault key held as a non-extractable HKDF base key. */
+export async function computeBlobIdFromBaseKey(vaultKey: CryptoKey, vaultId: string, plaintext: Uint8Array): Promise<string> {
+  const key = await deriveBlobIdKeyFromBaseKey(vaultKey, vaultId);
+  const mac = new Uint8Array(await subtle().sign("HMAC", key, bs(plaintext)));
+  return `b${toBase64Url(mac)}`;
+}
+
 /** Encrypt one blob chunk with the same AAD as `encryptBlob` (E9 streaming). */
 export async function encryptBlobFrame(params: {
   vaultKey: Uint8Array;

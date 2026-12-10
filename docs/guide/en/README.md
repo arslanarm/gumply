@@ -30,9 +30,10 @@ Gumply keeps your notes as plain Markdown files in a folder you choose. You writ
 13. [Version history](version-history.md): see and restore earlier versions of a page or board.
 14. [Sync with other apps](sync-with-other-apps.md): Syncthing, Dropbox, iCloud, OneDrive, and conflict copies.
 15. [AI apps](ai-apps.md): let Claude and other AI apps use your vault.
+16. [The browser app and your account](browser-account.md): sign in, add this browser as a device, "shared computer", "forget this browser", and what protects your keys.
 
 ## Reference
 
-16. [Settings and keyboard shortcuts](settings-and-shortcuts.md)
-17. [Accessibility](accessibility.md)
-18. [Troubleshooting, and where your data lives](troubleshooting.md)
+17. [Settings and keyboard shortcuts](settings-and-shortcuts.md)
+18. [Accessibility](accessibility.md)
+19. [Troubleshooting, and where your data lives](troubleshooting.md)

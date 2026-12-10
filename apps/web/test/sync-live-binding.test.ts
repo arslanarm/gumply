@@ -41,19 +41,21 @@ class Hub {
       awareness: (_path, awareness) => {
         for (const [other, listener] of this.clients) if (other !== id) listener({ event: "awareness", awareness, deviceName: this.names.get(id) });
       },
-      close: (sessionId) => { this.clients.delete(sessionId); },
-      subscribe: (sessionId, _path, listener) => {
-        this.clients.set(sessionId, listener);
-        if (!this.manualJoin) setTimeout(() => this.join(sessionId), 0);
-        return () => this.clients.delete(sessionId);
+      close: (_pathOrSession) => { this.clients.delete(id); },
+      // The real bridge subscribes by path before `open` (session id unknown yet); the double
+      // keys the listener by its own client id, so a pre-open `subscribe("", path, …)` works.
+      subscribe: (_sessionId, _path, listener) => {
+        this.clients.set(id, listener);
+        if (!this.manualJoin) setTimeout(() => this.join(id), 0);
+        return () => this.clients.delete(id);
       },
     };
   }
 
-  private join(sessionId: string) {
-    const listener = this.clients.get(sessionId);
+  private join(id: string) {
+    const listener = this.clients.get(id);
     if (!listener) return;
-    if (this.roles.get(sessionId) === "bind") listener({ event: "reset", update: b64(Y.encodeStateAsUpdate(this.doc)) });
+    if (this.roles.get(id) === "bind") listener({ event: "reset", update: b64(Y.encodeStateAsUpdate(this.doc)) });
     listener({ event: "joined" });
   }
 
@@ -624,7 +626,7 @@ describe("L-U2 ruled diverged and gating", () => {
     ]);
     try {
       await settle();
-      emit!({ kind: "live", sessionId: "s", event: "diverged", copyPath: "notes/Plan (conflict copy 2026-12-10).md" });
+      emit!({ kind: "live", path: "page.md", sessionId: "s", event: "diverged", copyPath: "notes/Plan (conflict copy 2026-12-10).md" });
       expect((states.at(-1) as { outside?: unknown }).outside).toEqual({ copyPath: "notes/Plan (conflict copy 2026-12-10).md" });
     } finally {
       window.removeEventListener("gumply:live-page-state", onState);
@@ -691,6 +693,53 @@ describe("L-U2 ruled diverged and gating", () => {
       await settle();
       expect(opened).not.toHaveBeenCalled();
       expect(editor.isEditable).toBe(true);
+    } finally {
+      editor.destroy();
+      delete (window as unknown as { gumplySync?: unknown }).gumplySync;
+    }
+  });
+
+});
+
+describe("L-W1 session filtering after open", () => {
+  it("drops a stale closed for another session on the same path, and binds on reset", async () => {
+    setupDom();
+    let emit: ((state: unknown) => void) | null = null;
+    let resolveOpen: (() => void) | null = null;
+    const source = makeEditor("server");
+    const ydoc = prosemirrorToYDoc(source.state.doc, "prosemirror");
+    const serverUpdate = b64(Y.encodeStateAsUpdate(ydoc));
+    ydoc.destroy();
+    source.destroy();
+    (window as unknown as { gumplySync: unknown }).gumplySync = {
+      onState: (callback: (state: unknown) => void) => { emit = callback; return () => { emit = null; }; },
+      command: async (name: string) => {
+        if (name === "sync.state") return { ok: true, result: { phase: "ready", vaultId: "v", role: "edit", deviceName: "Laptop" } };
+        if (name === "sync.live.open") {
+          return await new Promise((resolve) => {
+            resolveOpen = () => resolve({ ok: true, result: { sessionId: "new", role: "bind" } });
+          });
+        }
+        return { ok: true, result: null };
+      },
+    };
+    const { windowLiveBridge } = await import("../src/editor/live/live-extension.js");
+    const editor = makeEditor("local", [createLiveExtension({ pageId: "page", path: "page.md", kind: "page", bridge: windowLiveBridge() })]);
+    try {
+      await settle();
+      // A stale session's `closed` for the same path arrives before open resolves (buffered).
+      emit!({ kind: "live", path: "page.md", sessionId: "old", event: "closed" });
+      await settle();
+      expect(editor.isEditable).toBe(false);
+      resolveOpen!();
+      await settle();
+      // The stale close was dropped: still non-editable until the new session's reset.
+      expect(editor.isEditable).toBe(false);
+      emit!({ kind: "live", path: "page.md", sessionId: "new", event: "reset", update: serverUpdate });
+      emit!({ kind: "live", path: "page.md", sessionId: "new", event: "joined" });
+      await settle();
+      expect(editor.isEditable).toBe(true);
+      expect(editor.getText().trim()).toBe("server");
     } finally {
       editor.destroy();
       delete (window as unknown as { gumplySync?: unknown }).gumplySync;

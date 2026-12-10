@@ -197,10 +197,173 @@ describe("sync bridge sender check", () => {
   });
 });
 
+describe("L-W1 live bridge commands", () => {
+  it("validates the live commands and rejects bad arguments", () => {
+    expect(validateSyncCommand("sync.live.open", { path: "Note.md" })).toEqual({
+      command: "sync.live.open",
+      args: { path: "Note.md" },
+    });
+    expect(validateSyncCommand("sync.live.update", { path: "N.md", bytes: "AAAA" })).toEqual({
+      command: "sync.live.update",
+      args: { path: "N.md", bytes: "AAAA" },
+    });
+    expect(validateSyncCommand("sync.live.awareness", { path: "N.md", bytes: "BBBB" })).toEqual({
+      command: "sync.live.awareness",
+      args: { path: "N.md", bytes: "BBBB" },
+    });
+    expect(validateSyncCommand("sync.live.close", { path: "N.md" })).toEqual({ command: "sync.live.close", args: { path: "N.md" } });
+    expect(validateSyncCommand("sync.live.end", { path: "N.md" })).toEqual({ command: "sync.live.end", args: { path: "N.md" } });
+
+    expect(() => validateSyncCommand("sync.live.open", { path: "" })).toThrow();
+    // Extra keys are ignored; main is authoritative for fileId/readOnly.
+    expect(validateSyncCommand("sync.live.open", { path: "N.md", fileId: "f", readOnly: true })).toEqual({
+      command: "sync.live.open",
+      args: { path: "N.md" },
+    });
+    expect(() => validateSyncCommand("sync.live.update", { path: "N.md" })).toThrow();
+    expect(() => validateSyncCommand("sync.live.awareness", { path: "N.md", bytes: 1 })).toThrow();
+    expect(() => validateSyncCommand("sync.live.close", {})).toThrow();
+    expect(() => validateSyncCommand("sync.live.end", { path: "" })).toThrow();
+  });
+
+  it("dispatches to the live bridge", async () => {
+    const calls: string[] = [];
+    const live = {
+      open: async (input: { path: string; fileId: string; readOnly: boolean }) => {
+        calls.push(`open:${input.path}:${input.fileId}:${input.readOnly}`);
+        return { sessionId: "s", role: "bind" as const };
+      },
+      update: (path: string, update: string) => calls.push(`update:${path}:${update}`),
+      awareness: (path: string, awareness: string) => calls.push(`awareness:${path}:${awareness}`),
+      close: (path: string) => calls.push(`close:${path}`),
+      end: async (path: string) => {
+        calls.push(`end:${path}`);
+      },
+      closeAll: () => undefined,
+    };
+    const handlers = createC3Handlers({
+      setup: { state: async () => ({}) } as never,
+      publish: () => undefined,
+      live: () => live,
+      liveFileId: async () => "f",
+      liveReadOnly: () => false,
+      liveEnabled: () => true,
+    });
+    await handlers["sync.live.open"]!({ path: "N.md" });
+    await handlers["sync.live.update"]!({ path: "N.md", bytes: "u" });
+    await handlers["sync.live.awareness"]!({ path: "N.md", bytes: "a" });
+    handlers["sync.live.close"]!({ path: "N.md" });
+    await handlers["sync.live.end"]!({ path: "N.md" });
+    expect(calls).toEqual(["open:N.md:f:false", "update:N.md:u", "awareness:N.md:a", "close:N.md", "end:N.md"]);
+  });
+
+  it("refuses an unsynced/unknown path as not_live", async () => {
+    let opened = false;
+    const handlers = createC3Handlers({
+      setup: { state: async () => ({}) } as never,
+      publish: () => undefined,
+      live: () => ({
+        open: async () => {
+          opened = true;
+          return { sessionId: "s", role: "bind" as const };
+        },
+        update: () => undefined,
+        awareness: () => undefined,
+        close: () => undefined,
+        end: async () => undefined,
+        closeAll: () => undefined,
+      }),
+      liveFileId: async () => null,
+      liveReadOnly: () => false,
+      liveEnabled: () => true,
+    });
+    await expect(handlers["sync.live.open"]!({ path: "Missing.md" })).rejects.toMatchObject({ code: "not_live" });
+    expect(opened).toBe(false);
+  });
+
+  it("derives readOnly from main's role (read vault -> open readOnly true)", async () => {
+    const seen: boolean[] = [];
+    const handlers = createC3Handlers({
+      setup: { state: async () => ({}) } as never,
+      publish: () => undefined,
+      live: () => ({
+        open: async (input: { readOnly: boolean }) => {
+          seen.push(input.readOnly);
+          return { sessionId: "s", role: "bind" as const };
+        },
+        update: () => undefined,
+        awareness: () => undefined,
+        close: () => undefined,
+        end: async () => undefined,
+        closeAll: () => undefined,
+      }),
+      liveFileId: async () => "f",
+      liveReadOnly: () => true,
+      liveEnabled: () => true,
+    });
+    await handlers["sync.live.open"]!({ path: "N.md" });
+    expect(seen).toEqual([true]);
+  });
+
+  it("fails closed when the role source throws", async () => {
+    const seen: boolean[] = [];
+    const handlers = createC3Handlers({
+      setup: { state: async () => ({}) } as never,
+      publish: () => undefined,
+      live: () => ({
+        open: async (input: { readOnly: boolean }) => {
+          seen.push(input.readOnly);
+          return { sessionId: "s", role: "bind" as const };
+        },
+        update: () => undefined,
+        awareness: () => undefined,
+        close: () => undefined,
+        end: async () => undefined,
+        closeAll: () => undefined,
+      }),
+      liveFileId: async () => "f",
+      liveReadOnly: () => {
+        throw new Error("role unavailable");
+      },
+      liveEnabled: () => true,
+    });
+    await handlers["sync.live.open"]!({ path: "N.md" });
+    expect(seen).toEqual([true]);
+  });
+});
+
 describe("sync command failure logging", () => {
   it("logs the command, code and HTTP status without secrets", () => {
     const error = Object.assign(new Error("nope"), { code: "needs_setup", status: 409 });
     expect(syncCommandFailureLog("sync.setup", error)).toBe("sync_command_failed:sync.setup:needs_setup:409");
     expect(syncCommandFailureLog("sync.signIn", new Error("x"))).toBe("sync_command_failed:sync.signIn:failed");
+  });
+
+
+});
+
+describe("L-W1 liveEditing safety gate", () => {
+  it("with the gate off, open is not_live and nothing opens", async () => {
+    let opened = false;
+    const handlers = createC3Handlers({
+      setup: { state: async () => ({}) } as never,
+      publish: () => undefined,
+      live: () => ({
+        open: async () => {
+          opened = true;
+          return { sessionId: "s", role: "seed" as const };
+        },
+        update: () => undefined,
+        awareness: () => undefined,
+        close: () => undefined,
+        end: async () => undefined,
+        closeAll: () => undefined,
+      }),
+      liveFileId: async () => "f",
+      liveReadOnly: () => false,
+      liveEnabled: () => false,
+    });
+    await expect(handlers["sync.live.open"]!({ path: "N.md" })).rejects.toMatchObject({ code: "not_live" });
+    expect(opened).toBe(false);
   });
 });

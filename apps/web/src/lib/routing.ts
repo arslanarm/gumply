@@ -139,3 +139,10 @@ export const CONFLICTS_HASH = "#conflicts";
 export function isConflictsHash(hash: string): boolean {
   return hash === CONFLICTS_HASH;
 }
+
+/** B8: the OIDC redirect path (static hosting falls back to index.html). */
+export const AUTH_CALLBACK_PATH = "/auth/callback";
+
+export function isAuthCallbackPath(pathname = window.location.pathname): boolean {
+  return pathname === AUTH_CALLBACK_PATH || pathname === `${AUTH_CALLBACK_PATH}/`;
+}

@@ -53,6 +53,8 @@ export interface LiveBridge {
 }
 
 export interface LiveEvent {
+  /** The room id when known; `""` for main's pre-session emits. */
+  sessionId?: string;
   event: "joined" | "reset" | "update" | "awareness" | "peer" | "offline" | "online" | "diverged" | "ended" | "closed" | "error";
   /** L-W1/L-E3: the conflict copy holding the other bytes (vault-relative). */
   copyPath?: string;
@@ -116,6 +118,7 @@ export function windowLiveBridge(): LiveBridge | null {
           peer = sub === "joined" || sub === "left" ? sub : undefined;
         }
         listener({
+          sessionId: typeof event.sessionId === "string" ? event.sessionId : "",
           event: name as LiveEvent["event"],
           ...(peer ? { peer } : {}),
           ...(typeof event.update === "string" ? { update: event.update } : {}),
@@ -164,6 +167,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let unsubscribe: (() => void) | null = null;
       let bindTimer: ReturnType<typeof setTimeout> | null = null;
       let sessionEnded = false;
+      let expectedSession: string | null = null;
       let sentSv: Uint8Array = Y.encodeStateVector(new Y.Doc());
       const peerNames = new Map<number, string>();
       const peerColors = new Map<number, string>();
@@ -350,6 +354,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         }
       };
 
+      // A read member must never be briefly editable while the role/session is fetched.
+      if (wasEditable) editor.setEditable(false);
+
       void (async () => {
         try {
           // Only a bound (synced) vault can be live. Unsynchronized pages stay
@@ -364,7 +371,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           if (disposed) return;
           if (known && typeof current?.vaultId !== "string") {
-            // Not synced: no session, no editability change.
+            // Not synced: no session; return the page to normal editing.
+            if (wasEditable) editor.setEditable(true);
             return;
           }
           if (current?.role === "read") {
@@ -373,8 +381,24 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             editor.view.setProps({ editable: () => false });
             emitPageState();
           }
+          // Subscribe before `open`: main emits `reset`/`update`/`joined`/`diverged` while
+          // `open` is still resolving. Buffer by path, then flush in order once the session id
+          // is known.
+          const buffered: LiveEvent[] = [];
+          let buffering = true;
+          const accept = (event: LiveEvent) =>
+            !(expectedSession !== null && typeof event.sessionId === "string" && event.sessionId !== "" && event.sessionId !== expectedSession);
+          unsubscribe = bridge.subscribe("", options.path, (event) => {
+            if (buffering) buffered.push(event);
+            else if (accept(event)) onEvent(event);
+          });
+
           const result = await bridge.open({ path: options.path });
           if ("error" in result) {
+            buffering = false;
+            buffered.length = 0;
+            unsubscribe?.();
+            unsubscribe = null;
             if (wasEditable) editor.setEditable(true);
             return;
           }
@@ -385,7 +409,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           opened = true;
           sessionId = result.sessionId;
-          unsubscribe = bridge.subscribe(sessionId, options.path, onEvent);
+          expectedSession = result.sessionId;
           if (result.role === "seed") {
             const base = prosemirrorToYDoc(editor.state.doc, "prosemirror");
             const full = Y.encodeStateAsUpdate(base);
@@ -393,6 +417,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             bind(full);
             if (!readOnly) send(full);
             markSent();
+            // The seeding device is editable from the start (unless it is a read member).
+            if (!readOnly && wasEditable) editor.setEditable(true);
           } else {
             // Bind role: no editing until the server state arrives.
             editor.setEditable(false);
@@ -409,6 +435,12 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
               emitPresence();
               window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: options.pageId } }));
             }, 15_000);
+          }
+          buffering = false;
+          for (const event of buffered.splice(0)) {
+            // Drop events from another session on the same path (a stale close/ended/offline).
+            if (typeof event.sessionId === "string" && event.sessionId !== "" && event.sessionId !== expectedSession) continue;
+            onEvent(event);
           }
           state();
           active = true;

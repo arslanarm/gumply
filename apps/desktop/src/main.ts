@@ -12,6 +12,7 @@
  */
 import "@gumply/sync-engine";
 import { appendFileSync, createReadStream, createWriteStream, existsSync, fstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { homedir, hostname, tmpdir } from "node:os";
 import { randomBytes, X509Certificate } from "node:crypto";
@@ -61,6 +62,13 @@ import { openVaultStore } from "./sync/open-vault-store.js";
 import { closeOpenBinding, runOpenVaultRound } from "./sync/host-start.js";
 import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
+import { createLiveBridge, type LiveBridge } from "./sync/live-bridge.js";
+import { createLiveOutbox } from "./sync/live-outbox.js";
+import { snapshotDifferingJoiner } from "./sync/live-bind-snapshot.js";
+import type { VaultStore } from "../../server/src/vault-store.js";
+import type { Binding } from "./sync/engine/onboarding.js";
+import { loadIndex } from "./sync/engine/local-index.js";
+import { deriveFrameKey } from "@gumply/sync-crypto";
 import { ShareController } from "./sync/share.js";
 import { createHttpRemote } from "@gumply/sync-engine";
 import { linuxPasswordStoreSwitch } from "./sync/password-store.js";
@@ -873,7 +881,11 @@ let syncHost: SyncEngineHost | null = null;
 let syncHostReady: Promise<void> | null = null;
 let syncHostAccount = "";
 let syncHostHasAccount = false;
-let syncTriggers: { stop(): void } | null = null;
+let syncTriggers: ReturnType<typeof startSyncTriggers> | null = null;
+let liveBridge: LiveBridge | null = null;
+let publishLive: ((event: SyncEvent) => void) | null = null;
+/** Safety switch (§15.2.7/§15.7 item 14): off in packaged builds until L-E2E passes. */
+const liveEditingEnabled = !app.isPackaged || process.env.GUMPLY_LIVE_EDITING === "1";
 let clearSyncPreviews: (() => void) | null = null;
 let shareController: ShareController | null = null;
 
@@ -1006,7 +1018,84 @@ async function runSyncHostForOpenVault(): Promise<void> {
   });
 }
 
+/** L-W1: build the live bridge for the now-open bound vault (one socket, keys from the store). */
+async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: SyncEngineHost, store: VaultStore): Promise<void> {
+  if (!liveEditingEnabled) return;
+  liveBridge?.closeAll();
+  liveBridge = null;
+  const socket = syncTriggers?.socket;
+  if (!socket || !publishLive) return;
+  const material = await setup.keys.load();
+  if (!material) return;
+  const vaultKeys = await setup.keys.vaultKeysFor(binding.vaultId);
+  if (vaultKeys.size === 0) return;
+  const epoch = Math.max(...vaultKeys.keys());
+  const vaultKey = vaultKeys.get(epoch);
+  if (!vaultKey) return;
+  // NOTE: frameKey/vaultKeys are captured for this open; a key rotation (R1) must re-derive
+  // them, otherwise every frame is stale until the vault is reopened.
+  const liveDir = join(app.getPath("userData"), "sync", binding.vaultId, "live");
+  liveBridge = createLiveBridge({
+    socket,
+    identity: { account: material.accountId, device: material.deviceId, deviceName: material.deviceName },
+    vaultId: binding.vaultId,
+    frameKey: async () => ({ epoch, key: await deriveFrameKey(vaultKey, binding.vaultId) }),
+    outboxFor: (fileId) =>
+      createLiveOutbox({
+        dir: liveDir,
+        vaultId: binding.vaultId,
+        fileId,
+        keyForEpoch: async (value) => {
+          const key = vaultKeys.get(value);
+          return key ? deriveFrameKey(key, binding.vaultId) : null;
+        },
+      }),
+    emit: (event) => publishLive?.(event),
+    log: (code) => logLine(code),
+    // The 30 s idle end fires after the renderer's autosave has flushed the page, so no separate
+    // flush IPC is needed for the idle path; an explicit close-end is an L-W2 follow-up.
+    prepare: async () => {
+      await host.run(binding);
+    },
+    commit: async () => {
+      await host.run(binding);
+      return { seq: await host.appliedSeq(binding) };
+    },
+    onPageOpen: (path) => host.addLivePage(binding.vaultId, path),
+    onPageClose: (path) => host.removeLivePage(binding.vaultId, path),
+    onBeforeBind: async ({ path, fileId }) =>
+      snapshotDifferingJoiner({
+        bindingDir: join(app.getPath("userData"), "sync", binding.bindingId),
+        root: binding.localFolder,
+        path,
+        fileId,
+        deviceName: material.deviceName,
+        loadIndexFile: (file) => loadIndex(file).catch(() => null),
+        readBytes: async (absolute) => {
+          try {
+            return new Uint8Array(await readFile(absolute));
+          } catch {
+            return null;
+          }
+        },
+        listTaken: async (folder) => {
+          try {
+            return readdirSync(folder ? join(binding.localFolder, folder) : binding.localFolder);
+          } catch {
+            return [];
+          }
+        },
+        writeHistory: (bytes) =>
+          store.syncWrite({ path, bytes, kind: "page", history: "sync-before", client: material.deviceName }),
+        writeCopy: (copyPath, bytes) => store.syncWriteConflictCopy(copyPath, bytes),
+        log: (code) => logLine(code),
+      }),
+  });
+}
+
 async function closeSyncHost(): Promise<void> {
+  liveBridge?.closeAll();
+  liveBridge = null;
   syncTriggers?.stop();
   syncTriggers = null;
   const host = syncHost;
@@ -1128,6 +1217,29 @@ function setUpVaultBridge(): void {
   });
 }
 
+/** L-W1: resolve a live page's manifest fileId from its vault-relative path (open path). */
+async function resolveLiveFileId(path: string): Promise<string | null> {
+  const host = syncHost;
+  const root = vaultPath;
+  if (!host || !root) return null;
+  const binding = await host.bindingFor(root).catch(() => undefined);
+  if (!binding) return null;
+  const index = await loadIndex(join(app.getPath("userData"), "sync", binding.bindingId, "index.json")).catch(() => null);
+  const row = index?.rows.find((entry) => entry.kind === "page" && (entry.localPath === path || entry.path === path));
+  return row?.fileId ?? null;
+}
+
+/** L-W1: is the current vault read-only for this account? Fail closed (unknown ⇒ read-only). */
+async function currentReadOnly(): Promise<boolean> {
+  const host = syncHost;
+  const root = vaultPath;
+  if (!host || !root) return true;
+  const binding = await host.bindingFor(root).catch(() => undefined);
+  if (!binding) return true;
+  const role = host.roleFor(binding.vaultId) ?? binding.role;
+  return role !== "owner" && role !== "edit";
+}
+
 /** C5: the dev-only sync bridge. Handlers are filled by C5/C3; the core is always safe. */
 function setUpSyncBridge(): void {
   if (!syncEnabled || !desktopSync) return;
@@ -1144,6 +1256,7 @@ function setUpSyncBridge(): void {
       // A destroyed or about:blank frame gets nothing.
     }
   };
+  publishLive = publish;
   const linkHandlers = desktopSync
     ? createLinkHandlers({
         ports: createSyncPorts(desktopSync),
@@ -1239,6 +1352,10 @@ function setUpSyncBridge(): void {
             signOutHost: () => { void keeper.signOut(); },
             registerPreviewClear: (clear) => { clearSyncPreviews = clear; },
             onVaultOpened: () => { void runSyncHostForOpenVault(); },
+            live: () => liveBridge,
+            liveFileId: resolveLiveFileId,
+            liveReadOnly: currentReadOnly,
+            liveEnabled: () => liveEditingEnabled,
           })
         : {}),
       ...(linkHandlers

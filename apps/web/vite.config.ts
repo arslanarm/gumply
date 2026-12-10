@@ -39,6 +39,12 @@ export function serverProxy(env: NodeJS.ProcessEnv = process.env): Record<string
       changeOrigin: true,
       rewrite: (path: string) => path.replace(/^\/__sync-test/, ""),
     },
+    // B8 e2e: a test OIDC issuer, same-origin through this proxy so the
+    // shipped CSP's `connect-src 'self'` holds.
+    "/__auth": {
+      target: env.GUMPLY_AUTH_TEST_URL ?? "http://127.0.0.1:19858",
+      changeOrigin: false,
+    },
   };
   if (env.VITE_GUMPLY_WORKER === "1") return proxy;
   proxy["/api"] = {
@@ -53,6 +59,10 @@ export function serverProxy(env: NodeJS.ProcessEnv = process.env): Record<string
 }
 
 export default defineConfig({
+  define: {
+    // Test-only sign-in config override; production folds it to false.
+    __GUMPLY_AUTH_OVERRIDES__: JSON.stringify(process.env.VITE_GUMPLY_E2E === "1"),
+  },
   plugins: [react(), bundledModulesManifest()],
   // #g95wkd9y: the graph's layout worker imports d3-force-3d directly (before,
   // it only came inside react-force-graph's bundle). Pre-bundle it up front, or
