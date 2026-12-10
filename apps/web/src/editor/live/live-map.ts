@@ -64,7 +64,7 @@ export function mapLiveEdit(doc: Y.Doc, base: string, current: string, other: st
     // body edit and returns the merged frontmatter for main to write.
     return { mapped: true, merged: currentNote.content, frontmatter: mergedNote.frontmatter };
   }
-  if (!currentNote.frontmatter.title && Object.keys(currentNote.frontmatter).length === 0
+  if (Object.keys(currentNote.frontmatter).length === 0
     && Object.keys(parseFrontmatter(base).frontmatter).length > 0) {
     // A body-only `current` cannot describe a page that has frontmatter.
     return { mapped: false };
