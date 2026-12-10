@@ -221,9 +221,14 @@ describe("B10 browser sync service", () => {
   it("two tabs opening the same vault download and bind exactly once", async () => {
     const parts = await fixture();
     const held = new Set<string>();
+    let contend: (() => void) | null = null;
+    const contended = new Promise<void>((resolve) => {
+      contend = resolve;
+    });
     vi.stubGlobal("navigator", {
       locks: {
         request: async (name: string, options: { ifAvailable?: boolean }, run: (lock: unknown) => Promise<unknown>) => {
+          if (held.size > 0) contend!();
           if (options?.ifAvailable && held.has(name)) return run(null);
           held.add(name);
           try {
@@ -275,6 +280,7 @@ describe("B10 browser sync service", () => {
     const one = first.start();
     await previewStarted;
     const two = second.start();
+    await contended;
     release!();
     await Promise.all([one, two]);
     expect(previews).toBe(1);
