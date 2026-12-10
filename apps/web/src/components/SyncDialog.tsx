@@ -21,6 +21,7 @@ import { syncKeychainGuideUrl } from "../lib/user-guide.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
 import { SyncVaultSetup } from "./SyncVaultSetup.js";
+import { SyncShare } from "./SyncShare.js";
 
 /** null in the browser and in non-dev desktop runs (no bridge). */
 export function useDesktopSync(desktop: boolean): [SyncState | null, (state: SyncState) => void, () => void] {
@@ -309,6 +310,7 @@ export function SyncDialog({
         {state.phase === "ready" ? (
           <>
             <SyncVaultSetup />
+            {state.vaultId ? <SyncShare vaultId={state.vaultId} /> : null}
             <section className="mcp-section">
               <div className="sync-devices-head">
                 <h3>{t("settings.sync.devices.title")}</h3>

@@ -102,7 +102,14 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       deps.onVaultOpened?.();
       return { ok: true };
     },
-    "sync.state": () => deps.setup.state(),
+    "sync.state": async () => {
+      const state = await deps.setup.state();
+      // U8: the renderer needs the open vault's id for the sharing commands.
+      const root = deps.currentRoot?.();
+      const host = deps.host?.();
+      const binding = root && host ? await host.bindingFor(root).catch(() => undefined) : undefined;
+      return binding ? { ...state, vaultId: binding.vaultId } : state;
+    },
     "sync.signIn": async () => {
       const next = await deps.setup.signIn();
       deps.publish(next);
