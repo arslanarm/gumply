@@ -54,6 +54,13 @@ describe("moves feed (#h6pzsd34)", () => {
 describe("GET /api/moves (#h6pzsd34)", () => {
   afterEach(cleanupVaults);
 
+  it("has nothing when nothing moved", async () => {
+    const { app } = await createTestServer();
+    expect(await baselineMoves(app)).toMatchObject({ reset: true, moves: [] });
+    const body = await movesSince(app, 0, (await baselineMoves(app)).epoch);
+    expect(body).toMatchObject({ reset: false, moves: [] });
+  });
+
   it("reports an app rename and answers a cursor", async () => {
     const { app } = await createTestServer();
     const page = await createPage(app, { title: "Old", content: "Body" });
