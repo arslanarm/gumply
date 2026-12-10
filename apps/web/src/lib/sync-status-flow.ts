@@ -28,3 +28,13 @@ export function mergeNotes(previous: StoredNote[], notes: Array<{ fileId: string
   const fresh = notes.filter((note) => !known.has(noteKey(note))).map((note) => ({ key: noteKey(note), path: note.path, device: note.device }));
   return { fresh, all: [...fresh, ...previous].slice(0, 50) };
 }
+
+/** #57db9c2k: which actions the Sync dialog shows for a phase. */
+export function syncDialogActions(phase: string): { setUp: boolean; unreachable: boolean; signOut: boolean } {
+  return {
+    setUp: phase === "needs-setup",
+    unreachable: phase === "unreachable",
+    // A stuck session can always be reset, except while recovery needs confirming.
+    signOut: phase !== "signed-out" && phase !== "awaiting-recovery-confirm",
+  };
+}

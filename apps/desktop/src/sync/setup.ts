@@ -155,16 +155,30 @@ export class SyncSetup {
 
   async state(): Promise<SyncState> {
     const status = await this.options.auth.status();
-    if (!status.signedIn) return this.stateOf(null, null, false);
+    if (!status.signedIn) {
+      return { phase: "signed-out", ...(status.signOutReason ? { reason: status.signOutReason } : {}) };
+    }
     // "ready" must be backed by the server's account id; never fall back to
     // the OIDC subject, and never trust stored material if me() is unavailable.
     let serverAccountId: string | null = null;
+    let meFailed = false;
     try {
       serverAccountId = (await this.client.me()).accountId;
     } catch {
       serverAccountId = null;
+      meFailed = true;
     }
     const material = await this.options.keys.load();
+    // A transient me() failure is not "not set up": keep the device and ask
+    // the dialog to show the unreachable/retrying phase instead of Set up.
+    if (material && meFailed) {
+      return {
+        phase: "unreachable",
+        accountId: material.accountId,
+        deviceId: material.deviceId,
+        deviceName: material.deviceName,
+      };
+    }
     if (!material || !serverAccountId || material.accountId !== serverAccountId) {
       return {
         phase: "needs-setup",

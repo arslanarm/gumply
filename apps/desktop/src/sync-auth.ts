@@ -15,7 +15,7 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 
 /** An auth failure with a short code; never carries a URL, token or issuer detail. */
 export class SyncAuthError extends Error {
-  constructor(readonly code: string) {
+  constructor(readonly code: string, readonly reason?: string) {
     super(code);
     this.name = "SyncAuthError";
   }
@@ -43,6 +43,8 @@ export interface TokenStore {
 export interface SyncStatus {
   signedIn: boolean;
   accountId?: string;
+  /** Why a signed-in session was ended: only the reason, never a token. */
+  signOutReason?: string;
 }
 
 export type FetchLike = typeof fetch;
@@ -383,6 +385,10 @@ export class SyncAuth {
   private readonly storageBackend: (() => string) | undefined;
   private discovery: Discovery | null = null;
   private refreshInFlight: Promise<StoredSession> | null = null;
+  private deferredCount = 0;
+  private firstDeferredAt: number | null = null;
+  private nextRefreshAt = 0;
+  private signOutReason: string | undefined;
 
   constructor(options: SyncAuthOptions) {
     if (!options.issuer || !options.clientId) throw new Error("issuer and clientId are required");
@@ -473,7 +479,8 @@ export class SyncAuth {
   /** Sign-in state for the UI: never a token. Refreshes an expired access token. */
   async status(): Promise<SyncStatus> {
     const current = await this.currentSession();
-    return current ? { signedIn: true, accountId: current.session.accountId } : { signedIn: false };
+    if (current) return { signedIn: true, accountId: current.session.accountId };
+    return { signedIn: false, ...(this.signOutReason ? { signOutReason: this.signOutReason } : {}) };
   }
 
   /**
@@ -525,6 +532,9 @@ export class SyncAuth {
       return null;
     }
 
+    // Backoff after a deferral: do not hit the issuer on every status poll.
+    if (this.now() < this.nextRefreshAt) return { session, usable: false };
+
     // One refresh in flight: concurrent status()/getAccessToken() calls share it,
     // so a rotating refresh token is not spent twice.
     this.refreshInFlight ??= this.refresh(session).finally(() => {
@@ -532,15 +542,40 @@ export class SyncAuth {
     });
     try {
       const next = await this.refreshInFlight;
+      this.deferredCount = 0;
+      this.firstDeferredAt = null;
+      this.nextRefreshAt = 0;
+      this.signOutReason = undefined;
       return { session: next, usable: true };
     } catch (error) {
       const code = error instanceof SyncAuthError ? error.code : "refresh_unavailable";
+      const reason = error instanceof SyncAuthError ? error.reason ?? error.code : "network";
       if (code === "refresh_rejected") {
         await this.store.clear();
         this.log("session_expired");
         return null;
       }
-      this.log("refresh_deferred");
+      if (code === "refresh_invalid") {
+        // A non-invalid_grant 400 will not fix itself: ask for a fresh sign-in.
+        await this.store.clear();
+        this.signOutReason = reason;
+        this.log(`session_invalid:${reason}`);
+        return null;
+      }
+      // A transient failure (network, discovery, 5xx, unverifiable id_token,
+      // store write): keep the keys and device, and retry with backoff.
+      const now = this.now();
+      this.deferredCount += 1;
+      this.firstDeferredAt ??= now;
+      this.log(`refresh_deferred:${reason}`);
+      if (this.deferredCount >= 5 && now - this.firstDeferredAt >= 10 * 60 * 1000) {
+        await this.store.clear();
+        this.signOutReason = `refresh_deferred:${reason}`;
+        this.log("session_deferred_expired");
+        return null;
+      }
+      const backoff = Math.min(30_000 * 2 ** (this.deferredCount - 1), 10 * 60 * 1000);
+      this.nextRefreshAt = now + backoff;
       return { session, usable: false };
     }
   }
@@ -550,7 +585,7 @@ export class SyncAuth {
     try {
       discovery = await this.endpoints();
     } catch {
-      throw new SyncAuthError("refresh_unavailable");
+      throw new SyncAuthError("refresh_unavailable", "discovery_failed");
     }
 
     let result: { status: number; body: TokenResponse };
@@ -563,15 +598,15 @@ export class SyncAuth {
       });
     } catch {
       // Network error: keep the session and try again later.
-      throw new SyncAuthError("refresh_unavailable");
+      throw new SyncAuthError("refresh_unavailable", "network");
     }
 
-    if (result.status === 401) throw new SyncAuthError("refresh_rejected");
+    if (result.status === 401) throw new SyncAuthError("refresh_rejected", "status_401");
     if (result.status === 400) {
-      if (result.body.error === "invalid_grant") throw new SyncAuthError("refresh_rejected");
-      throw new SyncAuthError("refresh_unavailable");
+      if (result.body.error === "invalid_grant") throw new SyncAuthError("refresh_rejected", "invalid_grant");
+      throw new SyncAuthError("refresh_invalid", typeof result.body.error === "string" ? result.body.error : "status_400");
     }
-    if (result.status < 200 || result.status >= 300) throw new SyncAuthError("refresh_unavailable");
+    if (result.status < 200 || result.status >= 300) throw new SyncAuthError("refresh_unavailable", `status_${result.status}`);
 
     const tokens = readTokens(result.body, false);
     let accountId = session.accountId;
@@ -582,10 +617,10 @@ export class SyncAuth {
       } catch (error) {
         // A JWKS fetch failure or timeout is transient: keep the session and
         // retry later. Only a real signature/claim/subject failure signs out.
-        if (isRejectedIdTokenError(error)) throw new SyncAuthError("refresh_rejected");
-        throw new SyncAuthError("refresh_unavailable");
+        if (isRejectedIdTokenError(error)) throw new SyncAuthError("refresh_rejected", "id_token_rejected");
+        throw new SyncAuthError("refresh_unavailable", "id_token_unverified");
       }
-      if (verified.subject !== session.accountId) throw new SyncAuthError("refresh_rejected");
+      if (verified.subject !== session.accountId) throw new SyncAuthError("refresh_rejected", "id_token_subject");
       accountId = verified.subject;
     }
 
@@ -597,7 +632,13 @@ export class SyncAuth {
       ...(tokens.idToken ? { idToken: tokens.idToken } : {}),
       ...(tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
     };
-    await this.store.save(next);
+    try {
+      await this.store.save(next);
+    } catch {
+      // The issuer may already have spent the old refresh token; do not treat
+      // this as a rejected session. Keep it and retry the refresh later.
+      throw new SyncAuthError("refresh_unavailable", "store_failed");
+    }
     return next;
   }
 }

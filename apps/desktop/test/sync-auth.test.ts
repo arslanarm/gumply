@@ -495,3 +495,74 @@ describe("SafeStorageTokenStore", () => {
     }
   });
 });
+
+describe("deferred refresh recovery (rc.4 report)", () => {
+  const ISSUER = "https://auth.example";
+  const NOW = 1_700_000_000_000;
+  const EXPIRED: StoredSession = { ...SESSION, issuer: ISSUER, expiresAt: NOW - 1_000, refreshToken: "refresh-1" };
+
+  const discovery = (tokenResponse: () => Response | Promise<Response>): typeof fetch =>
+    (async (input: unknown) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : (input as { url: string }).url;
+      if (url.endsWith("/.well-known/openid-configuration")) {
+        return new Response(JSON.stringify({ issuer: ISSUER, authorization_endpoint: `${ISSUER}/authorize`, token_endpoint: `${ISSUER}/token`, jwks_uri: `${ISSUER}/jwks` }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return tokenResponse();
+    }) as unknown as typeof fetch;
+
+  function make(save?: (next: StoredSession) => Promise<void>) {
+    let current: StoredSession | null = { ...EXPIRED };
+    const logs: string[] = [];
+    let now = NOW;
+    const store: TokenStore = {
+      load: async () => current,
+      save: async (next) => { if (save) await save(next); current = next; },
+      clear: async () => { current = null; },
+    };
+    return { logs, store, now: () => now, advance: (ms: number) => { now += ms; }, current: () => current };
+  }
+
+  it("logs the reason and retries after backoff, without a restart", async () => {
+    const h = make();
+    let attempts = 0;
+    const auth = new SyncAuth({
+      issuer: ISSUER, clientId: "gumply-desktop", openExternal: () => undefined, store: h.store,
+      now: h.now, log: (code) => h.logs.push(code),
+      fetch: discovery(() => {
+        attempts += 1;
+        if (attempts === 1) throw new TypeError("fetch failed");
+        return new Response(JSON.stringify({ access_token: "fresh", token_type: "Bearer", expires_in: 3600 }), { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    });
+    await expect(auth.getAccessToken()).resolves.toBeNull();
+    expect(h.logs).toContain("refresh_deferred:network");
+    h.advance(31_000);
+    await expect(auth.getAccessToken()).resolves.toBe("fresh");
+    await expect(auth.status()).resolves.toMatchObject({ signedIn: true, accountId: "account-ada" });
+  });
+
+  it("a non-invalid_grant 400 signs out with the reason", async () => {
+    const h = make();
+    const auth = new SyncAuth({
+      issuer: ISSUER, clientId: "gumply-desktop", openExternal: () => undefined, store: h.store,
+      now: h.now, log: (code) => h.logs.push(code),
+      fetch: discovery(() => new Response(JSON.stringify({ error: "invalid_scope" }), { status: 400, headers: { "content-type": "application/json" } })),
+    });
+    await expect(auth.status()).resolves.toEqual({ signedIn: false, signOutReason: "invalid_scope" });
+    expect(h.current()).toBeNull();
+    expect(h.logs).toContain("session_invalid:invalid_scope");
+  });
+
+  it("a store.save failure is a deferred reason, not a signed-out session", async () => {
+    const h = make(async () => { throw new Error("keyring locked"); });
+    const auth = new SyncAuth({
+      issuer: ISSUER, clientId: "gumply-desktop", openExternal: () => undefined, store: h.store,
+      now: h.now, log: (code) => h.logs.push(code),
+      fetch: discovery(() => new Response(JSON.stringify({ access_token: "fresh", token_type: "Bearer", expires_in: 3600 }), { status: 200, headers: { "content-type": "application/json" } })),
+    });
+    await expect(auth.getAccessToken()).resolves.toBeNull();
+    expect(h.logs).toContain("refresh_deferred:store_failed");
+    expect(h.current()).not.toBeNull();
+    await expect(auth.status()).resolves.toMatchObject({ signedIn: true });
+  });
+});

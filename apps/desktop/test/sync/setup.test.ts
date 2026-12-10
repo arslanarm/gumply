@@ -366,8 +366,8 @@ describe("first-device setup", () => {
       deviceName: "Test laptop",
       baseUrl: () => "http://127.0.0.1:1",
     });
-    await expect(setup.state()).resolves.toMatchObject({ phase: "needs-setup" });
-    expect(await setup.state()).not.toHaveProperty("accountId");
+    await expect(setup.state()).resolves.toMatchObject({ phase: "unreachable", accountId: "server-account-a" });
+    await expect(setup.state()).resolves.not.toMatchObject({ phase: "ready" });
   });
 
   it("refuses first-device setup when the account key already exists on the server", { timeout: 30_000 }, async () => {
@@ -380,6 +380,58 @@ describe("first-device setup", () => {
       await expect(h.setup.setup()).rejects.toMatchObject({ code: "needs_recovery" });
     } finally {
       await h.close();
+    }
+  });
+});
+
+describe("unreachable is not 'not set up' (rc.4 report)", () => {
+  const MATERIAL = {
+    version: 1 as const,
+    setupConfirmed: true,
+    accountId: "account-a",
+    deviceId: "device-1",
+    deviceName: "Plony PC",
+    devicePublicKey: "x",
+    devicePrivatePkcs8: "x",
+    deviceAuthPublicKey: "x",
+    deviceAuthPrivatePkcs8: "x",
+  };
+
+  async function setupWith(material: boolean, me: () => Promise<{ accountId: string }>) {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-sync-unreachable-"));
+    const store = new SyncKeysStore(join(dir, "keys.json"), fakeSafeStorage(), () => undefined, { allowPlainText: true, platform: "linux" });
+    if (material) await store.save(MATERIAL);
+    const auth: SyncAuthLike = {
+      signIn: async () => ({ signedIn: true, accountId: "account-a" }),
+      signOut: async () => undefined,
+      status: async () => ({ signedIn: true, accountId: "account-a" }),
+      getAccessToken: async () => "token",
+    };
+    const setup = new SyncSetup({
+      auth,
+      keys: store,
+      deviceName: "Plony PC",
+      baseUrl: () => "http://127.0.0.1:1",
+      clientFactory: () => ({ me }) as never,
+    });
+    return { dir, setup };
+  }
+
+  it("a transient me() failure with material is unreachable, with the device kept", async () => {
+    const { dir, setup } = await setupWith(true, async () => { throw new TypeError("fetch failed"); });
+    try {
+      expect(await setup.state()).toMatchObject({ phase: "unreachable", accountId: "account-a", deviceId: "device-1", deviceName: "Plony PC" });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("missing material is still needs-setup", async () => {
+    const { dir, setup } = await setupWith(false, async () => { throw new TypeError("fetch failed"); });
+    try {
+      expect((await setup.state()).phase).toBe("needs-setup");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

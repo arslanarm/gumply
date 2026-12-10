@@ -1,11 +1,13 @@
 /** Public sync state shared by the main process and the dev-only bridge (no secrets). */
-export type SyncPhase = "signed-out" | "needs-setup" | "awaiting-recovery-confirm" | "ready" | "needs-recovery";
+export type SyncPhase = "signed-out" | "unreachable" | "needs-setup" | "awaiting-recovery-confirm" | "ready" | "needs-recovery";
 
 export interface SyncState {
   phase: SyncPhase;
   accountId?: string;
   deviceId?: string;
   deviceName?: string;
+  /** Why the session was ended (a code, never a token). */
+  reason?: string;
 }
 
 export interface SyncRecovery {

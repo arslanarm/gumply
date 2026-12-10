@@ -18,6 +18,7 @@ import {
 } from "../lib/sync-bridge.js";
 import { useLanguage, useT } from "../i18n/index.js";
 import { isLinuxRuntime, syncErrorKey } from "../lib/sync-vault-flow.js";
+import { syncDialogActions } from "../lib/sync-status-flow.js";
 import { syncKeychainGuideUrl } from "../lib/user-guide.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
@@ -80,6 +81,7 @@ export function SyncDialog({
   const [confirmWords, setConfirmWords] = useState<string[]>(["", ""]);
   const [devices, setDevices] = useState<SyncDevice[] | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
+  const actions = syncDialogActions(state.phase);
 
   useEffect(() => {
     closeRef.current?.focus();
@@ -239,6 +241,7 @@ export function SyncDialog({
         {state.phase === "signed-out" ? (
           <section className="mcp-section">
             <p className="mcp-note">{t("settings.sync.signedOut")}</p>
+            {state.reason ? <p className="mcp-note" data-testid="sync-signed-out-reason">{t("settings.sync.signedOutReason", { reason: state.reason })}</p> : null}
             <button
               type="button"
               className="button-primary"
@@ -258,7 +261,7 @@ export function SyncDialog({
           </p>
         ) : null}
 
-        {state.phase === "needs-setup" ? (
+        {actions.setUp ? (
           <section className="mcp-section">
             <p className="mcp-note">{t("settings.sync.needsSetup")}</p>
             <button
@@ -275,6 +278,21 @@ export function SyncDialog({
                 {t("settings.sync.devices.add")}
               </button>
             ) : null}
+          </section>
+        ) : null}
+
+        {actions.unreachable ? (
+          <section className="mcp-section" data-testid="sync-unreachable">
+            <p className="mcp-note">{t("settings.sync.unreachable")}</p>
+            <button
+              type="button"
+              className="button-secondary"
+              data-testid="sync-retry"
+              disabled={busy}
+              onClick={() => void run(() => syncCommand<SyncState>("sync.state"))}
+            >
+              {busy ? t("settings.sync.retrying") : t("settings.sync.retry")}
+            </button>
           </section>
         ) : null}
 
@@ -394,6 +412,11 @@ export function SyncDialog({
                 </div>
               ))}
             </section>
+          </>
+        ) : null}
+
+        {actions.signOut ? (
+          <section className="mcp-section">
             <button
               type="button"
               className="button-secondary"
@@ -403,7 +426,7 @@ export function SyncDialog({
             >
               {t("settings.sync.signOut")}
             </button>
-          </>
+          </section>
         ) : null}
       </div>
     </div>
