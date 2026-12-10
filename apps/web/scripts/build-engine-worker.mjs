@@ -1,0 +1,66 @@
+// Build the browser engine Worker: apps/server's Hono app + VaultStore, bundled
+// for a browser Worker with `node:*` aliased to the maintained shims under
+// apps/web/src/engine/shims (plan/web-app §2, B1).
+//
+//   node apps/web/scripts/build-engine-worker.mjs
+//
+// Output: apps/web/public/engine-worker.js (served by Vite in dev and build;
+// gitignored, so it is always built from source).
+//
+// `--smoke` builds the same shim engine for Node instead (a parity check the
+// unit suite runs; see `apps/web/test/engine-parity.test.ts`).
+
+import { build } from "esbuild";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const webRoot = resolve(here, "..");
+const repoRoot = resolve(webRoot, "..", "..");
+const engine = resolve(webRoot, "src", "engine");
+
+const shims = {
+  "node:fs": resolve(engine, "storage", "fs-sync.ts"),
+  "node:fs/promises": resolve(engine, "storage", "fs-promises.ts"),
+  "node:path": resolve(engine, "shims", "path.ts"),
+  "node:crypto": resolve(engine, "shims", "crypto.ts"),
+  "node:url": resolve(engine, "shims", "url.ts"),
+  "node:os": resolve(engine, "shims", "os.ts"),
+  "node:http": resolve(engine, "shims", "network-stubs.ts"),
+  "node:https": resolve(engine, "shims", "network-stubs.ts"),
+  "node:dns": resolve(engine, "shims", "network-stubs.ts"),
+  "node:net": resolve(engine, "shims", "network-stubs.ts"),
+};
+
+const nodeShimPlugin = {
+  name: "node-shim",
+  setup(buildApi) {
+    buildApi.onResolve({ filter: /^node:/ }, (args) => {
+      const shim = shims[args.path];
+      if (!shim) return null;
+      return { path: shim };
+    });
+    buildApi.onResolve({ filter: /^@gumply\/core$/ }, () => ({
+      path: resolve(repoRoot, "packages", "core", "src", "index.ts"),
+    }));
+  },
+};
+
+const smoke = process.argv.includes("--smoke");
+const outfile = smoke ? resolve(repoRoot, "node_modules", ".cache", "gumply-engine-smoke.cjs") : resolve(webRoot, "public", "engine-worker.js");
+
+await build({
+  entryPoints: [smoke ? resolve(engine, "dev", "shim-harness.ts") : resolve(engine, "entry.ts")],
+  outfile,
+  bundle: true,
+  format: smoke ? "cjs" : "iife",
+  platform: smoke ? "node" : "browser",
+  target: smoke ? ["node20"] : ["es2020"],
+  sourcemap: !smoke,
+  logLevel: "info",
+  inject: [resolve(engine, "shims", smoke ? "inject-buffer.js" : "inject-globals.js")],
+  plugins: [nodeShimPlugin],
+  define: { "process.env.NODE_ENV": '"production"' },
+});
+
+if (smoke) console.log(outfile);

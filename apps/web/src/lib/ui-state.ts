@@ -9,6 +9,7 @@
  * `localStorage` as before; the browser is unchanged.
  */
 import { registerSaver } from "./pending-saves.js";
+import { apiTransportFetch } from "../api/worker-transport.js";
 
 const PREFIX = "gumply:";
 
@@ -22,7 +23,7 @@ const DELAY = 300;
 type Fetch = typeof fetch;
 
 /** Restore the saved preferences; resolves to whether this is the desktop app. */
-export async function restoreUiState(storage: Storage = window.localStorage, fetchImpl: Fetch = fetch): Promise<boolean> {
+export async function restoreUiState(storage: Storage = window.localStorage, fetchImpl: Fetch = apiTransportFetch): Promise<boolean> {
   let state: Record<string, unknown>;
   try {
     // Ask first: in the browser app the route doesn't exist, and a 404 would

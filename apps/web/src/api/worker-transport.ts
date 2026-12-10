@@ -1,0 +1,200 @@
+/**
+ * The Worker transport (plan/web-app §2, B1): when the web app runs as the
+ * browser build (`VITE_GUMPLY_WORKER=1`), `/api/...` requests are answered by
+ * the engine Worker (`public/engine-worker.js`) instead of the network. Every
+ * other URL still goes to `fetch`.
+ *
+ * B1-3 asserts that no `/api/` request reaches the network. So every call site
+ * that bypassed the transport would show up there; `ui-state.ts` is wired
+ * through `apiTransportFetch` for that reason.
+ *
+ * The factory is exported so a unit test can drive it with a fake Worker.
+ */
+
+export interface WorkerInit {
+  type: "init";
+  vaultId: string;
+  seedNotes?: number;
+  opfs?: boolean;
+  fixture?: "small" | "realistic";
+  lazyIndex?: boolean;
+}
+
+interface ReadyMessage {
+  type: "ready";
+  backend?: string;
+  timings?: Record<string, number>;
+  files?: number;
+}
+
+interface ResponseMessage {
+  type: "response";
+  id: number;
+  status?: number;
+  statusText?: string;
+  headers?: Array<[string, string]>;
+  body?: ArrayBuffer;
+  error?: string;
+}
+
+type WorkerReply = ReadyMessage | ResponseMessage;
+
+interface Pending {
+  resolve: (response: Response) => void;
+  reject: (error: Error) => void;
+}
+
+/** The narrow slice of `Worker` the transport uses (a fake is easy to test). */
+export interface WorkerLike {
+  onmessage: ((event: MessageEvent) => void) | null;
+  onerror: (() => void) | null;
+  postMessage(message: unknown, transfer?: Transferable[]): void;
+}
+
+export interface WorkerTransportOptions {
+  enabled: boolean;
+  /** Builds the Worker on first use (defaults to `new Worker(baseUrl + engine-worker.js)`). */
+  createWorker?: () => WorkerLike;
+  init?: WorkerInit;
+}
+
+export class WorkerTransport {
+  private worker: WorkerLike | null = null;
+  private nextId = 1;
+  private readonly pending = new Map<number, Pending>();
+
+  constructor(private readonly options: WorkerTransportOptions) {}
+
+  get enabled(): boolean {
+    return this.options.enabled;
+  }
+
+  private ensureWorker(): WorkerLike {
+    if (this.worker) return this.worker;
+    const worker = this.options.createWorker?.() ?? defaultWorker();
+    worker.onmessage = (event: MessageEvent) => this.receive(event.data as WorkerReply);
+    worker.onerror = () => this.failAll(new Error("engine worker failed"));
+    worker.postMessage(this.options.init ?? { type: "init", vaultId: "default" });
+    this.worker = worker;
+    return worker;
+  }
+
+  private receive(message: WorkerReply): void {
+    if (message.type === "ready") {
+      (globalThis as { __gumplyEngineReady?: ReadyMessage }).__gumplyEngineReady = message;
+      return;
+    }
+    const entry = this.pending.get(message.id);
+    if (!entry) return;
+    this.pending.delete(message.id);
+    if (message.error !== undefined) {
+      entry.reject(new Error(message.error));
+      return;
+    }
+    const status = message.status ?? 500;
+    const noBody = status === 204 || status === 205 || status === 304;
+    entry.resolve(
+      new Response(noBody ? null : (message.body ?? null), {
+        status,
+        statusText: message.statusText,
+        headers: message.headers ?? [],
+      }),
+    );
+  }
+
+  private failAll(error: Error): void {
+    for (const entry of this.pending.values()) entry.reject(error);
+    this.pending.clear();
+  }
+
+  /** `fetch` against the Worker's `app.fetch`; the URL is made absolute for it. */
+  fetch(url: string, init?: RequestInit): Promise<Response> {
+    const worker = this.ensureWorker();
+    const headers = new Headers(init?.headers);
+    // The Worker calls `app.fetch` in-process: there is no cross-site origin to guard.
+    headers.delete("origin");
+    const id = this.nextId;
+    this.nextId += 1;
+    const absolute = new URL(url, globalThis.location.origin).href;
+    const message = {
+      type: "request" as const,
+      id,
+      url: absolute,
+      method: (init?.method ?? "GET").toUpperCase(),
+      headers: [...headers.entries()],
+      body: bodyOf(init),
+    };
+    return new Promise<Response>((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      worker.postMessage(message);
+    });
+  }
+
+  /** True when this URL should go to the Worker. */
+  handles(url: string): boolean {
+    return this.enabled && url.startsWith("/api");
+  }
+}
+
+function bodyOf(init: RequestInit | undefined): string | ArrayBuffer | undefined {
+  const body = init?.body;
+  if (body === undefined || body === null) return undefined;
+  if (typeof body === "string") return body;
+  if (body instanceof ArrayBuffer) return body;
+  if (ArrayBuffer.isView(body)) {
+    const bytes = new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+    return bytes.slice().buffer;
+  }
+  throw new Error("worker transport: unsupported request body");
+}
+
+function defaultWorker(): WorkerLike {
+  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+  return new Worker(`${env?.BASE_URL ?? "/"}engine-worker.js`) as unknown as WorkerLike;
+}
+
+function urlParams(): URLSearchParams {
+  if (typeof location === "undefined") return new URLSearchParams();
+  return new URLSearchParams(location.search);
+}
+
+/** The init message the built app sends; tests may add `?engine-*` parameters. */
+function initFromLocation(): WorkerInit {
+  const params = urlParams();
+  const seed = Number(params.get("engine-seed") ?? "");
+  return {
+    type: "init",
+    vaultId: params.get("engine-vault") ?? "default",
+    ...(Number.isInteger(seed) && seed > 0 ? { seedNotes: seed } : {}),
+    ...(params.get("engine-opfs") === "0" ? { opfs: false } : {}),
+    ...(params.get("engine-fixture") === "realistic" ? { fixture: "realistic" as const } : {}),
+    ...(params.get("engine-index") === "lazy" ? { lazyIndex: true } : {}),
+  };
+}
+
+const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+const singleton = new WorkerTransport({ enabled: env?.VITE_GUMPLY_WORKER === "1", init: initFromLocation() });
+
+// Browser build only, and only in an e2e build that asks for it
+// (`?engine-test-api=1`): let the B2 measurement call the Worker directly. It
+// grants nothing the app doesn't already have, but it must not ship exposed.
+const testApi = urlParams().get("engine-test-api") === "1";
+if (singleton.enabled && testApi) {
+  (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch = (url, init) =>
+    singleton.fetch(url, init);
+}
+
+export function workerTransportEnabled(): boolean {
+  return singleton.enabled;
+}
+
+/** `fetch` that goes to the Worker's `app.fetch` instead of the network. */
+export function workerFetch(url: string, init?: RequestInit): Promise<Response> {
+  return singleton.fetch(url, init);
+}
+
+/** `/api/...` goes to the Worker when enabled; everything else to the network. */
+export function apiTransportFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  return singleton.handles(url) ? singleton.fetch(url, init) : fetch(input, init);
+}
