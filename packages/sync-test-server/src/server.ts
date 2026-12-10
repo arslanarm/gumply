@@ -114,8 +114,8 @@ export interface TestSyncServer {
   accountKeys(accountId: string): AccountKeyRow[];
   /** The device-link transport bound to a device, for the link state-machine tests. */
   linkTransport(accountId: string, deviceId: string): LinkTransport;
-  /** Test seam: milliseconds until the ticket's minting device session expires. */
-  wsTicketSessionDelayMs(ticket: string): number | null;
+  /** Test seam: milliseconds until the socket scheduled for `deviceId` closes. */
+  wsSocketDelayMs(deviceId: string): number | null;
 }
 
 /**
@@ -266,8 +266,10 @@ interface State {
   devices: Map<string, Device>;
   deviceChallenges: Map<string, { deviceId: string; accountId: string; expiresAt: number }>;
   deviceSessions: Map<string, { deviceId: string; accountId: string; expiresAt: number }>;
+  /** The close deadline each live socket was actually scheduled with. */
+  socketExpiries: Map<Socket, number | null>;
   /** One-time WebSocket tickets, keyed by sha256(ticket). */
-  wsTickets: Map<string, { accountId: string; deviceId: string; expiresAt: number; sessionExpiresAt: number }>;
+  wsTickets: Map<string, { accountId: string; deviceId: string; expiresAt: number; sessionExpiresAt: number | null }>;
   deviceKeyChallenges: Map<
     string,
     {
@@ -306,7 +308,7 @@ const b64 = (value: Uint8Array | Buffer) => Buffer.from(value).toString("base64"
 const sha256Hex = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
 
 /** The socket lifetime a consumed ticket gets: the minting session's expiry. */
-function ticketSocketEntry(row: { deviceId: string; sessionExpiresAt: number }): { deviceId: string; expiresAt: number } {
+function ticketSocketEntry(row: { deviceId: string; sessionExpiresAt: number | null }): { deviceId: string; expiresAt: number | null } {
   return { deviceId: row.deviceId, expiresAt: row.sessionExpiresAt };
 }
 
@@ -1260,7 +1262,7 @@ async function handle(state: State, req: IncomingMessage, res: ServerResponse): 
       accountId,
       deviceId,
       expiresAt: state.now().getTime() + 30_000,
-      sessionExpiresAt: session?.expiresAt ?? state.now().getTime() + 30_000,
+      sessionExpiresAt: session?.expiresAt ?? null,
     });
     // Prune expired tickets opportunistically; never log the value.
     for (const [hash, row] of state.wsTickets) if (row.expiresAt <= state.now().getTime()) state.wsTickets.delete(hash);
@@ -1884,6 +1886,7 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
     deviceChallenges: new Map(),
     deviceSessions: new Map(),
     wsTickets: new Map(),
+    socketExpiries: new Map(),
     deviceKeyChallenges: new Map(),
     keys: new Map(),
     emails: new Map(),
@@ -1926,7 +1929,7 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
       // consumed here and never logged.
       const ticket = url.searchParams.get("ticket");
       let account: string;
-      let entry: { deviceId: string; expiresAt: number } | null = null;
+      let entry: { deviceId: string; expiresAt: number | null } | null = null;
       if (ticket !== null) {
         const hash = sha256Hex(Buffer.from(ticket));
         const row = state.wsTickets.get(hash);
@@ -2009,7 +2012,8 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
       ws.on("close", forget);
       // Binary frames are live messages; text is unused; answer close and ping.
       ws.on("data", (chunk: Buffer) => wsParseFrames(state, ws, chunk));
-      if (entry) {
+      state.socketExpiries.set(ws, entry?.expiresAt ?? null);
+      if (entry && entry.expiresAt !== null) {
         const delay = Math.max(0, entry.expiresAt - state.now().getTime());
         const timer = setTimeout(() => {
           safeWrite(ws, wsCloseFrame(4401));
@@ -2084,9 +2088,12 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
     setAccountEmail(owner, email) {
       state.emails.set(owner, email);
     },
-    wsTicketSessionDelayMs(ticket) {
-      const row = state.wsTickets.get(sha256Hex(Buffer.from(ticket)));
-      return row ? Math.max(0, ticketSocketEntry(row).expiresAt - state.now().getTime()) : null;
+    wsSocketDelayMs(deviceId) {
+      for (const socket of state.socketsByDevice.get(deviceId) ?? []) {
+        const expiresAt = state.socketExpiries.get(socket);
+        if (expiresAt !== undefined && expiresAt !== null) return Math.max(0, expiresAt - state.now().getTime());
+      }
+      return null;
     },
 
     accounts() {
