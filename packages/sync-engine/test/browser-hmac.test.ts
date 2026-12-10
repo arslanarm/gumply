@@ -1,4 +1,4 @@
-import { computeBlobId } from "@gumply/sync-crypto";
+import { computeBlobId, importVaultKeyBase } from "@gumply/sync-crypto";
 import { describe, expect, it } from "vitest";
 import { browserBlobIdHasher } from "../src/browser.js";
 
@@ -34,5 +34,15 @@ describe("browser streaming blob-id HMAC", () => {
       }
       expect(hasher.digest()).toBe(await computeBlobId(vaultKey, vaultId, plaintext));
     }
+  });
+
+  it("equals computeBlobId from a non-extractable HKDF base key", async () => {
+    const base = await importVaultKeyBase(vaultKey);
+    await expect(crypto.subtle.exportKey("raw", base)).rejects.toThrow();
+    const plaintext = bytes(300_000);
+    const hasher = await browserBlobIdHasher(base, vaultId);
+    hasher.update(plaintext.subarray(0, 100_000));
+    hasher.update(plaintext.subarray(100_000));
+    expect(hasher.digest()).toBe(await computeBlobId(base, vaultId, plaintext));
   });
 });
