@@ -2,7 +2,7 @@
   "name": "gumply",
   "version": "1.1.0-rc.2",
   "private": true,
-  "description": "Gumply \u2014 Notion-simple notes with Obsidian-style links and graph view.",
+  "description": "Gumply — Notion-simple notes with Obsidian-style links and graph view.",
   "license": "MIT",
   "type": "module",
   "engines": {

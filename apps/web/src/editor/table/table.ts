@@ -104,25 +104,38 @@ function carriedTableSource(node: PMNode): string | null {
   return typeof hash === "string" && hash === nodeFingerprint(node) ? source : null;
 }
 
-/** L-E1: copy each freshly parsed table's source onto its node attrs, so Yjs carries it. */
+/**
+ * L-E1: copy each freshly parsed table's source onto its node attrs, so Yjs carries it.
+ * Stamped only from the current parse's WeakMap; a table with a partial carried pair is cleared,
+ * never re-hashed (see `stampBlockSources`).
+ */
 export function stampTableSources(tr: Transaction): boolean {
-  const targets: Array<[number, PMNode]> = [];
+  const stamp: Array<[number, PMNode, string]> = [];
+  const clear: Array<[number, PMNode]> = [];
   tr.doc.descendants((node, pos) => {
     if (node.type.name !== "table") return true;
     const hasSource = typeof node.attrs.source === "string";
     const hasHash = typeof node.attrs.sourceHash === "string";
     if (hasSource && hasHash) return false;
-    if (hasSource || tableSources.has(node)) targets.push([pos, node]);
+    const parsed = tableSources.get(node);
+    if (typeof parsed === "string") {
+      stamp.push([pos, node, parsed]);
+    } else if (hasSource || hasHash) {
+      clear.push([pos, node]);
+    }
     return false;
   });
-  for (const [pos, node] of targets) {
+  for (const [pos, node, source] of stamp) {
     tr.setNodeMarkup(pos, undefined, {
       ...node.attrs,
-      source: typeof node.attrs.source === "string" ? node.attrs.source : tableSources.get(node),
+      source,
       sourceHash: nodeFingerprint(node),
     });
   }
-  return targets.length > 0;
+  for (const [pos, node] of clear) {
+    tr.setNodeMarkup(pos, undefined, { ...node.attrs, source: null, sourceHash: null });
+  }
+  return stamp.length > 0 || clear.length > 0;
 }
 
 /** L-E1: drop carried table sources whose fingerprint no longer matches (an edited table). */

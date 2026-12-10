@@ -283,26 +283,39 @@ export function keptBlockSource(node: PMNode): string | null {
  * L-E1: copy each freshly parsed block's source (and a fingerprint of its content) onto its
  * node attrs, so the source travels through Yjs to other devices. Call once after a page's parse;
  * `setNodeMarkup` only changes attrs, so node sizes and positions stay put.
+ *
+ * A block is stamped **only from the current parse's WeakMap**. A node that already carries a
+ * source but not a full source+hash pair is unverifiable (it may have come from Yjs); re-hashing
+ * its current content would turn a possibly stale source into a trusted one, so it is cleared.
  */
 export function stampBlockSources(tr: Transaction): boolean {
-  const targets: Array<[number, PMNode]> = [];
+  const stamp: Array<[number, PMNode, string]> = [];
+  const clear: Array<[number, PMNode]> = [];
   tr.doc.descendants((node, pos) => {
     if (node.type.name !== "paragraph" && node.type.name !== "heading") return true;
     const hasSource = typeof node.attrs.blockSource === "string";
     const hasHash = typeof node.attrs.blockSourceHash === "string";
     if (hasSource && hasHash) return true;
-    if (hasSource || blockSources.has(node)) targets.push([pos, node]);
+    const parsed = blockSources.get(node);
+    if (typeof parsed === "string") {
+      stamp.push([pos, node, parsed]);
+    } else if (hasSource || hasHash) {
+      clear.push([pos, node]);
+    }
     return true;
   });
-  for (const [pos, node] of targets) {
+  for (const [pos, node, source] of stamp) {
     tr.setNodeMarkup(pos, undefined, {
       ...node.attrs,
-      blockSource: typeof node.attrs.blockSource === "string" ? node.attrs.blockSource : blockSources.get(node),
+      blockSource: source,
       // Fingerprint the node without the source attrs, so the value is stable.
       blockSourceHash: nodeFingerprint(node),
     });
   }
-  return targets.length > 0;
+  for (const [pos, node] of clear) {
+    tr.setNodeMarkup(pos, undefined, { ...node.attrs, blockSource: null, blockSourceHash: null });
+  }
+  return stamp.length > 0 || clear.length > 0;
 }
 
 /**

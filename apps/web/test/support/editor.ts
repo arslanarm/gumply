@@ -25,7 +25,6 @@ import {
   GumplyTableHeader,
   GumplyTableRow,
   registerTableSources,
-  stampTableSources,
 } from "../../src/editor/table/table.js";
 import {
   MarkdownHeading,
@@ -56,8 +55,8 @@ import { Spoiler } from "../../src/editor/spoiler.js";
 import { ColorMarks } from "../../src/editor/color.js";
 import { WikiLink } from "../../src/editor/wikilink/node.js";
 import { MarkdownTaskListFix, TaskListTight } from "../../src/editor/markdown-task-list-fix.js";
-import { MarkdownBlockSource, registerBlockSources, stampBlockSources } from "../../src/editor/raw-markdown/block-source.js";
-import { MarkdownSourceCarry } from "../../src/editor/raw-markdown/source-carry.js";
+import { MarkdownBlockSource, registerBlockSources } from "../../src/editor/raw-markdown/block-source.js";
+import { carrySourcesOnLoad, MarkdownSourceCarry } from "../../src/editor/raw-markdown/source-carry.js";
 import { lastParsedTableSources } from "../../src/editor/raw-markdown/markdown-plugin.js";
 import { normalizeEditorMarkdown } from "../../src/lib/markdown.js";
 import { restoreSliceEscapes } from "../../src/editor/raw-markdown/block-source.js";
@@ -168,19 +167,27 @@ function extensions() {
   ];
 }
 
-export function makeEditor(content: string): Editor {
-  const editor = new Editor({
+export function createEditor(content: string, onUpdate?: () => void): Editor {
+  return new Editor({
     element: document.createElement("div"),
     extensions: extensions(),
     content,
+    // A defined `onUpdate` only: tiptap registers every `on*` option as a handler.
+    ...(onUpdate ? { onUpdate } : {}),
   });
+}
+
+/** The rest of the open-page wiring, minus the carry dispatch (so tests can observe it). */
+export function registerSources(editor: Editor, content: string): void {
   setListStyle(editor, content);
   registerTableSources(editor.state.doc, lastParsedTableSources());
   registerBlockSources(editor.state.doc);
-  const carry = editor.state.tr;
-  const blocks = stampBlockSources(carry);
-  const tables = stampTableSources(carry);
-  if (blocks || tables) editor.view.dispatch(carry);
+}
+
+export function makeEditor(content: string): Editor {
+  const editor = createEditor(content);
+  registerSources(editor, content);
+  carrySourcesOnLoad(editor);
   return editor;
 }
 

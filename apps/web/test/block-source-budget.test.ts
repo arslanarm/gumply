@@ -8,6 +8,7 @@
  * are cheaper. Measured on the real headless editor pipeline.
  */
 import { beforeAll, describe, expect, it } from "vitest";
+import type { Node as PMNode } from "@tiptap/pm/model";
 import { makeEditor, setupDom } from "./support/editor.js";
 
 beforeAll(() => setupDom());
@@ -34,6 +35,16 @@ describe("carried-source keystroke budget", () => {
     expect(page.length).toBeGreaterThan(1_700_000);
     const editor = makeEditor(page);
 
+    const nodeAt = (index: number): PMNode => {
+      let found: PMNode | null = null;
+      editor.state.doc.descendants((node) => {
+        if (!found && node.type.name === "paragraph" && node.textContent.startsWith(`-${index}- `)) found = node;
+        return !found;
+      });
+      if (!found) throw new Error(`no paragraph ${index}`);
+      return found;
+    };
+
     const posOf = (index: number): number => {
       let at = -1;
       editor.state.doc.descendants((node, pos) => {
@@ -51,10 +62,14 @@ describe("carried-source keystroke budget", () => {
 
     const samples: number[] = [];
     for (const index of [200, 900, 1600, 2300, 3000, 3700, 3950]) {
+      // The block must carry its source before the edit and lose it after, or this would
+      // measure nothing (the clear is the expensive part).
+      expect(typeof nodeAt(index).attrs.blockSource).toBe("string");
       const tr = editor.state.tr.insertText("x", posOf(index));
       const start = performance.now();
       editor.view.dispatch(tr);
       samples.push(performance.now() - start);
+      expect(nodeAt(index).attrs.blockSource).toBeNull();
     }
 
     const ms = median(samples);
