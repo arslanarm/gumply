@@ -18,7 +18,3 @@ export const resolve: EnginePath["resolve"] = (...parts: string[]) => platform()
 export const relative: EnginePath["relative"] = (from: string, to: string) => platform().path.relative(from, to);
 export const normalize: EnginePath["normalize"] = (path: string) => platform().path.normalize(path);
 export const isAbsolute: EnginePath["isAbsolute"] = (path: string) => platform().path.isAbsolute(path);
-
-/** Platform separator. Read without importing `node:path` (browser has none). */
-export const sep: string =
-  typeof process !== "undefined" && process.platform === "win32" ? "\\" : "/";

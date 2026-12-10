@@ -47,7 +47,7 @@ describe("E10b: first device and linking", () => {
     const a = await vault("A", files);
     await mkdir(join(a.root, "Empty"));
     const account = await generateAccountKeyPair();
-    const first = await startFirstDevice({
+    const first = await startFirstDevice({ env: {},
       syncDir: join(dir, "A", "appdata"),
       root: a.root,
       remote: remote(),
@@ -60,7 +60,7 @@ describe("E10b: first device and linking", () => {
     const b = await vault("B", {});
     const binding = { localFolder: b.root, vaultId: first.binding.vaultId, accountId, bindingId: "b-binding" };
     await addBinding(join(dir, "B", "appdata"), binding);
-    const params = {
+    const params = { env: {},
       syncDir: join(dir, "B", "appdata"),
       root: b.root,
       bindingId: binding.bindingId,
@@ -103,7 +103,7 @@ describe("E10b: first device and linking", () => {
         return result;
       },
     };
-    await expect(startFirstDevice({
+    await expect(startFirstDevice({ env: {},
       syncDir: join(dir, "A", "appdata"), root: a.root, remote: crashing, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" }, vaultId, vaultKey,
     })).rejects.toThrow("lost ack");
@@ -158,11 +158,11 @@ describe("E10b: first device and linking", () => {
         return result;
       },
     };
-    await expect(startFirstDevice({
+    await expect(startFirstDevice({ env: {},
       syncDir: join(dir, "A", "appdata"), root: a.root, remote: crashing, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" },
     })).rejects.toThrow("lost ack");
-    const retry = await startFirstDevice({
+    const retry = await startFirstDevice({ env: {},
       syncDir: join(dir, "A", "appdata"), root: a.root, remote: base, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" },
     });
@@ -210,14 +210,14 @@ describe("E10b: first device and linking", () => {
         return result;
       },
     };
-    await expect(startFirstDevice({
+    await expect(startFirstDevice({ env: {},
       syncDir: join(dir, "A", "appdata"), root: a.root, remote: crashing, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" },
     })).rejects.toThrow("lost ack");
     const before = wrappings.get(`${vaultId}:1`)!;
     const { getWrapping: _drop, ...noRead } = base;
     void _drop;
-    await expect(startFirstDevice({
+    await expect(startFirstDevice({ env: {},
       syncDir: join(dir, "A", "appdata"), root: a.root, remote: noRead as typeof base, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" },
     })).rejects.toThrow("no_wrapping_read");
@@ -239,7 +239,7 @@ describe("E10b: first device and linking", () => {
       putWrapping: async (id: string, epoch: number, blob: Uint8Array) => { wrappings.set(`${id}:${epoch}`, blob); },
       getWrapping: async (id: string, epoch: number) => wrappings.get(`${id}:${epoch}`) ?? null,
     };
-    await expect(startFirstDevice({
+    await expect(startFirstDevice({ env: {},
       syncDir: join(dir, "A", "appdata"), root: a.root, remote: base, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" }, vaultId: undefined,
     })).resolves.toBeTruthy();
@@ -254,7 +254,7 @@ describe("E10b: first device and linking", () => {
     const bindings = JSON.parse(await readFile(join(dir, "A", "appdata", "vaults.json"), "utf8")) as { bindings: Array<Record<string, unknown>> };
     bindings.bindings[0]!.pending = true;
     await writeFile(join(dir, "A", "appdata", "vaults.json"), JSON.stringify(bindings));
-    await expect(startFirstDevice({
+    await expect(startFirstDevice({ env: {},
       syncDir: join(dir, "A", "appdata"), root: a.root, remote: base, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" },
     })).rejects.toThrow();
@@ -264,7 +264,7 @@ describe("E10b: first device and linking", () => {
   it("refuses a BLOCK folder-sync marker", async () => {
     const a = await vault("A", { "Plan.md": "one\n" });
     await mkdir(join(a.root, ".stfolder"));
-    await expect(startFirstDevice({
+    await expect(startFirstDevice({ env: {},
       syncDir: join(dir, "A", "appdata"),
       root: a.root,
       remote: remote(),
@@ -278,7 +278,7 @@ describe("E10b: first device and linking", () => {
   it("refuses a folder that is already bound", async () => {
     const a = await vault("A", { "Plan.md": "one\n" });
     await addBinding(join(dir, "A", "appdata"), { localFolder: a.root, vaultId: "v", accountId, bindingId: "b", pending: false });
-    await expect(startFirstDevice({
+    await expect(startFirstDevice({ env: {},
       syncDir: join(dir, "A", "appdata"), root: a.root, remote: remote(), store: a.store, accountId,
       account: await generateAccountKeyPair(), author: { account: accountId, device: deviceId, deviceName: "A" },
     })).rejects.toThrow("folder_already_linked");
@@ -302,11 +302,11 @@ describe("E10b: first device and linking", () => {
         return base.putWrapping!(...args);
       },
     };
-    await expect(startFirstDevice({
+    await expect(startFirstDevice({ env: {},
       syncDir: join(dir, "A", "appdata"), root: a.root, remote: flaky, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" },
     })).rejects.toThrow("wrap failed");
-    await startFirstDevice({
+    await startFirstDevice({ env: {},
       syncDir: join(dir, "A", "appdata"), root: a.root, remote: flaky, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" },
     });
@@ -316,7 +316,7 @@ describe("E10b: first device and linking", () => {
   it("resumes a link whose upload failed after the local phase", async () => {
     const account = await generateAccountKeyPair();
     const a = await vault("A", { "p0.md": "same\n", "p1.md": "remote\n" });
-    const first = await startFirstDevice({
+    const first = await startFirstDevice({ env: {},
       syncDir: join(dir, "A", "appdata"), root: a.root, remote: remote(), store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" },
     });
@@ -335,7 +335,7 @@ describe("E10b: first device and linking", () => {
         return base.postCommit(...args);
       },
     };
-    const params = {
+    const params = { env: {},
       syncDir: join(dir, "B", "appdata"), root: b.root, bindingId: binding.bindingId, remote: flaky, store: b.store,
       vaultId: first.binding.vaultId, accountId, vaultKey: first.vaultKey,
       keysByEpoch: new Map([[first.epoch, first.vaultKey]]), epoch: first.epoch,
@@ -367,14 +367,14 @@ describe("E10b: first device and linking", () => {
   it("links a mixed folder without overwriting and converges both ways", async () => {
     const account = await generateAccountKeyPair();
     const a = await vault("A", { "p0.md": "same\n", "p1.md": "remote\n", "p2.md": "download\n" });
-    const first = await startFirstDevice({
+    const first = await startFirstDevice({ env: {},
       syncDir: join(dir, "A", "appdata"), root: a.root, remote: remote(), store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" },
     });
     const b = await vault("B", { "p0.md": "same\n", "p1.md": "local\n", "extra.md": "extra\n" });
     const binding = { localFolder: b.root, vaultId: first.binding.vaultId, accountId, bindingId: "b-binding" };
     await addBinding(join(dir, "B", "appdata"), binding);
-    const params = {
+    const params = { env: {},
       syncDir: join(dir, "B", "appdata"), root: b.root, bindingId: binding.bindingId, remote: remote(), store: b.store,
       vaultId: first.binding.vaultId, accountId, vaultKey: first.vaultKey,
       keysByEpoch: new Map([[first.epoch, first.vaultKey]]), epoch: first.epoch,

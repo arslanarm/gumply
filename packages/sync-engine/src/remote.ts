@@ -1,6 +1,7 @@
 /** HTTP writes for outgoing commits, blobs and snapshots (`spec/sync-manifest` §5). */
 import { SyncApiError, type SyncApiDeps } from "./client.js";
 import { Readable } from "./platform-stream.js";
+import { base64ToBytes, bytesToBase64 } from "./encoding.js";
 
 export interface CommitUpload {
   seq: number;
@@ -31,7 +32,7 @@ export interface Remote {
   latestSnapshot(vaultId: string): Promise<{ seq: number; epoch: number; container: string } | null>;
 }
 
-const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
+const b64 = (bytes: Uint8Array) => bytesToBase64(bytes);
 
 export function createHttpRemote(deps: SyncApiDeps): Remote {
   const doFetch = deps.fetch ?? fetch;
@@ -106,7 +107,7 @@ export function createHttpRemote(deps: SyncApiDeps): Remote {
       if (response.status === 404) return null;
       if (!response.ok) throw new SyncApiError(response.status, (await response.json().catch(() => null) as { error?: string } | null)?.error ?? "request_failed");
       const body = (await response.json()) as { blob: string | null };
-      return body.blob === null ? null : new Uint8Array(Buffer.from(body.blob, "base64"));
+      return body.blob === null ? null : base64ToBytes(body.blob);
     },
 
     async headBlob(vaultId, blobId) {

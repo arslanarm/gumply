@@ -2,6 +2,7 @@
 import { randomBytes } from "./platform-crypto.js";
 import { mkdir, open, readFile, rename, unlink } from "./platform-fs.js";
 import { dirname } from "./platform-path.js";
+import { bytesToBase64Url, bytesToHex } from "./encoding.js";
 
 export interface OutboxEntry {
   seq: number;
@@ -16,7 +17,7 @@ export interface OutboxEntry {
 
 /** 16 random bytes, base64url, as the server expects. */
 export function newClientCommitId(): string {
-  return randomBytes(16).toString("base64url");
+  return bytesToBase64Url(randomBytes(16));
 }
 
 export async function loadOutbox(file: string, log?: (event: string) => void): Promise<OutboxEntry | null> {
@@ -50,7 +51,7 @@ export async function loadOutbox(file: string, log?: (event: string) => void): P
 
 export async function saveOutbox(file: string, entry: OutboxEntry): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  const temp = `${file}.${bytesToHex(randomBytes(8))}.tmp`;
   try {
     const handle = await open(temp, "wx", 0o600);
     try {

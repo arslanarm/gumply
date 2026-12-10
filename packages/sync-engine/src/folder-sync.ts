@@ -71,7 +71,7 @@ const startsOneDrive = (part: string) => /^OneDrive(?:$| - )/i.test(part);
  */
 export async function detectFolderSync(
   root: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: Record<string, string | undefined>,
 ): Promise<FolderSyncDetection | null> {
   for (const dir of ancestors(root)) {
     if (await exists(join(dir, ".stfolder"))) return { tool: "syncthing", level: "block", at: dir };

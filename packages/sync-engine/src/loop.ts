@@ -4,7 +4,7 @@
  * in the binding directory; no sync state goes into the vault.
  */
 import { createHash, randomBytes } from "./platform-crypto.js";
-import { mkdir, open, readdir, readFile, rename, rm, stat, unlink, writeFile } from "./platform-fs.js";
+import { createReadStream, mkdir, open, readdir, readFile, rename, rm, stat, unlink, writeFile } from "./platform-fs.js";
 import { dirname, join } from "./platform-path.js";
 import {
   CONTAINER_VERSION,
@@ -31,6 +31,7 @@ import { resolveNameClashes } from "./names.js";
 import { conflictCopyName } from "./conflict-copy.js";
 import { scanVault, type ScannedFile, type ScanCacheEntry } from "./scan.js";
 import type { Remote } from "./remote.js";
+import { base64ToBytes, bytesToBase64Url, bytesToHex, utf8Decode } from "./encoding.js";
 
 /** A split-round part group the receiver has seen but not yet applied (§8.1). */
 export interface WaitingState {
@@ -117,7 +118,7 @@ function outboxFile(bindingDir: string): string {
 
 async function fsyncWrite(file: string, text: string): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  const temp = `${file}.${bytesToHex(randomBytes(8))}.tmp`;
   const handle = await open(temp, "w", 0o600);
   try {
     await handle.writeFile(text, "utf8");
@@ -176,7 +177,7 @@ export async function saveState(bindingDir: string, state: SyncState): Promise<v
 }
 
 function newFileId(): string {
-  return randomBytes(16).toString("base64url");
+  return bytesToBase64Url(randomBytes(16));
 }
 
 function kindOfRow(row: IndexRow | undefined, file: ScannedFile | undefined): FileKind {
@@ -312,7 +313,7 @@ export async function streamBlobToTemp(
     if (!vaultKey) throw new EngineError("unknown_epoch");
     const dir = tmpDir(params.root);
     await mkdir(dir, { recursive: true });
-    tempPath = join(dir, `${process.pid}.${randomBytes(12).toString("hex")}.tmp`);
+    tempPath = join(dir, `${bytesToHex(randomBytes(12))}.tmp`);
     const handle = await open(tempPath, "w", 0o600);
     try {
       const source = new ByteSource(stream);
@@ -420,12 +421,12 @@ async function pull(params: LoopParams, index: LocalIndexData, state: SyncState)
       const listed = await params.remote.listCommits(params.vaultId, cursor, 500);
       verifyHead(listed.head, index.head);
       for (const item of listed.commits) {
-        const frame = new Uint8Array(Buffer.from(item.frame, "base64"));
+        const frame = base64ToBytes(item.frame);
         const epoch = frameEpoch(frame);
         const vaultKey = params.keysByEpoch.get(epoch);
         if (!vaultKey) throw new EngineError("unknown_epoch");
         const plaintext = await decryptCommit({ vaultKey, vaultId: params.vaultId, epoch, seq: item.seq, frame, plaintext: new Uint8Array() });
-        const commit = JSON.parse(Buffer.from(plaintext).toString("utf8")) as CommitPlaintext;
+        const commit = JSON.parse(utf8Decode(plaintext)) as CommitPlaintext;
         if (commit.v !== 1) throw new EngineError("bad_commit");
         assertCommitRevives(commit);
         await verifyCommit({ seq: item.seq, prev: commit.prev, stored: head });
@@ -450,7 +451,7 @@ async function pull(params: LoopParams, index: LocalIndexData, state: SyncState)
       vaultId: params.vaultId,
       epoch: latest.epoch,
       seq: latest.seq,
-      container: new Uint8Array(Buffer.from(latest.container, "base64")),
+      container: base64ToBytes(latest.container),
     });
     const snapshot = decodeSnapshot(plaintext);
     const base = manifestFromSnapshot(snapshot);
@@ -462,12 +463,12 @@ async function pull(params: LoopParams, index: LocalIndexData, state: SyncState)
     for (;;) {
       const listed = await params.remote.listCommits(params.vaultId, cursor, 500);
       for (const item of listed.commits) {
-        const frame = new Uint8Array(Buffer.from(item.frame, "base64"));
+        const frame = base64ToBytes(item.frame);
         const epoch = frameEpoch(frame);
         const key = params.keysByEpoch.get(epoch);
         if (!key) throw new EngineError("unknown_epoch");
         const plain = await decryptCommit({ vaultKey: key, vaultId: params.vaultId, epoch, seq: item.seq, frame, plaintext: new Uint8Array() });
-        const commit = JSON.parse(Buffer.from(plain).toString("utf8")) as CommitPlaintext;
+        const commit = JSON.parse(utf8Decode(plain)) as CommitPlaintext;
         if (commit.v !== 1) throw new EngineError("bad_commit");
         assertCommitRevives(commit);
         if (head) await verifyCommit({ seq: item.seq, prev: commit.prev, stored: head });
@@ -1008,7 +1009,7 @@ export class VaultSync {
           }
         }
         if (action.action === "upload-delete") {
-          const trashPath = `.trash/${randomBytes(16).toString("hex")}/${action.base.path}`;
+          const trashPath = `.trash/${bytesToHex(randomBytes(16))}/${action.base.path}`;
           const row = rowById.get(id);
           // §6.4: the author downloads the last synced version into its Trash.
           // Base cache first (text kinds), then the still-live server blob.
@@ -1238,7 +1239,6 @@ async function putChange(params: LoopParams, file: ScannedFile, fileId: string, 
   if (file.bytes) {
     blobId = await computeBlobId(params.vaultKey, params.vaultId, file.bytes);
   } else {
-    const { createReadStream } = await import("node:fs");
     const hasher = await platform().blobIdHasher(params.vaultKey, params.vaultId);
     for await (const chunk of createReadStream(join(params.root, file.path))) hasher.update(chunk as Uint8Array);
     blobId = hasher.digest();

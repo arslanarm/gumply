@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "./platform-crypto.js";
 import { mkdir, readFile, readdir, rename, rm, unlink, writeFile } from "./platform-fs.js";
 import { dirname, join } from "./platform-path.js";
 import { EngineError, localPath, manifestPath, type FileKind, type StoredHead } from "./types.js";
+import { bytesToHex } from "./encoding.js";
 
 export interface IndexRow {
   fileId: string;
@@ -112,7 +113,7 @@ export async function loadIndex(file: string): Promise<LocalIndexData> {
 /** Atomic write: temp in the same directory, then rename. */
 export async function saveIndex(file: string, data: LocalIndexData): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  const temp = `${file}.${bytesToHex(randomBytes(8))}.tmp`;
   try {
     await writeFile(temp, JSON.stringify(data), { mode: 0o600 });
     await rename(temp, file);
@@ -165,7 +166,7 @@ export class BaseCache {
     const hash = createHash("sha256").update(bytes).digest("hex");
     await mkdir(this.dir, { recursive: true });
     const target = this.file(hash);
-    const temp = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+    const temp = `${target}.${bytesToHex(randomBytes(8))}.tmp`;
     try {
       await writeFile(temp, bytes, { mode: 0o600 });
       await rename(temp, target);

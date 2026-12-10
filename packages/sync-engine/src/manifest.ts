@@ -10,6 +10,7 @@ import {
   type ManifestEntry,
   type SnapshotDocument,
 } from "./types.js";
+import { utf8Decode, utf8Encode } from "./encoding.js";
 
 /** Apply one commit's changes to a manifest (returns a new manifest). */
 export function applyCommit(manifest: Manifest, commit: CommitPlaintext): Manifest {
@@ -57,13 +58,13 @@ export function foldCommits(manifest: Manifest, commits: readonly CommitPlaintex
 /** Snapshot plaintext: JSON then deflate (spec §4.1). */
 export function encodeSnapshot(snapshot: SnapshotDocument): Uint8Array {
   if (!snapshot || snapshot.v !== 1) throw new EngineError("bad_snapshot");
-  return new Uint8Array(deflateSync(Buffer.from(JSON.stringify(snapshot), "utf8")));
+  return deflateSync(utf8Encode(JSON.stringify(snapshot)));
 }
 
 export function decodeSnapshot(compressed: Uint8Array): SnapshotDocument {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(inflateSync(Buffer.from(compressed)).toString("utf8"));
+    parsed = JSON.parse(utf8Decode(inflateSync(compressed)));
   } catch {
     throw new EngineError("bad_snapshot");
   }

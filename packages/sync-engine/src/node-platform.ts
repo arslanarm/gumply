@@ -12,8 +12,35 @@ import * as nodePath from "node:path";
 import * as nodeCrypto from "node:crypto";
 import * as nodeZlib from "node:zlib";
 import { Readable } from "node:stream";
-import { createBlobIdHasher } from "@gumply/sync-crypto";
+import { BLOB_ID_CONTEXT } from "@gumply/sync-crypto";
 import { configurePlatform } from "./platform.js";
+
+/**
+ * HKDF(vault key, salt = vault id, info = blob-id v1) + a Node streaming HMAC.
+ * Deliberately duplicated from `@gumply/sync-crypto/node`: the clean desktop
+ * build has no sync-crypto `dist` and its esbuild alias covers only the root
+ * entry, so importing the subpath would break the clean build. B9-3 guards both.
+ */
+async function nodeBlobIdHasher(vaultKey: Uint8Array, vaultId: string) {
+  const ikm = await crypto.subtle.importKey("raw", vaultKey as unknown as BufferSource, "HKDF", false, ["deriveBits"]);
+  const raw = new Uint8Array(
+    await crypto.subtle.deriveBits(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: new TextEncoder().encode(vaultId) as unknown as BufferSource,
+        info: new TextEncoder().encode(BLOB_ID_CONTEXT) as unknown as BufferSource,
+      },
+      ikm,
+      256,
+    ),
+  );
+  const hmac = nodeCrypto.createHmac("sha256", Buffer.from(raw));
+  return {
+    update: (chunk: Uint8Array) => hmac.update(chunk),
+    digest: () => `b${Buffer.from(hmac.digest()).toString("base64url")}`,
+  };
+}
 
 configurePlatform({
   fs: {
@@ -33,5 +60,5 @@ configurePlatform({
   crypto: { createHash: nodeCrypto.createHash, randomBytes: nodeCrypto.randomBytes },
   zlib: { deflateSync: nodeZlib.deflateSync, inflateSync: nodeZlib.inflateSync },
   stream: { from: Readable.from.bind(Readable), fromWeb: Readable.fromWeb.bind(Readable) },
-  blobIdHasher: createBlobIdHasher,
+  blobIdHasher: nodeBlobIdHasher,
 });

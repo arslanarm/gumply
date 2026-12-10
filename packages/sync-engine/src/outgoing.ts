@@ -14,6 +14,7 @@ import { resolveNameClashes, type Rename } from "./names.js";
 import { newClientCommitId, saveOutbox, loadOutbox, clearOutbox, type OutboxEntry } from "./outbox.js";
 import { platform } from "./platform.js";
 import type { Remote } from "./remote.js";
+import { base64ToBytes, bytesToBase64, concatBytes } from "./encoding.js";
 
 export const MAX_BLOB_BYTES = 100 * 1024 * 1024;
 export const STREAM_BLOB_BYTES = 8 * 1024 * 1024;
@@ -132,7 +133,7 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
   // this round's changes, nor the other way round.
   const pending = await loadOutbox(params.outboxFile, params.log);
   if (pending) {
-    const frame = new Uint8Array(Buffer.from(pending.frame, "base64"));
+    const frame = base64ToBytes(pending.frame);
     const outcome = await sendEntry(pending, frame);
     if (outcome === "accepted" && pending.seq >= params.seq) {
       // The caller's manifest did not include this commit: adopt it, then make
@@ -186,7 +187,7 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
       let offset = 0;
       while (offset < size) {
         const want = Math.min(chunkBytes, size - offset);
-        const buffer = Buffer.allocUnsafe(want);
+        const buffer = new Uint8Array(want);
         const { bytesRead } = await handle.read(buffer, 0, want, offset);
         if (bytesRead !== want) throw new EngineError("scan_changed");
         offset += want;
@@ -213,7 +214,7 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
     const second = await platform().blobIdHasher(params.vaultKey, params.vaultId);
     const container = Readable.from(
       (async function* () {
-        yield Buffer.from([1, (count >>> 24) & 255, (count >>> 16) & 255, (count >>> 8) & 255, count & 255]);
+        yield new Uint8Array([1, (count >>> 24) & 255, (count >>> 16) & 255, (count >>> 8) & 255, count & 255]);
         for await (const chunk of readChunks(file.path, file.size, CHUNK_BYTES)) {
           secondSeen += chunk.length;
           if (secondSeen > file.size) throw new EngineError("scan_changed");
@@ -234,7 +235,7 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
             plaintext: chunk,
           });
           index += 1;
-          yield Buffer.concat([Buffer.from([(frame.length >>> 24) & 255, (frame.length >>> 16) & 255, (frame.length >>> 8) & 255, frame.length & 255]), Buffer.from(frame)]);
+          yield concatBytes([new Uint8Array([(frame.length >>> 24) & 255, (frame.length >>> 16) & 255, (frame.length >>> 8) & 255, frame.length & 255]), frame]);
         }
         if (secondSeen !== file.size) throw new EngineError("scan_changed");
       })(),
@@ -347,8 +348,8 @@ export async function uploadRound(params: UploadRoundParams): Promise<UploadRoun
       seq,
       epoch: params.epoch,
       clientCommitId: newClientCommitId(),
-      plaintext: Buffer.from(plaintext).toString("base64"),
-      frame: Buffer.from(frame).toString("base64"),
+      plaintext: bytesToBase64(plaintext),
+      frame: bytesToBase64(frame),
       blobIds: addsBlobs(parts[index]!.changes),
     };
     await saveOutbox(params.outboxFile, entry);

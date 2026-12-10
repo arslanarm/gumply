@@ -2,8 +2,8 @@
 import { createHash } from "./platform-crypto.js";
 import { createReadStream } from "./platform-fs.js";
 import { lstat, readFile, readdir } from "./platform-fs.js";
-import type { Buffer } from "node:buffer";
-import { join, relative, sep } from "./platform-path.js";
+import { join, relative } from "./platform-path.js";
+import { platform } from "./platform.js";
 import type { FileKind } from "./types.js";
 
 export const MAX_SYNC_BYTES = 100 * 1024 * 1024;
@@ -103,7 +103,7 @@ export async function scanVault(
     }
     for (const entry of entries) {
       const full = join(dir, entry.name);
-      const rel = relative(root, full).split(sep).join("/");
+      const rel = relative(root, full).split(platform().path.sep).join("/");
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         if (!allowed(rel)) continue;
