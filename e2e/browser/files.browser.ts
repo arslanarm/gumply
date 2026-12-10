@@ -44,7 +44,7 @@ test.describe('B3: file URLs through the Service Worker', () => {
         status: response.status,
         type: response.headers.get('content-type'),
         size: (await response.arrayBuffer()).byteLength,
-        fromServiceWorker: response.fromServiceWorker(),
+        fromServiceWorker: response.headers.get('x-gumply-file-sw') === '1',
       };
     });
     expect(fetched.status).toBe(200);

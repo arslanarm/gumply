@@ -47,5 +47,7 @@ async function serve(event) {
   if (!answer || !answer.ok) return fetch(event.request);
   // Range isn't forwarded, so audio/video get a full 200 body (fine for now).
   const body = event.request.method === "HEAD" ? null : answer.body;
-  return new Response(body, { status: answer.status, statusText: answer.statusText, headers: answer.headers });
+  const headers = new Headers(answer.headers);
+  headers.set("x-gumply-file-sw", "1"); // lets a test prove where the bytes came from
+  return new Response(body, { status: answer.status, statusText: answer.statusText, headers });
 }
