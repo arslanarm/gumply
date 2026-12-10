@@ -16,7 +16,7 @@ import { readFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { homedir, hostname, tmpdir } from "node:os";
 import { randomBytes, X509Certificate } from "node:crypto";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, Menu, nativeTheme, net, safeStorage, screen, session, shell, webFrameMain, type MenuItemConstructorOptions } from "electron";
 import { startGumplyServer, type RunningServer } from "../../server/src/start.js";
@@ -884,6 +884,7 @@ let syncHostAccount = "";
 let syncHostHasAccount = false;
 let syncTriggers: ReturnType<typeof startSyncTriggers> | null = null;
 let liveBridge: LiveBridge | null = null;
+let liveOutsideWatchOff: Array<() => void> = [];
 let publishLive: ((event: SyncEvent) => void) | null = null;
 /** Safety switch (§15.2.7/§15.7 item 14): off in packaged builds until L-E2E passes. */
 const liveEditingEnabled = !app.isPackaged || process.env.GUMPLY_LIVE_EDITING === "1";
@@ -1027,6 +1028,8 @@ async function runSyncHostForOpenVault(): Promise<void> {
 /** L-W1: build the live bridge for the now-open bound vault (one socket, keys from the store). */
 async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: SyncEngineHost, store: VaultStore): Promise<void> {
   if (!liveEditingEnabled) return;
+  for (const off of liveOutsideWatchOff) off();
+  liveOutsideWatchOff = [];
   liveBridge?.closeAll();
   liveBridge = null;
   const socket = syncTriggers?.socket;
@@ -1041,6 +1044,11 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
   // NOTE: frameKey/vaultKeys are captured for this open; a key rotation (R1) must re-derive
   // them, otherwise every frame is stale until the vault is reopened.
   const liveDir = join(app.getPath("userData"), "sync", binding.vaultId, "live");
+  liveOutsideWatchOff.push(store.onExternalActivity((changed) => {
+    const rel = relative(resolve(binding.localFolder), resolve(changed));
+    if (!rel || rel.startsWith("..")) return;
+    void readFile(changed).then((bytes) => liveBridge?.outsideWrite(rel, new Uint8Array(bytes)), () => undefined);
+  }));
   liveBridge = createLiveBridge({
     socket,
     identity: { account: material.accountId, device: material.deviceId, deviceName: material.deviceName },
@@ -1081,6 +1089,41 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
     },
     onPageOpen: (path) => host.addLivePage(binding.vaultId, path),
     onPageClose: (path) => host.removeLivePage(binding.vaultId, path),
+    mapBeforeReset: async ({ path, serverState, rejoin }) => {
+      if (rejoin || !mainWindow) return undefined;
+      const target = mainWindow.webContents;
+      const base = await readFile(join(binding.localFolder, path), "utf8").catch(() => null);
+      if (base === null) return "unmapped" as const;
+      const result = await target.executeJavaScript(
+        `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({ mode: "join", serverState: Buffer.from(serverState).toString("base64"), base })}) : Promise.resolve({mapped:false})`,
+      ).catch(() => ({ mapped: false }));
+      return result && result.mapped === true ? "mapped" as const : "unmapped" as const;
+    },
+    onOutsideWrite: async ({ path, bytes }) => {
+      if (!mainWindow) return null;
+      const text = Buffer.from(bytes).toString("utf8");
+      const result = await mainWindow.webContents.executeJavaScript(
+        `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({ mode: "outside", text })}) : Promise.resolve({mapped:false})`,
+      ).catch(() => ({ mapped: false }));
+      if (result && result.mapped === true) return null;
+      return snapshotDifferingJoiner({
+        bindingDir: join(app.getPath("userData"), "sync", binding.bindingId),
+        root: binding.localFolder,
+        path,
+        fileId: path.replace(/\.md$/i, ""),
+        deviceName: material.deviceName,
+        loadIndexFile: (file) => loadIndex(file).catch(() => null),
+        readBytes: async (absolute) => {
+          try { return new Uint8Array(await readFile(absolute)); } catch { return null; }
+        },
+        listTaken: async (folder) => {
+          try { return readdirSync(folder ? join(binding.localFolder, folder) : binding.localFolder); } catch { return []; }
+        },
+        writeHistory: (data) => store.syncWrite({ path, bytes: data, kind: "page", history: "sync-before", client: material.deviceName }),
+        writeCopy: (copyPath, data) => store.syncWriteConflictCopy(copyPath, data),
+        log: (code) => logLine(code),
+      });
+    },
     onBeforeBind: async ({ path, fileId }) =>
       snapshotDifferingJoiner({
         bindingDir: join(app.getPath("userData"), "sync", binding.bindingId),

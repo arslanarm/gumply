@@ -746,3 +746,48 @@ describe("L-W1 session filtering after open", () => {
     }
   });
 });
+
+describe("L-E3b renderer mapping seam", () => {
+  it("maps a differing joiner at reset and applies the mapped state", async () => {
+    let listener: ((event: LiveEvent) => void) | null = null;
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const editor = makeEditor("Base line, changed.", [
+      createLiveExtension({ pageId: "page", path: "page.md", kind: "page", bridge }),
+    ]);
+    const baseEditor = makeEditor("Base line.");
+    const session = prosemirrorToYDoc(baseEditor.state.doc, "prosemirror");
+    baseEditor.destroy();
+    try {
+      await settle();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
+      expect(map).toBeTypeOf("function");
+      await expect(map!({ mode: "join", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Base line." })).resolves.toEqual({ mapped: true });
+      listener!({ event: "reset", update: b64(Y.encodeStateAsUpdate(session)) });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(readMarkdown(editor)).toBe("Base line, changed.");
+    } finally {
+      editor.destroy();
+      session.destroy();
+    }
+  });
+
+  it("maps an outside write against the live doc and applies it", async () => {
+    const hub = new Hub();
+    const editor = liveEditor("Base line.", hub, "Laptop A").editor;
+    try {
+      await settle();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
+      await expect(map!({ mode: "outside", text: "Base line, outside." })).resolves.toEqual({ mapped: true });
+      await settle();
+      expect(readMarkdown(editor)).toBe("Base line, outside.");
+    } finally {
+      editor.destroy();
+    }
+  });
+});
