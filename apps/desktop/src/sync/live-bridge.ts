@@ -7,7 +7,7 @@
  * `LiveSessions` (join/seed/replay/replay-refusal/outbox) with a `LivePage` backed by the
  * renderer: local updates arrive as commands, remote updates and resets leave as events.
  */
-import { startLiveSession, type LiveKey, type LivePage, type LiveSession } from "./live-sessions.js";
+import { startLiveSession, type LiveKey, type LivePage, type LivePeer, type LiveSession } from "./live-sessions.js";
 import type { DeviceSocket } from "./device-socket.js";
 import type { LiveOutbox } from "./live-outbox.js";
 
@@ -70,6 +70,11 @@ export interface LiveBridgeDeps {
     write(state: Uint8Array, sessionId: string): Promise<void>;
     delete(): Promise<void>;
   };
+  /**
+   * #8f59xcxa: this device's part in a session is over (it ended it, the room ended, or it left).
+   * `peers` are the other devices its decrypted frames named; main saves a "Live with" version.
+   */
+  onSessionEnd?: (info: { path: string; fileId: string; peers: LivePeer[] }) => Promise<void> | void;
   /** A fresh joiner's local file differs: History `before-sync` + a conflict copy, then bind. */
   onBeforeBind?: (info: { path: string; fileId: string; serverState: Uint8Array }) => Promise<string | null | void>;
 }
@@ -120,12 +125,23 @@ interface Entry {
   session: LiveSession;
   page: BridgePage;
   path: string;
+  fileId: string;
   readOnly: boolean;
 }
 
 export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
   const sessions = new Map<string, Entry>();
   let ending: (path: string) => Promise<void>; // key: path
+
+  /** #8f59xcxa: record the session in History once this device is done with it (never throws). */
+  const concluded = (entry: Entry): void => {
+    if (!deps.onSessionEnd) return;
+    const peers = entry.session.peers();
+    if (peers.length === 0) return;
+    void Promise.resolve()
+      .then(() => deps.onSessionEnd!({ path: entry.path, fileId: entry.fileId, peers }))
+      .catch((error) => deps.log?.(`live_history_failed:${String((error as Error)?.message ?? error)}`));
+  };
 
   deps.socket.onDown(() => {
     for (const entry of sessions.values()) {
@@ -153,6 +169,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
     }
     sessions.delete(path);
     deps.emit({ kind: "live", path, sessionId: entry.session.sessionId() ?? "", event: "closed" });
+    concluded(entry);
   };
 
   return {
@@ -204,6 +221,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
           sessions.delete(path);
           deps.onPageClose?.(path);
           deps.emit({ kind: "live", path, sessionId: sid, event: "closed" });
+          concluded(entry);
         },
         ...(deps.prepare ? { prepare: deps.prepare } : {}),
         ...(deps.flush ? { flush: deps.flush } : {}),
@@ -217,7 +235,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         throw Object.assign(new Error("no_session"), { code: "no_session" });
       }
       sid = session.sessionId() ?? sid;
-      const entry: Entry = { session, page, path, readOnly };
+      const entry: Entry = { session, page, path, fileId, readOnly };
       sessions.set(path, entry);
       // Only a started session excludes the page from sync rounds; a failed/refused open must
       // leave the page syncing normally.
@@ -248,6 +266,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
           deps.onPageClose?.(path);
           sessions.delete(path);
           deps.emit({ kind: "live", path, sessionId: failed.session.sessionId() ?? "", event: "closed" });
+          concluded(failed);
         });
         return;
       }
@@ -255,6 +274,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
       deps.onPageClose?.(path);
       sessions.delete(path);
       deps.emit({ kind: "live", path, sessionId: entry.session.sessionId() ?? "", event: "closed" });
+      concluded(entry);
     },
     async end(path) {
       await ending(path);

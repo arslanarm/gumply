@@ -13,6 +13,8 @@ export function historySourceLabel(item: Pick<HistoryItem, "source" | "reason" |
   if (item.source === "mcp") return item.client ? t("history.source.mcp", { client: item.client }) : t("history.source.mcpUnnamed");
   if (item.source === "sync") {
     if (item.reason === "before-sync") return t("history.source.beforeSync");
+    // #8f59xcxa: a live session's version names the devices it was edited with.
+    if (item.reason === "live" && item.client) return t("history.source.liveWith", { client: item.client });
     if (item.client) return t(item.reason === "merge" ? "history.source.syncMerge" : "history.source.syncFrom", { client: item.client });
     return t("history.source.sync");
   }

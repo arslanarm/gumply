@@ -3,6 +3,7 @@
  * decide, brake, apply incoming, upload outgoing, record bases. App data lives
  * in the binding directory; no sync state goes into the vault.
  */
+import { formatDevice as formatDeviceLabel } from "./device-label.js";
 import type { VaultKey } from "@gumply/sync-crypto";
 import { createHash, randomBytes } from "./platform-crypto.js";
 import { createReadStream, mkdir, open, readdir, readFile, rename, rm, stat, unlink, writeFile } from "./platform-fs.js";
@@ -605,10 +606,8 @@ export class VaultSync {
     const params = this.params;
     const now = params.now ?? (() => new Date());
     // A1: another person's versions read "<device> (<person>)"; own unchanged.
-    const formatDevice = (account: string, deviceName: string): string => {
-      const person = params.personNameFor?.(account);
-      return person && account !== params.author.account ? `${deviceName} (${person})` : deviceName;
-    };
+    const formatDevice = (account: string, deviceName: string): string =>
+      formatDeviceLabel(account, deviceName, params.author.account, params.personNameFor);
     await cleanTemps(params.root);
     let index = await loadIndex(indexFile(params.bindingDir));
     let state = await loadState(params.bindingDir);

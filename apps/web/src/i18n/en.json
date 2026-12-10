@@ -2320,6 +2320,7 @@
       "sync": "Sync",
       "syncFrom": "From {{client}}",
       "syncMerge": "Merged with {{client}}",
+      "liveWith": "Live with {{client}}",
       "beforeSync": "Before sync"
     },
     "reason": {

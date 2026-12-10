@@ -126,6 +126,15 @@ export interface LiveSession {
   sessionId(): string | undefined;
   /** The absolute index of the last stored update applied. */
   lastApplied(): number;
+  /** #8f59xcxa: the other devices seen in this session (from decrypted frames), for History. */
+  peers(): LivePeer[];
+}
+
+/** Another device in a live session, as its decrypted frames named it (never a self-reported name). */
+export interface LivePeer {
+  account: string;
+  device: string;
+  deviceName: string;
 }
 
 interface JoinedHeader {
@@ -175,6 +184,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   const joinId = `join-${identity.device}-${Math.random().toString(36).slice(2)}`;
 
   const sender: LiveSender = { account: identity.account, device: identity.device };
+  const peers = new Map<string, LivePeer>();
 
   const nextCounter = (): number => {
     const value = counter;
@@ -246,6 +256,10 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     const payload = decodeLivePayload(result.payload);
     // The device name is the decrypted one (the authoritative value), never a renderer-supplied
     // user name — a peer must not be able to pose as another device (§15.2.5).
+    if (result.header.sender.device !== identity.device) {
+      // #8f59xcxa: who this session was shared with, from decrypted (authenticated) frames only.
+      peers.set(result.header.sender.device, { account: result.header.sender.account, device: result.header.sender.device, deviceName: payload.deviceName });
+    }
     return { header: result.header, body: payload.body, deviceName: payload.deviceName };
   };
 
@@ -518,6 +532,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
 
   return {
     lastApplied: () => applied,
+    peers: () => [...peers.values()],
     sessionId: () => session,
     async start() {
       await deps.prepare?.();
