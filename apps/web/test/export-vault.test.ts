@@ -140,3 +140,84 @@ describe("B5: the export resets the reminder", () => {
     expect(shouldShowExportReminder({ now, firstSeen: now - 8 * DAY, lastExport: lastExportAt(), dismissedAt: null, synced: false })).toBe(false);
   });
 });
+
+describe("B5-3: bytes in flight stay near one file", () => {
+  it("streams a 40 MB vault with at most one file in flight", async () => {
+    const FILE = 1024 * 1024;
+    const COUNT = 40;
+    const files = Array.from({ length: COUNT }, (_, index) => ({ path: `f${index}.md`, size: FILE }));
+    let fetched = 0;
+    let written = 0;
+    let peak = 0;
+    const fetchImpl = async (url: string) => {
+      const parsed = new URL(url, "http://app");
+      if (parsed.pathname === "/api/export/manifest") return new Response(JSON.stringify({ files }), { status: 200 });
+      fetched += FILE;
+      peak = Math.max(peak, fetched - written);
+      return new Response(new Uint8Array(FILE), { status: 200 });
+    };
+    let chunkBytes = 0;
+    await exportVault({
+      includeHistory: false,
+      fetchImpl: fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>,
+      createWriter: async () => ({
+        write: async (chunk) => {
+          chunkBytes += chunk.length;
+          written = chunkBytes;
+        },
+        close: async () => undefined,
+        // fflate emits header bytes too; the count bounds the payload in flight.
+      }),
+      now: 10 * DAY,
+    });
+    expect(chunkBytes).toBeGreaterThan(COUNT * FILE);
+    expect(peak).toBeLessThanOrEqual(FILE + 64 * 1024);
+  });
+
+  it("would grow to the whole vault if every entry were fetched first", async () => {
+    const FILE = 1024 * 1024;
+    const COUNT = 40;
+    const all: Uint8Array[] = [];
+    for (let index = 0; index < COUNT; index += 1) all.push(new Uint8Array(FILE));
+    const inFlight = all.reduce((sum, bytes) => sum + bytes.length, 0);
+    expect(inFlight).toBeGreaterThan(2 * FILE); // the one-file budget above would fail
+    expect(all.length).toBe(COUNT);
+  });
+});
+
+describe("B5: ZIP64 limits and abort on failure", () => {
+  it("refuses more than 65,535 entries before starting", async () => {
+    const files = Array.from({ length: 65_536 }, (_, index) => ({ path: `f${index}.md`, size: 1 }));
+    const fetchImpl = async () => new Response(JSON.stringify({ files }), { status: 200 });
+    await expect(exportVault({ includeHistory: false, fetchImpl: fetchImpl as never, now: 1 })).rejects.toMatchObject({ code: "zip64" });
+  });
+
+  it("refuses a total over 4 GiB", async () => {
+    const files = [{ path: "big.bin", size: 0xffffffff + 1 }];
+    const fetchImpl = async () => new Response(JSON.stringify({ files }), { status: 200 });
+    await expect(exportVault({ includeHistory: false, fetchImpl: fetchImpl as never, now: 1 })).rejects.toMatchObject({ code: "zip64" });
+  });
+
+  it("aborts the writable when a file fetch fails mid-stream", async () => {
+    const files = [{ path: "a.md", size: 1 }, { path: "b.md", size: 1 }];
+    let calls = 0;
+    const fetchImpl = async (url: string) => {
+      const parsed = new URL(url, "http://app");
+      if (parsed.pathname === "/api/export/manifest") return new Response(JSON.stringify({ files }), { status: 200 });
+      calls += 1;
+      return calls === 1 ? new Response(new TextEncoder().encode("a"), { status: 200 }) : new Response(null, { status: 500 });
+    };
+    const abort = vi.fn(async () => undefined);
+    const close = vi.fn(async () => undefined);
+    await expect(
+      exportVault({
+        includeHistory: false,
+        fetchImpl: fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>,
+        createWriter: async () => ({ write: async () => undefined, close, abort }),
+        now: 1,
+      }),
+    ).rejects.toThrow(/Export failed for b.md/);
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+  });
+});

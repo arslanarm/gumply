@@ -24,6 +24,7 @@
     "exportDone": "Exported.",
     "exportCancelled": "Export cancelled.",
     "exportFailed": "Export failed. Try again.",
+    "exportTooLarge": "This vault is too large for a .zip export (over 65,535 files or 4 GB).",
     "reminderDismiss": "Dismiss"
   },
   "time": {

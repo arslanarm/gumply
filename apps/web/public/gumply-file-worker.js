@@ -9,6 +9,19 @@
  * never load it.
  */
 const FILE_PREFIX = "/api/files/";
+const EXPORT_PREFIX = "/__gumply-export/";
+/** Ports for streamed downloads, registered by the page before navigating. */
+const exportPorts = new Map();
+
+self.addEventListener("message", (event) => {
+  const data = event.data || {};
+  if (data.type === "gumply-export-register" && data.id && event.ports[0]) {
+    exportPorts.set(data.id, event.ports[0]);
+    // Acknowledge: the page waits for this before starting the download request,
+    // which may otherwise reach the SW before this message does.
+    event.ports[0].postMessage({ ready: true });
+  }
+});
 const TIMEOUT_MS = 15_000;
 
 self.addEventListener("install", () => self.skipWaiting());
@@ -18,9 +31,56 @@ self.addEventListener("fetch", (event) => {
   // Only file reads; every other method/URL is left to the network.
   if (event.request.method !== "GET" && event.request.method !== "HEAD") return;
   const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin || !url.pathname.startsWith(FILE_PREFIX)) return;
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith(EXPORT_PREFIX)) {
+    // A generated download, streamed from the page (a large vault).
+    event.respondWith(serveExport(event, url));
+    return;
+  }
+  if (!url.pathname.startsWith(FILE_PREFIX)) return;
   event.respondWith(serve(event));
 });
+
+/** `GET /__gumply-export/<id>`: a ReadableStream fed by the page over a port. */
+async function serveExport(event, url) {
+  const id = url.pathname.slice(EXPORT_PREFIX.length);
+  const port = exportPorts.get(id);
+  if (!port) return fetch(event.request);
+  exportPorts.delete(id);
+  const name = (url.searchParams.get("name") || "vault.zip").replace(/["\\]/g, "");
+  const stream = new ReadableStream({
+    start(controller) {
+      let closed = false;
+      port.onmessage = (message) => {
+        const data = message.data || {};
+        if (data.done) {
+          if (!closed) {
+            closed = true;
+            controller.close();
+          }
+        } else if (data.error) {
+          if (!closed) {
+            closed = true;
+            controller.error(new Error(String(data.error)));
+          }
+        } else if (data.chunk) {
+          try {
+            controller.enqueue(new Uint8Array(data.chunk));
+          } catch {
+            // the download was cancelled
+          }
+        }
+      };
+    },
+  });
+  return new Response(stream, {
+    headers: {
+      "content-type": "application/zip",
+      "content-disposition": `attachment; filename="${name}"`,
+      "cache-control": "no-store",
+    },
+  });
+}
 
 async function serve(event) {
   const client = event.clientId

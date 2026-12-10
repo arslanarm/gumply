@@ -28,7 +28,7 @@ import {
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
 import { apiTransportFetch, workerTransportEnabled } from "../api/worker-transport.js";
-import { exportVault } from "../lib/export-vault.js";
+import { ExportError, exportVault } from "../lib/export-vault.js";
 import { persistMessageKey, storageEstimate, storedPersistResult, type StorageEstimate } from "../lib/browser-start.js";
 
 const THEMES: readonly ThemePreference[] = ["system", "light", "dark"];
@@ -76,7 +76,7 @@ export function SettingsMenu({
   const isBrowser = workerTransportEnabled();
   const [estimate, setEstimate] = useState<StorageEstimate | null>(null);
   const [includeHistory, setIncludeHistory] = useState(false);
-  const [exportState, setExportState] = useState<"idle" | "working" | "done" | "cancelled" | "error">("idle");
+  const [exportState, setExportState] = useState<"idle" | "working" | "done" | "cancelled" | "zip64" | "error">("idle");
   const ref = useRef<HTMLDivElement>(null);
   const firstRef = useRef<HTMLSelectElement>(null);
   // A popover, not a modal: focus moves in on open and back to the Settings
@@ -334,7 +334,7 @@ export function SettingsMenu({
       setExportState(result === "exported" ? "done" : "cancelled");
     } catch (error) {
       console.error("[gumply] export failed:", error);
-      setExportState("error");
+      setExportState(error instanceof ExportError && error.code === "zip64" ? "zip64" : "error");
     }
   };
 
@@ -356,6 +356,7 @@ export function SettingsMenu({
       </button>
       {exportState === "done" ? <p className="settings-hint" data-testid="export-status">{t("browser.exportDone")}</p> : null}
       {exportState === "cancelled" ? <p className="settings-hint" data-testid="export-status">{t("browser.exportCancelled")}</p> : null}
+      {exportState === "zip64" ? <p className="settings-hint" data-testid="export-status">{t("browser.exportTooLarge")}</p> : null}
       {exportState === "error" ? <p className="settings-hint" data-testid="export-status">{t("browser.exportFailed")}</p> : null}
     </div>
   ) : null;

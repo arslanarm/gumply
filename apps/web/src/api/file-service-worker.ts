@@ -32,6 +32,54 @@ interface FileReply {
 
 let listening = false;
 let refusing = false;
+/** True when a download can stream through the Service Worker (no Blob in memory). */
+export function canStreamExportDownload(): boolean {
+  return typeof navigator !== "undefined" && "serviceWorker" in navigator && Boolean(navigator.serviceWorker.controller);
+}
+
+/**
+ * Stream a generated file to the browser's download through the SW. The SW
+ * answers `/__gumply-export/<id>` with a ReadableStream fed over this port and
+ * `Content-Disposition: attachment`, so a large vault is never held whole.
+ */
+export async function streamExportDownload(name: string, produce: (write: (chunk: Uint8Array) => void) => Promise<void>): Promise<void> {
+  const container = navigator.serviceWorker;
+  const controller = container.controller;
+  if (!controller) throw new Error("No file Service Worker");
+  const id = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  // Register the port with the SW *before* the download navigation: a download
+  // request may have no clientId for the SW to look up.
+  const channel = new MessageChannel();
+  const port = channel.port1;
+  const ready = new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("The file Service Worker did not accept the export stream")), 15_000);
+    port.onmessage = (message: MessageEvent) => {
+      if ((message.data as { ready?: boolean } | undefined)?.ready) {
+        clearTimeout(timer);
+        port.onmessage = null;
+        resolve();
+      }
+    };
+  });
+  controller.postMessage({ type: "gumply-export-register", id }, [channel.port2]);
+  await ready;
+  // A top-level navigation is always intercepted by the controlling SW; an
+  // anchor download can bypass it. The attachment header makes it download and
+  // keeps this page in place.
+  window.location.assign(`/__gumply-export/${id}?name=${encodeURIComponent(name)}`);
+  try {
+    await produce((chunk) => {
+      const copy = chunk.slice().buffer;
+      port.postMessage({ chunk: copy }, [copy]);
+    });
+    port.postMessage({ done: true });
+  } catch (error) {
+    port.postMessage({ error: String(error) });
+    throw error;
+  } finally {
+    port.close();
+  }
+}
 
 function listenForFileRequests(fetchImpl: EngineFetch): void {
   if (listening) return;
