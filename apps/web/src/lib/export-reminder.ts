@@ -20,14 +20,19 @@ export interface ReminderState {
   firstSeen: number | null;
   /** When the user last exported it, ms (null: never). */
   lastExport: number | null;
-  dismissed: boolean;
+  /** When the reminder was last dismissed (null: never). A snooze: it returns after 7 days. */
+  dismissedAt: number | null;
   /** Synced vaults never get the local-only export reminder. */
   synced: boolean;
 }
 
-/** Show after 7 days since the last export (or since the vault was made). */
+/**
+ * Show after 7 days since the last export (or since the vault was made).
+ * Dismissal snoozes for another 7 days: this is the only data-loss reminder.
+ */
 export function shouldShowExportReminder(state: ReminderState): boolean {
-  if (state.synced || state.dismissed) return false;
+  if (state.synced) return false;
+  if (state.dismissedAt !== null && state.now - state.dismissedAt < REMINDER_AFTER_MS) return false;
   const since = state.lastExport ?? state.firstSeen;
   return since !== null && state.now - since >= REMINDER_AFTER_MS;
 }
@@ -49,12 +54,12 @@ export function lastExportAt(): number | null {
   return readTime(LAST_EXPORT_KEY);
 }
 
-export function exportReminderDismissed(): boolean {
-  return store()?.getItem(DISMISSED_KEY) === "1";
+export function exportReminderDismissedAt(): number | null {
+  return readTime(DISMISSED_KEY);
 }
 
-export function dismissExportReminder(): void {
-  store()?.setItem(DISMISSED_KEY, "1");
+export function dismissExportReminder(now = Date.now()): void {
+  store()?.setItem(DISMISSED_KEY, String(now));
 }
 
 /** B5 calls this after a successful export. */

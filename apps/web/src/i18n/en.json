@@ -13,7 +13,7 @@
     "persistUnsupported": "This browser can't promise to keep the data; it may clear it when storage is low. Export regularly.",
     "storageTitle": "Browser storage",
     "storageNote": "Your notes are stored in this browser only. Clearing site data or uninstalling the browser deletes them. Export regularly, or sign in to sync.",
-    "storageUsage": "Used {{used}} of {{available}} available to this site.",
+    "storageUsage": "{{used}} used, {{available}} free.",
     "reminderNever": "Last exported: never.",
     "reminderSince": "Last exported: {{when}}.",
     "reminderExport": "Export now",

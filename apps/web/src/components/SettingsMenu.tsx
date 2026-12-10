@@ -324,15 +324,16 @@ export function SettingsMenu({
     </div>
   );
 
+  const persistResult = storedPersistResult();
   const browserStorageRow = isBrowser ? (
     <div className="settings-browser" data-testid="settings-browser-storage">
       <p className="settings-section-title">{t("browser.storageTitle")}</p>
       <p className="settings-hint" data-testid="settings-browser-note">
         {t("browser.storageNote")}
       </p>
-      {storedPersistResult() ? (
+      {persistResult ? (
         <p className="settings-hint" data-testid="settings-browser-persist">
-          {t(persistMessageKey(storedPersistResult()!))}
+          {t(persistMessageKey(persistResult))}
         </p>
       ) : null}
       {estimate && estimate.used !== null && estimate.available !== null ? (

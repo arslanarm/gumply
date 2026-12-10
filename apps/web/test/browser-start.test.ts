@@ -5,6 +5,7 @@ import {
   browserStartMode,
   browserStarted,
   chooseBrowserStart,
+  ensurePersistenceResult,
   firstSeenAt,
   persistMessageKey,
   requestPersistence,
@@ -76,6 +77,15 @@ describe("B4: first-visit choice and persistence", () => {
     expect(firstSeenAt()).toBeGreaterThan(0);
   });
 
+  it("asks for persistence on boot when no result was stored (tab closed mid-prompt)", async () => {
+    const store = localStorage;
+    store.setItem("gumply:browser-started", "1");
+    vi.stubGlobal("navigator", { storage: { persist: async () => false } });
+    expect(storedPersistResult()).toBeNull();
+    expect(await ensurePersistenceResult()).toBe("denied");
+    expect(storedPersistResult()).toBe("denied");
+  });
+
   it("storageEstimate reports used and available bytes", async () => {
     vi.stubGlobal("navigator", { storage: { estimate: async () => ({ usage: 1024, quota: 4096 }) } });
     expect(await storageEstimate()).toEqual({ used: 1024, available: 3072 });
@@ -85,7 +95,7 @@ describe("B4: first-visit choice and persistence", () => {
 describe("B4: the 7-day export reminder", () => {
   const DAY = 24 * 60 * 60 * 1000;
   const now = 10 * DAY;
-  const base = { now, firstSeen: now - 8 * DAY, lastExport: null, dismissed: false, synced: false };
+  const base = { now, firstSeen: now - 8 * DAY, lastExport: null, dismissedAt: null, synced: false };
 
   it("appears after 7 days with no export", () => {
     expect(REMINDER_AFTER_MS).toBe(7 * DAY);
@@ -93,10 +103,11 @@ describe("B4: the 7-day export reminder", () => {
     expect(shouldShowExportReminder({ ...base, firstSeen: now - 6 * DAY })).toBe(false);
   });
 
-  it("does not appear for a synced vault, after a recent export, or when dismissed", () => {
+  it("does not appear for a synced vault, after a recent export, or while snoozed", () => {
     expect(shouldShowExportReminder({ ...base, synced: true })).toBe(false);
     expect(shouldShowExportReminder({ ...base, lastExport: now - DAY })).toBe(false);
-    expect(shouldShowExportReminder({ ...base, dismissed: true })).toBe(false);
+    expect(shouldShowExportReminder({ ...base, dismissedAt: now - DAY })).toBe(false); // snoozed
+    expect(shouldShowExportReminder({ ...base, dismissedAt: now - 8 * DAY })).toBe(true); // snooze expired
     expect(shouldShowExportReminder({ ...base, firstSeen: null, lastExport: null })).toBe(false);
   });
 });

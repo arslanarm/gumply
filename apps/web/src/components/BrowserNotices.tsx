@@ -8,22 +8,23 @@ import { useT } from "../i18n/index.js";
 import { firstSeenAt } from "../lib/browser-start.js";
 import {
   dismissExportReminder,
-  exportReminderDismissed,
+  exportReminderDismissedAt,
   isVaultSynced,
   lastExportAt,
   shouldShowExportReminder,
 } from "../lib/export-reminder.js";
 
+// `now` is computed at render; a tab left open past day 7 shows the reminder on
+// the next render (an acceptable case for a once-a-week notice).
 export function BrowserNotices({ now = Date.now() }: { now?: number }) {
   const t = useT();
-  const [dismissed, setDismissed] = useState(() => exportReminderDismissed());
-  if (dismissed) return null;
+  const [dismissedAt, setDismissedAt] = useState<number | null>(() => exportReminderDismissedAt());
   const lastExport = lastExportAt();
   const show = shouldShowExportReminder({
     now,
     firstSeen: firstSeenAt(),
     lastExport,
-    dismissed,
+    dismissedAt,
     synced: isVaultSynced(),
   });
   if (!show) return null;
@@ -43,7 +44,7 @@ export function BrowserNotices({ now = Date.now() }: { now?: number }) {
         data-testid="export-reminder-dismiss"
         onClick={() => {
           dismissExportReminder();
-          setDismissed(true);
+          setDismissedAt(Date.now());
         }}
       >
         ×

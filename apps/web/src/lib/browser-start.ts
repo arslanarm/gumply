@@ -65,6 +65,19 @@ export async function requestPersistence(): Promise<PersistResult> {
   return Promise.race([answer, timeout]);
 }
 
+/**
+ * On boot, if a result was never stored (the tab closed during the permission
+ * prompt), ask again. Returns the stored result when there is one.
+ */
+export async function ensurePersistenceResult(): Promise<PersistResult | null> {
+  const stored = storedPersistResult();
+  if (stored) return stored;
+  if (!browserStarted()) return null; // the first-visit choice will ask
+  const result = await requestPersistence();
+  storage()?.setItem(PERSIST_KEY, result);
+  return result;
+}
+
 /** Record the first-visit choice, ask for persistence and remember its result. */
 export async function chooseBrowserStart(mode: StartMode): Promise<PersistResult> {
   const store = storage();

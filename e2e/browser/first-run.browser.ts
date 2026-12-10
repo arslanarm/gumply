@@ -28,6 +28,14 @@ test.describe('B4: anonymous start', () => {
 
     await page.getByTestId('page-tree').waitFor({ state: 'attached', timeout: 60_000 });
     await expect(page.getByTestId('empty-state')).toBeVisible({ timeout: 30_000 });
+
+    // The empty path still reaches an editor: create the first page and type.
+    await page.getByTestId('empty-new-page').click();
+    const editor = page.getByTestId('editor-content');
+    await editor.waitFor({ state: 'visible', timeout: 60_000 });
+    await editor.click();
+    await page.keyboard.type('B4 empty page works');
+    await expect(editor).toContainText('B4 empty page works');
     await context.close();
   });
 
@@ -43,6 +51,25 @@ test.describe('B4: anonymous start', () => {
 
     await page.getByTestId('page-tree').waitFor({ state: 'attached', timeout: 60_000 });
     await page.getByTestId('editor-content').waitFor({ state: 'visible', timeout: 60_000 });
+    // Prove it is the demo, not just any editor: the demo's Welcome page.
+    await expect(page.getByTestId('page-tree')).toContainText(/Welcome|Добро пожаловать/);
+    await context.close();
+  });
+
+  test('a refused persist() shows the warning', async ({ browser }) => {
+    const context = await browser.newContext();
+    // Force the browser's answer to "no" (the real one varies by environment).
+    await context.addInitScript(() => {
+      try {
+        Object.defineProperty(navigator.storage, 'persist', { value: async () => false, configurable: true });
+      } catch {
+        // ignore: the test then relies on the environment's answer
+      }
+    });
+    const page = await context.newPage();
+    await page.goto('/', { waitUntil: 'load' });
+    await page.getByTestId('browser-start-empty').click();
+    await expect(page.getByTestId('browser-persist-result')).toContainText(/refused|clear|хранить/i);
     await context.close();
   });
 
@@ -59,6 +86,10 @@ test.describe('B4: anonymous start', () => {
     await expect(page.getByTestId('export-reminder')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('export-reminder-text')).toContainText(/never|не выполнялся/i);
     await page.getByTestId('export-reminder-dismiss').click();
+    await expect(page.getByTestId('export-reminder')).toHaveCount(0);
+    // Dismissal is a snooze and survives a reload (until 7 days pass).
+    await page.reload({ waitUntil: 'load' });
+    await page.getByTestId('page-tree').waitFor({ state: 'attached', timeout: 60_000 });
     await expect(page.getByTestId('export-reminder')).toHaveCount(0);
     await context.close();
 
