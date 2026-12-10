@@ -73,7 +73,9 @@ export type PinsChange =
   | { op: "unpin"; id: string }
   | { op: "clear" }
   | { op: "restore"; pins: Array<[string, PinPosition]> }
-  | { op: "prune"; ids: string[] };
+  | { op: "prune"; ids: string[] }
+  /** A rename/move carried a pin (and its sub-pages) to a new id. */
+  | { op: "carry"; from: string; to: string };
 
 export interface PinsMessage {
   /** The sending view; its own messages are ignored as a second echo guard. */
@@ -116,6 +118,8 @@ export function applyPinsChange(pins: Map<string, PinPosition>, change: PinsChan
       for (const id of change.ids) if (typeof id === "string" && pins.delete(id)) changed = true;
       return changed;
     }
+    case "carry":
+      return typeof change.from === "string" && typeof change.to === "string" ? movePinIds(pins, change.from, change.to) : false;
     default:
       return false;
   }

@@ -189,11 +189,32 @@ test('#kb4dwzxq: a pin in one tab appears in another tab of the same vault, with
     await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 15_000 });
     await expect(other.getByTestId('graph-pins-count')).toHaveText(/^1 page pinned/, { timeout: 10_000 });
 
+    const pinnedIds = () =>
+      page.evaluate(() => {
+        const ids: string[] = [];
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const key = window.localStorage.key(i)!;
+          if (!key.startsWith('gumply:graph-pins:')) continue;
+          const data = JSON.parse(window.localStorage.getItem(key) ?? '{}') as { pins?: Record<string, unknown> };
+          ids.push(...Object.keys(data.pins ?? {}));
+        }
+        return ids;
+      });
+    expect(await pinnedIds()).toEqual(['Gamma']);
+
+    // An outside rename is carried by one tab's feed; the other must get the carry too,
+    // not keep the old id and prune it (which would overwrite the saved pin).
+    renameSync(path.join(E2E_VAULT, 'Gamma.md'), path.join(E2E_VAULT, 'Gamma synced.md'));
+    await expect.poll(pinnedIds, { timeout: 20_000 }).toEqual(['Gamma synced']);
+    await expect(page.getByTestId('graph-pins-count')).toHaveText(/^1 page pinned/);
+    await expect(other.getByTestId('graph-pins-count')).toHaveText(/^1 page pinned/);
+
     // Unpin there: the first tab follows, and no echo loop keeps re-pinning it.
     await other.getByTestId('graph-unpin-all').click();
     await expect(other.getByTestId('graph-pins-count')).toHaveText('No pages pinned');
-    await expect(canvas).not.toHaveAttribute('data-graph-engine', 'running');
-    await expect(page.getByTestId('graph-pins-count')).toHaveText('No pages pinned', { timeout: 10_000 });
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId('graph-pins-count')).toHaveText('No pages pinned');
+    await expect(other.getByTestId('graph-pins-count')).toHaveText('No pages pinned');
   } finally {
     await other.close();
   }

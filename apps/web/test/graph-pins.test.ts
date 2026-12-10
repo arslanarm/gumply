@@ -303,6 +303,22 @@ describe("graph pins: the server's moves feed", () => {
     expect(pins.has("Here")).toBe(false);
   });
 
+  it("carries a remote rename's pin, sub-pages included, and never re-posts it", () => {
+    const pins = new Map<string, readonly [number, number]>([
+      ["Garden", [0, 0]],
+      ["Garden/Basil", [1, 1]],
+      ["Garden/Basil/Notes", [2, 2]],
+      ["Elsewhere", [3, 3]],
+    ]);
+    const carry = { source: "other", change: { op: "carry" as const, from: "Garden", to: "Outdoors/Garden" } };
+    expect(handlePinsMessage(pins, carry, "me")).toBe(true);
+    expect([...pins.keys()].sort()).toEqual(["Elsewhere", "Outdoors/Garden", "Outdoors/Garden/Basil", "Outdoors/Garden/Basil/Notes"]);
+    // Applying it again changes nothing, and our own message is ignored: no echo.
+    expect(handlePinsMessage(pins, carry, "me")).toBe(false);
+    expect(handlePinsMessage(pins, carry, "other")).toBe(false);
+    expect([...pins.keys()]).toHaveLength(4);
+  });
+
   it("applies clear, restore and prune from another tab", () => {
     const pins = new Map<string, readonly [number, number]>([
       ["A", [1, 1]],

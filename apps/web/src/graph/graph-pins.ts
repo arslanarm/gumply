@@ -86,7 +86,9 @@ export function useGraphPins(): GraphPins | null {
     });
     // A rename or move while the graph is open: the pins follow the page.
     const stop = onPinsCarried((from, to) => {
-      if (movePinIds(positions.current, from, to)) changed();
+      // Broadcast the carry too: the moves cursor is shared, so a tab that skips
+      // the feed sequence (another tab carried it) would otherwise drop the pin.
+      if (movePinIds(positions.current, from, to)) changed({ op: "carry", from, to });
     });
     return () => {
       live = false;
