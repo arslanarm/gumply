@@ -4,8 +4,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { prosemirrorToYDoc } from "y-prosemirror";
 import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
-import { createLiveExtension, type LiveBridge, type LiveEvent } from "../src/editor/live/live-extension.js";
+import { createLiveExtension, liveUndo, type LiveBridge, type LiveEvent } from "../src/editor/live/live-extension.js";
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 const unb64 = (value: string) => new Uint8Array(Buffer.from(value, "base64"));
@@ -70,6 +71,18 @@ class Hub {
     this.doc.transact(() => { node.insert(node.length, text); }, "peer");
     const update = b64(Y.encodeStateAsUpdate(this.doc));
     for (const listener of this.clients.values()) listener({ event: "update", update });
+  }
+
+  /** A main-driven reset that replaces every client's local state. */
+  reset(text: string) {
+    const temp = makeEditor(text);
+    const ydoc = prosemirrorToYDoc(temp.state.doc, "prosemirror");
+    const update = b64(Y.encodeStateAsUpdate(ydoc));
+    ydoc.destroy();
+    temp.destroy();
+    this.doc = new Y.Doc();
+    Y.applyUpdate(this.doc, unb64(update), "reset");
+    for (const listener of this.clients.values()) listener({ event: "reset", update });
   }
 
   release() {
@@ -236,5 +249,29 @@ describe("L-E2 live binding", () => {
     resolveOpen({ sessionId: "s", role: "seed" });
     await settle();
     expect(closed).toContain("close");
+  });
+});
+
+describe("L-E2 reset and undo", () => {
+  it("A's undo reverts only A's edit, never B's", async () => {
+    const hub = new Hub();
+    const a = liveEditor("base\n", hub, "Laptop A");
+    await settle();
+    const b = liveEditor("base\n", hub, "Laptop B");
+    await settle();
+    a.editor.view.dispatch(a.editor.state.tr.insertText("AAA", a.editor.state.doc.content.size - 1));
+    await settle();
+    b.editor.view.dispatch(b.editor.state.tr.insertText("BBB", b.editor.state.doc.content.size - 1));
+    await settle();
+    expect(readMarkdown(a.editor)).toContain("AAA");
+    expect(readMarkdown(a.editor)).toContain("BBB");
+    expect(liveUndo(a.editor)).toBe(true);
+    await settle();
+    expect(readMarkdown(a.editor)).not.toContain("AAA");
+    expect(readMarkdown(a.editor)).toContain("BBB");
+    expect(readMarkdown(b.editor)).not.toContain("AAA");
+    expect(readMarkdown(b.editor)).toContain("BBB");
+    a.editor.destroy();
+    b.editor.destroy();
   });
 });

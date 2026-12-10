@@ -14,11 +14,42 @@
  */
 import { Extension, type Editor } from "@tiptap/core";
 import * as Y from "yjs";
-import { defaultCursorBuilder, prosemirrorToYDoc, yCursorPlugin, ySyncPlugin } from "y-prosemirror";
+import { defaultCursorBuilder, prosemirrorToYDoc, yCursorPlugin, ySyncPlugin, yUndoPlugin, ySyncPluginKey, yCursorPluginKey, yUndoPluginKey } from "y-prosemirror";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import { syncBridge, syncCommand, type SyncEvent } from "../../lib/sync-bridge.js";
 
 const REMOTE = Symbol("live-remote");
+
+/** Undo/redo through the live session's Yjs undo manager (own edits only). */
+export function liveUndo(editor: Editor): boolean {
+  const manager = yUndoPluginKey.getState(editor.state)?.undoManager;
+  if (!manager || !manager.canUndo()) return false;
+  manager.undo();
+  return true;
+}
+
+export function liveRedo(editor: Editor): boolean {
+  const manager = yUndoPluginKey.getState(editor.state)?.undoManager;
+  if (!manager || !manager.canRedo()) return false;
+  manager.redo();
+  return true;
+}
+
+/** While a page is live, Mod-Z must use the Yjs undo manager, not history
+ * (history would revert a peer's text). Falls back to history when not bound. */
+export function createLiveUndoExtension(): Extension {
+  return Extension.create({
+    name: "gumplyLiveUndo",
+    priority: 1000,
+    addKeyboardShortcuts() {
+      return {
+        "Mod-z": () => liveUndo(this.editor),
+        "Mod-Shift-z": () => liveRedo(this.editor),
+        "Mod-y": () => liveRedo(this.editor),
+      };
+    },
+  });
+}
 
 export interface LiveOpenResult {
   sessionId: string;
@@ -139,6 +170,23 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       const markSent = () => { if (doc) sentSv = Y.encodeStateVector(doc); };
       const send = (bytes: Uint8Array) => { if (sessionId) void bridge.update(options.path, bytesBase64(bytes)); };
 
+      const liveKeys = new Set<unknown>([ySyncPluginKey, yCursorPluginKey, yUndoPluginKey]);
+      /** Reconfigure once with all three: adding them one by one makes
+       * ProseMirror destroy the freshly created undo manager's view. */
+      const setLivePlugins = (plugins: import("@tiptap/pm/state").Plugin[]) => {
+        const kept = editor.state.plugins.filter((plugin) => !liveKeys.has((plugin as unknown as { key?: unknown }).key));
+        editor.view.updateState(editor.state.reconfigure({ plugins: [...kept, ...plugins] }));
+      };
+
+      const unbind = () => {
+        setLivePlugins([]);
+        awareness?.destroy();
+        awareness = null;
+        doc?.destroy();
+        doc = null;
+        peerNames.clear();
+      };
+
       const bind = (seed: Uint8Array | null) => {
         if (doc) return;
         doc = new Y.Doc();
@@ -160,8 +208,14 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         });
         const cursorBuilder = (user: { name: string; color: string }, clientId: number) =>
           defaultCursorBuilder({ ...user, name: peerNames.get(clientId) ?? user?.name ?? "Gumply" });
-        editor.registerPlugin(ySyncPlugin(doc.getXmlFragment("prosemirror")));
-        editor.registerPlugin(yCursorPlugin(awareness, { cursorBuilder }));
+        const undoManager = new Y.UndoManager(doc.getXmlFragment("prosemirror"), {
+          trackedOrigins: new Set([ySyncPluginKey]),
+        });
+        setLivePlugins([
+          ySyncPlugin(doc.getXmlFragment("prosemirror")),
+          yCursorPlugin(awareness, { cursorBuilder }),
+          yUndoPlugin({ undoManager }),
+        ]);
         if (!options.user) {
           void syncCommand<{ deviceName?: unknown }>("sync.state").then((current) => {
             const name = current && typeof current.deviceName === "string" ? current.deviceName.trim() : "";
@@ -174,9 +228,10 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       const onEvent = (event: LiveEvent) => {
         if (disposed) return;
         if (event.event === "reset" && event.update) {
-          // A bind-role editor is non-editable and unbound until here, so the
-          // reset is its only state; it replaces the file-derived document.
+          // `reset` is authoritative and replaces local state, never merges: a
+          // rejoin must not keep a second history (duplicated text).
           const bytes = base64Bytes(event.update);
+          if (doc) unbind();
           bind(bytes);
           if (wasEditable) editor.setEditable(true);
           return;
@@ -266,10 +321,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         bindTimer = null;
         unsubscribe?.();
         if (opened) void bridge.close(options.path);
-        awareness?.destroy();
-        awareness = null;
-        doc?.destroy();
-        doc = null;
+        if (doc || awareness) unbind();
         sessionId = null;
         opened = false;
         joined = false;

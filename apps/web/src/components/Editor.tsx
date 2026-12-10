@@ -76,7 +76,7 @@ import { Carousel, Gallery } from "../editor/image-blocks/nodes.js";
 import { lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.js";
 import { MarkdownBlockSource, registerBlockSources, restoreSliceEscapes, stripBlockSourceMarkers } from "../editor/raw-markdown/block-source.js";
 import { carrySourcesOnLoad, MarkdownSourceCarry } from "../editor/raw-markdown/source-carry.js";
-import { createLiveExtension } from "../editor/live/live-extension.js";
+import { createLiveExtension, createLiveUndoExtension } from "../editor/live/live-extension.js";
 import { applyMergedRenameLinks, type RenameMergeIo } from "../editor/rename-merge-apply.js";
 import { mergeRenameLinks } from "@gumply/core";
 import {
@@ -953,6 +953,7 @@ export function Editor({
         kind: page.kind ?? "page",
         enabled: !readOnly,
       }),
+      createLiveUndoExtension(),
       Callout,
       CalloutTitle,
       // spec/columns: Pandoc fenced-div columns (#d93qerr7).
