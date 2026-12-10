@@ -847,8 +847,10 @@ export class VaultSync {
     if (readOnly) {
       for (const [id, actions] of decisions) {
         if (!actions.some((action) => ["upload", "upload-move", "upload-delete", "upload-remove", "keep-local-new-id"].includes(action.action))) continue;
-        const file = localById.get(id)?.file;
-        if (file) notSynced.push(file.path);
+        const entry = localById.get(id);
+        // A local delete/move leaves no local file; the base row names the path.
+        const path = entry?.file.path ?? entry?.row?.localPath ?? rowById.get(id)?.localPath ?? rowById.get(id)?.path;
+        if (path) notSynced.push(path);
       }
     }
 

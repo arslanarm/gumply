@@ -7,7 +7,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { exportAccountPublicKey, unwrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
 import type { Binding } from "./engine/onboarding.js";
-import { loadBindings, previewLink, saveBindings, startFirstDevice, type FirstDeviceParams, type FirstDeviceResult, type LinkParams } from "./engine/onboarding.js";
+import { loadBindings, previewLink, saveBindings, setBindingRole, startFirstDevice, type FirstDeviceParams, type FirstDeviceResult, type LinkParams } from "./engine/onboarding.js";
 import { detectFolderSync } from "./engine/folder-sync.js";
 import { clearTurnedOff, markTurnedOff, turnedOffVault } from "./turned-off.js";
 import { clearPendingForVault } from "./share.js";
@@ -166,11 +166,17 @@ export class SyncEngineHost {
       keysByEpoch.set(epoch, key);
     }
     const root = binding.localFolder;
-    this.roles.set(binding.vaultId, info?.role ?? "read");
+    // H2: never derive a role from a null 404; persist a real one so a
+    // restart still knows an owner from a member.
+    if (info?.role) {
+      this.roles.set(binding.vaultId, info.role);
+      if (binding.role !== info.role) await setBindingRole(this.deps.syncDir, binding.bindingId, info.role).catch(() => undefined);
+    }
+    const knownRole = info?.role ?? this.roles.get(binding.vaultId) ?? binding.role;
     return {
       root,
       bindingDir: join(this.deps.syncDir, binding.bindingId),
-      role: info?.role ?? "read",
+      role: knownRole ?? "read",
       syncDir: this.deps.syncDir,
       bindingId: binding.bindingId,
       vaultId: binding.vaultId,
@@ -302,7 +308,10 @@ export class SyncEngineHost {
 
   /** H2: a 404 is only suspicious; a fresh getVaultInfo 404 confirms removal. */
   private async confirmRemoved(binding: Binding): Promise<boolean> {
-    if (this.roles.get(binding.vaultId) === "owner") return false;
+    // H2: only a known edit/read role can be removed; an owner or an unknown
+    // role (no persisted value, e.g. after a restart) stays an error.
+    const knownRole = this.roles.get(binding.vaultId) ?? binding.role;
+    if (knownRole !== "edit" && knownRole !== "read") return false;
     const remote = this.deps.remote();
     if (!remote.getVaultInfo) return false;
     let info: { id: string } | null | undefined;

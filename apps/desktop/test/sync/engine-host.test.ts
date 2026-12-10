@@ -483,6 +483,32 @@ describe("W1: engine host", () => {
     expect(states).not.toContain("removed");
   });
 
+  it("H2-7b a persisted owner never loses keys to a 404 after a restart", async () => {
+    let deleted = 0;
+    const ownerBinding = { ...binding, role: "owner" as const };
+    const { host: engine, states } = host({
+      keys: { vaultKeysFor: async () => new Map([[1, new Uint8Array(32)]]), setVaultKey: async () => undefined, deleteVaultKeys: async () => { deleted += 1; } },
+      remote: () => ({ getVaultInfo: async () => null }) as never,
+      runRound: async () => { throw Object.assign(new Error("vault_not_found"), { status: 404, code: "vault_not_found" }); },
+    });
+    await engine.run(ownerBinding);
+    expect(deleted).toBe(0);
+    expect(states).not.toContain("removed");
+    expect(engine.state("v")?.state).toBe("error");
+  });
+
+  it("H2-7c an unknown role never confirms removal", async () => {
+    let deleted = 0;
+    const { host: engine, states } = host({
+      keys: { vaultKeysFor: async () => new Map([[1, new Uint8Array(32)]]), setVaultKey: async () => undefined, deleteVaultKeys: async () => { deleted += 1; } },
+      remote: () => ({ getVaultInfo: async () => null }) as never,
+      runRound: async () => { throw Object.assign(new Error("vault_not_found"), { status: 404, code: "vault_not_found" }); },
+    });
+    await engine.run(binding);
+    expect(deleted).toBe(0);
+    expect(states).not.toContain("removed");
+  });
+
   it("H2-5 this device stops with left and forgets its keys", async () => {
     let deleted = 0;
     const { host: engine, states } = host({

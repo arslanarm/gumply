@@ -67,7 +67,8 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
     "sync.members.leave": async (args) => {
       const vaultId = (args as { vaultId: string }).vaultId;
       await (await share()).leave(vaultId);
-      // H2: this device stops with `left` and forgets the vault's keys.
+      // H2: this device stops with `left`. Another bound folder for the same
+      // vault on this device reaches `removed` on its next round instead.
       const host = deps.host?.();
       const root = deps.currentRoot?.();
       const binding = host && root ? await host.bindingFor(root).catch(() => undefined) : undefined;
