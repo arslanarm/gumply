@@ -1,4 +1,4 @@
-import { rename } from "node:fs/promises";
+import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { MAX_MOVES, MovesFeed } from "../src/moves-feed";
@@ -99,6 +99,19 @@ describe("GET /api/moves (#h6pzsd34)", () => {
     const body = await movesSince(app, 0, baseline.epoch);
     expect(body.reset).toBe(false);
     expect(body.moves).toContainEqual(expect.objectContaining({ from, id: "Outside renamed" }));
+  });
+
+  it("records an outside rename of a page that never had a history dir", async () => {
+    const { app, store, dir } = await createTestServer();
+    // A note made in Obsidian, imported or seeded: on disk, never edited in Gumply, so no `.gumply/history`.
+    await writeFile(join(dir, "Alpha.md"), "Body\n");
+    await store.rescan();
+    await rename(join(dir, "Alpha.md"), join(dir, "Alpha synced.md"));
+    await store.rescan();
+
+    const baseline = await baselineMoves(app);
+    const body = await movesSince(app, 0, baseline.epoch);
+    expect(body.moves).toContainEqual(expect.objectContaining({ from: "Alpha", id: "Alpha synced" }));
   });
 
   it("carries a folder move's sub-pages (moveHistoryDir)", async () => {

@@ -139,6 +139,22 @@ export function nextCursor(feed: MovesFeedResponse): MovesCursor {
   return { epoch: feed.epoch, lastSeq: feed.seq };
 }
 
+/**
+ * Query for the next poll. `baseline` (pins went 0 → 1, or no cursor yet) asks
+ * without a cursor: the server answers `reset`, so the current seq is taken as
+ * the baseline and moves made while nothing was pinned are never replayed onto
+ * a reused id such as "Untitled".
+ */
+export function movesQuery(cursor: MovesCursor | null, baseline: boolean): { since?: number; epoch?: string } {
+  if (baseline || cursor === null) return {};
+  return { since: cursor.lastSeq, epoch: cursor.epoch };
+}
+
+/** Whether a pin-count change must re-baseline: nothing was pinned and now something is. */
+export function baselineAfterPin(previousCount: number, nextCount: number): boolean {
+  return previousCount === 0 && nextCount > 0;
+}
+
 /** The saved cursor, or null for a fresh one (the next request then asks for a baseline). */
 export function readMovesCursor(vault: string): MovesCursor | null {
   try {

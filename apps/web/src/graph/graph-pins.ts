@@ -8,7 +8,9 @@ import { vaultPath } from "./GraphList.js";
 import { api, onPagesPolled } from "../api/client.js";
 import {
   applyMovesFeed,
+  baselineAfterPin,
   movePinIds,
+  movesQuery,
   onPinsCarried,
   parsePins,
   pinsStorageKey as storageKey,
@@ -42,6 +44,9 @@ export function useGraphPins(): GraphPins | null {
   const [version, setVersion] = useState(0);
   /** One moves request at a time; the page-list poll can be faster than a slow request. */
   const movesInFlight = useRef(false);
+  /** The pin count the view last saw, and whether the next poll must take a fresh baseline. */
+  const shownPins = useRef(0);
+  const baselineNext = useRef(false);
 
   useEffect(() => {
     let live = true;
@@ -52,7 +57,8 @@ export function useGraphPins(): GraphPins | null {
       if (!live || folder === null || positions.current.size === 0 || movesInFlight.current) return;
       movesInFlight.current = true;
       const cursor = readMovesCursor(folder);
-      const query = cursor ? { since: cursor.lastSeq, epoch: cursor.epoch } : {};
+      const query = movesQuery(cursor, baselineNext.current);
+      baselineNext.current = false;
       void api.moves(query).then(
         (feed) => {
           if (live && vault.current !== null) applyMovesFeed(feed, vault.current);
@@ -71,6 +77,7 @@ export function useGraphPins(): GraphPins | null {
       } catch {
         positions.current = new Map();
       }
+      shownPins.current = positions.current.size;
       setLoaded(true);
       refreshMoves();
     });
@@ -100,6 +107,11 @@ export function useGraphPins(): GraphPins | null {
   const changed = (): void => {
     setVersion((v) => v + 1);
     save();
+    // #h6pzsd34: polling stops with 0 pins, so the cursor could grow stale while
+    // "Untitled" is renamed and recreated. Re-baseline when pins come back.
+    const count = positions.current.size;
+    if (baselineAfterPin(shownPins.current, count)) baselineNext.current = true;
+    shownPins.current = count;
   };
 
   return useMemo(

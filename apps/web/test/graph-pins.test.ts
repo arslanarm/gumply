@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parsePins, serializePins } from "../src/graph/graph-pins.js";
 import {
   applyMovesFeed,
+  baselineAfterPin,
   movePinIds,
+  movesQuery,
   nextCursor,
   onPinsCarried,
   pendingMoves,
@@ -148,6 +150,20 @@ describe("graph pins: the server's moves feed", () => {
     // Another epoch, an absent cursor or a dropped tail: the server marks it reset.
     expect(pendingMoves(response({ reset: true }), { epoch: "old", lastSeq: 9 })).toEqual([]);
     expect(nextCursor(response())).toEqual({ epoch: "e1", lastSeq: 3 });
+  });
+
+  it("re-baselines when pins come back, so a move made with none pinned is never replayed", () => {
+    const cursor = { epoch: "e1", lastSeq: 1 };
+    expect(movesQuery(cursor, false)).toEqual({ since: 1, epoch: "e1" });
+    // Nothing pinned -> pin again: ask without a cursor, so the server resets at the current seq.
+    expect(baselineAfterPin(0, 1)).toBe(true);
+    expect(movesQuery(cursor, baselineAfterPin(0, 1))).toEqual({});
+    // A stale cursor would otherwise carry `Untitled` -> `Foo` onto a newly pinned `Untitled`.
+    expect(pendingMoves(response({ moves: [{ seq: 2, from: "Untitled", id: "Foo", at }] }), cursor)).toHaveLength(1);
+    // Other transitions keep the cursor (and a first load resumes it).
+    expect(baselineAfterPin(1, 2)).toBe(false);
+    expect(baselineAfterPin(0, 0)).toBe(false);
+    expect(movesQuery(null, false)).toEqual({});
   });
 
   it("carries a chain in order, once (a repeat, or a pin already gone, does nothing)", () => {
