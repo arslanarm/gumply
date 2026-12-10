@@ -86,6 +86,8 @@ export interface BrowserSyncDeps {
   download?: (vaultId: string, material: BrowserKeyMaterial) => Promise<boolean>;
   previewLink?: typeof previewLink;
   runRound?: (params: LoopParams) => Promise<RoundOutcome>;
+  /** Test seam for the first-device path. */
+  firstDevice?: typeof startFirstDevice;
   /** Test seam for the socket trigger's connection state. */
   trigger?: { connected: boolean; start(): void; stop(): void };
 }
@@ -376,6 +378,14 @@ export class BrowserSyncService {
     try {
       const ran = await this.withBindingLock(async () => {
         if (this.closed || !this.binding) return;
+        // Another tab may have turned this vault off while we held it in memory.
+        if (!(await this.currentBinding())) {
+          this.binding = null;
+          this.lastState = "off";
+          this.publishAccount({ phase: "ready", state: "off" });
+          this.stop();
+          return;
+        }
         this.publishVault({ state: "syncing" });
         try {
           const params = await this.params(this.binding);
@@ -506,36 +516,50 @@ export class BrowserSyncService {
   async turnOn(): Promise<{ binding: Binding; vaultId: string }> {
     if (!this.remote) throw new Error("not_ready");
     if (this.binding) return { binding: this.binding, vaultId: this.binding.vaultId };
-    const material = await this.auth.material();
-    if (!material?.accountPrivateKey || !material.setupConfirmed) throw new Error("needs_setup");
-    if (!this.remote.createVault) throw new Error("not_ready");
-    const account = {
-      privateKey: material.accountPrivateKey,
-      publicKey: await importAccountPublicKey(material.accountPublicKey),
+    const locks = typeof navigator === "undefined" ? undefined : (navigator as unknown as { locks?: LockManager }).locks;
+    const create = async (): Promise<{ binding: Binding; vaultId: string }> => {
+      const existing = await this.currentBinding();
+      if (existing) {
+        this.binding = existing;
+        await this.activateBinding();
+        return { binding: existing, vaultId: existing.vaultId };
+      }
+      const material = await this.auth.material();
+      if (!material?.accountPrivateKey || !material.setupConfirmed) throw new Error("needs_setup");
+      const account = {
+        privateKey: material.accountPrivateKey,
+        publicKey: await importAccountPublicKey(material.accountPublicKey),
+      };
+      const runFirstDevice = this.deps.firstDevice ?? startFirstDevice;
+      if (!this.deps.firstDevice) {
+        if (!this.remote!.createVault) throw new Error("not_ready");
+      }
+      const result = await runFirstDevice({
+        syncDir: SYNC_DIR,
+        root: ROOT,
+        remote: this.remote!,
+        store: this.deps.store,
+        accountId: material.accountId,
+        account,
+        author: await this.author(material),
+        env: {},
+        confirmNotSynced: true,
+      });
+      const base = await importVaultKeyBase(result.vaultKey);
+      result.vaultKey.fill(0);
+      await this.auth.updateMaterial((latest) => {
+        const merged = new Map(latest.vaultKeys);
+        const epochs = new Map(merged.get(result.binding.vaultId) ?? []);
+        epochs.set(result.epoch, base);
+        merged.set(result.binding.vaultId, epochs);
+        return { ...latest, vaultKeys: merged };
+      });
+      this.binding = result.binding;
+      await this.activateBinding();
+      return { binding: result.binding, vaultId: result.binding.vaultId };
     };
-    const result = await startFirstDevice({
-      syncDir: SYNC_DIR,
-      root: ROOT,
-      remote: this.remote,
-      store: this.deps.store,
-      accountId: material.accountId,
-      account,
-      author: await this.author(material),
-      env: {},
-      confirmNotSynced: true,
-    });
-    const base = await importVaultKeyBase(result.vaultKey);
-    result.vaultKey.fill(0);
-    await this.auth.updateMaterial((latest) => {
-      const merged = new Map(latest.vaultKeys);
-      const epochs = new Map(merged.get(result.binding.vaultId) ?? []);
-      epochs.set(result.epoch, base);
-      merged.set(result.binding.vaultId, epochs);
-      return { ...latest, vaultKeys: merged };
-    });
-    this.binding = result.binding;
-    await this.activateBinding();
-    return { binding: result.binding, vaultId: result.binding.vaultId };
+    if (locks?.request) return (await locks.request("gumply:sync-turnon", create)) as { binding: Binding; vaultId: string };
+    return create();
   }
 
   /** B10b: really unbind; the local files stay and no round runs after reload. */

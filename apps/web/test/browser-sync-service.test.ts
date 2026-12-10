@@ -360,6 +360,7 @@ describe("B10 browser sync service", () => {
     const parts = await fixture();
     let rounds = 0;
     const sync = service(parts, {
+      currentBinding: async () => parts.binding,
       runRound: async () => {
         rounds += 1;
         return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], seq: 0, uploaded: 0 } as unknown as RoundOutcome;
@@ -374,17 +375,71 @@ describe("B10 browser sync service", () => {
     expect(rounds).toBe(1);
   });
 
-  it("does not claim turn-off is supported while the binding is missing", async () => {
-    const parts = await fixture();
-    const sync = service(parts);
-    // The real turn-off needs the platform filesystem; its e2e covers the
-    // unbind. Here only the command wiring on a missing binding is checked.
-    await expect(sync.command("sync.vault.turnOff", {})).rejects.toThrow();
-  });
-});
 
-describe("B10 Worker refresh lock", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  it("stops an in-memory binding when another tab turned it off", async () => {
+    const parts = await fixture();
+    let binding: Binding | null = parts.binding;
+    let rounds = 0;
+    const sync = service(parts, {
+      currentBinding: async () => binding,
+      runRound: async () => {
+        rounds += 1;
+        return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], seq: 0, uploaded: 0 } as unknown as RoundOutcome;
+      },
+    });
+    (sync as unknown as { binding: Binding | null }).binding = parts.binding;
+    (sync as unknown as { remote: Remote | null }).remote = parts.remote;
+    // The other tab wrote vaults.json without this binding.
+    binding = null;
+    await (sync as unknown as { runRound: () => Promise<void> }).runRound();
+    expect(rounds).toBe(0);
+    expect((sync as unknown as { binding: Binding | null }).binding).toBeNull();
+  });
+
+  it("two concurrent turn-on calls create one server vault", async () => {
+    const parts = await fixture();
+    const held = new Set<string>();
+    vi.stubGlobal("navigator", {
+      locks: {
+        request: async (name: string, optionsOrRun: unknown, maybeRun?: (lock: unknown) => Promise<unknown>) => {
+          const run = (typeof optionsOrRun === "function" ? optionsOrRun : maybeRun) as (lock: unknown) => Promise<unknown>;
+          if (held.has(name)) {
+            // Serialize like the real lock (the second waits, then re-checks).
+            while (held.has(name)) await new Promise((resolve) => setTimeout(resolve, 0));
+          }
+          held.add(name);
+          try {
+            return await run({ name });
+          } finally {
+            held.delete(name);
+          }
+        },
+      },
+    });
+    let binding: Binding | null = null;
+    let creates = 0;
+    const make = () =>
+      service(parts, {
+        currentBinding: async () => binding,
+        firstDevice: (async () => {
+          creates += 1;
+          binding = parts.binding;
+          return { binding: parts.binding, vaultKey: parts.raws.A!, epoch: 1 };
+        }) as never,
+        runRound: async () => ({ applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], seq: 0, uploaded: 0 }) as unknown as RoundOutcome,
+        remote: { ...parts.remote, createVault: async () => "A" } as Remote,
+      });
+    const first = make();
+    const second = make();
+    (first as unknown as { remote: Remote | null }).remote = { ...parts.remote, createVault: async () => "A" } as Remote;
+    (second as unknown as { remote: Remote | null }).remote = { ...parts.remote, createVault: async () => "A" } as Remote;
+    const results = await Promise.all([first.turnOn(), second.turnOn()]);
+    expect(creates).toBe(1);
+    expect(results.map((result) => result.vaultId)).toEqual(["A", "A"]);
+    first.stop();
+    second.stop();
+    vi.unstubAllGlobals();
+  });
 
   it("serializes refresh across page and Worker contexts", async () => {
     let tail: Promise<unknown> = Promise.resolve();

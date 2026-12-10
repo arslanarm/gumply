@@ -14,10 +14,11 @@ import { applyPageAppearance } from "./lib/page-appearance";
 import { applyLinkColor } from "./lib/link-color";
 import "./styles.css";
 
-// B10b: the browser's Sync UI talks to the Worker, not an Electron preload.
-installBrowserSyncBridge();
 import { isAuthCallbackPath } from "./lib/routing.js";
 import { installBrowserSyncBridge } from "./lib/browser-sync-bridge.js";
+
+// B10b: the browser's Sync UI talks to the Worker, not an Electron preload.
+installBrowserSyncBridge();
 
 function Root() {
   // B8: the OIDC redirect lands on a real path, not a hash. Keep the app
