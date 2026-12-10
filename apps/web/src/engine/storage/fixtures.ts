@@ -119,9 +119,9 @@ export function mediaFixtureFiles(_count = 1): Array<{ path: string; text: strin
     },
     { path: `${ROOT}/attachments/cover.svg`, text: svg },
     {
-      // Percent-encodes to 271 characters: past a 255-byte file-name limit, so
-      // the temp name must not embed the path (Cyrillic -> 6 chars each).
-      path: `${ROOT}/Проекты/2026/Клиенты/Итоги года по клиенту номер два.md`,
+      // Percent-encodes to 379 characters: well past a 255-byte file-name
+      // limit, so the temp name must not embed the path (Cyrillic -> 6 each).
+      path: `${ROOT}/Проекты/2026/Клиенты/Документы/Итоги года по клиенту номер двадцать два.md`,
       text: "# Итоги года\n\nГлубоко вложенная страница.\n",
     },
   ];

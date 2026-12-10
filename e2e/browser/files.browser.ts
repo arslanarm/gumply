@@ -40,17 +40,26 @@ test.describe('B3: file URLs through the Service Worker', () => {
 
     const fetched = await page.evaluate(async () => {
       const response = await fetch('/api/files/attachments/cover.svg');
+      // This Chromium does not expose Response.fromServiceWorker (probed:
+      // undefined), so if it exists it must agree; the SW's own marker header
+      // is the proof either way.
+      const fromServiceWorker =
+        typeof (response as { fromServiceWorker?: () => boolean }).fromServiceWorker === 'function'
+          ? (response as { fromServiceWorker: () => boolean }).fromServiceWorker()
+          : null;
       return {
         status: response.status,
         type: response.headers.get('content-type'),
         size: (await response.arrayBuffer()).byteLength,
-        fromServiceWorker: response.headers.get('x-gumply-file-sw') === '1',
+        swMarker: response.headers.get('x-gumply-file-sw') === '1',
+        fromServiceWorker,
       };
     });
     expect(fetched.status).toBe(200);
     expect(fetched.type).toContain('svg');
     expect(fetched.size).toBeGreaterThan(0);
-    expect(fetched.fromServiceWorker).toBe(true);
+    expect(fetched.swMarker).toBe(true);
+    if (fetched.fromServiceWorker !== null) expect(fetched.fromServiceWorker).toBe(true);
 
     await context.close();
   });
@@ -58,7 +67,7 @@ test.describe('B3: file URLs through the Service Worker', () => {
   test('a deeply nested page saves and reloads (long OPFS temp names)', async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
-    const deep = 'Проекты/2026/Клиенты/Итоги года по клиенту номер два';
+    const deep = 'Проекты/2026/Клиенты/Документы/Итоги года по клиенту номер двадцать два';
     await boot(page, `#/${encodeURIComponent(deep)}`);
 
     const marker = `B3-Deep-${Date.now()}`;
