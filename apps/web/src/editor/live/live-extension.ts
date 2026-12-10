@@ -155,8 +155,6 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       const bridge = options.bridge ?? windowLiveBridge();
       if (!bridge) return;
       const wasEditable = editor.isEditable;
-      // Nothing may be typed before the role says this page can be edited.
-      if (wasEditable) editor.setEditable(false);
       let doc: Y.Doc | null = null;
       let awareness: Awareness | null = null;
       let sessionId: string | null = null;
@@ -354,9 +352,21 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
 
       void (async () => {
         try {
-          // The role decides editability before anything can be seeded/sent.
-          const current = await syncCommand<{ role?: unknown }>("sync.state").catch(() => null);
+          // Only a bound (synced) vault can be live. Unsynchronized pages stay
+          // editable at once; a read member is gated before open/seed.
+          let current: { role?: unknown; vaultId?: unknown } | null = null;
+          let known = false;
+          try {
+            current = await syncCommand<{ role?: unknown; vaultId?: unknown }>("sync.state");
+            known = true;
+          } catch {
+            known = false;
+          }
           if (disposed) return;
+          if (known && typeof current?.vaultId !== "string") {
+            // Not synced: no session, no editability change.
+            return;
+          }
           if (current?.role === "read") {
             readOnly = true;
             editor.setEditable(false);
@@ -383,7 +393,6 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             bind(full);
             if (!readOnly) send(full);
             markSent();
-            if (!readOnly && wasEditable) editor.setEditable(true);
           } else {
             // Bind role: no editing until the server state arrives.
             editor.setEditable(false);

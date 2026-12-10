@@ -576,7 +576,7 @@ describe("L-U2 live page states", () => {
     setupDom();
     (window as unknown as { gumplySync: unknown }).gumplySync = {
       onState: () => () => undefined,
-      command: async () => ({ ok: true, result: { phase: "ready", role: "read", deviceName: "Laptop" } }),
+      command: async () => ({ ok: true, result: { phase: "ready", vaultId: "v", role: "read", deviceName: "Laptop" } }),
     };
     let listener: ((event: LiveEvent) => void) | null = null;
     const bridge: LiveBridge = {
@@ -595,6 +595,102 @@ describe("L-U2 live page states", () => {
       expect(editor.view.editable).toBe(false);
       // The session is still bound, so awareness/carets can arrive.
       expect(listener).not.toBeNull();
+    } finally {
+      editor.destroy();
+      delete (window as unknown as { gumplySync?: unknown }).gumplySync;
+    }
+  });
+});
+
+describe("L-U2 ruled diverged and gating", () => {
+  it("a diverged event through windowLiveBridge reaches the page state with copyPath", async () => {
+    setupDom();
+    let emit: ((state: unknown) => void) | null = null;
+    (window as unknown as { gumplySync: unknown }).gumplySync = {
+      onState: (callback: (state: unknown) => void) => { emit = callback; return () => { emit = null; }; },
+      command: async (name: string) => name === "sync.state"
+        ? ({ ok: true, result: { phase: "ready", vaultId: "v", role: "edit", deviceName: "Laptop" } })
+        : ({ ok: true, result: { sessionId: "s", role: "seed" } }),
+    };
+    const { windowLiveBridge } = await import("../src/editor/live/live-extension.js");
+    const states: Array<{ active?: boolean; outside?: unknown }> = [];
+    const onState = (event: Event) => {
+      const detail = (event as CustomEvent<{ pageId?: string }>).detail;
+      if (detail?.pageId === "page") states.push(detail as never);
+    };
+    window.addEventListener("gumply:live-page-state", onState);
+    const editor = makeEditor("one", [
+      createLiveExtension({ pageId: "page", path: "page.md", kind: "page", bridge: windowLiveBridge() }),
+    ]);
+    try {
+      await settle();
+      emit!({ kind: "live", sessionId: "s", event: "diverged", copyPath: "notes/Plan (conflict copy 2026-12-10).md" });
+      expect((states.at(-1) as { outside?: unknown }).outside).toEqual({ copyPath: "notes/Plan (conflict copy 2026-12-10).md" });
+    } finally {
+      window.removeEventListener("gumply:live-page-state", onState);
+      editor.destroy();
+      delete (window as unknown as { gumplySync?: unknown }).gumplySync;
+    }
+  });
+
+  it("a read member is gated before a deferred open and never sends a seed", async () => {
+    setupDom();
+    let resolveOpen!: (value: { sessionId: string; role: "seed" }) => void;
+    const order: string[] = [];
+    (window as unknown as { gumplySync: unknown }).gumplySync = {
+      onState: () => () => undefined,
+      command: async (name: string) => {
+        order.push(name);
+        return { ok: true, result: { phase: "ready", vaultId: "v", role: "read", deviceName: "Laptop" } };
+      },
+    };
+    let updates = 0;
+    const bridge: LiveBridge = {
+      open: () => new Promise((resolve) => { order.push("open"); resolveOpen = resolve; }),
+      update: () => { updates += 1; },
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: () => () => undefined,
+    };
+    const editor = makeEditor("read me", [
+      createLiveExtension({ pageId: "page", path: "page.md", kind: "page", bridge }),
+    ]);
+    try {
+      await settle();
+      expect(order[0]).toBe("sync.state");
+      expect(order).toContain("open");
+      expect(editor.isEditable).toBe(false);
+      resolveOpen({ sessionId: "s", role: "seed" });
+      await settle();
+      expect(updates).toBe(0);
+    } finally {
+      editor.destroy();
+      delete (window as unknown as { gumplySync?: unknown }).gumplySync;
+    }
+  });
+
+  it("an unsynchronized page stays editable and never opens a session", async () => {
+    setupDom();
+    const opened = vi.fn();
+    (window as unknown as { gumplySync: unknown }).gumplySync = {
+      onState: () => () => undefined,
+      command: async () => ({ ok: true, result: { phase: "ready", role: "owner" } }),
+    };
+    const bridge: LiveBridge = {
+      open: async () => { opened(); return { sessionId: "s", role: "seed" }; },
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: () => () => undefined,
+    };
+    const editor = makeEditor("local", [
+      createLiveExtension({ pageId: "page", path: "page.md", kind: "page", bridge }),
+    ]);
+    try {
+      expect(editor.isEditable).toBe(true);
+      await settle();
+      expect(opened).not.toHaveBeenCalled();
+      expect(editor.isEditable).toBe(true);
     } finally {
       editor.destroy();
       delete (window as unknown as { gumplySync?: unknown }).gumplySync;
