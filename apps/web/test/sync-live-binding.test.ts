@@ -9,6 +9,7 @@ import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
 import { ShortcutHistory } from "../src/editor/shortcut-history.js";
 import { createLiveExtension, liveUndo, type LiveBridge, type LiveEvent } from "../src/editor/live/live-extension.js";
 import { deviceColor } from "../src/editor/live/live-presence-core.js";
+import { Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 const unb64 = (value: string) => new Uint8Array(Buffer.from(value, "base64"));
@@ -452,6 +453,40 @@ describe("L-U1 presence and carets", () => {
       expect(seen.at(-1)).toEqual([]);
       editor.destroy();
       expect(seen.at(-1)).toEqual([]);
+    } finally {
+      window.removeEventListener("gumply:live-peers", onPresence);
+      editor.destroy();
+    }
+  });
+
+  it("an awareness update that adds a client establishes membership (late joiner)", async () => {
+    let listener: ((event: LiveEvent) => void) | null = null;
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "seed" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const seen: Array<Array<{ id: string; name: string }>> = [];
+    const onPresence = (event: Event) => {
+      const detail = (event as CustomEvent<{ pageId?: string; peers?: Array<{ id: string; name: string }> }>).detail;
+      if (detail?.pageId === "page") seen.push(detail.peers ?? []);
+    };
+    window.addEventListener("gumply:live-peers", onPresence);
+    const editor = makeEditor("one", [
+      createLiveExtension({ pageId: "page", path: "page.md", kind: "page", bridge }),
+    ]);
+    try {
+      await settle();
+      const peerDoc = new Y.Doc();
+      const awareness = new Awareness(peerDoc);
+      awareness.setLocalStateField("user", { name: "Laptop" });
+      const bytes = encodeAwarenessUpdate(awareness, [...awareness.getStates().keys()]);
+      // No previous `peer joined` for this device: a late joiner learns it from awareness.
+      listener!({ event: "awareness", device: "d9", deviceName: "Laptop", awareness: b64(bytes) });
+      expect(seen.at(-1)).toEqual([{ id: "d9", name: "Laptop" }]);
+      editor.destroy();
     } finally {
       window.removeEventListener("gumply:live-peers", onPresence);
       editor.destroy();
