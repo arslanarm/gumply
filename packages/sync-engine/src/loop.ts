@@ -855,6 +855,7 @@ export class VaultSync {
         const { row, local, decided } = decideFor(id);
         const path = local?.file.path ?? row?.localPath;
         if (path === undefined || !decided.some((action) => SENDS_LOCAL.has(action.action))) continue;
+        if (neverSent(local?.file.kind, decided)) continue;
         const action = !local || (row && isTrashPath(path)) ? "delete" : decided.some((item) => item.action === "upload-move") ? "move" : "upload";
         candidates.push({ id, path, hash: local?.file.hash ?? null, action, fresh: !row });
       }
@@ -951,6 +952,7 @@ export class VaultSync {
         // Only what this round would send: a reader sends nothing.
         if (held.has(id) || staysLocal(id)) continue;
         const local = localById.get(id)?.file;
+        if (neverSent(local?.kind, actions)) continue;
         for (const action of actions) {
           if (action.action === "upload") {
             brakeOutgoing.push({
@@ -1585,6 +1587,11 @@ function withScan(index: LocalIndexData, files: readonly ScannedFile[]): LocalIn
 
 /** Decisions that send something of this device: its bytes, a path or a delete. */
 const SENDS_LOCAL: ReadonlySet<string> = new Set(["upload", "upload-move", "upload-delete", "upload-remove", "keep-local-new-id", "merge", "conflict-copy"]);
+
+/** `.obsidian/` files stay on the device: the upload skips them, so they are neither asked about nor counted. */
+function neverSent(kind: FileKind | undefined, actions: ReturnType<typeof decide>): boolean {
+  return kind === "obsidian" && actions.every((action) => action.action === "upload" || action.action === "upload-move");
+}
 
 function localFileNeedsUpload(actions: ReturnType<typeof decide>): boolean {
   return actions.some((action) => action.action === "upload" || action.action === "upload-move");

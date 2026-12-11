@@ -1955,6 +1955,31 @@ describe("H2: read-only members", () => {
       });
     }
 
+    it("doesn't ask about .obsidian files, which are never uploaded", async () => {
+      const obsidian = async (root: string) => {
+        await mkdir(join(root, ".obsidian"));
+        for (const name of ["app.json", "appearance.json"]) await writeFile(join(root, ".obsidian", name), "{}");
+      };
+      const { b, editor, answer } = await promoted(async (root) => { await obsidian(root); await diary(root); });
+      expect((await editor.run()).heldBack).toEqual([{ path: "Diary.md", action: "upload", ask: true }]);
+      await answer(true);
+      expect(await editor.run()).not.toHaveProperty("heldBack");
+      expect(await serverFiles()).toEqual(["Diary.md", "Plan.md"]);
+      expect(await readdir(join(b.root, ".obsidian"))).toEqual(["app.json", "appearance.json"]);
+    });
+
+    it("asks nothing when .obsidian files are all they have, not even to review many changes", async () => {
+      const plugins = Object.fromEntries(Array.from({ length: 30 }, (_, index) => [`.obsidian/plugins/p${index}/data.json`, `${index}`]));
+      const a = await device("A", { "Plan.md": "one\n" });
+      const b = await device("B", { "Plan.md": "one\n", ...plugins }, undefined, { role: "read" });
+      await a.sync.run();
+      await b.sync.run();
+      const out = await b.restart({ role: "edit" }).run();
+      expect(out).not.toHaveProperty("heldBack");
+      expect(out.pending).toBeUndefined();
+      expect(await serverFiles()).toEqual(["Plan.md"]);
+    });
+
     for (const what of ["deleted", "filled"]) {
       it(`a shared empty folder they ${what} as a reader stays for everyone`, async () => {
         const a = await device("A", { "Plan.md": "one\n" });
