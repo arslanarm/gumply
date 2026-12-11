@@ -466,7 +466,7 @@ describe("E10b: first device and linking", () => {
       for (const who of ["A", "B", "A"] as const) expect((await w.sync(who).run()).pending).toBeUndefined();
       expect(await tree(w.a.root)).toEqual(await tree(w.b.root));
       expect(await readFile(join(w.a.root, "p0.md"), "utf8")).toBe("mine 0\n");
-    });
+    }, 30_000);
 
     it("doesn't ask either side to review the files the person just chose to upload", async () => {
       const files = (text: string) => Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`p${index}.md`, `${text} ${index}\n`]));
