@@ -427,3 +427,52 @@ test("L-E2E: two desktop instances edit one live page at once", async () => {
     await window.getByTestId("history-close").click();
   }
 });
+
+test("L-E3b C: an outside frontmatter change survives autosave and the end commit", async () => {
+  test.setTimeout(300_000);
+  const a = await launch("a");
+  await signIn(a.app);
+  await openSync(a.window);
+  await setupFirstDevice(a.window);
+  await resetVault(a.window);
+  rmSync(join(a.vault, ".gumply"), { recursive: true, force: true });
+  await turnOn(a.window);
+  await a.window.locator(".sync-dialog .icon-button").click();
+  await createPages(a.window, 2, "FM page");
+  await a.window.waitForTimeout(1500);
+  const pageFile = join(a.vault, "FM page 0.md");
+  const original = readFileSync(pageFile, "utf8");
+
+  await openPage(a.window, "FM page 0");
+  await a.window.waitForTimeout(1500);
+
+  // Obsidian changes the tags on disk during the session (an outside write).
+  const outside = original.replace(/tags: .*\n/, "tags:\n  - new\n");
+  expect(outside).not.toBe(original);
+  writeFileSync(pageFile, outside);
+  await a.window.waitForTimeout(2000);
+
+  // A normal edit/autosave during the session must keep the new frontmatter.
+  await typeInto(a.window, "edited");
+  await expect.poll(() => {
+    const text = readFileSync(pageFile, "utf8");
+    return text.includes("- new") && text.includes("edited");
+  }, { timeout: 60_000 }).toBe(true);
+
+  // Leave (the last editor's close runs the end commit); it must still hold it.
+  await openPage(a.window, "FM page 1");
+  await expect.poll(() => readFileSync(pageFile, "utf8").includes("- new"), { timeout: 60_000 }).toBe(true);
+
+  // One more edit and autosave after the session must not revert it.
+  await openPage(a.window, "FM page 0");
+  await a.window.waitForTimeout(2000);
+  await typeInto(a.window, "again");
+  await expect.poll(async () => {
+    const text = await a.window.getByTestId("editor").locator(".ProseMirror").innerText();
+    return text.includes("again");
+  }, { timeout: 30_000 }).toBe(true);
+  await expect.poll(() => {
+    const text = readFileSync(pageFile, "utf8");
+    return text.includes("- new") && text.includes("again");
+  }, { timeout: 60_000 }).toBe(true);
+});
