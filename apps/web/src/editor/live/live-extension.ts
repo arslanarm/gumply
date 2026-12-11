@@ -17,7 +17,8 @@ import * as Y from "yjs";
 import { parseFrontmatter } from "@gumply/core";
 import { defaultCursorBuilder, prosemirrorToYDoc, yCursorPlugin, ySyncPlugin, yUndoPlugin, ySyncPluginKey, yCursorPluginKey, yUndoPluginKey } from "y-prosemirror";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
-import { DOMParser as PMDOMParser } from "@tiptap/pm/model";
+import { DOMParser as PMDOMParser, type Node as PMNode } from "@tiptap/pm/model";
+import { TextSelection, type Selection } from "@tiptap/pm/state";
 import { syncBridge, syncCommand, type SyncEvent } from "../../lib/sync-bridge.js";
 import { learnAwarenessPeers, rememberLivePageState, rememberPeers, type LivePeer } from "./live-presence-core.js";
 import { liveMapOptions, mapJoin, mapLiveEdit } from "./live-map.js";
@@ -93,7 +94,13 @@ export function windowLiveBridge(): LiveBridge | null {
   if (!bridge) return null;
   return {
     async open(input) {
-      const result = await syncCommand<unknown>("sync.live.open", input);
+      let result: unknown;
+      try {
+        result = await syncCommand<unknown>("sync.live.open", input);
+      } catch (error) {
+        const code = (error as { code?: unknown } | null)?.code;
+        return { error: typeof code === "string" ? code : "live_unavailable" };
+      }
       if (!result || typeof result !== "object" || typeof (result as { sessionId?: unknown }).sessionId !== "string") {
         return { error: ((result as { error?: string } | null)?.error) ?? "live_unavailable" };
       }
@@ -159,7 +166,18 @@ export interface LiveExtensionOptions {
    * holds now, which the session's replaces if it differs.
    */
   onOutsideAccounted?: (version: string, fileText?: string) => void;
+  /**
+   * #4qkzg8zp: true while the page waits for the room's state. The page can be typed in meanwhile,
+   * but its saves wait: the join compares the file as it was opened with the room, and what was
+   * typed is merged in once the room's state comes. False once it has, or the page stays a normal one.
+   */
+  onWaiting?: (waiting: boolean) => void;
 }
+
+/** The role sync last reported: a read member's page is locked from the start, not after asking. */
+let knownRole: unknown;
+/** How long a page waits for the room's state before it goes on as a normal page. */
+export const LIVE_WAIT_MS = 15_000;
 
 export function createLiveExtension(options: LiveExtensionOptions): Extension {
   return Extension.create({
@@ -263,6 +281,43 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let outside: { copyPath: string } | null = null;
       let pendingMapped: Uint8Array | null = null;
       let pendingSeedSend: Uint8Array | null = null;
+      // Set below, where the wait for the room begins.
+      let roomCame: () => void = () => undefined;
+      let typedWhileWaiting: () => { base: string; own: string } | null = () => null;
+      let giveUp: () => void = () => undefined;
+      const page = (text: string) => `---\nlive: true\n---\n${text}`;
+      /** Whether what was typed while waiting merges into the room's state `bytes` (tried on a copy). */
+      const typedMerges = (bytes: Uint8Array, typed: { base: string; own: string }): boolean => {
+        if (!mapOptions) return false;
+        const trial = new Y.Doc();
+        try {
+          Y.applyUpdate(trial, bytes, REMOTE);
+          return mapLiveEdit(trial, page(typed.base), page(yText(trial)), page(typed.own), mapOptions).mapped;
+        } catch {
+          return false;
+        } finally {
+          trial.destroy();
+        }
+      };
+      /**
+       * #4qkzg8zp: put what was typed while waiting on top of the room's state, now bound, as this
+       * device's own edit: `joined` (or the update handler) sends it. The caret stays where it was.
+       */
+      const mergeTyped = (typed: { base: string; own: string }, before: PMNode, selection: Selection) => {
+        if (!doc || !mapOptions) return;
+        mapLiveEdit(doc, page(typed.base), page(yText(doc)), page(typed.own), mapOptions);
+        // A caret before the first difference from what the person saw stays; one after it moves by
+        // what the page grew. (With changes on both sides of it, by both: rare, and it stays close.)
+        const after = editor.state.doc;
+        const start = before.content.findDiffStart(after.content);
+        const place = (pos: number) => start === null || pos <= start ? pos : pos + after.content.size - before.content.size;
+        const at = (pos: number) => Math.max(0, Math.min(place(pos), after.content.size));
+        try {
+          editor.view.dispatch(editor.state.tr.setSelection(TextSelection.between(after.resolve(at(selection.anchor)), after.resolve(at(selection.head)))));
+        } catch {
+          // A caret that doesn't fit the merged page stays where binding put it.
+        }
+      };
       const emitPageState = () => {
         const snapshot = { active, offline, readOnly, outside };
         rememberLivePageState(options.pageId, snapshot);
@@ -348,12 +403,17 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           // rejoin must not keep a second history (duplicated text).
           const mapped = pendingMapped;
           const bytes = mapped ?? base64Bytes(event.update);
+          const typed = typedWhileWaiting();
+          if (typed && !typedMerges(bytes, typed)) return giveUp();
+          const { selection, doc: before } = editor.state;
           pendingMapped = null;
           if (mapped) pendingSeedSend = mapped;
           if (doc) unbind();
           bind(mapped ? null : bytes);
           if (mapped && doc) Y.applyUpdate(doc, mapped, REMOTE);
-          if (wasEditable) editor.setEditable(true);
+          if (typed) mergeTyped(typed, before, selection);
+          roomCame();
+          if (!readOnly && wasEditable) editor.setEditable(true);
           // Already joined: the room's first text came late, so no `joined` follows to send this.
           if (joined && pendingSeedSend) {
             send(pendingSeedSend);
@@ -390,7 +450,12 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           else {
             // The page's first state, as in `reset`: main replays a room this device comes back
             // to as updates, and a joiner can be there before the seeding device's first one.
+            const typed = typedWhileWaiting();
+            if (typed && !typedMerges(bytes, typed)) return giveUp();
+            const { selection, doc: before } = editor.state;
             bind(bytes);
+            if (typed) mergeTyped(typed, before, selection);
+            roomCame();
             if (!readOnly && wasEditable) editor.setEditable(true);
           }
           // Do not markSent here: only what this device sent may advance the
@@ -467,8 +532,45 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         }
       };
 
-      // A read member must never be briefly editable while the role/session is fetched.
-      if (wasEditable) editor.setEditable(false);
+      // A read member must never be briefly editable while the role/session is fetched. Anyone else
+      // types on while the page waits for the room (#4qkzg8zp): that is merged in once it comes.
+      if (wasEditable && knownRole === "read") editor.setEditable(false);
+      /** The page's text when it was opened, while it waits for the room; null after. */
+      let waitBase: string | null = editorText();
+      let waiting = true;
+      /** `open` was sent and hasn't answered: closing the page must end it. */
+      let opening = false;
+      options.onWaiting?.(true);
+      const stopWaiting = () => {
+        waitBase = null;
+        if (bindTimer) clearTimeout(bindTimer);
+        bindTimer = null;
+        if (!waiting) return;
+        waiting = false;
+        options.onWaiting?.(false);
+      };
+      /** The room's state is in the page. */
+      roomCame = stopWaiting;
+      typedWhileWaiting = () => {
+        if (waitBase === null || readOnly) return null;
+        const own = editorText();
+        return own === waitBase ? null : { base: waitBase, own };
+      };
+      /** The page goes on as a normal one: what it holds now is what is saved, never the room's. */
+      giveUp = () => {
+        if (disposed || sessionEnded) return;
+        sessionEnded = true;
+        stopWaiting();
+        if (wasEditable && !readOnly) editor.setEditable(true);
+        unsubscribe?.();
+        unsubscribe = null;
+        if (opened || opening) void bridge.close(options.path);
+        opened = false;
+        emitPresence();
+        window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: options.pageId } }));
+      };
+      // Any wait for the room ends here: a lost join, a slow round, no answer at all.
+      bindTimer = setTimeout(giveUp, LIVE_WAIT_MS);
 
       void (async () => {
         try {
@@ -479,17 +581,21 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           try {
             current = await syncCommand<{ role?: unknown; vaultId?: unknown }>("sync.state");
             known = true;
+            knownRole = current?.role;
           } catch {
             known = false;
           }
           if (disposed) return;
           if (known && typeof current?.vaultId !== "string") {
             // Not synced: no session; return the page to normal editing.
+            stopWaiting();
             if (wasEditable) editor.setEditable(true);
             return;
           }
           if (current?.role === "read") {
             readOnly = true;
+            // Nothing a read member types goes into the room, nor waits for it.
+            stopWaiting();
             editor.setEditable(false);
             editor.view.setProps({ editable: () => false });
             emitPageState();
@@ -506,17 +612,24 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             else if (accept(event)) onEvent(event);
           });
 
-          const result = await bridge.open({ path: options.path });
+          if (sessionEnded) return;
+          opening = true;
+          const result = await bridge.open({ path: options.path }).finally(() => { opening = false; });
           if ("error" in result) {
             buffering = false;
             buffered.length = 0;
             unsubscribe?.();
             unsubscribe = null;
-            if (wasEditable) editor.setEditable(true);
+            stopWaiting();
+            if (!readOnly && wasEditable) editor.setEditable(true);
+            // No connection: the page is a normal one until it is opened again, and says so.
+            if (result.error === "offline" && !disposed && !sessionEnded) {
+              window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: options.pageId } }));
+            }
             return;
           }
-          if (disposed) {
-            // The editor closed while open was in flight: release the session.
+          if (disposed || sessionEnded) {
+            // The editor closed, or gave up waiting, while open was in flight: release the session.
             void bridge.close(options.path);
             return;
           }
@@ -530,25 +643,12 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             bind(full);
             if (!readOnly) send(full);
             markSent();
+            // What was typed while waiting is in the page's text, so in the room's first state.
+            stopWaiting();
             // The seeding device is editable from the start (unless it is a read member).
             if (!readOnly && wasEditable) editor.setEditable(true);
-          } else {
-            // Bind role: no editing until the server state arrives.
-            editor.setEditable(false);
-            bindTimer = setTimeout(() => {
-              if (disposed || doc) return;
-              // Slow/unavailable session: end it and fall back to normal editing;
-              // a late reset must never overwrite what the person typed.
-              sessionEnded = true;
-              if (wasEditable) editor.setEditable(true);
-              unsubscribe?.();
-              unsubscribe = null;
-              if (opened) void bridge.close(options.path);
-              opened = false;
-              emitPresence();
-              window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: options.pageId } }));
-            }, 15_000);
           }
+          // Bind role: the page waits for the room's state (`reset`/`update`), at most LIVE_WAIT_MS.
           buffering = false;
           for (const event of buffered.splice(0)) {
             // Drop events from another session on the same path (a stale close/ended/offline).
@@ -559,7 +659,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           active = true;
           emitPageState();
         } catch {
-          if (wasEditable) editor.setEditable(true);
+          stopWaiting();
+          if (!readOnly && wasEditable) editor.setEditable(true);
           // Live editing is an enhancement; a failed open leaves the page as it was.
         }
       })();
@@ -570,10 +671,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         instances?.delete(liveMap);
         if (instances && instances.size === 0) liveMaps.delete(options.path);
         if (liveMaps.size === 0) delete (window as unknown as { __gumplyLiveMap?: unknown }).__gumplyLiveMap;
-        if (bindTimer) clearTimeout(bindTimer);
-        bindTimer = null;
+        stopWaiting();
         unsubscribe?.();
-        if (opened) void bridge.close(options.path);
+        if (opened || opening) void bridge.close(options.path);
         if (doc || awareness) unbind();
         peers.clear();
         peerNames.clear();

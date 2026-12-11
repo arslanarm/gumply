@@ -151,6 +151,8 @@ interface Entry {
 export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
   const sessions = new Map<string, Entry>();
   let ending: (path: string) => Promise<void>; // key: path
+  /** #4qkzg8zp: opens still waiting for the room; closing the page ends one. */
+  const opening = new Map<string, LiveSession>();
   /** Pages being left: opening one again waits for its `onLeft` before comparing the file. */
   const leaving = new Map<string, Promise<void>>();
 
@@ -230,6 +232,9 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
   return {
     async open({ path, fileId, readOnly }) {
       // Replacing an existing session for this path must not leak it (or its exclusion).
+      // #4qkzg8zp: with no connection the join can't be sent; the page stays a normal page, now.
+      if (!deps.socket.isOpen()) throw Object.assign(new Error("offline"), { code: "offline" });
+      opening.get(path)?.stop();
       const existing = sessions.get(path);
       if (existing) {
         existing.session.stop();
@@ -305,7 +310,16 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         ...(deps.onBeforeBind ? { onBeforeBind: (serverState: Uint8Array) => deps.onBeforeBind!({ path, fileId, serverState }) } : {}),
         onDiverged: (copyPath) => deps.emit({ kind: "live", path, sessionId: sid, event: "diverged", copyPath }),
       });
-      await session.start();
+      opening.set(path, session);
+      try {
+        await session.start();
+      } catch (error) {
+        // Offline, closed while waiting, or refused: nothing of it may stay subscribed.
+        session.stop();
+        throw error;
+      } finally {
+        if (opening.get(path) === session) opening.delete(path);
+      }
       if (readOnly && seeded) {
         session.stop();
         throw Object.assign(new Error("no_session"), { code: "no_session" });
@@ -330,7 +344,11 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
     },
     close(path) {
       const entry = sessions.get(path);
-      if (!entry) return;
+      if (!entry) {
+        // The page was closed, or gave up waiting, before the room answered.
+        opening.get(path)?.stop();
+        return;
+      }
       // L-W2 "last close": the last editor ends at once (commit then live.end); others leave.
       if (!entry.readOnly && entry.session.madeLastEdit()) {
         // If the end commit fails, fall back to a plain close so the page is not left excluded.

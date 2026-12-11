@@ -38,6 +38,8 @@ export interface DeviceSocket {
   isOpen(): boolean;
   /** Test/transport seam: drop the connection as a network failure would (the reconnect follows). */
   drop(): void;
+  /** Test seam: keep the connection down (no reconnect) until called with false. */
+  holdDown?(on: boolean): void;
   stop(): void;
 }
 
@@ -48,6 +50,8 @@ function subscribe<T extends unknown[]>(set: Set<(...args: T) => void>, listener
 
 export function startDeviceSocket(deps: DeviceSocketDeps): DeviceSocket {
   let stopped = false;
+  /** Test seam: kept down, as with no network, until let go. */
+  let heldDown = false;
   let retry: ReturnType<typeof setTimeout> | null = null;
   let socket: WebSocket | null = null;
   let retryDelay = deps.retryMs ?? 1000;
@@ -75,6 +79,7 @@ export function startDeviceSocket(deps: DeviceSocketDeps): DeviceSocket {
 
   const connect = async () => {
     if (stopped) return;
+    if (heldDown) return schedule();
     try {
       const token = await deps.getAccessToken();
       if (!token) return schedule();
@@ -207,6 +212,17 @@ export function startDeviceSocket(deps: DeviceSocketDeps): DeviceSocket {
     },
     drop() {
       socket?.terminate();
+    },
+    holdDown(on: boolean) {
+      heldDown = on;
+      if (on) {
+        socket?.terminate();
+        return;
+      }
+      retryDelay = deps.retryMs ?? 1000;
+      if (retry) clearTimeout(retry);
+      retry = null;
+      if (!socket) void connect();
     },
     stop() {
       stopped = true;

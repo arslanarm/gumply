@@ -193,6 +193,10 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     resolveStart = resolve;
     rejectStart = reject;
   });
+  // Stopped before `start` was awaited: no unhandled rejection.
+  started.catch(() => undefined);
+  /** #4qkzg8zp: a first join that can't reach the server ends at once, and the page stays a normal one. */
+  const offline = (): Error => Object.assign(new Error("offline"), { code: "offline" });
   const joinId = `join-${identity.device}-${Math.random().toString(36).slice(2)}`;
 
   const sender: LiveSender = { account: identity.account, device: identity.device };
@@ -589,6 +593,13 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       if (reconnected && session && !stopped) sendJoin();
     }),
   );
+  // #4qkzg8zp: the connection went before the room answered a first join. That join is lost, and a
+  // reconnect only joins a room it knows again, so the open would never end.
+  unsubscribers.push(
+    socket.onDown(() => {
+      if (!session && !stopped) rejectStart?.(offline());
+    }),
+  );
   const offLocal = page.onLocalUpdate(sendLocalUpdate);
   unsubscribers.push(offLocal);
 
@@ -606,7 +617,8 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
           resumed = true;
         }
       }
-      sendJoin();
+      if (stopped) throw Object.assign(new Error("stopped"), { code: "stopped" });
+      if (!sendJoin()) rejectStart?.(offline());
       await started;
     },
     end(seq: number) {
@@ -645,9 +657,13 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     },
     stop() {
       stopped = true;
+      // An open still waiting for the room ends with it.
+      rejectStart?.(Object.assign(new Error("stopped"), { code: "stopped" }));
       clearIdle();
       clearDocTimer();
-      void deps.doc?.delete().catch(() => undefined);
+      // Before the room's state was taken in, the stored state is still an earlier visit's: what
+      // was typed then and never sent. The next open resumes it.
+      if (hasJoined) void deps.doc?.delete().catch(() => undefined);
       for (const off of unsubscribers) off();
       if (session) sendBinary(encodeLiveMessage(LIVE_LEAVE, { vault: vaultId, sessionId: session, id: joinId }));
     },
