@@ -3,7 +3,7 @@ import { removeScratch } from './support/teardown';
  * U-E2E: two real desktop instances sync one vault, edit, and brake, against
  * the open test server and the issuer double. Run via `npm run desktop:test`.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -309,8 +309,17 @@ test("L-E2E: two desktop instances edit one live page at once", async () => {
     });
   }, liveId);
   await a.window.waitForTimeout(1500);
+  // Write the page file directly (not through the page API) so a non-canonical list gap survives
+  // on disk, then let the engine commit it before linking.
+  const pageFile = join(a.vault, "Live page 0.md");
+  const seeded = readFileSync(pageFile, "utf8");
+  const fmEnd = seeded.indexOf("\n---\n", 4);
+  const frontmatter = seeded.slice(0, fmEnd + 5);
+  writeFileSync(pageFile, `${frontmatter}Alpha paragraph.\n\nMiddle paragraph stays.\n\nGamma paragraph.\n\n*    sentinel list item\n`);
+  await a.window.waitForTimeout(2500);
   const before = noteByPrefix(a.vault, "Live page 0");
   expect(before).not.toBeNull();
+  expect(before!).toContain("*    sentinel list item");
 
   const b = await openSecondDevice(a, "b", "");
   // Wait for the page to exist in both local vaults before opening it live.
@@ -403,4 +412,18 @@ test("L-E2E: two desktop instances edit one live page at once", async () => {
   expect(bodyOf(fileB)).toBe(expectedBody);
   expect(fileA).toBe(fileB);
   expect(frontmatterOf(fileA)).toBe(frontmatterOf(before!));
+
+  // Step 6: each device's History names the other device.
+  for (const [window, other] of [[a.window, "Desktop"], [b.window, "Laptop"]] as const) {
+    await openPage(window, "Live page 0");
+    await window.waitForTimeout(1500);
+    await window.keyboard.press("Control+k");
+    const input = window.getByTestId("quick-switcher-input");
+    await input.fill("Show page history");
+    await window.waitForTimeout(300);
+    await window.keyboard.press("Enter");
+    await expect(window.getByTestId("history-dialog")).toBeVisible({ timeout: 20_000 });
+    await expect(window.getByTestId("history-list")).toContainText(`Live with ${other}`, { timeout: 20_000 });
+    await window.getByTestId("history-close").click();
+  }
 });
