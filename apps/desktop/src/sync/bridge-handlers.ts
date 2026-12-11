@@ -168,10 +168,9 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       return {
         ...state,
         vaultId,
-        ...(current?.state ? { state: current.state } : {}),
+        ...(current?.state ? { state: current.state } : fallback ? { state: "offline" } : {}),
         ...(current?.role ?? fallback?.role ? { role: current?.role ?? fallback!.role } : {}),
         ...(current?.notSynced ? { notSynced: current.notSynced } : {}),
-        ...(current?.state ? {} : { state: "offline" }),
       };
     },
     "sync.retry": async () => {

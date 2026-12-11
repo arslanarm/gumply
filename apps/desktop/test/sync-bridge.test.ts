@@ -75,7 +75,7 @@ describe("U8: sync.state carries the open vault id", () => {
       currentRoot: () => "/vault",
       bindingAtPath: async (root) => (root === "/vault" ? { vaultId: "vault-disk", role: "owner" } : undefined),
     });
-    expect(await handlers["sync.state"]!({})).toEqual({ ...signedOut, vaultId: "vault-disk", role: "owner" });
+    expect(await handlers["sync.state"]!({})).toEqual({ ...signedOut, vaultId: "vault-disk", role: "owner", state: "offline" });
   });
 
   it("carries the host's state, role and notSynced for the bound vault", async () => {
