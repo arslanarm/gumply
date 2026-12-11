@@ -1,3 +1,4 @@
+import { applyOutsideFrontmatterOrdered } from "./sync/live-outside-order.js";
 /**
  * Gumply desktop (D26): an Electron shell around the existing server.
  *
@@ -1161,14 +1162,17 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
       if (result && result.mapped === true) {
         if (result.frontmatter !== undefined) {
           livePendingFrontmatter.set(path, result.frontmatter);
-          // Let any autosave already in flight land before main moves the page's version.
-          await flushRenderers().catch(() => undefined);
           const absolute = join(binding.localFolder, path);
-          const applied = await applyOutsideFrontmatter(store, absolute, result as { mapped: boolean; frontmatter?: unknown }).catch(() => false);
-          const pageIdAtPath = store.idAtFile(path);
-          if (pageIdAtPath) {
-            mainWindow?.webContents.send("gumply-sync:page-updated", { id: pageIdAtPath, updated: store.get(pageIdAtPath).updated });
-          }
+          const applied = await applyOutsideFrontmatterOrdered({
+            flush: () => flushRenderers().catch(() => undefined),
+            apply: () => applyOutsideFrontmatter(store, absolute, result as { mapped: boolean; frontmatter?: unknown }).catch(() => false),
+            publish: () => {
+              const pageIdAtPath = store.idAtFile(path);
+              if (pageIdAtPath) {
+                mainWindow?.webContents.send("gumply-sync:page-updated", { id: pageIdAtPath, updated: store.get(pageIdAtPath).updated });
+              }
+            },
+          });
           if (applied) {
             const text = await readFile(absolute, "utf8").catch(() => null);
             if (text !== null) liveInternalWrites.set(path, text);

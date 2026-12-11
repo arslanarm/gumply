@@ -19,6 +19,7 @@ import { TableControls } from "./TableControls.js";
 import { Autosave, type SaveState } from "../editor/autosave.js";
 import { newWriterId, registerSaver } from "../lib/pending-saves.js";
 import { syncBridge } from "../lib/sync-bridge.js";
+import { subscribePageUpdated } from "../editor/live/live-version.js";
 import {
   findUploadNode,
   finishUpload,
@@ -377,14 +378,7 @@ export function Editor({
   }, [page.updated]);
   // Main publishes a page's new version when it writes the page itself (a live outside
   // frontmatter map): adopt it before the next autosave, so that save does not 409.
-  useEffect(() => {
-    const bridge = syncBridge();
-    const off = bridge?.onPageUpdated?.((info) => {
-      if (info.id !== pageIdRef.current || !info.updated) return;
-      if (!versionRef.current || info.updated > versionRef.current) versionRef.current = info.updated;
-    });
-    return off;
-  }, []);
+  useEffect(() => subscribePageUpdated(syncBridge(), pageIdRef.current, versionRef), []);
   // Identifies this editor's saves to the server (see spec/api `writer`).
   const writerRef = useRef(newWriterId());
   // #z9hufufn: writes sent and not yet answered (a held save isn't one).

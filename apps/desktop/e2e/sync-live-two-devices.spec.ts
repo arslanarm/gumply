@@ -428,8 +428,8 @@ test("L-E2E: two desktop instances edit one live page at once", async () => {
   }
 });
 
-test("L-E3b C: an outside frontmatter change survives autosave and the end commit", async () => {
-  test.setTimeout(300_000);
+test("L-E3b C: an outside frontmatter change survives a live session and autosave", async () => {
+  test.setTimeout(420_000);
   const a = await launch("a");
   await signIn(a.app);
   await openSync(a.window);
@@ -443,37 +443,44 @@ test("L-E3b C: an outside frontmatter change survives autosave and the end commi
   const pageFile = join(a.vault, "FM page 0.md");
   const original = readFileSync(pageFile, "utf8");
 
+  const b = await openSecondDevice(a, "b", "");
+  await expect.poll(() => noteByPrefix(a.vault, "FM page 0") !== null, { timeout: 60_000 }).toBe(true);
+  await expect.poll(() => noteByPrefix(b.vault, "FM page 0") !== null, { timeout: 120_000 }).toBe(true);
   await openPage(a.window, "FM page 0");
   await a.window.waitForTimeout(1500);
+  await openPage(b.window, "FM page 0");
+  await a.window.waitForTimeout(4000);
+  // Focus the editor in each window so both publish awareness (a late joiner learns peers
+  // from a fresh awareness update).
+  await a.window.getByTestId("editor").locator(".ProseMirror").click();
+  await b.window.getByTestId("editor").locator(".ProseMirror").click();
+  await expect(a.window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
+  await expect(b.window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
 
-  // Obsidian changes the tags on disk during the session (an outside write).
+  // Obsidian changes the tags on disk while the page is live (an outside write).
   const outside = original.replace(/tags: .*\n/, "tags:\n  - new\n");
   expect(outside).not.toBe(original);
   writeFileSync(pageFile, outside);
-  await a.window.waitForTimeout(2000);
-
-  // A normal edit/autosave during the session must keep the new frontmatter; main has
-  // published the rescanned version so this save does not conflict.
+  // No fixed wait: type at once, so the autosave races main's write (which must flush first
+  // and publish the new version).
   await typeInto(a.window, "edited");
   await expect.poll(() => {
     const text = readFileSync(pageFile, "utf8");
     return text.includes("- new") && text.includes("edited");
-  }, { timeout: 60_000 }).toBe(true);
+  }, { timeout: 120_000 }).toBe(true);
 
-  // Leave (the last editor's close runs the end commit); it must still hold it.
+  // Leave on both (end commit); the frontmatter and the edit stay.
   await openPage(a.window, "FM page 1");
-  await expect.poll(() => readFileSync(pageFile, "utf8").includes("- new"), { timeout: 60_000 }).toBe(true);
+  await openPage(b.window, "FM page 1");
+  await expect.poll(() => readFileSync(pageFile, "utf8").includes("- new"), { timeout: 120_000 }).toBe(true);
 
-  // One more edit and autosave after the session must not revert it.
+  // One more edit/autosave after the session must not revert it.
   await openPage(a.window, "FM page 0");
   await a.window.waitForTimeout(2000);
   await typeInto(a.window, "again");
-  await expect.poll(async () => {
-    const text = await a.window.getByTestId("editor").locator(".ProseMirror").innerText();
-    return text.includes("again");
-  }, { timeout: 30_000 }).toBe(true);
+  await expect.poll(async () => (await a.window.getByTestId("editor").locator(".ProseMirror").innerText()).includes("again"), { timeout: 30_000 }).toBe(true);
   await expect.poll(() => {
     const text = readFileSync(pageFile, "utf8");
     return text.includes("- new") && text.includes("again");
-  }, { timeout: 60_000 }).toBe(true);
+  }, { timeout: 120_000 }).toBe(true);
 });
