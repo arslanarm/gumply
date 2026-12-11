@@ -47,13 +47,19 @@ describe("L-E3b frontmatter survives autosave and the end commit (Must C, real s
     expect(meta).toBeDefined();
     // Obsidian changes the tags on disk; the live map returns the merged frontmatter.
     await writeFile(file, "---\ntitle: Plan\ntags:\n  - new\n---\n\nBody\n");
+    const beforeVersion = store.get(meta!.id).updated;
     await applyOutsideFrontmatter(store, file, { mapped: true, frontmatter: { title: "Plan", tags: ["new"] } });
+    // The editor's next save carries the version main published (the rescanned updated);
+    // with the old version it would 409.
+    const published = store.get(meta!.id).updated;
+    expect(published).not.toBe(beforeVersion);
+    await expect(store.update(meta!.id, { content: "stale\n", expectedUpdated: beforeVersion })).rejects.toThrow(/changed on disk/i);
     // Autosave during the session goes through the store and must keep the new tags.
-    await store.update(meta!.id, { content: "Body edited\n" });
+    await store.update(meta!.id, { content: "Body edited\n", expectedUpdated: published });
     expect(await readFile(file, "utf8")).toContain("- new");
     expect(await readFile(file, "utf8")).toContain("Body edited");
     // One more edit/autosave after the session must not revert it either.
-    await store.update(meta!.id, { content: "Body again\n" });
+    await store.update(meta!.id, { content: "Body again\n", expectedUpdated: store.get(meta!.id).updated });
     const text = await readFile(file, "utf8");
     expect(text).toContain("- new");
     expect(text).not.toContain("- old");
