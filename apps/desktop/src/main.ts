@@ -1112,7 +1112,7 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
         await applyOutsideFrontmatter(store, absolute, { mapped: true, frontmatter }).catch(() => false);
         const pageIdAtPath = store.idAtFile(path);
         if (pageIdAtPath) {
-          mainWindow?.webContents.send("gumply-sync:page-updated", { id: pageIdAtPath, updated: store.get(pageIdAtPath).updated });
+          mainWindow?.webContents.send("gumply-sync:page-updated", { id: pageIdAtPath, updated: store.get(pageIdAtPath).updated, frontmatter });
         }
         const text = await readFile(absolute, "utf8").catch(() => null);
         if (text !== null) liveInternalWrites.set(path, text);
@@ -1174,7 +1174,7 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
                 // A frontmatter-only merge keeps the version so the open editor's pending save
                 // (sent with the old expectedUpdated) still succeeds; a body edit keeps the new one.
                 if (versionBefore) store.adoptFrontmatterKeepingVersion(pageIdAtPath, versionBefore);
-                mainWindow?.webContents.send("gumply-sync:page-updated", { id: pageIdAtPath, updated: store.get(pageIdAtPath).updated });
+                mainWindow?.webContents.send("gumply-sync:page-updated", { id: pageIdAtPath, updated: store.get(pageIdAtPath).updated, frontmatter: result.frontmatter });
               }
             },
           });
