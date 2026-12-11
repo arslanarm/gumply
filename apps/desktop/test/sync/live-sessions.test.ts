@@ -155,6 +155,7 @@ async function peer(
     onPeer?: (info: { device: string; event: "joined" | "left" }) => void;
     retryMs?: number;
     onBeforeBind?: (serverState: Uint8Array) => Promise<string | null | void>;
+    mapBeforeReset?: (info: { sessionId: string; rejoin: boolean; serverState: Uint8Array }) => "mapped" | "unmapped" | undefined | Promise<"mapped" | "unmapped" | undefined>;
     onDiverged?: (copyPath: string) => void;
     endIdleMs?: number;
     readOnly?: boolean;
@@ -189,6 +190,7 @@ async function peer(
     onPeer: options.onPeer,
     onBeforeBind: options.onBeforeBind,
     onDiverged: options.onDiverged,
+    ...(options.mapBeforeReset ? { mapBeforeReset: options.mapBeforeReset } : {}),
     ...(options.endIdleMs !== undefined ? { endIdleMs: options.endIdleMs } : {}),
     ...(options.readOnly ? { readOnly: true } : {}),
     ...(options.onIdleEnd ? { onIdleEnd: options.onIdleEnd } : {}),
@@ -679,6 +681,31 @@ describe("LiveSessions relay (L-W1)", () => {
     Y.applyUpdate(decoded.doc, last.state, REMOTE);
     expect(decoded.value()).toContain("NEW");
     expect(decoded.value()).not.toContain("UNSENT");
+    a.session.stop(); b.session.stop(); c.session.stop();
+    a.socket.stop(); b.socket.stop(); c.socket.stop();
+  }, 15000);
+
+  it("a stale resume ignores a mapped answer and preserves the unsent edit (M4)", async () => {
+    const { a, b, fixture } = await offlineJoiner("page-m4-src", "BASE", "UNSENT");
+    let preserved: Uint8Array | null = null;
+    let mappedCalls = 0;
+    const doc = {
+      load: async () => ({ state: fixture.state, sessionId: fixture.sessionId }),
+      write: async () => undefined,
+      delete: async () => undefined,
+    };
+    const c = await peer(aDevice, "C", "B-COMMITTED", "page-m4-dst", {
+      doc,
+      mapBeforeReset: async () => { mappedCalls += 1; return "mapped" as const; },
+      onBeforeBind: async (bytes) => { preserved = bytes; return "copy.md"; },
+    });
+    await c.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(mappedCalls).toBe(0);
+    expect(preserved).not.toBeNull();
+    const saved = new YTextPage();
+    Y.applyUpdate(saved.doc, preserved!, REMOTE);
+    expect(saved.value()).toContain("UNSENT");
     a.session.stop(); b.session.stop(); c.session.stop();
     a.socket.stop(); b.socket.stop(); c.socket.stop();
   }, 15000);

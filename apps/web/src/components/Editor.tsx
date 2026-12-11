@@ -18,6 +18,7 @@ import { SlashMenu } from "./SlashMenu.js";
 import { TableControls } from "./TableControls.js";
 import { Autosave, type SaveState } from "../editor/autosave.js";
 import { newWriterId, registerSaver } from "../lib/pending-saves.js";
+import { syncBridge } from "../lib/sync-bridge.js";
 import {
   findUploadNode,
   finishUpload,

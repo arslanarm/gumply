@@ -16,8 +16,12 @@ import { Extension, type Editor } from "@tiptap/core";
 import * as Y from "yjs";
 import { defaultCursorBuilder, prosemirrorToYDoc, yCursorPlugin, ySyncPlugin, yUndoPlugin, ySyncPluginKey, yCursorPluginKey, yUndoPluginKey } from "y-prosemirror";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
+import { DOMParser as PMDOMParser } from "@tiptap/pm/model";
 import { syncBridge, syncCommand, type SyncEvent } from "../../lib/sync-bridge.js";
 import { learnAwarenessPeers, rememberLivePageState, rememberPeers, type LivePeer } from "./live-presence-core.js";
+import { liveMapOptions, mapLiveEdit } from "./live-map.js";
+import { normalizeEditorMarkdown } from "../../lib/markdown.js";
+import { restoreSliceEscapes } from "../raw-markdown/block-source.js";
 
 const REMOTE = Symbol("live-remote");
 
@@ -158,6 +162,69 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       const bridge = options.bridge ?? windowLiveBridge();
       if (!bridge) return;
       const wasEditable = editor.isEditable;
+      const storage = editor.storage as unknown as { markdown?: { parser?: { parse(md: string): import("@tiptap/pm/model").Node }; serializer?: { serialize(doc: unknown): string } } };
+      const mapOptions = storage.markdown?.parser && storage.markdown.serializer
+        ? liveMapOptions(
+            editor.schema,
+            (markdown: string) => {
+              const html = storage.markdown!.parser!.parse(markdown) as unknown as string;
+              const element = document.createElement("div");
+              element.innerHTML = html;
+              return PMDOMParser.fromSchema(editor.schema).parse(element);
+            },
+            (doc) => restoreSliceEscapes(normalizeEditorMarkdown(storage.markdown!.serializer!.serialize(doc))),
+          )
+        : null;
+      const editorText = () => {
+        if (!storage.markdown?.serializer) return "";
+        return restoreSliceEscapes(normalizeEditorMarkdown(storage.markdown.serializer.serialize(editor.state.doc)));
+      };
+      const yText = (target: Y.Doc) => mapOptions ? mapOptions.serializeYDoc(target) : "";
+      type LiveMapFn = (request: unknown) => Promise<{ mapped: boolean }>;
+      const liveMaps = ((window as unknown as { __gumplyLiveMaps?: Map<string, Set<LiveMapFn>> }).__gumplyLiveMaps ??= new Map());
+      const liveMap = async (request: { mode: "join" | "outside"; pageId?: string; serverState?: string; base?: string; text?: string; frontmatter?: string }) => {
+        // Main keys map requests by the vault-relative path (the same key as sync.live.*).
+        if (request.pageId !== options.path) return { mapped: false };
+        if (!mapOptions) return { mapped: false };
+        if (request.mode === "join" && typeof request.serverState === "string") {
+          const server = new Y.Doc();
+          Y.applyUpdate(server, base64Bytes(request.serverState), "map-request");
+          const prefix = typeof request.frontmatter === "string" ? request.frontmatter : "";
+          const current = prefix + mapOptions.serializeYDoc(server);
+          const result = mapLiveEdit(server, request.base ?? editorText(), current, prefix + editorText(), mapOptions);
+          if (!result.mapped) {
+            server.destroy();
+            return { mapped: false };
+          }
+          pendingMapped = Y.encodeStateAsUpdate(server);
+          server.destroy();
+          return { mapped: true };
+        }
+        if (request.mode === "outside" && typeof request.text === "string" && typeof request.base === "string" && doc) {
+          const prefix = typeof request.frontmatter === "string" ? request.frontmatter : "";
+          const current = prefix + mapOptions.serializeYDoc(doc);
+          const result = mapLiveEdit(doc, request.base, current, request.text, mapOptions);
+          // A frontmatter-only change maps to no body edit; main takes the safe copy path.
+          return result.mapped && result.frontmatter !== undefined
+            ? { mapped: true, frontmatter: result.frontmatter }
+            : { mapped: result.mapped };
+        }
+        return { mapped: false };
+      };
+      let instances = liveMaps.get(options.path);
+      if (!instances) { instances = new Set(); liveMaps.set(options.path, instances); }
+      instances.add(liveMap);
+      // Two editors on one path (a split view) each keep their own mapper; the global asks
+      // every instance for the path and takes the first that maps.
+      (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap = async (request) => {
+        const candidates = liveMaps.get((request as { pageId?: string }).pageId ?? options.path);
+        if (!candidates) return { mapped: false };
+        for (const candidate of candidates) {
+          const result = await candidate(request);
+          if (result.mapped) return result;
+        }
+        return { mapped: false };
+      };
       let doc: Y.Doc | null = null;
       let awareness: Awareness | null = null;
       let sessionId: string | null = null;
@@ -176,6 +243,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let readOnly = false;
       let active = false;
       let outside: { copyPath: string } | null = null;
+      let pendingMapped: Uint8Array | null = null;
+      let pendingSeedSend: Uint8Array | null = null;
       const emitPageState = () => {
         const snapshot = { active, offline, readOnly, outside };
         rememberLivePageState(options.pageId, snapshot);
@@ -259,9 +328,13 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         if (event.event === "reset" && event.update) {
           // `reset` is authoritative and replaces local state, never merges: a
           // rejoin must not keep a second history (duplicated text).
-          const bytes = base64Bytes(event.update);
+          const mapped = pendingMapped;
+          const bytes = mapped ?? base64Bytes(event.update);
+          pendingMapped = null;
+          if (mapped) pendingSeedSend = mapped;
           if (doc) unbind();
-          bind(bytes);
+          bind(mapped ? null : bytes);
+          if (mapped && doc) Y.applyUpdate(doc, mapped, REMOTE);
           if (wasEditable) editor.setEditable(true);
           return;
         }
@@ -274,6 +347,10 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           if (doc) {
             const missing = Y.encodeStateAsUpdate(doc, sentSv);
             if (missing.length > 2) send(missing);
+            if (pendingSeedSend) {
+              send(pendingSeedSend);
+              pendingSeedSend = null;
+            }
             markSent();
           }
           if (awareness) {
@@ -460,6 +537,10 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
 
       const cleanup = () => {
         disposed = true;
+        const instances = liveMaps.get(options.path);
+        instances?.delete(liveMap);
+        if (instances && instances.size === 0) liveMaps.delete(options.path);
+        if (liveMaps.size === 0) delete (window as unknown as { __gumplyLiveMap?: unknown }).__gumplyLiveMap;
         if (bindTimer) clearTimeout(bindTimer);
         bindTimer = null;
         unsubscribe?.();

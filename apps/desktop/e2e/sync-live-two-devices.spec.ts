@@ -427,3 +427,55 @@ test("L-E2E: two desktop instances edit one live page at once", async () => {
     await window.getByTestId("history-close").click();
   }
 });
+
+test("L-E3b C: an outside frontmatter change survives a live session and autosave", async () => {
+  test.setTimeout(420_000);
+  const a = await launch("a");
+  await signIn(a.app);
+  await openSync(a.window);
+  await setupFirstDevice(a.window);
+  await resetVault(a.window);
+  rmSync(join(a.vault, ".gumply"), { recursive: true, force: true });
+  await turnOn(a.window);
+  await a.window.locator(".sync-dialog .icon-button").click();
+  await createPages(a.window, 2, "FM page");
+  await a.window.waitForTimeout(1500);
+  const pageFile = join(a.vault, "FM page 0.md");
+  const original = readFileSync(pageFile, "utf8");
+
+  const b = await openSecondDevice(a, "b", "");
+  await expect.poll(() => noteByPrefix(a.vault, "FM page 0") !== null, { timeout: 60_000 }).toBe(true);
+  await expect.poll(() => noteByPrefix(b.vault, "FM page 0") !== null, { timeout: 120_000 }).toBe(true);
+  await openPage(a.window, "FM page 0");
+  await a.window.waitForTimeout(1500);
+  await openPage(b.window, "FM page 0");
+  await a.window.waitForTimeout(4000);
+  // Focus the editor in each window so both publish awareness (a late joiner learns peers
+  // from a fresh awareness update).
+  await a.window.getByTestId("editor").locator(".ProseMirror").click();
+  await b.window.getByTestId("editor").locator(".ProseMirror").click();
+  await expect(a.window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
+  await expect(b.window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
+
+  // Obsidian changes the tags on disk while the page is live. A frontmatter-only outside
+  // change takes the safe path: a conflict copy + the "changed outside" banner, session on.
+  const outside = original.replace(/tags: .*\n/, "tags:\n  - new\n");
+  expect(outside).not.toBe(original);
+  writeFileSync(pageFile, outside);
+  await expect.poll(async () => (await a.window.getByTestId("live-outside").count()) > 0, { timeout: 60_000 }).toBe(true);
+  const copies = () => readdirSync(a.vault).filter((name) => /sync conflict/i.test(name) && name.endsWith(".md"));
+  await expect.poll(() => copies().length, { timeout: 60_000 }).toBeGreaterThan(0);
+  expect(copies().some((name) => readFileSync(join(a.vault, name), "utf8").includes("- new"))).toBe(true);
+
+  // The session goes on: the editor still accepts typing after the copy + banner.
+  await typeInto(a.window, "edited");
+  await expect.poll(async () => (await a.window.getByTestId("editor").locator(".ProseMirror").innerText()).includes("edited"), { timeout: 30_000 }).toBe(true);
+  // Leave; the typed body reaches the file and the outside bytes stay in the conflict copy.
+  await openPage(a.window, "FM page 1");
+  await openPage(b.window, "FM page 1");
+  await expect.poll(() => readFileSync(pageFile, "utf8").includes("edited"), { timeout: 120_000 }).toBe(true);
+  await expect.poll(() => {
+    const names = readdirSync(a.vault).filter((name) => /sync conflict/i.test(name) && name.endsWith(".md"));
+    return names.some((name) => readFileSync(join(a.vault, name), "utf8").includes("- new"));
+  }, { timeout: 60_000 }).toBe(true);
+});

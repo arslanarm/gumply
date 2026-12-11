@@ -57,13 +57,13 @@ export interface LiveBridgeDeps {
   /** §3.2.3: end a session after this long with no local edit (default 30 s). */
   endIdleMs?: number;
   /** L-E3b seam: before a reset, L-E3's mapper can claim it as "mapped" (skips the copy). */
-  mapBeforeReset?: (info: { sessionId: string; rejoin: boolean }) =>
+  mapBeforeReset?: (info: { sessionId: string; rejoin: boolean; serverState: Uint8Array; path: string; fileId: string }) =>
     | "mapped"
     | "unmapped"
     | undefined
     | Promise<"mapped" | "unmapped" | undefined>;
   /** L-E3b seam: forwards an outside edit from main's watcher to the session's mapper. */
-  onOutsideWrite?: (info: { sessionId: string; bytes: Uint8Array }) => void;
+  onOutsideWrite?: (info: { sessionId: string; bytes: Uint8Array; path: string; fileId: string }) => Promise<string | null | void> | string | null | void;
   /** L-W2: the crash-safe `.ydoc` store for a page key (the session's merged state). */
   docFor?: (pageKey: string) => {
     load(): Promise<{ state: Uint8Array; sessionId: string } | null>;
@@ -193,8 +193,15 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         page,
         outbox: deps.outboxFor(fileId),
         ...(deps.docFor ? { doc: deps.docFor(fileId) } : {}),
-        ...(deps.mapBeforeReset ? { mapBeforeReset: deps.mapBeforeReset } : {}),
-        ...(deps.onOutsideWrite ? { onOutsideWrite: deps.onOutsideWrite } : {}),
+        ...(deps.mapBeforeReset
+          ? { mapBeforeReset: (info: { sessionId: string; rejoin: boolean; serverState: Uint8Array }) => deps.mapBeforeReset!({ ...info, path, fileId }) }
+          : {}),
+        ...(deps.onOutsideWrite
+          ? { onOutsideWrite: async (info: { sessionId: string; bytes: Uint8Array }) => {
+              const copyPath = await deps.onOutsideWrite!({ ...info, path, fileId });
+              if (typeof copyPath === "string") deps.emit({ kind: "live", path, sessionId: sid, event: "diverged", copyPath });
+            } }
+          : {}),
         frameKey: deps.frameKey,
         log: deps.log,
         onSession: (id) => {
