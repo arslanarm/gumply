@@ -522,6 +522,7 @@ test("L-E3b: typing on two live devices leaves no conflict copy", async () => {
     for (const path of [file, join(b.vault, "Typing 0.md")]) {
       await expect.poll(() => readFileSync(path, "utf8"), { timeout: 30_000 }).toContain(words);
     }
+    // Pacing only: lets a wrongly made copy of this save appear before the next one.
     await window.waitForTimeout(1000);
   }
   for (const device of [a, b]) {
@@ -556,6 +557,7 @@ test("L-E3b: an outside body edit of a live page merges with the typing, with no
   expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
 
   // One that can't be mapped (tags and text together) still keeps a copy, and says so.
+  // Pacing only: a separate write, not one that settles together with the autosave above.
   await a.window.waitForTimeout(1000);
   const unmappable = readFileSync(file, "utf8").replace(/tags: .*\n/, "tags:\n  - new\n").replace("First line, outside.", "Rewritten.");
   writeFileSync(file, unmappable);
@@ -563,4 +565,29 @@ test("L-E3b: an outside body edit of a live page merges with the typing, with no
   const copies = conflictCopies(a.vault);
   expect(copies).toHaveLength(1);
   expect(readFileSync(join(a.vault, copies[0]!), "utf8")).toBe(unmappable);
+});
+
+test("L-E3b: an outside edit right where you type keeps a copy and the typed text", async () => {
+  test.setTimeout(420_000);
+  const { a, b, file } = await openLivePage("Touching");
+  const outside = `${readFileSync(file, "utf8").trimEnd()}\n\nOutside line.\n`;
+  // The typing is in the document, not saved yet, when another program appends at the same spot.
+  await typeInto(a.window, " typed");
+  expect(readFileSync(file, "utf8")).not.toContain(" typed");
+  writeFileSync(file, outside);
+
+  await expect(a.window.getByTestId("live-outside")).toBeVisible({ timeout: 30_000 });
+  const copies = conflictCopies(a.vault);
+  expect(copies).toHaveLength(1);
+  expect(readFileSync(join(a.vault, copies[0]!), "utf8")).toBe(outside);
+
+  // The session goes on, on both devices, and its text is what the page ends with.
+  await typeInto(a.window, " more");
+  await expect(b.window.getByTestId("editor").locator(".ProseMirror")).toContainText("Second line. typed more", { timeout: 30_000 });
+  await openPage(a.window, "Touching 1");
+  await openPage(b.window, "Touching 1");
+  for (const path of [file, join(b.vault, "Touching 0.md")]) {
+    await expect.poll(() => readFileSync(path, "utf8"), { timeout: 120_000 }).toContain("Second line. typed more");
+  }
+  expect(readFileSync(join(a.vault, copies[0]!), "utf8")).toBe(outside);
 });

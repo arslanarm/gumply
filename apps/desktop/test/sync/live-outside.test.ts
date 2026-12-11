@@ -74,6 +74,17 @@ describe("L-E3b: what counts as an outside write of a live page", () => {
     expect(base).toBe(saved);
   });
 
+  it("our own bytes with one character changed do", async () => {
+    await store.update(id, { content: "First line. typed\n" });
+    outside.changed("Note.md");
+    await idle();
+    const changed = (await onDisk()).replace("typed", "typeD");
+    await writeFile(file, changed);
+    outside.changed("Note.md");
+    await idle();
+    expect(delivered).toEqual([changed]);
+  });
+
   it("a file caught half-written is delivered once, whole", async () => {
     const whole = `${await onDisk()}Outside.\n`;
     // Written in steps that together take longer than one settle wait.
