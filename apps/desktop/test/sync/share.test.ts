@@ -393,7 +393,7 @@ describe("H1 sharing in the main process", () => {
       await realAccept(...args);
       throw new Error("killed");
     };
-    await expect(w.controllerB.accept(listed[0]!.id, { codeConfirmed: true, qr: listed[0]!.code.qr })).rejects.toThrow(/killed/);
+    await expect(w.controllerB.accept(listed[0]!.id, { codeConfirmed: true, qr: listed[0]!.code.qr })).rejects.toMatchObject({ code: "accept_unconfirmed" });
     const before = (await w.remoteB.getWrapping!(w.vaultId, 1))!;
     expect(Buffer.compare(Buffer.from(before.slice(1, 33)), Buffer.from(w.pubA))).toBe(0);
     const restarted = new ShareController({ keys: w.keysB.store, account: w.pairB, accountId: ACCOUNT_B, remote: () => w.remoteB, syncDir: join(w.dir, "B", "appdata") });
@@ -412,7 +412,7 @@ describe("H1 sharing in the main process", () => {
     const listed = await w.controllerB.list();
     const realAccept = w.remoteB.acceptInvite!;
     w.remoteB.acceptInvite = async () => { throw new Error("offline"); };
-    await expect(w.controllerB.accept(listed[0]!.id, { codeConfirmed: true, qr: listed[0]!.code.qr })).rejects.toThrow(/offline/);
+    await expect(w.controllerB.accept(listed[0]!.id, { codeConfirmed: true, qr: listed[0]!.code.qr })).rejects.toMatchObject({ code: "accept_unconfirmed" });
     w.remoteB.acceptInvite = realAccept;
     await w.controllerA.revoke(w.vaultId, inviteId);
     const restarted = new ShareController({ keys: w.keysB.store, account: w.pairB, accountId: ACCOUNT_B, remote: () => w.remoteB, syncDir: join(w.dir, "B", "appdata") });

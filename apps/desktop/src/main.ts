@@ -1018,7 +1018,9 @@ function sharedVaults(): SharedVaults {
       persist({ ...withOpenedVault(settings, folder), lastVault: settings.lastVault });
       buildMenu();
       broadcastVaultRail();
-      await openVault(folder);
+      // Accepted again while it is already open: no switch happens, so link it now.
+      if (vaultPath === folder) void runSyncHostForOpenVault();
+      else await openVault(folder);
     },
     openRoot: () => vaultPath,
     host: () => syncHost,

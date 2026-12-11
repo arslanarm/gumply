@@ -140,13 +140,28 @@ async function world(role: "edit" | "read" = "edit") {
     publish: (state) => void events.push(state),
     log: () => undefined,
   });
+  /** Another vault of Ada's, with its own page, shared with Bob too. */
+  const shareSecond = async (): Promise<string> => {
+    const second = test.createVault(ADA);
+    const key = generateVaultKeyBytes();
+    await ada.keys.setVaultKey(second, 1, key);
+    const root = join(dir, ADA, "second");
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, "Second.md"), "second vault\n");
+    const store = new VaultStore(root);
+    await store.init();
+    await new VaultSync({ ...adaParams, root, bindingDir: join(ada.syncDir, "b"), vaultId: second, store, vaultKey: key, keysByEpoch: new Map([[1, key]]) }).run();
+    const again = (await ada.share.lookup("bob@example.test")).code;
+    await ada.share.invite({ vaultId: second, accountId: BOB, role: "edit", codeConfirmed: true, qr: again.qr });
+    return second;
+  };
   // The real commands, as the window sends them.
   const handlers = createC3Handlers({ setup: { state: async () => ({ phase: "ready" }) } as never, share: async () => bob.share, publish: () => undefined, host: () => host, currentRoot: () => app.open, shared });
   const invites = (await handlers["sync.invites.list"]!({})) as Array<{ id: string; code: { qr: string } }>;
-  const accept = async (qr = invites[0]!.code.qr) =>
-    (await handlers["sync.invites.accept"]!({ inviteId: invites[0]!.id, codeConfirmed: true, qr })) as { vaultId: string; opened: boolean };
+  const accept = async (qr = invites[0]!.code.qr, inviteId = invites[0]!.id) =>
+    (await handlers["sync.invites.accept"]!({ inviteId, codeConfirmed: true, qr })) as { vaultId: string; opened: boolean };
   const remoteFiles = async () => [...(await fetchRemoteManifest(adaParams)).manifest.files.values()].map((file) => file.path).sort();
-  return { test, ada, bob, vaultId, documents, openVault, app, host, shared, handlers, inviteId: invites[0]!.id, accept, remoteFiles, events };
+  return { test, ada, bob, vaultId, documents, openVault, app, host, shared, handlers, shareSecond, inviteId: invites[0]!.id, accept, remoteFiles, events };
 }
 
 const names = async (folder: string) => (await readdir(folder)).sort();
@@ -279,6 +294,88 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
     expect((await loadBindings(w.bob.syncDir)).bindings).toEqual([]);
     expect(await snapshot(w.openVault)).toEqual(before);
     expect(await w.shared.pendingFor(join(w.documents, "Gumply", "Shared by ada@example.test"))).toBe(w.vaultId);
+  });
+
+  /** Bob's link step can't reach the server, though accepting could. */
+  const acceptUnlinked = async (w: Awaited<ReturnType<typeof world>>) => {
+    w.app.online = false;
+    await w.accept();
+    w.app.online = true;
+    return w.app.open;
+  };
+
+  it("a record left by a deleted folder doesn't link the next vault at that path to the old one", async () => {
+    const w = await world();
+    const folder = await acceptUnlinked(w);
+    await rm(folder, { recursive: true });
+    const second = await w.shareSecond();
+    const [invite] = (await w.handlers["sync.invites.list"]!({})) as Array<{ id: string; vaultId: string; code: { qr: string } }>;
+    expect(invite!.vaultId).toBe(second);
+    await w.accept(invite!.code.qr, invite!.id);
+    expect(w.app.open).toBe(folder);
+    expect(await w.host.bindingFor(folder)).toMatchObject({ vaultId: second });
+    expect(await names(folder)).toContain("Second.md");
+    expect(await names(folder)).not.toContain("Plan.md");
+  });
+
+  it("the answer to accepting got lost: the folder stays and links, and the owner's key is trusted", async () => {
+    const w = await world();
+    const send = w.bob.remote.acceptInvite!.bind(w.bob.remote);
+    w.bob.remote.acceptInvite = async (id) => { await send(id); throw new Error("fetch failed"); };
+    expect(await w.accept()).toEqual({ vaultId: w.vaultId, opened: true });
+    expect(await w.bob.share.list()).toEqual([]);
+    expect(await names(w.app.open)).toContain("Plan.md");
+    expect((await w.bob.share.verified()).map((member) => member.accountId)).toEqual([ADA]);
+  });
+
+  describe("the request never arrived", () => {
+    /** The server never heard the accept, so the invitation is still there. */
+    const lost = async (status?: number) => {
+      const w = await world();
+      const send = w.bob.remote.acceptInvite!.bind(w.bob.remote);
+      w.bob.remote.acceptInvite = async () => { throw Object.assign(new Error("no answer"), status ? { status } : {}); };
+      const first = await w.accept().then(() => w.app.open, () => null);
+      w.bob.remote.acceptInvite = send;
+      return { w, first };
+    };
+
+    it("accepting again uses the same, still empty folder", async () => {
+      const { w, first } = await lost();
+      expect(first).toBe(join(w.documents, "Gumply", "Shared by ada@example.test"));
+      expect(await w.shared.pendingFor(first)).toBe(w.vaultId);
+      expect(await w.handlers["sync.shared.folder"]!({ inviteId: w.inviteId })).toEqual({ folder: first });
+      await w.accept();
+      expect(w.app.open).toBe(first);
+      expect(await names(first!)).toContain("Plan.md");
+      expect(await names(join(w.documents, "Gumply"))).toEqual(["Shared by ada@example.test"]);
+    });
+
+    it("but never a folder that has files by now: they stay private", async () => {
+      const { w, first } = await lost(502);
+      await writeFile(join(first!, "My diary.md"), "private\n");
+      const before = await snapshot(first!);
+      await w.accept();
+      expect(w.app.open).toBe(`${first} (2)`);
+      expect(await snapshot(first!)).toEqual(before);
+      expect(await w.remoteFiles()).toEqual(["Plan.md"]);
+      // Nor when that folder is opened later: it is an ordinary vault now.
+      expect(await w.shared.pendingFor(first)).toBeUndefined();
+    });
+
+    it("a refusal from the server still leaves nothing", async () => {
+      const { w, first } = await lost(404);
+      expect(first).toBeNull();
+      expect(await names(join(w.documents, "Gumply"))).toEqual([]);
+      expect(w.app.open).toBe(w.openVault);
+    });
+  });
+
+  it("an unreadable record doesn't stop an ordinary vault, and still means no demo pages", async () => {
+    const w = await world();
+    // A folder in its place can't be read by anyone, root included.
+    await mkdir(join(w.bob.syncDir, "shared-vaults.json"), { recursive: true });
+    expect(await w.shared.finish(w.openVault)).toBe(true);
+    expect(await w.shared.mayHaveDemo(w.openVault)).toBe(false);
   });
 
   it("a binding left by a deleted vault at the same path is dropped, not resumed", async () => {

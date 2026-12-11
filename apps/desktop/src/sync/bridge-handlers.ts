@@ -103,8 +103,8 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       // #tcue7arx: always a new local vault; the open one is never linked to it.
       return shared().accept(await share(), await inviteById(inviteId), { codeConfirmed, qr });
     },
-    "sync.shared.folder": async (args) => shared().location((await inviteById((args as { inviteId: string }).inviteId)).inviterEmail),
-    "sync.shared.choose": async (args) => shared().choose((await inviteById((args as { inviteId: string }).inviteId)).inviterEmail),
+    "sync.shared.folder": async (args) => shared().location(await inviteById((args as { inviteId: string }).inviteId)),
+    "sync.shared.choose": async (args) => shared().choose(await inviteById((args as { inviteId: string }).inviteId)),
     "sync.shared.resume": async () => {
       const root = deps.currentRoot?.() ?? null;
       await deps.resumeShared?.();

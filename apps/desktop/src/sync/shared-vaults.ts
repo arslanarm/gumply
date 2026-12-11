@@ -12,7 +12,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
-import { mkdir, readFile, rename, rmdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, isAbsolute, resolve } from "node:path";
 import { loadBindings, saveBindings } from "./engine/onboarding.js";
 import type { SyncEngineHost } from "./engine-host.js";
@@ -143,13 +143,28 @@ export class SharedVaults {
     await this.save((await this.rows()).filter((row) => row.folder !== folder));
   }
 
+  /**
+   * The folder recorded for this same server vault, if accepting again may use it: it is
+   * still empty and not linked. One with files in it is never reused, as those would be uploaded.
+   */
+  private async reusable(vaultId: string): Promise<string | null> {
+    if (this.chosenParent) return null;
+    const row = (await this.rows()).find((item) => item.vaultId === vaultId);
+    if (!row) return null;
+    if ((await loadBindings(this.deps.syncDir)).bindings.some((binding) => binding.localFolder === row.folder)) return null;
+    const names = await readdir(row.folder).catch(() => null);
+    return names?.length === 0 ? row.folder : null;
+  }
+
   private parent(): string | null {
     if (this.chosenParent) return this.chosenParent;
     return this.deps.parents().find((parent) => !insideVault(parent, this.deps.knownVaults())) ?? null;
   }
 
   /** The folder the invitation will open in, for display; null when the user has to choose. */
-  location(email: string | null): { folder: string | null } {
+  async location({ vaultId, inviterEmail: email }: Pick<InviteListItem, "vaultId" | "inviterEmail">): Promise<{ folder: string | null }> {
+    const recorded = await this.reusable(vaultId).catch(() => null);
+    if (recorded) return { folder: recorded };
     const parent = this.parent();
     if (!parent) return { folder: null };
     const name = safeFolderName(this.deps.nameFor(email));
@@ -159,13 +174,13 @@ export class SharedVaults {
   }
 
   /** "Choose folder…": where the new vault's folder goes. Cancel keeps the old place. */
-  async choose(email: string | null): Promise<{ folder: string | null }> {
+  async choose(invite: Pick<InviteListItem, "vaultId" | "inviterEmail">): Promise<{ folder: string | null }> {
     const picked = await this.deps.pickParent(this.parent());
     if (picked) {
       await this.check(picked);
       this.chosenParent = picked;
     }
-    return this.location(email);
+    return this.location(invite);
   }
 
   private async check(parent: string): Promise<void> {
@@ -183,10 +198,8 @@ export class SharedVaults {
     if (this.busy) throw fail("busy");
     this.busy = true;
     try {
-      const parent = this.parent();
-      if (!parent) throw fail("folder_needed");
-      await this.check(parent);
-      const folder = await createNewFolder(parent, safeFolderName(this.deps.nameFor(invite.inviterEmail)));
+      const recorded = await this.reusable(invite.vaultId);
+      const folder = recorded ?? (await this.newFolder(invite.inviterEmail));
       try {
         // A deleted vault may have left a binding at this path. Its index would make
         // the empty folder look like "everything was deleted here".
@@ -195,14 +208,20 @@ export class SharedVaults {
           await saveBindings(this.deps.syncDir, bindings.filter((binding) => binding.localFolder !== folder));
         }
         // Before the server hears about it, so a crash after accepting still knows the folder.
-        await this.save([...(await this.rows()), { folder, vaultId: invite.vaultId }]);
+        // Older rows for this path or this vault go: one folder, one shared vault.
+        const others = (await this.rows()).filter((row) => row.folder !== folder && row.vaultId !== invite.vaultId);
+        await this.save([...others, { folder, vaultId: invite.vaultId }]);
         await share.accept(invite.id, options);
       } catch (error) {
-        // Accepted, but our own key copy is still to be stored: `repairPending` finishes that.
-        if (codeOf(error) !== "wrapping_incomplete") {
-          await this.forget(folder).catch(() => undefined);
-          // Only ever an empty folder: `rmdir` refuses anything else.
-          await rmdir(folder).catch(() => undefined);
+        // wrapping_incomplete: accepted, and `repairPending` stores our own key copy later.
+        // accept_unconfirmed: the answer was lost. Keep the folder, as the invitation may be
+        // gone from the list; linking is tried until it works, or the user accepts again.
+        if (!["wrapping_incomplete", "accept_unconfirmed"].includes(codeOf(error))) {
+          if (!recorded) {
+            await this.forget(folder).catch(() => undefined);
+            // Only ever an empty folder: `rmdir` refuses anything else.
+            await rmdir(folder).catch(() => undefined);
+          }
           throw error;
         }
       }
@@ -212,6 +231,13 @@ export class SharedVaults {
     } finally {
       this.busy = false;
     }
+  }
+
+  private async newFolder(email: string | null): Promise<string> {
+    const parent = this.parent();
+    if (!parent) throw fail("folder_needed");
+    await this.check(parent);
+    return createNewFolder(parent, safeFolderName(this.deps.nameFor(email)));
   }
 
   /** The shared vault this folder still has to be linked to, if any. */
@@ -244,7 +270,13 @@ export class SharedVaults {
     let vaultId: string | undefined;
     try {
       vaultId = await this.pendingFor(folder);
-      if (!vaultId) return true;
+    } catch (error) {
+      // An unreadable record must not stop an ordinary vault from syncing.
+      this.deps.log(`shared-vault: ${codeOf(error)}`);
+      return true;
+    }
+    if (!vaultId) return true;
+    try {
       const binding = (await loadBindings(this.deps.syncDir)).bindings.find((item) => item.localFolder === folder);
       // Once the link saved its index, an ordinary round does the rest (spec/sync-manifest §9).
       if (!binding || !existsSync(join(this.deps.syncDir, binding.bindingId, "index.json"))) {
@@ -258,7 +290,7 @@ export class SharedVaults {
       return true;
     } catch (error) {
       this.deps.log(`shared-vault: ${codeOf(error)}`);
-      if (vaultId) this.deps.publish?.({ kind: "vault", vaultId, state: "error", error: codeOf(error) });
+      this.deps.publish?.({ kind: "vault", vaultId, state: "error", error: codeOf(error) });
       return false;
     }
   }
