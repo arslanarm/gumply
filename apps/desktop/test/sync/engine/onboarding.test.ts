@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { decryptCommit, exportAccountPublicKey, generateAccountKeyPair, generateVaultKeyBytes, unwrapVaultKey, wrapVaultKey } from "@gumply/sync-crypto";
 import { VaultStore } from "../../../../server/src/vault-store.js";
 import { startTestSyncServer, type TestSyncServer } from "../../../../../packages/sync-test-server/src/index.js";
-import { createHttpRemote } from "../../../src/sync/engine/remote.js";
+import { createHttpRemote, type Remote } from "../../../src/sync/engine/remote.js";
 import { addBinding, previewLink, saveBindings, startFirstDevice } from "../../../src/sync/engine/onboarding.js";
 import { VaultSync } from "../../../src/sync/engine/loop.js";
 
@@ -392,7 +392,7 @@ describe("E10b: first device and linking", () => {
     const author = (deviceName: "A" | "B") => ({ account: accountId, device: deviceName === "A" ? deviceId : "00000000-0000-4000-8000-000000000003", deviceName });
 
     /** A's vault is on the server; B has previewed linking its own folder to it. */
-    async function previewed(remoteFiles: Record<string, string>, localFiles: Record<string, string>, localFolder?: string, linkRemote = remote()) {
+    async function previewed(remoteFiles: Record<string, string>, localFiles: Record<string, string>, localFolder?: string, linkRemote = remote(), maxCommitBytes?: number) {
       const a = await vault("A", remoteFiles);
       const first = await startFirstDevice({ env: {},
         syncDir: join(dir, "A", "appdata"), root: a.root, remote: remote(), store: a.store, accountId,
@@ -414,6 +414,7 @@ describe("E10b: first device and linking", () => {
       });
       const { execute } = await previewLink({ ...shared, env: {},
         syncDir: join(dir, "B", "appdata"), root: b.root, bindingId: "b-binding", remote: linkRemote, store: b.store, accountId, author: author("B"),
+        ...(maxCommitBytes ? { maxCommitBytes } : {}),
       });
       return { a, b, shared, sync, execute };
     }
@@ -467,6 +468,54 @@ describe("E10b: first device and linking", () => {
       expect(await tree(w.a.root)).toEqual(await tree(w.b.root));
       expect(await readFile(join(w.a.root, "p0.md"), "utf8")).toBe("mine 0\n");
     }, 30_000);
+
+    describe("Continue after a cut-off link covers the rest of what was reviewed (#xxvjiekp)", () => {
+      const files = (text: string, count: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => [`p${index}.md`, `${text} ${index}\n`]));
+      const items = (outcome: { pending?: unknown }) => (outcome.pending as { items: Array<{ path: string; action: string }> } | undefined)?.items.map((item) => `${item.action} ${item.path}`).sort();
+      /** Lets `count` commits through, then the connection is gone. */
+      const dropsAfter = (count: number) => (base: Remote): Remote => ({
+        ...base,
+        postCommit: async (...args: Parameters<Remote["postCommit"]>) => {
+          if (count-- <= 0) throw new Error("offline");
+          return base.postCommit(...args);
+        },
+      });
+
+      /** B links 30 pages that differ from A's; the connection goes after the first of several commits. */
+      async function cutOff() {
+        const w = await previewed(files("theirs", 30), files("mine", 30), undefined, dropsAfter(1)(remote()) as ReturnType<typeof remote>, 3000);
+        await expect(w.execute()).rejects.toThrow("offline");
+        expect(await pending()).toEqual([true]);
+        return w;
+      }
+
+      it("B is asked once: Continue also covers what is left after the saved part", async () => {
+        const w = await cutOff();
+        expect(items(await w.sync("B").run())?.length).toBeGreaterThan(0);
+        expect(items(await w.sync("B").continuePending())).toBeUndefined();
+        expect(await pending()).toEqual([false]);
+        // A is still asked about B's replaced pages, as §8 says, and then has B's text.
+        expect(items(await w.sync("A").run())?.length).toBeGreaterThan(0);
+        expect(items(await w.sync("A").continuePending())).toBeUndefined();
+        expect(await tree(w.a.root)).toEqual(await tree(w.b.root));
+        expect(await readFile(join(w.a.root, "p29.md"), "utf8")).toBe("mine 29\n");
+      }, 30_000);
+
+      it("a change made after the question still asks", async () => {
+        const extra = Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`x${index}.md`, `extra ${index}\n`]));
+        const w = await previewed({ ...files("theirs", 30), ...extra }, files("mine", 30), undefined, dropsAfter(1)(remote()) as ReturnType<typeof remote>, 3000);
+        await expect(w.execute()).rejects.toThrow("offline");
+        const asked = items(await w.sync("B").run())!;
+        expect(asked.some((item) => item.startsWith("delete "))).toBe(false);
+        // A deletes pages B hasn't been asked about.
+        for (const name of Object.keys(extra)) await rm(join(w.a.root, name));
+        await w.sync("A").run();
+        await w.sync("A").continuePending();
+        const again = items(await w.sync("B").continuePending());
+        expect(Object.keys(extra).every((name) => again?.some((item) => item.startsWith("delete .trash/") && item.endsWith(`/${name}`)))).toBe(true);
+        expect(await readdir(w.b.root)).toContain("x0.md");
+      }, 30_000);
+    });
 
     it("doesn't ask either side to review the files the person just chose to upload", async () => {
       const files = (text: string) => Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`p${index}.md`, `${text} ${index}\n`]));
