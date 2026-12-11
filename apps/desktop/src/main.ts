@@ -63,7 +63,7 @@ import { closeOpenBinding, runOpenVaultRound } from "./sync/host-start.js";
 import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
 import { createLiveBridge, type LiveBridge } from "./sync/live-bridge.js";
-import { BaseCache } from "@gumply/sync-engine/local-index";
+import { manifestBaseFor } from "./sync/live-map-base.js";
 import { createLiveOutbox } from "./sync/live-outbox.js";
 import { snapshotDifferingJoiner } from "./sync/live-bind-snapshot.js";
 import { LiveDocStore } from "./sync/live-doc.js";
@@ -1110,7 +1110,7 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
       const target = mainWindow.webContents;
       const index = await loadIndex(join(app.getPath("userData"), "sync", binding.bindingId, "index.json")).catch(() => null);
       const row = index?.rows.find((entry) => entry.fileId === fileId || entry.localPath === path || entry.path === path);
-      const baseBytes = row?.base ? await new BaseCache(join(app.getPath("userData"), "sync", binding.bindingId, "base")).get(row.base).catch(() => null) : null;
+      const baseBytes = await manifestBaseFor(join(app.getPath("userData"), "sync", binding.bindingId), row);
       if (!baseBytes) return "unmapped" as const;
       const base = Buffer.from(baseBytes).toString("utf8");
       const result = await target.executeJavaScript(
@@ -1122,7 +1122,7 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
       if (!mainWindow) return null;
       const index = await loadIndex(join(app.getPath("userData"), "sync", binding.bindingId, "index.json")).catch(() => null);
       const row = index?.rows.find((entry) => entry.fileId === fileId || entry.localPath === path || entry.path === path);
-      const baseBytes = row?.base ? await new BaseCache(join(app.getPath("userData"), "sync", binding.bindingId, "base")).get(row.base).catch(() => null) : null;
+      const baseBytes = await manifestBaseFor(join(app.getPath("userData"), "sync", binding.bindingId), row);
       if (!baseBytes) return null;
       const text = Buffer.from(bytes).toString("utf8");
       const result = await mainWindow.webContents.executeJavaScript(
