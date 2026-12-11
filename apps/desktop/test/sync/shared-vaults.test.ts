@@ -1,6 +1,6 @@
 /** #tcue7arx: accepting an invitation makes a new vault and never touches the open one. */
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -316,6 +316,84 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
     expect(await w.host.bindingFor(folder)).toMatchObject({ vaultId: second });
     expect(await names(folder)).toContain("Second.md");
     expect(await names(folder)).not.toContain("Plan.md");
+  });
+
+  describe("linking never finished, and the folder was replaced by a private vault at the same path", () => {
+    /** Delete the new folder, copy the private vault there, and open it as the app does. */
+    const replaceAndOpen = async (w: Awaited<ReturnType<typeof world>>, folder: string) => {
+      await rm(folder, { recursive: true });
+      await cp(w.openVault, folder, { recursive: true });
+      const before = await snapshot(folder);
+      const commits = w.test.commits(w.vaultId);
+      const blobs = w.test.blobRows(w.vaultId);
+      expect(await w.shared.pendingFor(folder)).toBeUndefined();
+      w.app.store = new VaultStore(folder);
+      await w.app.store.init();
+      expect(await w.shared.finish(folder)).toBe(true);
+      // The ordinary round that follows on every open.
+      const binding = await w.host.bindingFor(folder);
+      if (binding) await w.host.run(binding);
+      expect(w.test.commits(w.vaultId)).toEqual(commits);
+      expect(w.test.blobRows(w.vaultId)).toEqual(blobs);
+      expect(await snapshot(folder)).toEqual(before);
+      expect(binding).toBeUndefined();
+      expect(await readFile(join(w.bob.syncDir, "shared-vaults.json"), "utf8")).toBe("[]");
+    };
+
+    it("is not linked and sends nothing", async () => {
+      const w = await world();
+      await replaceAndOpen(w, await acceptUnlinked(w));
+    });
+
+    it("nor when the link had stopped halfway", async () => {
+      const w = await world();
+      const getBlob = w.bob.remote.getBlob!;
+      w.bob.remote.getBlob = async () => { throw new Error("fetch failed"); };
+      await w.accept();
+      w.bob.remote.getBlob = getBlob;
+      const folder = w.app.open;
+      expect(await w.host.bindingFor(folder)).toMatchObject({ vaultId: w.vaultId, pending: true });
+      await replaceAndOpen(w, folder);
+    });
+  });
+
+  it("a link that stopped halfway finishes in the same folder", async () => {
+    const w = await world();
+    const getBlob = w.bob.remote.getBlob!;
+    w.bob.remote.getBlob = async () => { throw new Error("fetch failed"); };
+    await w.accept();
+    w.bob.remote.getBlob = getBlob;
+    expect(await w.shared.finish(w.app.open)).toBe(true);
+    expect(await names(w.app.open)).toContain("Plan.md");
+    expect((await loadBindings(w.bob.syncDir)).bindings).toHaveLength(1);
+  });
+
+  it("notes written offline in the new shared vault still sync", async () => {
+    const w = await world();
+    const folder = await acceptUnlinked(w);
+    await writeFile(join(folder, "For Ada.md"), "written offline\n");
+    expect(await w.shared.finish(folder)).toBe(true);
+    expect(await w.remoteFiles()).toEqual(["For Ada.md", "Plan.md"]);
+  });
+
+  it("a folder that is away for a while (an unplugged drive) keeps its record", async () => {
+    const w = await world();
+    const folder = await acceptUnlinked(w);
+    await rename(folder, `${folder}.away`);
+    expect(await w.shared.finish(folder)).toBe(true);
+    await rename(`${folder}.away`, folder);
+    expect(await w.shared.pendingFor(folder)).toBe(w.vaultId);
+  });
+
+  it("a folder linked to something else meanwhile keeps that link only", async () => {
+    const w = await world();
+    const folder = await acceptUnlinked(w);
+    const other = { localFolder: folder, vaultId: "other-vault", accountId: BOB, bindingId: "other", pending: false };
+    await addBinding(w.bob.syncDir, other);
+    expect(await w.shared.finish(folder)).toBe(true);
+    expect((await loadBindings(w.bob.syncDir)).bindings).toEqual([other]);
+    expect(await names(folder)).toEqual([]);
+    expect(await w.shared.pendingFor(folder)).toBeUndefined();
   });
 
   it("the answer to accepting got lost: the folder stays and links, and the owner's key is trusted", async () => {

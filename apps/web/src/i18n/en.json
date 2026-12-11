@@ -1307,7 +1307,7 @@
         "compare": "Do these words match what {{who}} sees?",
         "wordsMatch": "The words match",
         "accept": "Accept",
-        "newVault": "This opens as a new vault in its own folder. Your other vaults stay as they are.",
+        "newVault": "This opens as a new vault in its own folder. Everyone in the shared vault sees what you put in that folder. Your other vaults stay as they are.",
         "chooseFolder": "Choose folder…",
         "acceptedNotOpened": "Invitation accepted. Open the new vault from the vault rail to download it.",
         "opening": "Opening the shared vault…",

@@ -181,7 +181,7 @@ test('U8-6c: the invitation says where its new vault goes, and Choose folder… 
   await page.goto('/');
   await openSync(page);
   await page.getByTestId(`sync-invite-${INVITE}`).getByRole('button').click();
-  await expect(page.getByTestId('sync-invite-pending')).toContainText('new vault in its own folder');
+  await expect(page.getByTestId('sync-invite-pending')).toContainText('new vault in its own folder. Everyone in the shared vault sees what you put in that folder.');
   await expect(page.getByTestId('sync-invite-folder')).toHaveText('/home/sam/Documents/Gumply/Shared by a@example.test');
   await page.getByTestId('sync-invite-choose-folder').click();
   await expect(page.getByTestId('sync-invite-folder')).toHaveText('/home/sam/Work/Shared by a@example.test');
