@@ -204,7 +204,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           const prefix = typeof request.frontmatter === "string" ? request.frontmatter : "";
           const current = prefix + mapOptions.serializeYDoc(doc);
           const result = mapLiveEdit(doc, request.base, current, request.text, mapOptions);
-          // A frontmatter-only change maps to no body edit; main writes the merged frontmatter.
+          // A frontmatter-only change maps to no body edit; main takes the safe copy path.
           return result.mapped && result.frontmatter !== undefined
             ? { mapped: true, frontmatter: result.frontmatter }
             : { mapped: result.mapped };

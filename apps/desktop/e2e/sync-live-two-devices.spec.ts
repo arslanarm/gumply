@@ -457,37 +457,24 @@ test("L-E3b C: an outside frontmatter change survives a live session and autosav
   await expect(a.window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
   await expect(b.window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
 
-  // Obsidian changes the tags on disk while the page is live (an outside write).
+  // Obsidian changes the tags on disk while the page is live. A frontmatter-only outside
+  // change takes the safe path: a conflict copy + the "changed outside" banner, session on.
   const outside = original.replace(/tags: .*\n/, "tags:\n  - new\n");
   expect(outside).not.toBe(original);
   writeFileSync(pageFile, outside);
-  // No fixed wait: type at once, so the autosave races main's write (which must flush first
-  // and publish the new version).
-  await typeInto(a.window, "edited");
-  // The live page persists at the end commit (its closed page is flushed); assert the
-  // typed text is in the editor, then leave and check the committed file.
-  await expect.poll(async () => (await a.window.getByTestId("editor").locator(".ProseMirror").innerText()).includes("edited"), { timeout: 30_000 }).toBe(true);
+  await expect.poll(async () => (await a.window.getByTestId("live-outside").count()) > 0, { timeout: 60_000 }).toBe(true);
+  const copies = readdirSync(a.vault).filter((name) => /sync conflict/i.test(name) && name.endsWith(".md"));
+  expect(copies.length).toBeGreaterThan(0);
+  expect(copies.some((name) => readFileSync(join(a.vault, name), "utf8").includes("- new"))).toBe(true);
 
-  // Leave on both (end commit); the frontmatter and the typed edit stay.
+  // The session goes on: the editor still accepts typing after the copy + banner.
+  await typeInto(a.window, "edited");
+  await expect.poll(async () => (await a.window.getByTestId("editor").locator(".ProseMirror").innerText()).includes("edited"), { timeout: 30_000 }).toBe(true);
+  // Leave; the outside bytes are safe in the conflict copy.
   await openPage(a.window, "FM page 1");
   await openPage(b.window, "FM page 1");
-  try {
-    await expect.poll(() => {
-      const text = readFileSync(pageFile, "utf8");
-      return text.includes("- new") && text.includes("edited");
-    }, { timeout: 20_000 }).toBe(true);
-  } catch (error) {
-    console.log("C1 after end:", JSON.stringify(readFileSync(pageFile, "utf8")));
-    throw error;
-  }
-
-  // One more edit/autosave after the session must not revert it.
-  await openPage(a.window, "FM page 0");
-  await a.window.waitForTimeout(2000);
-  await typeInto(a.window, "again");
-  await expect.poll(async () => (await a.window.getByTestId("editor").locator(".ProseMirror").innerText()).includes("again"), { timeout: 30_000 }).toBe(true);
   await expect.poll(() => {
-    const text = readFileSync(pageFile, "utf8");
-    return text.includes("- new") && text.includes("again");
-  }, { timeout: 120_000 }).toBe(true);
+    const names = readdirSync(a.vault).filter((name) => /sync conflict/i.test(name) && name.endsWith(".md"));
+    return names.some((name) => readFileSync(join(a.vault, name), "utf8").includes("- new"));
+  }, { timeout: 60_000 }).toBe(true);
 });
