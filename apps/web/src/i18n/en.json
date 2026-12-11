@@ -2570,6 +2570,8 @@
   "syncLink": {
     "newTitle": "Add this device",
     "existingTitle": "Approve a new device",
+    "startOnNew": "On the new device, open Gumply, sign in to sync with the same account and choose “{{button}}”.",
+    "waitingForNew": "Waiting for the new device… Its request will appear here.",
     "waiting": "Waiting for your other device…",
     "newCode": "Open Gumply on a device you already use and choose Settings → Devices → Approve a new device. Then type this code there: {{code}}",
     "incoming": "A new device wants your keys: {{name}}, requested at {{time}}. Only continue if you are holding that device right now.",

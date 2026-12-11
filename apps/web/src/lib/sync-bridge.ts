@@ -41,6 +41,8 @@ export interface SyncState {
   /** Six display digits or a link failure code; never secrets. */
   code?: string;
   failure?: string;
+  /** When the new device's link request arrived (ISO). */
+  requestedAt?: string;
 }
 
 export interface SyncRecovery {

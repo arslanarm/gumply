@@ -70,12 +70,15 @@ export function createLinkHandlers(options: {
   };
 
   const approveOnce = async (request: LinkIncoming): Promise<LinkResult> => {
-    const keys = await ports.keys.get();
-    if (!keys.deviceId || !keys.accountPrivateKeyPkcs8 || !keys.established) {
+    // Nothing to approve with, or the request is gone (expired, the new device quit): say so, don't leave the prompt up.
+    const refused = (): LinkResult => {
+      onState({ phase: "failed", failure: "request_failed", deviceName: request.deviceName });
       return { ok: false, failure: "request_failed" };
-    }
-    const view = await ports.api.getLink(request.rid);
-    if (!view.newDeviceId) return { ok: false, failure: "request_failed" };
+    };
+    const keys = await ports.keys.get().catch(() => null);
+    if (!keys?.deviceId || !keys.accountPrivateKeyPkcs8 || !keys.established) return refused();
+    const view = await ports.api.getLink(request.rid).catch(() => null);
+    if (!view?.newDeviceId) return refused();
     return runExistingDeviceLink({
       transport: transport(ports),
       rid: request.rid,
@@ -152,7 +155,7 @@ export function createLinkHandlers(options: {
         // Keep the caller's placeholder if the request vanished.
       }
       incoming = { ...request, deviceName };
-      onState({ phase: "commit", deviceName });
+      onState({ phase: "commit", deviceName, requestedAt: request.requestedAt });
       return true;
     },
 
