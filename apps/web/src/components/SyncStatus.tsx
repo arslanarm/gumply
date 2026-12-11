@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { syncBridge, syncCommand, type SyncEvent } from "../lib/sync-bridge.js";
 import { statusLabel, type VaultStatus } from "../lib/sync-status-flow.js";
-import { applyAccountSnapshot, applyBrakeSnapshot, applySyncStatusEvent } from "../lib/sync-status-event.js";
+import { applyAccountSnapshot, applyBrakeSnapshot, applySyncStatusEvent, type SyncStatusView } from "../lib/sync-status-event.js";
 import { useT } from "../i18n/index.js";
 import { workerTransportEnabled } from "../api/worker-transport.js";
 
@@ -12,22 +12,25 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
   const [available, setAvailable] = useState(false);
   /** Browser: the bound vault (absent for a local-only or turned-off vault). */
   const [browserVaultId, setBrowserVaultId] = useState<string | null>(null);
-  const view = useRef<{ status: VaultStatus | null; browserVaultId: string | null }>({ status: null, browserVaultId: null });
+  const [phase, setPhase] = useState<string | undefined>(undefined);
+  const view = useRef<SyncStatusView>({ status: null, browserVaultId: null });
   const apply = (next: unknown) => {
     view.current = applySyncStatusEvent(view.current, workerTransportEnabled(), next);
     setStatus(view.current.status);
     setBrowserVaultId(view.current.browserVaultId);
+    setPhase(view.current.phase);
   };
 
   useEffect(() => {
     const bridge = syncBridge();
     if (!bridge) return;
-    void syncCommand<{ phase?: string; accountId?: string; vaultId?: string; state?: VaultStatus["state"] }>("sync.state").then((account) => {
+    void syncCommand<{ phase?: string; accountId?: string; vaultId?: string; state?: VaultStatus["state"]; sharedNotConnected?: boolean }>("sync.state").then((account) => {
       if (account?.phase === "signed-out" || !account?.accountId) return;
       setAvailable(true);
       view.current = applyAccountSnapshot(view.current, workerTransportEnabled(), account);
       setBrowserVaultId(view.current.browserVaultId);
       setStatus(view.current.status);
+      setPhase(view.current.phase);
     }, () => undefined);
     void syncCommand<{ state?: string; vaultId?: string; lastSyncedAt?: string }>("sync.brake.review").then(
       (current) => {
@@ -50,9 +53,9 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
   const browser = workerTransportEnabled();
   if (browser && !browserVaultId) return null;
   const label =
-    browser && status?.state === "idle"
+    browser && status?.state === "idle" && phase !== "renew"
       ? t("settings.sync.status.syncedWhileOpen")
-      : statusLabel(status, t);
+      : statusLabel(status && { ...status, phase }, t);
   return (
     <button type="button" className="sync-status" data-testid="sync-status" onClick={onOpen}>
       {label}

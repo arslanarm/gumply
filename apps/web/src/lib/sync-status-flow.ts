@@ -1,13 +1,19 @@
 /** U4/U5/U7: status labels, too-large line, recent came-back notes. */
-export interface VaultStatus { state?: string; error?: string; lastSyncedAt?: string; tooLarge?: string[]; notes?: Array<{ kind: string; fileId: string; path: string; device: string }> }
+/** The `error` of a folder that was made for a shared vault but could not be connected to it. */
+export const SHARED_NOT_CONNECTED = "shared_not_connected";
+
+export interface VaultStatus { /** The account's phase: a linked vault can't sync while it is signed out. */ phase?: string; state?: string; error?: string; lastSyncedAt?: string; tooLarge?: string[]; notes?: Array<{ kind: string; fileId: string; path: string; device: string }> }
 
 export function statusLabel(status: VaultStatus | null, t: (key: any, args?: Record<string, string | number>) => string): string {
   const state = status?.state;
   if (!state || state === "off") return t("settings.sync.status.off");
+  if (state === "removed" || state === "left") return t("settings.sync.status.noAccess");
+  if (state === "error" && status?.error === "device_removed") return t("settings.sync.status.deviceRemoved");
+  if (state === "error" && status?.error === SHARED_NOT_CONNECTED) return t("settings.sync.status.notConnected");
+  if (status?.phase === "renew" || status?.phase === "signed-out" || (state === "error" && status?.error === "signed_out")) return t("settings.sync.status.signInAgain");
   if (state === "syncing" || state === "pending") return t("settings.sync.status.syncing");
   if (state === "offline") return t("settings.sync.status.offline");
   if (state === "paused") return t("settings.sync.status.paused");
-  if (state === "error" && status?.error === "device_removed") return t("settings.sync.status.deviceRemoved");
   if (state === "brake" || state === "error") return t("settings.sync.status.attention");
   return status?.lastSyncedAt ? t("settings.sync.status.syncedAt", { time: new Date(status.lastSyncedAt).toLocaleTimeString() }) : t("settings.sync.status.synced");
 }

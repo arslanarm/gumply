@@ -10,6 +10,7 @@ import { useT } from "../i18n/index.js";
 import { syncBridge, syncCommand, type SyncInvite, type SyncMember, type SyncMemberCode } from "../lib/sync-bridge.js";
 import { canAccept, canInvite, codeText, memberLabel, roleLabelKey, shareErrorKey } from "../lib/sync-share-flow.js";
 import { vaultIdAfter } from "../lib/sync-invite-toasts.js";
+import { memberRowText } from "./sync-member-row.js";
 
 /** Trust nothing from the bridge: a missing command or null result is empty. */
 function asInvites(value: unknown): SyncInvite[] {
@@ -382,6 +383,7 @@ export function SyncShare({ vaultId: givenVaultId, accountId, focusInviteId }: {
             {members.map((member) => (
               <div key={member.accountId} className="sync-member-row" data-testid={`sync-member-${member.accountId}`}>
                 <span>{memberLabel(member)}{member.state === "pending" ? ` · ${t("settings.sync.share.pending")}` : ""}</span>
+                <span className="sync-member-sep" aria-hidden="true"> · </span>
                 <span className="sync-device-tag">{t(roleLabelKey(member.role))}</span>
                 {isOwner && member.role !== "owner" && member.state === "pending" && member.inviteId ? (
                   <button type="button" className="button-secondary" data-testid={`sync-member-revoke-${member.accountId}`} disabled={busy} onClick={() => void revoke(member)}>

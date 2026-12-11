@@ -2,6 +2,12 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## Unreleased
+
+**Fixed**
+- **The Sync status says what is true for this vault.** It used to say "Synced" when you had lost access to a shared vault or had to sign in again. A vault that already syncs no longer offers "Sync this vault" while your sign-in needs renewing, and you can link a shared vault again after losing and regaining access.
+- If the folder of a shared vault you accepted can't be connected, Gumply now says so.
+
 ## 1.1.0-rc.6: live editing, and shared vaults always open as a new vault (2026-12-11)
 
 The sixth test version of Gumply 1.1.

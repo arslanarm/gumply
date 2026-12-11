@@ -12,6 +12,16 @@ describe("U-7 status label", () => {
     expect(statusLabel({ state: "error", error: "device_removed" }, t)).toBe("settings.sync.status.deviceRemoved");
     expect(statusLabel({ state: "idle", lastSyncedAt: "2026-12-08T10:00:00Z" }, t)).toContain("settings.sync.status.syncedAt");
   });
+
+  it("never says synced when access is gone or sign-in is needed", () => {
+    for (const phase of [undefined, "ready", "renew"]) {
+      for (const state of ["removed", "left"]) expect(statusLabel({ state, phase }, t)).toBe("settings.sync.status.noAccess");
+    }
+    for (const state of ["idle", "offline", "syncing"]) expect(statusLabel({ state, phase: "renew", lastSyncedAt: "2026-12-08T10:00:00Z" }, t)).toBe("settings.sync.status.signInAgain");
+    expect(statusLabel({ state: "error", error: "signed_out", phase: "ready" }, t)).toBe("settings.sync.status.signInAgain");
+    expect(statusLabel({ state: "off", phase: "renew" }, t)).toBe("settings.sync.status.off");
+    expect(statusLabel({ state: "error", error: "shared_not_connected" }, t)).toBe("settings.sync.status.notConnected");
+  });
 });
 
 describe("U-5 too-large line", () => {
