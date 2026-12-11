@@ -1184,6 +1184,9 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
     log: (code) => logLine(code),
     prepare: async () => {
       await host.run(binding);
+      // #4qkzg8zp e2e seam: a join as slow as under load, so typing lands while the page waits.
+      const slow = (globalThis as { __gumplyLiveJoinDelayMs?: number }).__gumplyLiveJoinDelayMs;
+      if (process.env.GUMPLY_SYNC_DEV === "1" && typeof slow === "number" && slow > 0) await new Promise((done) => setTimeout(done, slow));
     },
     // The idle and L-W2 last-close ends run after the renderer flushes its autosave, so the
     // commit sees the typed text (window.__gumplyFlush waits for the pending PUTs).

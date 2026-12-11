@@ -1001,31 +1001,44 @@ test("#4qkzg8zp: what is typed right after opening a live page is kept", async (
   await openLive(b.window, "Quick 0");
   await typeInto(b.window, " fromB");
   await expect(editor(b.window)).toContainText("Second line. fromB");
-  // Keys pressed before this open's room state was in.
+  // Keys typed into the page before this open's room state was in.
   await a.window.evaluate(() => {
     const seen = window as unknown as { __keysBefore: number[]; __keys: number };
     seen.__keysBefore = [];
     seen.__keys = 0;
-    document.addEventListener("keydown", () => { seen.__keys += 1; }, true);
+    document.addEventListener("keydown", (event) => {
+      if ((event.target as Element | null)?.closest?.(".ProseMirror")) seen.__keys += 1;
+    }, true);
     window.addEventListener("gumply:live-page-state", (event) => {
       const detail = (event as CustomEvent<{ pageId: string; active: boolean }>).detail;
       if (detail.pageId === "Quick 0" && detail.active) seen.__keysBefore.push(seen.__keys);
     });
   });
-  let expected = "Second line. fromB";
+  // Under load a join takes seconds; here it can beat the first key. Make it as slow as there.
+  await a.app.evaluate(() => { (globalThis as { __gumplyLiveJoinDelayMs?: number }).__gumplyLiveJoinDelayMs = 3_000; });
+  // A types at the end of the first line. B's " fromB" is in the room as updates after its first
+  // text: typed at the same spot, the two would land in either order.
+  let expected = "First line.";
   for (const word of [" one", " two", " three"]) {
     await a.window.evaluate(() => { (window as unknown as { __keys: number }).__keys = 0; });
-    // No wait for the room: click and type as soon as the page shows.
-    await openPage(a.window, "Quick 0");
-    await typeInto(a.window, word);
+    // No wait for the room, nor for the page to be editable: click and type as soon as its text shows.
+    await dismissDialogs(a.window);
+    await a.window.getByText("Quick 0", { exact: false }).first().click();
+    await expect(editor(a.window)).toContainText("First line.");
+    await editor(a.window).click();
+    await a.window.keyboard.press("Control+Home");
+    await a.window.keyboard.press("End");
+    await a.window.keyboard.type(word, { delay: 10 });
     expected += word;
-    await expect(editor(a.window)).toContainText(expected, { timeout: 30_000 });
-    await expect(editor(b.window)).toContainText(expected, { timeout: 30_000 });
+    for (const window of [a.window, b.window]) {
+      await expect(editor(window)).toContainText(expected, { timeout: 30_000 });
+      await expect(editor(window)).toContainText("Second line. fromB");
+    }
     await openPage(a.window, "Quick 1");
   }
-  // At least one open was typed into while it waited, or this test proves nothing.
+  // Every open was typed into while it waited, or this test proves nothing.
   const before = await a.window.evaluate(() => (window as unknown as { __keysBefore: number[] }).__keysBefore);
   expect(before.length).toBe(3);
-  expect(before.some((keys) => keys > 0), `keys pressed before each room came: ${before.join(", ")}`).toBe(true);
+  expect(before.every((keys) => keys > 0), `keys typed before each room came: ${before.join(", ")}`).toBe(true);
   expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
 });
