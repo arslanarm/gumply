@@ -64,7 +64,7 @@ import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
 import { createLiveBridge, type LiveBridge } from "./sync/live-bridge.js";
 import { manifestBaseFor } from "./sync/live-map-base.js";
-import { applyMappedFrontmatter } from "./sync/live-frontmatter.js";
+import { applyOutsideFrontmatter } from "./sync/live-frontmatter.js";
 import { createLiveOutbox } from "./sync/live-outbox.js";
 import { snapshotDifferingJoiner } from "./sync/live-bind-snapshot.js";
 import { LiveDocStore } from "./sync/live-doc.js";
@@ -890,7 +890,7 @@ let liveBridge: LiveBridge | null = null;
 let liveOutsideWatchOff: Array<() => void> = [];
 const liveOpenPaths = new Set<string>();
 const livePendingFrontmatter = new Map<string, unknown>();
-const liveInternalWrites = new Set<string>();
+const liveInternalWrites = new Map<string, string>();
 let publishLive: ((event: SyncEvent) => void) | null = null;
 /** Safety switch (§15.2.7/§15.7 item 14): off in packaged builds until L-E2E passes. */
 const liveEditingEnabled = !app.isPackaged || process.env.GUMPLY_LIVE_EDITING === "1";
@@ -1069,8 +1069,17 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
   };
   liveOutsideWatchOff.push(store.onExternalActivity((changed) => {
     const rel = relative(resolve(binding.localFolder), resolve(changed));
-    if (!rel || rel.startsWith("..") || !liveOpenPaths.has(rel) || liveInternalWrites.has(rel)) return;
-    void readFile(changed).then((bytes) => liveBridge?.outsideWrite(rel, new Uint8Array(bytes)), () => undefined);
+    if (!rel || rel.startsWith("..") || !liveOpenPaths.has(rel)) return;
+    void readFile(changed).then((bytes) => {
+      const text = Buffer.from(bytes).toString("utf8");
+      // Ignore only the exact bytes this app just wrote; a real outside write still maps.
+      if (liveInternalWrites.get(rel) === text) {
+        liveInternalWrites.delete(rel);
+        return;
+      }
+      liveInternalWrites.delete(rel);
+      liveBridge?.outsideWrite(rel, new Uint8Array(bytes));
+    }, () => undefined);
   }));
   liveBridge = createLiveBridge({
     socket,
@@ -1098,9 +1107,10 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
     flush: flushRenderers,
     commit: async () => {
       for (const [path, frontmatter] of livePendingFrontmatter) {
-        liveInternalWrites.add(path);
-        await applyMappedFrontmatter(join(binding.localFolder, path), { mapped: true, frontmatter }).catch(() => undefined);
-        setTimeout(() => liveInternalWrites.delete(path), 500);
+        const absolute = join(binding.localFolder, path);
+        await applyOutsideFrontmatter(store, absolute, { mapped: true, frontmatter }).catch(() => false);
+        const text = await readFile(absolute, "utf8").catch(() => null);
+        if (text !== null) liveInternalWrites.set(path, text);
       }
       await host.run(binding);
       livePendingFrontmatter.clear();
@@ -1147,9 +1157,12 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
       if (result && result.mapped === true) {
         if (result.frontmatter !== undefined) {
           livePendingFrontmatter.set(path, result.frontmatter);
-          liveInternalWrites.add(path);
-          await applyMappedFrontmatter(join(binding.localFolder, path), result as { mapped: boolean; frontmatter?: unknown }).catch(() => undefined);
-          setTimeout(() => liveInternalWrites.delete(path), 500);
+          const absolute = join(binding.localFolder, path);
+          const applied = await applyOutsideFrontmatter(store, absolute, result as { mapped: boolean; frontmatter?: unknown }).catch(() => false);
+          if (applied) {
+            const text = await readFile(absolute, "utf8").catch(() => null);
+            if (text !== null) liveInternalWrites.set(path, text);
+          }
         }
         return null;
       }

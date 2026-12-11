@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parseFrontmatter } from "@gumply/core";
-import { applyMappedFrontmatter, writeMergedFrontmatter } from "../../src/sync/live-frontmatter.js";
+import { mkdir } from "node:fs/promises";
+import { VaultStore } from "../../../server/src/vault-store.js";
+import { applyMappedFrontmatter, applyOutsideFrontmatter, writeMergedFrontmatter } from "../../src/sync/live-frontmatter.js";
 
 let dir: string;
 beforeAll(async () => { dir = await mkdtemp(join(tmpdir(), "gumply-live-fm-")); });
@@ -33,7 +35,32 @@ describe("L-E3b merged frontmatter (Should 1)", () => {
   });
 });
 
-describe("L-E3b frontmatter survives autosave and the end commit (Must C)", () => {
+describe("L-E3b frontmatter survives autosave and the end commit (Must C, real store)", () => {
+  it("main's write updates the store, so autosaves before and after the session keep it", async () => {
+    const root = join(dir, "vault-real");
+    await mkdir(root, { recursive: true });
+    const file = join(root, "Plan.md");
+    await writeFile(file, "---\ntitle: Plan\ntags:\n  - old\n---\n\nBody\n");
+    const store = new VaultStore(root);
+    await store.init();
+    const meta = store.list().find((page) => page.title === "Plan") ?? store.list()[0];
+    expect(meta).toBeDefined();
+    // Obsidian changes the tags on disk; the live map returns the merged frontmatter.
+    await writeFile(file, "---\ntitle: Plan\ntags:\n  - new\n---\n\nBody\n");
+    await applyOutsideFrontmatter(store, file, { mapped: true, frontmatter: { title: "Plan", tags: ["new"] } });
+    // Autosave during the session goes through the store and must keep the new tags.
+    await store.update(meta!.id, { content: "Body edited\n" });
+    expect(await readFile(file, "utf8")).toContain("- new");
+    expect(await readFile(file, "utf8")).toContain("Body edited");
+    // One more edit/autosave after the session must not revert it either.
+    await store.update(meta!.id, { content: "Body again\n" });
+    const text = await readFile(file, "utf8");
+    expect(text).toContain("- new");
+    expect(text).not.toContain("- old");
+    expect(text).toContain("Body again");
+    expect((await store.get(meta!.id)).title).toBe("Plan");
+  });
+
   it("a mapped outside frontmatter change is kept through an autosave and the end commit", async () => {
     const file = join(dir, "Plan.md");
     // Outside write: Obsidian changed the tags; the live session maps it.
