@@ -1942,6 +1942,48 @@ describe("H2: read-only members", () => {
       });
     }
 
+    for (const what of ["deleted", "filled"]) {
+      it(`a shared empty folder they ${what} as a reader stays for everyone`, async () => {
+        const a = await device("A", { "Plan.md": "one\n" });
+        const b = await device("B", { "Plan.md": "one\n" }, undefined, { role: "read" });
+        await mkdir(join(a.root, "Ideas"));
+        await a.sync.run();
+        await b.sync.run();
+        expect(await readdir(b.root)).toContain("Ideas");
+        // No round as a reader sees it: the first one is an editor's.
+        if (what === "deleted") await rm(join(b.root, "Ideas"), { recursive: true });
+        else await writeFile(join(b.root, "Ideas", "Secret.md"), "SECRET\n");
+        const commits = server!.commits(vaultId).length;
+        const editor = b.restart({ role: "edit" });
+        for (let round = 0; round < 3; round += 1) await editor.run();
+        expect(server!.commits(vaultId)).toHaveLength(commits);
+        await a.sync.run();
+        expect(await readdir(a.root)).toContain("Ideas");
+        expect(await readdir(b.root)).toContain("Ideas");
+      });
+    }
+
+    for (const [file, theirs] of [
+      ["graph.json", '{"zoom":3}'],
+      ["vault.json", '{"v":1,"name":"Theirs","renamedAt":"2026-12-01T00:00:00.000Z"}'],
+    ] as const) {
+      it(`takes the other person's .gumply/${file} over a held one, and keeps ours in conflicts`, async () => {
+        const ours = file === "graph.json" ? '{"zoom":2}' : '{"v":1,"name":"Ours","renamedAt":"2026-12-05T00:00:00.000Z"}';
+        const path = join(".gumply", file);
+        const { a, b, editor, answer } = await promoted(async (root) => { await writeFile(join(root, path), ours); await diary(root); }, { "Plan.md": "one\n", [path]: '{"v":1,"name":"Old"}' });
+        await answer(false);
+        await writeFile(join(a.root, path), theirs);
+        await a.sync.run();
+        const commits = server!.commits(vaultId).length;
+        for (let round = 0; round < 2; round += 1) await editor.run();
+        expect(server!.commits(vaultId)).toHaveLength(commits);
+        expect(await readFile(join(b.root, path), "utf8")).toBe(theirs);
+        expect((await readdir(join(b.root, ".gumply"))).filter((name) => name.includes("conflict"))).toEqual(["conflicts"]);
+        const kept = await readdir(join(b.root, ".gumply", "conflicts"));
+        expect(await Promise.all(kept.map((name) => readFile(join(b.root, ".gumply", "conflicts", name), "utf8")))).toEqual([ours]);
+      });
+    }
+
     it("a kept rename renamed again asks again", async () => {
       const { b, editor, answer } = await promoted((root) => rename(join(root, "Plan.md"), join(root, "Mine.md")));
       await answer(false);
