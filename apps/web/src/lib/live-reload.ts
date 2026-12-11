@@ -3,5 +3,5 @@
  * refresh must not reload it under the session. When the session ends this is true again.
  */
 export function pageReloadAllowed(pageId: string, isLive: (id: string) => boolean): boolean {
-  return true; /* mutation */
+  return !isLive(pageId);
 }
