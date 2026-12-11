@@ -423,7 +423,7 @@ export function SyncDialog({
                 ) : null}
               </section>
             ) : null}
-            {!boundVaultId ? <SyncVaultSetup focusVaultId={focusVaultId} /> : null}
+            {!boundVaultId || focusVaultId ? <SyncVaultSetup focusVaultId={focusVaultId} /> : null}
             <SyncShare vaultId={state.vaultId} accountId={state.accountId} focusInviteId={focusInviteId} onAccepted={(vaultId) => setFocusVaultId(vaultId)} />
             <section className="mcp-section">
               <div className="sync-devices-head">
