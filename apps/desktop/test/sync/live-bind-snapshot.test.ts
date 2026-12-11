@@ -63,3 +63,40 @@ describe("L-W1: snapshot a differing joiner before binding", () => {
     expect(missing).toBeNull();
   });
 });
+
+describe("L-E3b: the joiner's History and copy through the real store", () => {
+  it("a differing joiner writes a real History before-sync version and copy", async () => {
+    const { mkdtemp, mkdir, readFile, readdir, rm, writeFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { VaultStore } = await import("../../../server/src/vault-store.js");
+    const { historyDir, readHistory } = await import("../../../server/src/history.js");
+    const root = await mkdtemp(join(tmpdir(), "gumply-e3b-history-"));
+    try {
+      await mkdir(join(root, "vault"), { recursive: true });
+      await writeFile(join(root, "vault", "Page.md"), "Local different bytes\n");
+      const store = new VaultStore(join(root, "vault"));
+      await store.init();
+      const copyPath = await snapshotDifferingJoiner({
+        bindingDir: join(root, "binding"),
+        root: join(root, "vault"),
+        path: "Page.md",
+        fileId: "f1",
+        deviceName: "Laptop",
+        now: () => new Date("2026-12-10T17:00:00Z"),
+        loadIndexFile: async () => ({ rows: [{ fileId: "f1", localPath: "Page.md", path: "Page.md", kind: "page", scanHash: "local", base: "manifest" }] }),
+        readBytes: async (absolute) => new Uint8Array(await readFile(absolute)),
+        listTaken: async (folder) => readdir(folder ? join(root, "vault", folder) : join(root, "vault")),
+        writeHistory: (bytes) => store.syncWrite({ path: "Page.md", bytes, kind: "page", history: "sync-before", client: "Laptop" }),
+        writeCopy: (path, bytes) => store.syncWriteConflictCopy(path, bytes),
+        log: () => undefined,
+      });
+      expect(copyPath).not.toBeNull();
+      expect(new TextDecoder().decode(new Uint8Array(await readFile(join(root, "vault", copyPath!))))).toBe("Local different bytes\n");
+      const versions = await readHistory(historyDir(join(root, "vault"), "Page"));
+      expect(versions.entries.some((entry) => entry.source === "sync" && entry.reason === "before-sync")).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 20000);
+});
