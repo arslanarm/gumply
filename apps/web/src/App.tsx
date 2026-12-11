@@ -111,6 +111,7 @@ import { openInNewWindow, setDesktopApp } from "./lib/desktop-app.js";
 import { focusMainRegion, isFocusReturnTarget } from "./lib/focus-fallback.js";
 import { HistoryDialog } from "./components/HistoryDialog.js";
 import { rememberedLivePageState } from "./editor/live/live-presence-core.js";
+import { pageReloadAllowed } from "./lib/live-reload.js";
 import { ConflictBanner, ConflictCopyBanner } from "./components/ConflictBanner.js";
 import { ConflictCompareDialog, type CompareTarget } from "./components/ConflictCompareDialog.js";
 import { ConflictsView, fileNameOf } from "./components/ConflictsView.js";
@@ -1161,7 +1162,7 @@ export function App() {
     if (!currentId) return;
     // A live page's outside changes go only through the live map (main); the ordinary
     // disk refresh must not reload it under the session.
-    if (rememberedLivePageState(currentId).active) return;
+    if (!pageReloadAllowed(currentId, (id) => rememberedLivePageState(id).active)) return;
     const meta = list.find((item) => item.id === currentId);
     const loaded = pageRef.current;
 
