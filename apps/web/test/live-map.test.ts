@@ -349,13 +349,14 @@ describe("#4mftbax5: what a joiner's file has that the room doesn't", () => {
     return { doc, history };
   }
   /** Joins a room with a file; gives the answer and the room's text after it. */
-  function join(texts: string[], file: string, more: { base?: string; current?: boolean; noHistory?: boolean } = {}): [string, string] {
+  function join(texts: string[], file: string, more: { base?: string; synced?: string | null; noHistory?: boolean } = {}): [string, string] {
     const { doc, history } = room(...texts);
     const { opts, destroy } = options();
     try {
       const result = mapJoin(doc, {
         text: file,
-        current: more.current ?? true,
+        // A synced version is a whole file, with its properties.
+        ...(more.synced === null ? {} : { synced: more.synced ?? `---\nt: 1\n---\n\n${texts[0]!}` }),
         ...(more.noHistory ? {} : { history }),
         ...(more.base !== undefined ? { base: more.base } : {}),
       }, opts);
@@ -394,7 +395,7 @@ describe("#4mftbax5: what a joiner's file has that the room doesn't", () => {
     const texts = ["One.\n\nTwo.", "One.\n\nTwo, typed.", "One.\n\nTwo, typed more."];
     expect(join(texts, "One, outside.\n\nTwo, typed.", { base: "One.\n\nTwo, typed." })).toEqual(["merged", "One, outside.\n\nTwo, typed more."]);
     // The room no longer gives its first text: that version is enough.
-    expect(join(texts, "One, outside.\n\nTwo, typed.", { base: "One.\n\nTwo, typed.", noHistory: true, current: false })).toEqual(["merged", "One, outside.\n\nTwo, typed more."]);
+    expect(join(texts, "One, outside.\n\nTwo, typed.", { base: "One.\n\nTwo, typed.", noHistory: true, synced: null })).toEqual(["merged", "One, outside.\n\nTwo, typed more."]);
     expect(join(texts, "One.\n\nTwo, typed.", { base: "One.\n\nTwo, typed.", noHistory: true })).toEqual(["same", "One.\n\nTwo, typed more."]);
   });
 
@@ -402,9 +403,21 @@ describe("#4mftbax5: what a joiner's file has that the room doesn't", () => {
     const texts = ["One.\n\nTwo.", "One.\n\nTwo, typed."];
     expect(join(texts, "One, outside.\n\nTwo.", { noHistory: true })).toEqual(["differs", "One.\n\nTwo, typed."]);
     // Merging an older file would take back what the room started with.
-    expect(join(texts, "One.", { current: false })).toEqual(["differs", "One.\n\nTwo, typed."]);
-    expect(join(texts, "Older.\n\nTwo.", { current: false })).toEqual(["differs", "One.\n\nTwo, typed."]);
-    expect(join(texts, "One.\n\nTwo, typed.", { noHistory: true, current: false })).toEqual(["same", "One.\n\nTwo, typed."]);
+    expect(join(texts, "One.", { synced: "One." })).toEqual(["differs", "One.\n\nTwo, typed."]);
+    expect(join(texts, "Older.\n\nTwo.", { synced: "Older.\n\nTwo." })).toEqual(["differs", "One.\n\nTwo, typed."]);
+    expect(join(texts, "One, outside.\n\nTwo.", { synced: null })).toEqual(["differs", "One.\n\nTwo, typed."]);
+    expect(join(texts, "One.\n\nTwo, typed.", { noHistory: true, synced: null })).toEqual(["same", "One.\n\nTwo, typed."]);
+  });
+
+  it("isn't merged when the room started from a text newer than the file (review Must)", () => {
+    // The starting device hadn't synced its edit; this file is the older synced version.
+    expect(join(["One.\n\nTwo, edited by B."], "One.\n\nTwo.", { synced: "One.\n\nTwo." })).toEqual(["differs", "One.\n\nTwo, edited by B."]);
+    expect(join(["One.\n\nTwo, edited by B."], "One, A.\n\nTwo.", { synced: "One.\n\nTwo." })).toEqual(["differs", "One.\n\nTwo, edited by B."]);
+    expect(join(["One.\n\nTwo, edited by B.", "One.\n\nTwo, edited by B. More."], "One.\n\nTwo.", { synced: "One.\n\nTwo." })).toEqual(["differs", "One.\n\nTwo, edited by B. More."]);
+    // Nor when this device's own change is synced already (the room can't tell which is newer).
+    expect(join(["One.\n\nTwo.", "One.\n\nTwo, typed."], "One, outside.\n\nTwo.", { synced: "One, outside.\n\nTwo." })).toEqual(["differs", "One.\n\nTwo, typed."]);
+    // Its synced version is the room's start in other spelling or properties: still merged.
+    expect(join(["One.\n\nTwo.", "One.\n\nTwo, typed."], "One, outside.\n\nTwo.", { synced: "---\ntags:\n  - a\n---\n\nOne.\n\nTwo.\n" })).toEqual(["merged", "One, outside.\n\nTwo, typed."]);
   });
 
   it("a text that starts with --- is text, not properties", () => {

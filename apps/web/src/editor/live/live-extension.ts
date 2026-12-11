@@ -191,7 +191,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       const yText = (target: Y.Doc) => mapOptions ? mapOptions.serializeYDoc(target) : "";
       type LiveMapFn = (request: unknown) => Promise<{ mapped: boolean; gone?: boolean }>;
       const liveMaps = ((window as unknown as { __gumplyLiveMaps?: Map<string, Set<LiveMapFn>> }).__gumplyLiveMaps ??= new Map());
-      const liveMap = async (request: { mode: "join" | "outside" | "copied"; pageId?: string; serverState?: string; base?: string; text?: string; frontmatter?: string; version?: string | null; history?: string[]; current?: boolean }) => {
+      const liveMap = async (request: { mode: "join" | "outside" | "copied"; pageId?: string; serverState?: string; base?: string; text?: string; frontmatter?: string; version?: string | null; history?: string[]; synced?: string }) => {
         // Main keys map requests by the vault-relative path (the same key as sync.live.*).
         if (request.pageId !== options.path) return { mapped: false };
         if (request.mode === "copied") {
@@ -208,7 +208,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             text: request.text,
             ...(typeof request.base === "string" ? { base: request.base } : {}),
             ...(request.history ? { history: request.history.map(base64Bytes) } : {}),
-            current: request.current === true,
+            ...(typeof request.synced === "string" ? { synced: request.synced } : {}),
           }, mapOptions);
           if (result === "merged") pendingMapped = Y.encodeStateAsUpdate(server);
           server.destroy();

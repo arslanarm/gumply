@@ -601,6 +601,15 @@ async function changeWhileAway(a: { userData: string }, file: string, path: stri
   return outside;
 }
 
+/** Pauses or resumes this device's sync, as Stop and Resume in the many-changes review do. */
+async function setSync(window: Page, on: boolean): Promise<void> {
+  await window.evaluate(async (on) => {
+    const bridge = (window as unknown as { gumplySync: { command(name: string): Promise<{ ok: boolean; error?: string }> } }).gumplySync;
+    const response = await bridge.command(on ? "sync.resume" : "sync.brake.stop");
+    if (!response.ok) throw new Error(response.error ?? "sync command failed");
+  }, on);
+}
+
 /** Every version in a page's History. */
 async function historyOf(window: Page, pageId: string): Promise<string[]> {
   return window.evaluate(async (id) => {
@@ -661,7 +670,7 @@ test("#fedvuk46: a change made outside while away that can't be merged is kept i
   expect(readFileSync(join(a.vault, copies[0]!), "utf8")).toBe(outside);
 });
 
-test("#4mftbax5: a device joining a live page for the first time keeps a change it synced before", async () => {
+test("#4mftbax5: a device joining a live page for the first time merges a change of its own", async () => {
   test.setTimeout(420_000);
   const { a, b, file } = await syncedPages("First");
   const editor = (window: Page) => window.getByTestId("editor").locator(".ProseMirror");
@@ -683,11 +692,13 @@ test("#4mftbax5: a device joining a live page for the first time keeps a change 
   await inBoth("First 1.md", "Start. fromB again");
   expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
 
-  // B starts First 0; A, never in that room, gets a change from another program and syncs it.
+  // B starts First 0. A, never in that room, has sync paused, and another program changes A's file:
+  // A's synced version is what the room started from, so the change is A's own, and merged.
+  await setSync(a.window, false);
   await openLive(b.window, "First 0");
   await typeInto(b.window, " fromB");
   await expect.poll(() => readFileSync(join(b.vault, "First 0.md"), "utf8"), { timeout: 30_000 }).toContain("Second line. fromB");
-  await changeWhileAway(a, file, "First 0.md", (text) => text.replace("First line.", "First line, outside."));
+  writeFileSync(file, readFileSync(file, "utf8").replace("First line.", "First line, outside."));
   await openLive(a.window, "First 0");
   for (const { window } of [a, b]) {
     await expect(editor(window)).toContainText("First line, outside.", { timeout: 30_000 });
@@ -695,6 +706,7 @@ test("#4mftbax5: a device joining a live page for the first time keeps a change 
   }
   await typeInto(a.window, " again");
   await inBoth("First 0.md", "First line, outside.", "Second line. fromB again");
+  await setSync(a.window, true);
 
   // Still so once the session has ended and both devices have synced the result.
   await openLive(b.window, "First 1");
@@ -719,8 +731,6 @@ test("#4mftbax5: a change a first-time joiner synced before that can't be merged
   expect(readFileSync(join(a.vault, copies[0]!), "utf8")).toBe(outside);
   expect((await historyOf(a.window, "Joins 0")).some((version) => version.includes("Rewritten outside."))).toBe(true);
 
-  // The copy reaches B while the page is still open (the autosave after the join syncs it).
-  await expect.poll(() => conflictCopies(b.vault), { timeout: 15_000 }).toEqual(copies);
   // With nobody typing, A's file takes the page's text.
   await expect.poll(() => readFileSync(file, "utf8"), { timeout: 30_000 }).toContain("Second line. fromB");
   // The page goes on with the room's text on both devices.
@@ -744,6 +754,39 @@ test("#4mftbax5: a change a first-time joiner synced before that can't be merged
   expect(kept.length === 1 || kept.length === 2, kept.join()).toBe(true);
   expect(kept).toContain(copies[0]);
   for (const { vault } of [a, b]) for (const name of kept) expect(readFileSync(join(vault, name), "utf8")).toBe(outside);
+});
+
+test("#4mftbax5: a room started from text not synced yet keeps it when a synced device joins (review Must)", async () => {
+  test.setTimeout(420_000);
+  const { a, b, file } = await syncedPages("Older");
+  const fileB = join(b.vault, "Older 0.md");
+  const before = readFileSync(file, "utf8");
+  // B's sync is paused, its file gets an edit, and B starts the room with it.
+  await setSync(b.window, false);
+  writeFileSync(fileB, readFileSync(fileB, "utf8").replace("Second line.", "Second line, edited by B."));
+  await openLive(b.window, "Older 0");
+  await expect(b.window.getByTestId("editor").locator(".ProseMirror")).toContainText("Second line, edited by B.");
+  // A is synced: its file is the older version. Joining must not take B's edit back out.
+  await openLive(a.window, "Older 0");
+  for (const { window } of [a, b]) {
+    await expect(window.getByTestId("editor").locator(".ProseMirror")).toContainText("Second line, edited by B.", { timeout: 30_000 });
+  }
+  await typeInto(a.window, " again");
+  for (const path of [file, fileB]) {
+    await expect.poll(() => readFileSync(path, "utf8"), { timeout: 30_000 }).toContain("Second line, edited by B. again");
+  }
+  // At most one copy, and it holds A's own file as it was.
+  const copies = conflictCopies(a.vault);
+  expect(copies.length).toBeLessThanOrEqual(1);
+  for (const name of copies) expect(readFileSync(join(a.vault, name), "utf8")).toBe(before);
+  await setSync(b.window, true);
+  await openPage(b.window, "Older 1");
+  await openPage(a.window, "Older 1");
+  for (const { userData, vault } of [a, b]) {
+    const page = join(vault, "Older 0.md");
+    await expect.poll(() => syncedVersion(userData, "Older 0.md") === hashOf(page), { timeout: 60_000 }).toBe(true);
+    expect(readFileSync(page, "utf8")).toContain("Second line, edited by B. again");
+  }
 });
 
 test("L-E3b: typing on two live devices leaves no conflict copy", async () => {

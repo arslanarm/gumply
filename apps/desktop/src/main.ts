@@ -1148,8 +1148,6 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
   });
   /** Pages joined with a file that has changes the room doesn't, and that couldn't be mapped. */
   const ownChanges = new Set<string>();
-  /** The last round before a join went through, so the file isn't older than the room's start. */
-  let syncedBeforeJoin = false;
   /** The index with this page marked as differing, so the shared snapshot path keeps its bytes. */
   const loadIndexDiffering = async (file: string, path: string, fileId: string) => {
     const index = await loadIndex(file).catch(() => null);
@@ -1184,8 +1182,6 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
     log: (code) => logLine(code),
     prepare: async () => {
       await host.run(binding);
-      const state = host.state(binding.vaultId)?.state;
-      syncedBeforeJoin = state === "idle" || state === "syncing";
     },
     // The idle and L-W2 last-close ends run after the renderer flushes its autosave, so the
     // commit sees the typed text (window.__gumplyFlush waits for the pending PUTs).
@@ -1221,8 +1217,12 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
       if (!file) return "mapped" as const;
       if (!mainWindow) return undefined;
       // Compared with the file as it was when this device left the room, else with the text the
-      // room started from. Never with the synced version: a round may have committed the file's
-      // own changes already, and then it looks clean.
+      // room started from, if that is the version this device synced. Never with the synced
+      // version alone: a round may have committed the file's own changes already, and then it
+      // looks clean.
+      const index = await loadIndex(join(app.getPath("userData"), "sync", binding.bindingId, "index.json")).catch(() => null);
+      const row = index?.rows.find((entry) => entry.fileId === fileId || entry.localPath === path || entry.path === path);
+      const synced = since ? null : await manifestBaseFor(join(app.getPath("userData"), "sync", binding.bindingId), row);
       const result = await mainWindow.webContents.executeJavaScript(
         `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({
           mode: "join",
@@ -1231,7 +1231,7 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
           ...(history ? { history: history.map((update) => Buffer.from(update).toString("base64")) } : {}),
           ...(since ? { base: Buffer.from(since.base).toString("utf8") } : {}),
           text: Buffer.from(file.bytes).toString("utf8"),
-          current: syncedBeforeJoin,
+          ...(synced ? { synced: Buffer.from(synced).toString("utf8") } : {}),
         })}) : Promise.resolve({mapped:false,gone:true})`,
       ).catch(() => ({ mapped: false })) as { mapped?: boolean; gone?: boolean } | undefined;
       logLine(`live_join_map:${fileId}:mapped=${result?.mapped === true}:gone=${result?.gone === true}`);

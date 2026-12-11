@@ -102,8 +102,11 @@ export interface LiveJoin {
   base?: string;
   /** The room's updates, from the one it started with. */
   history?: readonly Uint8Array[];
-  /** The joiner is synced, so its file isn't older than the text the room started from. */
-  current: boolean;
+  /**
+   * The version this device last synced. Only when it is the text the room started from is that
+   * text known to be older than the file: the file's changes are then its own, on top of it.
+   */
+  synced?: string;
 }
 
 /** Long rooms: how long to look for an earlier state of the room that equals the file. */
@@ -132,6 +135,7 @@ export function mapJoin(doc: Y.Doc, join: LiveJoin, options: LiveMapOptions): "s
 
   // Another device that left the room synced the text of that moment, and this file got it. It may
   // hold text since deleted in the room, which a merge would bring back.
+  let start: string | null = null;
   if (join.history) {
     const past = new Y.Doc();
     const giveUpAt = Date.now() + EARLIER_STATE_MS;
@@ -139,7 +143,7 @@ export function mapJoin(doc: Y.Doc, join: LiveJoin, options: LiveMapOptions): "s
       for (const [index, update] of join.history.entries()) {
         Y.applyUpdate(past, update);
         const text = options.serializeYDoc(past).trimEnd();
-        if (index === 0) base ??= text;
+        if (index === 0) start = text;
         if (text === own) return "same";
         if (Date.now() >= giveUpAt) break;
       }
@@ -147,7 +151,19 @@ export function mapJoin(doc: Y.Doc, join: LiveJoin, options: LiveMapOptions): "s
       past.destroy();
     }
   }
-  if (base === null || (join.base === undefined && !join.current)) return "differs";
+  if (base === null) {
+    // The room may have started from a text newer than this file (the starting device hadn't synced
+    // it), and a merge would then take it back. Only a file synced at the room's start is merged.
+    let synced: string;
+    try {
+      if (start === null || join.synced === undefined) return "differs";
+      synced = written(join.synced);
+    } catch {
+      return "differs";
+    }
+    if (synced !== start) return "differs";
+    base = start;
+  }
   if (own === base) return "same";
   // All three get the same properties, so a text that starts with `---` isn't read as having some.
   const page = (text: string) => `---\nlive: true\n---\n${text}`;

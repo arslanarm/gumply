@@ -871,10 +871,11 @@ describe("L-E3b renderer mapping seam", () => {
       const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
       expect(map).toBeTypeOf("function");
       await expect(map!({ mode: "join", pageId: "page.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Base line.", text: "Base line, changed." })).resolves.toEqual({ mapped: true });
-      // The room's first text as the base is for a synced file only.
+      // The room's first text is the base only if it is the version this device synced.
       const first = { mode: "join", pageId: "page.md", serverState: b64(Y.encodeStateAsUpdate(session)), history: [b64(Y.encodeStateAsUpdate(session))], text: "Base line, changed." };
-      await expect(map!({ ...first, current: false })).resolves.toEqual({ mapped: false });
-      await expect(map!({ ...first, current: true })).resolves.toEqual({ mapped: true });
+      await expect(map!(first)).resolves.toEqual({ mapped: false });
+      await expect(map!({ ...first, synced: "Other line." })).resolves.toEqual({ mapped: false });
+      await expect(map!({ ...first, synced: "Base line." })).resolves.toEqual({ mapped: true });
       // Must 6: a request for another page (main keys by "<id>.md") never maps into this editor.
       await expect(map!({ mode: "join", pageId: "other.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Base line.", text: "Base line, changed." })).resolves.toEqual({ mapped: false, gone: true });
       listener!({ event: "reset", update: b64(Y.encodeStateAsUpdate(session)) });
@@ -942,7 +943,7 @@ describe("L-E3b renderer mapping seam", () => {
       listener!({ event: "joined" });
       const first = b64(Y.encodeStateAsUpdate(session));
       const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap!;
-      await expect(map({ mode: "join", pageId: "p6.md", serverState: first, history: [first], current: true, text: "Alpha local\n\nBeta" })).resolves.toEqual({ mapped: true });
+      await expect(map({ mode: "join", pageId: "p6.md", serverState: first, history: [first], synced: "Alpha\n\nBeta", text: "Alpha local\n\nBeta" })).resolves.toEqual({ mapped: true });
       listener!({ event: "reset", update: first });
       expect(editor.isEditable).toBe(true);
       for (const update of updates) Y.applyUpdate(session, unb64(update));
