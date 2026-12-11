@@ -2,21 +2,25 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
-## 1.1.0-rc.8: vaults listed by name, safer sharing and fewer conflict copies (2026-12-11)
-
-The eighth test version of Gumply 1.1.
+## Unreleased
 
 **New**
 - **Your account and each vault now have their own settings.** The Sync dialog mixed the two, so it was hard to tell what affects only the open vault. The bottom of the sidebar now has two lines:
   - **The vault's line** starts with its name and says whether it syncs. It opens the settings of this vault only: sync, the folder, its name and the people in it. You can also right-click a vault in the vault rail and choose **Vault settings…**.
   - **Your avatar** opens Account: sign-in, your devices and invitations from other people. It has a mark when you need to sign in again, when this device was removed, or when an invitation is waiting.
 - **Rename a synced vault on the desktop**, in its settings. Stopping sync now asks first.
+
+## 1.1.0-rc.8: vaults listed by name, safer sharing and fewer conflict copies (2026-12-11)
+
+The eighth test version of Gumply 1.1.
+
+**New**
 - **Synced vaults are listed by name.** The list used to say only which device created a vault and when. A vault gets its name when you turn sync on: the folder's name on the desktop, or the name you gave it in the browser app. Renaming it in the browser app changes it in your other devices' lists. Vaults you already sync keep the old line until they're renamed. The name is encrypted like your notes. Update all your devices: an older version removes the name.
 - **Choose where a shared vault goes.** When you accept an invitation, Gumply suggests the place you chose last time. It also tells you if it can't write to the folder you pick, or if that folder is gone.
 - **A warning before your files go into someone else's vault.** When you link a folder that has files to a vault another person shares with you, Gumply says how many files will be uploaded and who shares the vault. Pressing Enter cancels.
 
 **Fixed**
-- **A synced vault's folder can no longer be mistaken for another one.** If the folder was deleted or moved and a different folder took its place, Gumply could upload the new files and delete the old ones everywhere. Now nothing syncs; the vault's settings say what happened and offer **Link again**.
+- **A synced vault's folder can no longer be mistaken for another one.** If the folder was deleted or moved and a different folder took its place, Gumply could upload the new files and delete the old ones everywhere. Now nothing syncs; the Sync dialog says what happened and offers **Link again**.
 - **The review before a large sync no longer gets skipped when another device has just joined.** If many of your files were replaced or deleted at that moment, the changes could go out without asking. Gumply now asks on both devices.
 - **The Sync status says what is true for this vault.** It used to say "Synced" when you had lost access to a shared vault or had to sign in again. A vault that already syncs no longer offers "Sync this vault" while your sign-in needs renewing, and you can link a shared vault again after losing and regaining access.
 - **The Sync status stays in the sidebar when you add a device.** It used to disappear until you reopened the app. It now also appears on the new device right away.
