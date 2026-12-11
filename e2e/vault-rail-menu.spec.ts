@@ -14,18 +14,26 @@ const VAULTS = [
   { path: '/tmp/gumply-b', name: 'Beta', current: false, status: 'off' },
 ];
 
+/** Enough vaults to put the last rail item near the bottom of a short window. */
+const MANY_VAULTS = Array.from({ length: 8 }, (_, i) => ({
+  path: `/tmp/gumply-${i}`,
+  name: `Vault ${i + 1}`,
+  current: i === 0,
+  status: 'off',
+}));
+
 /**
  * Pretend to be the desktop shell: `desktop` comes from `/api/health`, and the
  * rail talks to `window.gumplyVaults`.
  */
-async function pretendDesktop(page: Page): Promise<void> {
-  await page.addInitScript((vaults) => {
+async function pretendDesktop(page: Page, vaults = VAULTS): Promise<void> {
+  await page.addInitScript((entries) => {
     (window as unknown as { gumplyVaults?: unknown }).gumplyVaults = {
       onChanged: () => () => {},
-      command: async () => ({ ok: true, result: { vaults } }),
+      command: async () => ({ ok: true, result: { vaults: entries } }),
     };
     window.localStorage.setItem('gumply:vault-rail', 'open');
-  }, VAULTS);
+  }, vaults);
   await page.route('**/api/health', (route) =>
     route.fulfill({
       json: { ok: true, name: 'Gumply', version: 'test', vaultPath: '/tmp/gumply-a', desktop: true },
@@ -44,7 +52,7 @@ async function expectOnScreen(page: Page, menu: Locator): Promise<void> {
 }
 
 for (const width of [920, 1280]) {
-  test(`the vault rail menus stay inside the window at ${width}px`, async ({ page }) => {
+  test(`the vault rail add menu stays inside the window at ${width}px`, async ({ page }) => {
     await pretendDesktop(page);
     await page.setViewportSize({ width, height: 720 });
     await page.goto('/');
@@ -57,12 +65,21 @@ for (const width of [920, 1280]) {
     await addMenu.waitFor({ state: 'visible' });
     await expectOnScreen(page, addMenu);
     await expect(addMenu.getByTestId('vault-rail-create-dialog')).toBeVisible();
-
-    // A vault's context menu: the same clamp at the pointer.
-    await addMenu.getByTestId('vault-rail-open-dialog').click();
-    await page.getByTestId('vault-rail-item').first().click({ button: 'right' });
-    const contextMenu = page.getByTestId('vault-rail-context-menu');
-    await contextMenu.waitFor({ state: 'visible' });
-    await expectOnScreen(page, contextMenu);
   });
 }
+
+test('the vault context menu flips up at the bottom edge', async ({ page }) => {
+  await pretendDesktop(page, MANY_VAULTS);
+  // Short window so the last vault sits low: the menu would run past the bottom.
+  await page.setViewportSize({ width: 1280, height: 360 });
+  await page.goto('/');
+
+  const rail = page.getByTestId('vault-rail');
+  await expect(rail).toBeVisible();
+
+  // The pointer is near the bottom: the unclamped menu (top = pointer y) overflows.
+  await page.getByTestId('vault-rail-item').last().click({ button: 'right' });
+  const contextMenu = page.getByTestId('vault-rail-context-menu');
+  await contextMenu.waitFor({ state: 'visible' });
+  await expectOnScreen(page, contextMenu);
+});
