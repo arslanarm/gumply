@@ -319,6 +319,19 @@ describe("the vault's name", () => {
     expect(get("vault-settings")!.textContent).toContain("You can only read this vault, so you can't rename it.");
   });
 
+  for (const [name, extra, shown] of [
+    ["without a connection", { phase: "unreachable", state: "offline" }, true],
+    ["when the sign-in ran out", { phase: "renew", state: "offline" }, false],
+    ["without access", { state: "removed" }, false],
+    ["in another folder at the vault's path", { state: "error", error: "folder_replaced" }, false],
+  ] as const) {
+    it(`${shown ? "is offered" : "isn't offered"} ${name}`, async () => {
+      await render(settings(synced({ vaultName: "Trip", ...extra })));
+      expect(get("sync-vault-linked")).not.toBeNull();
+      expect(get("vault-settings-name") !== null).toBe(shown);
+    });
+  }
+
   it("a refusal is said, and the edit stays", async () => {
     mocks.errors["sync.vault.rename"] = "not_ready";
     await render(settings(synced({ vaultName: "Home notes" })));
