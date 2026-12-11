@@ -487,7 +487,11 @@ export class SyncEngineHost {
     const remote = this.deps.remote();
     const turnedOff = await turnedOffVault(this.deps.syncDir, root);
     if (turnedOff) {
-      throw Object.assign(new Error("needs_linking"), { code: "needs_linking", vaultId: turnedOff });
+      // A vault this account can't see any more can't be reconnected, so the folder starts a new one
+      // (#c9v8wfkg). Only the server's "not found" says so: offline, the record stays.
+      const lost = remote.getVaultInfo ? (await remote.getVaultInfo(turnedOff)) === null : false;
+      if (!lost) throw Object.assign(new Error("needs_linking"), { code: "needs_linking", vaultId: turnedOff });
+      await clearTurnedOff(this.deps.syncDir, root);
     }
     return this.turnOn({
       syncDir: this.deps.syncDir,
