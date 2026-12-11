@@ -72,11 +72,10 @@ function incomingItems(round: BrakeRound): BrakeItem[] {
   const local = new Set(round.localFileIds);
   const items: BrakeItem[] = [];
   for (const commit of round.commits) {
-    // Only this commit: the others, and the local changes, still count.
-    if (commit.intent === "rotate") continue;
-    // A real first upload only adds or replaces files. Older versions could send
-    // a mass delete as `initial`, so anything else in it counts.
-    const initial = commit.intent === "initial";
+    // Only this commit's puts are exempt: other commits and the local changes
+    // still count, and so do its deletes and moves. A real first upload or key
+    // rotation has none, but older versions could send a mass delete as `initial`.
+    const exemptPuts = EXEMPT.includes(commit.intent);
     const device = commit.author.deviceName;
     if (commit.intent === "rename") {
       // Grouping covers moves and link-rewrite puts; a delete or remove inside
@@ -103,7 +102,7 @@ function incomingItems(round: BrakeRound): BrakeItem[] {
       switch (change.op) {
         case "put":
           // A new remote file is a download, not a mass replace.
-          if (!initial && local.has(change.fileId)) items.push({ fileId: change.fileId, path: change.path, action: "replace", device });
+          if (!exemptPuts && local.has(change.fileId)) items.push({ fileId: change.fileId, path: change.path, action: "replace", device });
           break;
         case "move":
           items.push({

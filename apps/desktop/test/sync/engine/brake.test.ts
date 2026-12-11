@@ -155,9 +155,9 @@ describe("mass-change brake (§8)", () => {
     }
   });
 
-  it("deletes, moves and removes inside an initial commit always count; its puts don't", () => {
+  it.each(["initial", "rotate"] as const)("deletes, moves and removes inside an incoming %s commit always count; its puts don't", (intent) => {
     const ids = Array.from({ length: 60 }, (_, index) => `p${index}`);
-    const of = (changes: Change[]) => assessRound(round({ commits: [commit(changes, "initial")], localFileIds: ids }));
+    const of = (changes: Change[]) => assessRound(round({ commits: [commit(changes, intent)], localFileIds: ids }));
     expect(of([put("p0"), ...ids.map((id) => move(id, `.trash/t/${id}.md`))])).toMatchObject({ count: 60, trips: true });
     expect(of(ids.map((id) => move(id, `Moved/${id}.md`)))).toMatchObject({ count: 60, trips: true });
     expect(of(ids.map((id) => remove(id)))).toMatchObject({ count: 60, trips: true });
