@@ -364,6 +364,281 @@ describe("E10b: first device and linking", () => {
     expect(cleared.bindings.find((item) => item.pending === true)).toBeUndefined();
   });
 
+  describe("the server vault changes between the preview and Continue (#xc7as36c)", () => {
+    const author = (deviceName: "A" | "B") => ({ account: accountId, device: deviceName === "A" ? deviceId : "00000000-0000-4000-8000-000000000003", deviceName });
+
+    /** A's vault is on the server; B has previewed linking its own folder to it. */
+    async function previewed(remoteFiles: Record<string, string>, localFiles: Record<string, string>, localFolder?: string, linkRemote = remote()) {
+      const a = await vault("A", remoteFiles);
+      const first = await startFirstDevice({ env: {},
+        syncDir: join(dir, "A", "appdata"), root: a.root, remote: remote(), store: a.store, accountId,
+        account: await generateAccountKeyPair(), author: author("A"),
+      });
+      const b = await vault("B", localFiles);
+      if (localFolder) await mkdir(join(b.root, localFolder));
+      const shared = { vaultId: first.binding.vaultId, vaultKey: first.vaultKey, keysByEpoch: new Map([[first.epoch, first.vaultKey]]), epoch: first.epoch };
+      const sync = (who: "A" | "B", keys: Partial<typeof shared> = {}) => new VaultSync({
+        ...shared,
+        ...keys,
+        root: who === "A" ? a.root : b.root,
+        store: who === "A" ? a.store : b.store,
+        syncDir: join(dir, who, "appdata"),
+        bindingId: who === "A" ? first.binding.bindingId : "b-binding",
+        bindingDir: join(dir, who, "appdata", who === "A" ? first.binding.bindingId : "b-binding"),
+        remote: remote(),
+        author: author(who),
+      });
+      const { execute } = await previewLink({ ...shared, env: {},
+        syncDir: join(dir, "B", "appdata"), root: b.root, bindingId: "b-binding", remote: linkRemote, store: b.store, accountId, author: author("B"),
+      });
+      return { a, b, shared, sync, execute };
+    }
+
+    /** Every file and folder under the vault, except the app's own `.gumply` data. */
+    async function tree(root: string): Promise<Record<string, string>> {
+      const out: Record<string, string> = {};
+      for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
+        const path = join(entry.parentPath, entry.name);
+        const name = path.slice(root.length + 1);
+        if (name.startsWith(".gumply")) continue;
+        out[name] = entry.isDirectory() ? "<folder>" : await readFile(path, "utf8");
+      }
+      return out;
+    }
+
+    const pending = async () =>
+      (JSON.parse(await readFile(join(dir, "B", "appdata", "vaults.json"), "utf8")) as { bindings: Array<{ pending?: boolean }> }).bindings.map((item) => item.pending);
+
+    it("finishes the link with both sides' files and no strays", async () => {
+      const w = await previewed(
+        { "same.md": "same\n", "differs.md": "remote\n", "edited.md": "v1\n" },
+        { "same.md": "same\n", "differs.md": "local\n", "mine.md": "mine\n" },
+        "Empty",
+      );
+      await writeFile(join(w.a.root, "edited.md"), "v2\n");
+      await writeFile(join(w.a.root, "added.md"), "added\n");
+      await w.sync("A").run();
+
+      await w.execute();
+
+      const b = await tree(w.b.root);
+      const copies = Object.keys(b).filter((name) => name.includes("Gumply sync conflict"));
+      expect(copies).toHaveLength(1);
+      expect(b).toEqual({
+        "same.md": "same\n", "differs.md": "local\n", "edited.md": "v2\n", "added.md": "added\n", "mine.md": "mine\n", "Empty": "<folder>",
+        [copies[0]!]: "remote\n",
+      });
+      expect(await pending()).toEqual([false]);
+
+      await w.sync("A").run();
+      expect(await tree(w.a.root)).toEqual(b);
+    });
+
+    it("doesn't ask either side to review the files the person just chose to upload", async () => {
+      const files = (text: string) => Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`p${index}.md`, `${text} ${index}\n`]));
+      const w = await previewed({ ...files("theirs"), "edited.md": "v1\n" }, files("mine"));
+      await writeFile(join(w.a.root, "edited.md"), "v2\n");
+      await w.sync("A").run();
+
+      await w.execute();
+
+      expect(await pending()).toEqual([false]);
+      expect((await w.sync("B").run()).pending).toBeUndefined();
+      expect((await w.sync("A").run()).pending).toBeUndefined();
+      const a = await tree(w.a.root);
+      expect(a).toMatchObject({ ...files("mine"), "edited.md": "v2\n" });
+      expect(Object.keys(a).filter((name) => name.includes("Gumply sync conflict"))).toHaveLength(12);
+      expect(await tree(w.b.root)).toEqual(a);
+    });
+
+    it("still asks before applying a mass change from the other device", async () => {
+      const files = Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`p${index}.md`, `v1 ${index}\n`]));
+      const w = await previewed(files, { "mine.md": "mine\n" });
+      for (const name of Object.keys(files)) await writeFile(join(w.a.root, name), `replaced ${name}\n`);
+      expect((await w.sync("A").run()).pending).toBeTruthy();
+      await w.sync("A").continuePending();
+
+      await w.execute();
+
+      expect(await pending()).toEqual([true]);
+      expect((await w.sync("B").run()).pending).toBeTruthy();
+      expect(await tree(w.b.root)).toEqual({ ...files, "mine.md": "mine\n" });
+    });
+
+    it("survives another commit landing during the retry", async () => {
+      let races = 2;
+      const base = remote();
+      let edit: () => Promise<unknown> = async () => undefined;
+      const w = await previewed({ "p.md": "v0\n" }, { "mine.md": "mine\n" }, undefined, {
+        ...base,
+        postCommit: async (...args: Parameters<NonNullable<typeof base.postCommit>>) => {
+          if (races > 0) {
+            races -= 1;
+            await edit();
+          }
+          return base.postCommit(...args);
+        },
+      });
+      edit = async () => {
+        await writeFile(join(w.a.root, "p.md"), `race ${races}\n`);
+        await w.sync("A").run();
+      };
+
+      await w.execute();
+
+      expect(races).toBe(0);
+      expect(await pending()).toEqual([false]);
+      expect(await tree(w.b.root)).toEqual({ "p.md": "race 0\n", "mine.md": "mine\n" });
+    });
+
+    /** Small files go up first and files over 8 MB in a second commit: run `between` just before that one. */
+    const racingMidUpload = () => {
+      const base = remote();
+      const race = { between: async (): Promise<unknown> => undefined, posts: 0 };
+      return { race, remote: {
+        ...base,
+        postCommit: async (...args: Parameters<NonNullable<typeof base.postCommit>>) => {
+          race.posts += 1;
+          if (race.posts === 2) await race.between();
+          return base.postCommit(...args);
+        },
+      } };
+    };
+    const numbered = (name: string, text: string) =>
+      Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`${name}${index}.md`, `${text} ${index}\n`]));
+    const big = { "big.bin": "x".repeat(9 * 1024 * 1024) };
+
+    it("finishes when the race hits between the link's own two commits", async () => {
+      const racing = racingMidUpload();
+      const w = await previewed({ "p.md": "v1\n" }, { ...numbered("mine", "mine"), ...big }, undefined, racing.remote);
+      racing.race.between = async () => {
+        await w.sync("A").run(); // A has the link's first commit before it changes anything.
+        await writeFile(join(w.a.root, "p.md"), "v2\n");
+        await w.sync("A").run();
+      };
+
+      await w.execute();
+
+      expect(racing.race.posts).toBeGreaterThan(2);
+      expect(await pending()).toEqual([false]);
+      expect((await w.sync("A").run()).pending).toBeUndefined();
+      const b = await tree(w.b.root);
+      expect(Object.keys(b).sort()).toEqual([...Object.keys(numbered("mine", "")), "big.bin", "p.md"].sort());
+      expect(b["p.md"]).toBe("v2\n");
+      expect((await tree(w.a.root))["big.bin"] === b["big.bin"]).toBe(true);
+      expect({ ...(await tree(w.a.root)), "big.bin": "" }).toEqual({ ...b, "big.bin": "" });
+    }, 30_000);
+
+    it("finishes it too when the two sides spell the file names differently", async () => {
+      const racing = racingMidUpload();
+      const w = await previewed({ ...numbered("Note", "theirs"), "p.md": "v1\n" }, { ...numbered("note", "mine"), ...big }, undefined, racing.remote);
+      racing.race.between = async () => {
+        await w.sync("A").run(); // A has the link's first commit before it changes anything.
+        await writeFile(join(w.a.root, "p.md"), "v2\n");
+        await w.sync("A").run();
+      };
+      await w.execute();
+      expect(await pending()).toEqual([false]);
+      expect(await tree(w.b.root)).toMatchObject({ ...numbered("Note", "mine"), "p.md": "v2\n" });
+    }, 30_000);
+
+    it("still asks when the race in the middle is a mass change from the other device", async () => {
+      const racing = racingMidUpload();
+      const w = await previewed(numbered("p", "v1"), { ...numbered("mine", "mine"), ...big }, undefined, racing.remote);
+      racing.race.between = async () => {
+        await w.sync("A").run(); // A has the link's first commit before it changes anything.
+        for (const [name, text] of Object.entries(numbered("p", "replaced"))) await writeFile(join(w.a.root, name), text);
+        await w.sync("A").run();
+        await w.sync("A").continuePending();
+      };
+
+      await w.execute();
+
+      expect(await pending()).toEqual([true]);
+      const review = (await w.sync("B").run()).pending as unknown as { items: Array<{ path: string }> };
+      expect(review.items.map((item) => item.path).sort()).toEqual(Object.keys(numbered("p", "")).sort());
+      expect(await tree(w.b.root)).toMatchObject(numbered("p", "v1"));
+    }, 30_000);
+
+    it("a delete in the retried round still counts for the other device's brake", async () => {
+      const base = remote();
+      let posts = 0;
+      let between: () => Promise<unknown> = async () => undefined;
+      const w = await previewed({ ...numbered("p", "theirs"), "gone.md": "gone\n", "edited.md": "v1\n" }, numbered("p", "mine"), undefined, {
+        ...base,
+        postCommit: async (...args: Parameters<NonNullable<typeof base.postCommit>>) => {
+          posts += 1;
+          if (posts === 1) await between();
+          return base.postCommit(...args);
+        },
+      });
+      between = async () => {
+        await writeFile(join(w.a.root, "edited.md"), "v2\n");
+        await w.sync("A").run();
+        await rm(join(w.b.root, "gone.md"));
+      };
+
+      await w.execute();
+
+      expect(await pending()).toEqual([false]);
+      const review = (await w.sync("A").run()).pending as unknown as { items: Array<{ action: string }> } | undefined;
+      expect(review?.items.filter((item) => item.action === "delete")).toHaveLength(1);
+      expect(await readFile(join(w.a.root, "gone.md"), "utf8")).toBe("gone\n");
+    });
+
+    it("newer edits to the chosen files, on either side, don't make the other device review the rest", async () => {
+      const base = remote();
+      let posts = 0;
+      let between: () => Promise<unknown> = async () => undefined;
+      const w = await previewed(numbered("p", "theirs"), numbered("p", "mine"), undefined, {
+        ...base,
+        postCommit: async (...args: Parameters<NonNullable<typeof base.postCommit>>) => {
+          posts += 1;
+          if (posts === 1) await between();
+          return base.postCommit(...args);
+        },
+      });
+      between = async () => {
+        await writeFile(join(w.a.root, "p0.md"), "theirs 0\nand more\n");
+        await w.sync("A").run();
+        await writeFile(join(w.b.root, "p1.md"), "mine 1\nand more\n");
+      };
+
+      await w.execute();
+
+      expect(await pending()).toEqual([false]);
+      expect((await w.sync("A").run()).pending).toBeUndefined();
+      await w.sync("B").run();
+      await w.sync("A").run();
+      const a = await tree(w.a.root);
+      expect(a).toMatchObject({ ...numbered("p", "mine"), "p1.md": "mine 1\nand more\n" });
+      expect(Object.values(a)).toEqual(expect.arrayContaining(["theirs 0\n", "theirs 0\nand more\n", "theirs 1\n"]));
+      expect(await tree(w.b.root)).toEqual(a);
+    });
+
+    it("leaves a resumable link when the vault's key changed, and the next round finishes it", async () => {
+      const w = await previewed({ "p.md": "p\n" }, { "mine.md": "mine\n" });
+      server!.setVaultEpoch(w.shared.vaultId, 2);
+
+      await w.execute();
+      expect(await pending()).toEqual([true]);
+
+      const key = generateVaultKeyBytes();
+      await w.sync("B", { vaultKey: key, keysByEpoch: new Map([[1, w.shared.vaultKey], [2, key]]), epoch: 2 }).run();
+      expect(await pending()).toEqual([false]);
+      expect(await tree(w.b.root)).toEqual({ "p.md": "p\n", "mine.md": "mine\n" });
+      expect(server!.commits(w.shared.vaultId)).toHaveLength(2);
+    });
+
+    it("a real upload failure is still reported", async () => {
+      const w = await previewed({ "p.md": "p\n" }, { "mine.md": "mine\n" }, undefined, {
+        ...remote(),
+        postCommit: async () => { throw new Error("upload failed"); },
+      });
+      await expect(w.execute()).rejects.toThrow("upload failed");
+    });
+  });
+
   it("links a mixed folder without overwriting and converges both ways", async () => {
     const account = await generateAccountKeyPair();
     const a = await vault("A", { "p0.md": "same\n", "p1.md": "remote\n", "p2.md": "download\n" });

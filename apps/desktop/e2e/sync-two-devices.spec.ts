@@ -228,8 +228,8 @@ async function titles(window: Page, path: string): Promise<string[]> {
 }
 
 
-test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async () => {
-  test.setTimeout(300_000);
+/** A syncs its vault; B is added to the same account and has the Sync dialog open. */
+async function twoDevices(): Promise<{ a: Awaited<ReturnType<typeof launch>>; b: Awaited<ReturnType<typeof launch>> }> {
   const a = await launch("a");
   await signIn(a.app);
   await openSync(a.window);
@@ -254,6 +254,12 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
   await expect(a.window.getByTestId("device-link-result")).toContainText("Device added", { timeout: 20_000 });
   await b.window.getByTestId("device-link-dialog").getByRole("button", { name: /close/i }).click();
   await openSync(b.window);
+  return { a, b };
+}
+
+test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async () => {
+  test.setTimeout(300_000);
+  const { a, b } = await twoDevices();
   await linkFolder(b.window);
   await b.window.locator(".sync-dialog .icon-button").click();
 
@@ -315,7 +321,8 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
   for (let round = 0; round < 10; round += 1) {
     await a.window.waitForTimeout(500);
     if (!(await a.window.getByTestId("sync-brake").isVisible().catch(() => false))) break;
-    await a.window.getByTestId("sync-brake-continue").click();
+    // The review can close between the check and the click: look again instead of waiting for a gone button.
+    await a.window.getByTestId("sync-brake-continue").click({ timeout: 2_000 }).catch(() => undefined);
   }
 
   // B's first brake: Stop shows the paused banner; Resume re-decides it.
@@ -337,4 +344,35 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
   }, { timeout: 120_000 }).toBe(60);
   const remaining = await titles(b.window, "/api/pages");
   expect(remaining.filter((title) => title.startsWith("Brake page"))).toHaveLength(0);
+});
+
+test("#xc7as36c: the vault changes between the link preview and Continue, and linking still finishes", async () => {
+  test.setTimeout(180_000);
+  const { a, b } = await twoDevices();
+  await createPages(b.window, 1, "Only on B");
+
+  await b.window.getByTestId("sync-vault-start").click();
+  await b.window.getByTestId("sync-vault-link").click();
+  const row = b.window.getByTestId(/^sync-vault-[0-9a-f-]{36}$/).first();
+  await expect(row).toBeVisible({ timeout: 20_000 });
+  const vaultId = ((await row.getAttribute("data-testid")) ?? "").slice("sync-vault-".length);
+  await row.click();
+  await expect(b.window.getByTestId("sync-vault-preview")).toBeVisible();
+
+  // A commits while B is still looking at the preview.
+  const before = server!.headSeq(vaultId);
+  await createPages(a.window, 1, "Late page");
+  await expect.poll(() => server!.headSeq(vaultId), { timeout: 60_000 }).toBeGreaterThan(before);
+
+  await b.window.getByTestId("sync-vault-continue").click();
+  await expect(b.window.getByTestId("sync-vault-preview")).toHaveCount(0, { timeout: 30_000 });
+  await expect(b.window.getByTestId("sync-vault-error")).toHaveCount(0);
+
+  const linked = async (window: Page) => {
+    const all = await titles(window, "/api/pages");
+    return ["Late page 0", "Only on B 0"].filter((title) => all.includes(title));
+  };
+  await expect.poll(() => linked(b.window), { timeout: 60_000 }).toEqual(["Late page 0", "Only on B 0"]);
+  await expect.poll(() => linked(a.window), { timeout: 60_000 }).toEqual(["Late page 0", "Only on B 0"]);
+  await expect(b.window.getByTestId("sync-brake")).toHaveCount(0);
 });

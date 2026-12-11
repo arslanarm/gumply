@@ -12,6 +12,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 - Editing a page no longer changes the spacing after list markers elsewhere on the page.
 - Editing a page no longer turns indented code inside a list or quote into a fenced block, or changes the spacing after a quote's `>`.
 - **"Add a device…" works on a computer that already syncs.** It used to end in "Linking failed". It now says what to do on the new device, waits for its request and lets you approve it.
+- **Linking a folder to a synced vault no longer fails if someone changes that vault while you look at the preview.** It used to end in "Something went wrong" with part of the files already downloaded. It now takes in the change and finishes.
 
 ## 1.1.0-rc.5: easier first setup, names in shared History, safer vault switching (2026-12-10)
 

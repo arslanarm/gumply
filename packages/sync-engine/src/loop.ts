@@ -83,6 +83,13 @@ export interface LoopParams {
   onProgress?: (done: number, total: number) => void;
   /** L-W1-6: paths a live session holds; the round leaves them alone entirely. */
   excludePaths?: () => ReadonlySet<string>;
+  /**
+   * Finishing a link whose upload lost a race (`executeLink`): the local files
+   * (`linkPathKey` → hash) the person already chose to upload. They don't count
+   * for the brake, neither going out nor when this device pulls back a part it
+   * had already sent. Everything else brakes as usual.
+   */
+  linkUploads?: ReadonlyMap<string, string>;
   /** When set, a successful round clears this binding's pending flag. */
   syncDir?: string;
   bindingId?: string;
@@ -198,7 +205,29 @@ function sha(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+/** Key for `linkUploads`: the two sides may spell one path differently (§6.3). */
+export const linkPathKey = (path: string): string => path.normalize("NFC").toLowerCase();
+
+function isLinkUpload(params: LoopParams, path: string, hash: string): boolean {
+  return params.linkUploads?.get(linkPathKey(path)) === hash;
+}
+
+/** This device's own link upload, pulled back after a race in the middle of it. */
+function isOwnLinkUpload(params: LoopParams, author: CommitPlaintext["author"], change: Change): boolean {
+  return author.account === params.author.account && author.device === params.author.device && change.op === "put" && isLinkUpload(params, change.path, change.hash);
+}
+
+/**
+ * A resumed link keeps the link's `initial` intent, which no device brakes on,
+ * only while it holds nothing but the chosen files (edited since or not), new
+ * files and new folders. A delete, a move or another replaced file makes it an edit.
+ */
+function staysInitial(params: LoopParams, changes: readonly Change[]): boolean {
+  return changes.every((change) => change.op === "dir" || (change.op === "put" && (change.base === null || params.linkUploads!.has(linkPathKey(change.path)))));
+}
+
 async function isGumplyLocal(params: LoopParams, file: ScannedFile, action: "replace" | "move"): Promise<boolean> {
+  if (action === "replace" && isLinkUpload(params, file.path, file.hash)) return true;
   const bytes = await bytesOf(params, file);
   return bytes !== null && params.store.isGumplysBytes(file.path, params.store.contentHash(bytes), action);
 }
@@ -764,7 +793,9 @@ export class VaultSync {
         commits: pulled.commits.map((commit) => ({
           intent: commit.intent.kind,
           author: { deviceName: formatDevice(commit.author.account, commit.author.deviceName) },
-          changes: commit.changes.map((change) => ({ ...change, device: formatDevice(commit.author.account, commit.author.deviceName) })),
+          changes: commit.changes
+            .filter((change) => !isOwnLinkUpload(params, commit.author, change))
+            .map((change) => ({ ...change, device: formatDevice(commit.author.account, commit.author.deviceName) })),
         })),
         localFileIds: [...localById.keys()],
         outgoing: brakeOutgoing,
@@ -1135,6 +1166,7 @@ export class VaultSync {
     const named = resolveNameClashes([...folderChanges, ...outgoing.map((item) => item.change)], existingPaths, params.author.deviceName, now());
     if (!readOnly) for (const rename of named.renamed) await port.move(rename.from, rename.to, "rename");
 
+    const uploadIntent: CommitIntent = !params.linkUploads ? roundIntent : staysInitial(params, named.changes) ? { kind: "initial" } : { kind: "edit" };
     let result = !readOnly && named.changes.length
       ? await uploadRound({
           remote: params.remote,
@@ -1144,7 +1176,7 @@ export class VaultSync {
           seq: (pulled.head?.seq ?? 0) + 1,
           prev: pulled.head?.frameHash ?? null,
           author: params.author,
-          intent: roundIntent,
+          intent: uploadIntent,
           changes: named.changes,
           outboxFile: outboxFile(params.bindingDir),
           blobFile: (change) => {
@@ -1234,7 +1266,7 @@ export class VaultSync {
           prev: null,
           author: params.author,
           at: now().toISOString(),
-          intent: roundIntent,
+          intent: uploadIntent,
           changes: result.committedChanges,
         }])
       : manifest;

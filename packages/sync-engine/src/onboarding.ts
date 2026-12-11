@@ -15,7 +15,7 @@ import {
   type AccountKeyPair,
 } from "@gumply/sync-crypto";
 import { EngineError, manifestPath, type Change, type CommitPlaintext, type Manifest, type ManifestEntry } from "./types.js";
-import { fetchRemoteManifest, VaultSync, type LoopParams } from "./loop.js";
+import { fetchRemoteManifest, linkPathKey, VaultSync, type LoopParams } from "./loop.js";
 import { scanVault, type ScannedFile } from "./scan.js";
 import { detectFolderSync, type FolderSyncDetection } from "./folder-sync.js";
 import { planLink, type LinkAction, type LinkPlan } from "./link-plan.js";
@@ -412,34 +412,44 @@ async function executeLink(
   }
 
   // §9/M3: the binding and index exist before the upload, so a crash leaves a
-  // resumable ordinary E7 round, not a second link.
-  index = { ...index, folders: [...folders].sort() };
+  // resumable ordinary E7 round, not a second link. The folders still to upload
+  // are left out: a resumed round would take them for deleted on the server.
+  const unsent = new Set(changes.flatMap((change) => (change.op === "dir" ? [change.path] : [])));
+  index = { ...index, folders: [...folders].filter((folder) => !unsent.has(folder)).sort() };
   if (head) index = setHead(index, head);
   await saveIndex(join(bindingDir, "index.json"), index);
 
   const outboxFile = join(bindingDir, "outbox", "pending.json");
   const existingPaths = new Map([...manifest.files.values()].map((entry) => [foldPath(entry.path), entry.fileId]));
-  const result = changes.length
-    ? await uploadRound({
-        remote: params.remote,
-        vaultId: params.vaultId,
-        epoch: params.epoch,
-        vaultKey: params.vaultKey,
-        seq: (head?.seq ?? 0) + 1,
-        prev: head?.frameHash ?? null,
-        author: params.author,
-        intent: { kind: "initial" },
-        changes,
-        outboxFile,
-        readBlob: async (change) => {
-          const item = uploads.find((entry) => entry.change.fileId === change.fileId);
-          if (!item) throw new EngineError("missing_local_bytes");
-          return item.bytes;
-        },
-        existingPaths,
-        now,
-      })
-    : null;
+  const upload = () => uploadRound({
+    remote: params.remote,
+    vaultId: params.vaultId,
+    epoch: params.epoch,
+    vaultKey: params.vaultKey,
+    seq: (head?.seq ?? 0) + 1,
+    prev: head?.frameHash ?? null,
+    author: params.author,
+    intent: { kind: "initial" },
+    changes,
+    outboxFile,
+    readBlob: async (change) => {
+      const item = uploads.find((entry) => entry.change.fileId === change.fileId);
+      if (!item) throw new EngineError("missing_local_bytes");
+      return item.bytes;
+    },
+    existingPaths,
+    now,
+  });
+  let result: Awaited<ReturnType<typeof upload>> | null = null;
+  try {
+    if (changes.length) result = await upload();
+  } catch (error) {
+    // Someone committed after the preview. The files and the index are in place,
+    // so pull that commit and upload on top of it instead of failing (#xc7as36c).
+    if (!lostRace(error)) throw error;
+    await finishLink(params, new Map(uploads.map((item) => [linkPathKey(item.localPath), item.change.hash])));
+    return;
+  }
   for (const item of uploads) {
     index = upsertRow(index, {
       fileId: item.change.fileId,
@@ -461,6 +471,45 @@ async function executeLink(
     bindingId: params.bindingId,
     pending: false,
   });
+}
+
+const LINK_RETRIES = 5;
+
+/** The vault moved on since the preview: a newer commit, or a new key epoch. */
+function lostRace(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === "stale" || code === "stale_epoch" || code === "unknown_epoch";
+}
+
+/**
+ * Finish a link with ordinary rounds. If it still can't finish (a busy vault, a
+ * new key, a mass change to review), the binding stays `pending` and the
+ * caller's next round goes on from here.
+ */
+async function finishLink(params: LinkParams, linkUploads: ReadonlyMap<string, string>): Promise<void> {
+  const sync = new VaultSync({
+    root: params.root,
+    bindingDir: join(params.syncDir, params.bindingId),
+    syncDir: params.syncDir,
+    bindingId: params.bindingId,
+    vaultId: params.vaultId,
+    remote: params.remote,
+    store: params.store,
+    vaultKey: params.vaultKey,
+    keysByEpoch: params.keysByEpoch,
+    epoch: params.epoch,
+    author: params.author,
+    linkUploads,
+    ...(params.now ? { now: params.now } : {}),
+  });
+  for (let attempt = 0; attempt < LINK_RETRIES; attempt += 1) {
+    try {
+      await sync.run();
+      return;
+    } catch (error) {
+      if (!lostRace(error)) throw error;
+    }
+  }
 }
 
 async function download(params: LinkParams, entry: ManifestEntry): Promise<Uint8Array> {
