@@ -12,7 +12,6 @@ import {
   Fragment,
   lazy,
   Suspense,
-  useEffect,
   useRef,
   useState,
   type ComponentProps,
@@ -25,6 +24,7 @@ import { Icon } from "./components/Icon.js";
 import "./graph/graph.css";
 import { t } from "./i18n/index.js";
 import { useModal } from "./lib/modal.js";
+import { useEscape } from "./lib/use-escape.js";
 
 export interface LazyPart<P> {
   /** The real component once its code has loaded, else a suspending stand-in. */
@@ -384,17 +384,15 @@ export function LocalGraphPanel(props: LocalGraphPanelProps) {
 }
 
 /** Small modal shown when a dialog's code could not load. */
-function DialogLoadError({ onClose, failure }: { onClose: () => void; failure: PartFailure }) {
+/** Exported for its Escape test (#gei2eg6t). */
+export function DialogLoadError({ onClose, failure }: { onClose: () => void; failure: PartFailure }) {
   const text = failureText(failure, "dialog");
   const modalRef = useRef<HTMLDivElement | null>(null);
   useModal(modalRef);
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  // #gei2eg6t: from the first paint. It appears after a lazy dialog's import fails, a promise-driven
+  // update reachable from a Cmd+K command, so a useEffect listener could miss an immediate Escape.
+  // As before, the Escape's default isn't prevented.
+  useEscape(onClose, { preventDefault: false });
   return (
     <div
       className="modal-backdrop"

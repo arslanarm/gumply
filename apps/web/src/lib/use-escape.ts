@@ -6,6 +6,10 @@
  * attached in `useEffect` doesn't exist yet in that window, and a real Escape pressed then was
  * lost (#tc2swxvv: the export dialog stayed open). This hook attaches in `useLayoutEffect`,
  * during the commit, and always calls the latest `onEscape` without re-attaching.
+ *
+ * Audit record (#be89aezf, #gei2eg6t): `ConflictCompareDialog` and `ImageViewer` keep their
+ * `useEffect` listeners on purpose. They only open from a click or a keydown, which are discrete
+ * events, so React runs their effects before the browser paints them.
  */
 import { useLayoutEffect, useRef } from "react";
 
