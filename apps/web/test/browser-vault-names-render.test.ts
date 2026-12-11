@@ -9,7 +9,7 @@ import { createVault, listVaults, renameVault, setActiveVault } from "../src/lib
 import { setLanguage } from "../src/i18n/index.js";
 import { setupDom } from "./support/editor.js";
 
-const mocks = vi.hoisted(() => ({ sent: [] as unknown[], vaults: [] as unknown[] }));
+const mocks = vi.hoisted(() => ({ sent: [] as unknown[], vaults: [] as unknown[], devices: [] as unknown[], revoked: [] as string[] }));
 vi.mock("../src/api/worker-transport.js", async (original) => ({
   ...(await original<typeof import("../src/api/worker-transport.js")>()),
   workerTransportEnabled: () => true,
@@ -24,7 +24,8 @@ vi.mock("../src/lib/auth-config.js", () => ({ authConfig: () => ({}), clearStore
 vi.mock("../src/lib/browser-device.js", () => ({
   BrowserDevice: class {
     status = async () => ({ state: "ready", deviceName: "Browser" });
-    devices = async () => [];
+    devices = async () => mocks.devices;
+    revoke = async (id: string) => void mocks.revoked.push(id);
   },
 }));
 
@@ -92,4 +93,19 @@ it("the account lists synced vaults by name, and opens one under its name", asyn
   expect(all("browser-account-server-v2")[0]!.textContent).toContain("Laptop");
   await click(all("browser-account-open-v1")[0]!);
   expect(listVaults().map((vault) => vault.name)).toEqual(["Travel", "Home notes"]);
+});
+
+it("removing a device asks first here too, and Escape answers only the question (#e38iyzkh)", async () => {
+  mocks.devices = [{ id: "d1", name: "Browser", current: true }, { id: "d2", name: "Desktop", current: false }];
+  const closed = vi.fn();
+  await render(createElement(BrowserAccountDialog, { open: true, onClose: closed }));
+  await click(all("browser-account-revoke-d2")[0]!);
+  expect(all("sync-revoke-confirm")[0]!.textContent).toContain("Desktop will stop syncing all your vaults.");
+  await act(async () => { document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(all("sync-revoke-confirm")).toHaveLength(0);
+  expect(closed).not.toHaveBeenCalled();
+  expect(mocks.revoked).toEqual([]);
+  await click(all("browser-account-revoke-d2")[0]!);
+  await click(all("sync-revoke-confirm-confirm")[0]!);
+  expect(mocks.revoked).toEqual(["d2"]);
 });

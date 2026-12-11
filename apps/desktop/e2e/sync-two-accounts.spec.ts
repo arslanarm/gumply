@@ -394,6 +394,10 @@ test('U-E2E-2: setup, share by email, same words, accept into a new vault, edit 
   await expect(b.window.getByTestId('sync-members')).toContainText(ADA_EMAIL, { timeout: 30_000 });
   await closeSync(b.window);
 
+  // The avatar has the real account's email: the sign-in gives none, the vault's people do (#e38iyzkh).
+  await expect(a.window.getByTestId('sync-avatar')).toContainText(ADA_EMAIL, { timeout: 30_000 });
+  await expect(b.window.getByTestId('sync-avatar')).toContainText(BOB_EMAIL, { timeout: 30_000 });
+
   // Refresh A's member cache (names for History) after B accepted.
   await closeSync(a.window);
   await openPeople(a.window);

@@ -2340,8 +2340,8 @@ describe("a rename on one device and a change on the other (#be38en24)", { timeo
     expect(await pages(b.root)).toEqual({ "Moved.md": mine });
     expect(await pages(a.root)).toEqual({ "Moved.md": page });
     const editor = b.restart({ role: "edit" });
-    await editor.run();
-    await answerHeldBack(b.binding, { upload: true, files: ["Plan.md"] });
+    expect((await editor.run()).heldBack).toEqual([{ path: "Moved.md", action: "upload", ask: true }]);
+    await answerHeldBack(b.binding, { upload: true, files: ["Moved.md"] });
     for (let round = 0; round < 2; round += 1) { await editor.run(); await a.sync.run(); }
     expect(await pages(b.root)).toEqual({ "Moved.md": mine });
     expect(await pages(a.root)).toEqual({ "Moved.md": mine });

@@ -8,7 +8,8 @@ What changed in each Gumply release, newest first. Installers and full release n
 - **Your account and each vault now have their own settings.** The Sync dialog mixed the two, so it was hard to tell what affects only the open vault. The bottom of the sidebar now has two lines:
   - **The vault's line** starts with its name and says whether it syncs. It opens the settings of this vault only: sync, the folder, its name and the people in it. You can also right-click a vault in the vault rail and choose **Vault settings…**.
   - **Your avatar** opens Account: sign-in, your devices and invitations from other people. It has a mark when you need to sign in again, when this device was removed, or when an invitation is waiting.
-- **Rename a synced vault on the desktop**, in its settings. Stopping sync now asks first.
+- **Your synced vaults are listed in Account**, with the ones shared with you. **Open** switches to a vault on this computer. **Download…** puts one that isn't here into a new folder, which you can choose, and leaves your other vaults as they are.
+- **Rename a synced vault on the desktop**, in its settings. Stopping sync and removing a device now ask first.
 
 **Fixed**
 - **Live editing: tags and other properties changed in another app are now taken into the open page.** They used to go to a conflict copy. Other devices get them when the live session ends.

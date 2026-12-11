@@ -234,6 +234,10 @@ test("sets up the first device, shows the words once, lists and revokes a device
   await expect(first.window.locator('[data-testid^="sync-device-"]')).toHaveCount(2);
   const second = first.window.locator('[data-testid^="sync-device-"]').filter({ hasNotText: "this device" });
   await second.locator("button").click();
+  // It asks first (#e38iyzkh).
+  await expect(first.window.getByTestId("sync-revoke-confirm")).toContainText("Second device will stop syncing all your vaults.");
+  await expect(first.window.locator('[data-testid^="sync-device-"]')).toHaveCount(2);
+  await first.window.getByTestId("sync-revoke-confirm-confirm").click();
   await expect(first.window.locator('[data-testid^="sync-device-"]')).toHaveCount(1);
   await first.window.locator(".sync-dialog .icon-button").click();
   await first.app.close();

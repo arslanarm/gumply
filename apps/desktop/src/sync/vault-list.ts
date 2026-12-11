@@ -13,6 +13,9 @@ export interface VaultListItem {
   deviceName?: string;
   createdAt?: string;
   fileCount?: number;
+  /** Whose vault it is (#e38iyzkh): `own`, or else its owner's email, if the server gives one. */
+  own?: boolean;
+  ownerEmail?: string;
 }
 
 const statusOf = (error: unknown) => (error as { status?: unknown } | null)?.status;
@@ -24,6 +27,7 @@ export async function listVaultFacts(deps: {
 }): Promise<VaultListItem[]> {
   const ids = (await deps.remote.listVaults?.()) ?? [];
   const items: VaultListItem[] = [];
+  const owners = new Map<string, Pick<VaultListItem, "own" | "ownerEmail">>();
   for (const vaultId of ids) {
     const local = await deps.keys.vaultKeysFor(vaultId);
     const keyFor = async (epoch: number): Promise<Uint8Array | null> => {
@@ -42,6 +46,7 @@ export async function listVaultFacts(deps: {
       return key;
     };
     const info = deps.remote.getVaultInfo ? await deps.remote.getVaultInfo(vaultId) : null;
+    if (info?.role) owners.set(vaultId, await vaultOwnerOf(deps.remote, vaultId, info.role));
     const epoch = info?.keyEpoch ?? (local.size > 0 ? Math.max(...local.keys()) : undefined);
     if (epoch === undefined) {
       items.push({ vaultId, readable: false });
@@ -120,5 +125,17 @@ export async function listVaultFacts(deps: {
       ...(fileCount !== undefined ? { fileCount } : {}),
     });
   }
-  return items;
+  return items.map((item) => ({ ...item, ...owners.get(item.vaultId) }));
+}
+
+/** The vault owner's email. Only a label: null when the member list can't be read or has none. */
+export async function ownerEmailOf(remote: Remote, vaultId: string): Promise<string | null> {
+  const members = (await remote.listMembers?.(vaultId).catch(() => [])) ?? [];
+  return members.find((row) => row.role === "owner")?.email ?? null;
+}
+
+export async function vaultOwnerOf(remote: Remote, vaultId: string, role: string): Promise<{ own: boolean; ownerEmail?: string }> {
+  if (role === "owner") return { own: true };
+  const email = await ownerEmailOf(remote, vaultId);
+  return { own: false, ...(email ? { ownerEmail: email } : {}) };
 }

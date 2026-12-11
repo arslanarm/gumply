@@ -1,6 +1,6 @@
 /** #tcue7arx: accepting an invitation makes a new vault and never touches the open one. */
 import { existsSync } from "node:fs";
-import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -547,6 +547,105 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
       expect(await userFiles(w.app.open)).toEqual({ "Plan.md": "shared page\n" });
     });
 
+    it("another folder at the vault's old path is neither opened nor counted as here", async () => {
+      const w = await world();
+      await w.accept();
+      const folder = w.app.open;
+      w.app.open = w.openVault;
+      // Kept elsewhere, so the new folder can't get the same inode.
+      await rename(folder, `${folder} moved`);
+      await mkdir(folder);
+      await writeFile(join(folder, "Stranger.md"), "someone else's\n");
+      await expect(w.handlers["sync.vault.openLocal"]!({ vaultId: w.vaultId })).rejects.toMatchObject({ code: "not_here" });
+      expect(w.app.open).toBe(w.openVault);
+      // Nor when that folder is the open one.
+      w.app.open = folder;
+      await expect(w.handlers["sync.vault.openLocal"]!({ vaultId: w.vaultId })).rejects.toMatchObject({ code: "not_here" });
+      w.app.open = w.openVault;
+      expect(await download(w)).toMatchObject({ opened: true });
+      expect(w.app.open).toBe(`${folder} (2)`);
+      expect(await userFiles(w.app.open)).toEqual({ "Plan.md": "shared page\n" });
+      expect(await userFiles(folder)).toEqual({ "Stranger.md": "someone else's\n" });
+      expect(await w.remoteFiles()).toEqual(["Plan.md"]);
+    });
+
+    it("the list says whose each vault is and whether it is on this computer", async () => {
+      const w = await world();
+      const { binding } = (await w.handlers["sync.vault.turnOn"]!({ root: w.openVault })) as { binding: { vaultId: string } };
+      const listed = async () => Object.fromEntries(((await w.handlers["sync.vault.list"]!({})) as Array<{ vaultId: string }>).map(({ vaultId, ...row }) => [vaultId, row]));
+      expect((await listed())[binding.vaultId]).toMatchObject({ name: "Private", own: true, place: "open" });
+      await w.accept();
+      const both = await listed();
+      expect(both[binding.vaultId]).toMatchObject({ own: true, place: "here" });
+      expect(both[w.vaultId]).toMatchObject({ own: false, ownerEmail: "ada@example.test", place: "open" });
+      await rename(w.app.open, `${w.app.open} moved`);
+      w.app.open = w.openVault;
+      const later = await listed();
+      expect(later[w.vaultId]).not.toHaveProperty("place");
+      expect(later[binding.vaultId]).toMatchObject({ place: "open" });
+    });
+
+    it("your own named vault goes into a folder of that name", async () => {
+      const w = await world();
+      const { binding } = (await w.handlers["sync.vault.turnOn"]!({ root: w.openVault })) as { binding: { vaultId: string } };
+      await saveBindings(w.bob.syncDir, []);
+      await w.handlers["sync.vault.list"]!({});
+      const folder = join(w.documents, "Gumply", "Private");
+      expect(await w.handlers["sync.vault.place"]!({ vaultId: binding.vaultId })).toEqual({ folder });
+      await download(w, binding.vaultId);
+      expect(w.app.open).toBe(folder);
+      // Someone else's vault is named after them, whatever they call it.
+      const shared = w.shared.downloadOf({ vaultId: w.vaultId, ownerEmail: "ada@example.test", own: false, name: "Trip" });
+      expect(await w.shared.location(shared)).toEqual({ folder: join(w.documents, "Gumply", NAME) });
+    });
+
+    it("a vault open through a symlink is already open", async () => {
+      const w = await world();
+      await w.accept();
+      const link = join(dir, BOB, "Link");
+      await symlink(w.app.open, link, "junction");
+      w.app.open = link;
+      const opened = w.app.known.length;
+      expect(await w.handlers["sync.vault.openLocal"]!({ vaultId: w.vaultId })).toEqual({ opened: true });
+      expect(w.app.known).toHaveLength(opened);
+    });
+
+    it("with two folders of one vault, the open one is the one", async () => {
+      const w = await world();
+      await w.accept();
+      const first = (await loadBindings(w.bob.syncDir)).bindings;
+      await saveBindings(w.bob.syncDir, []);
+      await download(w);
+      const second = w.app.open;
+      await saveBindings(w.bob.syncDir, [...first, ...(await loadBindings(w.bob.syncDir)).bindings]);
+      expect(first[0]!.localFolder).not.toBe(second);
+      expect(await w.handlers["sync.vault.openLocal"]!({ vaultId: w.vaultId })).toEqual({ opened: true });
+      expect(w.app.open).toBe(second);
+    });
+
+    it("takes the empty folder left when the switch after accepting was cancelled", async () => {
+      const w = await world();
+      w.app.switchTo = false;
+      expect(await w.accept()).toMatchObject({ opened: false });
+      const folder = join(w.documents, "Gumply", NAME);
+      w.app.switchTo = true;
+      expect(await w.handlers["sync.vault.place"]!({ vaultId: w.vaultId })).toEqual({ folder });
+      expect(await download(w)).toMatchObject({ opened: true });
+      expect(w.app.open).toBe(folder);
+      expect(await names(join(w.documents, "Gumply"))).toEqual([NAME]);
+      expect(await userFiles(folder)).toEqual({ "Plan.md": "shared page\n" });
+    });
+
+    it("says whose vault it is, also when the members can't be listed", async () => {
+      const w = await world();
+      await w.accept();
+      const real = w.bob.remote.listMembers!;
+      w.bob.remote.listMembers = async (vaultId) => [...(await real(vaultId))].sort((a) => (a.role === "owner" ? 1 : -1));
+      expect(await w.host.vaultOwner(w.vaultId)).toEqual({ vaultId: w.vaultId, ownerEmail: "ada@example.test", own: false });
+      w.bob.remote.listMembers = async () => { throw new Error("fetch failed"); };
+      expect(await w.host.vaultOwner(w.vaultId)).toEqual({ vaultId: w.vaultId, ownerEmail: null, own: false });
+    });
+
     it("without access, or offline, no folder is made", async () => {
       const w = await world();
       await elsewhere(w);
@@ -1063,6 +1162,10 @@ describe("shared vault folders", () => {
     expect(safeFolderName("..")).toBe("Gumply");
     expect(safeFolderName("???")).toBe("---");
     expect(safeFolderName("x".repeat(400))).toHaveLength(100);
+    expect(Buffer.byteLength(safeFolderName("漢".repeat(100)))).toBeLessThanOrEqual(200);
+    expect(safeFolderName("CON")).toBe("CON-");
+    expect(safeFolderName("nul.notes")).toBe("nul-.notes");
+    expect(safeFolderName("Console")).toBe("Console");
   });
 
   it("knows a folder in a vault, not the vault's neighbours", async () => {
