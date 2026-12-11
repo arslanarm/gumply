@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { VaultStore } from "../../../server/src/vault-store.js";
 import { WebSocketServer } from "ws";
 import { startTestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
@@ -97,6 +97,129 @@ describe("W2 watcher trigger", () => {
       store.stopWatching();
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  describe("#huc7dtwk: an edit right after a sync write still counts", () => {
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
+    const watched = async () => {
+      const dir = await mkdtemp(join(tmpdir(), "gumply-huc7dtwk-"));
+      const store = new VaultStore(dir, { syncBurstEvents: 1000 });
+      await store.init();
+      const seen: string[] = [];
+      const off = store.onExternalActivity((path) => seen.push(relative(dir, path)));
+      store.startWatching();
+      const done = async () => {
+        off();
+        store.stopWatching();
+        await rm(dir, { recursive: true, force: true });
+      };
+      return { dir, store, seen, done };
+    };
+    const write = (store: VaultStore, path: string, text: string) =>
+      store.syncWrite({ path, bytes: new TextEncoder().encode(text), kind: "page", history: "none", client: "Laptop" });
+
+    it("by another app, at once", async () => {
+      const w = await watched();
+      try {
+        await write(w.store, "Plan.md", "from A\n");
+        await settle();
+        expect(w.seen).toEqual([]);
+        await writeFile(join(w.dir, "Plan.md"), "from A\nedited on B\n");
+        await settle();
+        expect(w.seen).toContain("Plan.md");
+      } finally {
+        await w.done();
+      }
+    });
+
+    it("in Gumply, at once", async () => {
+      const w = await watched();
+      try {
+        await write(w.store, "Plan.md", "from A\n");
+        await settle();
+        const page = (await w.store.list()).find((item) => item.title === "Plan")!;
+        await w.store.update(page.id, { content: "from A\nedited on B\n" });
+        await settle();
+        expect(w.seen).toContain("Plan.md");
+      } finally {
+        await w.done();
+      }
+    });
+
+    it("after a sync move or removal too", async () => {
+      const w = await watched();
+      try {
+        await write(w.store, "Old.md", "text\n");
+        await w.store.syncMove("Old.md", "New.md", "rename");
+        await write(w.store, "Gone.md", "text\n");
+        await w.store.syncRemove("Gone.md");
+        await settle();
+        expect(w.seen).toEqual([]);
+        await writeFile(join(w.dir, "New.md"), "text\nedited\n");
+        await writeFile(join(w.dir, "Gone.md"), "made again\n");
+        await settle();
+        expect(w.seen).toEqual(expect.arrayContaining(["New.md", "Gone.md"]));
+      } finally {
+        await w.done();
+      }
+    });
+
+    it("sync's own writes start nothing, also many in a row and the same page again", async () => {
+      const w = await watched();
+      try {
+        for (let round = 0; round < 3; round += 1) {
+          for (let index = 0; index < 10; index += 1) await write(w.store, `Page ${index}.md`, `round ${round}\n`);
+        }
+        await w.store.syncWriteConflictCopy("Page 0 (conflict).md", new TextEncoder().encode("copy\n"));
+        await w.store.syncMkdir("Folder");
+        await w.store.syncMove("Page 1.md", "Folder/Page 1.md", "move");
+        await settle();
+        expect(w.seen).toEqual([]);
+      } finally {
+        await w.done();
+      }
+    });
+
+    it("what a sync write left decides, and only within its 5 s", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "gumply-huc7dtwk-"));
+      const store = new VaultStore(dir);
+      const echo = (path: string) => (store as unknown as { isSyncEcho(path: string): Promise<boolean> }).isSyncEcho(join(dir, path));
+      try {
+        await store.init();
+        await write(store, "Old.md", "text\n");
+        await store.syncMove("Old.md", "New.md", "rename");
+        await store.syncMkdir("Folder");
+        expect([await echo("Old.md"), await echo("New.md"), await echo("Folder"), await echo("Other.md")]).toEqual([true, true, true, false]);
+        await writeFile(join(dir, "Old.md"), "back\n");
+        await rm(join(dir, "Folder"), { recursive: true });
+        expect([await echo("Old.md"), await echo("New.md"), await echo("Folder")]).toEqual([false, true, false]);
+        const later = Date.now() + 5_100;
+        vi.spyOn(Date, "now").mockReturnValue(later);
+        expect(await echo("New.md")).toBe(false);
+      } finally {
+        vi.restoreAllMocks();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("the same bytes written again by another app are not a change", async () => {
+      // Only within the write's 5 s; a run slowed past that by a loaded machine is tried again.
+      for (let attempt = 0; ; attempt++) {
+        const w = await watched();
+        try {
+          const start = Date.now();
+          await write(w.store, "Plan.md", "same\n");
+          await settle();
+          await writeFile(join(w.dir, "Plan.md"), "same\n");
+          await settle();
+          if (Date.now() - start > 4_000 && attempt < 3) continue;
+          expect(w.seen).toEqual([]);
+          return;
+        } finally {
+          await w.done();
+        }
+      }
+    });
   });
 
   it("syncRemoveTrash refuses paths outside .trash", async () => {
