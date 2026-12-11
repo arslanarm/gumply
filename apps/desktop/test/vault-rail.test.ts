@@ -31,5 +31,7 @@ describe("vault rail (#5iyfksze)", () => {
     expect(vaultRailStatus("error", true)).toBe("attention");
     expect(vaultRailStatus("offline", true)).toBe("attention");
     expect(vaultRailStatus("paused", true)).toBe("attention");
+    expect(vaultRailStatus("removed", true)).toBe("attention");
+    expect(vaultRailStatus("left", true)).toBe("attention");
   });
 });

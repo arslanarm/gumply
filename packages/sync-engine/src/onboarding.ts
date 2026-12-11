@@ -280,6 +280,13 @@ const summaryOf = (summary: LinkPlan["summary"]) =>
 /** Read the remote manifest, scan the local folder and return E10a's plan + summary. */
 export async function previewLink(params: LinkParams): Promise<{ preview: LinkPreview; execute(): Promise<void> }> {
   folderSyncRefusal(await detectFolderSync(params.root, params.env), params.confirmNotSynced === true);
+  // Linking a folder that is already bound to a different vault would create a second binding.
+  // Exact path on purpose: bindings store `resolve(root)` and `addBinding` replaces by the same
+  // string. Another spelling (a symlink) is found earlier, by the desktop's `bindingFor`.
+  const already = (await loadBindings(params.syncDir)).bindings.find(
+    (item) => item.localFolder === resolve(params.root) && !item.pending && item.vaultId !== params.vaultId,
+  );
+  if (already) throw new EngineError("folder_already_linked");
   const loopParams: LoopParams = {
     root: params.root,
     bindingDir: join(params.syncDir, params.bindingId),

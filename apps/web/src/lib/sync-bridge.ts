@@ -36,6 +36,8 @@ export interface SyncState {
   vaultId?: string;
   /** The open vault is an accepted shared vault that isn't linked yet (#tcue7arx). */
   openingShared?: boolean;
+  /** The open folder was made for a shared vault but was replaced, so it isn't connected to it. */
+  sharedNotConnected?: boolean;
   deviceId?: string;
   deviceName?: string;
   /** Why the session was ended (a code, never a token). */

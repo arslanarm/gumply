@@ -12,7 +12,8 @@ interface Detection { tool: string; level: "block" | "warn"; at?: string }
 interface VaultFact { vaultId: string; readable: boolean; deviceName?: string; createdAt?: string; fileCount?: number }
 interface Preview { previewId: string; summary: string; files?: string[] }
 
-export function SyncVaultSetup({ focusVaultId }: { focusVaultId?: string | null } = {}) {
+/** `linked`: the vault already syncs, so only its lists and progress show, never Upload or Link. */
+export function SyncVaultSetup({ focusVaultId, linked = false }: { focusVaultId?: string | null; linked?: boolean } = {}) {
   const t = useT();
   const root = startupVaultPath ?? "";
   const [detection, setDetection] = useState<Detection | null | "none">(null);
@@ -174,9 +175,12 @@ export function SyncVaultSetup({ focusVaultId }: { focusVaultId?: string | null 
   const blocked = detection && detection !== "none" && detection.level === "block";
   const warned = detection && detection !== "none" && detection.level === "warn";
 
+  const working = pending || vaultState === "pending" || vaultState === "syncing";
+  if (linked && !working && !error && !tooLarge.length && !recent.length) return null;
+
   return (
     <section className="mcp-section" data-testid="sync-vault-setup">
-      <h3>{t("settings.sync.vault.title")}</h3>
+      {linked ? null : <h3>{t("settings.sync.vault.title")}</h3>}
       {tooLargeLine({ tooLarge }, t) ? (
         <div data-testid="sync-too-large">
           <button type="button" className="button-secondary" onClick={() => setShowTooLarge((value) => !value)}>{tooLargeLine({ tooLarge }, t)}</button>
@@ -203,9 +207,10 @@ export function SyncVaultSetup({ focusVaultId }: { focusVaultId?: string | null 
         </details>
       ) : null}
       {error ? <p className="mcp-error" role="alert" data-testid="sync-vault-error">{error}</p> : null}
-      {(pending || vaultState === "pending" || vaultState === "syncing") ? <p className="mcp-note" data-testid="sync-vault-progress">{progress ? t("settings.sync.vault.progress", { done: progress.done, total: progress.total }) : t("settings.sync.vault.uploading")}</p> : null}
+      {working ? <p className="mcp-note" data-testid="sync-vault-progress">{progress ? t("settings.sync.vault.progress", { done: progress.done, total: progress.total }) : t("settings.sync.vault.uploading")}</p> : null}
       {finishing ? <p className="mcp-note" data-testid="sync-vault-finishing">{t("settings.sync.share.finishing")}</p> : null}
       {finishTimedOut ? <p className="mcp-note" data-testid="sync-vault-finish-timeout">{t("settings.sync.share.stillFinishing")}</p> : null}
+      {linked ? null : (<>
       {!detection ? (
         <button type="button" className="button-primary" data-testid="sync-vault-start" onClick={() => void detect()}>
           {t("settings.sync.vault.syncThisVault")}
@@ -269,6 +274,7 @@ export function SyncVaultSetup({ focusVaultId }: { focusVaultId?: string | null 
           </button>
         </div>
       ) : null}
+      </>)}
     </section>
   );
 }

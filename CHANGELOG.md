@@ -10,6 +10,8 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 **Fixed**
 - **Accepting an invitation to a shared vault now always opens it as a new vault in its own folder.** Before, it was linked to the vault you had open, which could share that vault's notes with everyone in the shared vault.
+- **The Sync status says what is true for this vault.** It used to say "Synced" when you had lost access to a shared vault or had to sign in again. A vault that already syncs no longer offers "Sync this vault" while your sign-in needs renewing, and you can link a shared vault again after losing and regaining access.
+- If the folder of a shared vault you accepted can't be connected, Gumply now says so.
 - Editing a page no longer changes the spacing after list markers elsewhere on the page.
 - Editing a page no longer turns indented code inside a list or quote into a fenced block, or changes the spacing after a quote's `>`.
 - **"Add a device…" works on a computer that already syncs.** It used to end in "Linking failed". It now says what to do on the new device, waits for its request and lets you approve it.

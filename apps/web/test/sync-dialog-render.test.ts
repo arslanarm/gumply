@@ -1,0 +1,234 @@
+/**
+ * Render the Sync dialog and the Members list in jsdom: a linked vault must never offer
+ * Upload/Link, including while sign-in is being renewed.
+ */
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { act } from "react-dom/test-utils";
+import { SyncDialog } from "../src/components/SyncDialog.js";
+import { SyncStatus } from "../src/components/SyncStatus.js";
+import { SyncShare } from "../src/components/SyncShare.js";
+import { setupDom } from "./support/editor.js";
+import { setLanguage } from "../src/i18n/index.js";
+const mocks = vi.hoisted(() => ({
+  state: { current: {} as Record<string, unknown> },
+  members: [] as Array<Record<string, unknown>>,
+  vaults: [] as Array<Record<string, unknown>>,
+  brake: null as Record<string, unknown> | null,
+  listeners: new Set<(event: unknown) => void>(),
+}));
+
+vi.mock("../src/lib/sync-bridge.js", () => ({
+  isAccountSyncState: () => true,
+  syncBridge: () => ({
+    onState: (listener: (event: unknown) => void) => {
+      mocks.listeners.add(listener);
+      return () => mocks.listeners.delete(listener);
+    },
+    command: async () => ({}),
+  }),
+  syncCommand: async (name: string) => {
+    if (name === "sync.state") return mocks.state.current;
+    if (name === "sync.members.list") return mocks.members;
+    if (name === "sync.listDevices" || name === "sync.invites.list" || name === "sync.notes.list") return [];
+    if (name === "sync.vault.list") return mocks.vaults;
+    if (name === "sync.vault.previewLink") return { previewId: "p1", summary: "2 the same" };
+    if (name === "sync.brake.review") return mocks.brake;
+    return {};
+  },
+}));
+
+beforeAll(() => setupDom());
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+async function render(element: ReturnType<typeof createElement>) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await act(async () => { root.render(element); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  return { container, root };
+}
+
+afterEach(async () => {
+  document.body.replaceChildren();
+  mocks.vaults = [];
+  mocks.brake = null;
+  mocks.listeners.clear();
+  await setLanguage("en");
+});
+
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+const emit = async (event: unknown) => {
+  await act(async () => { for (const listener of [...mocks.listeners]) listener(event); });
+  await settle();
+};
+const dialog = (state: Record<string, unknown>) =>
+  createElement(SyncDialog, { state: state as never, onChange: () => undefined, onClose: () => undefined });
+const get = (container: HTMLElement, id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+describe("SyncDialog: a linked vault never offers Upload/Link", () => {
+  it("shows the linked vault in ready instead of the setup buttons", async () => {
+    mocks.state.current = { phase: "ready", accountId: "a", state: "idle", vaultId: "v1", role: "owner" };
+    const { container, root } = await render(createElement(SyncDialog, { state: { phase: "ready", accountId: "a" }, onChange: () => undefined, onClose: () => undefined }));
+    expect(container.querySelector('[data-testid="sync-vault-linked"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sync-vault-start"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sync-vault-new"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sync-vault-link"]')).toBeNull();
+    await act(async () => root.unmount());
+  });
+
+  it("keeps the vault linked while sign-in is renewed", async () => {
+    mocks.state.current = { phase: "renew", accountId: "a", state: "offline", vaultId: "v1", role: "owner" };
+    const { container, root } = await render(createElement(SyncDialog, { state: { phase: "renew", accountId: "a" }, onChange: () => undefined, onClose: () => undefined }));
+    expect(container.querySelector('[data-testid="sync-sign-in-again"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sync-vault-linked"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sync-vault-start"]')).toBeNull();
+    await act(async () => root.unmount());
+  });
+});
+
+describe("Members list: the visible row separates the account and the role", () => {
+  it("renders 'account · role' and 'account · invited · role'", async () => {
+    mocks.members = [
+      { accountId: "owner-account", role: "owner", state: "active", email: "owner@example.com" },
+      { accountId: "invited", role: "edit", state: "pending", email: "invited@example.com" },
+    ];
+    const { container, root } = await render(createElement(SyncShare, { vaultId: "v1", accountId: "owner-account", focusInviteId: null }));
+    const rows = [...container.querySelectorAll('[data-testid^="sync-member-"]')] as HTMLElement[];
+    const texts = rows.map((row) => row.textContent?.replace(/\s+/g, " ").trim());
+    expect(texts.some((text) => text?.startsWith("owner@example.com · Owner"))).toBe(true);
+    expect(texts.some((text) => text?.startsWith("invited@example.com · invited · Can edit"))).toBe(true);
+    await act(async () => root.unmount());
+  });
+
+  it("renders the Russian labels with the same separators", async () => {
+    await setLanguage("ru");
+    mocks.members = [
+      { accountId: "owner-account", role: "owner", state: "active", email: "owner@example.com" },
+      { accountId: "invited", role: "edit", state: "pending", email: "invited@example.com" },
+    ];
+    const { container, root } = await render(createElement(SyncShare, { vaultId: "v1", accountId: "owner-account", focusInviteId: null }));
+    const rows = [...container.querySelectorAll('[data-testid^="sync-member-"]')] as HTMLElement[];
+    const texts = rows.map((row) => row.textContent?.replace(/\s+/g, " ").trim());
+    expect(texts.some((text) => text?.startsWith("owner@example.com · Владелец"))).toBe(true);
+    expect(texts.some((text) => text?.startsWith("invited@example.com · ожидает · Может редактировать"))).toBe(true);
+    await act(async () => root.unmount());
+  });
+});
+
+describe("the status says what is true, in the dialog and in the sidebar", () => {
+  const cases = [
+    { name: "synced", phase: "ready", state: "idle", en: "Synced", ru: "Синхронизировано" },
+    { name: "sign-in needs renewing", phase: "renew", state: "offline", en: "Sign in again to sync", ru: "Войдите снова, чтобы продолжить синхронизацию" },
+    { name: "removed", phase: "ready", state: "removed", en: "You no longer have access", ru: "У вас больше нет доступа" },
+    { name: "left", phase: "ready", state: "left", en: "You no longer have access", ru: "У вас больше нет доступа" },
+    { name: "offline", phase: "ready", state: "offline", en: "Offline", ru: "Нет соединения" },
+  ] as const;
+  for (const language of ["en", "ru"] as const) {
+    for (const item of cases) {
+      it(`${item.name} (${language})`, async () => {
+        await setLanguage(language);
+        mocks.state.current = { phase: item.phase, accountId: "a", vaultId: "v1", state: item.state, role: "edit" };
+        const shown = await render(dialog({ phase: item.phase, accountId: "a" }));
+        expect(get(shown.container, "sync-vault-state")?.textContent).toBe(item[language]);
+        const sidebar = await render(createElement(SyncStatus, { onOpen: () => undefined }));
+        expect(get(sidebar.container, "sync-status")?.textContent).toBe(item[language]);
+        await act(async () => { shown.root.unmount(); sidebar.root.unmount(); });
+      });
+    }
+  }
+
+  it("follows a removal that happens while the sidebar is open", async () => {
+    mocks.state.current = { phase: "ready", accountId: "a", vaultId: "v1", state: "idle" };
+    mocks.brake = { vaultId: "v1", state: "idle" };
+    const { container, root } = await render(createElement(SyncStatus, { onOpen: () => undefined }));
+    expect(get(container, "sync-status")?.textContent).toBe("Synced");
+    await emit({ kind: "vault", vaultId: "v1", state: "removed", error: "removed" });
+    expect(get(container, "sync-status")?.textContent).toBe("You no longer have access");
+    await act(async () => root.unmount());
+  });
+
+  it("a vault linked on disk that has no state yet is not called synced", async () => {
+    mocks.state.current = { phase: "ready", accountId: "a", vaultId: "v1" };
+    const { container, root } = await render(dialog({ phase: "ready", accountId: "a", vaultId: "v1" }));
+    expect(get(container, "sync-vault-state")?.textContent).toBe("Syncing…");
+    await act(async () => root.unmount());
+  });
+
+  it("renew → ready in one open dialog", async () => {
+    mocks.state.current = { phase: "renew", accountId: "a", vaultId: "v1", state: "offline", role: "owner" };
+    const { container, root } = await render(dialog({ phase: "renew", accountId: "a" }));
+    expect(get(container, "sync-vault-state")?.textContent).toBe("Sign in again to sync");
+    expect(get(container, "sync-sign-in-again")).not.toBeNull();
+    await act(async () => { root.render(dialog({ phase: "ready", accountId: "a" })); });
+    await emit({ kind: "vault", vaultId: "v1", state: "idle", role: "owner" });
+    expect(get(container, "sync-sign-in-again")).toBeNull();
+    expect(get(container, "sync-vault-state")?.textContent).toBe("Synced");
+    expect(get(container, "sync-vault-turn-off")).not.toBeNull();
+    expect(get(container, "sync-vault-start")).toBeNull();
+    await act(async () => root.unmount());
+  });
+});
+
+describe("a linked vault keeps its lists, and a lost one can be linked again", () => {
+  it("shows too-large files and upload progress without Upload or Link", async () => {
+    mocks.state.current = { phase: "ready", accountId: "a", vaultId: "v1", state: "idle" };
+    mocks.brake = { state: "idle", tooLarge: ["huge.bin"] };
+    const { container, root } = await render(dialog({ phase: "ready", accountId: "a" }));
+    expect(get(container, "sync-too-large")).not.toBeNull();
+    expect(get(container, "sync-vault-start")).toBeNull();
+    await act(async () => root.unmount());
+  });
+
+  for (const state of ["removed", "left"]) {
+    it(`${state}: Link again opens the preview of that vault`, async () => {
+      mocks.state.current = { phase: "ready", accountId: "a", vaultId: "v1", state, role: "edit" };
+      mocks.vaults = [{ vaultId: "v1", readable: true, deviceName: "Laptop" }];
+      const { container, root } = await render(dialog({ phase: "ready", accountId: "a" }));
+      expect(get(container, "sync-removed")).not.toBeNull();
+      // One Turn off, in the banner; and the vault may be set up anew, as before.
+      expect(get(container, "sync-vault-turn-off")).toBeNull();
+      expect(get(container, "sync-removed-turn-off")).not.toBeNull();
+      expect(get(container, "sync-vault-start")).not.toBeNull();
+      await act(async () => { get(container, "sync-removed-link-again")!.click(); });
+      await settle();
+      expect(get(container, "sync-vault-preview")?.textContent).toContain("2 the same");
+      await emit({ kind: "vault", vaultId: "v1", state: "idle", role: "edit" });
+      expect(get(container, "sync-vault-preview")).toBeNull();
+      expect(get(container, "sync-vault-state")?.textContent).toBe("Synced");
+      await act(async () => root.unmount());
+    });
+  }
+});
+
+describe("an accepted vault that ended up not connected", () => {
+  for (const [language, line, label] of [
+    ["en", "This vault isn't connected to the vault that was shared with you.", "Not connected to the shared vault"],
+    ["ru", "Это хранилище не подключено к тому, которым с вами поделились.", "Не подключено к общему хранилищу"],
+  ] as const) {
+    it(`is said in the dialog and the sidebar (${language})`, async () => {
+      await setLanguage(language);
+      mocks.state.current = { phase: "ready", accountId: "a", sharedNotConnected: true };
+      const shown = await render(dialog({ phase: "ready", accountId: "a" }));
+      expect(get(shown.container, "sync-shared-not-connected")?.textContent).toContain(line);
+      expect(get(shown.container, "sync-vault-linked")).toBeNull();
+      const sidebar = await render(createElement(SyncStatus, { onOpen: () => undefined }));
+      expect(get(sidebar.container, "sync-status")?.textContent).toBe(label);
+      await act(async () => { shown.root.unmount(); sidebar.root.unmount(); });
+    });
+  }
+
+  it("is said at once when it happens while the dialog is open", async () => {
+    mocks.state.current = { phase: "ready", accountId: "a", vaultId: "v1", state: "pending", openingShared: true };
+    const { container, root } = await render(dialog({ phase: "ready", accountId: "a" }));
+    expect(get(container, "sync-opening-shared")).not.toBeNull();
+    expect(get(container, "sync-vault-linked")).toBeNull();
+    await emit({ kind: "vault", vaultId: "v1", state: "error", error: "shared_not_connected" });
+    expect(get(container, "sync-opening-shared")).toBeNull();
+    expect(get(container, "sync-shared-not-connected")).not.toBeNull();
+    expect(get(container, "sync-vault-linked")).toBeNull();
+    await act(async () => root.unmount());
+  });
+});

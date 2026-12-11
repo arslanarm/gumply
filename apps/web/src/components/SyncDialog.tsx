@@ -19,7 +19,7 @@ import {
 } from "../lib/sync-bridge.js";
 import { useLanguage, useT } from "../i18n/index.js";
 import { isLinuxRuntime, syncErrorKey } from "../lib/sync-vault-flow.js";
-import { syncDialogActions } from "../lib/sync-status-flow.js";
+import { SHARED_NOT_CONNECTED, statusLabel, syncDialogActions } from "../lib/sync-status-flow.js";
 import { syncKeychainGuideUrl } from "../lib/user-guide.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
@@ -81,6 +81,8 @@ export function SyncDialog({
   const [focusVaultId, setFocusVaultId] = useState<string | null>(null);
   /** #tcue7arx: the open vault is a newly accepted shared one that isn't linked yet. */
   const [openingShared, setOpeningShared] = useState(false);
+  /** The open folder was made for a shared vault, but is no longer the one that was recorded. */
+  const [notConnected, setNotConnected] = useState(false);
   const [vault, setVault] = useState<SyncVaultState | null>(null);
   const [error, setError] = useState<{ code?: string; text: string } | null>(null);
   const [recovery, setRecovery] = useState<SyncRecovery | null>(null);
@@ -88,6 +90,8 @@ export function SyncDialog({
   const [confirmWords, setConfirmWords] = useState<string[]>(["", ""]);
   const [devices, setDevices] = useState<SyncDevice[] | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
+  const boundVaultId = vault?.state === "off" ? undefined : vault?.vaultId ?? state.vaultId;
+  const noAccess = vault?.state === "removed" || vault?.state === "left";
   const actions = syncDialogActions(state.phase);
 
   useEffect(() => {
@@ -106,8 +110,9 @@ export function SyncDialog({
   useEffect(() => {
     // The current binding may already be removed/read-only before this dialog
     // opens; sync.state carries it, then live vault events keep it fresh.
-    void syncCommand<{ vaultId?: unknown; state?: unknown; role?: unknown; notSynced?: unknown; openingShared?: unknown }>("sync.state").then((current) => {
+    void syncCommand<{ vaultId?: unknown; state?: unknown; role?: unknown; notSynced?: unknown; openingShared?: unknown; sharedNotConnected?: unknown }>("sync.state").then((current) => {
       setOpeningShared(current?.openingShared === true);
+      setNotConnected(current?.sharedNotConnected === true);
       if (!current || typeof current.vaultId !== "string" || typeof current.state !== "string") return;
       setVault({
         kind: "vault",
@@ -121,8 +126,20 @@ export function SyncDialog({
     if (!bridge) return;
     return bridge.onState((next) => {
       if (next && typeof next === "object" && (next as { kind?: string }).kind === "vault") {
-        setVault(next as SyncVaultState);
-        if ((next as SyncVaultState).state === "idle") setOpeningShared(false);
+        const event = next as SyncVaultState;
+        if (event.error === SHARED_NOT_CONNECTED) {
+          setNotConnected(true);
+          setOpeningShared(false);
+          setVault(null);
+          return;
+        }
+        setVault(event);
+        if (event.state === "idle") {
+          setOpeningShared(false);
+          setNotConnected(false);
+          // Linked again: back from the preview to the linked view.
+          setFocusVaultId((focused) => (focused === event.vaultId ? null : focused));
+        }
       }
     });
   }, []);
@@ -405,9 +422,21 @@ export function SyncDialog({
           </section>
         ) : null}
 
+        {boundVaultId && !openingShared ? (
+          <section className="mcp-section" data-testid="sync-vault-linked">
+            <p className="mcp-note" data-testid="sync-vault-state">{statusLabel({ ...vault, state: vault?.state ?? "pending", phase: state.phase }, t)}</p>
+            {/* The removed banner below has its own Turn off. */}
+            {noAccess && state.phase === "ready" ? null : (
+              <button type="button" className="button-secondary" data-testid="sync-vault-turn-off" onClick={() => void turnOff()}>
+                {t("settings.sync.removed.turnOff")}
+              </button>
+            )}
+          </section>
+        ) : null}
+
         {state.phase === "ready" ? (
           <>
-            {vault && (vault.state === "removed" || vault.state === "left") ? (
+            {vault && noAccess ? (
               <section className="mcp-section" data-testid="sync-removed">
                 <p className="mcp-note">{t("settings.sync.removed.banner")}</p>
                 <div className="sync-share-actions">
@@ -441,7 +470,11 @@ export function SyncDialog({
                 ) : null}
               </section>
             ) : (
-              <SyncVaultSetup focusVaultId={focusVaultId} />
+              <>
+                {notConnected ? <p className="mcp-note" data-testid="sync-shared-not-connected">{t("settings.sync.share.notConnected")}</p> : null}
+                {/* Removed or left: the folder may be linked again, so the setup is offered as for an unlinked vault. */}
+                <SyncVaultSetup focusVaultId={focusVaultId} linked={Boolean(boundVaultId) && !noAccess && !focusVaultId} />
+              </>
             )}
             <SyncShare vaultId={state.vaultId} accountId={state.accountId} focusInviteId={focusInviteId} />
             <section className="mcp-section">
