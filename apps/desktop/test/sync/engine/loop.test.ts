@@ -1791,6 +1791,19 @@ describe("H2: read-only members", () => {
       expect(await serverFiles()).toEqual(["Diary.md", "Other.md", "Plan.md"]);
     });
 
+    it("a held file moved aside is listed under its new name at once, and stays held when edited next", async () => {
+      const { a, b, editor, answer } = await promoted(diary);
+      await answer(false);
+      await writeFile(join(a.root, "Diary.md"), "theirs\n");
+      await a.sync.run();
+      const out = await editor.run();
+      const [aside] = await copies(b.root);
+      expect(out.heldBack).toEqual([{ path: aside, action: "upload", ask: false }]);
+      await writeFile(join(b.root, aside!), "SECRET, longer\n");
+      expect((await editor.run()).heldBack).toEqual([{ path: aside, action: "upload", ask: true }]);
+      expect(await serverFiles()).toEqual(["Diary.md", "Plan.md"]);
+    });
+
     it("a kept file renamed in a round that stops for the many-changes review isn't forgotten", async () => {
       const files = manyPages(12);
       const { a, b, editor, answer } = await promoted(diary, files);
