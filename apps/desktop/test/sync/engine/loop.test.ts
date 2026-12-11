@@ -1084,6 +1084,89 @@ describe("Continue with a new file that Gumply didn't write (#nuekzcis)", () => 
   });
 });
 
+describe("a device's own mass change next to a first upload (#x2vtjxhc)", () => {
+  const authorB = { account: accountId, device: "00000000-0000-4000-8000-000000000003", deviceName: "B" };
+  const names = Object.keys(manyPages(12));
+  const paths = (outcome: { pending?: unknown }) => (outcome.pending as { items: Array<{ path: string; action: string }> } | undefined)?.items.map((item) => `${item.action} ${item.path}`).sort();
+  const linking = (files: Record<string, string>) => ({ author: authorB, linkUploads: new Map(Object.entries(files).map(([path, text]) => [path, createHash("sha256").update(text).digest("hex")])) });
+
+  /** A has 12 synced pages; B's link has just uploaded `b.md` as `initial`, which A hasn't pulled. */
+  async function linked() {
+    const a = await device("A", manyPages(12));
+    await a.sync.run();
+    const b = await device("B", { "b.md": "b\n" }, undefined, linking({ "b.md": "b\n" }));
+    expect((await b.sync.run()).uploaded).toBe(1);
+    const { commits } = await b.remote.listCommits(vaultId, 1, 10);
+    const frame = new Uint8Array(Buffer.from(commits[0]!.frame, "base64"));
+    const plain = await decryptCommit({ vaultKey, vaultId, epoch: 1, seq: 2, frame, plaintext: new Uint8Array() });
+    expect(JSON.parse(new TextDecoder().decode(plain)).intent.kind).toBe("initial");
+    return { a, b };
+  }
+
+  it("asks on both devices when A replaced its pages", async () => {
+    const { a, b } = await linked();
+    for (const name of names) await writeFile(join(a.root, name), `new ${name}\n`);
+    const held = await a.sync.run();
+    expect(paths(held)).toEqual(names.map((name) => `replace ${name}`).sort());
+    expect(held.uploaded).toBe(0);
+    expect(await readdir(a.root)).not.toContain("b.md");
+    expect(paths(await a.sync.continuePending())).toBeUndefined();
+    expect(await readFile(join(a.root, "b.md"), "utf8")).toBe("b\n");
+    expect(paths(await b.restart({ linkUploads: undefined }).run())).toHaveLength(12);
+    expect(await readFile(join(b.root, "n0.md"), "utf8")).toBe("page 0\n");
+  });
+
+  it("asks on both devices when A's pages were deleted", async () => {
+    const { a, b } = await linked();
+    for (const name of names) await rm(join(a.root, name));
+    const held = await a.sync.run();
+    expect(paths(held)).toHaveLength(12);
+    expect(paths(held)!.every((item) => item.startsWith("delete "))).toBe(true);
+    expect(held.uploaded).toBe(0);
+    expect(paths(await a.sync.continuePending())).toBeUndefined();
+    expect(paths(await b.restart({ linkUploads: undefined }).run())!.filter((item) => item.startsWith("delete "))).toHaveLength(12);
+    expect(await readdir(b.root)).toContain("n0.md");
+  });
+
+  it("asks on A about many files added from outside: B's first upload isn't A's", async () => {
+    const { a } = await linked();
+    const added = Array.from({ length: 12 }, (_, index) => `added${index}.md`);
+    for (const name of added) await writeFile(join(a.root, name), `${name}\n`);
+    expect(paths(await a.sync.run())).toEqual(added.map((name) => `replace ${name}`).sort());
+  });
+
+  /** Lets `count` commits through, then the connection is gone. */
+  const dropsAfter = (count: number) => (base: Remote): Remote => ({
+    ...base,
+    postCommit: async (...args: Parameters<Remote["postCommit"]>) => {
+      if (count-- <= 0) throw new Error("offline");
+      return base.postCommit(...args);
+    },
+  });
+
+  it("doesn't ask about the rest of this device's own interrupted first upload", async () => {
+    const a = await device("A", manyPages(40), dropsAfter(1), { maxCommitBytes: 3000 });
+    await expect(a.sync.run()).rejects.toThrow();
+    const resumed = await a.restart({ remote: remote() }).run();
+    expect(paths(resumed)).toBeUndefined();
+    const b = await device("B", {}, undefined, { author: authorB });
+    expect(paths(await b.sync.run())).toBeUndefined();
+    expect((await readdir(b.root)).filter((name) => name.endsWith(".md"))).toHaveLength(40);
+  });
+
+  it("still asks about synced pages replaced while this device's link was interrupted", async () => {
+    const a = await device("A", manyPages(12));
+    await a.sync.run();
+    const added = Object.fromEntries(Array.from({ length: 30 }, (_, index) => [`b${index}.md`, `b ${index}\n`]));
+    const b = await device("B", {}, undefined, { author: authorB });
+    await b.sync.run();
+    for (const [name, text] of Object.entries(added)) await writeFile(join(b.root, name), text);
+    await expect(b.restart({ ...linking(added), maxCommitBytes: 3000, remote: dropsAfter(1)(remote()) }).run()).rejects.toThrow();
+    for (const name of names) await writeFile(join(b.root, name), `new ${name}\n`);
+    expect(paths(await b.sync.run())).toEqual(names.map((name) => `replace ${name}`).sort());
+  });
+});
+
 describe("E7 triggers", () => {
   it("debounces WS/watch events and serializes them through one loop", async () => {
     const { VaultTriggers } = await import("../../../src/sync/engine/loop.js");

@@ -144,6 +144,17 @@ describe("mass-change brake (§8)", () => {
     }
   });
 
+  it("exempts each side on its own: initial and rotate commits don't hide other commits or local changes", () => {
+    const ids = Array.from({ length: 60 }, (_, index) => `p${index}`);
+    for (const intent of ["initial", "rotate"] as const) {
+      const exempt = commit(ids.map((id) => put(id)), intent);
+      expect(assessRound(round({ commits: [exempt], localFileIds: ids })).trips).toBe(false);
+      expect(assessRound(round({ commits: [exempt, commit([put("p0")])], localFileIds: ids }))).toMatchObject({ count: 1, trips: false });
+      expect(assessRound(round({ commits: [exempt], localFileIds: ids, outgoing: deletes(60) }))).toMatchObject({ count: 60, trips: true });
+      expect(assessRound(round({ intent, commits: [commit(ids.map((id) => put(id)))], localFileIds: ids })).trips).toBe(true);
+    }
+  });
+
   it("counts incoming put/replace, move, delete into Trash and remove; a new file is not a replace", () => {
     const changes: Change[] = [
       put("existing"),

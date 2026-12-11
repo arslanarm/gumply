@@ -15,6 +15,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 - **"Add a device…" works on a computer that already syncs.** It used to end in "Linking failed". It now says what to do on the new device, waits for its request and lets you approve it.
 - **Linking a folder to a synced vault no longer fails if someone changes that vault while you look at the preview.** It used to end in "Something went wrong" with part of the files already downloaded. It now takes in the change and finishes.
 - **Continue works in the review before a large sync when you've added a file from outside Gumply.** The same review used to come back every time. Now it goes through, and asks again only about changes you haven't seen.
+- **The review before a large sync no longer gets skipped when another device has just joined.** If many of your files were replaced or deleted at that moment, the changes could go out without asking. Gumply now asks on both devices.
 
 ## 1.1.0-rc.5: easier first setup, names in shared History, safer vault switching (2026-12-10)
 

@@ -44,6 +44,7 @@ export interface OutgoingChange {
 }
 
 export interface BrakeRound {
+  /** This device's own side of the round; each pulled commit carries its own. */
   intent: IntentKind;
   /** Commits applied by this round (incoming). */
   commits: IncomingCommit[];
@@ -60,7 +61,7 @@ export interface BrakeRound {
 export interface BrakeAssessment {
   items: BrakeItem[];
   count: number;
-  /** First upload (`initial`) and a key rotation never trip. */
+  /** The local side is a first upload (`initial`) or a key rotation: listed, never counted towards a trip. */
   exempt: boolean;
   trips: boolean;
 }
@@ -71,6 +72,8 @@ function incomingItems(round: BrakeRound): BrakeItem[] {
   const local = new Set(round.localFileIds);
   const items: BrakeItem[] = [];
   for (const commit of round.commits) {
+    // Only this commit: the others, and the local changes, still count.
+    if (EXEMPT.includes(commit.intent)) continue;
     const device = commit.author.deviceName;
     if (commit.intent === "rename") {
       // Grouping covers moves and link-rewrite puts; a delete or remove inside
@@ -155,11 +158,11 @@ function localItems(round: BrakeRound): BrakeItem[] {
 /** Count, Review list and the trip rule for one round. */
 export function assessRound(round: BrakeRound): BrakeAssessment {
   const exempt = EXEMPT.includes(round.intent);
-  // Incoming commits are always counted; only the local side is grouped when
-  // this round is a rename.
-  const items = [...incomingItems(round), ...localItems(round)];
-  const count = items.length;
-  return { items, count, exempt, trips: !exempt && trips(count, round.syncedFiles) };
+  // §8: each side is decided on its own. `round.intent` exempts or groups only
+  // the local side; a pulled commit is exempt by its own intent.
+  const incoming = incomingItems(round);
+  const items = [...incoming, ...localItems(round)];
+  return { items, count: items.length, exempt, trips: trips(exempt ? incoming.length : items.length, round.syncedFiles) };
 }
 
 /** count ≥ 10 AND (count > 50 OR count > 20% of the vault). */
