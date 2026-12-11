@@ -485,7 +485,9 @@ test("#be38en24: a page renamed on one device and edited on the other stays one 
   const both = { "Mine.md": "first\nfrom A\n" };
   await expect.poll(() => plans(b.vault), { timeout: 60_000 }).toEqual(both);
   await expect.poll(() => plans(a.vault), { timeout: 60_000 }).toEqual(both);
-  // And the next edit on B reaches A without undoing A's.
+  // And the next edit on B reaches A without undoing A's. An edit within 5 s of sync writing
+  // the page starts no round yet (#huc7dtwk), so wait that out.
+  await b.window.waitForTimeout(6_000);
   writeFileSync(join(b.vault, "Mine.md"), "first\nfrom A\nfrom B\n");
   await expect.poll(() => plans(a.vault), { timeout: 60_000 }).toEqual({ "Mine.md": "first\nfrom A\nfrom B\n" });
   expect(plans(b.vault)).toEqual({ "Mine.md": "first\nfrom A\nfrom B\n" });

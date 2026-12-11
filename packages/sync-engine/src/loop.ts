@@ -891,6 +891,8 @@ export class VaultSync {
      * live page, so that Upload merges with it. Meanwhile a copy of it is here.
      */
     const apart = new Set<string>();
+    /** Changed here, not sent, and renamed by someone else: it takes that name once it is sent (#be38en24). */
+    const renamedThere = new Set<string>();
     for (const id of ids) {
       const { row, local, remote, base, localVersion, longAbsent, decided } = decideFor(id);
       // §7.2: a long-absent device that cannot prove B is an ancestor of R
@@ -911,6 +913,7 @@ export class VaultSync {
         decisions.set(id, decided);
       }
       if (heldBack.ids.has(id) && row && row.base !== null && decisions.get(id)!.some((item) => item.action === "conflict-copy")) apart.add(id);
+      if (staysLocal(id) && row && row.base !== null && remote && !samePath(row.path, remote.path) && decisions.get(id)!.some((item) => item.action === "upload" || item.action === "upload-delete")) renamedThere.add(id);
     }
 
     // L-W1-6: the live page is written by the session's autosave and committed at its end;
@@ -949,7 +952,7 @@ export class VaultSync {
     const resumesUpload = pulled.commits.some((commit) => commit.intent.kind === "initial" && commit.author.account === params.author.account && commit.author.device === params.author.device);
     // The brake runs before anything is applied or uploaded (§8).
     {
-      const putOffNow = new Set([...held, ...apart]);
+      const putOffNow = new Set([...held, ...apart, ...renamedThere]);
       const brakeOutgoing: OutgoingChange[] = [];
       for (const [id, actions] of decisions) {
         // Only what this round would send: a reader sends nothing.
@@ -1056,7 +1059,7 @@ export class VaultSync {
       const row = rowById.get(id);
       const local = localById.get(id)?.file;
       const remote = manifest.files.get(id);
-      if (!row || row.base === null || !local || !remote || held.has(id) || heldBack.ids.has(id)) return null;
+      if (!row || row.base === null || !local || !remote || heldBack.ids.has(id)) return null;
       if (samePath(row.path, remote.path) || samePath(local.path, remote.path) || isTrashPath(local.path) || isTrashPath(remote.path)) return null;
       return decisions.get(id)?.some((item) => ["fast-forward", "merge", "conflict-copy", "remote-wins-keep-local", "upload"].includes(item.action)) ? remote.path : null;
     };
@@ -1077,7 +1080,7 @@ export class VaultSync {
       if (target === null) continue;
       for (const otherId of idsAt.get(fold(target)) ?? []) {
         // Two new files are handled above, and a file that leaves before this one arrives needs no other name.
-        if (otherId === id || held.has(otherId) || (!rowById.has(id) && !rowById.has(otherId)) || (leaves(otherId) && order.get(otherId)! < at)) continue;
+        if (otherId === id || (!rowById.has(id) && !rowById.has(otherId)) || (leaves(otherId) && order.get(otherId)! < at)) continue;
         const localEntry = localById.get(otherId)!;
         clashMoves.push({ localId: otherId, localEntry, copyPath: await freeCopyPath(localEntry.file.path) });
       }
@@ -1436,7 +1439,7 @@ export class VaultSync {
 
     // The head is past these changes, so the index keeps what the server has for them.
     const deferred: DeferredChange[] = [];
-    for (const id of held) {
+    for (const id of new Set([...held, ...renamedThere])) {
       const entry = manifest.files.get(id) ?? null;
       const row = rowById.get(id);
       const known = row && row.base !== null ? row : null;

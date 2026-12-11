@@ -2248,6 +2248,125 @@ describe("a rename on one device and a change on the other (#be38en24)", { timeo
     expect(await pages(b.root)).toEqual({ "Mine.md": merged });
   });
 
+  it("undoing A's change right after the rename was sent is an edit, not old text", async () => {
+    const a = await device("A", { "Plan.md": page });
+    const b = await device("B", { "Plan.md": page });
+    await a.sync.run();
+    await b.sync.run();
+    await move("Plan.md", "Mine.md")(b.root);
+    await writeFile(join(a.root, "Plan.md"), theirs);
+    await a.sync.run();
+    await b.sync.run();
+    expect(await pages(b.root)).toEqual({ "Mine.md": theirs });
+    await writeFile(join(b.root, "Mine.md"), page);
+    for (let round = 0; round < 2; round += 1) { await b.sync.run(); await a.sync.run(); }
+    expect(await pages(b.root)).toEqual({ "Mine.md": page });
+    expect(await pages(a.root)).toEqual({ "Mine.md": page });
+  });
+
+  it("a page that leaves its name to a new one is renamed once, straight to its new name", async () => {
+    const a = await device("A", { "Plan.md": page });
+    const b = await device("B", { "Plan.md": page });
+    await a.sync.run();
+    await b.sync.run();
+    for (const step of [move("Plan.md", "Old.md"), write("Plan.md", "new\n")]) { await step(a.root); await a.sync.run(); }
+    const moves = vi.spyOn(b.store, "syncMove");
+    await b.sync.run();
+    expect(moves.mock.calls).toEqual([["Plan.md", "Old.md", "rename"]]);
+    expect(await pages(b.root)).toEqual({ "Old.md": page, "Plan.md": "new\n" });
+  });
+
+  it("A takes a page out of Trash and edits it: it comes back with its new text", async () => {
+    const a = await device("A", { "Plan.md": page });
+    const b = await device("B", { "Plan.md": page });
+    await a.sync.run();
+    await b.sync.run();
+    await move("Plan.md", ".trash/t1/Plan.md")(a.root);
+    await a.sync.run();
+    await b.sync.run();
+    expect(await pages(b.root)).toEqual({});
+    for (const step of [move(".trash/t1/Plan.md", "Plan.md"), write("Plan.md", theirs)]) { await step(a.root); await a.sync.run(); }
+    for (let round = 0; round < 2; round += 1) { await b.sync.run(); await a.sync.run(); }
+    expect(await pages(b.root)).toEqual({ "Plan.md": theirs });
+    expect(await pages(a.root)).toEqual({ "Plan.md": theirs });
+  });
+
+  it("a kept edit stays where it is when A moves the page, and isn't asked about again", async () => {
+    const a = await device("A", { "Plan.md": page });
+    const b = await device("B", { "Plan.md": page }, undefined, { role: "read" });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(b.root, "Plan.md"), mine);
+    const editor = b.restart({ role: "edit" });
+    await editor.run();
+    await answerHeldBack(b.binding, { upload: false, files: ["Plan.md"] });
+    await move("Plan.md", "Moved.md")(a.root);
+    await a.sync.run();
+    for (let round = 0; round < 2; round += 1) expect((await editor.run()).heldBack).toEqual([{ path: "Plan.md", action: "upload", ask: false }]);
+    expect(await pages(b.root)).toEqual({ "Plan.md": mine });
+    await answerHeldBack(b.binding, { upload: true, files: ["Plan.md"] });
+    for (let round = 0; round < 2; round += 1) { await editor.run(); await a.sync.run(); }
+    expect(await pages(b.root)).toEqual({ "Moved.md": mine });
+    expect(await pages(a.root)).toEqual({ "Moved.md": mine });
+  });
+
+  it("the old folder goes away when its only page was moved by A and edited by B", async () => {
+    const a = await device("A", { "Work/Plan.md": page });
+    const b = await device("B", { "Work/Plan.md": page });
+    await a.sync.run();
+    await b.sync.run();
+    await move("Work/Plan.md", "Plan.md")(a.root);
+    await a.sync.run();
+    await writeFile(join(b.root, "Work/Plan.md"), mine);
+    await b.sync.run();
+    expect(await pages(b.root)).toEqual({ "Plan.md": mine });
+    expect(await readdir(b.root)).not.toContain("Work");
+  });
+
+  it("the same new page on both sides in another case keeps both, and B's stays whole", async () => {
+    const { result } = await meet([write("notes.md", "same\n")], [write("Notes.md", "same\n")], {});
+    expect(result).toEqual({ "notes.md": "same\n", [`Notes ${COPY}`]: "same\n" });
+  });
+
+  it("A moves a page that B edited as a reader: it follows the name, and the edit is sent later", async () => {
+    const a = await device("A", { "Plan.md": page });
+    const b = await device("B", { "Plan.md": page }, undefined, { role: "read" });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(b.root, "Plan.md"), mine);
+    await move("Plan.md", "Moved.md")(a.root);
+    await a.sync.run();
+    for (let round = 0; round < 2; round += 1) await b.sync.run();
+    expect(await pages(b.root)).toEqual({ "Moved.md": mine });
+    expect(await pages(a.root)).toEqual({ "Moved.md": page });
+    const editor = b.restart({ role: "edit" });
+    await editor.run();
+    await answerHeldBack(b.binding, { upload: true, files: ["Plan.md"] });
+    for (let round = 0; round < 2; round += 1) { await editor.run(); await a.sync.run(); }
+    expect(await pages(b.root)).toEqual({ "Moved.md": mine });
+    expect(await pages(a.root)).toEqual({ "Moved.md": mine });
+  });
+
+  it("A's renames of kept pages count as incoming changes once, not in every round", async () => {
+    const files = Object.fromEntries(Array.from({ length: 30 }, (_, at) => [`P${at}.md`, `page ${at}\n`]));
+    const a = await device("A", files);
+    const b = await device("B", files, undefined, { role: "read" });
+    await a.sync.run();
+    await b.sync.run();
+    const kept = Array.from({ length: 7 }, (_, at) => `P${at}.md`);
+    for (const name of kept) await writeFile(join(b.root, name), `mine ${name}\n`);
+    const editor = b.restart({ role: "edit" });
+    await editor.run();
+    await answerHeldBack(b.binding, { upload: false, files: kept });
+    for (const name of kept) await move(name, `Moved-${name}`)(a.root);
+    await a.sync.run();
+    expect((await editor.run()).pending).toBeUndefined();
+    for (let at = 10; at < 15; at += 1) await move(`P${at}.md`, `Moved-P${at}.md`)(a.root);
+    await a.sync.run();
+    expect((await editor.run()).pending).toBeUndefined();
+    expect(Object.keys(await pages(b.root))).toContain("Moved-P10.md");
+  });
+
   it("a reader's rename takes the other side's text, and a kept one is still not sent or asked about again", async () => {
     const a = await device("A", { "Plan.md": page });
     const b = await device("B", { "Plan.md": page }, undefined, { role: "read" });
