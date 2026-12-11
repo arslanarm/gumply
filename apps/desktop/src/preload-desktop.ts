@@ -28,10 +28,5 @@ if (process.argv.includes("--gumply-sync-bridge")) {
     command(name: string, args?: unknown): Promise<unknown> {
       return ipcRenderer.invoke("gumply-sync:command", name, args);
     },
-    onPageUpdated(callback: (info: { id: string; updated: string }) => void): () => void {
-      const listener = (_event: unknown, info: { id: string; updated: string }) => callback(info);
-      ipcRenderer.on("gumply-sync:page-updated", listener);
-      return () => ipcRenderer.removeListener("gumply-sync:page-updated", listener);
-    },
   });
 }

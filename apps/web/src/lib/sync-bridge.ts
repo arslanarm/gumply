@@ -90,8 +90,6 @@ interface BridgeResponse {
 
 export interface SyncBridge {
   onState(callback: (state: SyncEvent) => void): () => void;
-  /** A page's version moved because main wrote it (a live outside frontmatter map). */
-  onPageUpdated?(callback: (info: { id: string; updated: string }) => void): () => void;
   command(name: string, args?: unknown): Promise<BridgeResponse>;
 }
 
