@@ -464,10 +464,17 @@ test("L-E3b C: an outside frontmatter change survives a live session and autosav
   // No fixed wait: type at once, so the autosave races main's write (which must flush first
   // and publish the new version).
   await typeInto(a.window, "edited");
-  await expect.poll(() => {
-    const text = readFileSync(pageFile, "utf8");
-    return text.includes("- new") && text.includes("edited");
-  }, { timeout: 120_000 }).toBe(true);
+  try {
+    await expect.poll(() => {
+      const text = readFileSync(pageFile, "utf8");
+      return text.includes("- new") && text.includes("edited");
+    }, { timeout: 20_000 }).toBe(true);
+  } catch (error) {
+    console.log("C1 editor A:", JSON.stringify(await a.window.getByTestId("editor").locator(".ProseMirror").innerText()));
+    console.log("C1 editor B:", JSON.stringify(await b.window.getByTestId("editor").locator(".ProseMirror").innerText()));
+    console.log("C1 file A:", JSON.stringify(readFileSync(pageFile, "utf8")));
+    throw error;
+  }
 
   // Leave on both (end commit); the frontmatter and the edit stay.
   await openPage(a.window, "FM page 1");
