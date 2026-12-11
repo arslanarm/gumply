@@ -33,6 +33,7 @@ vi.mock("../src/components/PageInk.js", () => ({ PageInk: () => null }));
 
 let root: ReturnType<typeof createRoot>;
 let states: string[];
+let adopted: string[][];
 let typing: TipTapEditor;
 
 const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
@@ -64,6 +65,7 @@ beforeEach(async () => {
 
   Object.assign(disk, { version: "2026-01-01T00:01", content: "Base", refused: 0 });
   states = [];
+  adopted = [];
   const { Editor } = await import("../src/components/Editor.js");
   const { rememberedLivePageState } = await import("../src/editor/live/live-presence-core.js");
   const container = document.createElement("div");
@@ -71,7 +73,7 @@ beforeEach(async () => {
   root = createRoot(container);
   const page = { id: "Note", title: "Note", icon: null, parentId: null, tags: [], created: disk.version, updated: disk.version, content: "Base" } as unknown as Page;
   await act(async () => root.render(createElement(Editor, {
-    page, pages: [], onSaveState: (state) => states.push(state), onOpenLink: () => undefined, onCreateLink: () => undefined,
+    page, pages: [], onSaveState: (state) => states.push(state), onOutsideAdopted: (...args) => adopted.push(args), onOpenLink: () => undefined, onCreateLink: () => undefined,
   })));
   await pass(1000);
   typing = (container.querySelector(".ProseMirror") as unknown as { editor: TipTapEditor }).editor;
@@ -109,6 +111,33 @@ it("with nobody typing, the file gets the page's text once the outside text is i
   await copied("2026-01-01T00:03", "Base");
   await pass(1000);
   expect(disk.version).toBe("2026-01-01T00:03");
+});
+
+it("only the properties changed outside: nothing is written, the app hears which version, and typing is saved from it", async () => {
+  const outside = (text: string, version: string) => act(async () => {
+    await (window as unknown as { __gumplyLiveMap: (request: unknown) => Promise<unknown> }).__gumplyLiveMap({
+      mode: "outside", pageId: "Note.md", base: "---\ntags: []\n---\nBase\n", frontmatter: "---\ntags: []\n---\n", text, version,
+    });
+  });
+  disk.version = "2026-01-01T00:02";
+  await outside("---\ntags: [new]\n---\nBase\n", "2026-01-01T00:02");
+  await pass(1000);
+  expect(disk.version).toBe("2026-01-01T00:02");
+  expect(adopted).toEqual([["Note", "2026-01-01T00:02"]]);
+
+  await type(" typed");
+  await pass(1000);
+  expect(disk.content).toBe("Base typed");
+  expect(disk.refused).toBe(0);
+
+  // With typing not saved yet, the save itself tells the app.
+  await type(" more");
+  disk.version = "2026-01-01T00:03";
+  await outside("---\ntags: [newer]\n---\nBase\n", "2026-01-01T00:03");
+  await pass(1000);
+  expect(disk.content).toBe("Base typed more");
+  expect(adopted).toHaveLength(1);
+  expect(states).not.toContain("conflict");
 });
 
 it("a conflict that stays is asked about, and the file is left alone", async () => {

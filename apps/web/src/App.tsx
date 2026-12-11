@@ -1071,6 +1071,21 @@ export function App() {
   );
 
   /**
+   * #xzufizqw: another program changed a live page's properties; the live page isn't reloaded, so
+   * show them now. Only the version the session has accounted for: taking a later one would let the
+   * next save pass over a write nobody has looked at yet.
+   */
+  const handleOutsideAdopted = useCallback(
+    async (id: PageId, version: string) => {
+      const fresh = await api.getPage(id).catch(() => null);
+      const held = pageRef.current;
+      if (!fresh || fresh.id !== id || fresh.updated !== version) return;
+      if (held?.id === id && held.updated < version) applySavedPage(id, fresh);
+    },
+    [applySavedPage],
+  );
+
+  /**
    * #chbpc9yb (spec/api v1.34): Reload drops the editor's unsaved text, so keep
    * it in History first, as a "Before reload" version. If that fails, ask before
    * reloading: the user asked to reload, not to lose text with no way back.
@@ -3575,6 +3590,7 @@ export function App() {
                       onSaveState={setSaveState}
                       onSaveError={handleSaveError}
                       onSaved={handlePageSaved}
+                      onOutsideAdopted={handleOutsideAdopted}
                       waitForRename={waitForRename}
                       onRenameRewroteOwn={reloadAfterOwnRewrite}
                       onConflictBackup={handleConflictBackup}

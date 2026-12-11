@@ -447,69 +447,6 @@ async function watchForPrompt(window: Page): Promise<() => Promise<void>> {
   };
 }
 
-test("L-E3b C: an outside frontmatter change survives a live session and autosave", async () => {
-  test.setTimeout(420_000);
-  const a = await launch("a");
-  await signIn(a.app);
-  await openSync(a.window);
-  await setupFirstDevice(a.window);
-  await resetVault(a.window);
-  rmSync(join(a.vault, ".gumply"), { recursive: true, force: true });
-  await turnOn(a.window);
-  await a.window.locator(".sync-dialog .icon-button").click();
-  await createPages(a.window, 2, "FM page");
-  await a.window.waitForTimeout(1500);
-  const pageFile = join(a.vault, "FM page 0.md");
-  const original = readFileSync(pageFile, "utf8");
-
-  const b = await openSecondDevice(a, "b", "");
-  await expect.poll(() => noteByPrefix(a.vault, "FM page 0") !== null, { timeout: 60_000 }).toBe(true);
-  await expect.poll(() => noteByPrefix(b.vault, "FM page 0") !== null, { timeout: 120_000 }).toBe(true);
-  await openPage(a.window, "FM page 0");
-  await a.window.waitForTimeout(1500);
-  await openPage(b.window, "FM page 0");
-  await a.window.waitForTimeout(4000);
-  // Focus the editor in each window so both publish awareness (a late joiner learns peers
-  // from a fresh awareness update).
-  await a.window.getByTestId("editor").locator(".ProseMirror").click();
-  await b.window.getByTestId("editor").locator(".ProseMirror").click();
-  await expect(a.window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
-  await expect(b.window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
-
-  // Obsidian changes the tags on disk while the page is live. A frontmatter-only outside
-  // change takes the safe path: a conflict copy + the "changed outside" banner, session on.
-  const outside = original.replace(/tags: .*\n/, "tags:\n  - new\n");
-  expect(outside).not.toBe(original);
-  const expectNoPrompt = await watchForPrompt(a.window);
-  writeFileSync(pageFile, outside);
-  await expect.poll(async () => (await a.window.getByTestId("live-outside").count()) > 0, { timeout: 60_000 }).toBe(true);
-  const copies = () => readdirSync(a.vault).filter((name) => /sync conflict/i.test(name) && name.endsWith(".md"));
-  await expect.poll(() => copies().length, { timeout: 60_000 }).toBeGreaterThan(0);
-  expect(copies().some((name) => readFileSync(join(a.vault, name), "utf8").includes("- new"))).toBe(true);
-
-  // Only the tags differ, so the file already has the page's text: it isn't written again.
-  // Pacing only: time for a wrong write.
-  await a.window.waitForTimeout(1500);
-  expect(readFileSync(pageFile, "utf8")).toBe(outside);
-
-  // The session goes on: the editor still accepts typing after the copy + banner.
-  await typeInto(a.window, "edited");
-  await expect.poll(async () => (await a.window.getByTestId("editor").locator(".ProseMirror").innerText()).includes("edited"), { timeout: 30_000 }).toBe(true);
-  // Still live: the typed text is saved, without asking.
-  await expectNoPrompt();
-  await expect.poll(() => readFileSync(pageFile, "utf8"), { timeout: 30_000 }).toContain("edited");
-  await expect(a.window.getByTestId("live-with")).toBeVisible();
-  expect(copies().map((name) => readFileSync(join(a.vault, name), "utf8"))).toEqual([outside]);
-  // Leave; the typed body stays in the file and the outside bytes stay in the conflict copy.
-  await openPage(a.window, "FM page 1");
-  await openPage(b.window, "FM page 1");
-  await expect.poll(() => readFileSync(pageFile, "utf8").includes("edited"), { timeout: 120_000 }).toBe(true);
-  await expect.poll(() => {
-    const names = readdirSync(a.vault).filter((name) => /sync conflict/i.test(name) && name.endsWith(".md"));
-    return names.some((name) => readFileSync(join(a.vault, name), "utf8").includes("- new"));
-  }, { timeout: 60_000 }).toBe(true);
-});
-
 /** Two devices with `<prefix> 0` open and live on both. */
 async function openLivePage(prefix: string) {
   const a = await launch("a");
@@ -542,6 +479,46 @@ async function openLivePage(prefix: string) {
 }
 
 const conflictCopies = (vault: string) => readdirSync(vault).filter((name) => /sync conflict/i.test(name));
+
+test("L-E3b C: tags changed outside are taken into a live page, with no copy, and stay", async () => {
+  test.setTimeout(420_000);
+  const { a, b, file } = await openLivePage("Tags");
+  const other = join(b.vault, "Tags 0.md");
+  const newTag = /^tags:(\n  - new| \[new\])$/m;
+  const holds = (path: string, text: string) => () => {
+    const now = readFileSync(path, "utf8");
+    return newTag.test(now) && now.includes(text);
+  };
+  const outside = readFileSync(file, "utf8").replace(/tags: .*\n/, "tags:\n  - new\n");
+  expect(outside).toMatch(newTag);
+  const expectNoPrompt = await watchForPrompt(a.window);
+  writeFileSync(file, outside);
+
+  // The open page shows the new tag, and the file is left as the other program wrote it.
+  await expect(a.window.getByTestId("property-value-tags")).toContainText("new", { timeout: 30_000 });
+  expect(readFileSync(file, "utf8")).toBe(outside);
+
+  // Autosave keeps both, still live and without asking.
+  await typeInto(a.window, " edited");
+  await expect.poll(holds(file, "Second line. edited"), { timeout: 30_000 }).toBe(true);
+  await expectNoPrompt();
+  await expect(a.window.getByTestId("live-with")).toBeVisible();
+  await expect(a.window.getByTestId("live-outside")).toHaveCount(0);
+
+  // So does the end of the session, on both devices.
+  await openPage(a.window, "Tags 1");
+  await openPage(b.window, "Tags 1");
+  for (const path of [file, other]) await expect.poll(holds(path, "Second line. edited"), { timeout: 120_000 }).toBe(true);
+
+  // And one more edit after it.
+  await openPage(a.window, "Tags 0");
+  await expect(a.window.getByTestId("property-value-tags")).toContainText("new");
+  await typeInto(a.window, " again");
+  await expect.poll(holds(file, "Second line. edited again"), { timeout: 30_000 }).toBe(true);
+  await openPage(a.window, "Tags 1");
+  await expect.poll(holds(other, "Second line. edited again"), { timeout: 120_000 }).toBe(true);
+  expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
+});
 
 test("L-E3b: typing on two live devices leaves no conflict copy", async () => {
   test.setTimeout(420_000);
