@@ -1004,6 +1004,86 @@ describe("E7 two-device outcomes", () => {
   });
 });
 
+describe("Continue with a new file that Gumply didn't write (#nuekzcis)", () => {
+  /** A replaced 12 pages; B also holds `mine.md`, copied in from outside. B's brake lists all 13. */
+  async function held() {
+    const a = await device("A", manyPages(12));
+    const b = await device("B");
+    await a.sync.run();
+    await b.sync.run();
+    for (const name of Object.keys(manyPages(12))) await writeFile(join(a.root, name), `new ${name}\n`);
+    expect((await a.sync.run()).pending).toBeTruthy();
+    expect((await a.sync.continuePending()).pending).toBeUndefined();
+    await writeFile(join(b.root, "mine.md"), "mine\n");
+    const review = reviewed(await b.sync.run());
+    expect(review).toEqual([...Object.keys(manyPages(12)), "mine.md"].sort());
+    return { a, b };
+  }
+  const reviewed = (outcome: { pending?: unknown }) => (outcome.pending as { items: Array<{ path: string }> } | undefined)?.items.map((item) => item.path).sort();
+
+  it("one Continue applies the review and uploads the file, also after a restart", async () => {
+    const { a, b } = await held();
+    expect(reviewed(await b.restart().continuePending())).toBeUndefined();
+    expect(await readFile(join(b.root, "n0.md"), "utf8")).toBe("new n0.md\n");
+    expect((await b.sync.run()).uploaded).toBe(0);
+    await a.sync.run();
+    expect(await readFile(join(a.root, "mine.md"), "utf8")).toBe("mine\n");
+  });
+
+  it("a file added after the review asks again, and the next Continue finishes", async () => {
+    const { a, b } = await held();
+    await writeFile(join(b.root, "later.md"), "later\n");
+    expect(reviewed(await b.sync.continuePending())).toContain("later.md");
+    expect(await readFile(join(b.root, "n0.md"), "utf8")).toBe("page 0\n");
+    expect(reviewed(await b.sync.continuePending())).toBeUndefined();
+    await a.sync.run();
+    expect(await readFile(join(a.root, "later.md"), "utf8")).toBe("later\n");
+    expect(await readFile(join(a.root, "mine.md"), "utf8")).toBe("mine\n");
+  });
+
+  it("a file renamed after the review asks again under its new name", async () => {
+    const { a, b } = await held();
+    await rename(join(b.root, "mine.md"), join(b.root, "renamed.md"));
+    const again = reviewed(await b.sync.continuePending());
+    expect(again).toContain("renamed.md");
+    expect(again).not.toContain("mine.md");
+    expect(reviewed(await b.sync.continuePending())).toBeUndefined();
+    await a.sync.run();
+    expect(await readdir(a.root)).toContain("renamed.md");
+    expect(await readdir(a.root)).not.toContain("mine.md");
+  });
+
+  it("other bytes put at a reviewed rename's new path ask again as a new file, not as that page", async () => {
+    const a = await device("A", { ...manyPages(12), "extra.md": "extra\n" });
+    const b = await device("B");
+    await a.sync.run();
+    await b.sync.run();
+    for (const name of Object.keys(manyPages(12))) await writeFile(join(a.root, name), `new ${name}\n`);
+    await a.sync.run();
+    expect((await a.sync.continuePending()).pending).toBeUndefined();
+    await rename(join(b.root, "extra.md"), join(b.root, "moved.md"));
+    expect(reviewed(await b.sync.run())).toContain("moved.md");
+    await writeFile(join(b.root, "moved.md"), "something else\n");
+    // A new file plus a deleted page, not the old page with someone else's bytes.
+    const again = reviewed(await b.sync.continuePending());
+    expect(again).toContain("moved.md");
+    expect(again).toContain("extra.md");
+    expect(reviewed(await b.sync.continuePending())).toBeUndefined();
+  });
+
+  it("a different new file at the same path on the other device is still kept as its own file", async () => {
+    const { a, b } = await held();
+    await writeFile(join(a.root, "mine.md"), "from A\n");
+    await a.sync.run();
+    expect(reviewed(await b.sync.continuePending())).toBeUndefined();
+    await a.sync.run();
+    for (const root of [a.root, b.root]) {
+      const names = (await readdir(root)).filter((name) => name.startsWith("mine"));
+      expect((await Promise.all(names.map((name) => readFile(join(root, name), "utf8")))).sort()).toEqual(["from A\n", "mine\n"]);
+    }
+  });
+});
+
 describe("E7 triggers", () => {
   it("debounces WS/watch events and serializes them through one loop", async () => {
     const { VaultTriggers } = await import("../../../src/sync/engine/loop.js");

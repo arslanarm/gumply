@@ -671,6 +671,9 @@ export class VaultSync {
         localById.set(row.fileId, { file, row });
       }
     }
+    // A file that isn't synced yet keeps the id it had in the review, so Continue
+    // recognises it. A file added or renamed since then is new and asks again.
+    const reviewedIds = new Map((pending?.round.outgoing ?? []).filter((item) => !rowById.has(item.fileId) && !manifest.files.has(item.fileId)).map((item) => [item.path, item.fileId]));
     for (const file of scanned) {
       if (used.has(file.path)) continue;
       // A remote file at the same path with the same bytes is the same file:
@@ -683,7 +686,7 @@ export class VaultSync {
       // A rename keeps the bytes: match an unmoved row with the same hash.
       const match = index.rows.find((row) => !localById.has(row.fileId) && row.base === file.hash);
       if (match) localById.set(match.fileId, { file, row: match });
-      else localById.set(newFileId(), { file });
+      else localById.set(reviewedIds.get(file.path) ?? newFileId(), { file });
     }
 
     // §8.1: defer the brake while a pull ends in an open part group that holds
