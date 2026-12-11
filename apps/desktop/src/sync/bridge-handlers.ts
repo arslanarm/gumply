@@ -3,6 +3,7 @@
  * state and the one-time recovery words; keys and tokens stay in the main
  * process. Link commands are added by C5 on the same dispatcher.
  */
+import { FOLDER_REPLACED } from "./engine/folder-id.js";
 import { randomBytes } from "node:crypto";
 import type { SyncCommandHandler } from "../sync-bridge.js";
 import type { SyncSetup } from "./setup.js";
@@ -12,7 +13,7 @@ import type { InviteListItem, ShareController } from "./share.js";
 import type { SharedVaults } from "./shared-vaults.js";
 import type { LiveBridge } from "./live-bridge.js";
 
-export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void; shared?: Pick<SharedVaults, "accept" | "location" | "choose" | "pendingFor"> & Partial<Pick<SharedVaults, "notConnected">>; resumeShared?: () => Promise<void>; live?: () => LiveBridge | null; liveFileId?: (path: string) => Promise<string | null>; liveReadOnly?: () => Promise<boolean> | boolean; liveEnabled?: () => boolean; bindingAtPath?: (root: string) => Promise<{ vaultId: string; role?: string } | undefined> }): Record<string, SyncCommandHandler> {
+export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void; shared?: Pick<SharedVaults, "accept" | "location" | "choose" | "pendingFor"> & Partial<Pick<SharedVaults, "notConnected">>; resumeShared?: () => Promise<void>; live?: () => LiveBridge | null; liveFileId?: (path: string) => Promise<string | null>; liveReadOnly?: () => Promise<boolean> | boolean; liveEnabled?: () => boolean; bindingAtPath?: (root: string) => Promise<{ vaultId: string; role?: string; folderReplaced?: true } | undefined> }): Record<string, SyncCommandHandler> {
   const state = async () => {
     const next = await deps.setup.state();
     deps.publish(next);
@@ -196,6 +197,10 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       }
       const vaultId = binding?.vaultId ?? fallback!.vaultId;
       const current = host?.state?.(vaultId);
+      const noAccess = current?.state === "removed" || current?.state === "left";
+      if (!noAccess && ((binding ?? fallback)?.folderReplaced || current?.error === FOLDER_REPLACED)) {
+        return { ...state, vaultId, state: "error", error: FOLDER_REPLACED };
+      }
       return {
         ...state,
         vaultId,

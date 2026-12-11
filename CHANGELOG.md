@@ -9,6 +9,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 - **A warning before your files go into someone else's vault.** When you link a folder that has files to a vault another person shares with you, Gumply says how many files will be uploaded and who shares the vault. Pressing Enter cancels.
 
 **Fixed**
+- **A synced vault's folder can no longer be mistaken for another one.** If the folder was deleted or moved and a different folder took its place, Gumply could upload the new files and delete the old ones everywhere. Now nothing syncs; the Sync dialog says what happened and offers **Link again**.
 - **The review before a large sync no longer gets skipped when another device has just joined.** If many of your files were replaced or deleted at that moment, the changes could go out without asking. Gumply now asks on both devices.
 - **The Sync status says what is true for this vault.** It used to say "Synced" when you had lost access to a shared vault or had to sign in again. A vault that already syncs no longer offers "Sync this vault" while your sign-in needs renewing, and you can link a shared vault again after losing and regaining access.
 - If the folder of a shared vault you accepted can't be connected, Gumply now says so.

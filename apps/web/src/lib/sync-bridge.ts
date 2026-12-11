@@ -38,6 +38,8 @@ export interface SyncState {
   openingShared?: boolean;
   /** The open folder was made for a shared vault but was replaced, so it isn't connected to it. */
   sharedNotConnected?: boolean;
+  /** The vault's error code, when the folder at its path is another one (#abdpia7m). */
+  error?: string;
   deviceId?: string;
   deviceName?: string;
   /** Why the session was ended (a code, never a token). */

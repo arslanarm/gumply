@@ -6,6 +6,7 @@ export * from "./client.js";
 export * from "./commit.js";
 export * from "./conflict-copy.js";
 export * from "./decide.js";
+export * from "./folder-id.js";
 export * from "./folder-sync.js";
 export * from "./link-plan.js";
 export * from "./local-index.js";

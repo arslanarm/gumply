@@ -19,7 +19,7 @@ import {
 } from "../lib/sync-bridge.js";
 import { useLanguage, useT } from "../i18n/index.js";
 import { isLinuxRuntime, syncErrorKey } from "../lib/sync-vault-flow.js";
-import { SHARED_NOT_CONNECTED, statusLabel, syncDialogActions } from "../lib/sync-status-flow.js";
+import { FOLDER_REPLACED, SHARED_NOT_CONNECTED, statusLabel, syncDialogActions } from "../lib/sync-status-flow.js";
 import { syncKeychainGuideUrl } from "../lib/user-guide.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
@@ -110,7 +110,7 @@ export function SyncDialog({
   useEffect(() => {
     // The current binding may already be removed/read-only before this dialog
     // opens; sync.state carries it, then live vault events keep it fresh.
-    void syncCommand<{ vaultId?: unknown; state?: unknown; role?: unknown; notSynced?: unknown; openingShared?: unknown; sharedNotConnected?: unknown }>("sync.state").then((current) => {
+    void syncCommand<{ vaultId?: unknown; state?: unknown; role?: unknown; error?: unknown; notSynced?: unknown; openingShared?: unknown; sharedNotConnected?: unknown }>("sync.state").then((current) => {
       setOpeningShared(current?.openingShared === true);
       setNotConnected(current?.sharedNotConnected === true);
       if (!current || typeof current.vaultId !== "string" || typeof current.state !== "string") return;
@@ -118,6 +118,7 @@ export function SyncDialog({
         kind: "vault",
         vaultId: current.vaultId,
         state: current.state as SyncVaultState["state"],
+        ...(current.error === FOLDER_REPLACED ? { error: FOLDER_REPLACED } : {}),
         ...(current.role === "owner" || current.role === "edit" || current.role === "read" ? { role: current.role } : {}),
         ...(Array.isArray(current.notSynced) ? { notSynced: current.notSynced.filter((path): path is string => typeof path === "string") } : {}),
       });
@@ -447,6 +448,14 @@ export function SyncDialog({
                     {t("settings.sync.removed.linkAgain")}
                   </button>
                 </div>
+              </section>
+            ) : null}
+            {vault?.error === FOLDER_REPLACED && !focusVaultId ? (
+              <section className="mcp-section" data-testid="sync-folder-replaced">
+                <p className="mcp-note">{t("settings.sync.folderReplaced")}</p>
+                <button type="button" className="button-primary" data-testid="sync-folder-link-again" onClick={() => { if (vault.vaultId) setFocusVaultId(vault.vaultId); }}>
+                  {t("settings.sync.removed.linkAgain")}
+                </button>
               </section>
             ) : null}
             {vault?.role === "read" ? (

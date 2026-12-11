@@ -97,6 +97,25 @@ describe("U8: sync.state carries the open vault id", () => {
     });
   });
 
+  it("says that the folder was replaced, also offline, unless access is lost (#abdpia7m)", async () => {
+    const replaced = { vaultId: "vault-1", folderReplaced: true };
+    const said = async (binding: object, hostState: object | undefined, fallback?: object) => {
+      const handlers = createC3Handlers({
+        setup,
+        publish: () => undefined,
+        host: () => (fallback ? null : { bindingFor: async () => binding, state: () => hostState }) as never,
+        currentRoot: () => "/vault",
+        bindingAtPath: async () => fallback as never,
+      });
+      return handlers["sync.state"]!({});
+    };
+    const expected = { ...state, vaultId: "vault-1", state: "error", error: "folder_replaced" };
+    expect(await said(replaced, { state: "offline", error: "offline" })).toEqual(expected);
+    expect(await said({ vaultId: "vault-1" }, { state: "error", error: "folder_replaced" })).toEqual(expected);
+    expect(await said({}, undefined, replaced)).toEqual(expected);
+    expect(await said(replaced, { state: "removed", error: "removed" })).toMatchObject({ state: "removed" });
+  });
+
   it("omits it when no vault is open or bindingFor rejects", async () => {
     const noRoot = createC3Handlers({ setup, publish: () => undefined, host: () => ({ bindingFor: async () => ({ vaultId: "v" }) }) as never, currentRoot: () => null });
     expect(await noRoot["sync.state"]!({})).toEqual(state);

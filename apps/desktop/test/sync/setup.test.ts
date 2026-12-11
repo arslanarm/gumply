@@ -192,7 +192,7 @@ describe("first-device setup", () => {
       expect(await readFile(join(secondDir, copy), "utf8")).toBe("server text");
       expect(await readFile(join(secondDir, "Same.md"), "utf8")).toBe("local text");
       expect(await readFile(join(secondDir, "Local.md"), "utf8")).toBe("my local text");
-      const firstNames = await readdir(vaultDir);
+      const firstNames = (await readdir(vaultDir)).filter((name) => name.endsWith(".md"));
       const firstTexts = await Promise.all(firstNames.map((name) => readFile(join(vaultDir, name), "utf8")));
       expect(firstTexts.filter((text) => text === "server text")).toHaveLength(1);
 
