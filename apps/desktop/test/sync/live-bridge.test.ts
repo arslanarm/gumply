@@ -22,14 +22,14 @@ class FakeSocket implements DeviceSocket {
     this.sent.push(message.type);
     this.headers.push(message.header);
     if (message.type === LIVE_JOIN) {
-      const id = (message.header as { id?: string }).id;
+      const { id, fileId } = message.header as { id?: string; fileId?: string };
       queueMicrotask(() => {
         if (this.rejectJoin) {
           const error = encodeLiveMessage(LIVE_ERROR, { status: 403, error: "bad_live_frame", type: LIVE_JOIN, id });
           for (const listener of this.binary) listener(error);
           return;
         }
-        const joined = encodeLiveMessage(LIVE_JOINED, { vault: "v", fileId: "f", sessionId: "s1", seed: this.seedRole, baseIndex: 0, updates: [], snapshot: null });
+        const joined = encodeLiveMessage(LIVE_JOINED, { vault: "v", fileId, sessionId: "s1", seed: this.seedRole, baseIndex: 0, updates: [], snapshot: null });
         for (const listener of this.binary) listener(joined);
       });
     }
@@ -312,6 +312,34 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
       await vi.waitFor(() => expect(order).toEqual(["flush", "release:Note.md", "round"]));
     }, 10000);
   }
+
+  it("another page joining or ending on the same socket leaves this page's session alone", async () => {
+    const socket = new FakeSocket();
+    const events: LiveBridgeEvent[] = [];
+    let committed = (_: { seq: number }): void => undefined;
+    const commit = vi.fn(() => new Promise<{ seq: number }>((resolve) => { committed = resolve; }));
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "A" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: (event) => events.push(event),
+      commit,
+    });
+    await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+    bridge.update("Note.md", b64(new Uint8Array([1])));
+    bridge.close("Note.md");
+    await vi.waitFor(() => expect(commit).toHaveBeenCalled());
+    // The next page joins its room while this one's end commit runs.
+    socket.deliver(encodeLiveMessage(LIVE_JOINED, { vault: "v", fileId: "next", sessionId: "s2", seed: true, baseIndex: 0, updates: [], snapshot: null }));
+    socket.deliver(encodeLiveMessage(LIVE_ENDED, { vault: "v", sessionId: "s2", seq: 4 }));
+    committed({ seq: 5 });
+    await vi.waitFor(() => expect(socket.sent).toContain(LIVE_END));
+    // The other devices hear that *this* room ended.
+    expect(socket.headers[socket.sent.indexOf(LIVE_END)]).toMatchObject({ sessionId: "s1", seq: 5 });
+    expect(events.map((event) => event.event)).not.toContain("ended");
+  }, 10000);
 
   it("a page opened again before its last save landed stays held", async () => {
     const socket = new FakeSocket();
