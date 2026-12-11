@@ -154,8 +154,9 @@ export interface LiveExtensionOptions {
    * L-E3b: an outside write is accounted for: mapped into the document, or kept in a conflict
    * copy. `version` is the file's version for exactly those bytes, so the next save starts from
    * it. For a mapped one it's called in the same step as the edit: no save can go out between.
+   * `fileText` (a copied one): the page text the file holds now, which the session's replaces.
    */
-  onOutsideAccounted?: (version: string) => void;
+  onOutsideAccounted?: (version: string, fileText?: string) => void;
 }
 
 export function createLiveExtension(options: LiveExtensionOptions): Extension {
@@ -194,7 +195,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         if (request.mode === "copied") {
           // Main has the outside bytes in a conflict copy: the page goes on with the session's text.
           // Never "mapped", so every editor open on this path hears it.
-          if (doc && typeof request.version === "string") options.onOutsideAccounted?.(request.version);
+          if (doc && typeof request.version === "string") options.onOutsideAccounted?.(request.version, typeof request.text === "string" ? request.text : undefined);
           return { mapped: false };
         }
         if (!mapOptions) return { mapped: false };

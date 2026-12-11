@@ -38,8 +38,8 @@ let typing: TipTapEditor;
 const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const type = (text: string) => act(async () => { typing.commands.insertContentAt(typing.state.doc.content.size - 1, text); });
 /** What main sends once the outside bytes are in a conflict copy. */
-const copied = (version: string) => act(async () => {
-  await (window as unknown as { __gumplyLiveMap: (request: unknown) => Promise<unknown> }).__gumplyLiveMap({ mode: "copied", pageId: "Note.md", version });
+const copied = (version: string, content = "Outside") => act(async () => {
+  await (window as unknown as { __gumplyLiveMap: (request: unknown) => Promise<unknown> }).__gumplyLiveMap({ mode: "copied", pageId: "Note.md", version, text: content });
 });
 
 beforeEach(async () => {
@@ -95,6 +95,20 @@ it("a save refused while the outside write is being copied asks nothing, and goe
   expect(disk.content).toBe("Base typed");
   expect(states).not.toContain("conflict");
   expect(states.at(-1)).toBe("saved");
+});
+
+it("with nobody typing, the file gets the page's text once the outside text is in the copy", async () => {
+  Object.assign(disk, { version: "2026-01-01T00:02", content: "Outside" });
+  await copied("2026-01-01T00:02", "Outside");
+  await pass(1000);
+  expect(disk.content).toBe("Base");
+  expect(states).not.toContain("conflict");
+
+  // Only the properties differed: the file already has the page's text, so nothing is written.
+  disk.version = "2026-01-01T00:03";
+  await copied("2026-01-01T00:03", "Base");
+  await pass(1000);
+  expect(disk.version).toBe("2026-01-01T00:03");
 });
 
 it("a conflict that stays is asked about, and the file is left alone", async () => {
