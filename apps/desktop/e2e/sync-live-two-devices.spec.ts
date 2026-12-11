@@ -452,7 +452,8 @@ test("L-E3b C: an outside frontmatter change survives autosave and the end commi
   writeFileSync(pageFile, outside);
   await a.window.waitForTimeout(2000);
 
-  // A normal edit/autosave during the session must keep the new frontmatter.
+  // A normal edit/autosave during the session must keep the new frontmatter; main has
+  // published the rescanned version so this save does not conflict.
   await typeInto(a.window, "edited");
   await expect.poll(() => {
     const text = readFileSync(pageFile, "utf8");
