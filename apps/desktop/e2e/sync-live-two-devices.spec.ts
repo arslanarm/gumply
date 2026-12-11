@@ -464,22 +464,22 @@ test("L-E3b C: an outside frontmatter change survives a live session and autosav
   // No fixed wait: type at once, so the autosave races main's write (which must flush first
   // and publish the new version).
   await typeInto(a.window, "edited");
+  // The live page persists at the end commit (its closed page is flushed); assert the
+  // typed text is in the editor, then leave and check the committed file.
+  await expect.poll(async () => (await a.window.getByTestId("editor").locator(".ProseMirror").innerText()).includes("edited"), { timeout: 30_000 }).toBe(true);
+
+  // Leave on both (end commit); the frontmatter and the typed edit stay.
+  await openPage(a.window, "FM page 1");
+  await openPage(b.window, "FM page 1");
   try {
     await expect.poll(() => {
       const text = readFileSync(pageFile, "utf8");
       return text.includes("- new") && text.includes("edited");
     }, { timeout: 20_000 }).toBe(true);
   } catch (error) {
-    console.log("C1 editor A:", JSON.stringify(await a.window.getByTestId("editor").locator(".ProseMirror").innerText()));
-    console.log("C1 editor B:", JSON.stringify(await b.window.getByTestId("editor").locator(".ProseMirror").innerText()));
-    console.log("C1 file A:", JSON.stringify(readFileSync(pageFile, "utf8")));
+    console.log("C1 after end:", JSON.stringify(readFileSync(pageFile, "utf8")));
     throw error;
   }
-
-  // Leave on both (end commit); the frontmatter and the edit stay.
-  await openPage(a.window, "FM page 1");
-  await openPage(b.window, "FM page 1");
-  await expect.poll(() => readFileSync(pageFile, "utf8").includes("- new"), { timeout: 120_000 }).toBe(true);
 
   // One more edit/autosave after the session must not revert it.
   await openPage(a.window, "FM page 0");

@@ -1163,12 +1163,17 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
         if (result.frontmatter !== undefined) {
           livePendingFrontmatter.set(path, result.frontmatter);
           const absolute = join(binding.localFolder, path);
+          const pageIdBefore = store.idAtFile(path);
+          const versionBefore = pageIdBefore ? store.get(pageIdBefore).updated : null;
           const applied = await applyOutsideFrontmatterOrdered({
             flush: () => flushRenderers().catch(() => undefined),
             apply: () => applyOutsideFrontmatter(store, absolute, result as { mapped: boolean; frontmatter?: unknown }).catch(() => false),
             publish: () => {
               const pageIdAtPath = store.idAtFile(path);
               if (pageIdAtPath) {
+                // A frontmatter-only merge keeps the version so the open editor's pending save
+                // (sent with the old expectedUpdated) still succeeds; a body edit keeps the new one.
+                if (versionBefore) store.adoptFrontmatterKeepingVersion(pageIdAtPath, versionBefore);
                 mainWindow?.webContents.send("gumply-sync:page-updated", { id: pageIdAtPath, updated: store.get(pageIdAtPath).updated });
               }
             },
