@@ -87,12 +87,21 @@ describe("device socket", () => {
       log: () => undefined,
       retryMs: 20,
     });
-    socket.onClose((code) => closes.push(code));
-    socket.onOpen((reconnected) => opens.push(reconnected));
+    // #hdzgcn5j: wait on the socket's own events, not on the server's connection count. The server
+    // sees the second connection before the client handles its "open", so under load a poll on
+    // the server side could finish while the client's reconnect "open" was still pending.
+    const firstClose = new Promise<number>((resolve) => socket.onClose((code) => {
+      closes.push(code);
+      resolve(code);
+    }));
+    const reopened = new Promise<void>((resolve) => socket.onOpen((reconnected) => {
+      opens.push(reconnected);
+      if (reconnected) resolve();
+    }));
     try {
-      await expect.poll(() => closes.length, { timeout: 2000 }).toBeGreaterThanOrEqual(1);
-      await expect.poll(() => connections, { timeout: 2000 }).toBeGreaterThanOrEqual(2);
-      expect(closes[0]).toBe(4401);
+      expect(await firstClose).toBe(4401);
+      await reopened;
+      expect(connections).toBeGreaterThanOrEqual(2);
       // The first open is not a reconnect; a later open is.
       expect(opens[0]).toBe(false);
       expect(opens).toContain(true);

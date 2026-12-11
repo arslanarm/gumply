@@ -8,7 +8,7 @@
  * Escape from a MutationObserver, which runs right after React's commit and before passive
  * effects. With the listener back in `useEffect`, each case fails.
  */
-import { createElement, type ReactElement } from "react";
+import { createElement, Fragment, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setupDom } from "./support/editor.js";
@@ -142,9 +142,14 @@ describe("Escape from the first paint (#be89aezf)", () => {
 
   it("a closed BrowserAccountDialog doesn't listen for Escape", async () => {
     let closed = 0;
-    root.render(createElement(BrowserAccountDialog, { open: false, onClose: () => { closed += 1; } }));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    // The closed dialog renders nothing, so a marker beside it shows when React has committed:
+    // Escape is pressed right after that commit, when a (wrongly) enabled listener would exist.
+    await escapeOnFirstPaint(
+      createElement(Fragment, null,
+        createElement(BrowserAccountDialog, { open: false, onClose: () => { closed += 1; } }),
+        createElement("div", { "data-testid": "committed" }),
+      ),
+    );
     expect(closed).toBe(0);
   });
 
