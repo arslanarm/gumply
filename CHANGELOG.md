@@ -13,6 +13,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 - **A synced vault's folder can no longer be mistaken for another one.** If the folder was deleted or moved and a different folder took its place, Gumply could upload the new files and delete the old ones everywhere. Now nothing syncs; the Sync dialog says what happened and offers **Link again**.
 - **The review before a large sync no longer gets skipped when another device has just joined.** If many of your files were replaced or deleted at that moment, the changes could go out without asking. Gumply now asks on both devices.
 - **The Sync status says what is true for this vault.** It used to say "Synced" when you had lost access to a shared vault or had to sign in again. A vault that already syncs no longer offers "Sync this vault" while your sign-in needs renewing, and you can link a shared vault again after losing and regaining access.
+- **The Sync status stays in the sidebar when you add a device.** It used to disappear until you reopened the app. It now also appears on the new device right away.
 - If the folder of a shared vault you accepted can't be connected, Gumply now says so.
 - **A change made right after opening a synced vault, or a change from another device that arrived in that moment, is no longer left waiting** until the next edit. Gumply now syncs once more as soon as it connects.
 

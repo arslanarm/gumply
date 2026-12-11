@@ -1,6 +1,6 @@
 /** U7: the sync status in the sidebar footer. */
 import { useEffect, useRef, useState } from "react";
-import { syncBridge, syncCommand, type SyncEvent } from "../lib/sync-bridge.js";
+import { isAccountSyncState, syncBridge, syncCommand, type SyncEvent } from "../lib/sync-bridge.js";
 import { statusLabel, type VaultStatus } from "../lib/sync-status-flow.js";
 import { applyAccountSnapshot, applyBrakeSnapshot, applySyncStatusEvent, type SyncStatusView } from "../lib/sync-status-event.js";
 import { useT } from "../i18n/index.js";
@@ -24,14 +24,17 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
   useEffect(() => {
     const bridge = syncBridge();
     if (!bridge) return;
-    void syncCommand<{ phase?: string; accountId?: string; vaultId?: string; state?: VaultStatus["state"]; sharedNotConnected?: boolean }>("sync.state").then((account) => {
-      if (account?.phase === "signed-out" || !account?.accountId) return;
-      setAvailable(true);
-      view.current = applyAccountSnapshot(view.current, workerTransportEnabled(), account);
-      setBrowserVaultId(view.current.browserVaultId);
-      setStatus(view.current.status);
-      setPhase(view.current.phase);
-    }, () => undefined);
+    const readAccount = () => {
+      void syncCommand<{ phase?: string; accountId?: string; vaultId?: string; state?: VaultStatus["state"]; sharedNotConnected?: boolean }>("sync.state").then((account) => {
+        if (account?.phase === "signed-out" || !account?.accountId) return;
+        setAvailable(true);
+        view.current = applyAccountSnapshot(view.current, workerTransportEnabled(), account);
+        setBrowserVaultId(view.current.browserVaultId);
+        setStatus(view.current.status);
+        setPhase(view.current.phase);
+      }, () => undefined);
+    };
+    readAccount();
     void syncCommand<{ state?: string; vaultId?: string; lastSyncedAt?: string }>("sync.brake.review").then(
       (current) => {
         // Keep the desktop's initial paused/error state in the ref too: the
@@ -42,10 +45,13 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
       () => undefined,
     );
     return bridge.onState((next: SyncEvent) => {
-      if (next.kind !== "vault" && "phase" in next) {
+      // Adding a device reports on this channel too; that says nothing about the account.
+      if (isAccountSyncState(next) && "phase" in next) {
         setAvailable(next.phase !== "signed-out" && Boolean(next.accountId));
       }
       apply(next);
+      // A device that has just been added gets its account now, with no account event.
+      if (next.kind === "link" && next.phase === "linked") readAccount();
     });
   }, []);
 
