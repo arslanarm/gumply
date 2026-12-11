@@ -772,8 +772,9 @@ export class VaultSync {
         localById.set(remote.fileId, { file });
         continue;
       }
-      // A rename keeps the bytes: match an unmoved row with the same hash.
-      const match = index.rows.find((row) => !localById.has(row.fileId) && row.base === file.hash);
+      // A rename keeps the bytes: match an unmoved row with the same hash. Never a file this version
+      // doesn't sync: it is never here, so a new file with its bytes isn't it (#ygwdqiwm).
+      const match = index.rows.find((row) => !localById.has(row.fileId) && row.base === file.hash && isSyncedPath(row.path));
       if (match) localById.set(match.fileId, { file, row: match });
       else localById.set(reviewedIds.get(file.path) ?? newFileId(), { file });
     }

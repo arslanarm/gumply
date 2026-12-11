@@ -2522,6 +2522,23 @@ describe("a server file this version doesn't sync is left alone (#ygwdqiwm)", { 
     expect((await readdir(b.root, { recursive: true })).filter((name) => !name.startsWith(".gumply/") || name.endsWith(".json")).filter((name) => /conflict|future/.test(name))).toEqual([]);
   });
 
+  for (const text of ["{}\n", ""]) {
+    it(`isn't taken for a new page here with the same bytes (${JSON.stringify(text)})`, async () => {
+      const a = await device("A", { "Plan.md": "plan\n" });
+      const b = await device("B", { "Plan.md": "plan\n" });
+      await a.sync.run();
+      await b.sync.run();
+      await newer(a, put(FUTURE), text);
+      await b.sync.run();
+      await writeFile(join(b.root, "Copy.md"), text);
+      for (let round = 0; round < 2; round += 1) { await b.sync.run(); await a.sync.run(); }
+      const files = await serverFiles();
+      expect(Object.keys(files).sort()).toEqual([FUTURE, "Copy.md", "Plan.md"]);
+      expect(files[FUTURE]).toBe(sha(new TextEncoder().encode(text)));
+      expect(await readFile(join(a.root, "Copy.md"), "utf8")).toBe(text);
+    });
+  }
+
   it("comes here once it moves to a path this version syncs", async () => {
     const a = await device("A", { "Plan.md": "plan\n" });
     const b = await device("B", { "Plan.md": "plan\n" });
