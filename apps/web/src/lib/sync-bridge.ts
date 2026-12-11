@@ -32,6 +32,10 @@ export interface SyncState {
   kind?: "link";
   phase: SyncPhase | LinkPhase;
   accountId?: string;
+  /** The account's own email, once the desktop has seen it in a vault's member list. */
+  email?: string;
+  /** The open vault's synced name (#3ptkbr8z); missing when it has none, and then its folder's name is shown. */
+  vaultName?: string;
   /** The open vault's binding, when there is one (U8 sharing). */
   vaultId?: string;
   /** The open vault is an accepted shared vault that isn't linked yet (#tcue7arx). */

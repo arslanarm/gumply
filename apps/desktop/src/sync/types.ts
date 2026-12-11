@@ -4,6 +4,8 @@ export type SyncPhase = "signed-out" | "unreachable" | "renew" | "needs-setup" |
 export interface SyncState {
   phase: SyncPhase;
   accountId?: string;
+  /** The account's own email, when a member list has shown it (`sync.state` only). */
+  email?: string;
   deviceId?: string;
   deviceName?: string;
   /** Why the session was ended (a code, never a token). */

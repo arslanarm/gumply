@@ -66,6 +66,15 @@ describe("U8: sync.state carries the open vault id", () => {
     expect(await without["sync.state"]!({})).toEqual(state);
   });
 
+  it("carries the account's email when it is known, also while the sign-in is renewed", async () => {
+    const read = (account: object, emailOf: (accountId: string) => Promise<string | undefined>) =>
+      createC3Handlers({ setup: { state: async () => account } as never, publish: () => undefined, currentRoot: () => null, emailOf })["sync.state"]!({});
+    expect(await read({ phase: "renew", accountId: "account-a" }, async (id) => `${id}@example.test`)).toEqual({ phase: "renew", accountId: "account-a", email: "account-a@example.test" });
+    expect(await read(state, async () => undefined)).toEqual(state);
+    expect(await read(state, async () => { throw new Error("disk"); })).toEqual(state);
+    expect(await read({ phase: "signed-out" }, async () => "a@example.test")).toEqual({ phase: "signed-out" });
+  });
+
   it("still reports the linked vault when auth fails before the host exists", async () => {
     const signedOut = { phase: "renew" as const, accountId: "account-a" };
     const handlers = createC3Handlers({

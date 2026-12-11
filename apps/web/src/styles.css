@@ -8948,6 +8948,102 @@ div.history-error > p {
 
 /* U7/U4: sync status and toasts */
 .sync-status { display: inline-flex; margin: 4px 8px; font-size: 12px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel); color: var(--text); }
+
+/* plan/sync-ux: the sidebar's two lines, this vault and the account. */
+.sync-status.is-named,
+.sync-account-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 7px 14px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.82rem;
+  text-align: left;
+  cursor: pointer;
+}
+.sync-status.is-named:hover,
+.sync-account-button:hover { background: var(--hover); }
+.sync-status-text,
+.sync-account-text { min-width: 0; }
+.sync-account-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sync-account-button.is-urgent .sync-account-label { font-weight: 600; }
+.sync-account-button.is-signed-out .sync-account-label { color: var(--accent); }
+.sync-dot { flex: none; width: 9px; height: 9px; border: 1.5px solid transparent; border-radius: 50%; }
+.sync-dot.is-ok { background: var(--success); }
+.sync-dot.is-working { background: var(--accent); }
+.sync-dot.is-attention { background: var(--warning); }
+.sync-dot.is-off { border-color: var(--muted); }
+.sync-avatar {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.sync-avatar.is-empty { border: 1px dashed var(--muted); background: transparent; }
+.sync-avatar-badge {
+  position: absolute;
+  top: -4px;
+  right: -5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--surface-nav);
+  border-radius: 50%;
+  background: var(--warning);
+  color: var(--on-accent);
+  font-size: 0.62rem;
+}
+.sync-avatar-badge:empty { top: -2px; right: -2px; min-width: 10px; height: 10px; background: var(--accent); }
+
+/* Account and Vault settings. */
+.sync-dialog .sync-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0.55rem 0; border-top: 1px solid var(--border); font-size: 0.88rem; }
+.sync-dialog .sync-row > span { min-width: 0; overflow-wrap: anywhere; }
+.sync-dialog .sync-row > button { flex: none; }
+.sync-row-note { display: block; color: var(--muted); font-size: 0.8rem; }
+.sync-rows-end { margin-top: 0.6rem; }
+.sync-dialog .sync-identity { display: flex; align-items: center; gap: 10px; font-size: 0.9rem; }
+.sync-dialog .sync-identity > button { margin-left: auto; }
+.sync-identity-device { color: var(--muted); }
+.sync-dialog .sync-tabs { display: flex; gap: 18px; margin: 0.6rem 0 0.9rem; border-bottom: 1px solid var(--border); }
+.sync-dialog .sync-tabs button { margin-bottom: -1px; padding: 0.45rem 0; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); font: inherit; font-size: 0.9rem; cursor: pointer; }
+.sync-dialog .sync-tabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
+.sync-dialog .sync-state { display: flex; align-items: center; gap: 9px; margin: 0; color: var(--text); font-size: 0.92rem; font-weight: 600; }
+.sync-dialog .sync-lead { margin: 0 0 0.2rem; color: var(--text); font-weight: 600; }
+.sync-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 0.6rem; }
+.sync-dialog .sync-vault-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 0.6rem; }
+.sync-dialog .sync-field { display: flex; align-items: flex-end; gap: 8px; }
+.sync-dialog .sync-field label { flex: 1; min-width: 0; font-size: 0.88rem; }
+.sync-dialog .sync-field input { flex: 1; width: 100%; min-width: 0; box-sizing: border-box; margin-top: 0.25rem; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; font-size: 0.88rem; }
+.sync-dialog .sync-field input:disabled { background: var(--hover); color: var(--muted); }
+.sync-dialog select { padding: 0.3rem 0.4rem; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; font-size: 0.82rem; }
+.sync-dialog select.sync-role { display: block; margin: 0.15rem 0 0 -0.4rem; border-color: transparent; color: var(--muted); }
+.sync-files { margin: 0 0 0.5rem; padding-left: 1.1rem; font-size: 0.82rem; overflow-wrap: anywhere; }
+.sync-files li { margin: 0.2rem 0; }
+.sync-files li > button { margin-left: 8px; }
+.sync-dialog details > summary { cursor: pointer; }
+.sync-share-code { padding: 0.4rem 0 0.2rem; }
+.sync-share-words { margin: 0.4rem 0; color: var(--text); font-size: 1.02rem; font-weight: 600; }
+.sync-share-check { display: flex; align-items: center; gap: 8px; margin: 0.5rem 0; font-size: 0.88rem; }
+/* The last step before files go into someone else's vault. */
+.sync-share-warning { margin-top: 0.6rem; padding: 0.7rem 0.9rem 0.9rem; border: 1px solid var(--border); border-top: 4px solid var(--warning); border-radius: 8px; }
+
 .sync-toasts { position: fixed; right: 12px; bottom: 48px; z-index: 50; display: flex; flex-direction: column; gap: 8px; max-width: 360px; }
 .sync-toasts > div { display: flex; gap: 8px; align-items: center; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
 
