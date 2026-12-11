@@ -362,6 +362,15 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
       expect(await w.shared.pendingFor(first)).toBeUndefined();
     });
 
+    it("nor a folder linked to something by now: its link stays", async () => {
+      const { w, first } = await lost();
+      const other = { localFolder: first!, vaultId: "other-vault", accountId: BOB, bindingId: "other", pending: false };
+      await addBinding(w.bob.syncDir, other);
+      await w.accept();
+      expect(w.app.open).toBe(`${first} (2)`);
+      expect(await w.host.bindingFor(first!)).toEqual(other);
+    });
+
     it("a refusal from the server still leaves nothing", async () => {
       const { w, first } = await lost(404);
       expect(first).toBeNull();
