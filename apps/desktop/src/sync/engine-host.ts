@@ -18,7 +18,7 @@ import { VaultSync, type LoopParams, type RoundOutcome } from "./engine/loop.js"
 import { loadIndex } from "./engine/local-index.js";
 import { createHttpRemote, type Remote } from "./engine/remote.js";
 import { ignoreRefusedUpload, linkReadOnly, linkSharing, withoutUploads, type LinkReadOnly, type LinkSharing } from "./link-sharing.js";
-import { listVaultFacts, type VaultListItem } from "./vault-list.js";
+import { listVaultFacts, vaultOwnerOf, type VaultListItem } from "./vault-list.js";
 import { appendNotes, listNotes, type StoredSyncNote } from "./notes-store.js";
 import type { CommitPlaintext } from "./engine/types.js";
 import type { SyncKeysStore } from "./keys-store.js";
@@ -606,9 +606,8 @@ export class SyncEngineHost {
     const remote = this.deps.remote();
     const info = remote.getVaultInfo ? await remote.getVaultInfo(vaultId) : null;
     if (!info) throw Object.assign(new Error("vault_not_found"), { code: "vault_not_found" });
-    if (info.role === "owner") return { vaultId, ownerEmail: null, own: true };
-    const members = (await remote.listMembers?.(vaultId).catch(() => [])) ?? [];
-    return { vaultId, ownerEmail: members.find((row) => row.role === "owner")?.email ?? null, own: false };
+    const { own, ownerEmail } = await vaultOwnerOf(remote, vaultId, info.role ?? "");
+    return { vaultId, ownerEmail: ownerEmail ?? null, own };
   }
 
   /** W-11: the account's server vaults with decrypted facts (or unreadable). */

@@ -354,7 +354,7 @@ describe("Account", () => {
     expect(get("sync-account")!.textContent).toBe("ada@example.test · Laptop");
     for (const id of ["sync-vault-linked", "sync-vault-setup", "sync-share", "sync-invitations", "sync-invites-empty"]) expect(get(id), id).toBeNull();
     const rows = [...document.querySelectorAll('[data-testid^="sync-device-d"]')].map((row) => row.textContent);
-    expect(rows).toEqual(["Laptopthis device", "Desktopadded December 3Remove"]);
+    expect(rows).toEqual(["Laptopthis device", "Desktopadded December 3Remove…"]);
   });
 
   it("never shows the account's internal id", async () => {
@@ -378,6 +378,152 @@ describe("Account", () => {
   it("says that this device was removed", async () => {
     await render(account(READY, { deviceRemoved: true }));
     expect(get("sync-device-removed")!.textContent).toContain("This device was removed from your account");
+  });
+});
+
+describe("removing a device", () => {
+  const DEVICES = [{ id: "d1", name: "Laptop", current: true, createdAt: "2026-12-01T10:00:00Z" }, { id: "d2", name: "Desktop", current: false, createdAt: "2026-12-03T10:00:00Z" }];
+  const escape = () => act(async () => { document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+
+  it("asks first, and says it stops all vaults", async () => {
+    mocks.answers["sync.listDevices"] = DEVICES;
+    const closed = vi.fn();
+    await render(account(READY, { onClose: closed }));
+    await click("sync-revoke-d2");
+    expect(named("sync.revokeDevice")).toHaveLength(0);
+    expect(get("sync-revoke-confirm")!.textContent).toBe("Remove Desktop?Desktop will stop syncing all your vaults. Files already on it stay there.CancelRemove device");
+    // Escape answers the question only.
+    await escape();
+    expect(get("sync-revoke-confirm")).toBeNull();
+    expect(closed).not.toHaveBeenCalled();
+    await click("sync-revoke-d2");
+    await click("sync-revoke-confirm-cancel");
+    expect(named("sync.revokeDevice")).toHaveLength(0);
+    await click("sync-revoke-d2");
+    await click("sync-revoke-confirm-confirm");
+    expect(named("sync.revokeDevice")).toEqual([{ name: "sync.revokeDevice", args: { deviceId: "d2" } }]);
+    expect(get("sync-revoke-confirm")).toBeNull();
+    await escape();
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks in Russian too", async () => {
+    await setLanguage("ru");
+    mocks.answers["sync.listDevices"] = DEVICES;
+    await render(account(READY));
+    await click("sync-revoke-d2");
+    expect(get("sync-revoke-confirm")!.textContent).not.toMatch(/settings\.|Remove|Cancel/);
+  });
+});
+
+describe("your synced vaults", () => {
+  const HOME = { vaultId: "v1", readable: true, name: "Home notes", fileCount: 3, own: true, place: "open" };
+  const WORK = { vaultId: "v2", readable: true, name: "Work", fileCount: 5, own: true, place: "here" };
+  const TRIP = { vaultId: "v3", readable: true, name: "Trip", fileCount: 2, own: false, ownerEmail: "bob@example.test" };
+  const OLD = { vaultId: "v4", readable: true, deviceName: "Desktop", createdAt: "2026-12-03T10:00:00Z", fileCount: 1, own: true };
+  const LOCKED = { vaultId: "v5", readable: false, own: false };
+  const rows = () => [...document.querySelectorAll('[data-testid^="sync-your-vault-v"]')].map((row) => row.textContent);
+  const list = async (...vaults: unknown[]) => {
+    mocks.answers["sync.vault.list"] = vaults;
+    await render(account(READY));
+  };
+
+  it("says where each one is and whose, and offers only what can be done", async () => {
+    await list(HOME, WORK, TRIP, OLD, LOCKED);
+    expect(rows()).toEqual([
+      "Home notesOpen now",
+      "WorkOn this computerOpen",
+      "TripNot on this computer · Shared by bob@example.testDownload…",
+      expect.stringMatching(/^Created on Desktop, .*Not on this computerDownload…$/),
+      "Can't be read on this deviceNot on this computer · Shared with you",
+    ]);
+    expect(get("sync-your-vault-download-v3")!.getAttribute("aria-label")).toBe("Download Trip…");
+  });
+
+  it("is in Russian in the Russian app", async () => {
+    await setLanguage("ru");
+    await list(HOME, WORK, TRIP, LOCKED);
+    expect(rows()).toEqual([
+      "Home notesСейчас открыто",
+      "WorkЕсть на этом компьютереОткрыть",
+      "TripНет на этом компьютере · Доступ от bob@example.testСкачать…",
+      "Не удаётся прочитать на этом устройствеНет на этом компьютере · С вами поделились",
+    ]);
+    await click("sync-your-vault-download-v3");
+    expect(get("sync-your-vaults")!.textContent).not.toMatch(/settings\.|Download|Choose|Cancel/);
+  });
+
+  it("is not there without vaults, and can be asked for again when it failed", async () => {
+    await list();
+    expect(get("sync-your-vaults")).toBeNull();
+    document.body.replaceChildren();
+    mocks.errors["sync.vault.list"] = "failed";
+    await render(account(READY));
+    expect(get("sync-your-vaults")!.textContent).toContain("Couldn't load your vaults.");
+    delete mocks.errors["sync.vault.list"];
+    mocks.answers["sync.vault.list"] = [HOME];
+    await click("sync-your-vaults-retry");
+    expect(rows()).toEqual(["Home notesOpen now"]);
+  });
+
+  it("the browser app's dialog doesn't have it", async () => {
+    mocks.answers["sync.vault.list"] = [HOME];
+    await render(account(READY, { withVault: true }));
+    expect(get("sync-your-vaults")).toBeNull();
+  });
+
+  it("Open names the vault only", async () => {
+    await list(HOME, WORK);
+    await click("sync-your-vault-open-v2");
+    expect(named("sync.vault.openLocal")).toEqual([{ name: "sync.vault.openLocal", args: { vaultId: "v2" } }]);
+  });
+
+  it("Download… shows the place first, and only its button downloads", async () => {
+    mocks.answers["sync.vault.place"] = { folder: "/docs/Trip" };
+    mocks.answers["sync.vault.choosePlace"] = { folder: "/other/Trip" };
+    mocks.answers["sync.vault.download"] = { vaultId: "v3", opened: false };
+    await list(TRIP);
+    await click("sync-your-vault-download-v3");
+    expect(get("sync-download")!.textContent).toContain("This makes a new vault in its own folder. Your other vaults stay as they are.");
+    expect(get("sync-download-folder")!.textContent).toBe("/docs/Trip");
+    await click("sync-download-choose-folder");
+    expect(get("sync-download-folder")!.textContent).toBe("/other/Trip");
+    expect(named("sync.vault.download")).toHaveLength(0);
+    await click("sync-download-confirm");
+    expect(named("sync.vault.download")).toEqual([{ name: "sync.vault.download", args: { vaultId: "v3" } }]);
+    expect(get("sync-download")).toBeNull();
+    expect(get("sync-your-vaults-notice")!.textContent).toContain("Open it from the vault rail");
+  });
+
+  it("without a place, one has to be chosen", async () => {
+    mocks.answers["sync.vault.place"] = { folder: null };
+    await list(TRIP);
+    await click("sync-your-vault-download-v3");
+    expect((get("sync-download-confirm") as HTMLButtonElement).disabled).toBe(true);
+    expect((get("sync-download-choose-folder") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("a refused place is said and asked for again once", async () => {
+    mocks.answers["sync.vault.place"] = { folder: "/docs/Trip" };
+    mocks.errors["sync.vault.download"] = "folder_not_writable";
+    await list(TRIP);
+    await click("sync-your-vault-download-v3");
+    await click("sync-download-confirm");
+    await settle();
+    expect(get("sync-your-vaults-error")!.textContent).toBe("Gumply can't write to that folder. Choose a different one.");
+    expect(named("sync.vault.place")).toHaveLength(2);
+    expect(get("sync-download")).not.toBeNull();
+  });
+
+  it("access lost since the list: says so and lists again", async () => {
+    mocks.errors["sync.vault.place"] = "vault_not_found";
+    await list(TRIP);
+    mocks.answers["sync.vault.list"] = [];
+    await click("sync-your-vault-download-v3");
+    await settle();
+    expect(get("sync-your-vaults-error")!.textContent).toContain("You no longer have access");
+    expect(get("sync-download")).toBeNull();
+    expect(rows()).toEqual([]);
   });
 });
 

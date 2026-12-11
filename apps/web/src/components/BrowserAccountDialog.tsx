@@ -16,6 +16,7 @@ import { clearStoredAuthConfig } from "../lib/auth-config.js";
 import { setSyncOpen, workerCommand } from "../api/worker-transport.js";
 import { createVault, setActiveVault } from "../lib/vaults.js";
 import { Icon } from "./Icon.js";
+import { RemoveDeviceDialog } from "./RemoveDeviceDialog.js";
 import { useEscape } from "../lib/use-escape.js";
 
 interface AccountStatus {
@@ -162,6 +163,8 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
       if (deleteLocal) window.location.reload();
     });
 
+  /** The device that "Remove…" asks about. */
+  const [asking, setAsking] = useState<{ id: string; name: string } | null>(null);
   const revoke = (id: string) =>
     run(async () => {
       await device.revoke(id);
@@ -169,7 +172,7 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
     });
 
   // #f8xv89dz: Escape closes it, from the first paint (the shared hook, #be89aezf).
-  useEscape(onClose, { enabled: open });
+  useEscape(onClose, { enabled: open && !asking });
 
   if (!open) return null;
 
@@ -342,7 +345,7 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
                     {entry.current ? ` · ${t("settings.sync.devices.thisDevice")}` : ""}
                   </span>
                   {entry.current ? null : (
-                    <button type="button" className="settings-link" data-testid={`browser-account-revoke-${entry.id}`} disabled={busy} onClick={() => void revoke(entry.id)}>
+                    <button type="button" className="settings-link" data-testid={`browser-account-revoke-${entry.id}`} disabled={busy} onClick={() => setAsking({ id: entry.id, name: entry.name })}>
                       {t("settings.sync.devices.revoke")}
                     </button>
                   )}
@@ -389,6 +392,16 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
           <p>{t("browserAccount.threatOrigin")}</p>
         </details>
       </div>
+      {asking ? (
+        <RemoveDeviceDialog
+          name={asking.name}
+          onCancel={() => setAsking(null)}
+          onConfirm={() => {
+            setAsking(null);
+            void revoke(asking.id);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

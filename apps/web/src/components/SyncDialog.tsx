@@ -22,6 +22,8 @@ import { syncKeychainGuideUrl } from "../lib/user-guide.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
 import { SyncAvatar } from "./SyncAccountButton.js";
+import { RemoveDeviceDialog } from "./RemoveDeviceDialog.js";
+import { SyncYourVaults } from "./SyncYourVaults.js";
 import { SyncInvites } from "./SyncInvites.js";
 import { SyncVaultPane } from "./SyncVaultPane.js";
 import { useOpenVault } from "../lib/use-open-vault.js";
@@ -128,11 +130,15 @@ export function SyncDialog({
   const [revoking, setRevoking] = useState<string | null>(null);
   const actions = syncDialogActions(state.phase);
 
+  /** The device that "Remove…" asks about. */
+  const [asking, setAsking] = useState<SyncDevice | null>(null);
+
   useEffect(() => {
     closeRef.current?.focus();
   }, [onClose]);
   // #be89aezf: from the first paint (a Cmd+K command opens dialogs inside a requestAnimationFrame).
-  useEscape(onClose);
+  // While "Remove this device?" is open, Escape answers that question only.
+  useEscape(onClose, { enabled: !asking });
 
   const loadDevices = useCallback(() => {
     syncCommand<SyncDevice[]>("sync.listDevices").then(
@@ -227,6 +233,7 @@ export function SyncDialog({
   };
 
   const revoke = async (deviceId: string) => {
+    setAsking(null);
     setRevoking(deviceId);
     setError(null);
     try {
@@ -427,6 +434,7 @@ export function SyncDialog({
         {state.phase === "ready" ? (
           <>
             {withVault ? null : <SyncInvites focusInviteId={focusInviteId} onInvites={onInvites} />}
+            {withVault ? null : <SyncYourVaults />}
             <section className="mcp-section sync-rows">
               <h3>{t("settings.sync.devices.title")}</h3>
               {devices === null ? <p className="mcp-note">{t("settings.sync.devices.empty")}</p> : null}
@@ -448,7 +456,7 @@ export function SyncDialog({
                         className="button-secondary"
                         data-testid={`sync-revoke-${device.id}`}
                         disabled={revoking !== null}
-                        onClick={() => void revoke(device.id)}
+                        onClick={() => setAsking(device)}
                       >
                         {revoking === device.id ? t("settings.sync.devices.revoking") : t("settings.sync.devices.revoke")}
                       </button>
@@ -465,6 +473,9 @@ export function SyncDialog({
           </>
         ) : null}
       </div>
+      {asking ? (
+        <RemoveDeviceDialog name={asking.name} onCancel={() => setAsking(null)} onConfirm={() => void revoke(asking.id)} />
+      ) : null}
     </div>
   );
 }

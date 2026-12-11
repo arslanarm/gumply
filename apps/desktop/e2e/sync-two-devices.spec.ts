@@ -464,3 +464,73 @@ test("#qbasczih: a vault is listed by its name, also after a rename on the other
   expect([nameIn(a.vault), nameIn(b.vault)]).toEqual(["Home notes", "Home notes"]);
   expect(await state(b.window)).toMatchObject({ ok: true, result: { vaultName: "Home notes" } });
 });
+
+/** Every file under a folder, by path and bytes. */
+function filesUnder(root: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
+    if (entry.isFile()) out[join(entry.parentPath, entry.name)] = readFileSync(join(entry.parentPath, entry.name)).toString("latin1");
+  }
+  return out;
+}
+
+test("#e38iyzkh: Download… makes a new vault beside the open one, and Open goes to it and back", async () => {
+  test.setTimeout(240_000);
+  const { a, b } = await twoDevices();
+  await a.window.getByTestId("device-link-dialog").getByRole("button", { name: /close/i }).click();
+  await createPages(a.window, 2, "From A");
+  const bindings = () => (JSON.parse(readFileSync(join(b.userData, "sync", "vaults.json"), "utf8")) as { bindings: Array<{ vaultId: string; localFolder: string }> }).bindings;
+  const vaultId = (JSON.parse(readFileSync(join(a.userData, "sync", "vaults.json"), "utf8")) as { bindings: Array<{ vaultId: string }> }).bindings[0]!.vaultId;
+  // Both pages are on the server before B downloads.
+  await expect(a.window.getByTestId("sync-status")).toContainText("Synced");
+  const serverHas = async () => {
+    const head = server!.headSeq(vaultId);
+    await a.window.waitForTimeout(4_000);
+    return server!.headSeq(vaultId) === head && head > 1;
+  };
+  await expect.poll(serverHas, { timeout: 60_000 }).toBe(true);
+
+  // B's own vault is open, not synced and not empty.
+  writeFileSync(join(b.vault, "My diary.md"), "only on this computer\n");
+  await expect.poll(() => titles(b.window, "/api/pages"), { timeout: 30_000 }).toContain("My diary");
+  await b.window.locator(".sync-dialog .icon-button").click();
+  await openSync(b.window);
+  const row = b.window.getByTestId(`sync-your-vault-${vaultId}`);
+  await expect(row).toContainText("vault", { timeout: 30_000 });
+  await expect(row).toContainText("Not on this computer");
+  await b.window.getByTestId(`sync-your-vault-download-${vaultId}`).click();
+  const folder = ((await b.window.getByTestId("sync-download-folder").textContent()) ?? "").trim();
+  expect(folder.startsWith(join(scratch, "b", "home"))).toBe(true);
+  expect(existsSync(folder)).toBe(false);
+
+  const before = filesUnder(b.vault);
+  const head = server!.headSeq(vaultId);
+  await b.window.getByTestId("sync-download-confirm").click();
+  // The window reloads on the new vault: the dialog goes away by itself.
+  await expect(b.window.getByTestId("sync-dialog")).toHaveCount(0, { timeout: 60_000 });
+  await expect(b.window.getByTestId("settings-button")).toBeVisible({ timeout: 30_000 });
+  const pages = (folder: string) => Object.fromEntries(readdirSync(folder).filter((name) => name.endsWith(".md")).sort().map((name) => [name, readFileSync(join(folder, name), "utf8")]));
+  await expect.poll(() => pages(folder), { timeout: 60_000 }).toEqual(pages(a.vault));
+  expect(Object.keys(pages(folder))).toEqual(["From A 0.md", "From A 1.md"]);
+  expect(bindings().map((binding) => binding.localFolder)).toEqual([folder]);
+  expect(filesUnder(b.vault)).toEqual(before);
+
+  // A few rounds later B still sent nothing, and only the new folder is connected.
+  await b.window.waitForTimeout(6_000);
+  expect(server!.headSeq(vaultId)).toBe(head);
+  expect(filesUnder(b.vault)).toEqual(before);
+  expect(await titles(a.window, "/api/pages")).not.toContain("My diary");
+
+  // Back to B's own vault by the rail, and to the downloaded one by Open.
+  await openSync(b.window);
+  await expect(row).toContainText("Open now", { timeout: 30_000 });
+  await expect(b.window.getByTestId(`sync-your-vault-open-${vaultId}`)).toHaveCount(0);
+  await b.window.locator(".sync-dialog .icon-button").click();
+  await b.window.locator(`[data-testid="vault-rail-item"][data-vault-path="${b.vault}"]`).click();
+  await expect.poll(() => titles(b.window, "/api/pages").catch(() => []), { timeout: 60_000 }).toContain("My diary");
+  await openSync(b.window);
+  await b.window.getByTestId(`sync-your-vault-open-${vaultId}`).click({ timeout: 30_000 });
+  await expect(b.window.getByTestId("sync-dialog")).toHaveCount(0, { timeout: 60_000 });
+  await expect.poll(() => titles(b.window, "/api/pages").catch(() => []), { timeout: 60_000 }).toContain("From A 0");
+  expect(pages(folder)).toEqual(pages(a.vault));
+});
