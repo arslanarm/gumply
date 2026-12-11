@@ -75,6 +75,11 @@ export interface LiveBridgeDeps {
    * `peers` are the other devices its decrypted frames named; main saves a "Live with" version.
    */
   onSessionEnd?: (info: { path: string; fileId: string; peers: LivePeer[] }) => Promise<void> | void;
+  /**
+   * This device left a page without an end commit of its own: run a round, so that what rounds
+   * put off while the page was held is handled now, not at the next unrelated trigger.
+   */
+  onReleased?: () => Promise<unknown> | void;
   /** A fresh joiner's local file differs: History `before-sync` + a conflict copy, then bind. */
   onBeforeBind?: (info: { path: string; fileId: string; serverState: Uint8Array }) => Promise<string | null | void>;
 }
@@ -94,6 +99,8 @@ export interface LiveBridge {
   end(path: string): Promise<void>;
   closeAll(): void;
 }
+
+const RELEASE_FLUSH_MS = 5_000;
 
 const encode = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64");
 const decode = (value: string): Uint8Array => new Uint8Array(Buffer.from(value, "base64"));
@@ -141,6 +148,28 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
     void Promise.resolve()
       .then(() => deps.onSessionEnd!({ path: entry.path, fileId: entry.fileId, peers }))
       .catch((error) => deps.log?.(`live_history_failed:${String((error as Error)?.message ?? error)}`));
+  };
+
+  /**
+   * Give a left page back to sync rounds. The editor's last save goes first: a round that read
+   * the file before it would merge with a half-saved page.
+   */
+  const release = (entry: Entry): void => {
+    const free = (): void => {
+      // Opened again meanwhile: the new session holds the page.
+      if (!sessions.has(entry.path)) deps.onPageClose?.(entry.path);
+      void Promise.resolve()
+        .then(() => deps.onReleased?.())
+        .catch((error) => deps.log?.(`live_release_round_failed:${String((error as Error)?.message ?? error)}`));
+    };
+    if (!deps.flush) return free();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A window that never answers must not keep the page out of sync for good.
+    const waited = new Promise<void>((resolve) => { timer = setTimeout(resolve, RELEASE_FLUSH_MS); });
+    void Promise.race([deps.flush().catch(() => undefined), waited]).then(() => {
+      clearTimeout(timer);
+      free();
+    });
   };
 
   deps.socket.onDown(() => {
@@ -226,8 +255,8 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
           if (!entry) return;
           entry.session.stop();
           sessions.delete(path);
-          deps.onPageClose?.(path);
           deps.emit({ kind: "live", path, sessionId: sid, event: "closed" });
+          release(entry);
           concluded(entry);
         },
         ...(deps.prepare ? { prepare: deps.prepare } : {}),
@@ -270,17 +299,17 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
           const failed = sessions.get(path);
           if (!failed) return;
           failed.session.stop();
-          deps.onPageClose?.(path);
           sessions.delete(path);
           deps.emit({ kind: "live", path, sessionId: failed.session.sessionId() ?? "", event: "closed" });
+          release(failed);
           concluded(failed);
         });
         return;
       }
       entry.session.stop();
-      deps.onPageClose?.(path);
       sessions.delete(path);
       deps.emit({ kind: "live", path, sessionId: entry.session.sessionId() ?? "", event: "closed" });
+      release(entry);
       concluded(entry);
     },
     async end(path) {

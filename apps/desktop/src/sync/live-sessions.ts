@@ -466,6 +466,11 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     } catch {
       return;
     }
+    // One socket carries every page's session: while this one ends, the next page's is joining.
+    // Its `joined` would read as "my room is gone", and its `ended` would end this page.
+    const about = message.header as { fileId?: unknown; sessionId?: unknown };
+    const [named, own] = message.type === LIVE_JOINED ? [about.fileId, fileId] : [about.sessionId, session];
+    if (typeof named === "string" && named !== own) return;
     switch (message.type) {
       case LIVE_JOINED:
         onJoined(message.header as unknown as JoinedHeader);

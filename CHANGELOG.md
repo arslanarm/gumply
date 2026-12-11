@@ -16,6 +16,10 @@ What changed in each Gumply release, newest first. Installers and full release n
 - If the folder of a shared vault you accepted can't be connected, Gumply now says so.
 - **After you lose access to a shared vault and turn sync off, "Upload this vault as a new synced vault" does that.** It used to try the old vault again and end in an error.
 - **A change made right after opening a synced vault, or a change from another device that arrived in that moment, is no longer left waiting** until the next edit. Gumply now syncs once more as soon as it connects.
+- **Edits to different paragraphs of one page on two devices now merge.** They used to make a conflict copy every time, because both devices had also updated the page's "updated" date.
+- **A synced change to a page that's open in live editing is no longer lost.** If another device changed, renamed or deleted the page during the session, that change now arrives when the session ends.
+- **A device that joined an existing vault now merges edits to a page changed on both sides.** It used to make a conflict copy until it had synced that page once.
+- Live editing: opening another page right after leaving one no longer leaves the other device in the old session.
 
 ## 1.1.0-rc.7: shared vaults always open as a new vault (2026-12-11)
 
