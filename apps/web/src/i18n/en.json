@@ -1229,6 +1229,7 @@
       },
       "vault": {
         "title": "This vault",
+        "alreadyLinked": "This folder is still connected to another synced vault. Press “Turn off” above first, then link it here.",
         "syncThisVault": "Sync this vault",
         "uploading": "Uploading…",
         "blocked": "This folder is already synced by {{tool}}. Turn that off for this folder first, or keep using it instead of Gumply Sync.",
@@ -1271,6 +1272,9 @@
         "attention": "Needs attention",
         "syncedAt": "Synced at {{time}}",
         "synced": "Synced",
+        "signInAgain": "Sign in again to sync",
+        "noAccess": "You no longer have access",
+        "notConnected": "Not connected to the shared vault",
         "deviceRemoved": "This device was removed from your account. Link it again to keep syncing.",
         "syncedWhileOpen": "Synced while this tab is open"
       },
@@ -1311,6 +1315,7 @@
         "chooseFolder": "Choose folder…",
         "acceptedNotOpened": "Invitation accepted. Open the new vault from the vault rail to download it.",
         "opening": "Opening the shared vault…",
+        "notConnected": "This vault isn't connected to the vault that was shared with you. Its folder was replaced after you accepted, or it is on a drive where Gumply can't recognize folders. To connect it, choose “Sync this vault” below, then “Link to an existing synced vault”. Pages in this folder will then be added to the shared vault.",
         "openingFailed": "The shared vault hasn't finished opening. Gumply keeps trying while it is open.",
         "folderInVault": "That folder is inside another vault. Choose a different folder.",
         "folderSynced": "That folder is already synced by another app. Choose a different folder.",

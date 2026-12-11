@@ -49,7 +49,7 @@ export function reorderRecentVaults(recents: readonly string[], order: readonly 
 export function vaultRailStatus(state: string | undefined, bound: boolean): VaultRailStatus {
   if (!bound) return "off";
   if (state === "syncing" || state === "pending") return "syncing";
-  if (state === "brake" || state === "error" || state === "offline" || state === "paused") return "attention";
+  if (state === "brake" || state === "error" || state === "offline" || state === "paused" || state === "removed" || state === "left") return "attention";
   return "synced";
 }
 

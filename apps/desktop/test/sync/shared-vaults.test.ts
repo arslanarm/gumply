@@ -339,8 +339,37 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
       expect(w.test.blobRows(w.vaultId)).toEqual(blobs);
       expect(await snapshot(folder)).toEqual(before);
       expect(binding).toBeUndefined();
+      // The person is told, also after a restart, until the folder is linked to something by hand.
+      expect(w.events.at(-1)).toMatchObject({ state: "error", error: "shared_not_connected" });
+      const said = async () => ((await w.handlers["sync.state"]!({})) as { sharedNotConnected?: boolean }).sharedNotConnected;
+      expect(await said()).toBe(true);
+      expect(await w.shared.finish(folder)).toBe(true);
+      expect(await said()).toBe(true);
+      const own = { localFolder: folder, vaultId: w.vaultId, accountId: BOB, bindingId: "by-hand", pending: false };
+      await addBinding(w.bob.syncDir, own);
+      expect(await said()).toBeUndefined();
+      expect(await w.shared.finish(folder)).toBe(true);
+      expect(await w.host.bindingFor(folder)).toEqual(own);
       expect(await readFile(join(w.bob.syncDir, "shared-vaults.json"), "utf8")).toBe("[]");
     };
+
+    it("is not linked when only the inode is the same", async () => {
+      const w = await world();
+      const folder = await acceptUnlinked(w);
+      await writeFile(join(folder, "My diary.md"), "private\n");
+      // What a new folder looks like when it gets the deleted one's inode.
+      const file = join(w.bob.syncDir, "shared-vaults.json");
+      const rows = JSON.parse(await readFile(file, "utf8")) as Array<{ folderId: string }>;
+      const { ino, birthtimeNs } = await stat(folder, { bigint: true });
+      expect(rows[0]!.folderId).toBe(`${ino}:${birthtimeNs}`);
+      rows[0]!.folderId = `${ino}:${birthtimeNs - 1_000_000_000n}`;
+      await writeFile(file, JSON.stringify(rows));
+      expect(await w.shared.pendingFor(folder)).toBeUndefined();
+      expect(await w.shared.finish(folder)).toBe(true);
+      expect(await w.host.bindingFor(folder)).toBeUndefined();
+      expect(await names(folder)).toEqual(["My diary.md"]);
+      expect(await w.remoteFiles()).toEqual(["Plan.md"]);
+    });
 
     it("is not linked and sends nothing", async () => {
       const w = await world();

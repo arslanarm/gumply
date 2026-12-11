@@ -14,13 +14,17 @@ import { randomBytes } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, isAbsolute, resolve } from "node:path";
+import { findBindingFor } from "./binding-match.js";
 import { loadBindings, saveBindings } from "./engine/onboarding.js";
 import type { SyncEngineHost } from "./engine-host.js";
 import type { InviteListItem, ShareController } from "./share.js";
 
 interface SharedRow {
   folder: string;
-  /** The folder itself ({@link folderId}): another one put at the same path is never linked. */
+  /**
+   * The folder itself ({@link folderId}): another one put at the same path is never linked.
+   * Empty once that happened; the row then only tells the person that the folder isn't connected.
+   */
   folderId: string;
   vaultId: string;
   inviteId: string;
@@ -267,6 +271,12 @@ export class SharedVaults {
     return row && (await folderId(folder)) === row.folderId ? row.vaultId : undefined;
   }
 
+  /** The folder was made for a shared vault, but isn't connected to it and won't be by itself. */
+  async notConnected(folder: string | null): Promise<boolean> {
+    if (!folder || !(await this.rows()).some((row) => row.folder === folder && row.folderId === "")) return false;
+    return !(await findBindingFor((await loadBindings(this.deps.syncDir)).bindings, folder));
+  }
+
   /**
    * A record for this path whose folder was replaced by another one is void. So is a link to
    * that vault that stopped halfway: an ordinary round would find it by path and upload the new folder.
@@ -276,6 +286,11 @@ export class SharedVaults {
     if (!row) return;
     const { bindings } = await loadBindings(this.deps.syncDir);
     const binding = bindings.find((item) => item.localFolder === folder);
+    if (!row.folderId) {
+      // Already void. A link made by hand since then is an ordinary one.
+      if (binding) await this.forget(folder);
+      return;
+    }
     const now = await folderId(folder);
     if (now === row.folderId && (!binding || binding.vaultId === row.vaultId)) return;
     // Not there at all (an unplugged drive): nothing to link, and the record may still be right.
@@ -283,15 +298,17 @@ export class SharedVaults {
     if (now !== row.folderId && binding?.vaultId === row.vaultId) {
       await saveBindings(this.deps.syncDir, bindings.filter((item) => item !== binding));
     }
-    await this.forget(folder);
     this.deps.log("shared-vault: record_discarded");
+    if (binding && binding.vaultId !== row.vaultId) return this.forget(folder);
+    await this.save((await this.rows()).map((item) => (item.folder === folder ? { ...item, folderId: "" } : item)));
+    this.deps.publish?.({ kind: "vault", vaultId: row.vaultId, state: "error", error: "shared_not_connected" });
   }
 
   /** Demo pages in a synced vault would be uploaded to everyone in it. */
   async mayHaveDemo(folder: string): Promise<boolean> {
     try {
       if (await this.pendingFor(folder)) return false;
-      return !(await loadBindings(this.deps.syncDir)).bindings.some((binding) => binding.localFolder === folder);
+      return !(await findBindingFor((await loadBindings(this.deps.syncDir)).bindings, folder));
     } catch {
       return false;
     }
