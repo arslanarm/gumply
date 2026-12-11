@@ -19,6 +19,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 - **Renaming a page while someone else changes it keeps one page with both changes.** It used to leave two pages, and the device that renamed it kept the old text.
 - **Your new page is no longer overwritten when someone renames another page to the same name.** Both are kept: yours gets a conflict copy name. Sync could also stop with an error in that case.
 - **When you're allowed to edit a shared vault you could only read, Gumply asks before it uploads your files.** Files you had added or changed until then used to be uploaded without a question, and everyone in the vault could see them. Now you choose: upload them, or keep them on this computer. You can still upload them later in the vault's settings.
+- **An edit made just after sync updated a page is sent at once.** Within 5 seconds of a download, a change to the same page, in Gumply or in another app, used to wait for your next change or the check every 5 minutes.
 - The review of many changes no longer counts Obsidian's own settings files, which Gumply never uploads.
 - Adding many files to a vault you can only read no longer opens the review of many changes, which also held up other people's changes.
 

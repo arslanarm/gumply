@@ -562,3 +562,55 @@ test("#e38iyzkh: Download… makes a new vault beside the open one, and Open goe
   await expect.poll(() => titles(b.window, "/api/pages").catch(() => []), { timeout: 60_000 }).toContain("From A 0");
   expect(pages(folder)).toEqual(pages(a.vault));
 });
+
+test("#huc7dtwk: an edit made right after sync wrote the page is sent, and sync's own writes send nothing", async () => {
+  test.setTimeout(240_000);
+  const { a, b } = await twoDevices();
+  await linkFolder(b.window);
+  await b.window.locator(".sync-dialog .icon-button").click();
+  await a.window.getByTestId("device-link-dialog").getByRole("button", { name: /close/i }).click();
+  const vaultId = (JSON.parse(readFileSync(join(a.userData, "sync", "vaults.json"), "utf8")) as { bindings: Array<{ vaultId: string }> }).bindings[0]!.vaultId;
+  await createPages(a.window, 1, "Turns");
+  const page = (window: Page) => window.evaluate(async () => {
+    const pages = (await (await fetch("/api/pages")).json()) as Array<{ id: string; title: string }>;
+    const found = pages.find((item) => item.title === "Turns 0");
+    if (!found) return null;
+    const full = (await (await fetch(`/api/pages/${encodeURIComponent(found.id)}`)).json()) as { content?: string };
+    return { id: found.id, content: full.content ?? "" };
+  });
+  const save = (window: Page, id: string, content: string) => window.evaluate(async ({ id, content }) => {
+    const response = await fetch(`/api/pages/${encodeURIComponent(id)}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ content }) });
+    if (!response.ok) throw new Error(`save failed ${response.status}`);
+  }, { id, content });
+  const arrived = (window: Page, text: string) => expect.poll(async () => (await page(window))?.content ?? "", { timeout: 60_000, intervals: [100] }).toContain(text);
+  // Sent within the usual delay; before #huc7dtwk only the 5-minute check sent it.
+  const sentSoon = (window: Page, text: string) => expect.poll(async () => (await page(window))?.content ?? "", { timeout: 20_000, intervals: [200] }).toContain(text);
+  await arrived(b.window, "");
+
+  // Turn 1: A writes; B edits in Gumply as soon as A's text is there.
+  const onA = (await page(a.window))!;
+  await save(a.window, onA.id, "one from A\n");
+  await arrived(b.window, "one from A");
+  await save(b.window, (await page(b.window))!.id, "one from A\ntwo from B\n");
+  await sentSoon(a.window, "two from B");
+
+  // Turn 2: A writes again; on B another app edits the file at once.
+  await save(a.window, onA.id, "one from A\ntwo from B\nthree from A\n");
+  await arrived(b.window, "three from A");
+  const file = readdirSync(b.vault).find((name) => name.startsWith("Turns 0"))!;
+  writeFileSync(join(b.vault, file), "one from A\ntwo from B\nthree from A\nfour from B\n");
+  await sentSoon(a.window, "four from B");
+  await arrived(b.window, "four from B");
+
+  // Both sides settle: nothing more is sent, so sync's own writes didn't start rounds back and forth.
+  await expect.poll(async () => {
+    const head = server!.headSeq(vaultId);
+    await a.window.waitForTimeout(8_000);
+    return server!.headSeq(vaultId) === head;
+  }, { timeout: 60_000 }).toBe(true);
+  for (const window of [a.window, b.window]) {
+    const content = (await page(window))!.content;
+    expect(content.trimEnd(), JSON.stringify(content)).toBe("one from A\ntwo from B\nthree from A\nfour from B");
+  }
+  expect(readdirSync(b.vault).filter((name) => name.startsWith("Turns 0"))).toEqual([file]);
+});

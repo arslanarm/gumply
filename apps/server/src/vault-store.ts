@@ -1014,6 +1014,30 @@ async function statAfterRename(path: string, temp: import("node:fs").Stats, writ
 }
 
 /** #2wjvk3br: a file's exact bytes, for "only the stat moved" (never the record's parsed fields). */
+/** What a sync write left at a path: a file is told by its bytes when small, else by its size, time and inode. */
+type DiskState = { kind: "none" } | { kind: "dir" } | { kind: "file"; size: number; mtimeMs: number; ino: number; hash?: string };
+interface SyncEcho { until: number; left: "writing" | DiskState }
+
+/** Files up to this size are compared by their bytes; pages always are. */
+const ECHO_HASH_BYTES = 4 * 1024 * 1024;
+
+async function diskState(path: string): Promise<DiskState> {
+  const facts = await stat(path).catch(() => null);
+  if (!facts) return { kind: "none" };
+  if (facts.isDirectory()) return { kind: "dir" };
+  const base = { kind: "file" as const, size: facts.size, mtimeMs: facts.mtimeMs, ino: facts.ino };
+  if (facts.size > ECHO_HASH_BYTES) return base;
+  const bytes = await readFile(path).catch(() => null);
+  return bytes ? { ...base, hash: bytesHash(bytes) } : base;
+}
+
+function sameDiskState(now: DiskState, left: DiskState): boolean {
+  if (now.kind !== "file" || left.kind !== "file") return now.kind === left.kind;
+  // The same bytes are the same file, however they were written again.
+  if (now.hash !== undefined && left.hash !== undefined) return now.hash === left.hash;
+  return now.size === left.size && now.mtimeMs === left.mtimeMs && now.ino === left.ino;
+}
+
 function bytesHash(bytes: string | Buffer): string {
   return createHash("sha256").update(bytes).digest("base64");
 }
@@ -1690,29 +1714,62 @@ export class VaultStore {
     this.scheduleRescan();
     // Our own writes and moves are re-read like any change, but aren't a sync.
     if (!this.isOwnWrite(join(dir, name))) this.noteWatchEvent();
-    if (!this.isSyncWrite(join(dir, name))) {
-      for (const listener of this.externalListeners) listener(join(dir, name));
-    }
+    const path = join(dir, name);
+    // #huc7dtwk: a sync write is told apart by what is on disk, so an edit made right after it counts.
+    void this.isSyncEcho(path).then((echo) => {
+      if (!echo) for (const listener of this.externalListeners) listener(path);
+    });
     for (const listener of this.fileListeners) listener(join(dir, name));
   }
 
   private readonly externalListeners = new Set<(path: string) => void>();
   private readonly fileListeners = new Set<(path: string) => void>();
-  private readonly syncOwnPaths = new Map<string, number>();
+  private readonly syncOwnPaths = new Map<string, SyncEcho>();
 
-  /** W2: watcher events for these exact paths are this device's sync writes. */
+  /**
+   * W2: watcher events for these exact paths may be this device's sync writes. Until the write is
+   * done every event is; then only one that finds what the write left (#huc7dtwk, see `settleSyncWrite`).
+   */
   private markSyncWrite(...paths: string[]): void {
     const until = Date.now() + OWN_WRITE_MS;
-    for (const path of paths) this.syncOwnPaths.set(resolve(path), until);
+    for (const path of paths) this.syncOwnPaths.set(resolve(path), { until, left: "writing" });
     if (this.syncOwnPaths.size > 10_000) {
       const now = Date.now();
-      for (const [path, end] of this.syncOwnPaths) if (end < now) this.syncOwnPaths.delete(path);
+      for (const [path, echo] of this.syncOwnPaths) if (echo.until < now) this.syncOwnPaths.delete(path);
     }
   }
 
-  private isSyncWrite(path: string, now = Date.now()): boolean {
-    const until = this.syncOwnPaths.get(resolve(path));
-    return until !== undefined && until >= now;
+  /**
+   * #huc7dtwk: what a sync write left at these paths, read from disk once it is done. `wrote`: the
+   * hash of the bytes it wrote; other bytes there already are an edit made in between, so they count.
+   */
+  private async settleSyncWrite(paths: string | string[], wrote?: string): Promise<void> {
+    for (const path of (Array.isArray(paths) ? paths : [paths]).map((item) => resolve(item))) {
+      const echo = this.syncOwnPaths.get(path);
+      if (!echo || echo.left !== "writing") continue;
+      const left = await diskState(path);
+      // Another sync write to the same path may have begun meanwhile; it settles itself.
+      if (this.syncOwnPaths.get(path) !== echo) continue;
+      if (wrote !== undefined && left.kind === "file" && left.hash !== undefined && left.hash !== wrote) {
+        this.syncOwnPaths.delete(path);
+        for (const listener of this.externalListeners) listener(path);
+        continue;
+      }
+      this.syncOwnPaths.set(path, { until: Date.now() + OWN_WRITE_MS, left });
+    }
+  }
+
+  /** Whether a watcher event at `path` is only a sync write's own: within its window, and nothing changed since. */
+  private async isSyncEcho(path: string): Promise<boolean> {
+    const key = resolve(path);
+    const echo = this.syncOwnPaths.get(key);
+    if (!echo || echo.until < Date.now()) return false;
+    if (echo.left === "writing") return true;
+    const now = await diskState(key);
+    const latest = this.syncOwnPaths.get(key);
+    // A newer sync write began while this was read: its events are its own.
+    if (latest !== echo) return latest?.left === "writing";
+    return sameDiskState(now, echo.left);
   }
 
   /** W2: called for watcher activity that is not this store's own write. */
@@ -8202,6 +8259,7 @@ export class VaultStore {
       this.markOwnWrite(dir);
       this.markSyncWrite(dir);
       await mkdir(dir, { recursive: true });
+      await this.settleSyncWrite(dir);
       await this.refreshFromDisk({ kind: "paths", paths: new Set([dir]) });
     });
   }
@@ -8213,6 +8271,7 @@ export class VaultStore {
       this.markOwnWrite(dir);
       this.markSyncWrite(dir);
       await rmdir(dir);
+      await this.settleSyncWrite(dir);
       await this.refreshFromDisk({ kind: "paths", paths: new Set([dir]) });
     });
   }
@@ -8237,6 +8296,7 @@ export class VaultStore {
       }
       dir = dirname(dir);
     }
+    await this.settleSyncWrite(filePath);
     await this.refreshFromDisk({ kind: "paths", paths: new Set([filePath]) });
   }
 
@@ -8340,7 +8400,8 @@ export class VaultStore {
     // The new bytes are ours (not an outside edit), and the index/links/serve
     // path see them now rather than on the next watcher tick.
     const stats = await stat(filePath);
-    this.noteBytes(filePath, stats.mtimeMs, Buffer.from(input.bytes), true);
+    const wrote = this.noteBytes(filePath, stats.mtimeMs, Buffer.from(input.bytes), true);
+    await this.settleSyncWrite(filePath, wrote);
     await this.refreshFromDisk({ kind: "paths", paths: new Set([filePath]) });
     const after = this.syncRecordAt(filePath);
     const ext = after ? historyExt(after.kind) : undefined;
@@ -8417,6 +8478,7 @@ export class VaultStore {
       await rename(input.sourcePath, filePath);
       const stats = await stat(filePath);
       this.noteBytesHash(filePath, stats.mtimeMs, hash, true);
+      await this.settleSyncWrite(filePath, hash);
       await this.refreshFromDisk({ kind: "paths", paths: new Set([filePath]) });
       const after = this.syncRecordAt(filePath);
       const ext = after ? historyExt(after.kind) : undefined;
@@ -8456,6 +8518,7 @@ export class VaultStore {
     this.markOwnWrite(from, to); this.markSyncWrite(from, to);
     await moveFileNoReplace(from, to);
     this.moveNotedBytes(from, to);
+    await this.settleSyncWrite([from, to]);
     // The re-read writes the existing History move/rename line and moves the
     // history folder with the page's id.
     await this.refreshFromDisk({ kind: "paths", paths: new Set([from, to]) });
@@ -8486,6 +8549,7 @@ export class VaultStore {
     this.markOwnWrite(from, to); this.markSyncWrite(from, to);
     await moveFileNoReplace(from, to);
     this.moveNotedBytes(from, to);
+    await this.settleSyncWrite([from, to]);
     await appendDeleteLog(this.root, { id: input.fileId, file: original!, trashId: trashId!, source: "sync" });
     await this.refreshFromDisk({ kind: "paths", paths: new Set([from, to]) });
   }
@@ -8528,6 +8592,7 @@ export class VaultStore {
     if (!filePath.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
     this.markOwnWrite(filePath); this.markSyncWrite(filePath);
     await rm(filePath, { force: true });
+    await this.settleSyncWrite(filePath);
     await this.refreshFromDisk({ kind: "paths", paths: new Set([filePath]) });
   }
 
@@ -8538,7 +8603,8 @@ export class VaultStore {
     this.markOwnWrite(filePath); this.markSyncWrite(filePath);
     await writeAtomic(filePath, Buffer.from(bytes));
     const stats = await stat(filePath);
-    this.noteBytes(filePath, stats.mtimeMs, Buffer.from(bytes), true);
+    const wrote = this.noteBytes(filePath, stats.mtimeMs, Buffer.from(bytes), true);
+    await this.settleSyncWrite(filePath, wrote);
     await this.refreshFromDisk({ kind: "paths", paths: new Set([filePath]) });
   }
 
