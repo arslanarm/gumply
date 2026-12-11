@@ -443,32 +443,34 @@ describe("LiveSessions relay (L-W1)", () => {
     const a = await peer(aDevice, "A", "C", "page-snap");
     await a.session.start();
     await new Promise((resolve) => setTimeout(resolve, 250));
-    // B reconnects slowly (800 ms) so the snapshot lands before it rejoins.
-    const b = await peer(bDevice, "B", "C", "page-snap", { retryMs: 800 });
+    // B reconnects slowly (2 s) so the snapshot lands before it rejoins.
+    const b = await peer(bDevice, "B", "C", "page-snap", { retryMs: 2_000 });
     await b.session.start();
     expect(b.page.value()).toBe("C");
+    // What a joiner is given now, read as a member who only reads.
+    const asJoiner = async (): Promise<{ text: string; history: number | null }> => {
+      let history: Uint8Array[] | null = [];
+      const reader = await peer(aDevice, "R", "", "page-snap", { readOnly: true, mapBeforeReset: (info) => { history = info.history; return "mapped"; } });
+      await reader.session.start();
+      reader.session.stop();
+      reader.socket.stop();
+      return { text: reader.page.value(), history: history && history.length };
+    };
 
     a.page.text.insert(a.page.text.length, "1");
     await waitFor(() => b.page.value() === "C1");
-    // B goes offline and stays away long enough for A to edit twice and compact the room.
+    // B goes offline and stays away long enough for A to edit and compact the room.
     b.socket.drop();
     a.page.text.insert(a.page.text.length, "2");
-    await waitFor(() => a.page.value() === "C12");
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await expect.poll(asJoiner).toEqual({ text: "C12", history: 3 });
     // seed(0) + edit(1) + edit(2) => next index 3; the snapshot covers everything below it.
     await a.session.snapshot(3);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    // A joiner isn't told what the room started with any more: that update is gone (#4mftbax5).
+    await expect.poll(asJoiner).toEqual({ text: "C12", history: null });
+    expect(b.page.value()).toBe("C1");
 
     // B rejoins with baseIndex 3 > its lastApplied 1: it applies the snapshot then no updates.
     await waitFor(() => b.page.value() === "C12", 6000);
-    expect(b.page.value()).toBe("C12");
-    // A joiner isn't told what the room started with: that update is gone (#4mftbax5).
-    const seen: Array<Uint8Array[] | null> = [];
-    const c = await peer(aDevice, "R", "C", "page-snap", { readOnly: true, mapBeforeReset: ({ history }) => { seen.push(history); return "mapped"; } });
-    await c.session.start();
-    expect(seen).toEqual([null]);
-    c.session.stop();
-    c.socket.stop();
 
     a.session.stop();
     b.session.stop();

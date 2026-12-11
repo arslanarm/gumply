@@ -3,6 +3,7 @@ import { removeScratch } from './support/teardown';
  * U-E2E: two real desktop instances sync one vault, edit, and brake, against
  * the open test server and the issuer double. Run via `npm run desktop:test`.
  */
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -553,6 +554,8 @@ function syncedVersion(userData: string, path: string): string | null {
   return null;
 }
 
+const hashOf = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+
 /** A leaves `<prefix> 0` while B, who typed last, keeps the session; A's file is synced by then. */
 async function leaveWithBStaying(prefix: string) {
   const { a, b, file } = await openLivePage(prefix);
@@ -699,27 +702,23 @@ test("#4mftbax5: a change a first-time joiner synced before that can't be merged
 
   // With nobody typing, A's file takes the page's text.
   await expect.poll(() => readFileSync(file, "utf8"), { timeout: 30_000 }).toContain("Second line. fromB");
-  // The page goes on with the room's text on both devices, and B gets the copy too.
+  // The page goes on with the room's text on both devices.
   await typeInto(a.window, " again");
   for (const path of [file, join(b.vault, "Joins 0.md")]) {
     await expect.poll(() => readFileSync(path, "utf8"), { timeout: 30_000 }).toContain("Second line. fromB again");
   }
-  await expect.poll(() => conflictCopies(b.vault), { timeout: 60_000 }).toEqual(copies);
-  for (const { vault } of [a, b]) expect(readFileSync(join(vault, copies[0]!), "utf8")).toBe(outside);
 
   // The end of the session meets the version A synced before: the page's text wins, the copy stays.
-  const before = [a, b].map(({ userData }) => syncedVersion(userData, "Joins 0.md"));
   await openPage(b.window, "Joins 1");
   await openPage(a.window, "Joins 1");
-  for (const [index, { userData, vault }] of [a, b].entries()) {
-    await expect.poll(() => {
-      const now = syncedVersion(userData, "Joins 0.md");
-      return now !== null && now !== before[index];
-    }, { timeout: 60_000 }).toBe(true);
-    expect(readFileSync(join(vault, "Joins 0.md"), "utf8")).toContain("First line.\n\nSecond line. fromB again");
-    expect(conflictCopies(vault)).toEqual(copies);
+  for (const { userData, vault } of [a, b]) {
+    const page = join(vault, "Joins 0.md");
+    await expect.poll(() => syncedVersion(userData, "Joins 0.md") === hashOf(page), { timeout: 60_000 }).toBe(true);
+    expect(readFileSync(page, "utf8")).toContain("First line.\n\nSecond line. fromB again");
+    await expect.poll(() => conflictCopies(vault), { timeout: 60_000 }).toEqual(copies);
     expect(readFileSync(join(vault, copies[0]!), "utf8")).toBe(outside);
   }
+  expect(hashOf(join(b.vault, "Joins 0.md"))).toBe(hashOf(file));
 });
 
 test("L-E3b: typing on two live devices leaves no conflict copy", async () => {
