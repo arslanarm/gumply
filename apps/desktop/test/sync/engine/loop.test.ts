@@ -9,6 +9,8 @@ import { computeBlobId, decryptCommit } from "@gumply/sync-crypto";
 import { VaultStore } from "../../../../server/src/vault-store.js";
 import { startTestSyncServer, type TestSyncServer } from "../../../../../packages/sync-test-server/src/index.js";
 import { createHttpRemote, type Remote } from "../../../src/sync/engine/remote.js";
+import { uploadRound } from "../../../src/sync/engine/outgoing.js";
+import type { Change } from "../../../src/sync/engine/types.js";
 import { assertCommitRevives, cameBackApplies, PART_WAIT_CAP_MS, VaultSync } from "../../../src/sync/engine/loop.js";
 
 let server: TestSyncServer | null = null;
@@ -1133,6 +1135,27 @@ describe("a device's own mass change next to a first upload (#x2vtjxhc)", () => 
     const added = Array.from({ length: 12 }, (_, index) => `added${index}.md`);
     for (const name of added) await writeFile(join(a.root, name), `${name}\n`);
     expect(paths(await a.sync.run())).toEqual(added.map((name) => `replace ${name}`).sort());
+  });
+
+  it.each([false, true])("asks about 60 deletes an older version sent as `initial` (next to an edit: %s)", async (withEdit) => {
+    const a = await device("A", manyPages(60));
+    await a.sync.run();
+    const b = await device("B", {}, undefined, { author: authorB });
+    await b.sync.run();
+    const index = JSON.parse(await readFile(join(a.binding, "index.json"), "utf8")) as { head: { seq: number; frameHash: string }; rows: Array<{ fileId: string; path: string }> };
+    const send = (seq: number, prev: string | null, kind: "initial" | "edit", changes: Change[]) => uploadRound({
+      remote: a.remote, vaultId, epoch: 1, vaultKey, seq, prev,
+      author: { account: accountId, device: deviceId, deviceName: "A" },
+      intent: { kind }, changes, existingPaths: new Map(),
+      outboxFile: join(dir, "old-outbox.json"),
+      readBlob: async () => { throw new Error("no blobs"); },
+    });
+    const sent = await send(index.head.seq + 1, index.head.frameHash, "initial", index.rows.map((row) => ({ op: "move", fileId: row.fileId, path: `.trash/t/${row.path}` })));
+    if (withEdit) await send(sent.seq, sent.prev, "edit", [{ op: "dir", path: "New" }]);
+    const held = paths(await b.sync.run());
+    expect(held).toHaveLength(60);
+    expect(held!.every((item) => item.startsWith("delete "))).toBe(true);
+    expect(await readdir(b.root)).toContain("n0.md");
   });
 
   /** Lets `count` commits through, then the connection is gone. */
