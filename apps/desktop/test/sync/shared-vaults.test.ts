@@ -261,6 +261,51 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
     expect(await link(empty)).not.toHaveProperty("sharing");
   });
 
+  it("linking a vault with files as a reader sends nothing, and lists them as not synced (#crqrgwiu)", async () => {
+    const w = await world("read");
+    await w.accept();
+    const root = w.openVault;
+    w.app.open = root;
+    w.app.store = new VaultStore(root);
+    await w.app.store.init();
+    const sent: string[] = [];
+    for (const name of ["putBlob", "putBlobStream", "postCommit"] as const) {
+      const real = w.bob.remote[name] as (...args: unknown[]) => Promise<unknown>;
+      Object.assign(w.bob.remote, { [name]: (...args: unknown[]) => { sent.push(name); return real(...args); } });
+    }
+    const mine = ["Journal/Day.md", "My diary.md", "Plan.md"];
+    const preview = (await w.handlers["sync.vault.previewLink"]!({ root, vaultId: w.vaultId })) as { previewId: string };
+    expect(preview).toMatchObject({ readOnly: { files: mine } });
+    expect(preview).not.toHaveProperty("sharing");
+    expect(await w.handlers["sync.vault.confirmLink"]!({ previewId: preview.previewId })).toEqual({ ok: true });
+    await w.host.run((await w.host.bindingFor(root))!);
+
+    expect(w.host.state(w.vaultId)).toMatchObject({ state: "idle", role: "read" });
+    expect(w.host.state(w.vaultId)?.notSynced).toEqual(expect.arrayContaining(mine));
+    expect((await loadBindings(w.bob.syncDir)).bindings.find((item) => item.localFolder === root)).toMatchObject({ vaultId: w.vaultId, pending: false });
+    expect(sent).toEqual([]);
+    expect(await w.remoteFiles()).toEqual(["Plan.md"]);
+    // Both versions of the page are here.
+    expect(await readFile(join(root, "Plan.md"), "utf8")).toBe("my own plan\n");
+    const copy = (await names(root)).find((name) => name.startsWith("Plan ("))!;
+    expect(await readFile(join(root, copy), "utf8")).toBe("shared page\n");
+  });
+
+  it("a member who becomes a reader after the preview is still linked, without uploads (#crqrgwiu)", async () => {
+    const w = await world();
+    await w.accept();
+    const root = w.openVault;
+    w.app.open = root;
+    w.app.store = new VaultStore(root);
+    await w.app.store.init();
+    const { previewId } = (await w.handlers["sync.vault.previewLink"]!({ root, vaultId: w.vaultId })) as { previewId: string };
+    await w.ada.remote.setMemberRole!(w.vaultId, BOB, "read");
+    await w.handlers["sync.vault.confirmLink"]!({ previewId });
+    await w.host.run((await w.host.bindingFor(root))!);
+    expect(w.host.state(w.vaultId)?.notSynced).toContain("My diary.md");
+    expect(await w.remoteFiles()).toEqual(["Plan.md"]);
+  });
+
   describe("Upload as new after Turn off (#c9v8wfkg)", () => {
     type World = Awaited<ReturnType<typeof world>>;
     const off = (w: World) => w.handlers["sync.vault.turnOff"]!({});

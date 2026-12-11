@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   vaults: [] as Array<Record<string, unknown>>,
   linkError: null as string | null,
   sharing: null as { owner: string | null; files: string[] } | null,
+  readOnly: null as { files: string[] } | null,
   brake: null as Record<string, unknown> | null,
   listeners: new Set<(event: unknown) => void>(),
 }));
@@ -38,7 +39,7 @@ vi.mock("../src/lib/sync-bridge.js", async (original) => ({
     if (name === "sync.vault.detect") return null;
     if (name === "sync.vault.turnOn" && mocks.linkError) throw Object.assign(new Error(mocks.linkError), { code: mocks.linkError });
     if (name === "sync.vault.previewLink" && mocks.linkError) throw Object.assign(new Error(mocks.linkError), { code: mocks.linkError });
-    if (name === "sync.vault.previewLink") return { previewId: "p1", summary: "2 the same", files: ["Mine.md", "Theirs.md"], ...(mocks.sharing ? { sharing: mocks.sharing } : {}) };
+    if (name === "sync.vault.previewLink") return { previewId: "p1", summary: "2 the same, 2 will upload", files: ["Mine.md", "Theirs.md"], ...(mocks.sharing ? { sharing: mocks.sharing } : {}), ...(mocks.readOnly ? { readOnly: mocks.readOnly } : {}) };
     if (name === "sync.brake.review") return mocks.brake;
     return {};
   },
@@ -62,6 +63,7 @@ afterEach(async () => {
   mocks.brake = null;
   mocks.linkError = null;
   mocks.sharing = null;
+  mocks.readOnly = null;
   mocks.listeners.clear();
   await setLanguage("en");
 });
@@ -327,6 +329,31 @@ describe("the warning before files go into someone else's vault (#fzp6zb3i)", ()
         const { container, root } = await preview({ owner: sharing.owner, files: [...sharing.files] });
         expect(get(container, "sync-vault-share-warning")?.textContent).toContain(text);
         if (sharing.files.length === 2) expect(get(container, "sync-vault-continue")?.textContent).toBe(button);
+        await act(async () => root.unmount());
+      }
+    });
+  }
+
+  for (const [language, one, two, later, button] of [
+    ["en", "1 file in this folder stays on this computer. Nobody else in that vault will see it.", "2 files in this folder stay on this computer. Nobody else in that vault will see them.", "If you are allowed to edit later, they will be uploaded", "Continue"],
+    ["ru", "1 файл из этой папки останется на этом компьютере. Другие участники хранилища его не увидят.", "2 файла из этой папки останутся на этом компьютере. Другие участники хранилища их не увидят.", "Если позже вам разрешат редактировать, они попадут", "Продолжить"],
+  ] as const) {
+    it(`a reader is told the files stay here, and gets no upload button (#crqrgwiu, ${language})`, async () => {
+      await setLanguage(language);
+      for (const [files, text] of [[["Mine.md"], one], [["Mine.md", "Too.md"], two], [[], null]] as const) {
+        mocks.readOnly = { files: [...files] };
+        const { container, root } = await preview(null);
+        const said = get(container, "sync-vault-preview")!.textContent!;
+        if (text) expect(said).toContain(text);
+        expect(said.includes(later)).toBe(files.length > 0);
+        expect(get(container, "sync-vault-continue")!.textContent).toBe(button);
+        expect(get(container, "sync-vault-share-warning")).toBeNull();
+        // Neither the engine's count nor a button promises an upload.
+        expect(said).not.toContain("will upload");
+        if (files.length) {
+          await act(async () => { get(container, "sync-vault-toggle-files")!.click(); });
+          expect(get(container, "sync-vault-files")?.textContent).toBe(files.join(""));
+        } else expect(get(container, "sync-vault-toggle-files")).toBeNull();
         await act(async () => root.unmount());
       }
     });

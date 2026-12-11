@@ -1230,6 +1230,11 @@
       "vault": {
         "title": "This vault",
         "alreadyLinked": "This folder is still connected to another synced vault. Press “Turn off” above first, then link it here.",
+        "readOnlyTitle": "You can only read this vault",
+        "readOnlyDownload": "Its files will be downloaded to this folder.",
+        "readOnlyStay_one": "{{count}} file in this folder stays on this computer. Nobody else in that vault will see it.",
+        "readOnlyStay_other": "{{count}} files in this folder stay on this computer. Nobody else in that vault will see them.",
+        "readOnlyLater": "If you are allowed to edit later, they will be uploaded to that vault. To keep them private, cancel and link the shared vault to a new, empty vault instead.",
         "shareTitle": "Share the files in this folder?",
         "shareText_one": "{{count}} file from this folder will be uploaded to a vault shared by {{who}}. Everyone in that vault will see it.",
         "shareText_other": "{{count}} files from this folder will be uploaded to a vault shared by {{who}}. Everyone in that vault will see them.",

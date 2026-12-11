@@ -3,7 +3,9 @@ export interface VaultDetection { tool: string; level: "block" | "warn" }
 export interface VaultFact { vaultId: string; readable: boolean; deviceName?: string; createdAt?: string; fileCount?: number }
 /** Files that people in someone else's vault will see after linking (#fzp6zb3i). */
 export interface VaultSharing { owner: string | null; files: string[] }
-export interface VaultPreview { previewId: string; summary: string; files?: string[]; sharing?: VaultSharing }
+/** A reader's own files: they stay on this computer. */
+export interface VaultReadOnly { files: string[] }
+export interface VaultPreview { previewId: string; summary: string; files?: string[]; sharing?: VaultSharing; readOnly?: VaultReadOnly }
 
 export function canChoose(detection: VaultDetection | "none" | null, notSynced: boolean): boolean {
   if (!detection) return false;
