@@ -4,6 +4,7 @@
  * process. Link commands are added by C5 on the same dispatcher.
  */
 import { FOLDER_REPLACED } from "./engine/folder-id.js";
+import { readLocalVaultName } from "./engine/vault-name.js";
 import { randomBytes } from "node:crypto";
 import type { SyncCommandHandler } from "../sync-bridge.js";
 import type { SyncSetup } from "./setup.js";
@@ -201,9 +202,11 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       if (!noAccess && ((binding ?? fallback)?.folderReplaced || current?.error === FOLDER_REPLACED)) {
         return { ...state, vaultId, state: "error", error: FOLDER_REPLACED };
       }
+      const vaultName = root ? await readLocalVaultName(root) : null;
       return {
         ...state,
         vaultId,
+        ...(vaultName ? { vaultName } : {}),
         ...(current?.state ? { state: current.state } : fallback ? { state: "offline" } : {}),
         ...(current?.role ?? fallback?.role ? { role: current?.role ?? fallback!.role } : {}),
         ...(current?.notSynced ? { notSynced: current.notSynced } : {}),

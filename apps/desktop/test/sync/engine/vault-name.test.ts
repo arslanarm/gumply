@@ -8,7 +8,7 @@ import { startTestSyncServer, type TestSyncServer } from "../../../../../package
 import { createHttpRemote, type Remote } from "../../../src/sync/engine/remote.js";
 import { loadBindings, previewLink, startFirstDevice } from "../../../src/sync/engine/onboarding.js";
 import { VaultSync, type LoopParams } from "../../../src/sync/engine/loop.js";
-import { cleanVaultName, newerVaultName, readVaultName, writeVaultName } from "../../../src/sync/engine/vault-name.js";
+import { cleanVaultName, newerVaultName, readLocalVaultName, readVaultName, writeVaultName } from "../../../src/sync/engine/vault-name.js";
 
 let server: TestSyncServer | null = null;
 let dir = "";
@@ -213,6 +213,18 @@ describe("writing the name", () => {
       const other = new TextEncoder().encode(blocked);
       expect([newerVaultName(written, other), newerVaultName(other, written)]).toEqual(["local", "remote"]);
     }
+  });
+
+  it("is read from the folder, and an unreadable file is no name (#3ptkbr8z)", async () => {
+    const root = join(dir, "L");
+    expect(await readLocalVaultName(root)).toBeNull();
+    await folder(root, { ".gumply/vault.json": "{broken" });
+    expect(await readLocalVaultName(root)).toBeNull();
+    await writeVaultName(root, "Home notes", at(0));
+    expect(await readLocalVaultName(root)).toBe("Home notes");
+    await rm(join(root, ".gumply", "vault.json"));
+    await mkdir(join(root, ".gumply", "vault.json"));
+    expect(await readLocalVaultName(root)).toBeNull();
   });
 
   it("replaces a file that holds no name", async () => {

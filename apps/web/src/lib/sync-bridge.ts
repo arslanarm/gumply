@@ -23,6 +23,8 @@ export interface SyncVaultState {
   notSynced?: string[];
   /** H2: the vault's role, for the read-only badge. */
   role?: "owner" | "edit" | "read";
+  /** The vault's name when a round is over, null when it has none. Without the field nothing changed. */
+  vaultName?: string | null;
 }
 
 export type SyncEvent = SyncState | SyncVaultState;
@@ -34,6 +36,8 @@ export interface SyncState {
   accountId?: string;
   /** The open vault's binding, when there is one (U8 sharing). */
   vaultId?: string;
+  /** The open synced vault's name, also offline; none until it has one. Vault events carry a new one. */
+  vaultName?: string;
   /** The open vault is an accepted shared vault that isn't linked yet (#tcue7arx). */
   openingShared?: boolean;
   /** The open folder was made for a shared vault but was replaced, so it isn't connected to it. */

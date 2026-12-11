@@ -23,7 +23,7 @@ import {
   type Binding,
 } from "@gumply/sync-engine/onboarding";
 import { VaultSync, type LoopParams, type RoundOutcome } from "@gumply/sync-engine/loop";
-import { readVaultName, writeVaultName } from "@gumply/sync-engine/vault-name";
+import { readLocalVaultName, readVaultName, writeVaultName } from "@gumply/sync-engine/vault-name";
 import type { EngineVaultStore } from "@gumply/sync-engine/vault-port";
 import type { CommitPlaintext } from "@gumply/sync-engine/types";
 import { vaultKeysFor, type BrowserKeyMaterial } from "../../lib/browser-keys.js";
@@ -56,6 +56,8 @@ export interface BrowserSyncState {
   state: "off" | "pending" | "syncing" | "idle" | "paused" | "offline" | "error";
   lastSyncedAt?: string;
   error?: string;
+  /** The vault's name when a round is over; null when it has none. */
+  vaultName?: string | null;
   progress?: { done: number; total: number };
 }
 
@@ -66,6 +68,7 @@ export interface BrowserAccountState {
   deviceId?: string;
   deviceName?: string;
   vaultId?: string;
+  vaultName?: string;
   state?: BrowserSyncState["state"];
 }
 
@@ -251,6 +254,13 @@ export class BrowserSyncService {
     };
   }
 
+  private async state(): Promise<BrowserAccountState> {
+    // Signed out the binding isn't loaded, but the vault is still bound and named.
+    const bound = this.binding ?? (await this.currentBinding().catch(() => null));
+    const vaultName = bound ? await readLocalVaultName(ROOT) : null;
+    return { ...(await this.accountState()), ...(this.binding ? { vaultId: this.binding.vaultId } : {}), ...(vaultName ? { vaultName } : {}) };
+  }
+
   private socketEvent(event: unknown): void {
     const name = (event as { event?: unknown }).event;
     const vault = (event as { vault?: unknown }).vault;
@@ -398,9 +408,10 @@ export class BrowserSyncService {
           this.publishVault({
             state: outcome.pending ? "paused" : outcome.waiting ? "syncing" : "idle",
             lastSyncedAt: (this.deps.now?.() ?? new Date()).toISOString(),
+            vaultName: await readLocalVaultName(ROOT),
           });
         } catch (error) {
-          this.publishVault({ state: "error", error: messageCode(error) ?? "internal" });
+          this.publishVault({ state: "error", error: messageCode(error) ?? "internal", vaultName: await readLocalVaultName(ROOT) });
         }
       });
       if (!ran) this.scheduleRetry();
@@ -594,7 +605,7 @@ export class BrowserSyncService {
   async command(name: string, args: unknown): Promise<unknown> {
     switch (name) {
       case "sync.state":
-        return { ...(await this.accountState()), ...(this.binding ? { vaultId: this.binding.vaultId } : {}) };
+        return this.state();
       case "sync.vault.list":
         return this.listVaults();
       case "sync.retry":
