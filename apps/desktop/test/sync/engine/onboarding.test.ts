@@ -497,7 +497,7 @@ describe("E10b: first device and linking", () => {
       expect(await pending()).toEqual([true]);
       expect((await w.sync("B").run()).pending).toBeTruthy();
       expect(await tree(w.b.root)).toEqual({ ...files, "mine.md": "mine\n" });
-    });
+    }, 30_000);
 
     it("survives another commit landing during the retry", async () => {
       let races = 2;

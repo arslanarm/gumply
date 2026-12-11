@@ -395,6 +395,33 @@ describe("W1: engine host", () => {
     await expect(engine.turnOnFolder("/vault")).rejects.toMatchObject({ code: "needs_recovery" });
   });
 
+  it("turns sync on under the folder's name, and renames only a vault it may write (#qbasczih)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-rename-"));
+    try {
+      let given: string | undefined;
+      const { host: engine } = host({
+        account: {} as never,
+        storeFor: () => ({}) as never,
+        onboard: async (params: { name?: string }) => { given = params.name; throw new Error("enough"); },
+      });
+      await expect(engine.turnOnFolder(join(dir, "Home notes") + "/")).rejects.toThrow("enough");
+      expect(given).toBe("Home notes");
+
+      const rounds = vi.spyOn(engine, "run").mockResolvedValue(undefined as never);
+      const bound = { ...binding, localFolder: dir };
+      const name = () => readFile(join(dir, ".gumply", "vault.json"), "utf8").then((text) => (JSON.parse(text) as { name: string }).name, () => null);
+      await expect(engine.renameVault({ ...bound, role: "read" }, "Mine")).rejects.toMatchObject({ code: "read_only" });
+      await expect(engine.renameVault({ ...bound, folderReplaced: true }, "Mine")).rejects.toMatchObject({ code: "folder_replaced" });
+      expect(await name()).toBeNull();
+      await engine.renameVault(bound, "Work");
+      await engine.renameVault(bound, "Work");
+      expect(await name()).toBe("Work");
+      expect(rounds).toHaveBeenCalledTimes(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("publishes only public state, never key or token bytes", async () => {
     const key = new Uint8Array(32).fill(0x5a);
     const seen: string[] = [];

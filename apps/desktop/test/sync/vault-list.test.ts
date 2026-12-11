@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { encryptCommit, encryptSnapshot, exportAccountPublicKey, generateAccountKeyPair, generateVaultKeyBytes, wrapVaultKey } from "@gumply/sync-crypto";
+import { computeBlobId, encryptBlob, encryptCommit, encryptSnapshot, exportAccountPublicKey, generateAccountKeyPair, generateVaultKeyBytes, wrapVaultKey } from "@gumply/sync-crypto";
 import { listVaultFacts } from "../../src/sync/vault-list.js";
 import { encodeSnapshot } from "../../src/sync/engine/manifest.js";
 
@@ -94,4 +94,30 @@ describe("W-11 sync.vault.list facts", () => {
     });
     expect(items).toEqual([{ vaultId, readable: true }]);
   });
-})
+
+  it("names a vault from its vault.json, also under an older key, and falls back when that can't be read (#qbasczih)", async () => {
+    const vaultId = "77777777-7777-4777-8777-777777777777";
+    const account = await generateAccountKeyPair();
+    const oldKey = new Uint8Array(32).fill(8);
+    const wrapped = await wrapVaultKey({ vaultKey: oldKey, sender: account, recipientPublicKey: await exportAccountPublicKey(account), vaultId, epoch: 1 });
+    const plaintext = new TextEncoder().encode(JSON.stringify({ v: 1, name: "Home notes" }));
+    const blobId = await computeBlobId(oldKey, vaultId, plaintext);
+    const blob = await encryptBlob({ vaultKey: oldKey, epoch: 1, vaultId, blobId, plaintext });
+    const snapshot = encodeSnapshot({ v: 1, seq: 9, prev: null, files: [{ fileId: "n", path: ".gumply/vault.json", kind: "settings", hash: "h", size: 1, blobId, epoch: 1 }], folders: [] });
+    const container = await encryptSnapshot({ vaultKey: key, epoch: 2, vaultId, seq: 9, plaintext: snapshot });
+    const list = (getBlob: () => Promise<unknown>) => listVaultFacts({
+      account,
+      keys: { vaultKeysFor: async () => new Map([[2, key]]) },
+      remote: {
+        listVaults: async () => [vaultId],
+        getVaultInfo: async () => ({ id: vaultId, keyEpoch: 2 }),
+        getWrapping: async (_: string, epoch: number) => (epoch === 1 ? wrapped : null),
+        listCommits: async (_: string, after: number) => { if (after < 9) throw Object.assign(new Error("pruned"), { status: 410 }); return { commits: [], head: 9 }; },
+        latestSnapshot: async () => ({ seq: 9, epoch: 2, container: b64(container) }),
+        getBlob,
+      } as never,
+    });
+    expect(await list(async () => ({ container: blob, epoch: 1 }))).toEqual([{ vaultId, readable: true, name: "Home notes", fileCount: 1 }]);
+    expect(await list(async () => { throw new Error("down"); })).toEqual([{ vaultId, readable: true, fileCount: 1 }]);
+  });
+});

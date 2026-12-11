@@ -4,6 +4,7 @@
  * receives keys or tokens.
  */
 import { onWorkerSyncState, workerCommand, workerTransportEnabled } from "../api/worker-transport.js";
+import { activeVaultId, listVaults } from "./vaults.js";
 import { isSharedComputer } from "./browser-auth-session.js";
 
 const ROOT = "/vault";
@@ -13,7 +14,9 @@ const UNSUPPORTED = new Set(["sync.setup", "sync.confirmWords", "sync.signIn", "
 function rewriteRoot(name: string, args: unknown): unknown {
   if (!name.startsWith("sync.vault.")) return args;
   if (!args || typeof args !== "object") return { root: ROOT };
-  return { ...(args as Record<string, unknown>), root: ROOT };
+  // The Worker can't see the registry of vaults, so the new synced vault's name goes along.
+  const vaultName = name === "sync.vault.turnOn" ? listVaults().find((vault) => vault.id === activeVaultId())?.name : undefined;
+  return { ...(args as Record<string, unknown>), root: ROOT, ...(vaultName ? { name: vaultName } : {}) };
 }
 
 export function installBrowserSyncBridge(): void {

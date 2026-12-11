@@ -5,10 +5,11 @@
  * random id that the binding repeats. The file is never synced (§6.1).
  */
 import { randomBytes } from "./platform-crypto.js";
-import { mkdir, open, readFile, rename, stat } from "./platform-fs.js";
+import { readFile, stat } from "./platform-fs.js";
 import { join } from "./platform-path.js";
 import { isTrashPath } from "./decide.js";
-import { bytesToBase64Url, bytesToHex } from "./encoding.js";
+import { bytesToBase64Url } from "./encoding.js";
+import { writeGumplyFile } from "./gumply-file.js";
 import type { IndexRow } from "./local-index.js";
 import type { ScannedFile } from "./scan.js";
 import { EngineError } from "./types.js";
@@ -42,17 +43,7 @@ export async function ensureFolderId(root: string, usedElsewhere: ReadonlySet<st
   const existing = await readFolderId(root);
   if (existing && !usedElsewhere.has(existing)) return existing;
   const id = bytesToBase64Url(randomBytes(16));
-  const dir = join(root, ".gumply");
-  await mkdir(dir, { recursive: true });
-  const temp = join(dir, `.~gumply-${bytesToHex(randomBytes(8))}.tmp`);
-  const handle = await open(temp, "w");
-  try {
-    await handle.writeFile(JSON.stringify({ v: 1, id }), "utf8");
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  await rename(temp, join(dir, "sync-folder.json"));
+  await writeGumplyFile(root, "sync-folder.json", JSON.stringify({ v: 1, id }));
   return id;
 }
 
