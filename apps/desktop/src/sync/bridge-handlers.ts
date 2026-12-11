@@ -14,7 +14,7 @@ import type { InviteListItem, ShareController } from "./share.js";
 import type { SharedVaults } from "./shared-vaults.js";
 import type { LiveBridge } from "./live-bridge.js";
 
-export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void; shared?: Pick<SharedVaults, "accept" | "location" | "choose" | "pendingFor"> & Partial<Pick<SharedVaults, "notConnected" | "downloadOf" | "download" | "openLocal">>; resumeShared?: () => Promise<void>; live?: () => LiveBridge | null; liveFileId?: (path: string) => Promise<string | null>; liveReadOnly?: () => Promise<boolean> | boolean; liveEnabled?: () => boolean; bindingAtPath?: (root: string) => Promise<{ vaultId: string; role?: string; folderReplaced?: true } | undefined>; emailOf?: (accountId: string) => Promise<string | undefined> }): Record<string, SyncCommandHandler> {
+export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void; shared?: Pick<SharedVaults, "accept" | "location" | "choose" | "pendingFor"> & Partial<Pick<SharedVaults, "notConnected" | "downloadOf" | "download" | "openLocal" | "localFolder">>; resumeShared?: () => Promise<void>; live?: () => LiveBridge | null; liveFileId?: (path: string) => Promise<string | null>; liveReadOnly?: () => Promise<boolean> | boolean; liveEnabled?: () => boolean; bindingAtPath?: (root: string) => Promise<{ vaultId: string; role?: string; folderReplaced?: true } | undefined>; emailOf?: (accountId: string) => Promise<string | undefined> }): Record<string, SyncCommandHandler> {
   const state = async () => {
     const next = await deps.setup.state();
     deps.publish(next);
@@ -41,11 +41,14 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
     if (!deps.shared) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
     return deps.shared;
   };
+  /** The names last listed: the account's own vault is downloaded to a folder of that name. */
+  let vaultNames = new Map<string, string>();
   const downloadTarget = async (args: unknown) => {
     const vaults = shared();
     const host = deps.host?.();
     if (!host || !vaults.downloadOf || !vaults.download) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
-    return vaults.downloadOf(await host.vaultOwner((args as { vaultId: string }).vaultId));
+    const { vaultId } = args as { vaultId: string };
+    return vaults.downloadOf({ ...(await host.vaultOwner(vaultId)), name: vaultNames.get(vaultId) });
   };
   let invites: InviteListItem[] = [];
   const listInvites = async () => (invites = await (await share()).list());
@@ -290,7 +293,13 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
     },
     "sync.vault.list": async () => {
       const host = deps.host?.() ?? null;
-      return host ? host.listVaults() : [];
+      if (!host) return [];
+      const vaults = await host.listVaults();
+      vaultNames = new Map(vaults.flatMap((vault) => (vault.name ? [[vault.vaultId, vault.name] as const] : [])));
+      return Promise.all(vaults.map(async (vault) => {
+        const folder = await deps.shared?.localFolder?.(vault.vaultId).catch(() => null);
+        return folder ? { ...vault, place: folder === deps.currentRoot?.() ? "open" : "here" } : vault;
+      }));
     },
     "sync.brake.review": async () => {
       const root = deps.currentRoot?.() ?? null;

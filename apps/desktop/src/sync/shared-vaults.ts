@@ -33,8 +33,8 @@ interface SharedRow {
   inviteId: string;
 }
 
-/** The vault a new folder is made for. `own`: the account's own vault, so nobody's name is on it. */
-export type NewVault = Pick<InviteListItem, "id" | "vaultId" | "inviterEmail"> & { own?: boolean };
+/** The vault a new folder is made for. `own`: the account's own vault, so its folder gets the vault's `name`. */
+export type NewVault = Pick<InviteListItem, "id" | "vaultId" | "inviterEmail"> & { own?: boolean; name?: string };
 
 /** In place of an invitation's id, in the record of a downloaded vault. */
 const DOWNLOAD = "download";
@@ -79,7 +79,12 @@ async function folderId(folder: string): Promise<string | null> {
 /** A folder name every desktop file system takes. */
 export function safeFolderName(name: string): string {
   // eslint-disable-next-line no-control-regex
-  const safe = name.normalize("NFC").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-").slice(0, 100).replace(/^[\s.]+|[\s.]+$/g, "");
+  let safe = name.normalize("NFC").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-").slice(0, 100);
+  // A vault's own name can be in any script: at most 255 bytes on Linux, with room for " (2)".
+  while (Buffer.byteLength(safe) > 200) safe = Array.from(safe).slice(0, -1).join("");
+  safe = safe.replace(/^[\s.]+|[\s.]+$/g, "");
+  // Windows keeps these for devices, also with an ending.
+  if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(safe)) safe = `${safe.split(".")[0]}-${safe.slice(safe.split(".")[0]!.length)}`;
   return safe || "Gumply";
 }
 
@@ -191,10 +196,11 @@ export class SharedVaults {
   /**
    * The folder recorded for this same invitation, if accepting again may use it: it is the one
    * we made, still empty and not linked. Files in it would be uploaded, so it is never reused then.
+   * A download also takes the one left from accepting, when the switch to it was cancelled.
    */
   private async reusable(invite: Pick<NewVault, "id" | "vaultId">): Promise<string | null> {
     if (this.chosenParent) return null;
-    const row = (await this.rows()).find((item) => item.vaultId === invite.vaultId && item.inviteId === invite.id);
+    const row = (await this.rows()).find((item) => item.vaultId === invite.vaultId && (invite.id === DOWNLOAD || item.inviteId === invite.id));
     if (!row || (await folderId(row.folder)) !== row.folderId) return null;
     if ((await loadBindings(this.deps.syncDir)).bindings.some((binding) => binding.localFolder === row.folder)) return null;
     const names = await readdir(row.folder).catch(() => null);
@@ -232,6 +238,10 @@ export class SharedVaults {
     }
   }
 
+  private folderName(invite: NewVault): string {
+    return safeFolderName((invite.own && invite.name) || this.deps.nameFor(invite.inviterEmail, invite.own === true));
+  }
+
   private async parent(): Promise<string | null> {
     return this.chosenParent
       ?? (await this.remembered())
@@ -246,7 +256,7 @@ export class SharedVaults {
     const parent = await this.parent();
     this.offered = parent;
     if (!parent) return { folder: null };
-    const name = safeFolderName(this.deps.nameFor(invite.inviterEmail, invite.own === true));
+    const name = this.folderName(invite);
     let folder = join(parent, name);
     for (let index = 2; existsSync(folder); index += 1) folder = join(parent, `${name} (${index})`);
     return { folder };
@@ -281,8 +291,8 @@ export class SharedVaults {
   }
 
   /** What the place picker and {@link download} work on, for a vault this account already has. */
-  downloadOf(vault: { vaultId: string; ownerEmail: string | null; own: boolean }): NewVault {
-    return { id: DOWNLOAD, vaultId: vault.vaultId, inviterEmail: vault.ownerEmail, own: vault.own };
+  downloadOf(vault: { vaultId: string; ownerEmail: string | null; own: boolean; name?: string }): NewVault {
+    return { id: DOWNLOAD, vaultId: vault.vaultId, inviterEmail: vault.ownerEmail, own: vault.own, ...(vault.name ? { name: vault.name } : {}) };
   }
 
   /** "Download…": a new folder for a vault that isn't on this computer. The open vault is not touched. */
@@ -291,11 +301,19 @@ export class SharedVaults {
     return this.create(vault, async () => undefined);
   }
 
-  /** This computer's folder of a synced vault, if it is there. */
+  /**
+   * This computer's folder of a synced vault, if it is there: the open one first, as a vault can
+   * have two. Another folder at the same path (`folderReplaced`) is not that vault.
+   */
   async localFolder(vaultId: string): Promise<string | null> {
     const { bindings } = await loadBindings(this.deps.syncDir);
+    const open = this.deps.openRoot();
+    // Found by real path too: the open vault may have been reached through a symlink.
+    const opened = await findBindingFor(bindings, open);
+    if (open && opened?.vaultId === vaultId && !opened.folderReplaced && (await folderId(open))) return open;
     for (const binding of bindings) {
-      if (binding.vaultId === vaultId && (await folderId(binding.localFolder))) return binding.localFolder;
+      if (binding.vaultId !== vaultId || !(await folderId(binding.localFolder))) continue;
+      if (!(await findBindingFor([binding], binding.localFolder))?.folderReplaced) return binding.localFolder;
     }
     return null;
   }
@@ -355,7 +373,7 @@ export class SharedVaults {
     if (!parent) throw fail("folder_needed");
     try {
       await this.check(parent);
-      return await createNewFolder(parent, safeFolderName(this.deps.nameFor(invite.inviterEmail, invite.own === true)), this.deps.parents().includes(parent));
+      return await createNewFolder(parent, this.folderName(invite), this.deps.parents().includes(parent));
     } catch (failure) {
       const error = placeError(failure);
       // This place can't be used: suggest one again instead of refusing it every time.

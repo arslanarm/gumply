@@ -18,7 +18,7 @@ import { answerHeldBack, isHeldBack, VaultSync, type LoopParams, type RoundOutco
 import { loadIndex } from "./engine/local-index.js";
 import { createHttpRemote, type Remote } from "./engine/remote.js";
 import { ignoreRefusedUpload, linkReadOnly, linkSharing, withoutUploads, type LinkReadOnly, type LinkSharing } from "./link-sharing.js";
-import { listVaultFacts, type VaultListItem } from "./vault-list.js";
+import { listVaultFacts, ownerEmailOf, vaultOwnerOf, type VaultListItem } from "./vault-list.js";
 import { appendNotes, listNotes, type StoredSyncNote } from "./notes-store.js";
 import type { CommitPlaintext } from "./engine/types.js";
 import type { SyncKeysStore } from "./keys-store.js";
@@ -333,7 +333,7 @@ export class SyncEngineHost {
         ...(outcome.backups ? { backups: outcome.backups } : {}),
         ...(outcome.tooLarge ? { tooLarge: outcome.tooLarge } : {}),
         ...(outcome.notSynced ? { notSynced: outcome.notSynced } : {}),
-        ...(outcome.heldBack ? { heldBack: { owner: await this.ownerOf(binding.vaultId), files: outcome.heldBack } } : {}),
+        ...(outcome.heldBack ? { heldBack: { owner: await ownerEmailOf(this.deps.remote(), binding.vaultId), files: outcome.heldBack } } : {}),
         ...(role ? { role } : {}),
         vaultName: await readLocalVaultName(binding.localFolder),
         ...(outcome.pending ? { brake: (outcome.pending as { items: Array<{ fileId: string; path: string; action: string; device: string }> }).items } : {}),
@@ -399,11 +399,6 @@ export class SyncEngineHost {
 
   continueBrake(binding: Binding): Promise<void> {
     return this.lockedAction(binding, async () => (await this.syncFor(binding)).continuePending());
-  }
-
-  private async ownerOf(vaultId: string): Promise<string | null> {
-    const rows = (await this.deps.remote().listMembers?.(vaultId).catch(() => [])) ?? [];
-    return rows.find((row) => row.role === "owner")?.email ?? null;
   }
 
   /** #v6nns3e8: send the held files the person was shown, or leave them here. */
@@ -638,9 +633,8 @@ export class SyncEngineHost {
     const remote = this.deps.remote();
     const info = remote.getVaultInfo ? await remote.getVaultInfo(vaultId) : null;
     if (!info) throw Object.assign(new Error("vault_not_found"), { code: "vault_not_found" });
-    if (info.role === "owner") return { vaultId, ownerEmail: null, own: true };
-    const members = (await remote.listMembers?.(vaultId).catch(() => [])) ?? [];
-    return { vaultId, ownerEmail: members.find((row) => row.role === "owner")?.email ?? null, own: false };
+    const { own, ownerEmail } = await vaultOwnerOf(remote, vaultId, info.role ?? "");
+    return { vaultId, ownerEmail: ownerEmail ?? null, own };
   }
 
   /** W-11: the account's server vaults with decrypted facts (or unreadable). */
