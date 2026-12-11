@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   members: [] as Array<Record<string, unknown>>,
   vaults: [] as Array<Record<string, unknown>>,
   linkError: null as string | null,
+  sharing: null as { owner: string | null; files: string[] } | null,
   brake: null as Record<string, unknown> | null,
   listeners: new Set<(event: unknown) => void>(),
 }));
@@ -37,7 +38,7 @@ vi.mock("../src/lib/sync-bridge.js", () => ({
     if (name === "sync.vault.detect") return null;
     if (name === "sync.vault.turnOn" && mocks.linkError) throw Object.assign(new Error(mocks.linkError), { code: mocks.linkError });
     if (name === "sync.vault.previewLink" && mocks.linkError) throw Object.assign(new Error(mocks.linkError), { code: mocks.linkError });
-    if (name === "sync.vault.previewLink") return { previewId: "p1", summary: "2 the same" };
+    if (name === "sync.vault.previewLink") return { previewId: "p1", summary: "2 the same", files: ["Mine.md", "Theirs.md"], ...(mocks.sharing ? { sharing: mocks.sharing } : {}) };
     if (name === "sync.brake.review") return mocks.brake;
     return {};
   },
@@ -60,6 +61,7 @@ afterEach(async () => {
   mocks.vaults = [];
   mocks.brake = null;
   mocks.linkError = null;
+  mocks.sharing = null;
   mocks.listeners.clear();
   await setLanguage("en");
 });
@@ -235,6 +237,62 @@ describe("linking a folder that is still connected to another vault", () => {
       await act(async () => root.unmount());
     });
   }
+});
+
+describe("the warning before files go into someone else's vault (#fzp6zb3i)", () => {
+  const preview = async (sharing: { owner: string | null; files: string[] } | null) => {
+    mocks.state.current = { phase: "ready", accountId: "a" };
+    mocks.vaults = [{ vaultId: "v1", readable: true }];
+    mocks.sharing = sharing;
+    const { container, root } = await render(dialog({ phase: "ready", accountId: "a" }));
+    for (const id of ["sync-vault-start", "sync-vault-link", "sync-vault-v1"]) {
+      await act(async () => { get(container, id)!.click(); });
+      await settle();
+    }
+    return { container, root };
+  };
+
+  for (const [language, one, two, unknown, button] of [
+    ["en", "1 file from this folder will be uploaded to a vault shared by ada@example.test. Everyone in that vault will see it.",
+      "2 files from this folder will be uploaded to a vault shared by ada@example.test. Everyone in that vault will see them.",
+      "2 files from this folder will be uploaded to a vault that someone else shares with you.", "Upload 2 files"],
+    ["ru", "Из этой папки загрузится 1 файл в хранилище, к которому у вас есть доступ от ada@example.test. Его увидят все участники этого хранилища.",
+      "Из этой папки загрузятся 2 файла в хранилище, к которому у вас есть доступ от ada@example.test. Их увидят все участники этого хранилища.",
+      "Из этой папки загрузятся 2 файла в хранилище, которым с вами поделились.", "Загрузить 2 файла"],
+  ] as const) {
+    it(`says how many files, whose vault and who will see them (${language})`, async () => {
+      await setLanguage(language);
+      for (const [sharing, text] of [
+        [{ owner: "ada@example.test", files: ["Mine.md"] }, one],
+        [{ owner: "ada@example.test", files: ["Mine.md", "Too.md"] }, two],
+        [{ owner: null, files: ["Mine.md", "Too.md"] }, unknown],
+      ] as const) {
+        const { container, root } = await preview({ owner: sharing.owner, files: [...sharing.files] });
+        expect(get(container, "sync-vault-share-warning")?.textContent).toContain(text);
+        if (sharing.files.length === 2) expect(get(container, "sync-vault-continue")?.textContent).toBe(button);
+        await act(async () => root.unmount());
+      }
+    });
+  }
+
+  it("has the focus on Cancel, and lists only the files that go up", async () => {
+    const { container, root } = await preview({ owner: "ada@example.test", files: ["Mine.md"] });
+    expect(document.activeElement).toBe(get(container, "sync-vault-cancel"));
+    expect(get(container, "sync-vault-cancel")!.className).toBe("button-primary");
+    expect(get(container, "sync-vault-continue")!.className).toBe("button-secondary");
+    await act(async () => { get(container, "sync-vault-toggle-files")!.click(); });
+    expect(get(container, "sync-vault-files")?.textContent).toBe("Mine.md");
+    await act(async () => root.unmount());
+  });
+
+  it("isn't there for your own vault: the preview is as before", async () => {
+    const { container, root } = await preview(null);
+    expect(get(container, "sync-vault-share-warning")).toBeNull();
+    expect(get(container, "sync-vault-continue")?.textContent).toBe("Continue");
+    expect(get(container, "sync-vault-continue")!.className).toBe("button-primary");
+    expect(document.activeElement).not.toBe(get(container, "sync-vault-cancel"));
+    await act(async () => root.unmount());
+  });
 });
 
 describe("an accepted vault that ended up not connected", () => {

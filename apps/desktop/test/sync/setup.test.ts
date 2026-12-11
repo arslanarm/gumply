@@ -179,6 +179,9 @@ describe("first-device setup", () => {
       await writeFile(join(secondDir, "Same.md"), "local text");
       const preview = await engine.previewLinkFolder({ root: secondDir, vaultId: result.binding.vaultId, bindingId: "b2" });
       expect(preview.summary).toContain("Linking:");
+      // Files go up, but to the person's own vault: nobody else sees them.
+      expect(preview.files).toContain("Local.md");
+      expect(preview).not.toHaveProperty("sharing");
       await preview.execute();
       expect((await loadBindings(join(h.dir, "sync"))).bindings.some((binding) => binding.bindingId === "b2")).toBe(true);
       expect((await h.store.vaultKeysFor(result.binding.vaultId)).has(1)).toBe(true);

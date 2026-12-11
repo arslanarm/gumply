@@ -1,7 +1,9 @@
 /** U1/U2: the pure turn-on/link flow behind SyncVaultSetup. */
 export interface VaultDetection { tool: string; level: "block" | "warn" }
 export interface VaultFact { vaultId: string; readable: boolean; deviceName?: string; createdAt?: string; fileCount?: number }
-export interface VaultPreview { previewId: string; summary: string }
+/** Files that people in someone else's vault will see after linking (#fzp6zb3i). */
+export interface VaultSharing { owner: string | null; files: string[] }
+export interface VaultPreview { previewId: string; summary: string; files?: string[]; sharing?: VaultSharing }
 
 export function canChoose(detection: VaultDetection | "none" | null, notSynced: boolean): boolean {
   if (!detection) return false;

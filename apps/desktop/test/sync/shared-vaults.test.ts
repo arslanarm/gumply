@@ -244,6 +244,22 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
     expect(w.app.open).toBe(join(own, "Shared by ada@example.test"));
   });
 
+  it("linking a vault with files to the shared one says whose it is and what they will see (#fzp6zb3i)", async () => {
+    const w = await world();
+    await w.accept();
+    const link = async (root: string) => {
+      w.app.open = root;
+      w.app.store = new VaultStore(root);
+      await w.app.store.init();
+      return (await w.handlers["sync.vault.previewLink"]!({ root, vaultId: w.vaultId })) as { sharing?: unknown };
+    };
+    expect((await link(w.openVault)).sharing).toEqual({ owner: "ada@example.test", files: ["Journal/Day.md", "My diary.md", "Plan.md"] });
+    expect(await w.remoteFiles()).toEqual(["Plan.md"]);
+    const empty = join(dir, BOB, "Empty");
+    await mkdir(empty);
+    expect(await link(empty)).not.toHaveProperty("sharing");
+  });
+
   describe("the place for the new vault (#fkzkfwyi)", () => {
     const NAME = "Shared by ada@example.test";
     const chosen = async () => {
