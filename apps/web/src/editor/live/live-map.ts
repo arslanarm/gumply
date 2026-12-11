@@ -13,7 +13,7 @@ import * as Y from "yjs";
 import { prosemirrorToYXmlFragment, yDocToProsemirrorJSON } from "y-prosemirror";
 import { parseFrontmatter } from "@gumply/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
-import { mergePage } from "@gumply/sync-engine";
+import { mergePage } from "@gumply/sync-engine/merge-page";
 
 export interface LiveMapOptions {
   /** Parse markdown body into the editor's ProseMirror document. */

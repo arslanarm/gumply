@@ -71,7 +71,7 @@ export interface LiveSessionsDeps {
    * diff3 mapping already carried the local file in, so L-W1's History+copy path is skipped;
    * `"unmapped"`/undefined keeps L-W1's safe start.
    */
-  mapBeforeReset?: (info: { sessionId: string; rejoin: boolean }) =>
+  mapBeforeReset?: (info: { sessionId: string; rejoin: boolean; serverState: Uint8Array }) =>
     | "mapped"
     | "unmapped"
     | undefined
@@ -328,7 +328,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     }
 
     const serverState = serverStateUpdate(snapshotBody, updateBodies);
-    const mapping = await deps.mapBeforeReset?.({ sessionId: header.sessionId, rejoin });
+    const mapping = staleResume ? undefined : await deps.mapBeforeReset?.({ sessionId: header.sessionId, rejoin, serverState });
     if (mapping !== "mapped" && !rejoin) {
       // A stale resume's unsent bytes are what must be preserved; a fresh joiner's file is.
       const preserve = staleResume ? resumeState : serverState;
