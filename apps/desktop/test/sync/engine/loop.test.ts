@@ -2084,6 +2084,343 @@ describe("H2: read-only members", () => {
   });
 });
 
+describe("a rename on one device and a change on the other (#be38en24)", { timeout: 60_000 }, () => {
+  const page = "top\n\nmiddle\n\nend\n";
+  const theirs = "top\n\nmiddle\n\nend ADA\n";
+  const mine = "BOB top\n\nmiddle\n\nend\n";
+  const merged = "BOB top\n\nmiddle\n\nend ADA\n";
+  const pages = async (root: string) => {
+    const names = (await readdir(root, { recursive: true })).filter((name) => name.endsWith(".md") && !name.startsWith("."));
+    return Object.fromEntries(await Promise.all(names.sort().map(async (name) => [name, await readFile(join(root, name), "utf8")] as const)));
+  };
+  type Step = (root: string) => Promise<unknown>;
+  const write = (name: string, text: string): Step => async (root) => { await mkdir(join(root, name, ".."), { recursive: true }); await writeFile(join(root, name), text); };
+  const move = (from: string, to: string): Step => async (root) => { await mkdir(join(root, to, ".."), { recursive: true }); await rename(join(root, from), join(root, to)); };
+  /** Both sides change the same vault between two rounds; A's round is first. Both end up with the same pages. */
+  const meet = async (onA: Step[], onB: Step[], files: Record<string, string> = { "Plan.md": page }) => {
+    const a = await device("A", files);
+    const b = await device("B", files);
+    await a.sync.run();
+    await b.sync.run();
+    for (const step of onA) await step(a.root);
+    for (const step of onB) await step(b.root);
+    await a.sync.run();
+    for (let round = 0; round < 3; round += 1) { await b.sync.run(); await a.sync.run(); }
+    const result = await pages(a.root);
+    expect(await pages(b.root)).toEqual(result);
+    return { a, b, result };
+  };
+
+  it("B renames, A edits: one page with both", async () => {
+    const { a, b, result } = await meet([write("Plan.md", theirs)], [move("Plan.md", "Mine.md")]);
+    expect(result).toEqual({ "Mine.md": theirs });
+    // A later edit builds on A's text instead of replacing it.
+    await writeFile(join(b.root, "Mine.md"), merged);
+    await b.sync.run();
+    await a.sync.run();
+    expect(await pages(a.root)).toEqual({ "Mine.md": merged });
+  });
+
+  it("B moves to another folder, A edits", async () => {
+    expect((await meet([write("Plan.md", theirs)], [move("Plan.md", "Work/Plan.md")])).result).toEqual({ "Work/Plan.md": theirs });
+  });
+
+  it("A edits and renames at once, which looks like a delete and a new page; B renames", async () => {
+    expect((await meet([write("Plan.md", theirs), move("Plan.md", "Theirs.md")], [move("Plan.md", "Mine.md")])).result).toEqual({ "Theirs.md": theirs });
+  });
+
+  it("A renames, then edits; B renames", async () => {
+    const files = { "Plan.md": page };
+    const a = await device("A", files);
+    const b = await device("B", files);
+    await a.sync.run();
+    await b.sync.run();
+    await move("Plan.md", "Theirs.md")(a.root);
+    await a.sync.run();
+    await writeFile(join(a.root, "Theirs.md"), theirs);
+    await a.sync.run();
+    await move("Plan.md", "Mine.md")(b.root);
+    for (let round = 0; round < 3; round += 1) { await b.sync.run(); await a.sync.run(); }
+    expect(await pages(b.root)).toEqual({ "Theirs.md": theirs });
+    expect(await pages(a.root)).toEqual({ "Theirs.md": theirs });
+  });
+
+  for (const [what, bob, expected] of [
+    ["edits another paragraph", mine, { "Moved.md": merged }],
+    ["edits nothing", page, { "Moved.md": theirs }],
+  ] as const) {
+    it(`A edits and later moves, B ${what}`, async () => {
+      const a = await device("A", { "Plan.md": page });
+      const b = await device("B", { "Plan.md": page });
+      await a.sync.run();
+      await b.sync.run();
+      await writeFile(join(a.root, "Plan.md"), theirs);
+      await a.sync.run();
+      await move("Plan.md", "Moved.md")(a.root);
+      await a.sync.run();
+      await writeFile(join(b.root, "Plan.md"), bob);
+      for (let round = 0; round < 3; round += 1) { await b.sync.run(); await a.sync.run(); }
+      expect(await pages(b.root)).toEqual(expected);
+      expect(await pages(a.root)).toEqual(expected);
+    });
+  }
+
+  it("A moves, B edits", async () => {
+    expect((await meet([move("Plan.md", "Moved.md")], [write("Plan.md", mine)])).result).toEqual({ "Moved.md": mine });
+  });
+
+  const COPY = "(Gumply sync conflict 2026-12-08 043005 B).md";
+  for (const [what, onA, onB, files, expected] of [
+    ["A renames a page to the name of B's new page", [move("Plan.md", "Notes.md")], [write("Notes.md", "B's notes\n")], { "Plan.md": page }, { "Notes.md": page, [`Notes ${COPY}`]: "B's notes\n" }],
+    ["both rename different pages to one name", [move("X.md", "N.md")], [move("Y.md", "N.md")], { "X.md": "x\n", "Y.md": "y\n" }, { "N.md": "x\n", [`N ${COPY}`]: "y\n" }],
+    ["A makes a new page at the name B renamed a page to", [write("N.md", "A new\n")], [move("Y.md", "N.md")], { "Y.md": "y\n" }, { "N.md": "A new\n", [`N ${COPY}`]: "y\n" }],
+  ] as Array<[string, Step[], Step[], Record<string, string>, Record<string, string>]>) {
+    it(`keeps both pages when ${what}`, async () => {
+      expect((await meet(onA, onB, files)).result).toEqual(expected);
+    });
+  }
+
+  /** A changes step by step with a round after each, B meanwhile; then both sync. `broken` makes B's first round fail. */
+  const later = async (onA: Step[], onB: Step[], files: Record<string, string> = { "Plan.md": page }, broken?: (b: Device) => void) => {
+    const fail = { blobs: false };
+    const a = await device("A", files);
+    const b = await device("B", files, (base) => ({ ...base, getBlob: async (...args) => { if (fail.blobs) throw new Error("fetch failed"); return base.getBlob!(...args); } }));
+    await a.sync.run();
+    await b.sync.run();
+    for (const step of onA) { await step(a.root); await a.sync.run(); }
+    for (const step of onB) await step(b.root);
+    if (broken) {
+      broken(b);
+      fail.blobs = true;
+      await expect(b.sync.run()).rejects.toThrow();
+      fail.blobs = false;
+    }
+    for (let round = 0; round < 3; round += 1) { await b.sync.run(); await a.sync.run(); }
+    const result = await pages(a.root);
+    expect(await pages(b.root)).toEqual(result);
+    return result;
+  };
+
+  it("A edits a page and moves it to the name of B's new page: nobody's text is lost", async () => {
+    expect(await later([write("Plan.md", theirs), move("Plan.md", "Notes.md")], [write("Notes.md", "B's notes\n")])).toEqual({ "Notes.md": theirs, [`Notes ${COPY}`]: "B's notes\n" });
+  });
+
+  it("A moves a page away and makes a new one at its old name, B edits the old one", async () => {
+    expect(await later([move("Plan.md", "Old.md"), write("Plan.md", "new\n")], [write("Plan.md", mine)])).toEqual({ "Old.md": mine, "Plan.md": "new\n" });
+  });
+
+  it("A deletes a page and makes a new one at its name, B edits the old one", async () => {
+    expect(await later([(root) => rm(join(root, "Plan.md")), write("Plan.md", "new\n")], [write("Plan.md", mine)])).toEqual({ "Plan.md": "new\n", [`Plan ${COPY}`]: mine });
+  });
+
+  for (const [first, second] of [["X.md", "Y.md"], ["Y.md", "X.md"]] as const) {
+    it(`A swaps two names over three rounds, starting with ${first}`, async () => {
+      const result = await later([move(first, "T.md"), move(second, first), move("T.md", second)], [], { "X.md": "x\n", "Y.md": "y\n" });
+      expect(result).toEqual({ "X.md": "y\n", "Y.md": "x\n" });
+    });
+  }
+
+  it("a round cut off right after the rename still knows the page", async () => {
+    expect(await later([write("Plan.md", theirs), move("Plan.md", "Moved.md")], [write("Plan.md", mine)], undefined, () => undefined)).toEqual({ "Moved.md": merged });
+  });
+
+  it("a rename that fails is tried again", async () => {
+    expect(await later([write("Plan.md", theirs), move("Plan.md", "Moved.md")], [write("Plan.md", mine)], undefined, (b) => { vi.spyOn(b.store, "syncMove").mockRejectedValueOnce(new Error("EBUSY")); })).toEqual({ "Moved.md": merged });
+  });
+
+  it("B renames, its upload fails, then B edits; A edits too", async () => {
+    let offline = false;
+    const a = await device("A", { "Plan.md": page });
+    const b = await device("B", { "Plan.md": page }, (base) => ({ ...base, postCommit: async (...args) => { if (offline) throw new Error("fetch failed"); return base.postCommit(...args); } }));
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(a.root, "Plan.md"), theirs);
+    await a.sync.run();
+    await move("Plan.md", "Mine.md")(b.root);
+    offline = true;
+    await expect(b.sync.run()).rejects.toThrow("fetch failed");
+    offline = false;
+    // A's text is in the renamed file already.
+    expect(await pages(b.root)).toEqual({ "Mine.md": theirs });
+    await writeFile(join(b.root, "Mine.md"), merged);
+    for (let round = 0; round < 2; round += 1) { await b.sync.run(); await a.sync.run(); }
+    expect(await pages(a.root)).toEqual({ "Mine.md": merged });
+    expect(await pages(b.root)).toEqual({ "Mine.md": merged });
+  });
+
+  it("undoing A's change right after the rename was sent is an edit, not old text", async () => {
+    const a = await device("A", { "Plan.md": page });
+    const b = await device("B", { "Plan.md": page });
+    await a.sync.run();
+    await b.sync.run();
+    await move("Plan.md", "Mine.md")(b.root);
+    await writeFile(join(a.root, "Plan.md"), theirs);
+    await a.sync.run();
+    await b.sync.run();
+    expect(await pages(b.root)).toEqual({ "Mine.md": theirs });
+    await writeFile(join(b.root, "Mine.md"), page);
+    for (let round = 0; round < 2; round += 1) { await b.sync.run(); await a.sync.run(); }
+    expect(await pages(b.root)).toEqual({ "Mine.md": page });
+    expect(await pages(a.root)).toEqual({ "Mine.md": page });
+  });
+
+  it("a page that leaves its name to a new one is renamed once, straight to its new name", async () => {
+    const a = await device("A", { "Plan.md": page });
+    const b = await device("B", { "Plan.md": page });
+    await a.sync.run();
+    await b.sync.run();
+    for (const step of [move("Plan.md", "Old.md"), write("Plan.md", "new\n")]) { await step(a.root); await a.sync.run(); }
+    const moves = vi.spyOn(b.store, "syncMove");
+    await b.sync.run();
+    expect(moves.mock.calls).toEqual([["Plan.md", "Old.md", "rename"]]);
+    expect(await pages(b.root)).toEqual({ "Old.md": page, "Plan.md": "new\n" });
+  });
+
+  it("A takes a page out of Trash and edits it: it comes back with its new text", async () => {
+    const a = await device("A", { "Plan.md": page });
+    const b = await device("B", { "Plan.md": page });
+    await a.sync.run();
+    await b.sync.run();
+    await move("Plan.md", ".trash/t1/Plan.md")(a.root);
+    await a.sync.run();
+    await b.sync.run();
+    expect(await pages(b.root)).toEqual({});
+    for (const step of [move(".trash/t1/Plan.md", "Plan.md"), write("Plan.md", theirs)]) { await step(a.root); await a.sync.run(); }
+    for (let round = 0; round < 2; round += 1) { await b.sync.run(); await a.sync.run(); }
+    expect(await pages(b.root)).toEqual({ "Plan.md": theirs });
+    expect(await pages(a.root)).toEqual({ "Plan.md": theirs });
+  });
+
+  it("a kept edit stays where it is when A moves the page, and isn't asked about again", async () => {
+    const a = await device("A", { "Plan.md": page });
+    const b = await device("B", { "Plan.md": page }, undefined, { role: "read" });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(b.root, "Plan.md"), mine);
+    const editor = b.restart({ role: "edit" });
+    await editor.run();
+    await answerHeldBack(b.binding, { upload: false, files: ["Plan.md"] });
+    await move("Plan.md", "Moved.md")(a.root);
+    await a.sync.run();
+    for (let round = 0; round < 2; round += 1) expect((await editor.run()).heldBack).toEqual([{ path: "Plan.md", action: "upload", ask: false }]);
+    expect(await pages(b.root)).toEqual({ "Plan.md": mine });
+    await answerHeldBack(b.binding, { upload: true, files: ["Plan.md"] });
+    for (let round = 0; round < 2; round += 1) { await editor.run(); await a.sync.run(); }
+    expect(await pages(b.root)).toEqual({ "Moved.md": mine });
+    expect(await pages(a.root)).toEqual({ "Moved.md": mine });
+  });
+
+  for (const live of [false, true]) {
+    it(`a file made at the new name after the scan stays, and the page takes a copy name${live ? " (a live page)" : ""}`, async () => {
+      const a = await device("A", { "Plan.md": page });
+      const b = await device("B", { "Plan.md": page });
+      await a.sync.run();
+      await b.sync.run();
+      await move("Plan.md", "Moved.md")(a.root);
+      await a.sync.run();
+      await writeFile(join(a.root, "Moved.md"), theirs);
+      await a.sync.run();
+      await writeFile(join(b.root, "Plan.md"), mine);
+      const sessions: string[] = [];
+      const round = b.restart({ excludePaths: () => sessions });
+      const original = b.store.syncMove.bind(b.store);
+      vi.spyOn(b.store, "syncMove").mockImplementationOnce(async (from, to, event) => {
+        await writeFile(join(b.root, "Moved.md"), "made here\n");
+        if (live) sessions.push("Moved.md");
+        return original(from, to, event);
+      });
+      await round.run();
+      expect(await pages(b.root)).toEqual({ "Moved.md": "made here\n", [`Moved ${COPY}`]: merged });
+      for (let at = 0; at < 2; at += 1) { await b.restart().run(); await a.sync.run(); }
+      // The rename to the copy name goes out, and the file at the name stays B's own.
+      expect((await pages(a.root))[`Moved ${COPY}`]).toBe(merged);
+      expect((await pages(b.root))["Moved.md"]).toBe("made here\n");
+      expect(await pages(b.root)).toEqual(await pages(a.root));
+    });
+  }
+
+  it("the old folder goes away when its only page was moved by A and edited by B", async () => {
+    const a = await device("A", { "Work/Plan.md": page });
+    const b = await device("B", { "Work/Plan.md": page });
+    await a.sync.run();
+    await b.sync.run();
+    await move("Work/Plan.md", "Plan.md")(a.root);
+    await a.sync.run();
+    await writeFile(join(b.root, "Work/Plan.md"), mine);
+    await b.sync.run();
+    expect(await pages(b.root)).toEqual({ "Plan.md": mine });
+    expect(await readdir(b.root)).not.toContain("Work");
+  });
+
+  it("the same new page on both sides in another case keeps both, and B's stays whole", async () => {
+    const { result } = await meet([write("notes.md", "same\n")], [write("Notes.md", "same\n")], {});
+    expect(result).toEqual({ "notes.md": "same\n", [`Notes ${COPY}`]: "same\n" });
+  });
+
+  it("A moves a page that B edited as a reader: it follows the name, and the edit is sent later", async () => {
+    const a = await device("A", { "Plan.md": page });
+    const b = await device("B", { "Plan.md": page }, undefined, { role: "read" });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(b.root, "Plan.md"), mine);
+    await move("Plan.md", "Moved.md")(a.root);
+    await a.sync.run();
+    for (let round = 0; round < 2; round += 1) await b.sync.run();
+    expect(await pages(b.root)).toEqual({ "Moved.md": mine });
+    expect(await pages(a.root)).toEqual({ "Moved.md": page });
+    const editor = b.restart({ role: "edit" });
+    expect((await editor.run()).heldBack).toEqual([{ path: "Moved.md", action: "upload", ask: true }]);
+    await answerHeldBack(b.binding, { upload: true, files: ["Moved.md"] });
+    for (let round = 0; round < 2; round += 1) { await editor.run(); await a.sync.run(); }
+    expect(await pages(b.root)).toEqual({ "Moved.md": mine });
+    expect(await pages(a.root)).toEqual({ "Moved.md": mine });
+  });
+
+  it("A's renames of kept pages count as incoming changes once, not in every round", async () => {
+    const files = Object.fromEntries(Array.from({ length: 30 }, (_, at) => [`P${at}.md`, `page ${at}\n`]));
+    const a = await device("A", files);
+    const b = await device("B", files, undefined, { role: "read" });
+    await a.sync.run();
+    await b.sync.run();
+    const kept = Array.from({ length: 7 }, (_, at) => `P${at}.md`);
+    for (const name of kept) await writeFile(join(b.root, name), `mine ${name}\n`);
+    const editor = b.restart({ role: "edit" });
+    await editor.run();
+    await answerHeldBack(b.binding, { upload: false, files: kept });
+    for (const name of kept) await move(name, `Moved-${name}`)(a.root);
+    await a.sync.run();
+    expect((await editor.run()).pending).toBeUndefined();
+    for (let at = 10; at < 15; at += 1) await move(`P${at}.md`, `Moved-P${at}.md`)(a.root);
+    await a.sync.run();
+    expect((await editor.run()).pending).toBeUndefined();
+    expect(Object.keys(await pages(b.root))).toContain("Moved-P10.md");
+  });
+
+  it("a reader's rename takes the other side's text, and a kept one is still not sent or asked about again", async () => {
+    const a = await device("A", { "Plan.md": page });
+    const b = await device("B", { "Plan.md": page }, undefined, { role: "read" });
+    await a.sync.run();
+    await b.sync.run();
+    await move("Plan.md", "Mine.md")(b.root);
+    await b.sync.run();
+    const editor = b.restart({ role: "edit" });
+    await editor.run();
+    await answerHeldBack(b.binding, { upload: false, files: ["Mine.md"] });
+    await writeFile(join(a.root, "Plan.md"), theirs);
+    await a.sync.run();
+    const commits = server!.commits(vaultId).length;
+    for (let round = 0; round < 3; round += 1) {
+      expect((await editor.run()).heldBack).toEqual([{ path: "Mine.md", action: "move", ask: false }]);
+    }
+    expect(server!.commits(vaultId)).toHaveLength(commits);
+    expect(await pages(b.root)).toEqual({ "Mine.md": theirs });
+    await answerHeldBack(b.binding, { upload: true, files: ["Mine.md"] });
+    await editor.run();
+    await a.sync.run();
+    expect(await pages(a.root)).toEqual({ "Mine.md": theirs });
+  });
+});
+
 describe("A1: people's names in History", () => {
   it("another person's version shows '<device> (<person>)'; an unknown author keeps the device", { timeout: 60_000 }, async () => {
     const a = await device("A", { "Plan.md": "one\n" });

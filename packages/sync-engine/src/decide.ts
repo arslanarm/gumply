@@ -116,7 +116,12 @@ export function decide(input: DecideInput): Decision[] {
 
   if (localEdited && remoteEdited) {
     if (l.hash === r.hash) {
-      return samePath(l.path, r.path) ? [{ action: "record-base" }] : [{ action: "move-to-remote", remote: r }];
+      if (samePath(l.path, r.path)) return [{ action: "record-base" }];
+      // The same edit, and only this side renamed it: the rename stays. Another case
+      // alone isn't one: a link leaves that difference, and the server's spelling wins.
+      const otherCase = l.path.normalize("NFC").toLowerCase() === r.path.normalize("NFC").toLowerCase();
+      if (!remoteMoved && !otherCase && !isTrashPath(l.path)) return [{ action: "record-base" }, { action: "upload-move", base: { hash: r.hash, path: r.path }, path: l.path }];
+      return [{ action: "move-to-remote", remote: r }];
     }
     if (l.kind === "obsidian" || r.kind === "obsidian") {
       return [{ action: "remote-wins-keep-local", remote: r }];
