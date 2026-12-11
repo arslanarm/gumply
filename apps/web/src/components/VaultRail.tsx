@@ -1,6 +1,7 @@
 /** The desktop vault rail (#5iyfksze): one click between known vaults. */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../i18n/index.js";
+import { placeMenu, type MenuPlacement } from "../lib/menu-placement.js";
 import {
   currentRailVault,
   settleOpening,
@@ -10,6 +11,9 @@ import {
   type VaultRailEntry,
   type VaultRailStatus,
 } from "../lib/vault-rail.js";
+
+/** The gap between the rail and a menu that opens beside it. */
+const RAIL_GAP = 4;
 
 /** #u2cjtuku: how soon a generic "Opening…" re-checks whether its switch already ended. */
 const OPENING_RECHECK_MS = 1_500;
@@ -44,6 +48,12 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
   const recheckTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragged = useRef<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const railRef = useRef<HTMLElement | null>(null);
+  const addButtonRef = useRef<HTMLButtonElement | null>(null);
+  const addMenuRef = useRef<HTMLDivElement | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const [addPlacement, setAddPlacement] = useState<MenuPlacement | null>(null);
+  const [contextPlacement, setContextPlacement] = useState<MenuPlacement | null>(null);
 
   const updateSwitching = (value: string | null) => {
     switchingRef.current = value;
@@ -132,6 +142,57 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
     };
   }, [addOpen, menu]);
 
+  // #mpz44eu4: the rail's menus are fixed, so measure them and place them with
+  // `placeMenu`: beside the rail instead of centred over it (which pushed the
+  // add menu off the left edge), and clamped inside the window.
+  useLayoutEffect(() => {
+    if (!addOpen) {
+      setAddPlacement(null);
+      return;
+    }
+    const place = () => {
+      const menu = addMenuRef.current;
+      const button = addButtonRef.current;
+      const rail = railRef.current;
+      if (!menu || !button || !rail) return;
+      menu.style.maxHeight = "";
+      const size = { width: menu.offsetWidth, height: menu.scrollHeight };
+      const railRect = rail.getBoundingClientRect();
+      const buttonRect = button.getBoundingClientRect();
+      setAddPlacement(
+        placeMenu({ point: { x: railRect.right + RAIL_GAP, y: buttonRect.top } }, size, {
+          width: window.innerWidth,
+          height: window.innerHeight,
+        }),
+      );
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [addOpen]);
+
+  useLayoutEffect(() => {
+    if (!menu) {
+      setContextPlacement(null);
+      return;
+    }
+    const place = () => {
+      const list = contextMenuRef.current;
+      if (!list) return;
+      list.style.maxHeight = "";
+      const size = { width: list.offsetWidth, height: list.scrollHeight };
+      setContextPlacement(
+        placeMenu({ point: { x: menu.x, y: menu.y } }, size, {
+          width: window.innerWidth,
+          height: window.innerHeight,
+        }),
+      );
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [menu]);
+
   const run = async (action: Promise<unknown>) => {
     setError(null);
     try {
@@ -187,7 +248,7 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <nav className="vault-rail" data-testid="vault-rail" aria-label={t("vaultRail.label")} aria-busy={switching !== null}>
+    <nav ref={railRef} className="vault-rail" data-testid="vault-rail" aria-label={t("vaultRail.label")} aria-busy={switching !== null}>
       <div ref={listRef} className="vault-rail-list" role="listbox" aria-label={t("vaultRail.label")} onKeyDown={onKeyDown}>
         {(vaults ?? []).map((vault, index) => (
           <button
@@ -228,6 +289,7 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
         ))}
       </div>
       <button
+        ref={addButtonRef}
         type="button"
         className="vault-rail-add"
         data-testid="vault-rail-add"
@@ -242,7 +304,18 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
         +
       </button>
       {addOpen ? (
-        <div className="vault-rail-menu" role="menu" onPointerDown={(event) => event.stopPropagation()}>
+        <div
+          ref={addMenuRef}
+          className="vault-rail-menu"
+          role="menu"
+          data-testid="vault-rail-add-menu"
+          style={
+            addPlacement
+              ? { left: addPlacement.left, top: addPlacement.top, maxHeight: addPlacement.maxHeight }
+              : { left: 0, top: 0, visibility: "hidden" }
+          }
+          onPointerDown={(event) => event.stopPropagation()}
+        >
           <button type="button" role="menuitem" data-testid="vault-rail-open-dialog" disabled={switching !== null} onClick={() => void run(vaultRailCommand("vault.openDialog"))}>
             {t("vaultRail.open")}
           </button>
@@ -252,7 +325,18 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
         </div>
       ) : null}
       {menu ? (
-        <div className="vault-rail-menu" role="menu" style={{ left: menu.x, top: menu.y }} onPointerDown={(event) => event.stopPropagation()}>
+        <div
+          ref={contextMenuRef}
+          className="vault-rail-menu"
+          role="menu"
+          data-testid="vault-rail-context-menu"
+          style={
+            contextPlacement
+              ? { left: contextPlacement.left, top: contextPlacement.top, maxHeight: contextPlacement.maxHeight }
+              : { left: 0, top: 0, visibility: "hidden" }
+          }
+          onPointerDown={(event) => event.stopPropagation()}
+        >
           <button type="button" role="menuitem" data-testid="vault-rail-show-in-folder" disabled={switching !== null} onClick={() => void run(vaultRailCommand("vault.showInFolder", { path: menu.path }))}>
             {t("vaultRail.showInFolder")}
           </button>
