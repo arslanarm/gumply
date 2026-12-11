@@ -449,6 +449,26 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
       expect(await w.host.bindingFor(first!)).toEqual(other);
     });
 
+    it("nor another folder put at that path, even an empty one", async () => {
+      const { w, first } = await lost();
+      await rename(first!, `${first}.gone`);
+      await mkdir(first!);
+      await w.accept();
+      expect(w.app.open).toBe(`${first} (2)`);
+      expect(await names(first!)).toEqual([]);
+    });
+
+    it("nor the folder of an earlier invitation to the same vault", async () => {
+      const { w, first } = await lost();
+      await w.ada.share.revoke(w.vaultId, w.inviteId);
+      const code = (await w.ada.share.lookup("bob@example.test")).code;
+      const { inviteId } = await w.ada.share.invite({ vaultId: w.vaultId, accountId: BOB, role: "edit", codeConfirmed: true, qr: code.qr });
+      await w.handlers["sync.invites.list"]!({});
+      await w.accept(undefined, inviteId);
+      expect(w.app.open).toBe(`${first} (2)`);
+      expect(await w.shared.pendingFor(first)).toBeUndefined();
+    });
+
     it("a refusal from the server still leaves nothing", async () => {
       const { w, first } = await lost(404);
       expect(first).toBeNull();
