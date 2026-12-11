@@ -20,7 +20,7 @@ import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protoc
 import { DOMParser as PMDOMParser } from "@tiptap/pm/model";
 import { syncBridge, syncCommand, type SyncEvent } from "../../lib/sync-bridge.js";
 import { learnAwarenessPeers, rememberLivePageState, rememberPeers, type LivePeer } from "./live-presence-core.js";
-import { liveMapOptions, mapLiveEdit } from "./live-map.js";
+import { liveMapOptions, mapJoin, mapLiveEdit } from "./live-map.js";
 import { normalizeEditorMarkdown } from "../../lib/markdown.js";
 import { restoreSliceEscapes } from "../raw-markdown/block-source.js";
 
@@ -189,9 +189,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         return restoreSliceEscapes(normalizeEditorMarkdown(storage.markdown.serializer.serialize(editor.state.doc)));
       };
       const yText = (target: Y.Doc) => mapOptions ? mapOptions.serializeYDoc(target) : "";
-      type LiveMapFn = (request: unknown) => Promise<{ mapped: boolean }>;
+      type LiveMapFn = (request: unknown) => Promise<{ mapped: boolean; gone?: boolean }>;
       const liveMaps = ((window as unknown as { __gumplyLiveMaps?: Map<string, Set<LiveMapFn>> }).__gumplyLiveMaps ??= new Map());
-      const liveMap = async (request: { mode: "join" | "outside" | "copied"; pageId?: string; serverState?: string; base?: string; text?: string; frontmatter?: string; version?: string | null }) => {
+      const liveMap = async (request: { mode: "join" | "outside" | "copied"; pageId?: string; serverState?: string; base?: string; text?: string; frontmatter?: string; version?: string | null; history?: string[]; current?: boolean }) => {
         // Main keys map requests by the vault-relative path (the same key as sync.live.*).
         if (request.pageId !== options.path) return { mapped: false };
         if (request.mode === "copied") {
@@ -201,19 +201,18 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           return { mapped: false };
         }
         if (!mapOptions) return { mapped: false };
-        if (request.mode === "join" && typeof request.serverState === "string") {
+        if (request.mode === "join" && typeof request.serverState === "string" && typeof request.text === "string") {
           const server = new Y.Doc();
           Y.applyUpdate(server, base64Bytes(request.serverState), "map-request");
-          const prefix = typeof request.frontmatter === "string" ? request.frontmatter : "";
-          const current = prefix + mapOptions.serializeYDoc(server);
-          const result = mapLiveEdit(server, request.base ?? editorText(), current, prefix + editorText(), mapOptions);
-          if (!result.mapped) {
-            server.destroy();
-            return { mapped: false };
-          }
-          pendingMapped = Y.encodeStateAsUpdate(server);
+          const result = mapJoin(server, {
+            text: request.text,
+            ...(typeof request.base === "string" ? { base: request.base } : {}),
+            ...(request.history ? { history: request.history.map(base64Bytes) } : {}),
+            current: request.current === true,
+          }, mapOptions);
+          if (result === "merged") pendingMapped = Y.encodeStateAsUpdate(server);
           server.destroy();
-          return { mapped: true };
+          return { mapped: result !== "differs" };
         }
         if (request.mode === "outside" && typeof request.text === "string" && typeof request.base === "string" && doc) {
           const prefix = typeof request.frontmatter === "string" ? request.frontmatter : "";
@@ -234,9 +233,10 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       instances.add(liveMap);
       // Two editors on one path (a split view) each keep their own mapper; the global asks
       // every instance for the path and takes the first that maps.
-      (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap = async (request) => {
+      (window as unknown as { __gumplyLiveMap?: LiveMapFn }).__gumplyLiveMap = async (request) => {
         const candidates = liveMaps.get((request as { pageId?: string }).pageId ?? options.path);
-        if (!candidates) return { mapped: false };
+        // The page was closed while main was asking.
+        if (!candidates) return { mapped: false, gone: true };
         for (const candidate of candidates) {
           const result = await candidate(request);
           if (result.mapped) return result;
@@ -354,6 +354,12 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           bind(mapped ? null : bytes);
           if (mapped && doc) Y.applyUpdate(doc, mapped, REMOTE);
           if (wasEditable) editor.setEditable(true);
+          // Already joined: the room's first text came late, so no `joined` follows to send this.
+          if (joined && pendingSeedSend) {
+            send(pendingSeedSend);
+            pendingSeedSend = null;
+            markSent();
+          }
           return;
         }
         if (event.event === "joined") {

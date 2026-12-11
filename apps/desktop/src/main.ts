@@ -1146,8 +1146,10 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
     read: (path) => store.readWithOwnHash(path),
     accounted: (path) => outside.base(path),
   });
-  /** Pages joined again with a file that changed since this device left the room. */
-  const changedAway = new Set<string>();
+  /** Pages joined with a file that has changes the room doesn't, and that couldn't be mapped. */
+  const ownChanges = new Set<string>();
+  /** The last round before a join went through, so the file isn't older than the room's start. */
+  let syncedBeforeJoin = false;
   /** The index with this page marked as differing, so the shared snapshot path keeps its bytes. */
   const loadIndexDiffering = async (file: string, path: string, fileId: string) => {
     const index = await loadIndex(file).catch(() => null);
@@ -1182,6 +1184,8 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
     log: (code) => logLine(code),
     prepare: async () => {
       await host.run(binding);
+      const state = host.state(binding.vaultId)?.state;
+      syncedBeforeJoin = state === "idle" || state === "syncing";
     },
     // The idle and L-W2 last-close ends run after the renderer flushes its autosave, so the
     // commit sees the typed text (window.__gumplyFlush waits for the pending PUTs).
@@ -1207,24 +1211,34 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
     onPageOpen: (path) => { outside.open(path); host.addLivePage(binding.vaultId, path); },
     onPageClose: (path) => { outside.close(path); host.removeLivePage(binding.vaultId, path); },
     onLeft: (info) => left.save(info),
-    mapBeforeReset: async ({ path, fileId, sessionId, serverState, rejoin }) => {
-      changedAway.delete(path);
+    mapBeforeReset: async ({ path, fileId, sessionId, serverState, history, rejoin }) => {
+      ownChanges.delete(path);
       if (rejoin) return undefined;
       const since = await left.compare({ path, fileId, sessionId });
       // The room has all that the file has: it only goes on from there.
       if (since && !since.changed) return "mapped" as const;
-      if (since) changedAway.add(path);
+      const file = await store.readWithOwnHash(path);
+      if (!file) return "mapped" as const;
       if (!mainWindow) return undefined;
-      const target = mainWindow.webContents;
-      const index = await loadIndex(join(app.getPath("userData"), "sync", binding.bindingId, "index.json")).catch(() => null);
-      const row = index?.rows.find((entry) => entry.fileId === fileId || entry.localPath === path || entry.path === path);
-      const baseBytes = since?.base ?? await manifestBaseFor(join(app.getPath("userData"), "sync", binding.bindingId), row);
-      if (!baseBytes) return "unmapped" as const;
-      const base = Buffer.from(baseBytes).toString("utf8");
-      const result = await target.executeJavaScript(
-        `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({ mode: "join", pageId: path, serverState: Buffer.from(serverState).toString("base64"), base, frontmatter: liveFrontmatterPrefix(base) })}) : Promise.resolve({mapped:false})`,
-      ).catch(() => ({ mapped: false }));
-      return result && result.mapped === true ? "mapped" as const : "unmapped" as const;
+      // Compared with the file as it was when this device left the room, else with the text the
+      // room started from. Never with the synced version: a round may have committed the file's
+      // own changes already, and then it looks clean.
+      const result = await mainWindow.webContents.executeJavaScript(
+        `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({
+          mode: "join",
+          pageId: path,
+          serverState: Buffer.from(serverState).toString("base64"),
+          ...(history ? { history: history.map((update) => Buffer.from(update).toString("base64")) } : {}),
+          ...(since ? { base: Buffer.from(since.base).toString("utf8") } : {}),
+          text: Buffer.from(file.bytes).toString("utf8"),
+          current: syncedBeforeJoin,
+        })}) : Promise.resolve({mapped:false,gone:true})`,
+      ).catch(() => ({ mapped: false })) as { mapped?: boolean; gone?: boolean } | undefined;
+      logLine(`live_join_map:${fileId}:mapped=${result?.mapped === true}:gone=${result?.gone === true}`);
+      if (result?.mapped === true) return "mapped" as const;
+      if (result?.gone === true) return "gone" as const;
+      ownChanges.add(path);
+      return "unmapped" as const;
     },
     onOutsideWrite: async ({ path, fileId, bytes }) => {
       const index = await loadIndex(join(app.getPath("userData"), "sync", binding.bindingId, "index.json")).catch(() => null);
@@ -1284,8 +1298,8 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
         path,
         fileId,
         deviceName: material.deviceName,
-        // A change made while this device was away may be synced already, but the room hasn't got it.
-        loadIndexFile: (file) => (changedAway.has(path) ? loadIndexDiffering(file, path, fileId) : loadIndex(file).catch(() => null)),
+        // The file's own changes may be synced already, but the room hasn't got them.
+        loadIndexFile: (file) => (ownChanges.has(path) ? loadIndexDiffering(file, path, fileId) : loadIndex(file).catch(() => null)),
         readBytes: async (absolute) => {
           try {
             return new Uint8Array(await readFile(absolute));

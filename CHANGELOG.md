@@ -14,6 +14,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 - **Live editing: tags and other properties changed in another app are now taken into the open page.** They used to go to a conflict copy. Other devices get them when the live session ends.
 - **Live editing: a page can no longer stay read-only after you come back to it.** It happened when another device still had the page open, or when both opened it at the same moment.
 - **Live editing: a change another app makes to a page while you're away from it is kept when you come back.** If another device still had the page open, its text used to replace the change. Now the change is merged into the page. If it can't be merged, it's kept in History and a conflict copy.
+- **Live editing: the same goes for a page this device opens live for the first time.** If it had synced a change of its own while another device had the page open, the change was replaced without a copy.
 - Live editing: what you type after coming back to a page a second time reaches the other devices again.
 
 ## 1.1.0-rc.8: vaults listed by name, safer sharing and fewer conflict copies (2026-12-11)

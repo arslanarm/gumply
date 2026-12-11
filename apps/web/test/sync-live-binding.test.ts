@@ -870,9 +870,13 @@ describe("L-E3b renderer mapping seam", () => {
       await settle();
       const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
       expect(map).toBeTypeOf("function");
-      await expect(map!({ mode: "join", pageId: "page.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Base line." })).resolves.toEqual({ mapped: true });
+      await expect(map!({ mode: "join", pageId: "page.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Base line.", text: "Base line, changed." })).resolves.toEqual({ mapped: true });
+      // The room's first text as the base is for a synced file only.
+      const first = { mode: "join", pageId: "page.md", serverState: b64(Y.encodeStateAsUpdate(session)), history: [b64(Y.encodeStateAsUpdate(session))], text: "Base line, changed." };
+      await expect(map!({ ...first, current: false })).resolves.toEqual({ mapped: false });
+      await expect(map!({ ...first, current: true })).resolves.toEqual({ mapped: true });
       // Must 6: a request for another page (main keys by "<id>.md") never maps into this editor.
-      await expect(map!({ mode: "join", pageId: "other.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Base line." })).resolves.toEqual({ mapped: false });
+      await expect(map!({ mode: "join", pageId: "other.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Base line.", text: "Base line, changed." })).resolves.toEqual({ mapped: false, gone: true });
       listener!({ event: "reset", update: b64(Y.encodeStateAsUpdate(session)) });
       await new Promise((resolve) => setTimeout(resolve, 200));
       expect(readMarkdown(editor)).toBe("Base line, changed.");
@@ -901,7 +905,7 @@ describe("L-E3b renderer mapping seam", () => {
     try {
       await settle();
       const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
-      await expect(map!({ mode: "join", pageId: "p2.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Alpha\n\nBeta" })).resolves.toEqual({ mapped: true });
+      await expect(map!({ mode: "join", pageId: "p2.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Alpha\n\nBeta", text: "Alpha local\n\nBeta" })).resolves.toEqual({ mapped: true });
       listener!({ event: "reset", update: b64(Y.encodeStateAsUpdate(session)) });
       await new Promise((resolve) => setTimeout(resolve, 200));
       const text = readMarkdown(editor);
@@ -913,6 +917,40 @@ describe("L-E3b renderer mapping seam", () => {
       expect(updates.length).toBeGreaterThan(0);
       for (const update of updates) Y.applyUpdate(session, unb64(update));
       expect(JSON.stringify(yDocToProsemirrorJSON(session, "prosemirror"))).toContain("Alpha local");
+    } finally {
+      editor.destroy();
+      session.destroy();
+    }
+  });
+
+  it("a joiner's own change is sent when the room's first text came after it joined (#4mftbax5)", async () => {
+    let listener: ((event: LiveEvent) => void) | null = null;
+    const updates: string[] = [];
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: (_path, update) => { updates.push(update); },
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const editor = makeEditor("Alpha local\n\nBeta", [createLiveExtension({ pageId: "p6", path: "p6.md", kind: "page", bridge })]);
+    const seeding = makeEditor("Alpha\n\nBeta");
+    const session = prosemirrorToYDoc(seeding.state.doc, "prosemirror");
+    seeding.destroy();
+    try {
+      await settle();
+      listener!({ event: "joined" });
+      const first = b64(Y.encodeStateAsUpdate(session));
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap!;
+      await expect(map({ mode: "join", pageId: "p6.md", serverState: first, history: [first], current: true, text: "Alpha local\n\nBeta" })).resolves.toEqual({ mapped: true });
+      listener!({ event: "reset", update: first });
+      expect(editor.isEditable).toBe(true);
+      for (const update of updates) Y.applyUpdate(session, unb64(update));
+      expect(JSON.stringify(yDocToProsemirrorJSON(session, "prosemirror"))).toContain("Alpha local");
+      // Once: what's typed next goes out on its own.
+      const sent = updates.length;
+      editor.commands.insertContent("X");
+      expect(updates.length).toBe(sent + 1);
     } finally {
       editor.destroy();
       session.destroy();
@@ -942,7 +980,7 @@ describe("L-E3b renderer mapping seam", () => {
         pageId: "p4.md",
         serverState: b64(Y.encodeStateAsUpdate(session)),
         base: "---\ntitle: X\n---\n\nBase line.",
-        frontmatter: "---\ntitle: X\n---\n\n",
+        text: "---\ntitle: X\ntags: [new]\n---\n\nBase line, changed.",
       })).resolves.toEqual({ mapped: true });
     } finally {
       editor.destroy();
@@ -985,7 +1023,7 @@ describe("L-E3b renderer mapping seam", () => {
       await settle();
       second.destroy();
       const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
-      await expect(map!({ mode: "join", pageId: "p5.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Alpha" })).resolves.toEqual({ mapped: true });
+      await expect(map!({ mode: "join", pageId: "p5.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Alpha", text: "Alpha, changed" })).resolves.toEqual({ mapped: true });
     } finally {
       first.destroy();
       session.destroy();
@@ -1009,7 +1047,7 @@ describe("L-E3b renderer mapping seam", () => {
     try {
       await settle();
       const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
-      await expect(map!({ mode: "join", pageId: "p3.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "The quick brown fox" })).resolves.toEqual({ mapped: false });
+      await expect(map!({ mode: "join", pageId: "p3.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "The quick brown fox", text: "The quick blue fox" })).resolves.toEqual({ mapped: false });
     } finally {
       editor.destroy();
       session.destroy();

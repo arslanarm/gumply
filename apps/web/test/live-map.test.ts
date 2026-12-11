@@ -1,9 +1,9 @@
 /** L-E3: diff3-by-line mapping onto the live Y document. */
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { prosemirrorToYDoc, yDocToProsemirrorJSON } from "y-prosemirror";
 import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
-import { liveMapOptions, mapLiveEdit, type LiveMapResult } from "../src/editor/live/live-map.js";
+import { liveMapOptions, mapJoin, mapLiveEdit, type LiveMapResult } from "../src/editor/live/live-map.js";
 
 function ydoc(text: string): Y.Doc {
   const editor = makeEditor(text);
@@ -329,5 +329,100 @@ describe("L-E3 edge cases", () => {
     expect(mapLiveEdit(doc, "Line one.\n\nRest.", current, other, opts).mapped).toBe(false);
     doc.destroy();
     destroy();
+  });
+});
+
+describe("#4mftbax5: what a joiner's file has that the room doesn't", () => {
+  /** A room that started with the first text and went through the others. */
+  function room(...texts: string[]): { doc: Y.Doc; history: Uint8Array[] } {
+    const doc = ydoc(texts[0]!);
+    const history = [Y.encodeStateAsUpdate(doc)];
+    const { opts, destroy } = options();
+    for (const text of texts.slice(1)) {
+      const before = Y.encodeStateVector(doc);
+      const page = (body: string) => `---\nt: 1\n---\n${body}`;
+      const now = page(serialize(doc));
+      if (!mapLiveEdit(doc, now, now, page(text), opts).mapped) throw new Error("expected mapped");
+      history.push(Y.encodeStateAsUpdate(doc, before));
+    }
+    destroy();
+    return { doc, history };
+  }
+  /** Joins a room with a file; gives the answer and the room's text after it. */
+  function join(texts: string[], file: string, more: { base?: string; current?: boolean; noHistory?: boolean } = {}): [string, string] {
+    const { doc, history } = room(...texts);
+    const { opts, destroy } = options();
+    try {
+      const result = mapJoin(doc, {
+        text: file,
+        current: more.current ?? true,
+        ...(more.noHistory ? {} : { history }),
+        ...(more.base !== undefined ? { base: more.base } : {}),
+      }, opts);
+      return [result, serialize(doc)];
+    } finally {
+      doc.destroy();
+      destroy();
+    }
+  }
+
+  it("a file that is the text the room started from has nothing of its own, however far the room has gone", () => {
+    expect(join(["One.\n\nTwo.", "One.\n\nTwo, typed."], "One.\n\nTwo.")).toEqual(["same", "One.\n\nTwo, typed."]);
+  });
+
+  it("nor has one that only differs in its properties", () => {
+    const file = "---\ntags:\n  - new\n---\n\nOne.\n\nTwo.\n";
+    expect(join(["One.\n\nTwo.", "One.\n\nTwo, typed."], file)).toEqual(["same", "One.\n\nTwo, typed."]);
+  });
+
+  it("its own change is merged into the room", () => {
+    expect(join(["One.\n\nTwo.", "One.\n\nTwo, typed."], "One, outside.\n\nTwo.")).toEqual(["merged", "One, outside.\n\nTwo, typed."]);
+  });
+
+  it("one that clashes with the room differs, and the room stays as it is", () => {
+    expect(join(["One.\n\nTwo.", "One.\n\nTwo, typed."], "One.\n\nRewritten.")).toEqual(["differs", "One.\n\nTwo, typed."]);
+  });
+
+  it("text the room had earlier, synced by a device that left, isn't a change, and doesn't bring back what was deleted", () => {
+    const texts = ["One.\n\nTwo.", "One.\n\nTwo.\n\nThree.", "One.\n\nTwo, typed."];
+    expect(join(texts, "One.\n\nTwo.\n\nThree.")).toEqual(["same", "One.\n\nTwo, typed."]);
+    // Also for a device that was here before, whose file was the first text then.
+    expect(join(texts, "One.\n\nTwo.\n\nThree.", { base: "One.\n\nTwo." })).toEqual(["same", "One.\n\nTwo, typed."]);
+  });
+
+  it("a device that was here before is compared with the file as it was then", () => {
+    const texts = ["One.\n\nTwo.", "One.\n\nTwo, typed.", "One.\n\nTwo, typed more."];
+    expect(join(texts, "One, outside.\n\nTwo, typed.", { base: "One.\n\nTwo, typed." })).toEqual(["merged", "One, outside.\n\nTwo, typed more."]);
+    // The room no longer gives its first text: that version is enough.
+    expect(join(texts, "One, outside.\n\nTwo, typed.", { base: "One.\n\nTwo, typed.", noHistory: true, current: false })).toEqual(["merged", "One, outside.\n\nTwo, typed more."]);
+    expect(join(texts, "One.\n\nTwo, typed.", { base: "One.\n\nTwo, typed.", noHistory: true })).toEqual(["same", "One.\n\nTwo, typed more."]);
+  });
+
+  it("with no version in common, or a file that may be older than the room, any difference is kept", () => {
+    const texts = ["One.\n\nTwo.", "One.\n\nTwo, typed."];
+    expect(join(texts, "One, outside.\n\nTwo.", { noHistory: true })).toEqual(["differs", "One.\n\nTwo, typed."]);
+    // Merging an older file would take back what the room started with.
+    expect(join(texts, "One.", { current: false })).toEqual(["differs", "One.\n\nTwo, typed."]);
+    expect(join(texts, "Older.\n\nTwo.", { current: false })).toEqual(["differs", "One.\n\nTwo, typed."]);
+    expect(join(texts, "One.\n\nTwo, typed.", { noHistory: true, current: false })).toEqual(["same", "One.\n\nTwo, typed."]);
+  });
+
+  it("a text that starts with --- is text, not properties", () => {
+    expect(join(["One.\n\nTwo.", "One.\n\nTwo, typed."], "---\na: b\n---\n\n---\n\nOne.\n\nTwo.")).toEqual(["merged", "---\n\nOne.\n\nTwo, typed."]);
+    const lines = (middle: string, last: string) => `---\n\n${middle}\n\n---\n\n${last}`;
+    expect(join([lines("a: b", "One."), lines("a: b", "One, typed.")], `---\nt: 1\n---\n\n${lines("a: c", "One.")}`)).toEqual(["merged", lines("a: c", "One, typed.")]);
+  });
+
+  it("stops looking through a long room after a second", () => {
+    const texts = ["One.\n\nTwo.", "One, typed.\n\nTwo.", "One, typed more.\n\nTwo."];
+    expect(join(texts, "One, typed.\n\nTwo.")[0]).toBe("same");
+    let now = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => (now += 1_000));
+    try {
+      // Only the text it started with was looked at, so the difference is kept.
+      expect(join(texts, "One, typed.\n\nTwo.")).toEqual(["differs", "One, typed more.\n\nTwo."]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
