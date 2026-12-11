@@ -401,6 +401,10 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
       await writeFile(join(folder, "Stranger.md"), "someone else's\n");
       await expect(w.handlers["sync.vault.openLocal"]!({ vaultId: w.vaultId })).rejects.toMatchObject({ code: "not_here" });
       expect(w.app.open).toBe(w.openVault);
+      // Nor when that folder is the open one.
+      w.app.open = folder;
+      await expect(w.handlers["sync.vault.openLocal"]!({ vaultId: w.vaultId })).rejects.toMatchObject({ code: "not_here" });
+      w.app.open = w.openVault;
       expect(await download(w)).toMatchObject({ opened: true });
       expect(w.app.open).toBe(`${folder} (2)`);
       expect(await userFiles(w.app.open)).toEqual({ "Plan.md": "shared page\n" });
@@ -433,6 +437,9 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
       expect(await w.handlers["sync.vault.place"]!({ vaultId: binding.vaultId })).toEqual({ folder });
       await download(w, binding.vaultId);
       expect(w.app.open).toBe(folder);
+      // Someone else's vault is named after them, whatever they call it.
+      const shared = w.shared.downloadOf({ vaultId: w.vaultId, ownerEmail: "ada@example.test", own: false, name: "Trip" });
+      expect(await w.shared.location(shared)).toEqual({ folder: join(w.documents, "Gumply", NAME) });
     });
 
     it("a vault open through a symlink is already open", async () => {
