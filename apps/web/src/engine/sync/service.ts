@@ -23,6 +23,7 @@ import {
   type Binding,
 } from "@gumply/sync-engine/onboarding";
 import { VaultSync, type LoopParams, type RoundOutcome } from "@gumply/sync-engine/loop";
+import { readVaultName, writeVaultName } from "@gumply/sync-engine/vault-name";
 import type { EngineVaultStore } from "@gumply/sync-engine/vault-port";
 import type { CommitPlaintext } from "@gumply/sync-engine/types";
 import { vaultKeysFor, type BrowserKeyMaterial } from "../../lib/browser-keys.js";
@@ -41,6 +42,8 @@ export interface BrowserSyncConfig extends WorkerAuthConfig {
 export interface VaultFact {
   vaultId: string;
   readable: boolean;
+  /** From the vault's `.gumply/vault.json`; none until it has that file. */
+  name?: string;
   deviceName?: string;
   createdAt?: string;
   fileCount?: number;
@@ -500,9 +503,12 @@ export class BrowserSyncService {
             fileCount = decodeSnapshot(plain).files.length;
           }
         }
+        // Only a label: without it the row shows the device and date.
+        const name = await readVaultName({ remote: this.remote, vaultId, keyFor: async (epoch) => keys.get(epoch) ?? null }).catch(() => null);
         facts.push({
           vaultId,
           readable: true,
+          ...(name ? { name } : {}),
           ...(deviceName ? { deviceName } : {}),
           ...(createdAt ? { createdAt } : {}),
           ...(fileCount !== undefined ? { fileCount } : {}),
@@ -515,7 +521,7 @@ export class BrowserSyncService {
   }
 
   /** B10b: first device — upload this local browser vault as a new server vault. */
-  async turnOn(): Promise<{ binding: Binding; vaultId: string }> {
+  async turnOn(name?: string): Promise<{ binding: Binding; vaultId: string }> {
     if (!this.remote) throw new Error("not_ready");
     if (this.binding) return { binding: this.binding, vaultId: this.binding.vaultId };
     const locks = typeof navigator === "undefined" ? undefined : (navigator as unknown as { locks?: LockManager }).locks;
@@ -546,6 +552,7 @@ export class BrowserSyncService {
         author: await this.author(material),
         env: {},
         confirmNotSynced: true,
+        ...(name ? { name } : {}),
       });
       const base = await importVaultKeyBase(result.vaultKey);
       result.vaultKey.fill(0);
@@ -562,6 +569,15 @@ export class BrowserSyncService {
     };
     if (locks?.request) return (await locks.request("gumply:sync-turnon", create)) as { binding: Binding; vaultId: string };
     return create();
+  }
+
+  /** Rename the synced vault for every device; `synced: false` when this vault isn't synced. */
+  async renameVault(name: string): Promise<{ synced: boolean }> {
+    const binding = this.binding ?? (await this.currentBinding());
+    if (!binding) return { synced: false };
+    if (binding.role === "read") throw Object.assign(new Error("read_only"), { code: "read_only" });
+    if (await writeVaultName(ROOT, name, this.deps.now?.() ?? new Date())) void this.runRound();
+    return { synced: true };
   }
 
   /** B10b: really unbind; the local files stay and no round runs after reload. */
@@ -601,7 +617,9 @@ export class BrowserSyncService {
       case "sync.vault.detect":
         return null;
       case "sync.vault.turnOn":
-        return this.turnOn();
+        return this.turnOn(nameArg(args));
+      case "sync.vault.rename":
+        return this.renameVault(nameArg(args) ?? "");
       case "sync.vault.turnOff":
         return this.turnOff();
       case "sync.vault.previewLink":
@@ -613,6 +631,11 @@ export class BrowserSyncService {
         throw Object.assign(new Error("unsupported_command"), { code: "unsupported_command" });
     }
   }
+}
+
+function nameArg(args: unknown): string | undefined {
+  const name = (args as { name?: unknown } | null)?.name;
+  return typeof name === "string" ? name : undefined;
 }
 
 function base64Url(bytes: Uint8Array): string {

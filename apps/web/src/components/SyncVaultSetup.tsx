@@ -9,7 +9,7 @@ import { canChoose, createVaultFlow, vaultRow, waitForVault, type VaultPreview }
 import { mergeNotes, tooLargeLine, type StoredNote } from "../lib/sync-status-flow.js";
 
 interface Detection { tool: string; level: "block" | "warn"; at?: string }
-interface VaultFact { vaultId: string; readable: boolean; deviceName?: string; createdAt?: string; fileCount?: number }
+interface VaultFact { vaultId: string; readable: boolean; name?: string; deviceName?: string; createdAt?: string; fileCount?: number }
 
 /** `linked`: the vault already syncs, so only its lists and progress show, never Upload or Link. */
 export function SyncVaultSetup({ focusVaultId, linked = false }: { focusVaultId?: string | null; linked?: boolean } = {}) {

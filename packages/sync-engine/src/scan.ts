@@ -35,7 +35,7 @@ export interface ScanCacheEntry {
   scanAt: number;
 }
 
-const GUMPLY_FILES = new Set(["graph.json", "types.json", "sync-dismissed.json", "rename-pending.json", "demo-seeded.json"]);
+const GUMPLY_FILES = new Set(["graph.json", "types.json", "sync-dismissed.json", "rename-pending.json", "demo-seeded.json", "vault.json"]);
 
 function kindOf(path: string): FileKind {
   if (path.startsWith(".gumply/ink/") && path.endsWith(".json")) return "ink";

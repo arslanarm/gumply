@@ -1284,6 +1284,7 @@
         "continue": "Продолжить",
         "cancel": "Отмена",
         "offline": "Похоже, нет соединения.",
+        "rowNamed": "{{name}} · файлов: {{files}}",
         "rowNoCount": "Создан на {{device}}, {{date}}",
         "showFiles": "Показать файлы",
         "hideFiles": "Скрыть файлы",

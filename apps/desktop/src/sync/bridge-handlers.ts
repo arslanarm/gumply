@@ -276,6 +276,7 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
     "sync.brake.continue": () => withBinding((host, binding) => host.continueBrake(binding)),
     "sync.brake.stop": () => withBinding((host, binding) => host.stop(binding)),
     "sync.resume": () => withBinding((host, binding) => host.resume(binding)),
+    "sync.vault.rename": (args) => withBinding((host, binding) => host.renameVault(binding, (args as { name: string }).name)),
     "sync.vault.turnOff": () => withBinding((host, binding) => host.turnOff(binding)),
   };
 

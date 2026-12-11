@@ -7,9 +7,9 @@
  * in the browser the exit `beforeunload` save is a request to a Worker that
  * dies with the page, so it cannot be relied on.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useT } from "../i18n/index.js";
-import { workerTransportEnabled } from "../api/worker-transport.js";
+import { workerCommand, workerTransportEnabled } from "../api/worker-transport.js";
 import { flushAllSaves } from "../lib/pending-saves.js";
 import { deleteVaultStorage } from "../lib/opfs-vault-sink.js";
 import {
@@ -19,6 +19,7 @@ import {
   forgetVault,
   listVaults,
   renameVault,
+  sendVaultName,
   setActiveVault,
   switcherVaults,
   type BrowserVault,
@@ -36,6 +37,10 @@ export function VaultSwitcher() {
   const [editName, setEditName] = useState("");
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (browser) void sendVaultName(workerCommand);
+  }, [browser]);
 
   if (!browser) return null;
   const vaults = switcherVaults(list, active, t("vaultSwitcher.defaultVault"));
@@ -64,7 +69,10 @@ export function VaultSwitcher() {
     window.location.reload();
   };
   const saveRename = () => {
-    if (editingId) renameVault(editingId, editName);
+    if (editingId) {
+      renameVault(editingId, editName);
+      void sendVaultName(workerCommand);
+    }
     setEditingId(null);
     refresh();
   };

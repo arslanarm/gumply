@@ -18,6 +18,7 @@ import { EngineError, manifestPath, type Change, type CommitPlaintext, type Mani
 import { fetchRemoteManifest, linkPathKey, VaultSync, type LoopParams } from "./loop.js";
 import { scanVault, type ScannedFile } from "./scan.js";
 import { ensureFolderId, readFolderId } from "./folder-id.js";
+import { writeVaultName } from "./vault-name.js";
 import { detectFolderSync, type FolderSyncDetection } from "./folder-sync.js";
 import { planLink, type LinkAction, type LinkPlan } from "./link-plan.js";
 import { computeBlobId } from "@gumply/sync-crypto";
@@ -175,6 +176,8 @@ export interface FirstDeviceParams {
   epoch?: number;
   now?: () => Date;
   confirmNotSynced?: boolean;
+  /** The vault's display name, saved in `.gumply/vault.json` before the first upload. */
+  name?: string;
   /** Environment for OS sync-root detection (the desktop passes its environment). */
   env: Record<string, string | undefined>;
 }
@@ -236,6 +239,7 @@ export async function startFirstDevice(params: FirstDeviceParams): Promise<First
     pending: true,
   };
   await addBinding(params.syncDir, { ...binding, pending: true });
+  if (params.name) await writeVaultName(params.root, params.name, params.now?.() ?? new Date());
   const bindingDir = join(params.syncDir, binding.bindingId);
   const loop = new VaultSync({
     root: params.root,
@@ -386,6 +390,12 @@ async function executeLink(
         blobId: action.remote.blobId,
         epoch: action.remote.epoch,
       });
+    } else if (action.action === "drop-name") {
+      const file = byPath.get(action.localPath);
+      if (!file) continue;
+      const bytes = file.bytes ?? new Uint8Array(await readFile(join(params.root, file.path)));
+      await port.writeConflictBackup(action.path, file.kind, bytes, now());
+      await port.remove(action.localPath);
     } else if (action.action === "upload") {
       const file = byPath.get(action.localPath);
       if (!file) continue;

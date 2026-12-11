@@ -44,7 +44,7 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
   const [recoveryText, setRecoveryText] = useState("");
   const [link, setLink] = useState<LinkPublicState | null>(null);
   const [devices, setDevices] = useState<Array<{ id: string; name: string; current: boolean }>>([]);
-  const [serverVaults, setServerVaults] = useState<Array<{ vaultId: string; readable: boolean; deviceName?: string; createdAt?: string; fileCount?: number }>>([]);
+  const [serverVaults, setServerVaults] = useState<Array<{ vaultId: string; readable: boolean; name?: string; deviceName?: string; createdAt?: string; fileCount?: number }>>([]);
   const [forgetting, setForgetting] = useState(false);
   const [deleteLocal, setDeleteLocal] = useState(false);
 
@@ -310,7 +310,7 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
                   {serverVaults.map((vault) => (
                     <li key={vault.vaultId} className="settings-list-row" data-testid={`browser-account-server-${vault.vaultId}`}>
                       <span>
-                        {vault.deviceName ?? vault.vaultId}
+                        {vault.name ?? vault.deviceName ?? vault.vaultId}
                         {vault.fileCount !== undefined ? ` · ${vault.fileCount}` : ""}
                       </span>
                       <button
@@ -319,7 +319,7 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
                         data-testid={`browser-account-open-${vault.vaultId}`}
                         disabled={busy || !vault.readable}
                         onClick={() => {
-                          const created = createVault(vault.deviceName ? `${vault.deviceName} (browser)` : "Synced vault");
+                          const created = createVault(vault.name ? vault.name : vault.deviceName ? `${vault.deviceName} (browser)` : "Synced vault");
                           setActiveVault(created.id);
                           setSyncOpen(vault.vaultId);
                           window.location.assign("/");

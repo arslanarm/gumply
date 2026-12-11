@@ -32,6 +32,7 @@ import { uploadRound, maybeWriteSnapshot, STREAM_BLOB_BYTES } from "./outgoing.j
 import { resolveNameClashes } from "./names.js";
 import { conflictCopyName } from "./conflict-copy.js";
 import { assertFolder, ensureFolderId, indexFitsFolder } from "./folder-id.js";
+import { newerVaultName, VAULT_NAME_PATH } from "./vault-name.js";
 import { scanVault, type ScannedFile, type ScanCacheEntry } from "./scan.js";
 import type { Remote } from "./remote.js";
 import { base64ToBytes, bytesToBase64Url, bytesToHex, utf8Decode } from "./encoding.js";
@@ -720,7 +721,8 @@ export class VaultSync {
       // A remote file at the same path with the same bytes is the same file:
       // adopt its id (initial linking, and a rename on the other device).
       const remote = [...manifest.files.values()].find((entry) => entry.path === file.path && !localById.has(entry.fileId));
-      if (remote && remote.hash === file.hash) {
+      // Two devices naming the vault for the first time name one file, too.
+      if (remote && (remote.hash === file.hash || file.path === VAULT_NAME_PATH)) {
         localById.set(remote.fileId, { file });
         continue;
       }
@@ -795,7 +797,11 @@ export class VaultSync {
       const decided = decide({ fileId: id, base, local: localVersion, remote: remote ?? null, longAbsent: pulled.longAbsent });
       // §7.2: a long-absent device that cannot prove B is an ancestor of R
       // always makes a conflict copy when L differs from B.
-      if (pulled.longAbsent && row && row.base !== null && local && remote && local.file.hash !== row.base && local.file.hash !== remote.hash) {
+      if (remote?.path === VAULT_NAME_PATH && local) {
+        // One name, never a copy file: the newer rename wins (below), and the other goes to `.gumply/conflicts/`.
+        decisions.set(id, decide({ fileId: id, base, local: localVersion, remote }).map((item) =>
+          item.action === "merge" || item.action === "conflict-copy" ? { action: params.role === "read" ? "remote-wins-keep-local" : "merge", remote } : item));
+      } else if (pulled.longAbsent && row && row.base !== null && local && remote && local.file.hash !== row.base && local.file.hash !== remote.hash) {
         decisions.set(id, [{ action: "conflict-copy", remote }]);
       } else if (params.role === "read" && row && row.base !== null && local && remote && local.file.hash !== row.base && remote.hash !== row.base) {
         // H2: a read member never overwrites; a remote change to a locally
@@ -988,7 +994,13 @@ export class VaultSync {
           remote && !streamThis && !(largeFile && action.action === "record-base") && ["download", "fast-forward", "merge", "conflict-copy", "remote-wins-keep-local", "restore-remote", "record-base"].includes(action.action)
             ? await remoteBytesFor(remote)
             : undefined;
-        if (action.action === "merge" && remote && local && row?.base && !streamThis) {
+        if (action.action === "merge" && remote?.path === VAULT_NAME_PATH && localBytes) {
+          if (newerVaultName(localBytes, remoteBytes!) === "local") {
+            mergedBytes = localBytes;
+            mergedById.set(id, localBytes);
+            backups.push(await port.writeConflictBackup(remote.path, remote.kind, remoteBytes!, now()));
+          }
+        } else if (action.action === "merge" && remote && local && row?.base && !streamThis) {
           const localNow = await bytesNow();
           const baseBytes = await baseCache.get(row.base);
           if (baseBytes) {

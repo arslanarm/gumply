@@ -1,6 +1,6 @@
 /** U1/U2: the pure turn-on/link flow behind SyncVaultSetup. */
 export interface VaultDetection { tool: string; level: "block" | "warn" }
-export interface VaultFact { vaultId: string; readable: boolean; deviceName?: string; createdAt?: string; fileCount?: number }
+export interface VaultFact { vaultId: string; readable: boolean; name?: string; deviceName?: string; createdAt?: string; fileCount?: number }
 /** Files that people in someone else's vault will see after linking (#fzp6zb3i). */
 export interface VaultSharing { owner: string | null; files: string[] }
 export interface VaultPreview { previewId: string; summary: string; files?: string[]; sharing?: VaultSharing }
@@ -28,6 +28,9 @@ export function syncErrorKey(code: string | undefined, options: { linux?: boolea
 }
 
 export function vaultRow(vault: VaultFact, t: Translate, locale?: string): string {
+  if (vault.readable && vault.name) {
+    return vault.fileCount === undefined ? vault.name : t("settings.sync.vault.rowNamed", { name: vault.name, files: vault.fileCount });
+  }
   const device = vault.deviceName ?? t("settings.sync.vault.unknownDevice");
   const date = vault.createdAt ? new Date(vault.createdAt).toLocaleDateString(locale) : "";
   if (!vault.readable) return t("settings.sync.vault.unreadable");

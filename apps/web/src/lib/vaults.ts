@@ -12,6 +12,8 @@ export interface BrowserVault {
   id: string;
   name: string;
   createdAt: number;
+  /** Renamed here, but the synced vault doesn't have the new name yet. */
+  nameUnsent?: true;
 }
 
 function store(): Storage | null {
@@ -75,11 +77,28 @@ export function renameVault(id: string, name: string): void {
   if (!trimmed) return;
   const vaults = listVaults();
   if (vaults.some((vault) => vault.id === id)) {
-    saveVaults(vaults.map((vault) => (vault.id === id ? { ...vault, name: trimmed } : vault)));
+    saveVaults(vaults.map((vault) => (vault.id === id ? { ...vault, name: trimmed, nameUnsent: true as const } : vault)));
     return;
   }
   // The default vault may not be in the registry yet: a rename registers it.
-  saveVaults([...vaults, { id, name: trimmed, createdAt: Date.now() }]);
+  saveVaults([...vaults, { id, name: trimmed, createdAt: Date.now(), nameUnsent: true }]);
+}
+
+/**
+ * Give the open vault's new name to its synced vault (#qbasczih). Only the open
+ * vault can be written, so a vault renamed while closed sends it when it opens,
+ * and a failed one is sent next time.
+ */
+export async function sendVaultName(send: (command: string, args: { name: string }) => Promise<unknown>): Promise<void> {
+  const vault = listVaults().find((item) => item.id === activeVaultId());
+  if (!vault?.nameUnsent) return;
+  try {
+    await send("sync.vault.rename", { name: vault.name });
+  } catch {
+    return;
+  }
+  // Renamed again meanwhile: that one still has to go.
+  saveVaults(listVaults().map(({ nameUnsent, ...item }) => (item.id === vault.id && item.name === vault.name ? item : { ...item, ...(nameUnsent ? { nameUnsent } : {}) })));
 }
 
 export interface SwitcherVault {
