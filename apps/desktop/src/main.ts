@@ -77,6 +77,7 @@ import type { Binding } from "./sync/engine/onboarding.js";
 import { loadIndex } from "./sync/engine/local-index.js";
 import { deriveFrameKey } from "@gumply/sync-crypto";
 import { ShareController } from "./sync/share.js";
+import { accountEmail } from "./sync/member-names.js";
 import { SharedVaults } from "./sync/shared-vaults.js";
 import { parseFrontmatter } from "@gumply/core";
 import { createHttpRemote } from "@gumply/sync-engine";
@@ -1014,7 +1015,7 @@ function sharedVaults(): SharedVaults {
     syncDir: join(app.getPath("userData"), "sync"),
     parents: () => [join(app.getPath("documents"), "Gumply"), app.getPath("documents"), join(app.getPath("home"), "Gumply")],
     knownVaults: () => [...settings.recentVaults, ...(vaultPath ? [vaultPath] : [])],
-    nameFor: (email) => (email ? tr("vault.sharedBy", { who: email }) : tr("vault.shared")),
+    nameFor: (email, own) => (own ? tr("vault.synced") : email ? tr("vault.sharedBy", { who: email }) : tr("vault.shared")),
     pickParent: async (current) => {
       const result = await dialog.showOpenDialog({
         title: tr("vault.sharedFolderTitle"),
@@ -1554,6 +1555,7 @@ function setUpSyncBridge(): void {
             liveFileId: resolveLiveFileId,
             liveReadOnly: currentReadOnly,
             liveEnabled: () => liveEditingEnabled,
+            emailOf: (accountId) => accountEmail(join(app.getPath("userData"), "sync"), accountId),
             bindingAtPath: async (root) => {
               const { bindings } = await loadBindings(join(app.getPath("userData"), "sync")).catch(() => ({ v: 1 as const, bindings: [] }));
               const binding = await findBindingFor(bindings, root);

@@ -103,7 +103,8 @@ import { SLASH_ITEMS } from "./editor/slash-items.js";
 import { TURN_INTO, type TurnIntoKind } from "./editor/block-editing.js";
 import { chooseTheme } from "./lib/theme.js";
 import { userGuideUrl } from "./lib/user-guide.js";
-import { windowTitle } from "./lib/title.js";
+import { vaultName, windowTitle } from "./lib/title.js";
+import { startupVaultPath } from "./lib/ui-state.js";
 import { buildPageTree, isSelfOrDescendant, pageTrail } from "./lib/tree.js";
 import { currentLanguage, t, useT } from "./i18n/index.js";
 import { ExportDialog } from "./components/ExportDialog.js";
@@ -132,7 +133,11 @@ import { isLinkState, openLinkRequest, type LinkState } from "./lib/link-request
 import { BrowserAccountDialog } from "./components/BrowserAccountDialog.js";
 import { SyncBrake } from "./components/SyncBrake.js";
 import { SyncHeldBack } from "./components/SyncHeldBack.js";
+import { SyncAccountButton } from "./components/SyncAccountButton.js";
 import { SyncStatus } from "./components/SyncStatus.js";
+import { VaultSettings } from "./components/VaultSettings.js";
+import { useDeviceRemoved } from "./lib/use-device-removed.js";
+import { clearVaultSettingsRequest, vaultSettingsRequested } from "./lib/vault-settings-request.js";
 import { SyncToasts } from "./components/SyncToasts.js";
 import { VaultRail } from "./components/VaultRail.js";
 import { vaultRailBridge, vaultRailCommand, type VaultRailEntry } from "./lib/vault-rail.js";
@@ -288,6 +293,7 @@ export function App() {
       const inviteId = (event as CustomEvent<{ inviteId?: unknown }>).detail?.inviteId;
       if (typeof inviteId !== "string") return;
       setSyncFocusInvite(inviteId);
+      setVaultSettingsOpen(false);
       setSyncOpen(true);
       refreshSync();
     };
@@ -298,6 +304,10 @@ export function App() {
   const [mcpOpen, setMcpOpen] = useState(false);
   const [updatesOpen, setUpdatesOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
+  /** "This vault: …"; already open when the rail opened this vault to show its settings. */
+  const [vaultSettingsOpen, setVaultSettingsOpen] = useState(() => vaultSettingsRequested(startupVaultPath));
+  useEffect(() => clearVaultSettingsRequest(), []);
+  const [syncInvites, setSyncInvites] = useState(0);
   useEffect(() => {
     try {
       if (sessionStorage.getItem("gumply:open-account") === "1") sessionStorage.removeItem("gumply:open-account");
@@ -436,6 +446,16 @@ export function App() {
   const [updates, setUpdates] = useDesktopUpdates(desktop);
   // C3 (dev flag): first-device setup and Settings → Devices.
   const [sync, setSync, refreshSync] = useDesktopSync(desktop || (workerTransportEnabled() && Boolean(syncBridge())));
+  const deviceRemoved = useDeviceRemoved(desktop);
+  const openSync = () => {
+    setVaultSettingsOpen(false);
+    setSyncOpen(true);
+    refreshSync();
+  };
+  const openVaultSettings = () => {
+    setVaultSettingsOpen(true);
+    refreshSync();
+  };
   useEffect(() => {
     if (!desktop) return;
     const bridge = syncBridge();
@@ -2931,12 +2951,13 @@ export function App() {
     else navigate(null);
   }, [pages, navigate]);
 
+  /** The vault's synced name, or its folder's. */
+  const vaultFolder = vaultName(vaultPath ?? startupVaultPath ?? "");
+  const syncVaultName = sync?.vaultName ?? vaultFolder;
   const showingPage = selectedId !== null && page !== null && page.id === selectedId;
   // D43 + plan/sync §13.3 U6: copies (orphans too), attachment copies and backups for the sidebar count.
-  const conflictCount = useMemo(
-    () => pages.filter((item) => item.conflictOf !== undefined).length + otherConflicts,
-    [pages, otherConflicts],
-  );
+  const pageCopies = useMemo(() => pages.filter((item) => item.conflictOf !== undefined).length, [pages]);
+  const conflictCount = pageCopies + otherConflicts;
   const selectedMeta = useMemo(() => (selectedId ? (pages.find((item) => item.id === selectedId) ?? null) : null), [pages, selectedId]);
 
   useEffect(() => {
@@ -3210,10 +3231,7 @@ export function App() {
           {...(updates ? { onOpenUpdates: () => setUpdatesOpen(true) } : {})}
           {...(sync
             ? {
-                onOpenSync: () => {
-                  setSyncOpen(true);
-                  refreshSync();
-                },
+                onOpenSync: openSync,
               }
             : {})}
           startupPage={{
@@ -3238,9 +3256,9 @@ export function App() {
       <div
         className={`layout${!graphOpen && showingPage && rightPanel ? " layout-with-panel" : ""}`}
       >
-        {vaultRailVisible ? <VaultRail onClose={() => setVaultRailOpen(false)} /> : null}
+        {vaultRailVisible ? <VaultRail onClose={() => setVaultRailOpen(false)} {...(sync ? { onSettings: openVaultSettings } : {})} /> : null}
         <Sidebar
-          footer={<><UpdateNotice state={updates} hidden={hiddenUpdate} onHide={setHiddenUpdate} /><SyncStatus onOpen={() => { setSyncOpen(true); refreshSync(); }} /></>}
+          footer={<><UpdateNotice state={updates} hidden={hiddenUpdate} onHide={setHiddenUpdate} />{desktop ? <SyncStatus name={syncVaultName} onOpen={openVaultSettings} /> : <SyncStatus onOpen={openSync} />}{desktop && sync ? <SyncAccountButton state={sync} deviceRemoved={deviceRemoved} invites={syncInvites} onOpen={openSync} /> : null}</>}
           onCreateBoard={closingSidebar((parentId: PageId | null) => setGalleryParent({ parentId }))}
           onCreateBase={(parentId) => void handleCreateBase(parentId)}
           onToggleRows={(baseId, shown) => void handleToggleRows(baseId, shown)}
@@ -3912,6 +3930,9 @@ export function App() {
           state={sync}
           onChange={setSync}
           focusInviteId={syncFocusInvite}
+          onInvites={setSyncInvites}
+          deviceRemoved={deviceRemoved}
+          withVault={!desktop}
           onClose={() => { setSyncOpen(false); setSyncFocusInvite(null); }}
           // The browser engine has no link commands: there the button could only wait forever.
           {...(desktop
@@ -3926,11 +3947,28 @@ export function App() {
         />
       ) : null}
 
+      {vaultSettingsOpen && sync && desktop ? (
+        <VaultSettings
+          state={sync}
+          name={syncVaultName}
+          folder={vaultFolder}
+          path={vaultPath ?? ""}
+          conflicts={pageCopies}
+          onConflicts={() => {
+            setVaultSettingsOpen(false);
+            navigateConflicts();
+          }}
+          onOpenAccount={openSync}
+          onRenamed={refreshSync}
+          onClose={() => setVaultSettingsOpen(false)}
+        />
+      ) : null}
+
       {deviceLinkMode ? <DeviceLinkDialog mode={deviceLinkMode} request={openLinkRequest(linkRequest, Date.now())} onClose={() => setDeviceLinkMode(null)} /> : null}
       {accountOpen && workerTransportEnabled() ? <BrowserAccountDialog open={accountOpen} onClose={() => setAccountOpen(false)} /> : null}
-      <SyncBrake />
+      <SyncBrake name={syncVaultName} />
       <SyncHeldBack />
-      <SyncToasts />
+      <SyncToasts onInvites={setSyncInvites} />
 
       {shortcutsOpen ? <ShortcutsDialog onClose={() => setShortcutsOpen(false)} /> : null}
 

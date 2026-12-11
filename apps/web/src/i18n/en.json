@@ -1222,10 +1222,11 @@
       "devices": {
         "title": "Devices",
         "add": "Add a device…",
-        "thisDevice": "This device",
-        "revoke": "Revoke",
-        "revoking": "Revoking…",
-        "empty": "No devices."
+        "thisDevice": "this device",
+        "revoke": "Remove",
+        "revoking": "Removing…",
+        "empty": "No devices.",
+        "added": "added {{date}}"
       },
       "vault": {
         "title": "This vault",
@@ -1261,14 +1262,17 @@
         "rowNoCount": "Created on {{device}}, {{date}}",
         "showFiles": "Show files",
         "hideFiles": "Hide files",
-        "progress": "Uploading {{done}} of {{total}} files"
+        "progress": "Uploading {{done}} of {{total}} files",
+        "none": "You have no synced vaults yet.",
+        "linkSummary": "{{same}} the same, {{download}} will download, {{upload}} will upload, {{differ}} differ (kept as copies)"
       },
       "brake": {
-        "title": "Gumply Sync wants to change {{count}} pages",
+        "title_one": "Gumply Sync wants to change {{count}} page in {{name}}",
+        "title_other": "Gumply Sync wants to change {{count}} pages in {{name}}",
         "review": "Review",
         "continue": "Continue",
         "stop": "Stop",
-        "paused": "Gumply Sync is paused for this vault.",
+        "paused": "Gumply Sync is paused for {{name}}.",
         "resume": "Resume",
         "action": {
           "replace": "Replace",
@@ -1282,8 +1286,8 @@
         "off": "Sync off",
         "syncing": "Syncing…",
         "offline": "Offline",
-        "paused": "Sync paused",
-        "attention": "Needs attention",
+        "paused": "Paused",
+        "attention": "Needs a look",
         "syncedAt": "Synced at {{time}}",
         "synced": "Synced",
         "signInAgain": "Sign in again to sync",
@@ -1291,11 +1295,13 @@
         "notConnected": "Not connected to the shared vault",
         "folderReplaced": "This isn't the folder that was synced",
         "deviceRemoved": "This device was removed from your account. Link it again to keep syncing.",
-        "syncedWhileOpen": "Synced while this tab is open"
+        "syncedWhileOpen": "Synced while this tab is open",
+        "notSyncing": "Not syncing"
       },
       "tooLarge": {
-        "line": "{{count}} files are too large to sync (over 100 MB)",
-        "show": "Show in folder"
+        "show": "Show in folder",
+        "line_one": "{{count}} file is too large to sync (over 100 MB)",
+        "line_other": "{{count}} files are too large to sync (over 100 MB)"
       },
       "folderReplaced": "The folder that was synced is gone, and another one is in its place. Nothing has been uploaded or changed. If you want to sync this folder, choose “Link again”: you'll see what will change first. If you still have the old folder, put it back to go on syncing.",
       "removed": {
@@ -1323,10 +1329,8 @@
         "notSynced": "Not synced: you can only read this vault ({{count}})"
       },
       "share": {
-        "title": "Share this vault",
-        "email": "Their email",
-        "emailPlaceholder": "name@example.com",
-        "lookup": "Find account",
+        "email": "Email",
+        "lookup": "Invite…",
         "readWords": "Read these words to them; they must match what they see.",
         "qrAlt": "Member code QR",
         "theyMatch": "The words match what they read out",
@@ -1335,10 +1339,9 @@
         "roleRead": "Can read",
         "roleOwner": "Owner",
         "send": "Send invite",
-        "invites": "Invitations",
+        "invites": "Invitations to vaults",
         "noInvites": "No invitations.",
         "unknownInviter": "Another account",
-        "open": "Open",
         "compare": "Do these words match what {{who}} sees?",
         "wordsMatch": "The words match",
         "accept": "Accept",
@@ -1354,13 +1357,12 @@
         "folderNotWritable": "Gumply can't write to that folder. Choose a different one.",
         "folderNeeded": "Choose a folder for the shared vault first.",
         "decline": "Decline",
-        "members": "Members",
-        "pending": "invited",
-        "remove": "Remove",
+        "pending": "Invited",
+        "remove": "Remove…",
         "removeConfirm": "Remove {{who}} from this vault?",
         "removeConfirmR1": "Remove {{who}} from this vault? They can no longer get anything from the server. Full protection for new changes comes with the next app update.",
-        "revoke": "Revoke",
-        "leave": "Leave this vault",
+        "revoke": "Cancel",
+        "leave": "Leave this vault…",
         "leaveConfirm": "Leave this shared vault? Your files on this computer stay as they are.",
         "notFound": "No account with that email can sync here.",
         "badEmail": "Enter a valid email address.",
@@ -1373,12 +1375,54 @@
         "someone": "Someone",
         "inviteGone": "That invitation is no longer available.",
         "alreadyMember": "That account is already a member.",
-        "unavailable": "Sharing isn't available yet."
+        "unavailable": "Sharing isn't available yet.",
+        "invitesYou": "{{who}} invites you",
+        "invitesYouUnknown": "You are invited to a vault",
+        "invitesNew": "Opens as a new vault. Yours don't change.",
+        "review": "Review…",
+        "you": "(you)"
       },
       "notes": {
         "cameBack": "{{path}} was changed on {{device}}, so it came back",
         "open": "Open",
-        "recent": "Recent sync notes"
+        "recent": "Recent changes"
+      },
+      "accountScope": "These settings apply to all your vaults.",
+      "avatar": {
+        "signInAgain": "Sign in again",
+        "deviceRemoved": "This device was removed",
+        "invites_one": "{{count}} invitation",
+        "invites_other": "{{count}} invitations"
+      },
+      "vaultSettings": {
+        "title": "This vault: {{name}}",
+        "scope": "Changes here affect only {{name}}.",
+        "tabSync": "Sync",
+        "tabPeople": "People",
+        "name": "Name",
+        "nameHint": "The same on all your devices and for everyone in this vault. The folder keeps its own name.",
+        "nameReadOnly": "You can only read this vault, so you can't rename it.",
+        "rename": "Rename",
+        "folder": "Folder",
+        "show": "Show",
+        "hide": "Hide",
+        "needsLook": "Needs a look",
+        "compare": "Compare",
+        "stop": "Stop syncing this vault…",
+        "stopTitle": "Stop syncing {{name}}?",
+        "stopText": "{{name}} stops syncing on this computer. Your files stay here. Other devices and people are not affected.",
+        "stopConfirm": "Stop syncing",
+        "onlyHere": "{{name}} is only on this computer.",
+        "onlyHereText": "Turn sync on to get it on your other devices and share it. It is encrypted before it leaves this computer.",
+        "connect": "Connect this folder to a vault you already sync…",
+        "signInToSync": "Sign in to sync this vault",
+        "signInAgain": "Sign in again…",
+        "finishSetup": "Finish setting up sync",
+        "openAccount": "Open Account…",
+        "peopleScope": "People here see everything in {{name}} and nothing in your other vaults.",
+        "peopleNotSynced": "Turn on sync for {{name}} to share it with people.",
+        "twoVersions_one": "{{count}} page has two versions",
+        "twoVersions_other": "{{count}} pages have two versions"
       }
     },
     "appearance": "Appearance",
@@ -1484,7 +1528,8 @@
       "missing": "That folder doesn't exist anymore.",
       "sharedBy": "Shared by {{who}}",
       "shared": "Shared vault",
-      "sharedFolderTitle": "Choose where to keep the shared vault",
+      "synced": "Synced vault",
+      "sharedFolderTitle": "Choose where to keep the new vault",
       "sharedFolderButton": "Choose folder",
       "openFailed": "Couldn't open “{{vault}}”: {{reason}}",
       "reasonPermission": "Gumply isn't allowed to read that folder.",
@@ -2658,7 +2703,8 @@
       "badCommand": "That action is not available.",
       "unavailable": "Vault switching is not available.",
       "failed": "Couldn't switch vaults."
-    }
+    },
+    "settings": "Vault settings…"
   },
   "browserAccount": {
     "title": "Gumply account",

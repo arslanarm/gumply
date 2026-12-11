@@ -8,7 +8,7 @@
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
@@ -184,9 +184,24 @@ async function openSync(window: Page): Promise<void> {
   await expect(window.getByTestId('sync-dialog')).toBeVisible();
 }
 
+/** Vault settings for the open vault; Account, if it is open, is closed first. */
+async function openVault(window: Page): Promise<void> {
+  if (await window.getByTestId('vault-settings').isVisible().catch(() => false)) return;
+  if (await window.getByTestId('sync-dialog').isVisible().catch(() => false)) await window.locator('.sync-dialog .icon-button').click();
+  await window.getByTestId('sync-status').click();
+  await expect(window.getByTestId('vault-settings')).toBeVisible();
+}
+
+/** Vault settings → People. */
+async function openPeople(window: Page): Promise<void> {
+  await openVault(window);
+  await window.getByTestId('vault-settings-tab-people').click();
+  await expect(window.getByTestId('sync-share')).toBeVisible();
+}
+
 async function closeSync(window: Page): Promise<void> {
   await window.locator('.sync-dialog .icon-button').click();
-  await expect(window.getByTestId('sync-dialog')).toHaveCount(0);
+  await expect(window.locator('.sync-dialog')).toHaveCount(0);
 }
 
 async function setupFirstDevice(window: Page): Promise<void> {
@@ -203,7 +218,7 @@ async function setupFirstDevice(window: Page): Promise<void> {
   await window.getByTestId('sync-confirm').click();
   await expect(window.getByTestId('sync-recovery')).toHaveCount(0);
   // Ready, not stuck on "Set up this device".
-  await expect(window.getByTestId('sync-share')).toBeVisible({ timeout: 30_000 });
+  await expect(window.getByTestId('sync-add-device')).toBeVisible({ timeout: 30_000 });
   await expect(window.getByTestId('sync-sign-out')).toBeVisible();
   await expect(window.getByTestId('sync-setup')).toHaveCount(0);
 }
@@ -217,6 +232,7 @@ async function resetVault(window: Page): Promise<void> {
 }
 
 async function turnOn(window: Page): Promise<void> {
+  await openVault(window);
   await window.getByTestId('sync-vault-start').click();
   await window.getByTestId('sync-vault-new').click();
   await expect(window.getByTestId('sync-vault-progress')).toHaveCount(0, { timeout: 30_000 });
@@ -296,12 +312,13 @@ test('U-E2E-2: setup, share by email, same words, accept into a new vault, edit 
   await setupFirstDevice(a.window);
   await resetVault(a.window);
   rmSync(join(a.vault, '.gumply'), { recursive: true, force: true });
-  await turnOn(a.window);
   const aDevice = await deviceName(a.window);
+  await turnOn(a.window);
   // A has one real page before sharing, so B's link has something to download.
   const pageA = await createPage(a.window, 'From A');
   await expect.poll(() => titles(a.window), { timeout: 30_000 }).toContain('From A');
 
+  await openPeople(a.window);
   // Negative: B has not set up yet, so the email does not resolve.
   await a.window.getByTestId('sync-share-email').fill(BOB_EMAIL);
   await a.window.getByTestId('sync-share-lookup').click();
@@ -371,14 +388,15 @@ test('U-E2E-2: setup, share by email, same words, accept into a new vault, edit 
   // seeding ran at all, also when the shared pages arrived before it.
   expect(existsSync(join(sharedFolder, '.gumply', 'demo-seeded.json'))).toBe(false);
   // Bound and live, not waiting for another step.
-  await openSync(b.window);
+  await openVault(b.window);
   await expect(b.window.getByTestId('sync-opening-shared')).toHaveCount(0);
+  await openPeople(b.window);
   await expect(b.window.getByTestId('sync-members')).toContainText(ADA_EMAIL, { timeout: 30_000 });
   await closeSync(b.window);
 
   // Refresh A's member cache (names for History) after B accepted.
   await closeSync(a.window);
-  await openSync(a.window);
+  await openPeople(a.window);
   await closeSync(a.window);
 
   // The new vault opens on its only page, as a live session; rounds leave a live page alone
@@ -413,6 +431,18 @@ test('U-E2E-2: setup, share by email, same words, accept into a new vault, edit 
   expect(JSON.stringify(filesUnder(a.vault))).not.toContain('nobody else may read this');
   expect(JSON.stringify(privateBefore)).toContain('nobody else may read this');
   expect(server!.vaultCount()).toBe(serverVaults);
+
+  // "Vault settings…" on B's own vault, which isn't open: it opens first, then shows its settings (#m9tgvbeg).
+  await b.window.locator('[data-testid="vault-rail-item"][aria-selected="false"]').first().click({ button: 'right' });
+  await b.window.getByTestId('vault-rail-settings').click();
+  await expect(b.window.getByTestId('vault-settings').getByRole('heading', { level: 2 })).toHaveText(`This vault: ${basename(b.vault)}`, { timeout: 60_000 });
+  await expect(b.window.getByTestId('sync-vault-start')).toBeVisible();
+  expect(await titles(b.window)).toEqual(['My diary']);
+  await closeSync(b.window);
+  // Once: the next start of the window shows nothing.
+  await b.window.reload();
+  await expect(b.window.getByTestId('sync-status')).toContainText('Sync off', { timeout: 30_000 });
+  await expect(b.window.getByTestId('vault-settings')).toHaveCount(0);
 });
 
 test('a reader who becomes an editor is asked before their files are uploaded (#v6nns3e8)', async () => {
@@ -474,8 +504,8 @@ test('a reader who becomes an editor is asked before their files are uploaded (#
   await expect(prompt).toHaveCount(0);
   expect(await titles(a.window)).not.toContain('My diary');
 
-  // They can still change their mind in the Sync dialog.
-  await openSync(b.window);
+  // They can still change their mind in Vault settings.
+  await openVault(b.window);
   await b.window.getByTestId('sync-kept-here-review').click();
   await b.window.getByTestId('sync-held-back-upload').click();
   await expect.poll(() => titles(a.window), { timeout: 120_000 }).toContain('My diary');

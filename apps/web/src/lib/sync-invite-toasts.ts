@@ -32,9 +32,3 @@ export function announceNewInvites(invites: readonly InviteFact[], storage: Anno
   }
   return fresh;
 }
-
-/** Nit a: a vault "off" event clears the sharing surface's vault id. */
-export function vaultIdAfter(event: { kind?: string; state?: unknown } | null | undefined, current: string | undefined): string | undefined {
-  if (event?.kind === "vault" && event.state === "off") return undefined;
-  return current;
-}

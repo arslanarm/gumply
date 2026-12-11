@@ -1,8 +1,7 @@
 /**
- * Settings → Sync (C3, dev flag until phase 4): sign in, first-device setup,
- * the one-time recovery words with a QR code and two-word confirmation, and
- * Settings → Devices (list + revoke). The desktop controller exposes this over
- * `/api/desktop/sync`; the browser build answers 404 and the dialog is hidden.
+ * Account (plan/sync-ux): everything that affects you on all your devices and vaults. Sign-in,
+ * first-device setup with the one-time recovery words, invitations to you, and your devices. What
+ * affects only the open vault is in VaultSettings; the browser app still shows both in this dialog.
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import QRCode from "qrcode";
@@ -10,30 +9,37 @@ import {
   isAccountSyncState,
   syncBridge,
   syncCommand,
-  type HeldBack,
   type SyncDevice,
-  type SyncVaultState,
+  type SyncMember,
   type SyncRecovery,
   type SyncSetupResult,
   type SyncState,
-  type SyncEvent,
 } from "../lib/sync-bridge.js";
 import { useLanguage, useT } from "../i18n/index.js";
 import { isLinuxRuntime, syncErrorKey } from "../lib/sync-vault-flow.js";
-import { FOLDER_REPLACED, SHARED_NOT_CONNECTED, statusLabel, syncDialogActions } from "../lib/sync-status-flow.js";
+import { syncDialogActions } from "../lib/sync-status-flow.js";
 import { syncKeychainGuideUrl } from "../lib/user-guide.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
-import { SyncVaultSetup } from "./SyncVaultSetup.js";
-import { SyncShare } from "./SyncShare.js";
-import { HeldBackPrompt } from "./SyncHeldBack.js";
+import { SyncAvatar } from "./SyncAccountButton.js";
+import { SyncInvites } from "./SyncInvites.js";
+import { SyncVaultPane } from "./SyncVaultPane.js";
+import { useOpenVault } from "../lib/use-open-vault.js";
 import { useEscape } from "../lib/use-escape.js";
 
 /** null in the browser and in non-dev desktop runs (no bridge). */
 export function useDesktopSync(desktop: boolean): [SyncState | null, (state: SyncState) => void, () => void] {
-  const [state, setState] = useState<SyncState | null>(null);
+  const [state, replace] = useState<SyncState | null>(null);
+  // Account events carry neither of these: the email stays with its account, the name with the open folder.
+  const setState = useCallback((next: SyncState) => {
+    replace((before) => {
+      const email = next.accountId && before?.accountId === next.accountId ? before.email : undefined;
+      return { ...(email ? { email } : {}), ...(before?.vaultName ? { vaultName: before.vaultName } : {}), ...next };
+    });
+  }, []);
+  // The whole answer, so a name or an email that is gone goes away.
   const refresh = useCallback(() => {
-    syncCommand<SyncState>("sync.state").then(setState, () => undefined);
+    syncCommand<SyncState>("sync.state").then(replace, () => undefined);
   }, []);
   useEffect(() => {
     if (!desktop) return;
@@ -42,11 +48,23 @@ export function useDesktopSync(desktop: boolean): [SyncState | null, (state: Syn
     let live = true;
     const off = bridge.onState((next) => {
       // Link/vault/invite events share the channel; only account state is ours.
-      if (live && isAccountSyncState(next)) setState(next);
+      if (!live) return;
+      if (isAccountSyncState(next)) setState(next);
+      if (next.kind !== "vault") return;
+      // Turned off: the vault's id and name no longer count.
+      if (next.state === "off") refresh();
+      else if (next.vaultName !== undefined) {
+        const { vaultName } = next;
+        replace((before) => {
+          if (!before) return before;
+          const { vaultName: _old, ...rest } = before;
+          return vaultName === null ? rest : { ...rest, vaultName };
+        });
+      }
     });
     syncCommand<SyncState>("sync.state").then(
       (next) => {
-        if (live) setState(next);
+        if (live) replace(next);
       },
       () => undefined,
     );
@@ -54,8 +72,23 @@ export function useDesktopSync(desktop: boolean): [SyncState | null, (state: Syn
       live = false;
       off();
     };
-  }, [desktop]);
+  }, [desktop, setState, refresh]);
+  // The sign-in has no email in it; the open vault's member list does, and the desktop remembers it.
+  const asked = useRef<string | null>(null);
+  const { phase, accountId, vaultId, email } = state ?? {};
+  useEffect(() => {
+    if (phase !== "ready" || !accountId || !vaultId || email || asked.current === vaultId) return;
+    asked.current = vaultId;
+    void syncCommand<SyncMember[] | null>("sync.members.list", { vaultId }).then((members) => {
+      if (Array.isArray(members) && members.some((member) => member.accountId === accountId && member.email)) refresh();
+    }, () => undefined);
+  }, [phase, accountId, vaultId, email, refresh]);
   return [state, setState, refresh];
+}
+
+/** The browser app has one dialog for both, so its vault half goes here (its own layout is a later step). */
+function BrowserVault({ state, onClose }: { state: SyncState; onClose: () => void }) {
+  return <SyncVaultPane state={state} open={useOpenVault(state)} onTurnedOff={onClose} />;
 }
 
 export function SyncDialog({
@@ -64,6 +97,9 @@ export function SyncDialog({
   onClose,
   onAddDevice,
   focusInviteId,
+  onInvites,
+  deviceRemoved = false,
+  withVault = false,
 }: {
   state: SyncState;
   onChange: (state: SyncState) => void;
@@ -72,6 +108,10 @@ export function SyncDialog({
   focusInviteId?: string | null;
   /** C5: opens the shared DeviceLinkDialog for the new-device flow. */
   onAddDevice?: () => void;
+  onInvites?: (count: number) => void;
+  deviceRemoved?: boolean;
+  /** The browser app: show the open vault here too. */
+  withVault?: boolean;
 }) {
   const modalRef = useRef<HTMLDivElement | null>(null);
   useModal(modalRef);
@@ -80,23 +120,12 @@ export function SyncDialog({
   const id = useId();
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState(false);
-  const [focusVaultId, setFocusVaultId] = useState<string | null>(null);
-  /** #tcue7arx: the open vault is a newly accepted shared one that isn't linked yet. */
-  const [openingShared, setOpeningShared] = useState(false);
-  /** The open folder was made for a shared vault, but is no longer the one that was recorded. */
-  const [notConnected, setNotConnected] = useState(false);
-  const [vault, setVault] = useState<SyncVaultState | null>(null);
-  /** #v6nns3e8: kept when an event between two rounds says nothing about it. */
-  const [heldBack, setHeldBack] = useState<HeldBack | null>(null);
-  const [reviewHeld, setReviewHeld] = useState(false);
   const [error, setError] = useState<{ code?: string; text: string } | null>(null);
   const [recovery, setRecovery] = useState<SyncRecovery | null>(null);
   const [qr, setQr] = useState<string | null>(null);
   const [confirmWords, setConfirmWords] = useState<string[]>(["", ""]);
   const [devices, setDevices] = useState<SyncDevice[] | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
-  const boundVaultId = vault?.state === "off" ? undefined : vault?.vaultId ?? state.vaultId;
-  const noAccess = vault?.state === "removed" || vault?.state === "left";
   const actions = syncDialogActions(state.phase);
 
   useEffect(() => {
@@ -111,64 +140,6 @@ export function SyncDialog({
       () => setDevices(null),
     );
   }, []);
-
-  useEffect(() => {
-    // The current binding may already be removed/read-only before this dialog
-    // opens; sync.state carries it, then live vault events keep it fresh.
-    void syncCommand<{ vaultId?: unknown; state?: unknown; role?: unknown; error?: unknown; notSynced?: unknown; heldBack?: HeldBack; openingShared?: unknown; sharedNotConnected?: unknown }>("sync.state").then((current) => {
-      setOpeningShared(current?.openingShared === true);
-      setNotConnected(current?.sharedNotConnected === true);
-      if (!current || typeof current.vaultId !== "string" || typeof current.state !== "string") return;
-      setHeldBack(current.heldBack ?? null);
-      setVault({
-        kind: "vault",
-        vaultId: current.vaultId,
-        state: current.state as SyncVaultState["state"],
-        ...(current.error === FOLDER_REPLACED ? { error: FOLDER_REPLACED } : {}),
-        ...(current.role === "owner" || current.role === "edit" || current.role === "read" ? { role: current.role } : {}),
-        ...(Array.isArray(current.notSynced) ? { notSynced: current.notSynced.filter((path): path is string => typeof path === "string") } : {}),
-      });
-    }, () => undefined);
-    const bridge = syncBridge();
-    if (!bridge) return;
-    return bridge.onState((next) => {
-      if (next && typeof next === "object" && (next as { kind?: string }).kind === "vault") {
-        const event = next as SyncVaultState;
-        if (event.error === SHARED_NOT_CONNECTED) {
-          setNotConnected(true);
-          setOpeningShared(false);
-          setVault(null);
-          return;
-        }
-        setVault(event);
-        if (event.state === "idle") {
-          setHeldBack(event.heldBack ?? null);
-          setOpeningShared(false);
-          setNotConnected(false);
-          // Linked again: back from the preview to the linked view.
-          setFocusVaultId((focused) => (focused === event.vaultId ? null : focused));
-        }
-      }
-    });
-  }, []);
-
-  const resumeShared = async () => {
-    setBusy(true);
-    try {
-      await syncCommand("sync.shared.resume");
-      setOpeningShared(false);
-    } catch {
-      // The vault's error event keeps the section and its button.
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const turnOff = async () => {
-    await syncCommand("sync.vault.turnOff").catch(() => undefined);
-    setVault(null);
-    onClose();
-  };
 
   useEffect(() => {
     if (state.phase === "ready") loadDevices();
@@ -272,7 +243,6 @@ export function SyncDialog({
   const second = recovery?.confirmIndices[1] ?? 2;
 
   return (
-    <>
     <div
       className="modal-backdrop"
       onMouseDown={(event) => {
@@ -281,7 +251,7 @@ export function SyncDialog({
     >
       <div className="modal mcp-dialog sync-dialog" role="dialog" ref={modalRef} aria-modal="true" aria-labelledby={`${id}-title`} data-testid="sync-dialog">
         <div className="mcp-dialog-head">
-          <h2 id={`${id}-title`}>{t("settings.sync.title")}</h2>
+          <h2 id={`${id}-title`}>{t(withVault ? "settings.sync.title" : "settings.sync.account")}</h2>
           <button type="button" className="icon-button" aria-label={t("common.close")} onClick={onClose} ref={closeRef}>
             <Icon name="x" size={16} />
           </button>
@@ -317,10 +287,31 @@ export function SyncDialog({
         ) : null}
 
         {state.phase !== "signed-out" ? (
-          <p className="mcp-note" data-testid="sync-account">
-            {t("settings.sync.account")}: {state.accountId}
-            {state.deviceName ? ` · ${state.deviceName}` : ""}
-          </p>
+          <section className="mcp-section">
+            <div className="sync-identity">
+              <SyncAvatar state={state} />
+              <span data-testid="sync-account">
+                {state.email ?? t("settings.sync.account")}
+                {state.deviceName ? <span className="sync-identity-device"> · {state.deviceName}</span> : null}
+              </span>
+              {actions.signOut ? (
+                <button
+                  type="button"
+                  className="button-secondary"
+                  data-testid="sync-sign-out"
+                  disabled={busy}
+                  onClick={() => void run(() => syncCommand<SyncState>("sync.signOut"))}
+                >
+                  {t("settings.sync.signOut")}
+                </button>
+              ) : null}
+            </div>
+            <p className="mcp-note">{t("settings.sync.accountScope")}</p>
+          </section>
+        ) : null}
+
+        {deviceRemoved && state.phase === "ready" ? (
+          <p className="mcp-note" role="status" data-testid="sync-device-removed">{t("settings.sync.status.deviceRemoved")}</p>
         ) : null}
 
         {actions.setUp ? (
@@ -431,127 +422,49 @@ export function SyncDialog({
           </section>
         ) : null}
 
-        {boundVaultId && !openingShared ? (
-          <section className="mcp-section" data-testid="sync-vault-linked">
-            <p className="mcp-note" data-testid="sync-vault-state">{statusLabel({ ...vault, state: vault?.state ?? "pending", phase: state.phase }, t)}</p>
-            {/* The removed banner below has its own Turn off. */}
-            {noAccess && state.phase === "ready" ? null : (
-              <button type="button" className="button-secondary" data-testid="sync-vault-turn-off" onClick={() => void turnOff()}>
-                {t("settings.sync.removed.turnOff")}
-              </button>
-            )}
-          </section>
-        ) : null}
+        {withVault ? <BrowserVault state={state} onClose={onClose} /> : null}
 
         {state.phase === "ready" ? (
           <>
-            {vault && noAccess ? (
-              <section className="mcp-section" data-testid="sync-removed">
-                <p className="mcp-note">{t("settings.sync.removed.banner")}</p>
-                <div className="sync-share-actions">
-                  <button type="button" className="button-secondary" data-testid="sync-removed-turn-off" onClick={() => void turnOff()}>
-                    {t("settings.sync.removed.turnOff")}
-                  </button>
-                  <button type="button" className="button-secondary" data-testid="sync-removed-link-again" onClick={() => { if (vault.vaultId) setFocusVaultId(vault.vaultId); }}>
-                    {t("settings.sync.removed.linkAgain")}
-                  </button>
-                </div>
-              </section>
-            ) : null}
-            {vault?.error === FOLDER_REPLACED && !focusVaultId ? (
-              <section className="mcp-section" data-testid="sync-folder-replaced">
-                <p className="mcp-note">{t("settings.sync.folderReplaced")}</p>
-                <button type="button" className="button-primary" data-testid="sync-folder-link-again" onClick={() => { if (vault.vaultId) setFocusVaultId(vault.vaultId); }}>
-                  {t("settings.sync.removed.linkAgain")}
-                </button>
-              </section>
-            ) : null}
-            {vault?.role === "read" ? (
-              <section className="mcp-section" data-testid="sync-read-only">
-                <p className="mcp-note">{t("settings.sync.readOnly.badge")}</p>
-                {vault.notSynced?.length ? (
-                  <div data-testid="sync-not-synced">
-                    <p className="mcp-note">{t("settings.sync.readOnly.notSynced", { count: vault.notSynced.length })}</p>
-                    <ul>{vault.notSynced.map((path) => <li key={path}>{path}</li>)}</ul>
-                  </div>
-                ) : null}
-              </section>
-            ) : null}
-            {heldBack && vault?.role !== "read" && !noAccess ? (
-              <section className="mcp-section" data-testid="sync-kept-here">
-                <p className="mcp-note">{t("settings.sync.heldBack.kept", { count: heldBack.files.length })}</p>
-                <button type="button" className="button-secondary" data-testid="sync-kept-here-review" onClick={() => setReviewHeld(true)}>
-                  {t("settings.sync.heldBack.review")}
-                </button>
-              </section>
-            ) : null}
-            {openingShared ? (
-              <section className="mcp-section" data-testid="sync-opening-shared">
-                <p className="mcp-note">{t(vault?.state === "error" ? "settings.sync.share.openingFailed" : "settings.sync.share.opening")}</p>
-                {vault?.state === "error" ? (
-                  <button type="button" className="button-primary" data-testid="sync-opening-retry" disabled={busy} onClick={() => void resumeShared()}>
-                    {t("settings.sync.retry")}
-                  </button>
-                ) : null}
-              </section>
-            ) : (
-              <>
-                {notConnected ? <p className="mcp-note" data-testid="sync-shared-not-connected">{t("settings.sync.share.notConnected")}</p> : null}
-                {/* Also after access is lost: the folder stays bound until Turn off, so Upload or another vault
-                    would be refused. Link again (focusVaultId) opens the preview here. */}
-                <SyncVaultSetup focusVaultId={focusVaultId} linked={Boolean(boundVaultId) && !focusVaultId} />
-              </>
-            )}
-            <SyncShare vaultId={state.vaultId} accountId={state.accountId} focusInviteId={focusInviteId} />
-            <section className="mcp-section">
-              <div className="sync-devices-head">
-                <h3>{t("settings.sync.devices.title")}</h3>
-                {onAddDevice ? (
-                  <button type="button" className="button-secondary" data-testid="sync-add-device" onClick={onAddDevice}>
-                    {t("settings.sync.devices.add")}
-                  </button>
-                ) : null}
-              </div>
+            {withVault ? null : <SyncInvites focusInviteId={focusInviteId} onInvites={onInvites} />}
+            <section className="mcp-section sync-rows">
+              <h3>{t("settings.sync.devices.title")}</h3>
               {devices === null ? <p className="mcp-note">{t("settings.sync.devices.empty")}</p> : null}
-              {devices?.map((device) => (
-                <div key={device.id} className="sync-device-row" data-testid={`sync-device-${device.id}`}>
-                  <span>
-                    {device.name}
-                    {device.current ? <span className="sync-device-tag"> · {t("settings.sync.devices.thisDevice")}</span> : null}
-                  </span>
-                  {device.current ? null : (
-                    <button
-                      type="button"
-                      className="button-secondary"
-                      data-testid={`sync-revoke-${device.id}`}
-                      disabled={revoking !== null}
-                      onClick={() => void revoke(device.id)}
-                    >
-                      {revoking === device.id ? t("settings.sync.devices.revoking") : t("settings.sync.devices.revoke")}
-                    </button>
-                  )}
-                </div>
-              ))}
+              {[...(devices ?? [])].sort((a, b) => Number(b.current) - Number(a.current)).map((device) => {
+                const added = new Date(device.createdAt);
+                return (
+                  <div key={device.id} className="sync-row" data-testid={`sync-device-${device.id}`}>
+                    <span>
+                      {device.name}
+                      <span className="sync-row-note">
+                        {device.current
+                          ? t("settings.sync.devices.thisDevice")
+                          : Number.isNaN(added.getTime()) ? "" : t("settings.sync.devices.added", { date: added.toLocaleDateString(language, { day: "numeric", month: "long" }) })}
+                      </span>
+                    </span>
+                    {device.current ? null : (
+                      <button
+                        type="button"
+                        className="button-secondary"
+                        data-testid={`sync-revoke-${device.id}`}
+                        disabled={revoking !== null}
+                        onClick={() => void revoke(device.id)}
+                      >
+                        {revoking === device.id ? t("settings.sync.devices.revoking") : t("settings.sync.devices.revoke")}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              {onAddDevice ? (
+                <button type="button" className="button-secondary sync-rows-end" data-testid="sync-add-device" onClick={onAddDevice}>
+                  {t("settings.sync.devices.add")}
+                </button>
+              ) : null}
             </section>
           </>
         ) : null}
-
-        {actions.signOut ? (
-          <section className="mcp-section">
-            <button
-              type="button"
-              className="button-secondary"
-              data-testid="sync-sign-out"
-              disabled={busy}
-              onClick={() => void run(() => syncCommand<SyncState>("sync.signOut"))}
-            >
-              {t("settings.sync.signOut")}
-            </button>
-          </section>
-        ) : null}
       </div>
     </div>
-    {reviewHeld && heldBack ? <HeldBackPrompt heldBack={heldBack} onDone={() => setReviewHeld(false)} /> : null}
-    </>
   );
 }

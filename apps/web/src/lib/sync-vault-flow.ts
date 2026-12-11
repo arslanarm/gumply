@@ -41,6 +41,14 @@ export function vaultRow(vault: VaultFact, t: Translate, locale?: string): strin
     : t("settings.sync.vault.row", { device, date, files: vault.fileCount });
 }
 
+/** The engine counts in English; say the same counts in the app's language. */
+export function linkSummary(summary: string, t: Translate): string {
+  const counts = /(\d+) the same, (\d+) will download, (\d+) will upload, (\d+) differ/.exec(summary);
+  if (!counts) return summary;
+  const [, same, download, upload, differ] = counts;
+  return t("settings.sync.vault.linkSummary", { same: same!, download: download!, upload: upload!, differ: differ! });
+}
+
 export function createVaultFlow(send: (command: string, args?: Record<string, unknown>) => Promise<unknown>, root: string) {
   let preview: VaultPreview | null = null;
   let confirmed = false;

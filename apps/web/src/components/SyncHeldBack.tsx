@@ -31,7 +31,7 @@ export function HeldBackPrompt({ heldBack, onDone }: { heldBack: HeldBack; onDon
       setBusy(false);
     }
   };
-  // Over the Sync dialog, Escape is for this one only.
+  // Over Vault settings, Escape is for this one only.
   useEscape(() => void answer(false), { capture: true, stopPropagation: true });
 
   const uploads = heldBack.files.filter((file) => file.action === "upload").length;

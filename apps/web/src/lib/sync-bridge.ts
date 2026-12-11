@@ -41,6 +41,8 @@ export interface SyncState {
   kind?: "link";
   phase: SyncPhase | LinkPhase;
   accountId?: string;
+  /** The account's own email, once the desktop has seen it in a vault's member list. */
+  email?: string;
   /** The open vault's binding, when there is one (U8 sharing). */
   vaultId?: string;
   /** The open synced vault's name, also offline; none until it has one. Vault events carry a new one. */

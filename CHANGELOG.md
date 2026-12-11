@@ -4,8 +4,16 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 ## Unreleased
 
+**New**
+- **Your account and each vault now have their own settings.** The Sync dialog mixed the two, so it was hard to tell what affects only the open vault. The bottom of the sidebar now has two lines:
+  - **The vault's line** starts with its name and says whether it syncs. It opens the settings of this vault only: sync, the folder, its name and the people in it. You can also right-click a vault in the vault rail and choose **Vault settings…**.
+  - **Your avatar** opens Account: sign-in, your devices and invitations from other people. It has a mark when you need to sign in again, when this device was removed, or when an invitation is waiting.
+- **Rename a synced vault on the desktop**, in its settings. Stopping sync now asks first.
+
 **Fixed**
-- **When you're allowed to edit a shared vault you could only read, Gumply asks before it uploads your files.** Files you had added or changed until then used to be uploaded without a question, and everyone in the vault could see them. Now you choose: upload them, or keep them on this computer. You can still upload them later in the Sync dialog.
+- **Live editing: tags and other properties changed in another app are now taken into the open page.** They used to go to a conflict copy. Other devices get them when the live session ends.
+- **Live editing: a page can no longer stay read-only after you come back to it.** It happened when another device still had the page open, or when both opened it at the same moment.
+- **When you're allowed to edit a shared vault you could only read, Gumply asks before it uploads your files.** Files you had added or changed until then used to be uploaded without a question, and everyone in the vault could see them. Now you choose: upload them, or keep them on this computer. You can still upload them later in the vault's settings.
 - Adding many files to a vault you can only read no longer opens the review of many changes, which also held up other people's changes.
 
 ## 1.1.0-rc.8: vaults listed by name, safer sharing and fewer conflict copies (2026-12-11)
@@ -30,8 +38,6 @@ The eighth test version of Gumply 1.1.
 - **A synced change to a page that's open in live editing is no longer lost.** If another device changed, renamed or deleted the page during the session, that change now arrives when the session ends.
 - **A device that joined an existing vault now merges edits to a page changed on both sides.** It used to make a conflict copy until it had synced that page once.
 - Live editing: opening another page right after leaving one no longer leaves the other device in the old session.
-- **Live editing: tags and other properties changed in another app are now taken into the open page.** They used to go to a conflict copy. Other devices get them when the live session ends.
-- **Live editing: a page can no longer stay read-only after you come back to it.** It happened when another device still had the page open, or when both opened it at the same moment.
 
 **Updating**
 - Test versions are offered only to test-version installs. Your notes and settings don't change.

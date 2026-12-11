@@ -1908,7 +1908,7 @@ describe("H2: read-only members", () => {
       expect(await readFile(join(b.root, "Other.md"), "utf8")).toBe("other\n");
       // The brake's usual question after Upload: each page counts once.
       await answer(true);
-      expect((await editor.run()).pending!.items).toHaveLength(12);
+      expect((await editor.run()).pending).toMatchObject({ items: { length: 12 } });
     });
   });
 

@@ -30,6 +30,10 @@ export type SyncCommandName =
   | "sync.vault.turnOn"
   | "sync.vault.previewLink"
   | "sync.vault.confirmLink"
+  | "sync.vault.place"
+  | "sync.vault.choosePlace"
+  | "sync.vault.download"
+  | "sync.vault.openLocal"
   | "sync.share.lookup"
   | "sync.share.invite"
   | "sync.invites.list"
@@ -108,7 +112,7 @@ export function syncCommandFailureLog(command: string, error: unknown): string {
 
 export function validateSyncCommand(name: unknown, args: unknown): { command: SyncCommandName; args: SyncCommandArgs } {
   if (typeof name !== "string") throw bad("command name must be a string");
-  const SHARING: readonly string[] = ["sync.share.lookup", "sync.share.invite", "sync.invites.accept", "sync.invites.decline", "sync.shared.folder", "sync.shared.choose", "sync.members.list", "sync.members.revoke", "sync.members.setRole", "sync.members.remove", "sync.members.leave"];
+  const SHARING: readonly string[] = ["sync.share.lookup", "sync.share.invite", "sync.invites.accept", "sync.invites.decline", "sync.shared.folder", "sync.shared.choose", "sync.members.list", "sync.members.revoke", "sync.members.setRole", "sync.members.remove", "sync.members.leave", "sync.vault.place", "sync.vault.choosePlace", "sync.vault.download", "sync.vault.openLocal"];
   const LIVE: readonly string[] = ["sync.live.open", "sync.live.update", "sync.live.awareness", "sync.live.close", "sync.live.end"];
   if (name !== "link.typeCode" && name !== "sync.confirmWords" && name !== "sync.revokeDevice" && name !== "sync.vault.detect" && name !== "sync.vault.turnOn" && name !== "sync.vault.previewLink" && name !== "sync.vault.confirmLink" && name !== "sync.vault.rename" && name !== "sync.heldBack.answer" && !SHARING.includes(name) && !LIVE.includes(name) && !NO_ARGS.has(name as SyncCommandName)) {
     throw bad(`unknown command ${name}`);
@@ -213,6 +217,10 @@ export function validateSyncCommand(name: unknown, args: unknown): { command: Sy
       "sync.members.setRole": ["vaultId", "accountId", "role"],
       "sync.members.remove": ["vaultId", "accountId"],
       "sync.members.leave": ["vaultId"],
+      "sync.vault.place": ["vaultId"],
+      "sync.vault.choosePlace": ["vaultId"],
+      "sync.vault.download": ["vaultId"],
+      "sync.vault.openLocal": ["vaultId"],
     };
     const keys = allowed[command]!;
     if (Object.keys(record as object).some((key) => !keys.includes(key))) throw bad(`${command} takes ${keys.join(", ")}`);

@@ -159,6 +159,14 @@ async function openSync(window: Page): Promise<void> {
   await expect(window.getByTestId("sync-dialog")).toBeVisible();
 }
 
+/** Vault settings for the open vault; Account, if it is open, is closed first. */
+async function openVault(window: Page): Promise<void> {
+  if (await window.getByTestId("vault-settings").isVisible().catch(() => false)) return;
+  if (await window.getByTestId("sync-dialog").isVisible().catch(() => false)) await window.locator(".sync-dialog .icon-button").click();
+  await window.getByTestId("sync-status").click();
+  await expect(window.getByTestId("vault-settings")).toBeVisible();
+}
+
 async function setupFirstDevice(window: Page): Promise<void> {
   await window.getByTestId("sync-setup").click();
   await expect(window.getByTestId("sync-recovery")).toBeVisible();
@@ -183,12 +191,14 @@ async function resetVault(window: Page): Promise<void> {
 }
 
 async function turnOn(window: Page): Promise<void> {
+  await openVault(window);
   await window.getByTestId("sync-vault-start").click();
   await window.getByTestId("sync-vault-new").click();
   await expect(window.getByTestId("sync-vault-progress")).toHaveCount(0, { timeout: 30_000 });
 }
 
 async function linkFolder(window: Page): Promise<void> {
+  await openVault(window);
   await window.getByTestId("sync-vault-start").click();
   await window.getByTestId("sync-vault-link").click();
   const row = window.getByTestId(/^sync-vault-[0-9a-f-]{36}$/).first();
@@ -231,7 +241,7 @@ async function titles(window: Page, path: string): Promise<string[]> {
 
 async function dismissDialogs(window: Page): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (await window.getByTestId("sync-dialog").isVisible().catch(() => false)) {
+    if (await window.locator(".sync-dialog").first().isVisible().catch(() => false)) {
       await window.locator(".sync-dialog .icon-button").first().click({ force: true }).catch(() => undefined);
     }
     if (await window.getByTestId("device-link-dialog").isVisible().catch(() => false)) {

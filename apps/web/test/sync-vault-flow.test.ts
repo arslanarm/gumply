@@ -1,5 +1,6 @@
+import { linkSummaryText } from "@gumply/sync-engine/link-plan";
 import { describe, expect, it } from "vitest";
-import { canChoose, createVaultFlow, syncErrorKey, vaultRow, waitForVault } from "../src/lib/sync-vault-flow.js";
+import { canChoose, createVaultFlow, linkSummary, syncErrorKey, vaultRow, waitForVault } from "../src/lib/sync-vault-flow.js";
 
 describe("U-1: detection gates turning on", () => {
   it("block has no way forward, warn needs the not-synced tick", () => {
@@ -84,5 +85,14 @@ describe("U8 nit b: wait for the accepted vault", () => {
     const vault = await waitForVault(async () => { calls += 1; return []; }, "v", { timeoutMs: 0, sleep: async () => undefined });
     expect(vault).toBeNull();
     expect(calls).toBe(1);
+  });
+});
+
+describe("the link preview's counts", () => {
+  it("are said in the app's language, whatever the engine writes", () => {
+    const t = (key: string, args?: Record<string, string | number>) => `${key} ${JSON.stringify(args)}`;
+    expect(linkSummary(linkSummaryText({ same: 12, download: 3, upload: 2, differ: 1 }), t))
+      .toBe('settings.sync.vault.linkSummary {"same":"12","download":"3","upload":"2","differ":"1"}');
+    expect(linkSummary("something else", t)).toBe("something else");
   });
 });

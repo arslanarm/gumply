@@ -4,7 +4,7 @@ import { syncBridge, syncCommand, type SyncEvent } from "../lib/sync-bridge.js";
 import { createBrakeFlow, groupBrake, type BrakeItem } from "../lib/sync-brake-flow.js";
 import { useT } from "../i18n/index.js";
 
-export function SyncBrake() {
+export function SyncBrake({ name }: { /** The open vault's name. */ name: string }) {
   const t = useT();
   const [items, setItems] = useState<BrakeItem[] | null>(null);
   const [paused, setPaused] = useState(false);
@@ -31,7 +31,7 @@ export function SyncBrake() {
   if (paused) {
     return (
       <div className="sync-paused-banner" data-testid="sync-paused">
-        <span>{t("settings.sync.brake.paused")}</span>
+        <span>{t("settings.sync.brake.paused", { name })}</span>
         <button type="button" className="button-primary" data-testid="sync-resume" onClick={() => void flow.current.resume().then(() => setPaused(false))}>
           {t("settings.sync.brake.resume")}
         </button>
@@ -47,10 +47,10 @@ export function SyncBrake() {
   return (
     <div className="modal-backdrop" data-testid="sync-brake">
       <div className="modal mcp-dialog" role="dialog" aria-modal="true">
-        <h2>{t("settings.sync.brake.title", { count: items.length })}</h2>
+        <h2>{t("settings.sync.brake.title", { count: items.length, name })}</h2>
         <ul>
           {moves.map((group) => {
-            const key = group.device ?? "this device";
+            const key = group.device ?? t("settings.sync.brake.thisDevice");
             return (
               <li key={`move-${key}`} data-testid="sync-brake-move">
                 <button type="button" onClick={() => setOpenGroups((current) => {
