@@ -661,3 +661,36 @@ test("L-E3b: with nobody typing after a conflict copy, the file goes back to the
   expect(copies).toHaveLength(1);
   expect(readFileSync(join(a.vault, copies[0]!), "utf8")).toBe(outside);
 });
+
+test("#aa4fgpva: a tag added in Gumply during a session reaches both devices, with no copy", async () => {
+  test.setTimeout(420_000);
+  const { a, b, file } = await openLivePage("Prop");
+  const other = join(b.vault, "Prop 0.md");
+  if (await a.window.getByTestId("property-value-tags").count() === 0) {
+    await a.window.getByTestId("property-add").click();
+    await a.window.getByTestId("property-add-input").fill("tags");
+    await a.window.getByTestId("property-add-input").press("Enter");
+  }
+  const tags = a.window.getByTestId("property-value-tags").locator("input");
+  await tags.fill("new");
+  await tags.press("Enter");
+  const tagged = /^tags:(\n\s*- new| \[new\])$/m;
+  await expect.poll(() => readFileSync(file, "utf8"), { timeout: 30_000 }).toMatch(tagged);
+  await typeInto(a.window, " edited");
+  for (const path of [file, other]) await expect.poll(() => readFileSync(path, "utf8"), { timeout: 30_000 }).toContain("Second line. edited");
+  await expect(a.window.getByTestId("live-with")).toBeVisible();
+
+  // A leaves and ends the session; B read A's commit while it still held the page.
+  await openPage(a.window, "Prop 1");
+  await expect(b.window.getByTestId("live-with")).toHaveCount(0, { timeout: 60_000 });
+  await expect.poll(() => readFileSync(other, "utf8"), { timeout: 60_000 }).toMatch(tagged);
+  await expect(b.window.getByTestId("property-value-tags")).toContainText("new", { timeout: 30_000 });
+
+  // B's next rounds don't put its older page back.
+  writeFileSync(join(b.vault, "Poke.md"), "poke\n");
+  await expect.poll(() => existsSync(join(a.vault, "Poke.md")), { timeout: 60_000 }).toBe(true);
+  await expect.poll(() => readFileSync(file, "utf8") === readFileSync(other, "utf8"), { timeout: 60_000 }).toBe(true);
+  expect(readFileSync(file, "utf8")).toMatch(tagged);
+  expect(readFileSync(file, "utf8")).toContain("Second line. edited");
+  expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
+});
