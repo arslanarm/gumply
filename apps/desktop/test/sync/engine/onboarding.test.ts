@@ -96,7 +96,7 @@ describe("E10b: first device and linking", () => {
       bindingId: binding.bindingId,
       remote: remote(),
       store: b.store,
-      vaultId: binding.vaultId,
+      vaultId: "22222222-2222-4222-8222-222222222222",
       accountId,
       vaultKey: generateVaultKeyBytes(),
       keysByEpoch: new Map(),
