@@ -496,3 +496,54 @@ describe("Autosave on the way out (#3t6v62cb)", () => {
     expect(save).toHaveBeenLastCalledWith("See [[Hub renamed]]. typed");
   });
 });
+
+describe("Autosave held while a live page waits for its room (#4qkzg8zp)", () => {
+  it("quiet doesn't write while held; release writes the newest text after the usual delay", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn(async (_value: string) => undefined);
+    const autosave = new Autosave({ save, delay: 100 });
+    autosave.hold();
+    autosave.schedule("typed while waiting");
+    autosave.schedule("typed while waiting, more");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(save).not.toHaveBeenCalled();
+    expect(autosave.isDirty()).toBe(true);
+    autosave.release();
+    await vi.advanceTimersByTimeAsync(99);
+    expect(save).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(save.mock.calls).toEqual([["typed while waiting, more"]]);
+    // Released for good: the next edit saves as usual.
+    autosave.schedule("after");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(save).toHaveBeenLastCalledWith("after");
+  });
+
+  it("leaving, Cmd+S or quitting still write what is held", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn(async (_value: string) => undefined);
+    const autosave = new Autosave({ save, delay: 100, exitSave: () => Promise.resolve() });
+    autosave.hold();
+    autosave.schedule("one");
+    await autosave.flush();
+    expect(save).toHaveBeenLastCalledWith("one");
+    autosave.schedule("two");
+    expect(autosave.flushOnExit()).toBe(true);
+    autosave.schedule("three");
+    autosave.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save).toHaveBeenLastCalledWith("three");
+  });
+
+  it("release with nothing held, or twice, writes nothing", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn(async (_value: string) => undefined);
+    const autosave = new Autosave({ save, delay: 100 });
+    autosave.release();
+    autosave.hold();
+    autosave.release();
+    autosave.release();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(save).not.toHaveBeenCalled();
+  });
+});

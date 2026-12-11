@@ -967,6 +967,7 @@ export function Editor({
         path: `${page.id}.md`,
         kind: page.kind ?? "page",
         enabled: !readOnly,
+        onWaiting: (waiting) => { if (waiting) autosave.hold(); else autosave.release(); },
         onOutsideAccounted: (version, fileText) => {
           if (versionRef.current && version <= versionRef.current) return;
           versionRef.current = version;

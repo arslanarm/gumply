@@ -2,6 +2,12 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## Unreleased
+
+**Fixed**
+- **Live editing: a page opened with no connection can be edited at once.** It used to stay read-only, even after the connection came back. Now it's a normal page that saves and syncs as usual, and goes live the next time you open it.
+- **Live editing: what you type right after opening a live page is kept.** Keys pressed while the page was joining the other devices went nowhere. Now the page can be typed in at once, and what you type is added to the shared page when it arrives. If it can't be added, the page stays a normal page with your text.
+
 ## 1.1.0-rc.9: separate account and vault settings, safer renames and sharing (2026-12-11)
 
 The ninth test version of Gumply 1.1.

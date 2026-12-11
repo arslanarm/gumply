@@ -17,14 +17,20 @@ class FakeSocket implements DeviceSocket {
   rejectJoin = false;
   seedRole = true;
   updates: string[] = [];
+  /** #4qkzg8zp: the connection is up; a send while it's down goes nowhere. */
+  up = true;
+  /** The server never answers a join (a lost reply, or a server that hangs). */
+  silent = false;
   private binary = new Set<(data: Uint8Array) => void>();
   sendBinary(data: Uint8Array): boolean {
+    if (!this.up) return false;
     const message = decodeLiveMessage(data);
     this.sent.push(message.type);
     this.headers.push(message.header);
     if (message.type === LIVE_JOIN) {
       const { id, fileId } = message.header as { id?: string; fileId?: string };
       queueMicrotask(() => {
+        if (this.silent) return;
         if (this.rejectJoin) {
           const error = encodeLiveMessage(LIVE_ERROR, { status: 403, error: "bad_live_frame", type: LIVE_JOIN, id });
           for (const listener of this.binary) listener(error);
@@ -47,7 +53,7 @@ class FakeSocket implements DeviceSocket {
   emitOpen(reconnected: boolean): void { for (const l of this.opens) l(reconnected); }
   onStop(): () => void { return () => undefined; }
   onClose(): () => void { return () => undefined; }
-  isOpen(): boolean { return true; }
+  isOpen(): boolean { return this.up; }
   drop(): void {}
   stop(): void {}
 }
@@ -677,5 +683,146 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     bridge.outsideWrite("Note.md", new Uint8Array([9]));
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(events.some((event) => event.event === "diverged")).toBe(false);
+  });
+});
+describe("#4qkzg8zp: a page opened with no connection, or one the room never answers", () => {
+  const bridgeOn = (socket: FakeSocket, extra: Partial<Parameters<typeof createLiveBridge>[0]> = {}) => {
+    const events: LiveBridgeEvent[] = [];
+    const opened: string[] = [];
+    const deleted: string[] = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "A" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: (event) => events.push(event),
+      onPageOpen: (path) => opened.push(path),
+      docFor: (fileId) => ({
+        load: async () => ({ state: new Uint8Array([0, 0]), sessionId: "earlier" }),
+        write: async () => undefined,
+        delete: async () => { deleted.push(fileId); },
+      }),
+      ...extra,
+    });
+    return { bridge, events, opened, deleted };
+  };
+
+  it("with no connection, open is refused at once: no join, no round, and the page syncs as usual", async () => {
+    const socket = new FakeSocket();
+    socket.up = false;
+    const prepare = vi.fn(async () => undefined);
+    const { bridge, opened } = bridgeOn(socket, { prepare });
+    await expect(bridge.open({ path: "Note.md", fileId: "f-off", readOnly: false })).rejects.toMatchObject({ code: "offline" });
+    expect(socket.sent).toEqual([]);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(opened).toEqual([]);
+  });
+
+  it("a join that can't be sent ends the open, and keeps what an earlier visit left unsent", async () => {
+    const socket = new FakeSocket();
+    // Up when asked, gone by the time the join goes out (during the round before it).
+    const { bridge, opened, deleted } = bridgeOn(socket, { prepare: async () => { socket.up = false; } });
+    await expect(bridge.open({ path: "Note.md", fileId: "f-lost", readOnly: false })).rejects.toMatchObject({ code: "offline" });
+    expect(opened).toEqual([]);
+    expect(deleted).toEqual([]);
+  });
+
+  it("the connection going before the room answers ends the open; a reconnect then joins nothing", async () => {
+    const socket = new FakeSocket();
+    socket.silent = true;
+    const { bridge, opened, events } = bridgeOn(socket);
+    const open = bridge.open({ path: "Note.md", fileId: "f-down", readOnly: false });
+    await vi.waitFor(() => expect(socket.sent).toContain(LIVE_JOIN));
+    socket.up = false;
+    socket.emitDown();
+    await expect(open).rejects.toMatchObject({ code: "offline" });
+    // The room's answer comes after all: nothing of that open is left to take it.
+    socket.deliver(encodeLiveMessage(LIVE_JOINED, { vault: "v", fileId: "f-down", sessionId: "s1", seed: true, baseIndex: 0, updates: [], snapshot: null }));
+    socket.up = true;
+    socket.silent = false;
+    const joins = socket.sent.filter((type) => type === LIVE_JOIN).length;
+    socket.emitOpen(true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(socket.sent.filter((type) => type === LIVE_JOIN).length).toBe(joins);
+    expect(opened).toEqual([]);
+    expect(events).toEqual([]);
+  });
+
+  it("closing a page whose open still waits ends that open; a late joined changes nothing", async () => {
+    const socket = new FakeSocket();
+    socket.silent = true;
+    const { bridge, opened, events, deleted } = bridgeOn(socket);
+    const open = bridge.open({ path: "Note.md", fileId: "f-wait", readOnly: false });
+    await vi.waitFor(() => expect(socket.sent).toContain(LIVE_JOIN));
+    bridge.close("Note.md");
+    await expect(open).rejects.toMatchObject({ code: "stopped" });
+    socket.deliver(encodeLiveMessage(LIVE_JOINED, { vault: "v", fileId: "f-wait", sessionId: "s1", seed: true, baseIndex: 0, updates: [], snapshot: null }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(events).toEqual([]);
+    expect(opened).toEqual([]);
+    expect(deleted).toEqual([]);
+  });
+
+  it("opening the page again ends an open of it still waiting", async () => {
+    const socket = new FakeSocket();
+    socket.silent = true;
+    const { bridge } = bridgeOn(socket);
+    const first = bridge.open({ path: "Note.md", fileId: "f-again", readOnly: false });
+    await vi.waitFor(() => expect(socket.sent).toContain(LIVE_JOIN));
+    socket.silent = false;
+    const second = bridge.open({ path: "Note.md", fileId: "f-again", readOnly: false });
+    await expect(first).rejects.toMatchObject({ code: "stopped" });
+    await expect(second).resolves.toMatchObject({ sessionId: "s1" });
+  });
+
+  it("a page closed during the round before its join sends no join", async () => {
+    const socket = new FakeSocket();
+    let roundDone = (): void => undefined;
+    const { bridge } = bridgeOn(socket, { prepare: () => new Promise<void>((resolve) => { roundDone = resolve; }) });
+    const open = bridge.open({ path: "Note.md", fileId: "f-round", readOnly: false });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    bridge.close("Note.md");
+    roundDone();
+    await expect(open).rejects.toMatchObject({ code: "stopped" });
+    expect(socket.sent).not.toContain(LIVE_JOIN);
+  });
+
+  it("a drop once the room has answered doesn't end the open: the reconnect joins the room again", async () => {
+    const socket = new FakeSocket();
+    socket.seedRole = false;
+    const doc = new Y.Doc();
+    doc.getText("t").insert(0, "room");
+    const frame = await encryptLiveFrame({
+      frameKey: key, epoch: 1, sender: { account: "acct-b", device: "dev-b" }, counter: 0, vaultId: "v", fileId: "f-mid", sessionId: "s1",
+      kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("B", Y.encodeStateAsUpdate(doc)),
+    });
+    socket.updates = [b64(frame)];
+    let compared = (): void => undefined;
+    const comparing = new Promise<void>((resolve) => { compared = resolve; });
+    let answer = (): void => undefined;
+    const { bridge } = bridgeOn(socket, {
+      docFor: () => ({ load: async () => null, write: async () => undefined, delete: async () => undefined }),
+      // The room's answer is being taken in (the file is compared) when the connection goes.
+      mapBeforeReset: () => new Promise((resolve) => { compared(); answer = () => resolve("mapped"); }),
+    });
+    const open = bridge.open({ path: "Note.md", fileId: "f-mid", readOnly: false });
+    await comparing;
+    socket.emitDown();
+    answer();
+    await expect(open).resolves.toMatchObject({ sessionId: "s1", role: "bind" });
+    socket.emitOpen(true);
+    expect(socket.sent.filter((type) => type === LIVE_JOIN)).toHaveLength(2);
+  });
+
+  it("closing another page leaves a waiting open alone", async () => {
+    const socket = new FakeSocket();
+    socket.silent = true;
+    const { bridge } = bridgeOn(socket);
+    const open = bridge.open({ path: "Note.md", fileId: "f-other", readOnly: false });
+    await vi.waitFor(() => expect(socket.sent).toContain(LIVE_JOIN));
+    bridge.close("Other.md");
+    socket.deliver(encodeLiveMessage(LIVE_JOINED, { vault: "v", fileId: "f-other", sessionId: "s1", seed: true, baseIndex: 0, updates: [], snapshot: null }));
+    await expect(open).resolves.toMatchObject({ sessionId: "s1", role: "seed" });
   });
 });

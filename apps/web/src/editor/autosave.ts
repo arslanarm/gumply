@@ -70,6 +70,8 @@ export class Autosave {
   private refused = false;
   /** The document is gone (deleted): nothing more is sent or reported for it. */
   private retired = false;
+  /** #4qkzg8zp: quiet doesn't write while held; an explicit flush (leaving, Cmd+S, quit) still does. */
+  private held = false;
 
   constructor(options: AutosaveOptions) {
     this.saveValue = options.save;
@@ -117,10 +119,26 @@ export class Autosave {
     // Typing hides a stale "Saved" label, but a write already in flight keeps
     // its "Saving…" state, and an unresolved error stays visible until retry.
     if (!this.writing && this.status !== "error") this.setStatus("idle");
+    if (this.held) return;
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.flush();
     }, this.delay);
+  }
+
+  /**
+   * #4qkzg8zp: a live page waits for its room, which compares the file as it was opened. Typing goes
+   * on and is kept here; `release` writes it after the usual quiet. Nothing is lost while held:
+   * leaving, Cmd+S and quitting still write at once.
+   */
+  hold(): void {
+    this.held = true;
+    this.clearTimer();
+  }
+
+  release(): void {
+    this.held = false;
+    if (this.pending !== null) this.schedule(this.pending);
   }
 
   /** Write immediately (page switch, Cmd+S, unmount). Safe to call anytime. */

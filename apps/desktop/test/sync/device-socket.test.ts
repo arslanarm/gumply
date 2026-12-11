@@ -70,6 +70,39 @@ describe("device socket", () => {
     }
   });
 
+  it("a held-down socket stays down until let go, then connects at once (#4qkzg8zp test seam)", async () => {
+    const { wss, port, close } = await server();
+    let connections = 0;
+    wss.on("connection", () => { connections += 1; });
+    const socket = startDeviceSocket({
+      baseUrl: () => `http://127.0.0.1:${port}`,
+      getAccessToken: async () => "token",
+      getDeviceSession: async () => "session",
+      onText: () => undefined,
+      log: () => undefined,
+      retryMs: 10,
+    });
+    const opened = () => new Promise<void>((resolve) => { const off = socket.onOpen(() => { off(); resolve(); }); });
+    try {
+      await opened();
+      const down = new Promise<void>((resolve) => { const off = socket.onDown(() => { off(); resolve(); }); });
+      socket.holdDown!(true);
+      await down;
+      // Many retry periods: none of them connects.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(socket.isOpen()).toBe(false);
+      expect(connections).toBe(1);
+      const again = opened();
+      socket.holdDown!(false);
+      await again;
+      expect(socket.isOpen()).toBe(true);
+      expect(connections).toBe(2);
+    } finally {
+      socket.stop();
+      await close();
+    }
+  });
+
   it("reports a 4401 close and reconnects with backoff", async () => {
     const { wss, port, close } = await server();
     const closes: number[] = [];

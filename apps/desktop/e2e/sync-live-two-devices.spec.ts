@@ -265,8 +265,8 @@ async function openPage(window: Page, title: string): Promise<void> {
 }
 
 /**
- * Opens a page that goes live, and waits until its live start is over. The editor is locked while
- * the room's state is fetched; a click then doesn't focus it, and the typing after it goes nowhere.
+ * Opens a page that goes live, and waits until its live start is over: the page is in the room, so
+ * what is typed next reaches the other device at once.
  */
 async function openLive(window: Page, title: string): Promise<void> {
   await window.evaluate((id) => {
@@ -938,5 +938,107 @@ test("#aa4fgpva: a tag added in Gumply during a session reaches both devices, wi
   await expect.poll(() => readFileSync(file, "utf8") === readFileSync(other, "utf8"), { timeout: 60_000 }).toBe(true);
   expect(readFileSync(file, "utf8")).toMatch(tagged);
   expect(readFileSync(file, "utf8")).toContain("Second line. edited");
+  expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
+});
+
+const holdSocket = (app: ElectronApplication, on: boolean) => app.evaluate((_electron, value) => {
+  const hold = (globalThis as { __gumplyHoldLiveSocket?: (on: boolean) => void }).__gumplyHoldLiveSocket;
+  if (typeof hold !== "function") throw new Error("__gumplyHoldLiveSocket is missing");
+  hold(value);
+}, on);
+
+/** Every live state the window's pages report, from now on. */
+async function recordLiveStates(window: Page): Promise<() => Promise<Array<{ pageId: string; active: boolean }>>> {
+  await window.evaluate(() => {
+    const seen = window as unknown as { __liveStates: Array<{ pageId: string; active: boolean }> };
+    seen.__liveStates = [];
+    window.addEventListener("gumply:live-page-state", (event) => {
+      const detail = (event as CustomEvent<{ pageId: string; active: boolean }>).detail;
+      seen.__liveStates.push({ pageId: detail.pageId, active: detail.active });
+    });
+  });
+  return () => window.evaluate(() => (window as unknown as { __liveStates: Array<{ pageId: string; active: boolean }> }).__liveStates);
+}
+
+test("#4qkzg8zp: a page opened with no connection can be edited at once, syncs as usual, and goes live when opened again", async () => {
+  test.setTimeout(420_000);
+  const { a, b, file } = await syncedPages("Offline");
+  const editor = (window: Page) => window.getByTestId("editor").locator(".ProseMirror");
+  const states = await recordLiveStates(a.window);
+  await holdSocket(a.app, true);
+  const opened = Date.now();
+  await openPage(a.window, "Offline 0");
+  await typeInto(a.window, " offline");
+  await expect(editor(a.window)).toContainText("Second line. offline");
+  // Within a moment, not after the 15 s a hang would take; and it says why it isn't live.
+  await expect(a.window.getByTestId("live-unavailable")).toBeVisible({ timeout: 5_000 });
+  expect(Date.now() - opened).toBeLessThan(12_000);
+  // Saved, and synced as a normal page: B, which hasn't opened it, gets it.
+  await expect.poll(() => readFileSync(file, "utf8"), { timeout: 30_000 }).toContain("Second line. offline");
+  await expect.poll(() => readFileSync(join(b.vault, "Offline 0.md"), "utf8"), { timeout: 60_000 }).toContain("Second line. offline");
+
+  // The connection is back: the page stays a normal one until it is opened again.
+  await holdSocket(a.app, false);
+  await typeInto(a.window, " still");
+  await expect.poll(() => readFileSync(join(b.vault, "Offline 0.md"), "utf8"), { timeout: 60_000 }).toContain("Second line. offline still");
+  expect((await states()).filter((state) => state.pageId === "Offline 0" && state.active)).toEqual([]);
+
+  // Opened again, it goes live.
+  await openPage(a.window, "Offline 1");
+  await openLive(a.window, "Offline 0");
+  await openLive(b.window, "Offline 0");
+  await typeInto(b.window, " fromB");
+  await expect(editor(a.window)).toContainText("Second line. offline still fromB", { timeout: 30_000 });
+  await typeInto(a.window, " fromA");
+  await expect(editor(b.window)).toContainText("Second line. offline still fromB fromA", { timeout: 30_000 });
+  expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
+});
+
+test("#4qkzg8zp: what is typed right after opening a live page is kept", async () => {
+  test.setTimeout(420_000);
+  const { a, b } = await syncedPages("Quick");
+  const editor = (window: Page) => window.getByTestId("editor").locator(".ProseMirror");
+  await openLive(b.window, "Quick 0");
+  await typeInto(b.window, " fromB");
+  await expect(editor(b.window)).toContainText("Second line. fromB");
+  // Keys typed into the page before this open's room state was in.
+  await a.window.evaluate(() => {
+    const seen = window as unknown as { __keysBefore: number[]; __keys: number };
+    seen.__keysBefore = [];
+    seen.__keys = 0;
+    document.addEventListener("keydown", (event) => {
+      if ((event.target as Element | null)?.closest?.(".ProseMirror")) seen.__keys += 1;
+    }, true);
+    window.addEventListener("gumply:live-page-state", (event) => {
+      const detail = (event as CustomEvent<{ pageId: string; active: boolean }>).detail;
+      if (detail.pageId === "Quick 0" && detail.active) seen.__keysBefore.push(seen.__keys);
+    });
+  });
+  // Under load a join takes seconds; here it can beat the first key. Make it as slow as there.
+  await a.app.evaluate(() => { (globalThis as { __gumplyLiveJoinDelayMs?: number }).__gumplyLiveJoinDelayMs = 3_000; });
+  // A types at the end of the first line. B's " fromB" is in the room as updates after its first
+  // text: typed at the same spot, the two would land in either order.
+  let expected = "First line.";
+  for (const word of [" one", " two", " three"]) {
+    await a.window.evaluate(() => { (window as unknown as { __keys: number }).__keys = 0; });
+    // No wait for the room, nor for the page to be editable: click and type as soon as its text shows.
+    await dismissDialogs(a.window);
+    await a.window.getByText("Quick 0", { exact: false }).first().click();
+    await expect(editor(a.window)).toContainText("First line.");
+    await editor(a.window).click();
+    await a.window.keyboard.press("Control+Home");
+    await a.window.keyboard.press("End");
+    await a.window.keyboard.type(word, { delay: 10 });
+    expected += word;
+    for (const window of [a.window, b.window]) {
+      await expect(editor(window)).toContainText(expected, { timeout: 30_000 });
+      await expect(editor(window)).toContainText("Second line. fromB");
+    }
+    await openPage(a.window, "Quick 1");
+  }
+  // Every open was typed into while it waited, or this test proves nothing.
+  const before = await a.window.evaluate(() => (window as unknown as { __keysBefore: number[] }).__keysBefore);
+  expect(before.length).toBe(3);
+  expect(before.every((keys) => keys > 0), `keys typed before each room came: ${before.join(", ")}`).toBe(true);
   expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
 });
