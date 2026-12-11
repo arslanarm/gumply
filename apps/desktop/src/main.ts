@@ -64,6 +64,7 @@ import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
 import { createLiveBridge, type LiveBridge } from "./sync/live-bridge.js";
 import { manifestBaseFor } from "./sync/live-map-base.js";
+import { applyMappedFrontmatter } from "./sync/live-frontmatter.js";
 import { createLiveOutbox } from "./sync/live-outbox.js";
 import { snapshotDifferingJoiner } from "./sync/live-bind-snapshot.js";
 import { LiveDocStore } from "./sync/live-doc.js";
@@ -888,6 +889,8 @@ let syncTriggers: ReturnType<typeof startSyncTriggers> | null = null;
 let liveBridge: LiveBridge | null = null;
 let liveOutsideWatchOff: Array<() => void> = [];
 const liveOpenPaths = new Set<string>();
+const livePendingFrontmatter = new Map<string, unknown>();
+const liveInternalWrites = new Set<string>();
 let publishLive: ((event: SyncEvent) => void) | null = null;
 /** Safety switch (§15.2.7/§15.7 item 14): off in packaged builds until L-E2E passes. */
 const liveEditingEnabled = !app.isPackaged || process.env.GUMPLY_LIVE_EDITING === "1";
@@ -1066,7 +1069,7 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
   };
   liveOutsideWatchOff.push(store.onExternalActivity((changed) => {
     const rel = relative(resolve(binding.localFolder), resolve(changed));
-    if (!rel || rel.startsWith("..") || !liveOpenPaths.has(rel)) return;
+    if (!rel || rel.startsWith("..") || !liveOpenPaths.has(rel) || liveInternalWrites.has(rel)) return;
     void readFile(changed).then((bytes) => liveBridge?.outsideWrite(rel, new Uint8Array(bytes)), () => undefined);
   }));
   liveBridge = createLiveBridge({
@@ -1094,7 +1097,13 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
     // commit sees the typed text (window.__gumplyFlush waits for the pending PUTs).
     flush: flushRenderers,
     commit: async () => {
+      for (const [path, frontmatter] of livePendingFrontmatter) {
+        liveInternalWrites.add(path);
+        await applyMappedFrontmatter(join(binding.localFolder, path), { mapped: true, frontmatter }).catch(() => undefined);
+        setTimeout(() => liveInternalWrites.delete(path), 500);
+      }
       await host.run(binding);
+      livePendingFrontmatter.clear();
       return { seq: await host.appliedSeq(binding) };
     },
     // #8f59xcxa: when this device is done with a session, History gets a "Live with <devices>"
@@ -1135,7 +1144,15 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
       const result = await mainWindow.webContents.executeJavaScript(
         `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({ mode: "outside", pageId: path, base: Buffer.from(baseBytes).toString("utf8"), text, frontmatter: liveFrontmatterPrefix(Buffer.from(baseBytes).toString("utf8")) })}) : Promise.resolve({mapped:false})`,
       ).catch(() => ({ mapped: false }));
-      if (result && result.mapped === true) return null;
+      if (result && result.mapped === true) {
+        if (result.frontmatter !== undefined) {
+          livePendingFrontmatter.set(path, result.frontmatter);
+          liveInternalWrites.add(path);
+          await applyMappedFrontmatter(join(binding.localFolder, path), result as { mapped: boolean; frontmatter?: unknown }).catch(() => undefined);
+          setTimeout(() => liveInternalWrites.delete(path), 500);
+        }
+        return null;
+      }
       return snapshotDifferingJoiner({
         bindingDir: join(app.getPath("userData"), "sync", binding.bindingId),
         root: binding.localFolder,

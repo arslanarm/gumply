@@ -882,7 +882,7 @@ describe("L-E3b renderer mapping seam", () => {
     }
   });
 
-  it("an outside frontmatter-only change is unmapped until main writes it (Should 1)", async () => {
+  it("an outside frontmatter-only change maps and returns the frontmatter for main (Should 1)", async () => {
     const hub = new Hub();
     const editor = liveEditor("Alpha", hub, "Laptop A").editor;
     try {
@@ -895,7 +895,8 @@ describe("L-E3b renderer mapping seam", () => {
         text: "---\ntitle: Y\n---\n\nAlpha",
         frontmatter: "---\ntitle: X\n---\n\n",
       });
-      expect(result.mapped).toBe(false);
+      expect(result.mapped).toBe(true);
+      expect(result.frontmatter).toEqual({ title: "Y" });
       await settle();
       expect(readMarkdown(editor)).toBe("Alpha");
     } finally {

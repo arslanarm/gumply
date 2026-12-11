@@ -204,10 +204,10 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           const prefix = typeof request.frontmatter === "string" ? request.frontmatter : "";
           const current = prefix + mapOptions.serializeYDoc(doc);
           const result = mapLiveEdit(doc, request.base, current, request.text, mapOptions);
-          // A frontmatter-only change (mapped with `frontmatter`) is not written by main yet;
-          // treat it as unmapped so the file gets a copy + `diverged` rather than losing it.
-          if (result.mapped && result.frontmatter !== undefined) return { mapped: false };
-          return { mapped: result.mapped };
+          // A frontmatter-only change maps to no body edit; main writes the merged frontmatter.
+          return result.mapped && result.frontmatter !== undefined
+            ? { mapped: true, frontmatter: result.frontmatter }
+            : { mapped: result.mapped };
         }
         return { mapped: false };
       };
