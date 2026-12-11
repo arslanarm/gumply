@@ -2,6 +2,7 @@
  * L-E2: the renderer live binding over a bridge double. No socket and no key
  * in this process: only base64 Yjs/awareness bytes cross the double.
  */
+import type { Editor } from "@tiptap/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { prosemirrorToYDoc, yDocToProsemirrorJSON } from "y-prosemirror";
@@ -99,7 +100,7 @@ class Hub {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 40));
 
-function liveEditor(content: string, hub: Hub, name = "Laptop", options: { kind?: string; enabled?: boolean; announceName?: string } = {}) {
+function liveEditor(content: string, hub: Hub, name = "Laptop", options: { kind?: string; enabled?: boolean; announceName?: string; onOutsideMapped?: (version: string) => void } = {}) {
   const states: Array<{ sessionId: string | null; joined: boolean }> = [];
   const editor = makeEditor(content, [
     createLiveExtension({
@@ -110,6 +111,7 @@ function liveEditor(content: string, hub: Hub, name = "Laptop", options: { kind?
       bridge: hub.client(options.announceName ?? name),
       ...(options.announceName === undefined ? { user: { name } } : {}),
       onState: (state) => states.push(state),
+      ...(options.onOutsideMapped ? { onOutsideMapped: options.onOutsideMapped } : {}),
     }),
     ShortcutHistory,
   ]);
@@ -980,6 +982,24 @@ describe("L-E3b renderer mapping seam", () => {
       await expect(map!({ mode: "outside", pageId: "page.md", base: "Base line.", text: "Base line, outside." })).resolves.toEqual({ mapped: true });
       await settle();
       expect(readMarkdown(editor)).toBe("Base line, outside.");
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("hands on the version of exactly the outside bytes it mapped, after the edit is in, and none otherwise", async () => {
+    const hub = new Hub();
+    const seen: Array<[string, string]> = [];
+    const editor: Editor = liveEditor("Alpha\n\nBeta typed", hub, "Laptop A", { onOutsideMapped: (version) => seen.push([version, readMarkdown(editor)]) }).editor;
+    try {
+      await settle();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap!;
+      const outside = { mode: "outside", pageId: "page.md", base: "Alpha\n\nBeta" };
+      await expect(map({ ...outside, text: "Alpha outside\n\nBeta", version: "v2" })).resolves.toEqual({ mapped: true });
+      expect(seen).toEqual([["v2", "Alpha outside\n\nBeta typed"]]);
+      // It conflicts with the typing: not mapped, so the next save must still meet it.
+      await expect(map({ ...outside, text: "Alpha\n\nBeta outside", version: "v3" })).resolves.toEqual({ mapped: false });
+      expect(seen).toHaveLength(1);
     } finally {
       editor.destroy();
     }

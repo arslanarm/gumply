@@ -479,3 +479,88 @@ test("L-E3b C: an outside frontmatter change survives a live session and autosav
     return names.some((name) => readFileSync(join(a.vault, name), "utf8").includes("- new"));
   }, { timeout: 60_000 }).toBe(true);
 });
+
+/** Two devices with `<prefix> 0` open and live on both. */
+async function openLivePage(prefix: string) {
+  const a = await launch("a");
+  await signIn(a.app);
+  await openSync(a.window);
+  await setupFirstDevice(a.window);
+  await resetVault(a.window);
+  rmSync(join(a.vault, ".gumply"), { recursive: true, force: true });
+  await turnOn(a.window);
+  await a.window.locator(".sync-dialog .icon-button").click();
+  const ids = await createPages(a.window, 2, prefix);
+  await a.window.evaluate(async (id) => {
+    await fetch(`/api/pages/${encodeURIComponent(id)}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: "First line.\n\nSecond line.\n" }),
+    });
+  }, ids[0]!);
+  const b = await openSecondDevice(a, "b", "");
+  await expect.poll(() => noteByPrefix(b.vault, `${prefix} 0`)?.includes("Second line.") ?? false, { timeout: 120_000 }).toBe(true);
+  await openPage(a.window, `${prefix} 0`);
+  await a.window.waitForTimeout(1500);
+  await openPage(b.window, `${prefix} 0`);
+  await a.window.waitForTimeout(4000);
+  // Focus both editors: a late joiner learns its peers from a fresh awareness update.
+  await a.window.getByTestId("editor").locator(".ProseMirror").click();
+  await b.window.getByTestId("editor").locator(".ProseMirror").click();
+  await expect(a.window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
+  await expect(b.window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
+  return { a, b, file: join(a.vault, `${prefix} 0.md`) };
+}
+
+const conflictCopies = (vault: string) => readdirSync(vault).filter((name) => /sync conflict/i.test(name));
+
+test("L-E3b: typing on two live devices leaves no conflict copy", async () => {
+  test.setTimeout(420_000);
+  const { a, b, file } = await openLivePage("Typing");
+  // Each autosave of either device is a write its own file watcher sees.
+  for (const [window, words] of [[a.window, " one"], [b.window, " two"], [a.window, " three"]] as const) {
+    await typeInto(window, words);
+    for (const path of [file, join(b.vault, "Typing 0.md")]) {
+      await expect.poll(() => readFileSync(path, "utf8"), { timeout: 30_000 }).toContain(words);
+    }
+    await window.waitForTimeout(1000);
+  }
+  for (const device of [a, b]) {
+    expect(conflictCopies(device.vault)).toEqual([]);
+    await expect(device.window.getByTestId("live-outside")).toHaveCount(0);
+    await expect(device.window.getByTestId("conflict-keep-mine")).toHaveCount(0);
+  }
+  await openPage(a.window, "Typing 1");
+  await openPage(b.window, "Typing 1");
+  await expect.poll(() => readFileSync(file, "utf8") === readFileSync(join(b.vault, "Typing 0.md"), "utf8"), { timeout: 60_000 }).toBe(true);
+  expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
+});
+
+test("L-E3b: an outside body edit of a live page merges with the typing, with no prompt", async () => {
+  test.setTimeout(420_000);
+  const { a, b, file } = await openLivePage("Outside");
+  // An autosave first, so the outside edit starts from bytes newer than the synced version.
+  await typeInto(a.window, " saved");
+  await expect.poll(() => readFileSync(file, "utf8"), { timeout: 30_000 }).toContain(" saved");
+  writeFileSync(file, readFileSync(file, "utf8").replace("First line.", "First line, outside."));
+  await typeInto(a.window, " edited");
+
+  // Still live: the autosave goes on from the outside version.
+  await expect.poll(() => {
+    const text = readFileSync(file, "utf8");
+    return text.includes("First line, outside.") && text.includes(" saved edited");
+  }, { timeout: 30_000 }).toBe(true);
+  await expect(b.window.getByTestId("editor").locator(".ProseMirror")).toContainText("First line, outside.", { timeout: 30_000 });
+  await expect(a.window.getByTestId("live-with")).toBeVisible();
+  await expect(a.window.getByTestId("conflict-keep-mine")).toHaveCount(0);
+  await expect(a.window.getByTestId("live-outside")).toHaveCount(0);
+  expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
+
+  // One that can't be mapped (tags and text together) still keeps a copy, and says so.
+  await a.window.waitForTimeout(1000);
+  const unmappable = readFileSync(file, "utf8").replace(/tags: .*\n/, "tags:\n  - new\n").replace("First line, outside.", "Rewritten.");
+  writeFileSync(file, unmappable);
+  await expect(a.window.getByTestId("live-outside")).toBeVisible({ timeout: 30_000 });
+  const copies = conflictCopies(a.vault);
+  expect(copies).toHaveLength(1);
+  expect(readFileSync(join(a.vault, copies[0]!), "utf8")).toBe(unmappable);
+});

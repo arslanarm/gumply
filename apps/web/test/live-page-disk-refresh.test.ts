@@ -22,7 +22,7 @@ vi.mock("../src/api/client.js", async (original) => {
     }),
     getPage: async (id: string) => {
       const page = disk.pages.get(disk.redirects.get(id) ?? id);
-      if (!page) throw new actual.ApiRequestError("Page not found", 404);
+      if (!page) throw new actual.ApiRequestError(404, "Page not found");
       return page;
     },
     backlinks: async () => [],

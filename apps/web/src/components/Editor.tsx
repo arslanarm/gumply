@@ -954,6 +954,14 @@ export function Editor({
         path: `${page.id}.md`,
         kind: page.kind ?? "page",
         enabled: !readOnly,
+        onOutsideMapped: (version) => {
+          if (versionRef.current && version <= versionRef.current) return;
+          versionRef.current = version;
+          // The text now holds the outside edit. Save it from that version, which also settles a
+          // save that met the file before the edit was taken in.
+          const instance = editorRef.current;
+          if (instance) void autosave.retryWith(() => readMarkdown(instance));
+        },
       }),
       Callout,
       CalloutTitle,

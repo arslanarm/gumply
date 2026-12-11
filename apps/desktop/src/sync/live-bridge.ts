@@ -89,7 +89,7 @@ export interface LiveBridge {
   /** Leave the room (page closed). */
   close(path: string): void;
   /** L-E3b seam: report an outside edit to the session's mapper (byte event). */
-  outsideWrite(path: string, bytes: Uint8Array): void;
+  outsideWrite(path: string, bytes: Uint8Array): Promise<void>;
   /** The last editor settles: flush, one engine round, then `live.end`. */
   end(path: string): Promise<void>;
   closeAll(): void;
@@ -255,9 +255,9 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
     awareness(path, awareness) {
       sessions.get(path)?.session.awareness(decode(awareness));
     },
-    outsideWrite(path, bytes) {
+    async outsideWrite(path, bytes) {
       // L-E3b seam: main's watcher calls this when the file changes outside a live session.
-      sessions.get(path)?.session.outsideWrite(bytes);
+      await sessions.get(path)?.session.outsideWrite(bytes);
     },
     close(path) {
       const entry = sessions.get(path);

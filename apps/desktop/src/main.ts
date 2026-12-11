@@ -64,6 +64,7 @@ import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
 import { createLiveBridge, type LiveBridge } from "./sync/live-bridge.js";
 import { manifestBaseFor } from "./sync/live-map-base.js";
+import { createLiveOutside } from "./sync/live-outside.js";
 import { createLiveOutbox } from "./sync/live-outbox.js";
 import { snapshotDifferingJoiner } from "./sync/live-bind-snapshot.js";
 import { LiveDocStore } from "./sync/live-doc.js";
@@ -887,8 +888,6 @@ let syncHostHasAccount = false;
 let syncTriggers: ReturnType<typeof startSyncTriggers> | null = null;
 let liveBridge: LiveBridge | null = null;
 let liveOutsideWatchOff: Array<() => void> = [];
-const liveOpenPaths = new Set<string>();
-const liveInternalWrites = new Map<string, string>();
 let publishLive: ((event: SyncEvent) => void) | null = null;
 /** Safety switch (§15.2.7/§15.7 item 14): off in packaged builds until L-E2E passes. */
 const liveEditingEnabled = !app.isPackaged || process.env.GUMPLY_LIVE_EDITING === "1";
@@ -1030,7 +1029,6 @@ async function runSyncHostForOpenVault(): Promise<void> {
   await startLiveBridgeFor(binding, setup, host, store);
 }
 
-/** L-W1: build the live bridge for the now-open bound vault (one socket, keys from the store). */
 /** The page's current frontmatter prefix (through the closing fence), taken from the last
  * Gumply base (the manifest version), not the current file. */
 function liveFrontmatterPrefix(text: string): string {
@@ -1038,6 +1036,7 @@ function liveFrontmatterPrefix(text: string): string {
   return close < 0 ? "" : text.slice(0, close + 5);
 }
 
+/** L-W1: build the live bridge for the now-open bound vault (one socket, keys from the store). */
 async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: SyncEngineHost, store: VaultStore): Promise<void> {
   if (!liveEditingEnabled) return;
   for (const off of liveOutsideWatchOff) off();
@@ -1065,20 +1064,13 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
       ),
     );
   };
-  liveOutsideWatchOff.push(store.onExternalActivity((changed) => {
-    const rel = relative(resolve(binding.localFolder), resolve(changed));
-    if (!rel || rel.startsWith("..") || !liveOpenPaths.has(rel)) return;
-    void readFile(changed).then((bytes) => {
-      const text = Buffer.from(bytes).toString("utf8");
-      // Ignore only the exact bytes this app just wrote; a real outside write still maps.
-      if (liveInternalWrites.get(rel) === text) {
-        liveInternalWrites.delete(rel);
-        return;
-      }
-      liveInternalWrites.delete(rel);
-      liveBridge?.outsideWrite(rel, new Uint8Array(bytes));
-    }, () => undefined);
-  }));
+  const outside = createLiveOutside({
+    read: (path) => store.readWithOwnHash(path),
+    deliver: async (path, bytes) => { await liveBridge?.outsideWrite(path, bytes); },
+    log: (code) => logLine(code),
+  });
+  liveOutsideWatchOff.push(store.onFileActivity((changed) =>
+    outside.changed(relative(resolve(binding.localFolder), resolve(changed)).split(sep).join("/"))));
   liveBridge = createLiveBridge({
     socket,
     identity: { account: material.accountId, device: material.deviceId, deviceName: material.deviceName },
@@ -1120,8 +1112,8 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
       });
       if (saved) logLine("live_history_saved");
     },
-    onPageOpen: (path) => { liveOpenPaths.add(path); host.addLivePage(binding.vaultId, path); },
-    onPageClose: (path) => { liveOpenPaths.delete(path); host.removeLivePage(binding.vaultId, path); },
+    onPageOpen: (path) => { outside.open(path); host.addLivePage(binding.vaultId, path); },
+    onPageClose: (path) => { outside.close(path); host.removeLivePage(binding.vaultId, path); },
     mapBeforeReset: async ({ path, fileId, serverState, rejoin }) => {
       if (rejoin || !mainWindow) return undefined;
       const target = mainWindow.webContents;
@@ -1136,19 +1128,22 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
       return result && result.mapped === true ? "mapped" as const : "unmapped" as const;
     },
     onOutsideWrite: async ({ path, fileId, bytes }) => {
-      if (!mainWindow) return null;
       const index = await loadIndex(join(app.getPath("userData"), "sync", binding.bindingId, "index.json")).catch(() => null);
       const row = index?.rows.find((entry) => entry.fileId === fileId || entry.localPath === path || entry.path === path);
-      const baseBytes = await manifestBaseFor(join(app.getPath("userData"), "sync", binding.bindingId), row);
-      if (!baseBytes) return null;
+      const baseBytes = outside.base(path) ?? await manifestBaseFor(join(app.getPath("userData"), "sync", binding.bindingId), row);
+      const base = baseBytes && Buffer.from(baseBytes).toString("utf8");
       const text = Buffer.from(bytes).toString("utf8");
-      const result = await mainWindow.webContents.executeJavaScript(
-        `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({ mode: "outside", pageId: path, base: Buffer.from(baseBytes).toString("utf8"), text, frontmatter: liveFrontmatterPrefix(Buffer.from(baseBytes).toString("utf8")) })}) : Promise.resolve({mapped:false})`,
+      const hash = store.contentHash(bytes);
+      const version = await store.versionOfBytes(path, hash);
+      const result = base === null || !mainWindow ? { mapped: false } : await mainWindow.webContents.executeJavaScript(
+        `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({ mode: "outside", pageId: path, base, text, version, frontmatter: liveFrontmatterPrefix(base) })}) : Promise.resolve({mapped:false})`,
       ).catch(() => ({ mapped: false }));
       // A frontmatter-only outside result (mapped with `frontmatter`) falls through to the same
       // snapshot path as an unmapped one: it writes History `before-sync`, lists names with their
       // extension (no same-second overwrite) and returns the copy path so `diverged` fires.
+      logLine(`live_outside_map:${fileId}:mapped=${result?.mapped === true}:version=${version !== null}`);
       if (result && result.mapped === true && result.frontmatter === undefined) return null;
+      logLine(`live_outside_copy:${fileId}:mapped=${result?.mapped === true}:frontmatter=${result?.frontmatter !== undefined}:bytes=${bytes.length}:sha256=${hash}`);
       return snapshotDifferingJoiner({
         bindingDir: join(app.getPath("userData"), "sync", binding.bindingId),
         root: binding.localFolder,

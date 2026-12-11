@@ -77,7 +77,7 @@ export interface LiveSessionsDeps {
     | undefined
     | Promise<"mapped" | "unmapped" | undefined>;
   /** L-E3b seam: main's watcher reports an outside edit during a session (bytes to map). */
-  onOutsideWrite?: (info: { sessionId: string; bytes: Uint8Array }) => void;
+  onOutsideWrite?: (info: { sessionId: string; bytes: Uint8Array }) => Promise<void> | void;
   /** L-W2: the session's `.ydoc` (crash-safe merged state; never the outbox). */
   doc?: {
     load(): Promise<{ state: Uint8Array; sessionId: string } | null>;
@@ -120,7 +120,7 @@ export interface LiveSession {
   /** L-W2 "last close": did this device make the session's most recent edit? */
   madeLastEdit(): boolean;
   /** L-E3b: an outside edit from main's watcher, for the mapper (L-W2 leaves the seam). */
-  outsideWrite(bytes: Uint8Array): void;
+  outsideWrite(bytes: Uint8Array): Promise<void> | void;
   /** Compact the room up to `upTo` (absolute index) with a snapshot of the current state. */
   snapshot(upTo: number, state?: Uint8Array): Promise<void>;
   sessionId(): string | undefined;
@@ -572,7 +572,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     },
     outsideWrite(bytes: Uint8Array) {
       if (!session || stopped) return;
-      deps.onOutsideWrite?.({ sessionId: session, bytes });
+      return deps.onOutsideWrite?.({ sessionId: session, bytes });
     },
     async snapshot(upTo: number, state?: Uint8Array) {
       if (stopped || !session || deps.readOnly) return;
