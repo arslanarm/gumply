@@ -15,10 +15,12 @@ import type { CommitPlaintext, Manifest } from "./types.js";
 
 export const VAULT_NAME_PATH = ".gumply/vault.json";
 const MAX_NAME = 200;
+/** No clock is this wrong. A later time is taken as none, so that it can't win for good or run past the largest date. */
+const LATEST = Date.UTC(3000, 0, 1);
 
-/** One line, trimmed and bounded; null when nothing is left. */
+/** One line, trimmed and bounded, without invisible characters that reverse the text around them; null when nothing is left. */
 export function cleanVaultName(name: string): string | null {
-  const clean = [...name.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").trim()].slice(0, MAX_NAME).join("").trim();
+  const clean = [...name.replace(/\p{Bidi_Control}/gu, "").replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").trim()].slice(0, MAX_NAME).join("").trim();
   return clean || null;
 }
 
@@ -35,7 +37,7 @@ function parse(bytes: Uint8Array): NameFile | null {
     const name = typeof raw?.name === "string" ? cleanVaultName(raw.name) : null;
     if (!raw || !name) return null;
     const at = typeof raw.renamedAt === "string" ? Date.parse(raw.renamedAt) : NaN;
-    return { name, at: Number.isFinite(at) ? at : 0, raw };
+    return { name, at: at < LATEST ? at : 0, raw };
   } catch {
     return null;
   }

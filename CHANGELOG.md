@@ -5,7 +5,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 ## Unreleased
 
 **New**
-- **Synced vaults are listed by name.** The list used to say only which device created a vault and when. A vault gets its name when you turn sync on, and renaming it in the browser app renames it on your other devices' lists. Vaults you already sync keep the old line until they're renamed. The name is encrypted like your notes. Update all your devices: an older version removes the name.
+- **Synced vaults are listed by name.** The list used to say only which device created a vault and when. A vault gets its name when you turn sync on: the folder's name on the desktop, or the name you gave it in the browser app. Renaming it in the browser app changes it in your other devices' lists. Vaults you already sync keep the old line until they're renamed. The name is encrypted like your notes. Update all your devices: an older version removes the name.
 - **Choose where a shared vault goes.** When you accept an invitation, Gumply suggests the place you chose last time. It also tells you if it can't write to the folder you pick, or if that folder is gone.
 - **A warning before your files go into someone else's vault.** When you link a folder that has files to a vault another person shares with you, Gumply says how many files will be uploaded and who shares the vault. Pressing Enter cancels.
 

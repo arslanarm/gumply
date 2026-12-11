@@ -1,4 +1,9 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "@gumply/sync-engine/node-platform";
+import { platform } from "@gumply/sync-engine/platform";
 import {
   computeBlobId,
   decryptCommit,
@@ -220,6 +225,33 @@ describe("B10 browser sync service", () => {
     expect(await service(parts).command("sync.vault.rename", { name: "Work" })).toEqual({ synced: false });
     const readOnly = service(parts, { currentBinding: async () => ({ ...parts.binding, role: "read" }) });
     await expect(readOnly.command("sync.vault.rename", { name: "Work" })).rejects.toMatchObject({ code: "read_only" });
+  });
+
+  it("a synced vault's rename is written and starts a round (#qbasczih)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-browser-name-"));
+    // The Worker's vault is always /vault: keep it inside the test's folder.
+    const fs = platform().fs as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const inDir = (arg: unknown) => (typeof arg === "string" && arg.startsWith("/vault") ? join(dir, arg) : arg);
+    for (const name of ["readFile", "mkdir", "open", "rename"]) {
+      const real = fs[name]!.bind(fs);
+      vi.spyOn(fs, name).mockImplementation((...args: unknown[]) => real(...args.map(inDir)));
+    }
+    try {
+      const parts = await fixture();
+      let started = 0;
+      let round!: () => void;
+      const ran = new Promise<void>((resolve) => (round = resolve));
+      const sync = service(parts, { currentBinding: async () => parts.binding, runRound: async () => { started += 1; round(); return OUTCOME; } });
+      (sync as unknown as { remote: Remote | null }).remote = parts.remote;
+      (sync as unknown as { binding: Binding | null }).binding = parts.binding;
+      expect(await sync.command("sync.vault.rename", { name: "Work" })).toEqual({ synced: true });
+      expect(JSON.parse(await readFile(join(dir, "vault", ".gumply", "vault.json"), "utf8"))).toMatchObject({ name: "Work" });
+      await ran;
+      expect(started).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("clears the open marker after one download and never downloads twice", async () => {

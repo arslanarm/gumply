@@ -8,7 +8,7 @@ import { startTestSyncServer, type TestSyncServer } from "../../../../../package
 import { createHttpRemote, type Remote } from "../../../src/sync/engine/remote.js";
 import { loadBindings, previewLink, startFirstDevice } from "../../../src/sync/engine/onboarding.js";
 import { VaultSync, type LoopParams } from "../../../src/sync/engine/loop.js";
-import { cleanVaultName, readVaultName, writeVaultName } from "../../../src/sync/engine/vault-name.js";
+import { cleanVaultName, newerVaultName, readVaultName, writeVaultName } from "../../../src/sync/engine/vault-name.js";
 
 let server: TestSyncServer | null = null;
 let dir = "";
@@ -189,6 +189,7 @@ describe("the vault's name in .gumply/vault.json (#qbasczih)", () => {
 describe("writing the name", () => {
   it("keeps one line of at most 200 characters", () => {
     expect(cleanVaultName(" a\u0000 b ")).toBe("a b");
+    expect(cleanVaultName("a\u202Etxt.b\u2066")).toBe("atxt.b");
     expect(cleanVaultName(" \n ")).toBeNull();
     expect([...cleanVaultName("é".repeat(300))!]).toHaveLength(200);
   });
@@ -199,6 +200,19 @@ describe("writing the name", () => {
     expect(await writeVaultName(root, "New", at(0))).toBe(true);
     expect(JSON.parse(await readFile(join(root, ".gumply", "vault.json"), "utf8"))).toEqual({ v: 1, name: "New", renamedAt: "2099-01-01T00:00:00.001Z", icon: "book" });
     expect(await writeVaultName(root, "  ", at(1))).toBe(false);
+  });
+
+  it("an impossible time can't block a rename or win over one", async () => {
+    const root = join(dir, "Z");
+    for (const renamedAt of ["+275760-09-13T00:00:00.000Z", "9999-12-31T23:59:59.999Z"]) {
+      const blocked = JSON.stringify({ v: 1, name: "Stuck", renamedAt });
+      await folder(root, { ".gumply/vault.json": blocked });
+      expect(await writeVaultName(root, "Free", at(5))).toBe(true);
+      const written = await readFile(join(root, ".gumply", "vault.json"));
+      expect(JSON.parse(written.toString())).toMatchObject({ name: "Free", renamedAt: at(5).toISOString() });
+      const other = new TextEncoder().encode(blocked);
+      expect([newerVaultName(written, other), newerVaultName(other, written)]).toEqual(["local", "remote"]);
+    }
   });
 
   it("replaces a file that holds no name", async () => {
