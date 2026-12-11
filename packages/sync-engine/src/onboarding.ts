@@ -15,7 +15,7 @@ import {
   type AccountKeyPair,
 } from "@gumply/sync-crypto";
 import { EngineError, manifestPath, type Change, type CommitPlaintext, type Manifest, type ManifestEntry } from "./types.js";
-import { fetchRemoteManifest, VaultSync, type LoopParams } from "./loop.js";
+import { fetchRemoteManifest, linkPathKey, VaultSync, type LoopParams } from "./loop.js";
 import { scanVault, type ScannedFile } from "./scan.js";
 import { detectFolderSync, type FolderSyncDetection } from "./folder-sync.js";
 import { planLink, type LinkAction, type LinkPlan } from "./link-plan.js";
@@ -447,7 +447,7 @@ async function executeLink(
     // Someone committed after the preview. The files and the index are in place,
     // so pull that commit and upload on top of it instead of failing (#xc7as36c).
     if (!lostRace(error)) throw error;
-    await finishLink(params, new Map(uploads.map((item) => [item.localPath, item.change.hash])));
+    await finishLink(params, new Map(uploads.map((item) => [linkPathKey(item.localPath), item.change.hash])));
     return;
   }
   for (const item of uploads) {

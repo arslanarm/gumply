@@ -321,7 +321,8 @@ test("two instances: turn on, link, edit, brake, Stop, Resume, Continue", async 
   for (let round = 0; round < 10; round += 1) {
     await a.window.waitForTimeout(500);
     if (!(await a.window.getByTestId("sync-brake").isVisible().catch(() => false))) break;
-    await a.window.getByTestId("sync-brake-continue").click();
+    // The review can close between the check and the click: look again instead of waiting for a gone button.
+    await a.window.getByTestId("sync-brake-continue").click({ timeout: 2_000 }).catch(() => undefined);
   }
 
   // B's first brake: Stop shows the paused banner; Resume re-decides it.

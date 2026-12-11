@@ -365,7 +365,7 @@ describe("E10b: first device and linking", () => {
   });
 
   describe("the server vault changes between the preview and Continue (#xc7as36c)", () => {
-    const author = (deviceName: string) => ({ account: accountId, device: deviceId, deviceName });
+    const author = (deviceName: "A" | "B") => ({ account: accountId, device: deviceName === "A" ? deviceId : "00000000-0000-4000-8000-000000000003", deviceName });
 
     /** A's vault is on the server; B has previewed linking its own folder to it. */
     async function previewed(remoteFiles: Record<string, string>, localFiles: Record<string, string>, localFolder?: string, linkRemote = remote()) {
@@ -489,6 +489,131 @@ describe("E10b: first device and linking", () => {
       expect(races).toBe(0);
       expect(await pending()).toEqual([false]);
       expect(await tree(w.b.root)).toEqual({ "p.md": "race 0\n", "mine.md": "mine\n" });
+    });
+
+    /** Small files go up first and files over 8 MB in a second commit: run `between` just before that one. */
+    const racingMidUpload = () => {
+      const base = remote();
+      const race = { between: async (): Promise<unknown> => undefined, posts: 0 };
+      return { race, remote: {
+        ...base,
+        postCommit: async (...args: Parameters<NonNullable<typeof base.postCommit>>) => {
+          race.posts += 1;
+          if (race.posts === 2) await race.between();
+          return base.postCommit(...args);
+        },
+      } };
+    };
+    const numbered = (name: string, text: string) =>
+      Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`${name}${index}.md`, `${text} ${index}\n`]));
+    const big = { "big.bin": "x".repeat(9 * 1024 * 1024) };
+
+    it("finishes when the race hits between the link's own two commits", async () => {
+      const racing = racingMidUpload();
+      const w = await previewed({ "p.md": "v1\n" }, { ...numbered("mine", "mine"), ...big }, undefined, racing.remote);
+      racing.race.between = async () => {
+        await w.sync("A").run(); // A has the link's first commit before it changes anything.
+        await writeFile(join(w.a.root, "p.md"), "v2\n");
+        await w.sync("A").run();
+      };
+
+      await w.execute();
+
+      expect(racing.race.posts).toBeGreaterThan(2);
+      expect(await pending()).toEqual([false]);
+      expect((await w.sync("A").run()).pending).toBeUndefined();
+      const b = await tree(w.b.root);
+      expect(Object.keys(b).sort()).toEqual([...Object.keys(numbered("mine", "")), "big.bin", "p.md"].sort());
+      expect(b["p.md"]).toBe("v2\n");
+      expect((await tree(w.a.root))["big.bin"] === b["big.bin"]).toBe(true);
+      expect({ ...(await tree(w.a.root)), "big.bin": "" }).toEqual({ ...b, "big.bin": "" });
+    }, 30_000);
+
+    it("finishes it too when the two sides spell the file names differently", async () => {
+      const racing = racingMidUpload();
+      const w = await previewed({ ...numbered("Note", "theirs"), "p.md": "v1\n" }, { ...numbered("note", "mine"), ...big }, undefined, racing.remote);
+      racing.race.between = async () => {
+        await w.sync("A").run(); // A has the link's first commit before it changes anything.
+        await writeFile(join(w.a.root, "p.md"), "v2\n");
+        await w.sync("A").run();
+      };
+      await w.execute();
+      expect(await pending()).toEqual([false]);
+      expect(await tree(w.b.root)).toMatchObject({ ...numbered("Note", "mine"), "p.md": "v2\n" });
+    }, 30_000);
+
+    it("still asks when the race in the middle is a mass change from the other device", async () => {
+      const racing = racingMidUpload();
+      const w = await previewed(numbered("p", "v1"), { ...numbered("mine", "mine"), ...big }, undefined, racing.remote);
+      racing.race.between = async () => {
+        await w.sync("A").run(); // A has the link's first commit before it changes anything.
+        for (const [name, text] of Object.entries(numbered("p", "replaced"))) await writeFile(join(w.a.root, name), text);
+        await w.sync("A").run();
+        await w.sync("A").continuePending();
+      };
+
+      await w.execute();
+
+      expect(await pending()).toEqual([true]);
+      const review = (await w.sync("B").run()).pending as unknown as { items: Array<{ path: string }> };
+      expect(review.items.map((item) => item.path).sort()).toEqual(Object.keys(numbered("p", "")).sort());
+      expect(await tree(w.b.root)).toMatchObject(numbered("p", "v1"));
+    }, 30_000);
+
+    it("a delete in the retried round still counts for the other device's brake", async () => {
+      const base = remote();
+      let posts = 0;
+      let between: () => Promise<unknown> = async () => undefined;
+      const w = await previewed({ ...numbered("p", "theirs"), "gone.md": "gone\n", "edited.md": "v1\n" }, numbered("p", "mine"), undefined, {
+        ...base,
+        postCommit: async (...args: Parameters<NonNullable<typeof base.postCommit>>) => {
+          posts += 1;
+          if (posts === 1) await between();
+          return base.postCommit(...args);
+        },
+      });
+      between = async () => {
+        await writeFile(join(w.a.root, "edited.md"), "v2\n");
+        await w.sync("A").run();
+        await rm(join(w.b.root, "gone.md"));
+      };
+
+      await w.execute();
+
+      expect(await pending()).toEqual([false]);
+      const review = (await w.sync("A").run()).pending as unknown as { items: Array<{ action: string }> } | undefined;
+      expect(review?.items.filter((item) => item.action === "delete")).toHaveLength(1);
+      expect(await readFile(join(w.a.root, "gone.md"), "utf8")).toBe("gone\n");
+    });
+
+    it("newer edits to the chosen files, on either side, don't make the other device review the rest", async () => {
+      const base = remote();
+      let posts = 0;
+      let between: () => Promise<unknown> = async () => undefined;
+      const w = await previewed(numbered("p", "theirs"), numbered("p", "mine"), undefined, {
+        ...base,
+        postCommit: async (...args: Parameters<NonNullable<typeof base.postCommit>>) => {
+          posts += 1;
+          if (posts === 1) await between();
+          return base.postCommit(...args);
+        },
+      });
+      between = async () => {
+        await writeFile(join(w.a.root, "p0.md"), "theirs 0\nand more\n");
+        await w.sync("A").run();
+        await writeFile(join(w.b.root, "p1.md"), "mine 1\nand more\n");
+      };
+
+      await w.execute();
+
+      expect(await pending()).toEqual([false]);
+      expect((await w.sync("A").run()).pending).toBeUndefined();
+      await w.sync("B").run();
+      await w.sync("A").run();
+      const a = await tree(w.a.root);
+      expect(a).toMatchObject({ ...numbered("p", "mine"), "p1.md": "mine 1\nand more\n" });
+      expect(Object.values(a)).toEqual(expect.arrayContaining(["theirs 0\n", "theirs 0\nand more\n", "theirs 1\n"]));
+      expect(await tree(w.b.root)).toEqual(a);
     });
 
     it("leaves a resumable link when the vault's key changed, and the next round finishes it", async () => {
