@@ -197,6 +197,30 @@ describe("sync bridge sender check", () => {
   });
 });
 
+describe("#tcue7arx shared vault commands", () => {
+  const inviteId = "22222222-2222-4222-8222-222222222222";
+
+  it("take an invitation, never a folder from the window", () => {
+    for (const command of ["sync.shared.folder", "sync.shared.choose"]) {
+      expect(validateSyncCommand(command, { inviteId })).toEqual({ command, args: { inviteId } });
+      expect(() => validateSyncCommand(command, { inviteId, folder: "/etc" })).toThrow();
+      expect(() => validateSyncCommand(command, { inviteId: "x" })).toThrow();
+    }
+    expect(validateSyncCommand("sync.shared.resume", undefined)).toEqual({ command: "sync.shared.resume", args: {} });
+    expect(() => validateSyncCommand("sync.shared.resume", { root: "/vault" })).toThrow();
+    const qr = `gumply-member:v1:${"A".repeat(43)}`;
+    expect(() => validateSyncCommand("sync.invites.accept", { inviteId, codeConfirmed: true, qr, root: "/vault" })).toThrow();
+  });
+
+  it("accept refuses instead of accepting without a new vault to open", async () => {
+    let accepted = false;
+    const share = { list: async () => [{ id: inviteId }], accept: async () => { accepted = true; } };
+    const handlers = createC3Handlers({ setup: {} as never, publish: () => undefined, share: async () => share as never });
+    await expect(handlers["sync.invites.accept"]!({ inviteId, codeConfirmed: true, qr: "q" })).rejects.toMatchObject({ code: "not_ready" });
+    expect(accepted).toBe(false);
+  });
+});
+
 describe("L-W1 live bridge commands", () => {
   it("validates the live commands and rejects bad arguments", () => {
     expect(validateSyncCommand("sync.live.open", { path: "Note.md" })).toEqual({

@@ -33,6 +33,9 @@ export type SyncCommandName =
   | "sync.invites.list"
   | "sync.invites.accept"
   | "sync.invites.decline"
+  | "sync.shared.folder"
+  | "sync.shared.choose"
+  | "sync.shared.resume"
   | "sync.members.list"
   | "sync.members.revoke"
   | "sync.members.setRole"
@@ -88,6 +91,7 @@ const NO_ARGS = new Set<SyncCommandName>([
   "sync.resume",
   "sync.notes.list",
   "sync.invites.list",
+  "sync.shared.resume",
 ]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -100,7 +104,7 @@ export function syncCommandFailureLog(command: string, error: unknown): string {
 
 export function validateSyncCommand(name: unknown, args: unknown): { command: SyncCommandName; args: SyncCommandArgs } {
   if (typeof name !== "string") throw bad("command name must be a string");
-  const SHARING: readonly string[] = ["sync.share.lookup", "sync.share.invite", "sync.invites.accept", "sync.invites.decline", "sync.members.list", "sync.members.revoke", "sync.members.setRole", "sync.members.remove", "sync.members.leave"];
+  const SHARING: readonly string[] = ["sync.share.lookup", "sync.share.invite", "sync.invites.accept", "sync.invites.decline", "sync.shared.folder", "sync.shared.choose", "sync.members.list", "sync.members.revoke", "sync.members.setRole", "sync.members.remove", "sync.members.leave"];
   const LIVE: readonly string[] = ["sync.live.open", "sync.live.update", "sync.live.awareness", "sync.live.close", "sync.live.end"];
   if (name !== "link.typeCode" && name !== "sync.confirmWords" && name !== "sync.revokeDevice" && name !== "sync.vault.detect" && name !== "sync.vault.turnOn" && name !== "sync.vault.previewLink" && name !== "sync.vault.confirmLink" && !SHARING.includes(name) && !LIVE.includes(name) && !NO_ARGS.has(name as SyncCommandName)) {
     throw bad(`unknown command ${name}`);
@@ -185,6 +189,8 @@ export function validateSyncCommand(name: unknown, args: unknown): { command: Sy
       "sync.share.invite": ["vaultId", "accountId", "role", "codeConfirmed", "qr"],
       "sync.invites.accept": ["inviteId", "codeConfirmed", "qr"],
       "sync.invites.decline": ["inviteId"],
+      "sync.shared.folder": ["inviteId"],
+      "sync.shared.choose": ["inviteId"],
       "sync.members.list": ["vaultId"],
       "sync.members.revoke": ["vaultId", "inviteId"],
       "sync.members.setRole": ["vaultId", "accountId", "role"],

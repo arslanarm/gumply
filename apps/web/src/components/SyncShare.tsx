@@ -30,7 +30,7 @@ interface LookupResult {
   code: SyncMemberCode;
 }
 
-export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted, focusInviteId }: { vaultId?: string; accountId?: string; onAccepted?: (vaultId: string) => void; focusInviteId?: string | null }) {
+export function SyncShare({ vaultId: givenVaultId, accountId, focusInviteId }: { vaultId?: string; accountId?: string; focusInviteId?: string | null }) {
   const t = useT();
   const [vaultId, setVaultId] = useState<string | undefined>(givenVaultId);
   const [error, setError] = useState<string | null>(null);
@@ -44,6 +44,9 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted, focusI
   const [selected, setSelected] = useState<SyncInvite | null>(null);
   const [acceptConfirmed, setAcceptConfirmed] = useState(false);
   const [acceptQr, setAcceptQr] = useState<string | null>(null);
+  /** Where the selected invitation opens as a new vault; null when the user must choose. */
+  const [folder, setFolder] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [members, setMembers] = useState<SyncMember[]>([]);
   const lastFocused = useRef<string | null>(null);
 
@@ -124,6 +127,30 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted, focusI
     return () => { live = false; };
   }, [selected]);
 
+  useEffect(() => {
+    setFolder(null);
+    if (!selected) return;
+    let live = true;
+    syncCommand<{ folder?: unknown } | null>("sync.shared.folder", { inviteId: selected.id }).then((place) => {
+      if (live && typeof place?.folder === "string") setFolder(place.folder);
+    }, () => undefined);
+    return () => { live = false; };
+  }, [selected]);
+
+  const chooseFolder = async () => {
+    if (!selected) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const place = await syncCommand<{ folder?: unknown } | null>("sync.shared.choose", { inviteId: selected.id });
+      if (typeof place?.folder === "string") setFolder(place.folder);
+    } catch (failure) {
+      fail(failure);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const lookupAccount = async () => {
     setBusy(true);
     setError(null);
@@ -167,37 +194,21 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted, focusI
     setError(null);
   };
 
-  const finishAccept = (nextVaultId: string) => {
-    setSelected(null);
-    setAcceptConfirmed(false);
-    onAccepted?.(nextVaultId);
-    void refresh();
-  };
-
+  // The desktop puts the shared vault in a new folder and opens it, which
+  // reloads this page. The open vault is never linked to it (#tcue7arx).
   const accept = async () => {
     if (!selected || !canAccept({ inviteId: selected.id, confirmed: acceptConfirmed })) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
-      const accepted = await syncCommand<unknown>("sync.invites.accept", { inviteId: selected.id, codeConfirmed: true, qr: selected.code.qr });
-      const nextVaultId = accepted && typeof accepted === "object" && typeof (accepted as { vaultId?: unknown }).vaultId === "string"
-        ? (accepted as { vaultId: string }).vaultId
-        : null;
-      if (nextVaultId) {
-        finishAccept(nextVaultId);
-      } else {
-        setSelected(null);
-        setAcceptConfirmed(false);
-        await refresh();
-      }
+      const accepted = await syncCommand<{ opened?: unknown } | null>("sync.invites.accept", { inviteId: selected.id, codeConfirmed: true, qr: selected.code.qr });
+      setSelected(null);
+      setAcceptConfirmed(false);
+      if (accepted?.opened === false) setNotice(t("settings.sync.share.acceptedNotOpened"));
+      await refresh();
     } catch (failure) {
-      if ((failure as { code?: string }).code === "wrapping_incomplete") {
-        const nextVaultId = (failure as { vaultId?: string }).vaultId;
-        setError(t("settings.sync.share.finishing"));
-        if (nextVaultId) finishAccept(nextVaultId);
-      } else {
-        fail(failure, true);
-      }
+      fail(failure, true);
     } finally {
       setBusy(false);
     }
@@ -279,6 +290,8 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted, focusI
     <section className="mcp-section" data-testid="sync-share">
       {error ? <p className="mcp-error" role="alert" data-testid="sync-share-error">{error}</p> : null}
 
+      {notice ? <p className="mcp-note" role="status" data-testid="sync-share-notice">{notice}</p> : null}
+
       <h3>{t("settings.sync.share.invites")}</h3>
       {invites.length === 0 ? <p className="mcp-note" data-testid="sync-invites-empty">{t("settings.sync.share.noInvites")}</p> : null}
       <div data-testid="sync-invites">
@@ -301,6 +314,11 @@ export function SyncShare({ vaultId: givenVaultId, accountId, onAccepted, focusI
             <input type="checkbox" data-testid="sync-invite-confirmed" checked={acceptConfirmed} onChange={(event) => setAcceptConfirmed(event.target.checked)} />
             {t("settings.sync.share.wordsMatch")}
           </label>
+          <p className="mcp-note">{t("settings.sync.share.newVault")}</p>
+          {folder ? <p className="mcp-note sync-invite-folder" data-testid="sync-invite-folder">{folder}</p> : null}
+          <button type="button" className="button-secondary" data-testid="sync-invite-choose-folder" disabled={busy} onClick={() => void chooseFolder()}>
+            {t("settings.sync.share.chooseFolder")}
+          </button>
           <div className="sync-share-actions">
             <button type="button" className="button-primary" data-testid="sync-invite-accept" disabled={busy || !canAccept({ inviteId: selected.id, confirmed: acceptConfirmed })} onClick={() => void accept()}>
               {t("settings.sync.share.accept")}

@@ -169,9 +169,8 @@ export class ShareController {
     for (const epoch of epochs) await this.deps.keys.setVaultKey(invite.vaultId, epoch, unwrapped.get(epoch)!);
     await this.recordPending(invite.vaultId, epochs);
 
-    const accepted = await requireMethod(remote.acceptInvite, "acceptInvite").call(remote, inviteId);
-
-    // The key is verified once the words matched and the unwraps succeeded.
+    // The key is verified once the words matched and the unwraps succeeded. Kept before
+    // accepting: a lost answer must not leave us a member who can't trust the owner's key.
     const member: VerifiedMember = {
       accountId: invite.invitedBy,
       publicKey: Buffer.from(trustedSender).toString("base64"),
@@ -179,6 +178,17 @@ export class ShareController {
       how: "member-code",
     };
     await recordMember(this.deps.syncDir, member);
+
+    const acceptInvite = requireMethod(remote.acceptInvite, "acceptInvite");
+    let accepted: { vaultId: string; role: "edit" | "read" };
+    try {
+      accepted = await acceptInvite.call(remote, inviteId);
+    } catch (error) {
+      const status = (error as { status?: unknown }).status;
+      if (typeof status === "number" && status < 500) throw error;
+      // No answer, or a gateway's: the server may well have accepted.
+      throw Object.assign(new Error("accept_unconfirmed"), { code: "accept_unconfirmed", vaultId: invite.vaultId, cause: error });
+    }
 
     // Active now: write our own wrapping for every epoch, sender = us.
     const own = await this.ownPublicKey();

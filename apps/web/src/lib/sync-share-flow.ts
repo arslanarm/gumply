@@ -10,6 +10,9 @@ export type ShareErrorKey =
   | "settings.sync.share.inviteGone"
   | "settings.sync.share.alreadyMember"
   | "settings.sync.share.unavailable"
+  | "settings.sync.share.folderInVault"
+  | "settings.sync.share.folderSynced"
+  | "settings.sync.share.folderNeeded"
   | "settings.sync.error";
 
 export function shareErrorKey(code: string | undefined): ShareErrorKey {
@@ -31,6 +34,12 @@ export function shareErrorKey(code: string | undefined): ShareErrorKey {
       return "settings.sync.share.alreadyMember";
     case "sharing_unavailable":
       return "settings.sync.share.unavailable";
+    case "folder_in_vault":
+      return "settings.sync.share.folderInVault";
+    case "folder_synced":
+      return "settings.sync.share.folderSynced";
+    case "folder_needed":
+      return "settings.sync.share.folderNeeded";
     default:
       return "settings.sync.error";
   }

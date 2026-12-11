@@ -10,6 +10,9 @@ describe("U8 sharing flow state", () => {
     expect(shareErrorKey("invite_not_found")).toBe("settings.sync.share.inviteGone");
     expect(shareErrorKey("already_member")).toBe("settings.sync.share.alreadyMember");
     expect(shareErrorKey("sharing_unavailable")).toBe("settings.sync.share.unavailable");
+    expect(shareErrorKey("folder_in_vault")).toBe("settings.sync.share.folderInVault");
+    expect(shareErrorKey("folder_synced")).toBe("settings.sync.share.folderSynced");
+    expect(shareErrorKey("folder_needed")).toBe("settings.sync.share.folderNeeded");
     expect(shareErrorKey("weird")).toBe("settings.sync.error");
   });
 

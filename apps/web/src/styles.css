@@ -3490,6 +3490,10 @@ input {
   font-size: 0.8rem;
 }
 
+.sync-invite-folder {
+  overflow-wrap: anywhere;
+}
+
 .modal p.mcp-error {
   color: var(--danger);
 }

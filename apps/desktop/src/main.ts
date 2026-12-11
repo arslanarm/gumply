@@ -74,6 +74,7 @@ import type { Binding } from "./sync/engine/onboarding.js";
 import { loadIndex } from "./sync/engine/local-index.js";
 import { deriveFrameKey } from "@gumply/sync-crypto";
 import { ShareController } from "./sync/share.js";
+import { SharedVaults } from "./sync/shared-vaults.js";
 import { createHttpRemote } from "@gumply/sync-engine";
 import { linuxPasswordStoreSwitch } from "./sync/password-store.js";
 import { dbusCall, shouldWakeSecretService, wakeSecretService } from "./sync/keyring-wake.js";
@@ -420,12 +421,18 @@ async function pickExistingVault(): Promise<string | null> {
   return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]!;
 }
 
+/** Documents/Gumply, unless a vault (an accepted shared one) already lives in it: never nest them. */
+function newVaultPath(): string {
+  const base = join(app.getPath("documents"), "Gumply");
+  return settings.recentVaults.some((vault) => resolve(vault).startsWith(base + sep)) ? `${base} (2)` : base;
+}
+
 async function pickNewVault(): Promise<string | null> {
   const result = await dialog.showSaveDialog({
     title: tr("vault.createTitle"),
     message: tr("vault.createMessage"),
     buttonLabel: tr("vault.createButton"),
-    defaultPath: join(app.getPath("documents"), "Gumply"),
+    defaultPath: newVaultPath(),
     properties: ["createDirectory", "showOverwriteConfirmation"],
   });
   if (result.canceled || !result.filePath) return null;
@@ -458,6 +465,7 @@ async function startServerForVault(target: string): Promise<RunningServer> {
   // #yw65mcv9: redaction knows the target before the server (or its log) sees it,
   // including on a vault switch.
   vaultPath = target;
+  const seedDemo = await sharedVaults().mayHaveDemo(target);
   return startGumplyServer({
     vaultPath: target,
     // D47: this installation's id, in app data (never the vault).
@@ -465,7 +473,7 @@ async function startServerForVault(target: string): Promise<RunningServer> {
     // A random free port; GUMPLY_DESKTOP_PORT pins one (tests, debugging).
     port: Number(process.env.GUMPLY_DESKTOP_PORT ?? 0) || 0,
     host: "127.0.0.1",
-    seedDemo: true,
+    seedDemo,
     webRoot: WEB_ROOT,
     // The installer's version (set from the release tag), not the source default.
     version: app.getVersion(),
@@ -993,8 +1001,57 @@ function startSyncHost(publish: (state: SyncEvent) => void): void {
   })().catch((error: unknown) => logLine(`sync-host: ${errorTag(error)}`));
 }
 
+let sharedVaultsInstance: SharedVaults | null = null;
+/** #tcue7arx: accepted invitations open as new vaults of their own. */
+function sharedVaults(): SharedVaults {
+  sharedVaultsInstance ??= new SharedVaults({
+    syncDir: join(app.getPath("userData"), "sync"),
+    parents: () => [join(app.getPath("documents"), "Gumply"), app.getPath("documents"), join(app.getPath("home"), "Gumply")],
+    knownVaults: () => [...settings.recentVaults, ...(vaultPath ? [vaultPath] : [])],
+    nameFor: (email) => (email ? tr("vault.sharedBy", { who: email }) : tr("vault.shared")),
+    pickParent: async (current) => {
+      const result = await dialog.showOpenDialog({
+        title: tr("vault.sharedFolderTitle"),
+        message: tr("vault.sharedFolderTitle"),
+        buttonLabel: tr("vault.sharedFolderButton"),
+        ...(current && isDirectory(current) ? { defaultPath: current } : {}),
+        properties: ["openDirectory", "createDirectory"],
+      });
+      return result.canceled ? null : (result.filePaths[0] ?? null);
+    },
+    open: async (folder) => {
+      // On the rail first: a switch the user cancels leaves it there to open later.
+      persist({ ...withOpenedVault(settings, folder), lastVault: settings.lastVault });
+      buildMenu();
+      broadcastVaultRail();
+      // Accepted again while it is already open: no switch happens, so link it now.
+      if (vaultPath === folder) void runSyncHostForOpenVault();
+      else await openVault(folder);
+    },
+    openRoot: () => vaultPath,
+    host: () => syncHost,
+    publish: (state) => publishLive?.(state),
+    log: (code) => logLine(code),
+  });
+  return sharedVaultsInstance;
+}
+
+/** How long an unfinished shared vault waits before it tries to link again. */
+const SHARED_RETRY_MS = 30_000;
+let sharedRetry: NodeJS.Timeout | null = null;
+
 /** W2's vault-open trigger: one round for the now-open bound vault. */
 async function runSyncHostForOpenVault(): Promise<void> {
+  await syncHostReady;
+  const opening = vaultPath;
+  if (!(await sharedVaults().finish(opening))) {
+    if (sharedRetry) clearTimeout(sharedRetry);
+    sharedRetry = setTimeout(() => {
+      if (vaultPath === opening && syncHost) void runSyncHostForOpenVault();
+    }, SHARED_RETRY_MS);
+    sharedRetry.unref();
+    return;
+  }
   await runOpenVaultRound({
     ready: syncHostReady,
     host: () => syncHost,
@@ -1480,6 +1537,8 @@ function setUpSyncBridge(): void {
             signOutHost: () => { void keeper.signOut(); },
             registerPreviewClear: (clear) => { clearSyncPreviews = clear; },
             onVaultOpened: () => { void runSyncHostForOpenVault(); },
+            shared: sharedVaults(),
+            resumeShared: () => runSyncHostForOpenVault(),
             live: () => liveBridge,
             liveFileId: resolveLiveFileId,
             liveReadOnly: currentReadOnly,
