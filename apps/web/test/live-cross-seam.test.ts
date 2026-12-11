@@ -6,7 +6,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { prosemirrorToYDoc } from "y-prosemirror";
 import { deriveFrameKey, encodeLivePayload, encryptLiveFrame, generateVaultKeyBytes } from "@gumply/sync-crypto";
@@ -93,9 +93,8 @@ beforeAll(async () => {
 afterAll(async () => { await rm(dir, { recursive: true, force: true }); });
 beforeEach(() => setupDom());
 
-async function settle(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 80));
-}
+/** Wait for what must happen, instead of a fixed pause that a loaded machine can outrun. */
+const until = (check: () => void) => vi.waitFor(check, { timeout: 5_000, interval: 10 });
 
 describe("L-W1 ⇄ L-E2 cross-seam ordering", () => {
   it("a bind joiner receives reset/joined emitted before open returns, and diverged reaches the page", async () => {
@@ -131,9 +130,9 @@ describe("L-W1 ⇄ L-E2 cross-seam ordering", () => {
     window.addEventListener("gumply:live-page-state", onState);
     const editor = makeEditor("local", [createLiveExtension({ pageId: "page", path: "page.md", kind: "page" })]);
     try {
-      await settle();
       // The buffered reset/joined were flushed: the page shows the server text, editable.
-      expect(editor.getText().trim()).toBe("server");
+      await until(() => expect(editor.getText().trim()).toBe("server"));
+      await until(() => expect(states.some((state) => state.outside)).toBe(true));
       expect(editor.isEditable).toBe(true);
       // The start-rule `diverged` reached the L-U2 page state with its copy path.
       expect(states.some((state) => state.outside?.copyPath === "notes/Plan (conflict copy 2026-12-10).md")).toBe(true);
@@ -170,13 +169,14 @@ describe("L-W1 ⇄ L-E2 cross-seam ordering", () => {
     };
     const editor = makeEditor("local", [createLiveExtension({ pageId: "page2", path: "seed.md", kind: "page" })]);
     try {
-      await settle();
+      const updatesSent = () => socket.sent.filter((type) => type === 2).length; // LIVE_UPDATE
+      // The page seeded the room (its first update went out), so it has joined.
+      await until(() => expect(updatesSent()).toBeGreaterThan(0));
       expect(editor.isEditable).toBe(true);
-      const seedUpdates = socket.sent.filter((type) => type === 2).length; // LIVE_UPDATE
+      const seedUpdates = updatesSent();
       editor.commands.insertContent("X");
-      await settle();
       expect(editor.getText()).toContain("X");
-      expect(socket.sent.filter((type) => type === 2).length).toBeGreaterThan(seedUpdates);
+      await until(() => expect(updatesSent()).toBeGreaterThan(seedUpdates));
     } finally {
       editor.destroy();
       delete (window as unknown as { gumplySync?: unknown }).gumplySync;

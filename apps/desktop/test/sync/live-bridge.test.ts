@@ -10,6 +10,13 @@ import { createLiveBridge, type LiveBridgeEvent } from "../../src/sync/live-brid
 import { decodeLiveMessage, encodeLiveMessage, LIVE_AWARENESS, LIVE_END, LIVE_ENDED, LIVE_ERROR, LIVE_JOIN, LIVE_JOINED, LIVE_LEAVE, LIVE_UPDATE, LIVE_UPDATE_OUT } from "../../src/sync/live-wire.js";
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
+/**
+ * #7iad9fh7: wait for what must happen, never for a fixed time (frames are encrypted and written to
+ * the outbox first, which is slow under load). A fixed sleep stays only where something must not happen.
+ */
+/** A peer's text reached the page: as `reset` when it was the room's first, else as `update`. */
+const applied = (events: LiveBridgeEvent[]) => events.filter((event) => event.event === "update" || event.event === "reset");
+const until = (check: () => void) => vi.waitFor(check, { timeout: 4_000, interval: 10 });
 
 class FakeSocket implements DeviceSocket {
   readonly sent: number[] = [];
@@ -86,10 +93,10 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     // The renderer's first update is the seed (allowed before/at joined); then awareness.
     bridge.update("Note.md", b64(new Uint8Array([1, 2, 3])));
     bridge.awareness("Note.md", b64(new Uint8Array([9])));
-    await new Promise((resolve) => setTimeout(resolve, 50));
-
-    expect(socket.sent).toContain(LIVE_UPDATE);
-    expect(socket.sent).toContain(LIVE_AWARENESS);
+    await until(() => {
+      expect(socket.sent).toContain(LIVE_UPDATE);
+      expect(socket.sent).toContain(LIVE_AWARENESS);
+    });
 
     // L-U2: the shared socket dropping/returning is surfaced per open session.
     socket.emitDown();
@@ -98,10 +105,11 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     expect(events).toContainEqual({ kind: "live", path: "Note.md", sessionId: "s1", event: "online" });
 
     bridge.close("Note.md");
-    await new Promise((resolve) => setTimeout(resolve, 80));
     // This device made the last edit, so the last-close path ends the session (L-W2).
-    expect(socket.sent).toContain(LIVE_END);
-    expect(events).toContainEqual({ kind: "live", path: "Note.md", sessionId: "s1", event: "closed" });
+    await until(() => {
+      expect(socket.sent).toContain(LIVE_END);
+      expect(events).toContainEqual({ kind: "live", path: "Note.md", sessionId: "s1", event: "closed" });
+    });
   }, 10000);
 
   it("a read member never gets seed: a seed-role open is refused without sending a seed", async () => {
@@ -197,10 +205,12 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     });
     await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
     bridge.update("Note.md", b64(new Uint8Array([1, 2, 3])));
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(order).toContain("close:Note.md");
-    expect(order).toContain("flush");
-    expect(order).toContain("commit");
+    await until(() => {
+      expect(order).toContain("close:Note.md");
+      expect(order).toContain("flush");
+      expect(order).toContain("commit");
+      expect(socket.sent).toContain(LIVE_END);
+    });
     // The page is released before the commit round, so the round can include it.
     expect(order.indexOf("close:Note.md")).toBeLessThan(order.indexOf("commit"));
     expect(socket.sent).toContain(LIVE_END);
@@ -222,7 +232,7 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     bridge.update("Note.md", b64(new Uint8Array([1])));
     bridge.awareness("Note.md", b64(new Uint8Array([2])));
     bridge.close("Note.md");
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await until(() => expect(events.some((event) => event.event === "closed")).toBe(true));
     const keyLike = /key|token|secret|private|passphrase/i;
     for (const event of events) for (const field of Object.keys(event)) expect(field).not.toMatch(keyLike);
     for (const header of socket.headers) for (const field of Object.keys(header)) expect(field).not.toMatch(keyLike);
@@ -245,9 +255,8 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     await bridge.open({ path: "Note.md", fileId: "f-close", readOnly: false });
     bridge.update("Note.md", b64(new Uint8Array([1])));
     bridge.close("Note.md");
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await until(() => expect(socket.sent).toContain(LIVE_END));
     expect(order.indexOf("close:Note.md")).toBeLessThan(order.indexOf("commit"));
-    expect(socket.sent).toContain(LIVE_END);
 
     // A read member's close never ends the room.
     const readSocket = new FakeSocket();
@@ -286,8 +295,10 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     await bridge.open({ path: "Note.md", fileId: "f-fail", readOnly: false });
     bridge.update("Note.md", b64(new Uint8Array([1])));
     bridge.close("Note.md");
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(order).toContain("log:live_close_end_failed");
+    await until(() => {
+      expect(order).toContain("log:live_close_end_failed");
+      expect(order[order.length - 1]).toBe("close");
+    });
     expect(order.filter((step) => step === "open")).toHaveLength(order.filter((step) => step === "close").length);
     expect(order[order.length - 1]).toBe("close");
     expect(events).toContainEqual({ kind: "live", path: "Note.md", sessionId: "s1", event: "closed" });
@@ -537,23 +548,30 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     const socket = new FakeSocket();
     socket.seedRole = false;
     const ends: Array<{ path: string; fileId: string; peers: unknown[] }> = [];
+    const events: LiveBridgeEvent[] = [];
+    const logs: string[] = [];
     const bridge = createLiveBridge({
       socket,
       identity: { account: "acct-a", device: "dev-a", deviceName: "Laptop" },
       vaultId: "v",
       frameKey: async () => ({ epoch: 1, key }),
       outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
-      emit: () => undefined,
+      emit: (event) => events.push(event),
+      log: (code) => logs.push(code),
       onSessionEnd: (info) => { ends.push(info); },
     });
     await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
     socket.deliver(await peerUpdate(key, 1, "Desktop"));
     // A frame under another key fails decryption: its claimed name is never taken.
     socket.deliver(await peerUpdate(await deriveFrameKey(generateVaultKeyBytes(), "v"), 2, "Impostor"));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Both frames are read (the impostor's fails), and the session doesn't end on its own.
+    await until(() => {
+      expect(applied(events).length > 0).toBe(true);
+      expect(logs.some((code) => code.startsWith("live_decrypt_failed"))).toBe(true);
+    });
     expect(ends).toHaveLength(0);
     socket.deliver(encodeLiveMessage(LIVE_ENDED, { vault: "v", sessionId: "s1", seq: 7 }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await until(() => expect(ends).toHaveLength(1));
     expect(ends).toEqual([{ path: "Note.md", fileId: "f", peers: [{ account: "acct-b", device: "dev-b", deviceName: "Desktop" }] }]);
   });
 
@@ -561,22 +579,23 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     const socket = new FakeSocket();
     socket.seedRole = false;
     const ends: Array<{ peers: unknown[] }> = [];
+    const events: LiveBridgeEvent[] = [];
     const bridge = createLiveBridge({
       socket,
       identity: { account: "acct-a", device: "dev-a", deviceName: "Laptop" },
       vaultId: "v",
       frameKey: async () => ({ epoch: 1, key }),
       outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
-      emit: () => undefined,
+      emit: (event) => events.push(event),
       onSessionEnd: (info) => { ends.push(info); },
     });
     await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
     // A rejoin or resume replays this device's own stored frames, correctly keyed.
     socket.deliver(await peerUpdate(key, 1, "Laptop", { account: "acct-a", device: "dev-a" }));
     socket.deliver(await peerUpdate(key, 2, "Desktop"));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await until(() => expect(applied(events)).toHaveLength(2));
     socket.deliver(encodeLiveMessage(LIVE_ENDED, { vault: "v", sessionId: "s1", seq: 7 }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await until(() => expect(ends).toHaveLength(1));
     expect(ends.map((end) => end.peers)).toEqual([[{ account: "acct-b", device: "dev-b", deviceName: "Desktop" }]]);
   });
 
@@ -585,25 +604,28 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     socket.seedRole = false;
     const ends: Array<{ peers: unknown[] }> = [];
     const logs: string[] = [];
+    const events: LiveBridgeEvent[] = [];
     const bridge = createLiveBridge({
       socket,
       identity: { account: "acct-a", device: "dev-a", deviceName: "Laptop" },
       vaultId: "v",
       frameKey: async () => ({ epoch: 1, key }),
       outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
-      emit: () => undefined,
+      emit: (event) => events.push(event),
       log: (code) => logs.push(code),
       commit: async () => { throw new Error("offline"); },
       onSessionEnd: (info) => { ends.push(info); },
     });
     await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
     socket.deliver(await peerUpdate(key, 1, "Desktop"));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await until(() => expect(applied(events).length > 0).toBe(true));
     // This device edits last, so its close tries to end the room; the commit fails.
     bridge.update("Note.md", b64(new Uint8Array([1])));
     bridge.close("Note.md");
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(logs).toContain("live_close_end_failed");
+    await until(() => {
+      expect(logs).toContain("live_close_end_failed");
+      expect(ends).toHaveLength(1);
+    });
     expect(ends.map((end) => end.peers)).toEqual([[{ account: "acct-b", device: "dev-b", deviceName: "Desktop" }]]);
   });
 
@@ -611,37 +633,41 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     const socket = new FakeSocket();
     socket.seedRole = false;
     const ends: Array<{ peers: unknown[] }> = [];
+    const events: LiveBridgeEvent[] = [];
     const bridge = createLiveBridge({
       socket,
       identity: { account: "acct-a", device: "dev-a", deviceName: "Laptop" },
       vaultId: "v",
       frameKey: async () => ({ epoch: 1, key }),
       outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
-      emit: () => undefined,
+      emit: (event) => events.push(event),
       commit: async () => ({ seq: 3 }),
       onSessionEnd: (info) => { ends.push(info); },
     });
     await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
     socket.deliver(await peerUpdate(key, 1, "Desktop"));
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await until(() => expect(applied(events).length > 0).toBe(true));
     await bridge.end("Note.md");
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await until(() => expect(ends).toHaveLength(1));
     expect(ends.map((end) => end.peers)).toEqual([[{ account: "acct-b", device: "dev-b", deviceName: "Desktop" }]]);
 
     // Alone: closing records nothing.
     const alone = new FakeSocket();
     const aloneEnds: unknown[] = [];
+    const aloneEvents: LiveBridgeEvent[] = [];
     const aloneBridge = createLiveBridge({
       socket: alone,
       identity: { account: "acct-a", device: "dev-a", deviceName: "Laptop" },
       vaultId: "v",
       frameKey: async () => ({ epoch: 1, key }),
       outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
-      emit: () => undefined,
+      emit: (event) => aloneEvents.push(event),
       onSessionEnd: (info) => { aloneEnds.push(info); },
     });
     await aloneBridge.open({ path: "Solo.md", fileId: "f-solo", readOnly: false });
     aloneBridge.close("Solo.md");
+    await until(() => expect(aloneEvents.some((event) => event.event === "closed")).toBe(true));
+    // Nothing must be recorded: give it time to be wrong.
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(aloneEnds).toHaveLength(0);
   });
@@ -660,11 +686,9 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     });
     await bridge.open({ path: "Note.md", fileId: "f-out", readOnly: false });
     bridge.outsideWrite("Note.md", new Uint8Array([9]));
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(events).toContainEqual({ kind: "live", path: "Note.md", sessionId: "s1", event: "diverged", copyPath: "Note (conflict).md" });
+    await until(() => expect(events).toContainEqual({ kind: "live", path: "Note.md", sessionId: "s1", event: "diverged", copyPath: "Note (conflict).md" }));
     bridge.update("Note.md", b64(new Uint8Array([1])));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(socket.sent).toContain(LIVE_UPDATE);
+    await until(() => expect(socket.sent).toContain(LIVE_UPDATE));
   });
 
   it("a mapped outside write emits no diverged (L-E3b)", async () => {
@@ -680,8 +704,8 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
       onOutsideWrite: () => null,
     });
     await bridge.open({ path: "Note.md", fileId: "f-out2", readOnly: false });
-    bridge.outsideWrite("Note.md", new Uint8Array([9]));
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // outsideWrite resolves once the mapper has answered: nothing can follow it.
+    await bridge.outsideWrite("Note.md", new Uint8Array([9]));
     expect(events.some((event) => event.event === "diverged")).toBe(false);
   });
 });
@@ -778,12 +802,12 @@ describe("#4qkzg8zp: a page opened with no connection, or one the room never ans
 
   it("a page closed during the round before its join sends no join", async () => {
     const socket = new FakeSocket();
-    let roundDone = (): void => undefined;
+    let roundDone: (() => void) | null = null;
     const { bridge } = bridgeOn(socket, { prepare: () => new Promise<void>((resolve) => { roundDone = resolve; }) });
     const open = bridge.open({ path: "Note.md", fileId: "f-round", readOnly: false });
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await until(() => expect(roundDone).not.toBeNull());
     bridge.close("Note.md");
-    roundDone();
+    roundDone!();
     await expect(open).rejects.toMatchObject({ code: "stopped" });
     expect(socket.sent).not.toContain(LIVE_JOIN);
   });
