@@ -9006,6 +9006,17 @@ div.history-error > p {
 .vault-switcher-create { display: flex; gap: 6px; margin-top: 10px; }
 
 /* B8: the browser account dialog (sign-in, device, shared computer, forget). */
+/* #f8xv89dz: the account dialog grows when its device and vault lists arrive; top-aligned, its
+   header (and Close) doesn't move under the pointer. Its height leaves room for the top offset. */
+.modal-backdrop.account-backdrop {
+  align-items: flex-start;
+  padding-top: 8vh;
+}
+
+.account-backdrop .account-dialog {
+  max-height: min(84vh, 760px);
+}
+
 .account-dialog .mcp-actions,
 .account-dialog .account-actions {
   display: flex;

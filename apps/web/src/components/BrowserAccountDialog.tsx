@@ -16,6 +16,7 @@ import { clearStoredAuthConfig } from "../lib/auth-config.js";
 import { setSyncOpen, workerCommand } from "../api/worker-transport.js";
 import { createVault, setActiveVault } from "../lib/vaults.js";
 import { Icon } from "./Icon.js";
+import { useEscape } from "../lib/use-escape.js";
 
 interface AccountStatus {
   state: BrowserDeviceState;
@@ -167,6 +168,9 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
       setDevices(await device.devices());
     });
 
+  // #f8xv89dz: Escape closes it, from the first paint (the shared hook, #be89aezf).
+  useEscape(onClose, { enabled: open });
+
   if (!open) return null;
 
   const ready = status.state === "ready";
@@ -174,7 +178,9 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
 
   return (
     <div
-      className="modal-backdrop"
+      // #f8xv89dz: top-aligned, so the header (and Close) stays put when the device and vault
+      // lists arrive after "ready" and the dialog grows.
+      className="modal-backdrop account-backdrop"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

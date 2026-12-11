@@ -27,6 +27,7 @@ import { TagRenameDialog } from "../src/components/TagRenameDialog.js";
 import { TemplateGallery } from "../src/components/TemplateGallery.js";
 import { UpdatesDialog } from "../src/components/UpdatesDialog.js";
 import { DialogLoadError } from "../src/lazy-parts.js";
+import { BrowserAccountDialog } from "../src/components/BrowserAccountDialog.js";
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -36,6 +37,11 @@ beforeEach(async () => {
   // useModal's focus step reads these; the shared jsdom setup leaves them out.
   const g = globalThis as unknown as Record<string, unknown>;
   g.HTMLInputElement = window.HTMLInputElement;
+  // The browser account dialog reads its "shared computer" choice from storage when it opens.
+  g.sessionStorage = window.sessionStorage;
+  g.localStorage = window.localStorage;
+  // Vite's build-time constant (false in production builds), read by the account dialog's sign-in setup.
+  g.__GUMPLY_AUTH_OVERRIDES__ = false;
   g.CSS ??= { escape: (value: string) => value.replace(/["\\]/g, "\\$&") };
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
   await setLanguage("en");
@@ -134,7 +140,16 @@ describe("Escape from the first paint (#be89aezf)", () => {
     expect(event.defaultPrevented).toBe(false);
   });
 
+  it("a closed BrowserAccountDialog doesn't listen for Escape", async () => {
+    let closed = 0;
+    root.render(createElement(BrowserAccountDialog, { open: false, onClose: () => { closed += 1; } }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(closed).toBe(0);
+  });
+
   const cases: Array<[string, (close: () => void) => ReactElement]> = [
+    ["BrowserAccountDialog", (close) => createElement(BrowserAccountDialog, { open: true, onClose: close })],
     ["DialogLoadError", (close) => createElement(DialogLoadError, { onClose: close, failure: { updated: false, retry: () => undefined } })],
     ["ConfirmDialog", (close) => createElement(ConfirmDialog, { heading: "Delete?", body: "Sure?", confirmLabel: "Delete", testId: "confirm", onCancel: close, onConfirm: () => undefined })],
     ["ExportDialog", (close) => createElement(ExportDialog, { title: "Trip plan", onExport: async () => undefined, onClose: close })],
