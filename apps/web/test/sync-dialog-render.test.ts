@@ -9,6 +9,7 @@ import { act } from "react-dom/test-utils";
 import { SyncDialog } from "../src/components/SyncDialog.js";
 import { SyncShare } from "../src/components/SyncShare.js";
 import { setupDom } from "./support/editor.js";
+import { setLanguage } from "../src/i18n/index.js";
 const mocks = vi.hoisted(() => ({
   state: { current: {} as Record<string, unknown> },
   members: [] as Array<Record<string, unknown>>,
@@ -37,7 +38,7 @@ async function render(element: ReturnType<typeof createElement>) {
   return { container, root };
 }
 
-afterEach(() => { document.body.replaceChildren(); });
+afterEach(async () => { document.body.replaceChildren(); await setLanguage("en"); });
 
 describe("SyncDialog: a linked vault never offers Upload/Link", () => {
   it("shows the linked vault in ready instead of the setup buttons", async () => {
@@ -58,6 +59,20 @@ describe("SyncDialog: a linked vault never offers Upload/Link", () => {
     expect(container.querySelector('[data-testid="sync-vault-start"]')).toBeNull();
     await act(async () => root.unmount());
   });
+
+  it("renders the Russian labels with the same separators", async () => {
+    await setLanguage("ru");
+    mocks.members = [
+      { accountId: "owner-account", role: "owner", state: "active", email: "owner@example.com" },
+      { accountId: "invited", role: "edit", state: "pending", email: "invited@example.com" },
+    ];
+    const { container, root } = await render(createElement(SyncShare, { vaultId: "v1", accountId: "owner-account", focusInviteId: null, onAccepted: () => undefined }));
+    const rows = [...container.querySelectorAll('[data-testid^="sync-member-"]')] as HTMLElement[];
+    const texts = rows.map((row) => row.textContent?.replace(/\s+/g, " ").trim());
+    expect(texts.some((text) => text?.startsWith("owner@example.com · Владелец"))).toBe(true);
+    expect(texts.some((text) => text?.startsWith("invited@example.com · ожидает · Может редактировать"))).toBe(true);
+    await act(async () => root.unmount());
+  });
 });
 
 describe("Members list: the visible row separates the account and the role", () => {
@@ -71,6 +86,20 @@ describe("Members list: the visible row separates the account and the role", () 
     const texts = rows.map((row) => row.textContent?.replace(/\s+/g, " ").trim());
     expect(texts.some((text) => text?.startsWith("owner@example.com · Owner"))).toBe(true);
     expect(texts.some((text) => text?.startsWith("invited@example.com · invited · Can edit"))).toBe(true);
+    await act(async () => root.unmount());
+  });
+
+  it("renders the Russian labels with the same separators", async () => {
+    await setLanguage("ru");
+    mocks.members = [
+      { accountId: "owner-account", role: "owner", state: "active", email: "owner@example.com" },
+      { accountId: "invited", role: "edit", state: "pending", email: "invited@example.com" },
+    ];
+    const { container, root } = await render(createElement(SyncShare, { vaultId: "v1", accountId: "owner-account", focusInviteId: null, onAccepted: () => undefined }));
+    const rows = [...container.querySelectorAll('[data-testid^="sync-member-"]')] as HTMLElement[];
+    const texts = rows.map((row) => row.textContent?.replace(/\s+/g, " ").trim());
+    expect(texts.some((text) => text?.startsWith("owner@example.com · Владелец"))).toBe(true);
+    expect(texts.some((text) => text?.startsWith("invited@example.com · ожидает · Может редактировать"))).toBe(true);
     await act(async () => root.unmount());
   });
 });
