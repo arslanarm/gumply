@@ -18,6 +18,7 @@ import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/p
 import type { EditorView } from "@tiptap/pm/view";
 import { changedRanges, clearStaleBlockSourcesAtRanges, stampBlockSources } from "./block-source.js";
 import { clearStaleTableSourcesAtRanges, stampTableSources } from "../table/table.js";
+import { stampQuoteLines } from "./block-joins.js";
 
 const carryKey = new PluginKey("markdownSourceCarry");
 
@@ -84,7 +85,8 @@ export function carrySourcesOnLoad(editor: Editor): void {
   const tr = editor.state.tr;
   const blocks = stampBlockSources(tr);
   const tables = stampTableSources(tr);
-  if (!blocks && !tables) return;
+  const quotes = stampQuoteLines(tr);
+  if (!blocks && !tables && !quotes) return;
   tr.setMeta("addToHistory", false);
   tr.setMeta("preventUpdate", true);
   editor.view.dispatch(tr);

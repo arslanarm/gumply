@@ -27,7 +27,8 @@ import { Extension } from "@tiptap/core";
 import Blockquote from "@tiptap/extension-blockquote";
 import { MarkdownSerializerState } from "@tiptap/pm/markdown";
 import type { Node as PMNode } from "@tiptap/pm/model";
-import { keptBlockSource, protectSliceEscapes } from "./block-source.js";
+import { keptBlockSource, nodeFingerprint, protectSliceEscapes } from "./block-source.js";
+import type { Transaction } from "@tiptap/pm/state";
 
 export const JOIN_ATTR = "data-md-join";
 
@@ -76,6 +77,17 @@ const startsBlock = (token: any) => token.block && token.nesting >= 0 && token.m
 export const INDENT_ATTR = "data-md-indent";
 /** #ftx3awn7: a nested quote whose `>` sits right after the outer one (`>>`). */
 export const QUOTE_TIGHT_ATTR = "data-md-quote-tight";
+/**
+ * #smcensum: the spaces after a quote's own `>` on each of its source lines, as read: a
+ * comma-separated count per line, `-` for a lazy line with no `>`. Recorded only when some line
+ * differs from the default (one space before text, none on a blank line).
+ */
+export const QUOTE_LINES_ATTR = "data-md-quote-lines";
+
+/** A recorded per-line spacing list, or null when it isn't one. */
+export function quoteLines(value: unknown): string | null {
+  return typeof value === "string" && /^(?:-|\d{1,2})(?:,(?:-|\d{1,2}))*$/.test(value) ? value : null;
+}
 
 /** Positions of the `>` markers at the start of a line (`> >` and `>>` alike). */
 function quoteMarkers(line: string): number[] {
@@ -94,10 +106,35 @@ export function blockJoinRule(state: any): void {
   // The previous sibling's kind at each nesting level ("" = none yet).
   const previous: string[] = [];
   let quoteDepth = 0;
-  for (const token of state.tokens as any[]) {
+  const tokens = state.tokens as any[];
+  tokens.forEach((token, at) => {
     if (token.type === "blockquote_close" || token.type === "gumply_callout_close") quoteDepth -= 1;
     if (token.type === "blockquote_open" || token.type === "gumply_callout_open") {
       quoteDepth += 1;
+      // #smcensum: the spaces after this quote's own `>` on every one of its lines, as read.
+      // A tab after the marker isn't recorded at all (the quote is then written canonically).
+      if (token.type === "blockquote_open" && token.map) {
+        const counts: string[] = [];
+        let differs = false;
+        let usable = true;
+        for (let at = token.map[0] as number; at < (token.map[1] as number); at += 1) {
+          const line = lines[at] ?? "";
+          const own = quoteMarkers(line)[quoteDepth - 1];
+          if (own === undefined) {
+            counts.push("-");
+            continue;
+          }
+          const spaces = /^ */.exec(line.slice(own + 1))![0].length;
+          const rest = line.slice(own + 1 + spaces);
+          if (rest.startsWith("\t")) {
+            usable = false;
+            break;
+          }
+          if (rest.length > 0 ? spaces !== 1 : spaces !== 0) differs = true;
+          counts.push(String(spaces));
+        }
+        if (usable && differs) token.attrSet(QUOTE_LINES_ATTR, counts.join(","));
+      }
       // `>>`: this quote's marker right after the outer one, no space between.
       if (quoteDepth > 1 && token.type === "blockquote_open" && token.map) {
         const markers = quoteMarkers(lines[token.map[0] as number] ?? "");
@@ -112,7 +149,7 @@ export function blockJoinRule(state: any): void {
       if (indent) token.attrSet(INDENT_ATTR, indent[1]);
     }
     if (token.nesting === 1) previous[token.level + 1] = "";
-    if (!startsBlock(token)) continue;
+    if (!startsBlock(token)) return;
     const level = token.level as number;
     const kind = tokenKind(token) ?? "?";
     const before = previous[level];
@@ -122,7 +159,7 @@ export function blockJoinRule(state: any): void {
     }
     previous[level] = kind;
     if (token.nesting === 1) previous[level + 1] = "";
-  }
+  });
 }
 
 const JOIN_TYPES = [
@@ -222,6 +259,19 @@ export const MarkdownBlockJoins = Extension.create({
             parseHTML: (element: HTMLElement) => element.getAttribute(QUOTE_TIGHT_ATTR) === "true",
             renderHTML: () => ({}),
           },
+          markdownQuoteLines: {
+            default: null,
+            keepOnSplit: false,
+            parseHTML: (element: HTMLElement) => quoteLines(element.getAttribute(QUOTE_LINES_ATTR)),
+            renderHTML: () => ({}),
+          },
+          /** Fingerprint of the quote when its lines were read: they're used only while it matches. */
+          markdownQuoteHash: {
+            default: null,
+            keepOnSplit: false,
+            parseHTML: () => null,
+            renderHTML: () => ({}),
+          },
         },
       },
     ];
@@ -236,6 +286,60 @@ interface QuoteState {
 }
 
 /**
+ * #smcensum: stamp each quote that has recorded line spacing with a fingerprint of itself, once,
+ * right after the page is read (like `stampBlockSources`). The spacing is then used only while the
+ * quote still matches it: an edited quote is written canonically.
+ */
+export function stampQuoteLines(tr: Transaction): boolean {
+  const stamp: Array<[number, PMNode]> = [];
+  tr.doc.descendants((node, pos) => {
+    if (node.type.name === "blockquote" && quoteLines(node.attrs.markdownQuoteLines) && typeof node.attrs.markdownQuoteHash !== "string") {
+      stamp.push([pos, node]);
+    }
+    return true;
+  });
+  for (const [pos, node] of stamp) tr.setNodeMarkup(pos, undefined, { ...node.attrs, markdownQuoteHash: nodeFingerprint(node) });
+  return stamp.length > 0;
+}
+
+/** The quote's per-line spacing while it is untouched, else null. */
+function keptQuoteLines(node: PMNode): string[] | null {
+  const recorded = quoteLines(node.attrs.markdownQuoteLines);
+  const hash = node.attrs.markdownQuoteHash;
+  if (!recorded || typeof hash !== "string" || hash !== nodeFingerprint(node)) return null;
+  return recorded.split(",");
+}
+
+/**
+ * #smcensum: rewrite the spaces after this quote's `>` on each line it wrote (from `begin` in the
+ * output) to the counts read from its source. Applied only to an untouched quote whose output has
+ * exactly as many lines as its source, so every line maps to the line it came from; anything else
+ * leaves the canonical `> ` output alone. `outer` is the container prefix in front of the quote's
+ * `>` on every line but the first (which may start mid-line, after a list marker).
+ */
+function applyQuoteLines(state: QuoteState, begin: number, outer: string, counts: string[]): void {
+  const written = state.out.slice(begin);
+  const lead = /^\n*/.exec(written)![0];
+  const segments = written.slice(lead.length).split("\n");
+  if (segments.length !== counts.length) return;
+  const firstAtLineStart = begin + lead.length === 0 || state.out[begin + lead.length - 1] === "\n";
+  const rewritten: string[] = [];
+  for (let at = 0; at < segments.length; at += 1) {
+    const segment = segments[at]!;
+    const count = counts[at]!;
+    const prefix = at === 0 && !firstAtLineStart ? "" : outer;
+    if (count === "-") {
+      rewritten.push(segment);
+      continue;
+    }
+    if (!segment.startsWith(`${prefix}>`)) return;
+    const after = segment.slice(prefix.length + 1).replace(/^ +/, "");
+    rewritten.push(`${prefix}>${" ".repeat(Number(count))}${after}`);
+  }
+  state.out = state.out.slice(0, begin) + lead + rewritten.join("\n");
+}
+
+/**
  * Blockquotes, with nested markers kept as written (#ftx3awn7): a quote read
  * as `>>` (its `>` right after the outer one) is written `>>`, not `> >`.
  */
@@ -245,8 +349,13 @@ export const MarkdownBlockquote = Blockquote.extend({
       ...this.parent?.(),
       markdown: {
         serialize(state: QuoteState, node: PMNode) {
+          // #smcensum: an untouched quote gets back the spaces after `>` that each line had.
+          const counts = keptQuoteLines(node);
+          const begin = state.out.length;
           if (!node.attrs.markdownTight || !/>\s*$/.test(state.delim)) {
+            const outer = state.delim;
             state.wrapBlock("> ", null, node, () => state.renderContent(node));
+            if (counts) applyQuoteLines(state, begin, outer, counts);
             return;
           }
           const outer = state.delim;
@@ -256,8 +365,10 @@ export const MarkdownBlockquote = Blockquote.extend({
           const lineStart = state.out.lastIndexOf("\n") + 1;
           if (state.out.slice(lineStart) === outer) state.out = state.out.slice(0, lineStart) + tight;
           state.delim = tight;
+          const tightBegin = Math.min(begin, state.out.length);
           state.wrapBlock("> ", null, node, () => state.renderContent(node));
           state.delim = outer;
+          if (counts) applyQuoteLines(state, tightBegin, tight, counts);
         },
       },
     };
