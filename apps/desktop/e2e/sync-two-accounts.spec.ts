@@ -341,9 +341,20 @@ test('U-E2E-2: setup, share by email, same words, accept into a new vault, edit 
   const inviteeWords = ((await b.window.getByTestId('sync-invite-code').textContent()) ?? '').trim();
   expect(inviteeWords).toBe(ownerWords);
   await b.window.getByTestId('sync-invite-confirmed').check();
-  const sharedFolder = ((await b.window.getByTestId('sync-invite-folder').textContent()) ?? '').trim();
-  expect(sharedFolder.startsWith(join(scratch, 'b', 'home'))).toBe(true);
-  expect(sharedFolder.endsWith(`Shared by ${ADA_EMAIL}`)).toBe(true);
+  const suggested = ((await b.window.getByTestId('sync-invite-folder').textContent()) ?? '').trim();
+  expect(suggested.startsWith(join(scratch, 'b', 'home'))).toBe(true);
+  expect(suggested.endsWith(`Shared by ${ADA_EMAIL}`)).toBe(true);
+  // B picks another place (#fkzkfwyi). The native dialog is answered here, not shown.
+  const place = join(scratch, 'b', 'Chosen place');
+  mkdirSync(place);
+  await b.app.evaluate(({ dialog }, picked) => {
+    (dialog as unknown as { showOpenDialog: () => Promise<unknown> }).showOpenDialog = async () => ({ canceled: false, filePaths: [picked] });
+  }, place);
+  await b.window.getByTestId('sync-invite-choose-folder').click();
+  const sharedFolder = join(place, `Shared by ${ADA_EMAIL}`);
+  await expect(b.window.getByTestId('sync-invite-folder')).toHaveText(sharedFolder);
+  // Choosing makes and accepts nothing yet.
+  expect(readdirSync(place)).toEqual([]);
   const privateBefore = filesUnder(b.vault);
   const aTitles = await titles(a.window);
   const serverVaults = server!.vaultCount();
@@ -355,6 +366,7 @@ test('U-E2E-2: setup, share by email, same words, accept into a new vault, edit 
   await expect.poll(() => titles(b.window), { timeout: 60_000 }).toEqual(aTitles);
   expect(aTitles).toContain('From A');
   expect(readdirSync(sharedFolder)).toContain('From A.md');
+  expect(existsSync(suggested)).toBe(false);
   // No demo pages for a shared vault: they would be uploaded to A. The marker shows that
   // seeding ran at all, also when the shared pages arrived before it.
   expect(existsSync(join(sharedFolder, '.gumply', 'demo-seeded.json'))).toBe(false);

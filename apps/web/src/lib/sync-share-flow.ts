@@ -13,6 +13,8 @@ export type ShareErrorKey =
   | "settings.sync.share.folderInVault"
   | "settings.sync.share.folderSynced"
   | "settings.sync.share.folderNeeded"
+  | "settings.sync.share.folderGone"
+  | "settings.sync.share.folderNotWritable"
   | "settings.sync.error";
 
 export function shareErrorKey(code: string | undefined): ShareErrorKey {
@@ -40,6 +42,10 @@ export function shareErrorKey(code: string | undefined): ShareErrorKey {
       return "settings.sync.share.folderSynced";
     case "folder_needed":
       return "settings.sync.share.folderNeeded";
+    case "folder_gone":
+      return "settings.sync.share.folderGone";
+    case "folder_not_writable":
+      return "settings.sync.share.folderNotWritable";
     default:
       return "settings.sync.error";
   }

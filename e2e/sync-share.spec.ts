@@ -27,6 +27,7 @@ async function setup(page: import('@playwright/test').Page, scenario: Record<str
         if (command === 'sync.share.invite') return s.inviteError ? { error: s.inviteError } : { ok: true, result: { inviteId: 'i-new' } };
         if (command === 'sync.invites.list') return { ok: true, result: s.invites ?? [] };
         if (command === 'sync.invites.accept') {
+          if (s.folderAfterRefusal) s.folder = s.folderAfterRefusal;
           if (s.acceptError) return { error: s.acceptError };
           return { ok: true, result: { vaultId: s.acceptVaultId ?? '11111111-1111-4111-8111-111111111111', opened: s.acceptOpened ?? true } };
         }
@@ -194,6 +195,18 @@ test('U8-6d: a folder inside a vault is refused with its own words', async ({ pa
   await page.getByTestId(`sync-invite-${INVITE}`).getByRole('button').click();
   await page.getByTestId('sync-invite-choose-folder').click();
   await expect(page.getByTestId('sync-share-error')).toContainText('inside another vault');
+});
+
+test('U8-6f: a place that went away before Accept is said, and the new suggestion is shown', async ({ page }) => {
+  await setup(page, { invites: [invitation], folder: '/media/stick/Shared by a@example.test', acceptError: 'folder_gone', folderAfterRefusal: '/home/sam/Documents/Gumply/Shared by a@example.test' });
+  await page.goto('/');
+  await openSync(page);
+  await page.getByTestId(`sync-invite-${INVITE}`).getByRole('button').click();
+  await expect(page.getByTestId('sync-invite-folder')).toHaveText('/media/stick/Shared by a@example.test');
+  await page.getByTestId('sync-invite-confirmed').check();
+  await page.getByTestId('sync-invite-accept').click();
+  await expect(page.getByTestId('sync-share-error')).toContainText("isn't there any more");
+  await expect(page.getByTestId('sync-invite-folder')).toHaveText('/home/sam/Documents/Gumply/Shared by a@example.test');
 });
 
 test('U8-6e: a shared vault that is not linked yet offers Try again, not "Sync this vault"', async ({ page }) => {

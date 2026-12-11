@@ -12,6 +12,8 @@ describe("U8 sharing flow state", () => {
     expect(shareErrorKey("sharing_unavailable")).toBe("settings.sync.share.unavailable");
     expect(shareErrorKey("folder_in_vault")).toBe("settings.sync.share.folderInVault");
     expect(shareErrorKey("folder_synced")).toBe("settings.sync.share.folderSynced");
+    expect(shareErrorKey("folder_gone")).toBe("settings.sync.share.folderGone");
+    expect(shareErrorKey("folder_not_writable")).toBe("settings.sync.share.folderNotWritable");
     expect(shareErrorKey("folder_needed")).toBe("settings.sync.share.folderNeeded");
     expect(shareErrorKey("weird")).toBe("settings.sync.error");
   });

@@ -11,8 +11,8 @@
  * No Electron import, so this is unit-tested directly.
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, realpathSync, statSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
+import { constants, existsSync, realpathSync, statSync } from "node:fs";
+import { access, mkdir, mkdtemp, readdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, isAbsolute, resolve } from "node:path";
 import { findBindingFor } from "./binding-match.js";
 import { loadBindings, saveBindings } from "./engine/onboarding.js";
@@ -110,9 +110,21 @@ export function insideVault(path: string, knownVaults: readonly string[]): boole
   }
 }
 
-/** `name`, or `name (2)`, `name (3)`… when that folder exists. Never an existing folder. */
-export async function createNewFolder(parent: string, name: string): Promise<string> {
-  await mkdir(parent, { recursive: true });
+/** What a failed write in a folder means for the person who chose it. */
+function placeError(error: unknown): unknown {
+  const code = codeOf(error);
+  if (code === "EACCES" || code === "EPERM" || code === "EROFS") return fail("folder_not_writable");
+  if (code === "ENOENT" || code === "ENOTDIR") return fail("folder_gone");
+  return error;
+}
+
+/**
+ * `name`, or `name (2)`, `name (3)`… when that folder exists. Never an existing folder.
+ * `parent` itself is made only with `makeParent`: a chosen place that is gone may be an
+ * unplugged drive, and the vault would land under its mount point instead.
+ */
+export async function createNewFolder(parent: string, name: string, makeParent: boolean): Promise<string> {
+  if (makeParent) await mkdir(parent, { recursive: true });
   for (let index = 1; ; index += 1) {
     const folder = join(parent, index === 1 ? name : `${name} (${index})`);
     try {
@@ -125,7 +137,10 @@ export async function createNewFolder(parent: string, name: string): Promise<str
 }
 
 export class SharedVaults {
+  /** Picked in the dialog, for the invitation being accepted now. */
   private chosenParent: string | null = null;
+  /** The place the person was last shown: accepting uses it or refuses, never another one. */
+  private offered: string | null = null;
   private readonly finishing = new Map<string, Promise<boolean>>();
   private busy = false;
 
@@ -178,16 +193,49 @@ export class SharedVaults {
     return names?.every((name) => name === ".gumply") ? row.folder : null;
   }
 
-  private parent(): string | null {
-    if (this.chosenParent) return this.chosenParent;
-    return this.deps.parents().find((parent) => !insideVault(parent, this.deps.knownVaults())) ?? null;
+  private placeFile(): string {
+    return join(this.deps.syncDir, "shared-place.json");
+  }
+
+  /** The place chosen last time, if a new vault can still go there. The choice itself is kept: a drive comes back. */
+  private async remembered(): Promise<string | null> {
+    try {
+      const parent = (JSON.parse(await readFile(this.placeFile(), "utf8")) as { parent?: unknown } | null)?.parent;
+      if (typeof parent !== "string" || !isAbsolute(parent)) return null;
+      if (!(await stat(parent)).isDirectory()) return null;
+      await access(parent, constants.W_OK | constants.X_OK);
+      if (insideVault(parent, this.deps.knownVaults()) || (await this.deps.host()?.detect(parent))) return null;
+      return parent;
+    } catch {
+      return null;
+    }
+  }
+
+  private async remember(parent: string): Promise<void> {
+    try {
+      await mkdir(this.deps.syncDir, { recursive: true });
+      const temp = `${this.placeFile()}.${randomBytes(6).toString("hex")}.tmp`;
+      await writeFile(temp, JSON.stringify({ parent }), { mode: 0o600 });
+      await rename(temp, this.placeFile());
+    } catch (error) {
+      // Only the next suggestion is lost.
+      this.deps.log(`shared-vault: ${codeOf(error)}`);
+    }
+  }
+
+  private async parent(): Promise<string | null> {
+    return this.chosenParent
+      ?? (await this.remembered())
+      ?? this.deps.parents().find((parent) => !insideVault(parent, this.deps.knownVaults()))
+      ?? null;
   }
 
   /** The folder the invitation will open in, for display; null when the user has to choose. */
   async location(invite: Pick<InviteListItem, "id" | "vaultId" | "inviterEmail">): Promise<{ folder: string | null }> {
     const recorded = await this.reusable(invite).catch(() => null);
     if (recorded) return { folder: recorded };
-    const parent = this.parent();
+    const parent = await this.parent();
+    this.offered = parent;
     if (!parent) return { folder: null };
     const name = safeFolderName(this.deps.nameFor(invite.inviterEmail));
     let folder = join(parent, name);
@@ -197,10 +245,13 @@ export class SharedVaults {
 
   /** "Choose folder…": where the new vault's folder goes. Cancel keeps the old place. */
   async choose(invite: Pick<InviteListItem, "id" | "vaultId" | "inviterEmail">): Promise<{ folder: string | null }> {
-    const picked = await this.deps.pickParent(this.parent());
+    const picked = await this.deps.pickParent(await this.parent());
     if (picked) {
       await this.check(picked);
+      // Asking the disk is the only sure test; permissions alone don't tell on Windows.
+      await mkdtemp(join(picked, ".gumply-")).then(rmdir).catch((error: unknown) => { throw placeError(error); });
       this.chosenParent = picked;
+      await this.remember(picked);
     }
     return this.location(invite);
   }
@@ -250,6 +301,7 @@ export class SharedVaults {
         }
       }
       this.chosenParent = null;
+      this.offered = null;
       await this.deps.open(folder);
       return { vaultId: invite.vaultId, opened: this.deps.openRoot() === folder };
     } finally {
@@ -258,10 +310,20 @@ export class SharedVaults {
   }
 
   private async newFolder(email: string | null): Promise<string> {
-    const parent = this.parent();
+    const parent = this.chosenParent ?? this.offered ?? (await this.parent());
     if (!parent) throw fail("folder_needed");
-    await this.check(parent);
-    return createNewFolder(parent, safeFolderName(this.deps.nameFor(email)));
+    try {
+      await this.check(parent);
+      return await createNewFolder(parent, safeFolderName(this.deps.nameFor(email)), this.deps.parents().includes(parent));
+    } catch (failure) {
+      const error = placeError(failure);
+      // This place can't be used: suggest one again instead of refusing it every time.
+      if (codeOf(error).startsWith("folder_")) {
+        this.chosenParent = null;
+        this.offered = null;
+      }
+      throw error;
+    }
   }
 
   /** The shared vault this folder still has to be linked to, if any. */
