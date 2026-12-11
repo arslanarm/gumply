@@ -101,6 +101,20 @@ describe("link command handlers", () => {
     expect(calls.filter((call) => call === "commit")).toHaveLength(1);
   });
 
+  it("approving a request that is gone reports the failure (#d9kt7e22)", async () => {
+    const { ports, calls } = fakePorts();
+    const states: unknown[] = [];
+    const handlers = createLinkHandlers({ ports, onState: (state) => states.push(state) });
+    await handlers.incoming({ rid: "r", deviceName: "new", requestedAt: "12:00" });
+    ports.api.getLink = async () => { throw Object.assign(new Error("link_expired"), { status: 409 }); };
+    await expect(handlers.approve()).resolves.toEqual({ ok: false, failure: "request_failed" });
+    expect(states).toEqual([
+      { phase: "commit", deviceName: "new", requestedAt: "12:00" },
+      { phase: "failed", failure: "request_failed", deviceName: "new" },
+    ]);
+    expect(calls).toEqual([]);
+  });
+
   it("terminal events only close the request this device is handling", async () => {
     const { ports } = fakePorts();
     const phases: string[] = [];

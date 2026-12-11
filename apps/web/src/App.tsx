@@ -126,6 +126,7 @@ import { UpdatesDialog, useDesktopUpdates } from "./components/UpdatesDialog.js"
 import { SyncDialog, useDesktopSync } from "./components/SyncDialog.js";
 import { liveCompareTarget } from "./editor/live/live-compare.js";
 import { DeviceLinkDialog } from "./components/DeviceLinkDialog.js";
+import { isLinkState, openLinkRequest, type LinkState } from "./lib/link-request.js";
 import { BrowserAccountDialog } from "./components/BrowserAccountDialog.js";
 import { SyncBrake } from "./components/SyncBrake.js";
 import { SyncStatus } from "./components/SyncStatus.js";
@@ -310,6 +311,8 @@ export function App() {
   });
   /** C5: the device-link dialog ("new" on this device, "existing" for an incoming request). */
   const [deviceLinkMode, setDeviceLinkMode] = useState<"new" | "existing" | null>(null);
+  /** The link request this device was asked to approve and hasn't finished (its prompt may have been closed). */
+  const [linkRequest, setLinkRequest] = useState<LinkState | null>(null);
   /** B4: "Import from Notion…" is open, importing into this page or folder by default (null: the top level). */
   const [notionImport, setNotionImport] = useState<{ target: PageMeta | null } | null>(null);
   /** G2: the page "Export as PDF…" was picked for. */
@@ -435,9 +438,10 @@ export function App() {
     const bridge = syncBridge();
     if (!bridge) return;
     return bridge.onState((next) => {
-      if (next && next.kind === "link" && next.phase === "commit") {
-        setDeviceLinkMode((current) => current ?? "existing");
-      }
+      if (!isLinkState(next)) return;
+      if (next.phase === "commit" || next.phase === "code") setLinkRequest(next);
+      else if (next.phase === "linked" || next.phase === "failed") setLinkRequest(null);
+      if (next.phase === "commit") setDeviceLinkMode((current) => current ?? "existing");
     });
   }, [desktop]);
   /** The update notice's "Later": hides that `version:status` until the next start. */
@@ -3887,14 +3891,20 @@ export function App() {
           onChange={setSync}
           focusInviteId={syncFocusInvite}
           onClose={() => { setSyncOpen(false); setSyncFocusInvite(null); }}
-          onAddDevice={() => {
-            setSyncOpen(false);
-            setDeviceLinkMode("new");
-          }}
+          // The browser engine has no link commands: there the button could only wait forever.
+          {...(desktop
+            ? {
+                onAddDevice: () => {
+                  setSyncOpen(false);
+                  // A device that has the account keys approves the new one; the server refuses it as "new" (#d9kt7e22).
+                  setDeviceLinkMode(sync.phase === "ready" ? "existing" : "new");
+                },
+              }
+            : {})}
         />
       ) : null}
 
-      {deviceLinkMode ? <DeviceLinkDialog mode={deviceLinkMode} onClose={() => setDeviceLinkMode(null)} /> : null}
+      {deviceLinkMode ? <DeviceLinkDialog mode={deviceLinkMode} request={openLinkRequest(linkRequest, Date.now())} onClose={() => setDeviceLinkMode(null)} /> : null}
       {accountOpen && workerTransportEnabled() ? <BrowserAccountDialog open={accountOpen} onClose={() => setAccountOpen(false)} /> : null}
       <SyncBrake />
       <SyncToasts />
