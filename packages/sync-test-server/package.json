@@ -1,6 +1,6 @@
 {
   "name": "@gumply/sync-test-server",
-  "version": "1.1.0-rc.7",
+  "version": "1.1.0-rc.8",
   "private": true,
   "description": "Open, in-memory implementation of the Gumply Sync HTTP/WS API, for client tests. It is not the production server: just enough of the contract the desktop client exercises.",
   "license": "MIT",
