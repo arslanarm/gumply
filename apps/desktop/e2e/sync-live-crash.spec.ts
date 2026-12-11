@@ -327,8 +327,8 @@ test("L-W2-4: A edits while B is dead; B rejoins and gets the edit", async () =>
   await turnOn(a.window);
   await a.window.locator(".sync-dialog .icon-button").click();
 
-  const PAGE = "Live page";
-  const [pageId] = await createPages(a.window, 1, PAGE);
+  const PAGE = "Live page 0";
+  const [pageId] = await createPages(a.window, 1, "Live page");
   await a.window.evaluate(async (id) => {
     await fetch(`/api/pages/${encodeURIComponent(id)}`, {
       method: "PUT", headers: { "content-type": "application/json" },
@@ -369,8 +369,8 @@ test("L-W2-1: an unsaved live edit survives a SIGKILL and reaches both files", a
   await turnOn(a.window);
   await a.window.locator(".sync-dialog .icon-button").click();
 
-  const PAGE = "Crash page";
-  const [pageId] = await createPages(a.window, 1, PAGE);
+  const PAGE = "Crash page 0";
+  const [pageId] = await createPages(a.window, 1, "Crash page");
   await a.window.evaluate(async (id) => {
     await fetch(`/api/pages/${encodeURIComponent(id)}`, {
       method: "PUT", headers: { "content-type": "application/json" },
