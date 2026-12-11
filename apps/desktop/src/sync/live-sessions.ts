@@ -13,6 +13,7 @@ import {
   decryptLiveFrame,
   encodeLivePayload,
   encryptLiveFrame,
+  liveFrameHeader,
   LIVE_KIND_AWARENESS,
   LIVE_KIND_SNAPSHOT,
   LIVE_KIND_Y_UPDATE,
@@ -367,10 +368,13 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     if (serverState.length > 0) Y.applyUpdate(sessionDoc, serverState, "server");
     scheduleDocWrite();
 
-    // Keep the per-session counter monotonic across a restart/rejoin.
-    const maxOwn = loaded.entries
-      .filter((entry) => entry.sessionId === header.sessionId)
-      .reduce((max, entry) => Math.max(max, entry.counter), -1);
+    // Keep the per-session counter monotonic across a restart, a rejoin or a later visit: the
+    // others drop a counter they have seen. The outbox forgets frames the server has, so those count too.
+    const maxOwn = Math.max(
+      -1,
+      ...loaded.entries.filter((entry) => entry.sessionId === header.sessionId).map((entry) => entry.counter),
+      ...updateFrames.map(liveFrameHeader).filter((frame) => frame.sender.device === identity.device).map((frame) => frame.counter),
+    );
     if (maxOwn + 1 > counter) counter = maxOwn + 1;
 
     // Prune acknowledged outbox entries (rejoin counter rule, then the shadow state vector).

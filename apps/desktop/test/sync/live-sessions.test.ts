@@ -612,6 +612,30 @@ describe("LiveSessions relay (L-W1)", () => {
     b.socket.stop();
   }, 15000);
 
+  it("an edit made on a later visit to the same room still reaches the other device (#fedvuk46)", async () => {
+    const b = await peer(bDevice, "B", "Base", "page-visits");
+    await b.session.start();
+    const visit = async (text: string) => {
+      const a = await peer(aDevice, "A", "", "page-visits");
+      await a.session.start();
+      // B's first state may reach the server after A does.
+      await waitFor(() => a.page.value().startsWith("Base"));
+      if (text) {
+        a.page.text.insert(a.page.text.length, text);
+        await waitFor(() => b.page.value().endsWith(text));
+      }
+      a.session.stop();
+      a.socket.stop();
+    };
+    await visit(" one");
+    // Seeing its own frames on the server empties A's outbox, the only place the counter was kept.
+    await visit("");
+    await visit(" two");
+    expect(b.page.value()).toBe("Base one two");
+    b.session.stop();
+    b.socket.stop();
+  }, 30000);
+
   it("resumes a real joining peer's .ydoc when the same session is live (M2)", async () => {
     const { a, b, fixture } = await offlineJoiner("page-real-resume", "BASE", "UNSENT");
     const doc = {
