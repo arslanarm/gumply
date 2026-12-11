@@ -4,27 +4,26 @@
  * tokens stay in the main process.
  */
 import { useEffect, useRef, useState } from "react";
-import { syncBridge, syncCommand, type SyncEvent, type SyncState } from "../lib/sync-bridge.js";
+import { isLinkState, type LinkState } from "../lib/link-request.js";
+import { syncBridge, syncCommand } from "../lib/sync-bridge.js";
 import { useT } from "../i18n/index.js";
 import { useModal } from "../lib/modal.js";
 
-type LinkState = SyncState & { kind: "link" };
-
-function isLinkState(state: SyncEvent | null | undefined): state is LinkState {
-  return Boolean(state && state.kind === "link");
-}
-
 export function DeviceLinkDialog({
   mode,
+  request,
   onClose,
 }: {
+  /** "new" asks for the keys; "existing" approves a request, or waits for one. */
   mode: "new" | "existing";
+  /** "existing": the request already waiting for an answer, if any. */
+  request: LinkState | null;
   onClose: () => void;
 }) {
   const t = useT();
   const ref = useRef<HTMLDivElement | null>(null);
   useModal(ref);
-  const [state, setState] = useState<LinkState | null>(null);
+  const [state, setState] = useState<LinkState | null>(mode === "existing" ? request : null);
   const [code, setCode] = useState("");
   const started = useRef(false);
 
@@ -77,7 +76,14 @@ export function DeviceLinkDialog({
           </>
         ) : null}
 
-        {mode === "existing" && !terminal ? (
+        {mode === "existing" && !state ? (
+          <>
+            <p>{t("syncLink.startOnNew", { button: t("settings.sync.devices.add") })}</p>
+            <p>{t("syncLink.waitingForNew")}</p>
+          </>
+        ) : null}
+
+        {mode === "existing" && state && !terminal ? (
           phase === "code" ? (
             <form
               onSubmit={(event) => {
@@ -102,8 +108,8 @@ export function DeviceLinkDialog({
             <>
               <p>
                 {t("syncLink.incoming", {
-                  name: state?.deviceName ?? t("syncLink.aDevice"),
-                  time: new Date().toLocaleTimeString(),
+                  name: state.deviceName ?? t("syncLink.aDevice"),
+                  time: (state.requestedAt ? new Date(state.requestedAt) : new Date()).toLocaleTimeString(),
                 })}
               </p>
               <button

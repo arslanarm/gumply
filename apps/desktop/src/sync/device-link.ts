@@ -74,6 +74,8 @@ export interface DeviceLinkPublicState {
   /** The six digits, for display. Never keys, nonces or ciphertext. */
   code?: string;
   deviceName?: string;
+  /** When the request arrived (ISO), for the approval prompt. */
+  requestedAt?: string;
   failure?: LinkFailure;
 }
 
@@ -233,7 +235,7 @@ export async function runExistingDeviceLink(deps: ExistingDeviceDeps): Promise<L
   const state = (phase: LinkPhase, extra: Partial<DeviceLinkPublicState> = {}) =>
     deps.onState?.({ phase, deviceName: deps.deviceName, ...extra });
   try {
-    state("commit");
+    state("commit", { requestedAt: deps.requestedAt });
     if (!(await deps.approve())) {
       await abort(deps, rid, "cancelled");
       deps.onState?.({ phase: "failed", failure: "cancelled", deviceName: deps.deviceName });

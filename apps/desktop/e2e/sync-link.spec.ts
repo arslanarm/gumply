@@ -213,3 +213,64 @@ test("two desktop instances link the new device by typing the code", async () =>
   await expect(b.window.locator('[data-testid^="sync-device-"]')).toHaveCount(2);
   expect(accountId).toBeTruthy();
 });
+
+/** Types the code shown on the new device into the working one, then checks that the new device is set up. */
+async function approveAndFinish(a: Page, b: Page): Promise<void> {
+  await a.getByTestId("device-link-approve").click();
+  await expect(b.getByTestId("device-link-code")).toBeVisible({ timeout: 20_000 });
+  const code = (await b.getByTestId("device-link-code").textContent()) ?? "";
+  await expect(a.getByTestId("device-link-code-input")).toBeVisible({ timeout: 20_000 });
+  await a.getByTestId("device-link-code-input").fill(code.trim());
+  await a.locator(".device-link-dialog button[type=submit]").click();
+  await expect(b.getByTestId("device-link-result")).toContainText("Device added", { timeout: 20_000 });
+  await expect(a.getByTestId("device-link-result")).toContainText("Device added", { timeout: 20_000 });
+  await b.getByTestId("device-link-dialog").getByRole("button", { name: /close/i }).click();
+  await openSync(b);
+  await expect(b.locator('[data-testid^="sync-device-"]')).toHaveCount(2);
+}
+
+test("#d9kt7e22: \"Add a device…\" on a working device waits for the new one, then approves it", async () => {
+  test.setTimeout(180_000);
+  const a = await launch("a");
+  await signIn(a.app);
+  await openSync(a.window);
+  await setupFirstDevice(a.window);
+
+  // Started on the working device, before the new one has asked for anything.
+  await a.window.getByTestId("sync-add-device").click();
+  const dialog = a.window.getByTestId("device-link-dialog");
+  await expect(dialog).toContainText("On the new device, open Gumply");
+  await expect(a.window.getByTestId("device-link-approve")).toHaveCount(0);
+
+  const b = await launch("b");
+  await signIn(b.app);
+  await openSync(b.window);
+  await b.window.getByTestId("sync-add-device-approve").click();
+
+  // The same window turns into the approval prompt.
+  await expect(dialog).toContainText("A new device wants your keys", { timeout: 20_000 });
+  await approveAndFinish(a.window, b.window);
+});
+
+test("#d9kt7e22: \"Add a device…\" brings back a request whose prompt was closed", async () => {
+  test.setTimeout(180_000);
+  const a = await launch("a");
+  await signIn(a.app);
+  await openSync(a.window);
+  await setupFirstDevice(a.window);
+  await a.window.locator(".sync-dialog .icon-button").click();
+
+  const b = await launch("b");
+  await signIn(b.app);
+  await openSync(b.window);
+  await b.window.getByTestId("sync-add-device-approve").click();
+  const dialog = a.window.getByTestId("device-link-dialog");
+  await expect(dialog).toContainText("A new device wants your keys", { timeout: 20_000 });
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await openSync(a.window);
+  await a.window.getByTestId("sync-add-device").click();
+  await expect(dialog).toContainText("A new device wants your keys");
+  await approveAndFinish(a.window, b.window);
+});
