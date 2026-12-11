@@ -1,6 +1,7 @@
 /** The desktop vault rail (#5iyfksze): one click between known vaults. */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../i18n/index.js";
+import { clearVaultSettingsRequest, requestVaultSettings } from "../lib/vault-settings-request.js";
 import { placeMenu, type MenuPlacement } from "../lib/menu-placement.js";
 import {
   currentRailVault,
@@ -33,7 +34,7 @@ const STATUS_KEY: Record<VaultRailStatus, string> = {
   off: "vaultRail.status.off",
 };
 
-export function VaultRail({ onClose }: { onClose: () => void }) {
+export function VaultRail({ onClose, onSettings }: { onClose: () => void; /** Show the open vault's settings; none when there is no sync. */ onSettings?: () => void }) {
   const t = useT();
   const [vaults, setVaults] = useState<VaultRailEntry[] | null>(null);
   const [active, setActive] = useState(0);
@@ -210,14 +211,27 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const switchTo = (vault: VaultRailEntry) => {
+  const switchTo = (vault: VaultRailEntry, done?: () => void) => {
     if (vault.current || switching !== null) return;
     setError(null);
     updateSwitching(vault.path);
     // Keep a generic "Opening…" set by a "switching" answer; clear our own once done.
     void run(vaultRailCommand("vault.switch", { path: vault.path })).then(() => {
       if (switchingRef.current !== "") updateSwitching(null);
+      done?.();
     });
+  };
+
+  // Settings show only the open vault's state, so another vault is opened first and shows them itself.
+  const openSettings = (vault: VaultRailEntry) => {
+    setMenu(null);
+    if (vault.current) {
+      onSettings?.();
+      return;
+    }
+    if (switching !== null) return;
+    requestVaultSettings(vault.path);
+    switchTo(vault, clearVaultSettingsRequest);
   };
 
   const move = (from: string, to: string) => {
@@ -340,6 +354,20 @@ export function VaultRail({ onClose }: { onClose: () => void }) {
           <button type="button" role="menuitem" data-testid="vault-rail-show-in-folder" disabled={switching !== null} onClick={() => void run(vaultRailCommand("vault.showInFolder", { path: menu.path }))}>
             {t("vaultRail.showInFolder")}
           </button>
+          {onSettings ? (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="vault-rail-settings"
+              disabled={switching !== null}
+              onClick={() => {
+                const vault = vaults?.find((item) => item.path === menu.path);
+                if (vault) openSettings(vault);
+              }}
+            >
+              {t("vaultRail.settings")}
+            </button>
+          ) : null}
           <button
             type="button"
             role="menuitem"

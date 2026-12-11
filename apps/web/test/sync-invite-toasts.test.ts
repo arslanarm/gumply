@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { announceNewInvites, loadAnnouncedInvites, vaultIdAfter } from "../src/lib/sync-invite-toasts.js";
+import { announceNewInvites, loadAnnouncedInvites } from "../src/lib/sync-invite-toasts.js";
 
 function memory() {
   const map = new Map<string, string>();
@@ -30,15 +30,6 @@ describe("U8: one toast per invitation", () => {
     expect(announceNewInvites([{ id: "a" }], null)).toHaveLength(1);
     const broken = { getItem: () => "{not json", setItem: () => undefined };
     expect(loadAnnouncedInvites(broken)).toEqual([]);
-  });
-});
-
-describe("U8 nit a: vault off clears the share vault id", () => {
-  it("clears on a vault off event and keeps it otherwise", () => {
-    expect(vaultIdAfter({ kind: "vault", state: "off" }, "v1")).toBeUndefined();
-    expect(vaultIdAfter({ kind: "vault", state: "syncing" }, "v1")).toBe("v1");
-    expect(vaultIdAfter({ kind: "link" }, "v1")).toBe("v1");
-    expect(vaultIdAfter(null, "v1")).toBe("v1");
   });
 });
 

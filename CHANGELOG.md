@@ -4,6 +4,13 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 ## Unreleased
 
+**New**
+- **Your account and each vault now have their own settings.** The Sync dialog mixed the two, so it was hard to tell what affects only the open vault. The bottom of the sidebar now has two lines:
+  - **The vault's line** starts with its name and says whether it syncs. It opens the settings of this vault only: sync, the folder, its name and the people in it. You can also right-click a vault in the vault rail and choose **Vault settings…**.
+  - **Your avatar** opens Account: sign-in, your devices and invitations from other people. It has a mark when you need to sign in again, when this device was removed, or when an invitation is waiting.
+- **Rename a synced vault on the desktop**, in its settings. Stopping sync now asks first.
+
+**Fixed**
 - **Live editing: tags and other properties changed in another app are now taken into the open page.** They used to go to a conflict copy. Other devices get them when the live session ends.
 - **Live editing: a page can no longer stay read-only after you come back to it.** It happened when another device still had the page open, or when both opened it at the same moment.
 - **Live editing: a change another app makes to a page while you're away from it is kept when you come back.** If another device still had the page open, its text used to replace the change. Now the change is merged into the page. If it can't be merged, it's kept in History and a conflict copy.

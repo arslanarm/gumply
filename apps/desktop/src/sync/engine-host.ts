@@ -601,6 +601,16 @@ export class SyncEngineHost {
     this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "error", error });
   }
 
+  /** #e38iyzkh: whose vault this is, before it is downloaded. Throws when the account can't see it. */
+  async vaultOwner(vaultId: string): Promise<{ vaultId: string; ownerEmail: string | null; own: boolean }> {
+    const remote = this.deps.remote();
+    const info = remote.getVaultInfo ? await remote.getVaultInfo(vaultId) : null;
+    if (!info) throw Object.assign(new Error("vault_not_found"), { code: "vault_not_found" });
+    if (info.role === "owner") return { vaultId, ownerEmail: null, own: true };
+    const members = (await remote.listMembers?.(vaultId).catch(() => [])) ?? [];
+    return { vaultId, ownerEmail: members.find((row) => row.role === "owner")?.email ?? null, own: false };
+  }
+
   /** W-11: the account's server vaults with decrypted facts (or unreadable). */
   async listVaults(): Promise<VaultListItem[]> {
     return listVaultFacts({
