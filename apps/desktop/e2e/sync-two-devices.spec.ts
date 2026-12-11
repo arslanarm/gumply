@@ -438,6 +438,9 @@ test("#qbasczih: a vault is listed by its name, also after a rename on the other
   // Named after A's folder when A turned sync on.
   expect(await listed()).toMatch(/^vault( · \d+ files)?$/);
 
+  const state = (window: Page) => window.evaluate(() =>
+    (globalThis as unknown as { gumplySync: { command(name: string, args: unknown): Promise<unknown> } }).gumplySync.command("sync.state", {}));
+  expect(await state(a.window)).toMatchObject({ ok: true, result: { vaultName: "vault" } });
   // A renames it in Vault settings (#m9tgvbeg).
   await a.window.getByTestId("device-link-dialog").getByRole("button", { name: /close/i }).click();
   await openVault(a.window);
@@ -446,6 +449,7 @@ test("#qbasczih: a vault is listed by its name, also after a rename on the other
   await a.window.getByTestId("vault-settings-rename").click();
   await expect(a.window.getByTestId("vault-settings-rename")).toHaveCount(0, { timeout: 30_000 });
   await expect(a.window.getByTestId("vault-settings-name-error")).toHaveCount(0);
+  expect(await state(a.window)).toMatchObject({ ok: true, result: { vaultName: "Home notes" } });
   await b.window.locator(".sync-dialog .icon-button").click();
   await openVault(b.window);
   await b.window.getByTestId("sync-vault-start").click();
@@ -458,4 +462,5 @@ test("#qbasczih: a vault is listed by its name, also after a rename on the other
   await expect(b.window.getByTestId("sync-vault-preview")).toHaveCount(0, { timeout: 30_000 });
   const nameIn = (vault: string) => (JSON.parse(readFileSync(join(vault, ".gumply", "vault.json"), "utf8")) as { name: string }).name;
   expect([nameIn(a.vault), nameIn(b.vault)]).toEqual(["Home notes", "Home notes"]);
+  expect(await state(b.window)).toMatchObject({ ok: true, result: { vaultName: "Home notes" } });
 });

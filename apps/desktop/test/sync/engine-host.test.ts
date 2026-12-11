@@ -422,6 +422,35 @@ describe("W1: engine host", () => {
     }
   });
 
+  it("tells the vault's name after every round, and after a rename while signed out (#3ptkbr8z)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-name-event-"));
+    try {
+      const names: unknown[] = [];
+      let round: () => Promise<RoundOutcome> = async () => outcome();
+      const { host: engine } = host({
+        onState: (state: { state: string; vaultName?: string | null }) => { if ("vaultName" in state) names.push([state.state, state.vaultName]); },
+        runRound: () => round(),
+      });
+      const bound = { ...binding, localFolder: dir };
+      const told = async (run: () => Promise<unknown>) => { names.length = 0; await run(); return names; };
+      expect(await told(() => engine.run(bound))).toEqual([["idle", null]]);
+      expect(await told(() => engine.renameVault(bound, "Work"))).toEqual([["idle", "Work"]]);
+      // A new name from another device arrives during the round.
+      round = async () => { await writeFile(join(dir, ".gumply", "vault.json"), JSON.stringify({ v: 1, name: "From B" })); return outcome(); };
+      expect(await told(() => engine.run(bound))).toEqual([["idle", "From B"]]);
+      round = async () => { throw new Error("fetch failed"); };
+      expect(await told(() => engine.renameVault(bound, "Offline"))).toEqual([["offline", "Offline"]]);
+      round = async () => { throw Object.assign(new Error("folder_replaced"), { code: "folder_replaced" }); };
+      expect(await told(() => engine.run(bound))).toEqual([["error", null]]);
+      round = async () => { throw Object.assign(new Error("x"), { status: 401 }); };
+      await engine.run(bound);
+      expect(await told(() => engine.renameVault(bound, "Signed out"))).toEqual([["error", "Signed out"]]);
+      expect(engine.state(bound.vaultId)).toMatchObject({ state: "error", error: "signed_out" });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("publishes only public state, never key or token bytes", async () => {
     const key = new Uint8Array(32).fill(0x5a);
     const seen: string[] = [];

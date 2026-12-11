@@ -11,7 +11,7 @@ import { loadBindings, previewLink, saveBindings, setBindingRole, startFirstDevi
 import { findBindingFor, type FoundBinding } from "./binding-match.js";
 import { detectFolderSync } from "./engine/folder-sync.js";
 import { FOLDER_REPLACED } from "./engine/folder-id.js";
-import { writeVaultName } from "./engine/vault-name.js";
+import { readLocalVaultName, writeVaultName } from "./engine/vault-name.js";
 import { clearTurnedOff, markTurnedOff, turnedOffVault } from "./turned-off.js";
 import { clearPendingForVault, recordPendingSelfWrap } from "./share.js";
 import { VaultSync, type LoopParams, type RoundOutcome } from "./engine/loop.js";
@@ -42,6 +42,8 @@ export interface HostState {
   notSynced?: string[];
   /** H2: the vault's role, for the read-only badge. */
   role?: "owner" | "edit" | "read";
+  /** The vault's name once a round is over; null when it has none. Not set while nothing new is known about it. */
+  vaultName?: string | null;
   progress?: { done: number; total: number };
   brake?: Array<{ fileId: string; path: string; action: string; device: string }>;
 }
@@ -322,6 +324,7 @@ export class SyncEngineHost {
         ...(outcome.tooLarge ? { tooLarge: outcome.tooLarge } : {}),
         ...(outcome.notSynced ? { notSynced: outcome.notSynced } : {}),
         ...(role ? { role } : {}),
+        vaultName: await readLocalVaultName(binding.localFolder),
         ...(outcome.pending ? { brake: (outcome.pending as { items: Array<{ fileId: string; path: string; action: string; device: string }> }).items } : {}),
       });
       this.scheduleWait(binding, outcome.retryAt);
@@ -339,12 +342,14 @@ export class SyncEngineHost {
           ["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT"].includes(causeCode) ||
           /timeout/i.test(message0) && status === 0);
       const deviceRemoved = status === 403 && code === "device_session_required";
+      const vaultName = code === FOLDER_REPLACED ? null : await readLocalVaultName(binding.localFolder);
       const state: HostStateName = status === 401 || status === 403 ? "error" : status >= 500 || network ? "offline" : "error";
       this.publish({
         bindingId: binding.bindingId,
         vaultId: binding.vaultId,
         state,
         error: status === 401 ? "signed_out" : deviceRemoved ? "device_removed" : status === 403 ? code : status >= 500 || network ? "offline" : code,
+        vaultName,
       });
       if (status === 401) this.lock(binding.vaultId).stopped = "signed_out";
       else if (deviceRemoved) this.lock(binding.vaultId).stopped = "closed";
@@ -514,7 +519,11 @@ export class SyncEngineHost {
     const refuse = (code: string) => Object.assign(new Error(code), { code });
     if (binding.folderReplaced) throw refuse(FOLDER_REPLACED);
     if (binding.role === "read") throw refuse("read_only");
-    if (await writeVaultName(binding.localFolder, name, this.deps.now?.() ?? new Date())) await this.run(binding);
+    if (!(await writeVaultName(binding.localFolder, name, this.deps.now?.() ?? new Date()))) return;
+    await this.run(binding);
+    // Signed out, no round runs to report it.
+    const current = this.state(binding.vaultId);
+    if (this.lock(binding.vaultId).stopped && current) this.publish({ ...current, vaultName: await readLocalVaultName(binding.localFolder) });
   }
 
   /** W3c: read-only link preview for a chosen server vault. */

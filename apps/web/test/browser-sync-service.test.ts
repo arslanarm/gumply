@@ -241,13 +241,24 @@ describe("B10 browser sync service", () => {
       let started = 0;
       let round!: () => void;
       const ran = new Promise<void>((resolve) => (round = resolve));
-      const sync = service(parts, { currentBinding: async () => parts.binding, runRound: async () => { started += 1; round(); return OUTCOME; } });
+      const posted: unknown[] = [];
+      let offline = false;
+      const sync = service(parts, { post: (message) => posted.push(message), currentBinding: async () => parts.binding, runRound: async () => { started += 1; round(); if (offline) throw new Error("offline"); return OUTCOME; } });
       (sync as unknown as { remote: Remote | null }).remote = parts.remote;
       (sync as unknown as { binding: Binding | null }).binding = parts.binding;
       expect(await sync.command("sync.vault.rename", { name: "Work" })).toEqual({ synced: true });
       expect(JSON.parse(await readFile(join(dir, "vault", ".gumply", "vault.json"), "utf8"))).toMatchObject({ name: "Work" });
       await ran;
       expect(started).toBe(1);
+      // #3ptkbr8z: the round tells the name, and `sync.state` has it, also signed out.
+      await vi.waitFor(() => expect(posted).toContainEqual(expect.objectContaining({ state: expect.objectContaining({ state: "idle", vaultName: "Work" }) })));
+      expect(await sync.command("sync.state", {})).toMatchObject({ vaultName: "Work" });
+      offline = true;
+      await sync.command("sync.vault.rename", { name: "Offline" });
+      await vi.waitFor(() => expect(posted).toContainEqual(expect.objectContaining({ state: expect.objectContaining({ state: "error", vaultName: "Offline" }) })));
+      const signedOut = service(parts, { auth: { ...parts.auth, material: async () => null }, currentBinding: async () => parts.binding });
+      expect(await signedOut.command("sync.state", {})).toEqual({ phase: "needs-setup", vaultName: "Offline" });
+      expect(await service(parts).command("sync.state", {})).not.toHaveProperty("vaultName");
     } finally {
       vi.restoreAllMocks();
       await rm(dir, { recursive: true, force: true });
