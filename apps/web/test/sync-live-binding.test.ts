@@ -814,6 +814,76 @@ describe("L-E3b renderer mapping seam", () => {
     }
   });
 
+  it("maps a two-line local edit against a peer-changed server state (Must 1)", async () => {
+    let listener: ((event: LiveEvent) => void) | null = null;
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const editor = makeEditor("Alpha local\n\nBeta", [
+      createLiveExtension({ pageId: "p2", path: "p2.md", kind: "page", bridge }),
+    ]);
+    const current = makeEditor("Alpha\n\nBeta peer");
+    const session = prosemirrorToYDoc(current.state.doc, "prosemirror");
+    current.destroy();
+    try {
+      await settle();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
+      await expect(map!({ mode: "join", pageId: "p2.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Alpha\n\nBeta" })).resolves.toEqual({ mapped: true });
+      listener!({ event: "reset", update: b64(Y.encodeStateAsUpdate(session)) });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const text = readMarkdown(editor);
+      expect(text).toContain("Alpha local");
+      expect(text).toContain("Beta peer");
+    } finally {
+      editor.destroy();
+      session.destroy();
+    }
+  });
+
+  it("does not map a conflicting local edit (Must 1)", async () => {
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: () => () => undefined,
+    };
+    const editor = makeEditor("The quick blue fox", [
+      createLiveExtension({ pageId: "p3", path: "p3.md", kind: "page", bridge }),
+    ]);
+    const current = makeEditor("The quick red fox");
+    const session = prosemirrorToYDoc(current.state.doc, "prosemirror");
+    current.destroy();
+    try {
+      await settle();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
+      await expect(map!({ mode: "join", pageId: "p3.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "The quick brown fox" })).resolves.toEqual({ mapped: false });
+    } finally {
+      editor.destroy();
+      session.destroy();
+    }
+  });
+
+  it("an outside write merges against the older base and keeps peer edits (Must 2)", async () => {
+    const hub = new Hub();
+    const editor = liveEditor("Alpha\n\nBeta peer", hub, "Laptop A").editor;
+    try {
+      await settle();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
+      await expect(map!({ mode: "outside", pageId: "page.md", base: "Alpha\n\nBeta", text: "Alpha outside\n\nBeta" })).resolves.toEqual({ mapped: true });
+      await settle();
+      const text = readMarkdown(editor);
+      expect(text).toContain("Alpha outside");
+      expect(text).toContain("Beta peer");
+    } finally {
+      editor.destroy();
+    }
+  });
+
   it("maps an outside write against the live doc and applies it", async () => {
     const hub = new Hub();
     const editor = liveEditor("Base line.", hub, "Laptop A").editor;
