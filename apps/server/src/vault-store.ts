@@ -2974,6 +2974,15 @@ export class VaultStore {
     return { values, changed: [...changed], renames };
   }
 
+  /** The page id whose file is `relativePath` (vault-relative), if any. */
+  idAtFile(relativePath: string): PageId | null {
+    const target = relativePath.replace(/\\/g, "/");
+    for (const record of this.pages.values()) {
+      if (record.filePath.replace(/\\/g, "/") === target) return record.id;
+    }
+    return null;
+  }
+
   get(id: PageId): Page {
     const resolved = this.resolveId(id);
     if (this.folders.has(resolved)) throw notFound("This is a folder; it has no page of its own");
