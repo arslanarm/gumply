@@ -333,6 +333,71 @@ describe("L-E2 review probes", () => {
     }
   });
 
+  // The server's state comes as `update`, with no `reset`: after `joined` when the seeding device
+  // has not sent its first state yet, before it when this device comes back to the room.
+  for (const order of [["joined", "update"], ["update", "joined"]] as const) {
+    it(`a page whose first state is an update can be edited (${order.join(", then ")})`, async () => {
+      const other = makeEditor("server");
+      const state = prosemirrorToYDoc(other.state.doc, "prosemirror");
+      other.destroy();
+      let listener: ((event: LiveEvent) => void) | null = null;
+      const sent: string[] = [];
+      const bridge: LiveBridge = {
+        open: async () => ({ sessionId: "s", role: "bind" }),
+        update: (_path, update) => { sent.push(update); },
+        awareness: () => undefined,
+        close: () => undefined,
+        subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+      };
+      const editor = makeEditor("local", [createLiveExtension({ pageId: "p", path: "p.md", kind: "page", bridge })]);
+      try {
+        await settle();
+        expect(editor.isEditable).toBe(false);
+        for (const event of order) {
+          listener!(event === "joined" ? { event } : { event, update: b64(Y.encodeStateAsUpdate(state)) });
+        }
+        expect(editor.isEditable).toBe(true);
+        expect(editor.getText().trim()).toBe("server");
+        editor.commands.insertContent("X");
+        expect(sent.length).toBeGreaterThan(0);
+      } finally {
+        editor.destroy();
+        state.destroy();
+      }
+    });
+  }
+
+  it("a read member stays read-only when the first state is an update", async () => {
+    const other = makeEditor("server");
+    const state = prosemirrorToYDoc(other.state.doc, "prosemirror");
+    other.destroy();
+    let listener: ((event: LiveEvent) => void) | null = null;
+    (window as unknown as { gumplySync: unknown }).gumplySync = {
+      onState: () => () => undefined,
+      command: async () => ({ ok: true, result: { phase: "ready", vaultId: "v", role: "read" } }),
+    };
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const editor = makeEditor("local", [createLiveExtension({ pageId: "p", path: "p.md", kind: "page", bridge })]);
+    try {
+      await settle();
+      listener!({ event: "update", update: b64(Y.encodeStateAsUpdate(state)) });
+      listener!({ event: "joined" });
+      expect(editor.getText().trim()).toBe("server");
+      expect(editor.options.editable).toBe(false);
+      expect(editor.isEditable).toBe(false);
+    } finally {
+      editor.destroy();
+      state.destroy();
+      delete (window as unknown as { gumplySync?: unknown }).gumplySync;
+    }
+  });
+
   it("after the bind timeout, closes the session and ignores a late reset", async () => {
     vi.useFakeTimers();
     const closed: string[] = [];

@@ -21,6 +21,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 - **A device that joined an existing vault now merges edits to a page changed on both sides.** It used to make a conflict copy until it had synced that page once.
 - Live editing: opening another page right after leaving one no longer leaves the other device in the old session.
 - **Live editing: tags and other properties changed in another app are now taken into the open page.** They used to go to a conflict copy. Other devices get them when the live session ends.
+- **Live editing: a page can no longer stay read-only after you come back to it.** It happened when another device still had the page open, or when both opened it at the same moment.
 
 ## 1.1.0-rc.7: shared vaults always open as a new vault (2026-12-11)
 

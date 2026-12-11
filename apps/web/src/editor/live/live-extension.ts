@@ -380,8 +380,13 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         }
         if (event.event === "update" && event.update) {
           const bytes = base64Bytes(event.update);
-          if (!doc) bind(bytes);
-          else Y.applyUpdate(doc, bytes, REMOTE);
+          if (doc) Y.applyUpdate(doc, bytes, REMOTE);
+          else {
+            // The page's first state, as in `reset`: main replays a room this device comes back
+            // to as updates, and a joiner can be there before the seeding device's first one.
+            bind(bytes);
+            if (!readOnly && wasEditable) editor.setEditable(true);
+          }
           // Do not markSent here: only what this device sent may advance the
           // vector, or the joined delta would skip our unsent local structs.
           return;
