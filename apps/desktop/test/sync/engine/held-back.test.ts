@@ -98,6 +98,8 @@ describe("what stays here after a reader becomes an editor (#v6nns3e8)", () => {
     const same = holdBack([copy], [change(copy.path)], on(copy.path), false);
     expect(same).toEqual({ ids: new Set([copy.path]), files: [copy] });
     expect(ownHeldFiles(same.files)).toEqual([]);
+    // The conflict copy an upload makes for everyone has the same bytes.
+    expect(holdBack([copy], [change(copy.path), change("Plan (copy) 2.md")], on(copy.path, "Plan (copy) 2.md"), false).ids).toEqual(new Set([copy.path]));
     expect(holdBack([copy], [change(copy.path, "h2")], on([copy.path, "h2"]), false).files).toEqual([held(copy.path, "h2", { ask: true })]);
   });
 });

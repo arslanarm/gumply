@@ -1777,6 +1777,37 @@ describe("H2: read-only members", () => {
       });
     }
 
+    it("nor when it is also edited before the next round", async () => {
+      const { a, b, editor, offline } = await promoted(diary);
+      await writeFile(join(a.root, "Diary.md"), "theirs\n");
+      await a.sync.run();
+      await writeFile(join(b.root, "Other.md"), "for everyone\n");
+      offline.now = true;
+      await expect(editor.run()).rejects.toThrow("fetch failed");
+      offline.now = false;
+      const [aside] = await copies(b.root);
+      await writeFile(join(b.root, aside!), "SECRET, longer\n");
+      expect((await editor.run()).heldBack).toEqual([{ path: aside, action: "upload", ask: true }]);
+      expect(await serverFiles()).toEqual(["Diary.md", "Other.md", "Plan.md"]);
+    });
+
+    it("a kept file renamed in a round that stops for the many-changes review isn't forgotten", async () => {
+      const files = manyPages(12);
+      const { a, b, editor, answer } = await promoted(diary, files);
+      await answer(false);
+      for (const path of Object.keys(files)) await writeFile(join(a.root, path), `theirs ${path}\n`);
+      await a.sync.run();
+      await a.sync.continuePending();
+      await rename(join(b.root, "Diary.md"), join(b.root, "Old diary.md"));
+      await writeFile(join(b.root, "Diary.md"), "a new one\n");
+      expect((await editor.run()).pending).toBeDefined();
+      await writeFile(join(b.root, "Old diary.md"), "SECRET, longer\n");
+      await editor.continuePending();
+      await editor.run();
+      expect(await readFile(join(b.root, Object.keys(files)[0]!), "utf8")).toContain("theirs");
+      expect(await serverFiles()).toEqual(Object.keys(files).sort());
+    });
+
     it("nor when moving it aside fails", async () => {
       const { a, b, editor } = await promoted(diary);
       await writeFile(join(a.root, "Diary.md"), "theirs\n");
@@ -1816,7 +1847,8 @@ describe("H2: read-only members", () => {
       for (const text of ["v1", "v2", "v3"]) {
         await writeFile(join(a.root, "Plan.md"), `${page}${text}\n`);
         await a.sync.run();
-        for (let round = 0; round < 2; round += 1) await b.restart({ role: "edit" }).run();
+        expect((await b.restart({ role: "edit" }).run()).conflictCopies).toHaveLength(1);
+        expect((await b.restart({ role: "edit" }).run()).conflictCopies).toEqual([]);
         const [copy, ...more] = await copies(b.root);
         expect(more).toEqual([]);
         expect(await readFile(join(b.root, copy!), "utf8")).toBe(`${page}${text}\n`);
@@ -1832,6 +1864,29 @@ describe("H2: read-only members", () => {
       await editor.run();
       expect(await copies(b.root)).toEqual([own]);
       expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("my top\n\nmiddle\n\nend\nv4\n");
+    });
+
+    it("doesn't remove a copy that is changed during the round", async () => {
+      let during: (() => Promise<void>) | null = null;
+      const a = await device("A", { "Plan.md": page });
+      const b = await device("B", { "Plan.md": page }, (base) => ({ ...base, getBlob: async (...args) => { const work = during; during = null; await work?.(); return base.getBlob!(...args); } }), { role: "read" });
+      await a.sync.run();
+      await b.sync.run();
+      await writeFile(join(b.root, "Plan.md"), mine);
+      const editor = b.restart({ role: "edit" });
+      await editor.run();
+      await writeFile(join(a.root, "Plan.md"), `${page}v1\n`);
+      await a.sync.run();
+      await editor.run();
+      const [copy] = await copies(b.root);
+      await writeFile(join(a.root, "Plan.md"), `${page}v2\n`);
+      await a.sync.run();
+      during = () => writeFile(join(b.root, copy!), "my notes on it\n");
+      await editor.run();
+      expect(during).toBeNull();
+      expect(await readFile(join(b.root, copy!), "utf8")).toBe("my notes on it\n");
+      await editor.run();
+      expect(await serverFiles()).toEqual(["Plan.md"]);
     });
 
     it("Upload after both changed the same line gives everyone the other version as a conflict copy", async () => {

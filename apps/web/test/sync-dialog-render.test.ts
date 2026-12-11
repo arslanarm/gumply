@@ -443,6 +443,14 @@ describe("a reader became an editor: ask before the upload (#v6nns3e8)", () => {
     await act(async () => root.unmount());
   });
 
+  it("Vault settings offer no upload to someone who can only read again", async () => {
+    mocks.state.current = { ...ready, state: "idle", role: "read", heldBack: { owner: null, files: [file("Diary.md", "upload", false)] } };
+    const { container, root } = await render(dialog(ready));
+    expect(get(container, "sync-read-only")).not.toBeNull();
+    expect(get(container, "sync-kept-here")).toBeNull();
+    await act(async () => root.unmount());
+  });
+
   it("Vault settings count what was kept and can still upload it", async () => {
     mocks.state.current = { ...ready, state: "idle", role: "edit", heldBack: { owner: null, files: [file("Diary.md", "upload", false)] } };
     const { container, root } = await render(dialog(ready));
