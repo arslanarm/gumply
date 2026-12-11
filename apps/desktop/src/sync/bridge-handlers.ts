@@ -8,10 +8,11 @@ import type { SyncCommandHandler } from "../sync-bridge.js";
 import type { SyncSetup } from "./setup.js";
 import type { SyncEngineHost } from "./engine-host.js";
 import type { SyncState } from "./types.js";
-import type { ShareController } from "./share.js";
+import type { InviteListItem, ShareController } from "./share.js";
+import type { SharedVaults } from "./shared-vaults.js";
 import type { LiveBridge } from "./live-bridge.js";
 
-export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void; live?: () => LiveBridge | null; liveFileId?: (path: string) => Promise<string | null>; liveReadOnly?: () => Promise<boolean> | boolean; liveEnabled?: () => boolean }): Record<string, SyncCommandHandler> {
+export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void; shared?: Pick<SharedVaults, "accept" | "location" | "choose" | "pendingFor">; resumeShared?: () => Promise<void>; live?: () => LiveBridge | null; liveFileId?: (path: string) => Promise<string | null>; liveReadOnly?: () => Promise<boolean> | boolean; liveEnabled?: () => boolean }): Record<string, SyncCommandHandler> {
   const state = async () => {
     const next = await deps.setup.state();
     deps.publish(next);
@@ -32,6 +33,19 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
   const share = async (): Promise<ShareController> => {
     if (!deps.share) throw Object.assign(new Error("sharing_unavailable"), { code: "sharing_unavailable" });
     return deps.share();
+  };
+
+  const shared = () => {
+    if (!deps.shared) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
+    return deps.shared;
+  };
+  let invites: InviteListItem[] = [];
+  const listInvites = async () => (invites = await (await share()).list());
+  const inviteById = async (inviteId: string): Promise<InviteListItem> => {
+    const find = () => invites.find((row) => row.id === inviteId);
+    const invite = find() ?? (await listInvites(), find());
+    if (!invite) throw Object.assign(new Error("invite_not_found"), { code: "invite_not_found" });
+    return invite;
   };
 
   const liveOrThrow = (): LiveBridge => {
@@ -83,10 +97,19 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       const { vaultId, accountId, role, codeConfirmed, qr } = args as { vaultId: string; accountId: string; role: "edit" | "read"; codeConfirmed: boolean; qr: string };
       return (await share()).invite({ vaultId, accountId, role, codeConfirmed, qr });
     },
-    "sync.invites.list": async () => (await share()).list(),
+    "sync.invites.list": () => listInvites(),
     "sync.invites.accept": async (args) => {
       const { inviteId, codeConfirmed, qr } = args as { inviteId: string; codeConfirmed: boolean; qr: string };
-      return (await share()).accept(inviteId, { codeConfirmed, qr });
+      // #tcue7arx: always a new local vault; the open one is never linked to it.
+      return shared().accept(await share(), await inviteById(inviteId), { codeConfirmed, qr });
+    },
+    "sync.shared.folder": async (args) => shared().location((await inviteById((args as { inviteId: string }).inviteId)).inviterEmail),
+    "sync.shared.choose": async (args) => shared().choose((await inviteById((args as { inviteId: string }).inviteId)).inviterEmail),
+    "sync.shared.resume": async () => {
+      const root = deps.currentRoot?.() ?? null;
+      await deps.resumeShared?.();
+      if (await shared().pendingFor(root)) throw Object.assign(new Error("not_linked"), { code: "not_linked" });
+      return { ok: true };
     },
     "sync.invites.decline": async (args) => {
       await (await share()).decline((args as { inviteId: string }).inviteId);
@@ -158,6 +181,11 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       // U8: the renderer needs the open vault's id for the sharing commands.
       const root = deps.currentRoot?.();
       const host = deps.host?.();
+      const opening = await deps.shared?.pendingFor(root ?? null).catch(() => undefined);
+      if (opening) {
+        const known = host?.state?.(opening)?.state;
+        return { ...state, vaultId: opening, state: known === "syncing" ? known : "pending", openingShared: true };
+      }
       const binding = root && host ? await host.bindingFor(root).catch(() => undefined) : undefined;
       if (!binding) return state;
       const current = host?.state?.(binding.vaultId);

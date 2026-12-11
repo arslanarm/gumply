@@ -27,10 +27,12 @@ async function setup(page: import('@playwright/test').Page, scenario: Record<str
         if (command === 'sync.share.invite') return s.inviteError ? { error: s.inviteError } : { ok: true, result: { inviteId: 'i-new' } };
         if (command === 'sync.invites.list') return { ok: true, result: s.invites ?? [] };
         if (command === 'sync.invites.accept') {
-          if (s.acceptError === 'wrapping_incomplete') return { error: 'wrapping_incomplete', vaultId: s.acceptVaultId ?? '11111111-1111-4111-8111-111111111111' };
           if (s.acceptError) return { error: s.acceptError };
-          return { ok: true, result: { vaultId: s.acceptVaultId ?? '11111111-1111-4111-8111-111111111111', role: 'edit' } };
+          return { ok: true, result: { vaultId: s.acceptVaultId ?? '11111111-1111-4111-8111-111111111111', opened: s.acceptOpened ?? true } };
         }
+        if (command === 'sync.shared.folder') return { ok: true, result: { folder: s.folder ?? null } };
+        if (command === 'sync.shared.choose') return s.chooseError ? { error: s.chooseError } : { ok: true, result: { folder: s.chosen ?? null } };
+        if (command === 'sync.shared.resume') return { ok: true, result: { ok: true } };
         if (command === 'sync.invites.decline') return { ok: true, result: { ok: true } };
         if (command === 'sync.members.list') return { ok: true, result: s.members ?? [] };
         if (command === 'sync.vault.list') return { ok: true, result: s.vaults ?? [] };
@@ -132,34 +134,79 @@ test('U8: a member-code mismatch shows the invitee wording', async ({ page }) =>
   await expect(page.getByTestId('sync-share-error')).toContainText("The code changed; don't accept. Compare again.");
 });
 
-test('U8-6: accept opens the link chooser with that vault selected', async ({ page }) => {
-  await setup(page, {
-    invites: [{ id: INVITE, vaultId: VAULT, role: 'edit', inviterEmail: 'a@example.test', code: lookup.code }],
-    vaults: [{ vaultId: VAULT, readable: true, deviceName: 'Laptop', createdAt: '2026-12-03T10:00:00Z', fileCount: 12 }],
-    preview: { previewId: 'p1', summary: '1,204 the same, 12 will download, 0 upload, 0 differ', files: [] },
-  });
-  await page.goto('/');
-  await openSync(page);
+const invitation = { id: INVITE, vaultId: VAULT, role: 'edit', inviterEmail: 'a@example.test', code: lookup.code };
+
+/** Select the invitation, confirm the words and accept. */
+async function acceptInvite(page: import('@playwright/test').Page) {
   await page.getByTestId(`sync-invite-${INVITE}`).getByRole('button').click();
   await page.getByTestId('sync-invite-confirmed').check();
   await page.getByTestId('sync-invite-accept').click();
-  await expect(page.getByTestId('sync-vault-preview')).toBeVisible();
+}
+const callsOf = (page: import('@playwright/test').Page) =>
+  page.evaluate(() => (window as any).__syncCalls as Array<{ command: string; args?: any }>);
+
+test('U8-6: accept never links the open vault (#tcue7arx)', async ({ page }) => {
+  await setup(page, {
+    noVault: true,
+    invites: [invitation],
+    vaults: [{ vaultId: VAULT, readable: true, deviceName: 'Laptop', createdAt: '2026-12-03T10:00:00Z', fileCount: 12 }],
+    preview: { previewId: 'p1', summary: '0 the same, 12 will download, 40 will upload, 0 differ', files: [] },
+  });
+  await page.goto('/');
+  await openSync(page);
+  await acceptInvite(page);
+  await expect(page.getByTestId('sync-invite-pending')).toHaveCount(0);
+  // Invitations are read again after accepting; by then any link call would have been made.
+  await expect.poll(async () => (await callsOf(page)).filter((call) => call.command === 'sync.invites.list').length).toBeGreaterThan(1);
+  await expect(page.getByTestId('sync-vault-preview')).toHaveCount(0);
+  await expect(page.getByTestId('sync-vault-list')).toHaveCount(0);
+  const sent = (await callsOf(page)).map((call) => call.command);
+  expect(sent).toContain('sync.invites.accept');
+  expect(sent.filter((command) => command === 'sync.vault.previewLink' || command === 'sync.vault.confirmLink' || command === 'sync.vault.turnOn')).toEqual([]);
+  // The window never names a folder for the desktop to write to.
+  expect((await callsOf(page)).find((call) => call.command === 'sync.invites.accept')?.args).toEqual({ inviteId: INVITE, codeConfirmed: true, qr: lookup.code.qr });
 });
 
-test('U8-6b: wrapping_incomplete still opens the link chooser', async ({ page }) => {
-  await setup(page, {
-    invites: [{ id: INVITE, vaultId: VAULT, role: 'edit', inviterEmail: 'a@example.test', code: lookup.code }],
-    acceptError: 'wrapping_incomplete',
-    vaults: [{ vaultId: VAULT, readable: true, deviceName: 'Laptop', createdAt: '2026-12-03T10:00:00Z', fileCount: 12 }],
-    preview: { previewId: 'p1', summary: 'the same', files: [] },
-  });
+test('U8-6b: an accepted vault that could not be opened now says where it is', async ({ page }) => {
+  await setup(page, { invites: [invitation], acceptOpened: false });
+  await page.goto('/');
+  await openSync(page);
+  await acceptInvite(page);
+  await expect(page.getByTestId('sync-share-notice')).toContainText('Open the new vault from the vault rail');
+  await expect(page.getByTestId('sync-vault-preview')).toHaveCount(0);
+});
+
+test('U8-6c: the invitation says where its new vault goes, and Choose folder… moves it', async ({ page }) => {
+  await setup(page, { invites: [invitation], folder: '/home/sam/Documents/Gumply/Shared by a@example.test', chosen: '/home/sam/Work/Shared by a@example.test' });
   await page.goto('/');
   await openSync(page);
   await page.getByTestId(`sync-invite-${INVITE}`).getByRole('button').click();
-  await page.getByTestId('sync-invite-confirmed').check();
-  await page.getByTestId('sync-invite-accept').click();
-  await expect(page.getByTestId('sync-share-error')).toContainText('finishing the secure setup in the background');
-  await expect(page.getByTestId('sync-vault-preview')).toBeVisible();
+  await expect(page.getByTestId('sync-invite-pending')).toContainText('new vault in its own folder');
+  await expect(page.getByTestId('sync-invite-folder')).toHaveText('/home/sam/Documents/Gumply/Shared by a@example.test');
+  await page.getByTestId('sync-invite-choose-folder').click();
+  await expect(page.getByTestId('sync-invite-folder')).toHaveText('/home/sam/Work/Shared by a@example.test');
+});
+
+test('U8-6d: a folder inside a vault is refused with its own words', async ({ page }) => {
+  await setup(page, { invites: [invitation], chooseError: 'folder_in_vault' });
+  await page.goto('/');
+  await openSync(page);
+  await page.getByTestId(`sync-invite-${INVITE}`).getByRole('button').click();
+  await page.getByTestId('sync-invite-choose-folder').click();
+  await expect(page.getByTestId('sync-share-error')).toContainText('inside another vault');
+});
+
+test('U8-6e: a shared vault that is not linked yet offers Try again, not "Sync this vault"', async ({ page }) => {
+  await setup(page, { vaultState: { state: 'pending', openingShared: true } });
+  await page.goto('/');
+  await openSync(page);
+  await expect(page.getByTestId('sync-opening-shared')).toContainText('Opening the shared vault');
+  await expect(page.getByTestId('sync-vault-start')).toHaveCount(0);
+  await page.evaluate((vaultId) => (window as any).__shareEmit({ kind: 'vault', vaultId, state: 'error', error: 'offline' }), VAULT);
+  await expect(page.getByTestId('sync-opening-shared')).toContainText("hasn't finished opening");
+  await page.getByTestId('sync-opening-retry').click();
+  await expect(page.getByTestId('sync-opening-shared')).toHaveCount(0);
+  expect((await callsOf(page)).filter((call) => call.command === 'sync.shared.resume')).toHaveLength(1);
 });
 
 test('U8: the members list shows an edit member read-only', async ({ page }) => {

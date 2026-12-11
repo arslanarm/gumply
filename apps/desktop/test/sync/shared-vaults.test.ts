@@ -1,0 +1,313 @@
+/** #tcue7arx: accepting an invitation makes a new vault and never touches the open one. */
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { exportAccountPublicKey, generateAccountKeyPair, generateVaultKeyBytes } from "@gumply/sync-crypto";
+import { addBinding, createHttpRemote, fetchRemoteManifest, loadBindings, VaultSync, type Remote } from "@gumply/sync-engine";
+import { startTestSyncServer, type TestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
+import { VaultStore } from "../../../server/src/vault-store.js";
+import { createC3Handlers } from "../../src/sync/bridge-handlers.js";
+import { SyncEngineHost } from "../../src/sync/engine-host.js";
+import type { SyncKeysStore } from "../../src/sync/keys-store.js";
+import { ShareController } from "../../src/sync/share.js";
+import { insideVault, safeFolderName, SharedVaults } from "../../src/sync/shared-vaults.js";
+
+const ADA = "account-ada";
+const BOB = "account-bob";
+
+let server: TestSyncServer | null = null;
+let dir = "";
+
+afterEach(async () => {
+  await server?.close();
+  server = null;
+  if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+function keysStore(): SyncKeysStore {
+  const map = new Map<string, Map<number, Uint8Array>>();
+  return {
+    vaultKeysFor: async (vault: string) => new Map(map.get(vault) ?? []),
+    setVaultKey: async (vault: string, epoch: number, key: Uint8Array) => {
+      map.set(vault, new Map([...(map.get(vault) ?? []), [epoch, key]]));
+    },
+    deleteVaultKeys: async (vault: string) => void map.delete(vault),
+  } as unknown as SyncKeysStore;
+}
+
+/** Every file under a folder: path → bytes and mtime, so a rewrite counts as a change too. */
+async function snapshot(root: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
+    const path = join(entry.parentPath, entry.name);
+    if (entry.isFile()) out[path] = `${(await stat(path)).mtimeMs}:${(await readFile(path)).toString("base64")}`;
+    else out[path] = "dir";
+  }
+  return out;
+}
+
+/** Ada shares a vault with one page; Bob has a non-empty private vault open. */
+async function world(role: "edit" | "read" = "edit") {
+  dir = await mkdtemp(join(tmpdir(), "gumply-shared-vaults-"));
+  server = await startTestSyncServer({
+    accountId: ADA,
+    auth: {
+      verify: async (token) => ({ subject: token }),
+      resolveAccount: async (identity) => ({ id: (identity as { subject: string }).subject }),
+      isAllowlisted: async () => true,
+    },
+    deviceSession: (req) => {
+      const value = req.headers["x-gumply-device-session"];
+      return typeof value === "string" ? value : null;
+    },
+  });
+  const test = server;
+  test.createAccount(BOB);
+  const person = async (id: string, email: string) => {
+    const account = await generateAccountKeyPair();
+    const publicKey = await exportAccountPublicKey(account);
+    const deviceId = test.registerDevice(id, { name: id, publicKey, established: true });
+    test.putAccountPublic(id, publicKey);
+    test.setAccountEmail(id, email);
+    const remote = createHttpRemote({ baseUrl: () => test.baseUrl, getAccessToken: async () => id, getDeviceSession: async () => deviceId });
+    const keys = keysStore();
+    const syncDir = join(dir, id, "appdata", "sync");
+    const share = new ShareController({ keys, account, accountId: id, remote: () => remote, syncDir });
+    return { account, remote, keys, syncDir, share, author: { account: id, device: deviceId, deviceName: `${id} laptop` } };
+  };
+  const ada = await person(ADA, "ada@example.test");
+  const bob = await person(BOB, "bob@example.test");
+
+  const vaultId = test.createVault(ADA);
+  const vaultKey = generateVaultKeyBytes();
+  await ada.keys.setVaultKey(vaultId, 1, vaultKey);
+  const adaRoot = join(dir, ADA, "vault");
+  await mkdir(adaRoot, { recursive: true });
+  await writeFile(join(adaRoot, "Plan.md"), "shared page\n");
+  const adaStore = new VaultStore(adaRoot);
+  await adaStore.init();
+  const adaParams = { root: adaRoot, bindingDir: join(ada.syncDir, "a"), vaultId, remote: ada.remote, store: adaStore, vaultKey, keysByEpoch: new Map([[1, vaultKey]]), epoch: 1, author: ada.author };
+  await new VaultSync(adaParams).run();
+  const code = (await ada.share.lookup("bob@example.test")).code;
+  await ada.share.invite({ vaultId, accountId: BOB, role, codeConfirmed: true, qr: code.qr });
+
+  const documents = join(dir, BOB, "Documents");
+  const openVault = join(dir, BOB, "Private");
+  await mkdir(join(openVault, "Journal"), { recursive: true });
+  await mkdir(documents, { recursive: true });
+  await writeFile(join(openVault, "My diary.md"), "private\n");
+  // The same path as a shared page: a merge would show up as a change here too.
+  await writeFile(join(openVault, "Plan.md"), "my own plan\n");
+  await writeFile(join(openVault, "Journal", "Day.md"), "also private\n");
+
+  const app = { open: openVault, store: null as VaultStore | null, online: true, switchTo: true, picked: null as string | null, known: [openVault] };
+  // A real store on the open vault: a link to it would work, and would leak.
+  app.store = new VaultStore(openVault);
+  await app.store.init();
+  const offline: Remote = new Proxy(bob.remote, { get: () => async () => { throw new Error("fetch failed"); } });
+  const host = new SyncEngineHost({
+    syncDir: bob.syncDir,
+    keys: bob.keys,
+    remote: () => (app.online ? bob.remote : offline),
+    storeFor: (root) => {
+      if (root !== app.open || !app.store) throw Object.assign(new Error("vault_not_open"), { code: "vault_not_open" });
+      return app.store;
+    },
+    isOpen: (root) => root === app.open,
+    author: bob.author,
+    accountId: BOB,
+    account: bob.account,
+  });
+  const events: Array<{ state: string }> = [];
+  const shared: SharedVaults = new SharedVaults({
+    syncDir: bob.syncDir,
+    parents: () => [join(documents, "Gumply"), documents],
+    knownVaults: () => app.known,
+    nameFor: (email) => (email ? `Shared by ${email}` : "Shared vault"),
+    pickParent: async () => app.picked,
+    open: async (folder) => {
+      app.known.push(folder);
+      if (!app.switchTo) return;
+      app.open = folder;
+      app.store = new VaultStore(folder);
+      await app.store.init();
+      await shared.finish(folder);
+    },
+    openRoot: () => app.open,
+    host: () => host,
+    publish: (state) => void events.push(state),
+    log: () => undefined,
+  });
+  // The real commands, as the window sends them.
+  const handlers = createC3Handlers({ setup: { state: async () => ({ phase: "ready" }) } as never, share: async () => bob.share, publish: () => undefined, host: () => host, currentRoot: () => app.open, shared });
+  const invites = (await handlers["sync.invites.list"]!({})) as Array<{ id: string; code: { qr: string } }>;
+  const accept = async (qr = invites[0]!.code.qr) =>
+    (await handlers["sync.invites.accept"]!({ inviteId: invites[0]!.id, codeConfirmed: true, qr })) as { vaultId: string; opened: boolean };
+  const remoteFiles = async () => [...(await fetchRemoteManifest(adaParams)).manifest.files.values()].map((file) => file.path).sort();
+  return { test, ada, bob, vaultId, documents, openVault, app, host, shared, handlers, inviteId: invites[0]!.id, accept, remoteFiles, events };
+}
+
+const names = async (folder: string) => (await readdir(folder)).sort();
+
+describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
+  it("leaves a non-empty open vault byte-identical and sends none of its files", async () => {
+    const w = await world();
+    const before = await snapshot(w.openVault);
+    const commits = w.test.commits(w.vaultId);
+    const blobs = w.test.blobRows(w.vaultId);
+
+    const result = await w.accept();
+
+    const folder = join(w.documents, "Gumply", "Shared by ada@example.test");
+    expect(result).toEqual({ vaultId: w.vaultId, opened: true });
+    expect(await snapshot(w.openVault)).toEqual(before);
+    expect(await w.remoteFiles()).toEqual(["Plan.md"]);
+    const serverUntouched = () => {
+      expect(w.test.commits(w.vaultId)).toEqual(commits);
+      expect(w.test.blobRows(w.vaultId)).toEqual(blobs);
+    };
+    serverUntouched();
+    // Nothing of Bob's reached any vault on the server, not only this one.
+    expect(w.test.vaultCount()).toBe(1);
+
+    expect(await readFile(join(folder, "Plan.md"), "utf8")).toBe("shared page\n");
+    expect((await loadBindings(w.bob.syncDir)).bindings).toMatchObject([{ localFolder: folder, vaultId: w.vaultId, pending: false }]);
+    expect(await w.handlers["sync.state"]!({})).not.toHaveProperty("openingShared");
+
+    // And an ordinary round of the new vault still sends nothing private.
+    await w.host.run((await w.host.bindingFor(folder))!);
+    serverUntouched();
+    expect(await snapshot(w.openVault)).toEqual(before);
+  });
+
+  it("a read-only member gets the vault too", async () => {
+    const w = await world("read");
+    expect(await w.accept()).toMatchObject({ opened: true });
+    expect(await names(w.app.open)).toContain("Plan.md");
+    expect(await w.shared.pendingFor(w.app.open)).toBeUndefined();
+  });
+
+  it("never reuses an existing folder: the next one is (2)", async () => {
+    const w = await world();
+    const taken = join(w.documents, "Gumply", "Shared by ada@example.test");
+    await mkdir(taken, { recursive: true });
+    await writeFile(join(taken, "Mine.md"), "keep\n");
+    expect(await w.handlers["sync.shared.folder"]!({ inviteId: w.inviteId })).toEqual({ folder: `${taken} (2)` });
+    await w.accept();
+    expect(w.app.open).toBe(`${taken} (2)`);
+    expect(await names(taken)).toEqual(["Mine.md"]);
+    expect(await w.remoteFiles()).toEqual(["Plan.md"]);
+  });
+
+  it("doesn't put the new vault inside another vault", async () => {
+    const w = await world();
+    // Documents/Gumply is where a first vault usually lives.
+    await mkdir(join(w.documents, "Gumply", ".gumply"), { recursive: true });
+    await w.accept();
+    expect(w.app.open).toBe(join(w.documents, "Shared by ada@example.test"));
+    expect(await names(join(w.documents, "Gumply"))).toEqual([".gumply"]);
+  });
+
+  it("Choose folder… moves the new vault, and refuses a folder in a vault or in another sync app", async () => {
+    const w = await world();
+    const choose = () => w.handlers["sync.shared.choose"]!({ inviteId: w.inviteId });
+    w.app.picked = join(w.openVault, "Journal");
+    await expect(choose()).rejects.toMatchObject({ code: "folder_in_vault" });
+    const synced = join(dir, BOB, "Elsewhere");
+    await mkdir(join(synced, ".stfolder"), { recursive: true });
+    w.app.picked = synced;
+    await expect(choose()).rejects.toMatchObject({ code: "folder_synced" });
+    const own = join(dir, BOB, "Work");
+    await mkdir(own);
+    w.app.picked = own;
+    expect(await choose()).toEqual({ folder: join(own, "Shared by ada@example.test") });
+    w.app.picked = null;
+    expect(await choose()).toEqual({ folder: join(own, "Shared by ada@example.test") });
+    await w.accept();
+    expect(w.app.open).toBe(join(own, "Shared by ada@example.test"));
+  });
+
+  it("a default place synced by another app stops before anything is accepted", async () => {
+    const w = await world();
+    await mkdir(join(w.documents, ".stfolder"));
+    await expect(w.accept()).rejects.toMatchObject({ code: "folder_synced" });
+    expect(await w.bob.share.list()).toHaveLength(1);
+    expect(existsSync(join(w.documents, "Gumply"))).toBe(false);
+  });
+
+  it("a refused accept leaves no folder and no record", async () => {
+    const w = await world();
+    await expect(w.accept("gumply-member:v1:wrong")).rejects.toMatchObject({ code: "member_key_mismatch" });
+    expect(await names(join(w.documents, "Gumply"))).toEqual([]);
+    expect(w.app.open).toBe(w.openVault);
+    expect(await readFile(join(w.bob.syncDir, "shared-vaults.json"), "utf8")).toBe("[]");
+  });
+
+  it("wrapping_incomplete is an accepted invitation: the new vault still opens", async () => {
+    const w = await world();
+    const put = w.bob.remote.putWrapping!;
+    w.bob.remote.putWrapping = async () => { throw new Error("boom"); };
+    expect(await w.accept()).toEqual({ vaultId: w.vaultId, opened: true });
+    w.bob.remote.putWrapping = put;
+    expect(await names(w.app.open)).toContain("Plan.md");
+  });
+
+  it("offline after accepting: it says so, gets no demo pages, and links the next time", async () => {
+    const w = await world();
+    w.app.online = false;
+    await w.accept();
+    const folder = w.app.open;
+    expect(w.events.map((event) => event.state)).toEqual(["pending", "error"]);
+    expect(await w.shared.mayHaveDemo(folder)).toBe(false);
+    expect(await w.handlers["sync.state"]!({})).toMatchObject({ vaultId: w.vaultId, openingShared: true });
+    w.app.online = true;
+    expect(await w.shared.finish(folder)).toBe(true);
+    expect(await names(folder)).toContain("Plan.md");
+    // Bound now: demo pages would be uploaded to Ada.
+    expect(await w.shared.mayHaveDemo(folder)).toBe(false);
+    expect(await w.shared.mayHaveDemo(w.openVault)).toBe(true);
+  });
+
+  it("a cancelled switch keeps the open vault unlinked and the new one ready for later", async () => {
+    const w = await world();
+    const before = await snapshot(w.openVault);
+    w.app.switchTo = false;
+    expect(await w.accept()).toEqual({ vaultId: w.vaultId, opened: false });
+    expect(await w.shared.finish(w.openVault)).toBe(true);
+    expect((await loadBindings(w.bob.syncDir)).bindings).toEqual([]);
+    expect(await snapshot(w.openVault)).toEqual(before);
+    expect(await w.shared.pendingFor(join(w.documents, "Gumply", "Shared by ada@example.test"))).toBe(w.vaultId);
+  });
+
+  it("a binding left by a deleted vault at the same path is dropped, not resumed", async () => {
+    const w = await world();
+    const folder = join(w.documents, "Gumply", "Shared by ada@example.test");
+    await addBinding(w.bob.syncDir, { localFolder: folder, vaultId: w.vaultId, accountId: BOB, bindingId: "old", pending: false });
+    await mkdir(join(w.bob.syncDir, "old"), { recursive: true });
+    await writeFile(join(w.bob.syncDir, "old", "index.json"), "{}");
+    await w.accept();
+    expect(await names(folder)).toContain("Plan.md");
+    expect(await w.remoteFiles()).toEqual(["Plan.md"]);
+    expect((await w.host.bindingFor(folder))?.bindingId).not.toBe("old");
+  });
+});
+
+describe("shared vault folders", () => {
+  it("makes names every file system takes", () => {
+    expect(safeFolderName('Shared by a/b\\c:d*e?"<f>|g@example.test. ')).toBe("Shared by a-b-c-d-e---f--g@example.test");
+    expect(safeFolderName("..")).toBe("Gumply");
+    expect(safeFolderName("???")).toBe("---");
+    expect(safeFolderName("x".repeat(400))).toHaveLength(100);
+  });
+
+  it("knows a folder in a vault, not the vault's neighbours", async () => {
+    dir = await mkdtemp(join(tmpdir(), "gumply-inside-"));
+    await mkdir(join(dir, "Notes", ".obsidian"), { recursive: true });
+    expect(insideVault(join(dir, "Notes", "new", "deep"), [])).toBe(true);
+    expect(insideVault(join(dir, "Notes 2"), [join(dir, "Notes")])).toBe(false);
+    expect(insideVault(join(dir, "Known", "x"), [join(dir, "Known")])).toBe(true);
+    expect(insideVault(dir, [join(dir, "Notes")])).toBe(false);
+  });
+});

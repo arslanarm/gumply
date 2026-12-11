@@ -79,6 +79,8 @@ export function SyncDialog({
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [focusVaultId, setFocusVaultId] = useState<string | null>(null);
+  /** #tcue7arx: the open vault is a newly accepted shared one that isn't linked yet. */
+  const [openingShared, setOpeningShared] = useState(false);
   const [vault, setVault] = useState<SyncVaultState | null>(null);
   const [error, setError] = useState<{ code?: string; text: string } | null>(null);
   const [recovery, setRecovery] = useState<SyncRecovery | null>(null);
@@ -104,7 +106,8 @@ export function SyncDialog({
   useEffect(() => {
     // The current binding may already be removed/read-only before this dialog
     // opens; sync.state carries it, then live vault events keep it fresh.
-    void syncCommand<{ vaultId?: unknown; state?: unknown; role?: unknown; notSynced?: unknown }>("sync.state").then((current) => {
+    void syncCommand<{ vaultId?: unknown; state?: unknown; role?: unknown; notSynced?: unknown; openingShared?: unknown }>("sync.state").then((current) => {
+      setOpeningShared(current?.openingShared === true);
       if (!current || typeof current.vaultId !== "string" || typeof current.state !== "string") return;
       setVault({
         kind: "vault",
@@ -117,9 +120,24 @@ export function SyncDialog({
     const bridge = syncBridge();
     if (!bridge) return;
     return bridge.onState((next) => {
-      if (next && typeof next === "object" && (next as { kind?: string }).kind === "vault") setVault(next as SyncVaultState);
+      if (next && typeof next === "object" && (next as { kind?: string }).kind === "vault") {
+        setVault(next as SyncVaultState);
+        if ((next as SyncVaultState).state === "idle") setOpeningShared(false);
+      }
     });
   }, []);
+
+  const resumeShared = async () => {
+    setBusy(true);
+    try {
+      await syncCommand("sync.shared.resume");
+      setOpeningShared(false);
+    } catch {
+      // The vault's error event keeps the section and its button.
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const turnOff = async () => {
     await syncCommand("sync.vault.turnOff").catch(() => undefined);
@@ -413,8 +431,19 @@ export function SyncDialog({
                 ) : null}
               </section>
             ) : null}
-            <SyncVaultSetup focusVaultId={focusVaultId} />
-            <SyncShare vaultId={state.vaultId} accountId={state.accountId} focusInviteId={focusInviteId} onAccepted={(vaultId) => setFocusVaultId(vaultId)} />
+            {openingShared ? (
+              <section className="mcp-section" data-testid="sync-opening-shared">
+                <p className="mcp-note">{t(vault?.state === "error" ? "settings.sync.share.openingFailed" : "settings.sync.share.opening")}</p>
+                {vault?.state === "error" ? (
+                  <button type="button" className="button-primary" data-testid="sync-opening-retry" disabled={busy} onClick={() => void resumeShared()}>
+                    {t("settings.sync.retry")}
+                  </button>
+                ) : null}
+              </section>
+            ) : (
+              <SyncVaultSetup focusVaultId={focusVaultId} />
+            )}
+            <SyncShare vaultId={state.vaultId} accountId={state.accountId} focusInviteId={focusInviteId} />
             <section className="mcp-section">
               <div className="sync-devices-head">
                 <h3>{t("settings.sync.devices.title")}</h3>

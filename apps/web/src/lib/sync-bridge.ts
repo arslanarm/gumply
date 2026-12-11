@@ -34,6 +34,8 @@ export interface SyncState {
   accountId?: string;
   /** The open vault's binding, when there is one (U8 sharing). */
   vaultId?: string;
+  /** The open vault is an accepted shared vault that isn't linked yet (#tcue7arx). */
+  openingShared?: boolean;
   deviceId?: string;
   deviceName?: string;
   /** Why the session was ended (a code, never a token). */

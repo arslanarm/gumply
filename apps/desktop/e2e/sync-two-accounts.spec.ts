@@ -1,12 +1,12 @@
 /**
  * U-E2E-2: two app instances, two accounts, share by email, compare words,
- * accept, link, and edit both ways. Real desktop under xvfb; the open test
+ * accept (a new vault; the open one is untouched), and edit both ways. Real desktop under xvfb; the open test
  * server plus the issuer double. Run via `npm run desktop:test`.
  *
  * Edits go through `PUT /api/pages/:id` (not the editor): this spec is about
  * sync/sharing; the editor typing path has its own e2e.
  */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -222,11 +222,13 @@ async function turnOn(window: Page): Promise<void> {
   await expect(window.getByTestId('sync-vault-progress')).toHaveCount(0, { timeout: 30_000 });
 }
 
-/** Accept opens the link preview for the accepted vault directly. */
-async function continueAcceptedPreview(window: Page): Promise<void> {
-  await expect(window.getByTestId('sync-vault-preview')).toBeVisible({ timeout: 60_000 });
-  await window.getByTestId('sync-vault-continue').click();
-  await expect(window.getByTestId('sync-vault-preview')).toHaveCount(0, { timeout: 30_000 });
+/** Every file under a folder, by path and bytes. */
+function filesUnder(root: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
+    if (entry.isFile()) out[join(entry.parentPath, entry.name)] = readFileSync(join(entry.parentPath, entry.name)).toString('latin1');
+  }
+  return out;
 }
 
 async function createPage(window: Page, title: string): Promise<string> {
@@ -284,7 +286,7 @@ async function deviceName(window: Page): Promise<string> {
   return text.split('·')[1]?.trim() ?? '';
 }
 
-test('U-E2E-2: setup, share by email, same words, accept, link, edit both ways, named History', async () => {
+test('U-E2E-2: setup, share by email, same words, accept into a new vault, edit both ways, named History', async () => {
   test.setTimeout(600_000);
 
   // A: fresh profile → Set up this device (recovery words confirmed) → turn on.
@@ -313,7 +315,10 @@ test('U-E2E-2: setup, share by email, same words, accept, link, edit both ways, 
   const bDevice = await deviceName(b.window);
   await resetVault(b.window);
   rmSync(join(b.vault, '.gumply'), { recursive: true, force: true });
-  expect(await titles(b.window)).toEqual([]);
+  // B's open vault is private and not empty (#tcue7arx).
+  // Written on disk: a page edited in the app gets its usual History version on any vault switch.
+  writeFileSync(join(b.vault, 'My diary.md'), 'nobody else may read this\n');
+  await expect.poll(() => titles(b.window), { timeout: 30_000 }).toEqual(['My diary']);
 
   // Now the owner finds B; both screens show the same six words.
   await a.window.getByTestId('sync-share-email').fill(BOB_EMAIL);
@@ -326,7 +331,7 @@ test('U-E2E-2: setup, share by email, same words, accept, link, edit both ways, 
   await a.window.getByTestId('sync-share-invite').click();
   await expect(a.window.getByTestId('sync-members')).toContainText(BOB_EMAIL, { timeout: 30_000 });
 
-  // B sees the invitation, confirms the same words, accepts, then links a folder.
+  // B sees the invitation, confirms the same words, and accepts.
   await closeSync(b.window);
   await openSync(b.window);
   const invite = b.window.getByTestId(/^sync-invite-[0-9a-f-]{36}$/).first();
@@ -336,19 +341,39 @@ test('U-E2E-2: setup, share by email, same words, accept, link, edit both ways, 
   const inviteeWords = ((await b.window.getByTestId('sync-invite-code').textContent()) ?? '').trim();
   expect(inviteeWords).toBe(ownerWords);
   await b.window.getByTestId('sync-invite-confirmed').check();
-  await b.window.getByTestId('sync-invite-accept').click();
-  await expect(b.window.getByTestId('sync-share-error')).toHaveCount(0);
-  // Accept opens the link chooser/preview itself.
-  await continueAcceptedPreview(b.window);
-  await closeSync(b.window);
+  const sharedFolder = ((await b.window.getByTestId('sync-invite-folder').textContent()) ?? '').trim();
+  expect(sharedFolder.startsWith(join(scratch, 'b', 'home'))).toBe(true);
+  expect(sharedFolder.endsWith(`Shared by ${ADA_EMAIL}`)).toBe(true);
+  const privateBefore = filesUnder(b.vault);
   const aTitles = await titles(a.window);
+  const serverVaults = server!.vaultCount();
+  await b.window.getByTestId('sync-invite-accept').click();
+  // The window reloads on the new vault: the dialog goes away by itself.
+  await expect(b.window.getByTestId('sync-dialog')).toHaveCount(0, { timeout: 60_000 });
+  await b.window.waitForURL(/127\.0\.0\.1/);
+  await expect(b.window.getByTestId('settings-button')).toBeVisible({ timeout: 30_000 });
   await expect.poll(() => titles(b.window), { timeout: 60_000 }).toEqual(aTitles);
   expect(aTitles).toContain('From A');
+  expect(readdirSync(sharedFolder)).toContain('From A.md');
+  // No demo pages for a shared vault: they would be uploaded to A. The marker shows that
+  // seeding ran at all, also when the shared pages arrived before it.
+  expect(existsSync(join(sharedFolder, '.gumply', 'demo-seeded.json'))).toBe(false);
+  // Bound and live, not waiting for another step.
+  await openSync(b.window);
+  await expect(b.window.getByTestId('sync-opening-shared')).toHaveCount(0);
+  await expect(b.window.getByTestId('sync-members')).toContainText(ADA_EMAIL, { timeout: 30_000 });
+  await closeSync(b.window);
 
   // Refresh A's member cache (names for History) after B accepted.
   await closeSync(a.window);
   await openSync(a.window);
   await closeSync(a.window);
+
+  // The new vault opens on its only page, as a live session; rounds leave a live page alone
+  // (L-W1-6) and these edits bypass the editor. So B looks at another page meanwhile.
+  const parked = await createPage(b.window, 'Open on B');
+  await b.window.evaluate((id) => { window.location.hash = `#/${encodeURIComponent(id)}`; }, parked);
+  await expect(b.window).toHaveTitle(/Open on B/);
 
   // A edits, B sees it.
   await edit(a.window, pageA, 'edited on A\n');
@@ -368,4 +393,12 @@ test('U-E2E-2: setup, share by email, same words, accept, link, edit both ways, 
     .toContain(`(${BOB_EMAIL})`);
   const onA = await historyClients(a.window, pageB);
   expect(onA.some((client) => client.startsWith(`${bDevice} (${BOB_EMAIL})`))).toBe(true);
+
+  // After edits both ways: B's own vault is byte-identical, and none of it reached A or the server.
+  expect(filesUnder(b.vault)).toEqual(privateBefore);
+  expect(await titles(a.window)).toEqual(['From A', 'From B', 'Open on B']);
+  expect(await titles(b.window)).toEqual(['From A', 'From B', 'Open on B']);
+  expect(JSON.stringify(filesUnder(a.vault))).not.toContain('nobody else may read this');
+  expect(JSON.stringify(privateBefore)).toContain('nobody else may read this');
+  expect(server!.vaultCount()).toBe(serverVaults);
 });
