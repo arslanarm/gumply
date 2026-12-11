@@ -243,6 +243,15 @@ describe("#tcue7arx shared vault commands", () => {
     expect(() => validateSyncCommand("sync.invites.accept", { inviteId, codeConfirmed: true, qr, root: "/vault" })).toThrow();
   });
 
+  it("downloading or opening a synced vault names the vault, never a folder (#e38iyzkh)", () => {
+    for (const command of ["sync.vault.place", "sync.vault.choosePlace", "sync.vault.download", "sync.vault.openLocal"]) {
+      expect(validateSyncCommand(command, { vaultId: inviteId })).toEqual({ command, args: { vaultId: inviteId } });
+      expect(() => validateSyncCommand(command, { vaultId: inviteId, root: "/vault" })).toThrow();
+      expect(() => validateSyncCommand(command, { vaultId: "x" })).toThrow();
+      expect(() => validateSyncCommand(command, undefined)).toThrow();
+    }
+  });
+
   it("accept refuses instead of accepting without a new vault to open", async () => {
     let accepted = false;
     const share = { list: async () => [{ id: inviteId }], accept: async () => { accepted = true; } };

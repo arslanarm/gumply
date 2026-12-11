@@ -1014,7 +1014,7 @@ function sharedVaults(): SharedVaults {
     syncDir: join(app.getPath("userData"), "sync"),
     parents: () => [join(app.getPath("documents"), "Gumply"), app.getPath("documents"), join(app.getPath("home"), "Gumply")],
     knownVaults: () => [...settings.recentVaults, ...(vaultPath ? [vaultPath] : [])],
-    nameFor: (email) => (email ? tr("vault.sharedBy", { who: email }) : tr("vault.shared")),
+    nameFor: (email, own) => (own ? tr("vault.synced") : email ? tr("vault.sharedBy", { who: email }) : tr("vault.shared")),
     pickParent: async (current) => {
       const result = await dialog.showOpenDialog({
         title: tr("vault.sharedFolderTitle"),

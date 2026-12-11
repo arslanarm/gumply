@@ -8,6 +8,9 @@
  * runs in `finish()` on every open of a recorded folder, so a crash, a lost
  * network or a cancelled switch is picked up the next time it is opened.
  *
+ * "Download…" in Account (#e38iyzkh) takes the same way for a vault the account already has:
+ * it needs no accepting, so only the folder is made and linked.
+ *
  * No Electron import, so this is unit-tested directly.
  */
 import { randomBytes } from "node:crypto";
@@ -30,6 +33,12 @@ interface SharedRow {
   inviteId: string;
 }
 
+/** The vault a new folder is made for. `own`: the account's own vault, so nobody's name is on it. */
+export type NewVault = Pick<InviteListItem, "id" | "vaultId" | "inviterEmail"> & { own?: boolean };
+
+/** In place of an invitation's id, in the record of a downloaded vault. */
+const DOWNLOAD = "download";
+
 export interface SharedVaultDeps {
   syncDir: string;
   /** Where new shared vaults go, best first (Documents/Gumply, then its fallbacks). */
@@ -37,7 +46,7 @@ export interface SharedVaultDeps {
   /** Every vault folder the app knows (the rail and the open one). */
   knownVaults: () => string[];
   /** The new vault's name, in the interface language. */
-  nameFor: (email: string | null) => string;
+  nameFor: (email: string | null, own: boolean) => string;
   /** The native folder dialog; null when cancelled. */
   pickParent: (current: string | null) => Promise<string | null>;
   /** Add the folder to the vault rail and switch to it. May end without switching (unsaved changes). */
@@ -183,7 +192,7 @@ export class SharedVaults {
    * The folder recorded for this same invitation, if accepting again may use it: it is the one
    * we made, still empty and not linked. Files in it would be uploaded, so it is never reused then.
    */
-  private async reusable(invite: Pick<InviteListItem, "id" | "vaultId">): Promise<string | null> {
+  private async reusable(invite: Pick<NewVault, "id" | "vaultId">): Promise<string | null> {
     if (this.chosenParent) return null;
     const row = (await this.rows()).find((item) => item.vaultId === invite.vaultId && item.inviteId === invite.id);
     if (!row || (await folderId(row.folder)) !== row.folderId) return null;
@@ -231,20 +240,20 @@ export class SharedVaults {
   }
 
   /** The folder the invitation will open in, for display; null when the user has to choose. */
-  async location(invite: Pick<InviteListItem, "id" | "vaultId" | "inviterEmail">): Promise<{ folder: string | null }> {
+  async location(invite: NewVault): Promise<{ folder: string | null }> {
     const recorded = await this.reusable(invite).catch(() => null);
     if (recorded) return { folder: recorded };
     const parent = await this.parent();
     this.offered = parent;
     if (!parent) return { folder: null };
-    const name = safeFolderName(this.deps.nameFor(invite.inviterEmail));
+    const name = safeFolderName(this.deps.nameFor(invite.inviterEmail, invite.own === true));
     let folder = join(parent, name);
     for (let index = 2; existsSync(folder); index += 1) folder = join(parent, `${name} (${index})`);
     return { folder };
   }
 
   /** "Choose folder…": where the new vault's folder goes. Cancel keeps the old place. */
-  async choose(invite: Pick<InviteListItem, "id" | "vaultId" | "inviterEmail">): Promise<{ folder: string | null }> {
+  async choose(invite: NewVault): Promise<{ folder: string | null }> {
     const picked = await this.deps.pickParent(await this.parent());
     if (picked) {
       await this.check(picked);
@@ -265,14 +274,46 @@ export class SharedVaults {
 
   async accept(
     share: Pick<ShareController, "accept">,
-    invite: Pick<InviteListItem, "id" | "vaultId" | "inviterEmail">,
+    invite: NewVault,
     options: { codeConfirmed: boolean; qr: string },
   ): Promise<{ vaultId: string; opened: boolean }> {
+    return this.create(invite, () => share.accept(invite.id, options));
+  }
+
+  /** What the place picker and {@link download} work on, for a vault this account already has. */
+  downloadOf(vault: { vaultId: string; ownerEmail: string | null; own: boolean }): NewVault {
+    return { id: DOWNLOAD, vaultId: vault.vaultId, inviterEmail: vault.ownerEmail, own: vault.own };
+  }
+
+  /** "Download…": a new folder for a vault that isn't on this computer. The open vault is not touched. */
+  async download(vault: NewVault): Promise<{ vaultId: string; opened: boolean }> {
+    if (await this.localFolder(vault.vaultId)) throw fail("already_here");
+    return this.create(vault, async () => undefined);
+  }
+
+  /** This computer's folder of a synced vault, if it is there. */
+  async localFolder(vaultId: string): Promise<string | null> {
+    const { bindings } = await loadBindings(this.deps.syncDir);
+    for (const binding of bindings) {
+      if (binding.vaultId === vaultId && (await folderId(binding.localFolder))) return binding.localFolder;
+    }
+    return null;
+  }
+
+  /** "Open": switch to this computer's folder of a synced vault. */
+  async openLocal(vaultId: string): Promise<{ opened: boolean }> {
+    const folder = await this.localFolder(vaultId);
+    if (!folder) throw fail("not_here");
+    if (this.deps.openRoot() !== folder) await this.deps.open(folder);
+    return { opened: this.deps.openRoot() === folder };
+  }
+
+  private async create(invite: NewVault, confirm: () => Promise<unknown>): Promise<{ vaultId: string; opened: boolean }> {
     if (this.busy) throw fail("busy");
     this.busy = true;
     try {
       const recorded = await this.reusable(invite);
-      const folder = recorded ?? (await this.newFolder(invite.inviterEmail));
+      const folder = recorded ?? (await this.newFolder(invite));
       try {
         // A deleted vault may have left a binding at this path. Its index would make
         // the empty folder look like "everything was deleted here".
@@ -286,7 +327,7 @@ export class SharedVaults {
         const id = await folderId(folder);
         if (!id) throw fail("folder_missing");
         await this.save([...others, { folder, folderId: id, vaultId: invite.vaultId, inviteId: invite.id }]);
-        await share.accept(invite.id, options);
+        await confirm();
       } catch (error) {
         // wrapping_incomplete: accepted, and `repairPending` stores our own key copy later.
         // accept_unconfirmed: the answer was lost. Keep the folder, as the invitation may be
@@ -309,12 +350,12 @@ export class SharedVaults {
     }
   }
 
-  private async newFolder(email: string | null): Promise<string> {
+  private async newFolder(invite: NewVault): Promise<string> {
     const parent = this.chosenParent ?? this.offered ?? (await this.parent());
     if (!parent) throw fail("folder_needed");
     try {
       await this.check(parent);
-      return await createNewFolder(parent, safeFolderName(this.deps.nameFor(email)), this.deps.parents().includes(parent));
+      return await createNewFolder(parent, safeFolderName(this.deps.nameFor(invite.inviterEmail, invite.own === true)), this.deps.parents().includes(parent));
     } catch (failure) {
       const error = placeError(failure);
       // This place can't be used: suggest one again instead of refusing it every time.
