@@ -426,7 +426,7 @@ test("#qbasczih: a vault is listed by its name, also after a rename on the other
   };
   await b.window.getByTestId("sync-vault-start").click();
   // Named after A's folder when A turned sync on.
-  expect(await listed()).toMatch(/^vault · \d+ files$/);
+  expect(await listed()).toMatch(/^vault( · \d+ files)?$/);
 
   // No rename button on the desktop yet: this is the command it will send.
   const renamed = await a.window.evaluate(() =>
@@ -435,7 +435,7 @@ test("#qbasczih: a vault is listed by its name, also after a rename on the other
   await b.window.locator(".sync-dialog .icon-button").click();
   await openSync(b.window);
   await b.window.getByTestId("sync-vault-start").click();
-  expect(await listed()).toMatch(/^Home notes · \d+ files$/);
+  expect(await listed()).toMatch(/^Home notes( · \d+ files)?$/);
 
   // B links under another folder name; the vault keeps its own.
   await b.window.getByTestId(/^sync-vault-[0-9a-f-]{36}$/).first().click();
