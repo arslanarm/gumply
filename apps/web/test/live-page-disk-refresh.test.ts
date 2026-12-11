@@ -150,6 +150,39 @@ describe("L-E3b: the disk poll and a live page (App)", () => {
     expect(body()).toBe("before");
   });
 
+  it("doesn't go back to the version before one the app has since taken", async () => {
+    goLive();
+    const tagged = (tag: string, minute: number) => ({ ...page("Note", "before", minute), tags: [tag] }) as Page;
+    disk.pages.set("Note", tagged("second", 3));
+    editorProps.adopt!("Note", tagged("second", 3).updated);
+    await settle();
+    expect(editorProps.page?.tags).toEqual(["second"]);
+    // The answer for the earlier write comes last.
+    disk.pages.set("Note", tagged("first", 2));
+    editorProps.adopt!("Note", tagged("first", 2).updated);
+    await settle();
+    expect(editorProps.page?.tags).toEqual(["second"]);
+  });
+
+  it("a live page's late answer leaves the page opened after it, and one that moved, alone", async () => {
+    goLive();
+    const adopt = editorProps.adopt!;
+    disk.pages.set("Moved", { ...page("Moved", "before", 2), tags: ["new"] });
+    disk.redirects.set("Note", "Moved");
+    adopt("Note", page("Moved", "", 2).updated);
+    await settle();
+    expect(editorProps.page).toMatchObject({ id: "Note", tags: [] });
+    disk.redirects.clear();
+
+    disk.pages.set("Note", { ...page("Note", "before", 2), tags: ["new"] });
+    await act(async () => { window.location.hash = "#/Other"; window.dispatchEvent(new window.Event("hashchange")); });
+    await settle();
+    expect(editorProps.page?.id).toBe("Other");
+    adopt("Note", page("Note", "", 2).updated);
+    await settle();
+    expect(editorProps.page).toMatchObject({ id: "Other", tags: [], content: "other" });
+  });
+
   it("an outside edit reloads a page that isn't live", async () => {
     disk.pages.set("Note", page("Note", "after", 2));
     await poll();
