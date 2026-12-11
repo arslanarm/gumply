@@ -889,8 +889,11 @@ let syncTriggers: ReturnType<typeof startSyncTriggers> | null = null;
 let liveBridge: LiveBridge | null = null;
 let liveOutsideWatchOff: Array<() => void> = [];
 let publishLive: ((event: SyncEvent) => void) | null = null;
-/** Safety switch (§15.2.7/§15.7 item 14): off in packaged builds until L-E2E passes. */
-const liveEditingEnabled = !app.isPackaged || process.env.GUMPLY_LIVE_EDITING === "1";
+/**
+ * Safety switch (§15.2.7/§15.7 item 14). On by default since L-E2E, L-H2, the
+ * list-gap fix and L-E3b passed; GUMPLY_LIVE_EDITING=0 turns it off (kill switch).
+ */
+const liveEditingEnabled = process.env.GUMPLY_LIVE_EDITING !== "0";
 let clearSyncPreviews: (() => void) | null = null;
 let shareController: ShareController | null = null;
 

@@ -4,6 +4,10 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 ## Unreleased
 
+**New**
+- **Live editing.** When the same synced page is open on two of your devices, or by two people sharing a vault, you both type in it at once and see each other's cursor with the device name. "Live with …" shows who is there, and History records "Live with <device>" after the session. Changes made to the page by another app during a session are merged in, or kept as a conflict copy if they can't be.
+- History shows which device a synced version came from ("From Laptop").
+
 **Fixed**
 - Editing a page no longer changes the spacing after list markers elsewhere on the page.
 - Editing a page no longer turns indented code inside a list or quote into a fenced block, or changes the spacing after a quote's `>`.
