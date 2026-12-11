@@ -83,6 +83,12 @@ export interface LoopParams {
   onProgress?: (done: number, total: number) => void;
   /** L-W1-6: paths a live session holds; the round leaves them alone entirely. */
   excludePaths?: () => ReadonlySet<string>;
+  /**
+   * Finishing a link whose upload lost a race (`executeLink`): the local files
+   * (path → hash) the person already chose to upload. They don't count for the
+   * brake, and the commit is the link's `initial` one. Incoming changes brake as usual.
+   */
+  linkUploads?: ReadonlyMap<string, string>;
   /** When set, a successful round clears this binding's pending flag. */
   syncDir?: string;
   bindingId?: string;
@@ -199,6 +205,7 @@ function sha(bytes: Uint8Array): string {
 }
 
 async function isGumplyLocal(params: LoopParams, file: ScannedFile, action: "replace" | "move"): Promise<boolean> {
+  if (action === "replace" && params.linkUploads?.get(file.path) === file.hash) return true;
   const bytes = await bytesOf(params, file);
   return bytes !== null && params.store.isGumplysBytes(file.path, params.store.contentHash(bytes), action);
 }
@@ -734,6 +741,7 @@ export class VaultSync {
     }
 
     const roundIntent: CommitIntent = index.rows.length === 0 && pulled.head === null && pulled.commits.length === 0 ? { kind: "initial" } : intentOf(pulled.commits);
+    const uploadIntent: CommitIntent = params.linkUploads ? { kind: "initial" } : roundIntent;
     // The brake runs before anything is applied or uploaded (§8).
     {
       const brakeOutgoing: OutgoingChange[] = [];
@@ -1144,7 +1152,7 @@ export class VaultSync {
           seq: (pulled.head?.seq ?? 0) + 1,
           prev: pulled.head?.frameHash ?? null,
           author: params.author,
-          intent: roundIntent,
+          intent: uploadIntent,
           changes: named.changes,
           outboxFile: outboxFile(params.bindingDir),
           blobFile: (change) => {
@@ -1234,7 +1242,7 @@ export class VaultSync {
           prev: null,
           author: params.author,
           at: now().toISOString(),
-          intent: roundIntent,
+          intent: uploadIntent,
           changes: result.committedChanges,
         }])
       : manifest;
