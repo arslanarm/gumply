@@ -8,12 +8,11 @@ What changed in each Gumply release, newest first. Installers and full release n
 - **The Sync status says what is true for this vault.** It used to say "Synced" when you had lost access to a shared vault or had to sign in again. A vault that already syncs no longer offers "Sync this vault" while your sign-in needs renewing, and you can link a shared vault again after losing and regaining access.
 - If the folder of a shared vault you accepted can't be connected, Gumply now says so.
 
-## 1.1.0-rc.6: live editing, and shared vaults always open as a new vault (2026-12-11)
+## 1.1.0-rc.7: shared vaults always open as a new vault (2026-12-11)
 
-The sixth test version of Gumply 1.1.
+The seventh test version of Gumply 1.1. rc.6 was tagged but never published: testing found that live editing could lose a synced change, so this version ships the same fixes with live editing turned off.
 
 **New**
-- **Live editing.** When the same synced page is open on two of your devices, or by two people sharing a vault, you both type in it at once and see each other's cursor with the device name. "Live with …" shows who is there, and History records "Live with <device>" after the session. Changes made to the page by another app during a session are merged in, or kept as a conflict copy if they can't be.
 - **History shows which device a synced version came from** ("From Laptop", or "From Laptop (Ann)" in a shared vault). The rc.5 notes said History already did this. It didn't: synced versions showed the raw label "history.source.sync". Both are fixed now.
 
 **Fixed**
@@ -27,10 +26,10 @@ The sixth test version of Gumply 1.1.
 
 **Updating**
 - Test versions are offered only to test-version installs. Your notes and settings don't change.
-- Live editing is on by default. Starting Gumply with `GUMPLY_LIVE_EDITING=0` turns it off.
+- Live editing (typing together in the same page) stays off until the problem found in testing is fixed. It comes in a later test version.
 
 **Quality**
-- Typecheck clean; 4,390 unit tests and 82 desktop tests pass, including two-device live editing and two-account sharing tests, and the end-to-end suite passes on Chromium and Firefox.
+- Typecheck clean; 4,390 unit tests and 82 desktop tests pass, including a two-account sharing test, and the end-to-end suite passes on Chromium and Firefox.
 
 ## 1.1.0-rc.5: easier first setup, names in shared History, safer vault switching (2026-12-10)
 
