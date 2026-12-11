@@ -1,0 +1,429 @@
+import { removeScratch } from './support/teardown';
+/**
+ * U-E2E: two real desktop instances sync one vault, edit, and brake, against
+ * the open test server and the issuer double. Run via `npm run desktop:test`.
+ */
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
+import { startTestSyncServer, type TestSyncServer } from "../../../packages/sync-test-server/src/index.js";
+import { DESKTOP_CLIENT_ID, startTestIssuer, type TestIssuer } from "./support/oidc-issuer";
+
+const appDir = join(dirname(fileURLToPath(import.meta.url)), "..");
+const SESSION_VARS = new Set([
+  "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "DESKTOP_SESSION", "KDE_FULL_SESSION",
+  "KDE_SESSION_VERSION", "GNOME_DESKTOP_SESSION_ID", "GDK_BACKEND", "QT_QPA_PLATFORM", "SESSION_MANAGER",
+]);
+
+test.skip(
+  process.platform === "linux" && (process.env.GUMPLY_DESKTOP_HEADLESS !== "1" || !process.env.GUMPLY_TEST_DBUS),
+  "Run via `npm run desktop:test` (virtual display + private D-Bus); refusing to touch the real desktop session.",
+);
+
+let scratch: string;
+let issuer: TestIssuer | null = null;
+let server: TestSyncServer | null = null;
+let syncApiUrl = "";
+let accountId = "";
+const apps: ElectronApplication[] = [];
+
+test.beforeEach(async () => {
+  scratch = mkdtempSync(join(tmpdir(), "gumply-sync-two-devices-e2e-"));
+  issuer = await startTestIssuer();
+  server = await startTestSyncServer();
+  accountId = server.accountId;
+  syncApiUrl = server.baseUrl;
+});
+
+test.afterEach(async () => {
+  while (apps.length > 0) await apps.pop()!.close().catch(() => undefined);
+  await server?.close().catch(() => undefined);
+  server = null;
+  await issuer?.close().catch(() => undefined);
+  issuer = null;
+  removeScratch(scratch);
+});
+
+function isolatedEnv(name: string): Record<string, string> {
+  const base: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !key.startsWith("XDG_") && !SESSION_VARS.has(key)) base[key] = value;
+  }
+  const home = join(scratch, name, "home");
+  const dirs = {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_DATA_HOME: join(home, ".local", "share"),
+    XDG_CACHE_HOME: join(home, ".cache"),
+    XDG_STATE_HOME: join(home, ".local", "state"),
+    XDG_RUNTIME_DIR: join(scratch, name, "runtime"),
+  };
+  for (const dir of Object.values(dirs)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.env.GUMPLY_TEST_DBUS) base.DBUS_SESSION_BUS_ADDRESS = process.env.GUMPLY_TEST_DBUS;
+  return { ...base, ...dirs };
+}
+
+async function launch(name: string): Promise<{ app: ElectronApplication; window: Page; userData: string; vault: string }> {
+  const userData = join(scratch, name, "user-data");
+  const vault = join(scratch, name, "vault");
+  mkdirSync(userData, { recursive: true });
+  const app = await electron.launch({
+    args: ["--ozone-platform=x11", appDir],
+    env: {
+      ...isolatedEnv(name),
+      GUMPLY_DESKTOP_USER_DATA: userData,
+      GUMPLY_DESKTOP_VAULT: vault,
+      GUMPLY_DESKTOP_PORT: "0",
+      GUMPLY_SPELLCHECK_DICTIONARY_URL: "http://127.0.0.1:9/",
+      GUMPLY_SYNC_DEV: "1",
+      GUMPLY_LIVE_EDITING: "1",
+      GUMPLY_DEVICE_NAME: name === "a" ? "Laptop" : "Desktop",
+      GUMPLY_SYNC_ISSUER: issuer!.issuer,
+      GUMPLY_SYNC_CLIENT_ID: DESKTOP_CLIENT_ID,
+      GUMPLY_SYNC_API_URL: syncApiUrl,
+      GUMPLY_SYNC_RESOURCE: "https://sync-api.test",
+      GUMPLY_SYNC_PASSWORD_STORE: "basic",
+    },
+  });
+  apps.push(app);
+  const window = await app.firstWindow({ timeout: 60_000 });
+  await window.waitForLoadState("domcontentloaded");
+  return { app, window, userData, vault };
+}
+
+class Cookies {
+  private readonly jar = new Map<string, string>();
+  async fetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
+    const headers = new Headers(init.headers);
+    if (this.jar.size > 0) headers.set("cookie", [...this.jar].map(([k, v]) => `${k}=${v}`).join("; "));
+    const response = await fetch(input, { ...init, headers, redirect: "manual" });
+    for (const line of response.headers.getSetCookie()) {
+      const [pair] = line.split(";");
+      const eq = pair.indexOf("=");
+      if (eq > 0) this.jar.set(pair.slice(0, eq), pair.slice(eq + 1));
+    }
+    return response;
+  }
+}
+
+async function completeLogin(issuerUrl: string, authorizeUrl: string, account: string): Promise<URL> {
+  const cookies = new Cookies();
+  const origin = new URL(issuerUrl).origin;
+  let current = new URL(authorizeUrl);
+  for (let step = 0; step < 8; step += 1) {
+    const response = await cookies.fetch(current);
+    const location = response.headers.get("location");
+    if (!location) throw new Error(`interaction step ${step}: no redirect`);
+    const next = new URL(location, issuerUrl);
+    if (next.origin !== origin) return next;
+    const uid = next.pathname.match(/^\/interaction\/([^/]+)/)?.[1];
+    if (!uid) throw new Error(`unexpected ${next.pathname}`);
+    const page = await (await cookies.fetch(next)).text();
+    const prompt = page.includes('value="login"') ? "login" : "consent";
+    const body = prompt === "login" ? `prompt=login&login=${encodeURIComponent(account)}` : "prompt=consent";
+    const submitted = await cookies.fetch(next, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body,
+    });
+    const redirect = submitted.headers.get("location");
+    if (!redirect) throw new Error(`${prompt} gave no redirect`);
+    current = new URL(redirect, issuerUrl);
+  }
+  throw new Error("too many interaction steps");
+}
+
+async function signIn(app: ElectronApplication): Promise<void> {
+  await app.evaluate(({ shell }) => {
+    const g = globalThis as { __syncOpened?: string | null };
+    g.__syncOpened = null;
+    (shell as unknown as { openExternal: (url: string) => Promise<void> }).openExternal = async (url: string) => {
+      g.__syncOpened = url;
+    };
+  });
+  const pending = app.evaluate(async () => {
+    const sync = (globalThis as { __gumplySync?: { signIn(): Promise<unknown> } }).__gumplySync;
+    if (!sync) throw new Error("sync auth was not enabled");
+    return sync.signIn();
+  });
+  await expect.poll(() => app.evaluate(() => (globalThis as { __syncOpened?: string | null }).__syncOpened ?? null), { timeout: 20_000 }).not.toBeNull();
+  const authorize = await app.evaluate(() => (globalThis as { __syncOpened?: string | null }).__syncOpened as string);
+  const callback = await completeLogin(issuer!.issuer, authorize, "account-ada");
+  await fetch(callback);
+  await expect(pending).resolves.toEqual({ signedIn: true, accountId: "account-ada" });
+}
+
+async function openSync(window: Page): Promise<void> {
+  await window.getByTestId("settings-button").click();
+  await window.getByTestId("settings-sync").click();
+  await expect(window.getByTestId("sync-dialog")).toBeVisible();
+}
+
+async function setupFirstDevice(window: Page): Promise<void> {
+  await window.getByTestId("sync-setup").click();
+  await expect(window.getByTestId("sync-recovery")).toBeVisible();
+  const words: string[] = [];
+  for (let index = 0; index < 12; index += 1) {
+    words.push(((await window.getByTestId(`sync-word-${index}`).textContent()) ?? "").replace(/^\d+/, "").trim());
+  }
+  const hint = await window.getByTestId("sync-recovery").locator(".mcp-note").filter({ hasText: "Type word" }).innerText();
+  const numbers = [...hint.matchAll(/#(\d+)/g)].map((m) => Number(m[1]));
+  await window.getByTestId("sync-confirm-0").fill(words[numbers[0]! - 1]!);
+  await window.getByTestId("sync-confirm-1").fill(words[numbers[1]! - 1]!);
+  await window.getByTestId("sync-confirm").click();
+  await expect(window.getByTestId("sync-recovery")).toHaveCount(0);
+}
+
+async function resetVault(window: Page): Promise<void> {
+  await window.evaluate(async () => {
+    const pages = (await (await fetch("/api/pages")).json()) as Array<{ id: string }>;
+    for (const page of pages) await fetch(`/api/pages/${encodeURIComponent(page.id)}`, { method: "DELETE" });
+    await fetch("/api/trash", { method: "DELETE" });
+  });
+}
+
+async function turnOn(window: Page): Promise<void> {
+  await window.getByTestId("sync-vault-start").click();
+  await window.getByTestId("sync-vault-new").click();
+  await expect(window.getByTestId("sync-vault-progress")).toHaveCount(0, { timeout: 30_000 });
+}
+
+async function linkFolder(window: Page): Promise<void> {
+  await window.getByTestId("sync-vault-start").click();
+  await window.getByTestId("sync-vault-link").click();
+  const row = window.getByTestId(/^sync-vault-[0-9a-f-]{36}$/).first();
+  await expect(row).toBeVisible({ timeout: 20_000 });
+  await row.click();
+  await expect(window.getByTestId("sync-vault-preview")).toBeVisible();
+  await window.getByTestId("sync-vault-continue").click();
+  await expect(window.getByTestId("sync-vault-preview")).toHaveCount(0, { timeout: 30_000 });
+}
+
+async function createPages(window: Page, count: number, prefix: string): Promise<string[]> {
+  return window.evaluate(async ({ n, prefix }) => {
+    const ids: string[] = [];
+    for (let index = 0; index < n; index += 1) {
+      const response = await fetch("/api/pages", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title: `${prefix} ${index}` }),
+      });
+      const page = (await response.json()) as { id: string };
+      ids.push(page.id);
+    }
+    return ids;
+  }, { n: count, prefix });
+}
+
+async function titles(window: Page, path: string): Promise<string[]> {
+  return window.evaluate(async (path) => {
+    const items = (await (await fetch(path)).json()) as Array<{ title: string; children?: Array<{ title: string }> }>;
+    const all: string[] = [];
+    for (const item of items) {
+      all.push(item.title);
+      for (const child of item.children ?? []) all.push(child.title);
+    }
+    return all;
+  }, path);
+}
+
+
+
+async function dismissDialogs(window: Page): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (await window.getByTestId("sync-dialog").isVisible().catch(() => false)) {
+      await window.locator(".sync-dialog .icon-button").first().click({ force: true }).catch(() => undefined);
+    }
+    if (await window.getByTestId("device-link-dialog").isVisible().catch(() => false)) {
+      await window.getByTestId("device-link-dialog").getByRole("button", { name: /close/i }).first().click({ force: true }).catch(() => undefined);
+    }
+    await window.keyboard.press("Escape").catch(() => undefined);
+    await window.waitForTimeout(150);
+  }
+}
+
+async function openPage(window: Page, title: string): Promise<void> {
+  await dismissDialogs(window);
+  await window.getByTestId("sidebar").waitFor({ state: "visible", timeout: 30_000 });
+  const row = window.getByText(title, { exact: false }).first();
+  await row.click();
+  const body = window.getByTestId("editor").locator(".ProseMirror");
+  await expect(body).toHaveAttribute("contenteditable", "true", { timeout: 30_000 });
+}
+
+async function typeInto(window: Page, text: string): Promise<void> {
+  const body = window.getByTestId("editor").locator(".ProseMirror");
+  await body.click();
+  await window.keyboard.press("Control+End");
+  await window.keyboard.type(text, { delay: 10 });
+}
+
+async function openSecondDevice(a: { app: ElectronApplication; window: Page }, name: string, vault: string) {
+  const b = await launch(name);
+  await signIn(b.app);
+  await openSync(b.window);
+  await b.window.getByTestId("sync-add-device-approve").click();
+  await expect(b.window.getByTestId("device-link-dialog")).toBeVisible();
+  await expect(a.window.getByTestId("device-link-dialog")).toBeVisible({ timeout: 20_000 });
+  await a.window.getByTestId("device-link-approve").click();
+  await expect(b.window.getByTestId("device-link-code")).toBeVisible({ timeout: 20_000 });
+  const code = (await b.window.getByTestId("device-link-code").textContent()) ?? "";
+  await a.window.getByTestId("device-link-code-input").fill(code.trim());
+  await a.window.locator(".device-link-dialog button[type=submit]").click();
+  await expect(b.window.getByTestId("device-link-result")).toContainText("Device added", { timeout: 20_000 });
+  await expect(a.window.getByTestId("device-link-result")).toContainText("Device added", { timeout: 20_000 });
+  await b.window.getByTestId("device-link-dialog").getByRole("button", { name: /close/i }).click();
+  await openSync(b.window);
+  await linkFolder(b.window);
+  await b.window.locator(".sync-dialog .icon-button").click();
+  return b;
+}
+
+function noteByPrefix(vault: string, prefix: string): string | null {
+  for (const name of readdirSync(vault)) {
+    if (name.startsWith(prefix) && name.endsWith(".md")) return readFileSync(join(vault, name), "utf8");
+  }
+  return null;
+}
+
+
+test("L-E2E: two desktop instances edit one live page at once", async () => {
+  test.setTimeout(420_000);
+  const a = await launch("a");
+  await signIn(a.app);
+  await openSync(a.window);
+  await setupFirstDevice(a.window);
+  await resetVault(a.window);
+  rmSync(join(a.vault, ".gumply"), { recursive: true, force: true });
+  await turnOn(a.window);
+  await a.window.locator(".sync-dialog .icon-button").click();
+
+  const pageIds = await createPages(a.window, 2, "Live page");
+  const liveId = pageIds[0]!;
+  await a.window.evaluate(async (id) => {
+    await fetch(`/api/pages/${encodeURIComponent(id)}`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: "Alpha paragraph.\n\nMiddle paragraph stays.\n\nGamma paragraph.\n\nAn untouched block.\n" }),
+    });
+  }, liveId);
+  await a.window.waitForTimeout(1500);
+  // Write the page file directly (not through the page API) so a non-canonical list gap survives
+  // on disk, then let the engine commit it before linking.
+  const pageFile = join(a.vault, "Live page 0.md");
+  const seeded = readFileSync(pageFile, "utf8");
+  const fmEnd = seeded.indexOf("\n---\n", 4);
+  const frontmatter = seeded.slice(0, fmEnd + 5);
+  writeFileSync(pageFile, `${frontmatter}Alpha paragraph.\n\nMiddle paragraph stays.\n\nGamma paragraph.\n\n*    sentinel list item\n`);
+  await a.window.waitForTimeout(2500);
+  const before = noteByPrefix(a.vault, "Live page 0");
+  expect(before).not.toBeNull();
+  expect(before!).toContain("*    sentinel list item");
+
+  const b = await openSecondDevice(a, "b", "");
+  // Wait for the page to exist in both local vaults before opening it live.
+  await expect.poll(() => noteByPrefix(a.vault, "Live page 0") !== null, { timeout: 60_000 }).toBe(true);
+  await expect.poll(() => noteByPrefix(b.vault, "Live page 0") !== null, { timeout: 120_000 }).toBe(true);
+  await openPage(a.window, "Live page 0");
+  await a.window.waitForTimeout(1500);
+  await openPage(b.window, "Live page 0");
+  await a.window.waitForTimeout(4000);
+  // Move the caret in each editor so both publish awareness (a late joiner only learns
+  // an already-idle peer from a fresh awareness update).
+  await a.window.getByTestId("editor").locator(".ProseMirror").getByText("Middle paragraph stays.", { exact: false }).click();
+  await b.window.getByTestId("editor").locator(".ProseMirror").getByText("Middle paragraph stays.", { exact: false }).click();
+
+  // Presence: each sees the other device via the "Live with" line.
+  for (const [window, other] of [[a.window, "Desktop"], [b.window, "Laptop"]] as const) {
+    const line = window.getByTestId("live-with");
+    await expect(line).toBeVisible({ timeout: 30_000 });
+    await expect(line).toContainText(other);
+    // The remote caret label also carries the peer's device name.
+    await expect.poll(async () => {
+      const labels = await window.getByTestId("editor").locator(".ProseMirror-yjs-cursor").allInnerTexts();
+      return labels.join(" ");
+    }, { timeout: 30_000 }).toContain(other);
+  }
+
+  // Concurrent typing in different paragraphs.
+  const editorA = a.window.getByTestId("editor").locator(".ProseMirror");
+  const editorB = b.window.getByTestId("editor").locator(".ProseMirror");
+  await editorA.getByText("Alpha paragraph.", { exact: false }).click();
+  await editorB.getByText("Gamma paragraph.", { exact: false }).click();
+  await a.window.keyboard.press("End");
+  await b.window.keyboard.press("End");
+  await Promise.all([
+    a.window.keyboard.type(" Edit-A", { delay: 20 }),
+    b.window.keyboard.type(" Edit-B", { delay: 20 }),
+  ]);
+  for (const window of [a.window, b.window]) {
+    await expect.poll(async () => {
+      const text = await window.getByTestId("editor").locator(".ProseMirror").innerText();
+      return text.includes("Edit-A") && text.includes("Edit-B");
+    }, { timeout: 60_000 }).toBe(true);
+  }
+
+  // A's undo reverts only A's text; B's survives. Undo until A's first paragraph is the
+  // original again (remote edits are not tracked, so extra undos cannot touch B's text).
+  await editorA.getByText("Edit-A", { exact: false }).click();
+  const alphaLine = async () => (await editorA.innerText()).split("\n")[0]!;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    if ((await alphaLine()) === "Alpha paragraph.") break;
+    await a.window.keyboard.press("Control+z");
+    await a.window.waitForTimeout(150);
+  }
+  await expect.poll(alphaLine, { timeout: 30_000 }).toBe("Alpha paragraph.");
+  await expect.poll(async () => (await editorA.innerText()).includes("Edit-B"), { timeout: 30_000 }).toBe(true);
+  expect(await editorA.innerText()).not.toContain("Edit-A");
+  expect(await editorB.innerText()).toContain("Edit-B");
+
+  // Leave the page on both; the last editor's close commits the session.
+  await openPage(a.window, "Live page 1");
+  await openPage(b.window, "Live page 1");
+
+  // Exact bytes: the pre-session body with only " Edit-B" inserted (A's edit was undone);
+  // the frontmatter keeps everything except the `updated` timestamp.
+  const bodyOf = (text: string): string => {
+    const close = text.indexOf("\n---\n", 4);
+    return close < 0 ? text : text.slice(close + 5);
+  };
+  const frontmatterOf = (text: string): string => {
+    const close = text.indexOf("\n---\n", 4);
+    const head = close < 0 ? "" : text.slice(0, close);
+    return head.split("\n").filter((line) => !line.startsWith("updated:")).join("\n");
+  };
+  const expectedBody = bodyOf(before!).replace("Gamma paragraph.", "Gamma paragraph. Edit-B");
+  await expect.poll(() => {
+    const after = noteByPrefix(a.vault, "Live page 0");
+    return after !== null && bodyOf(after) === expectedBody;
+  }, { timeout: 120_000 }).toBe(true);
+  await expect.poll(() => {
+    const after = noteByPrefix(b.vault, "Live page 0");
+    return after !== null && bodyOf(after) === expectedBody;
+  }, { timeout: 120_000 }).toBe(true);
+
+  await expect.poll(() => noteByPrefix(a.vault, "Live page 0") === noteByPrefix(b.vault, "Live page 0"), {
+    timeout: 120_000,
+  }).toBe(true);
+  const fileA = noteByPrefix(a.vault, "Live page 0")!;
+  const fileB = noteByPrefix(b.vault, "Live page 0")!;
+  expect(bodyOf(fileA)).toBe(expectedBody);
+  expect(bodyOf(fileB)).toBe(expectedBody);
+  expect(fileA).toBe(fileB);
+  expect(frontmatterOf(fileA)).toBe(frontmatterOf(before!));
+
+  // Step 6: each device's History names the other device.
+  for (const [window, other] of [[a.window, "Desktop"], [b.window, "Laptop"]] as const) {
+    await openPage(window, "Live page 0");
+    await window.waitForTimeout(1500);
+    await window.keyboard.press("Control+k");
+    const input = window.getByTestId("quick-switcher-input");
+    await input.fill("Show page history");
+    await window.waitForTimeout(300);
+    await window.keyboard.press("Enter");
+    await expect(window.getByTestId("history-dialog")).toBeVisible({ timeout: 20_000 });
+    await expect(window.getByTestId("history-list")).toContainText(`Live with ${other}`, { timeout: 20_000 });
+    await window.getByTestId("history-close").click();
+  }
+});
