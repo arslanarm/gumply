@@ -4,18 +4,32 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 ## Unreleased
 
+**Fixed**
+- **The review before a large sync no longer gets skipped when another device has just joined.** If many of your files were replaced or deleted at that moment, the changes could go out without asking. Gumply now asks on both devices.
+
+## 1.1.0-rc.6: live editing, and shared vaults always open as a new vault (2026-12-11)
+
+The sixth test version of Gumply 1.1.
+
 **New**
 - **Live editing.** When the same synced page is open on two of your devices, or by two people sharing a vault, you both type in it at once and see each other's cursor with the device name. "Live with …" shows who is there, and History records "Live with <device>" after the session. Changes made to the page by another app during a session are merged in, or kept as a conflict copy if they can't be.
-- History shows which device a synced version came from ("From Laptop").
+- **History shows which device a synced version came from** ("From Laptop", or "From Laptop (Ann)" in a shared vault). The rc.5 notes said History already did this. It didn't: synced versions showed the raw label "history.source.sync". Both are fixed now.
 
 **Fixed**
-- **Accepting an invitation to a shared vault now always opens it as a new vault in its own folder.** Before, it was linked to the vault you had open, which could share that vault's notes with everyone in the shared vault.
+- **Accepting an invitation to a shared vault now always opens it as a new vault**, in a new folder under Documents/Gumply named "Shared by <email>". Before, it was linked to the vault you had open, which could share that vault's notes with everyone in the shared vault. If you accepted an invitation with rc.5 or earlier, check that the vault you had open then holds only notes you meant to share.
+- The vault rail's menu for creating or opening a vault no longer runs off the left edge of the window.
 - Editing a page no longer changes the spacing after list markers elsewhere on the page.
 - Editing a page no longer turns indented code inside a list or quote into a fenced block, or changes the spacing after a quote's `>`.
 - **"Add a device…" works on a computer that already syncs.** It used to end in "Linking failed". It now says what to do on the new device, waits for its request and lets you approve it.
 - **Linking a folder to a synced vault no longer fails if someone changes that vault while you look at the preview.** It used to end in "Something went wrong" with part of the files already downloaded. It now takes in the change and finishes.
 - **Continue works in the review before a large sync when you've added a file from outside Gumply.** The same review used to come back every time. Now it goes through, and asks again only about changes you haven't seen.
-- **The review before a large sync no longer gets skipped when another device has just joined.** If many of your files were replaced or deleted at that moment, the changes could go out without asking. Gumply now asks on both devices.
+
+**Updating**
+- Test versions are offered only to test-version installs. Your notes and settings don't change.
+- Live editing is on by default. Starting Gumply with `GUMPLY_LIVE_EDITING=0` turns it off.
+
+**Quality**
+- Typecheck clean; 4,390 unit tests and 82 desktop tests pass, including two-device live editing and two-account sharing tests, and the end-to-end suite passes on Chromium and Firefox.
 
 ## 1.1.0-rc.5: easier first setup, names in shared History, safer vault switching (2026-12-10)
 

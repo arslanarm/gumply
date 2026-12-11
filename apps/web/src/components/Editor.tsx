@@ -962,9 +962,12 @@ export function Editor({
         path: `${page.id}.md`,
         kind: page.kind ?? "page",
         enabled: !readOnly,
-        onOutsideAccounted: (version) => {
+        onOutsideAccounted: (version, fileText) => {
           if (versionRef.current && version <= versionRef.current) return;
           versionRef.current = version;
+          // With nobody typing the page's text equals its last save, but no longer the file's: the
+          // save below must compare with the file, or the file would keep the copied text.
+          if (fileText !== undefined) autosave.rebase(fileText);
           // The outside edit is in the text, or in a conflict copy. Save from its version, which
           // also settles a save that met the file before that.
           const instance = editorRef.current;
