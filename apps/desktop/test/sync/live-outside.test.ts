@@ -2,7 +2,7 @@
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VaultStore } from "../../../server/src/vault-store.js";
 import { snapshotDifferingJoiner } from "../../src/sync/live-bind-snapshot.js";
 import { createLiveOutside, type LiveOutside } from "../../src/sync/live-outside.js";
@@ -33,16 +33,20 @@ beforeEach(async () => {
 });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
+/** Waits for something that must happen, however slow the machine is. */
+const until = (check: () => void) => vi.waitFor(check, { timeout: 10_000, interval: 20 });
+/** Time for something that must not happen. */
 const idle = () => new Promise((resolve) => setTimeout(resolve, 250));
 const onDisk = () => readFile(file, "utf8");
 
-describe("L-E3b: what counts as an outside write of a live page", () => {
+describe("L-E3b: what counts as an outside write of a live page", { timeout: 30_000 }, () => {
   it("Gumply's own autosave doesn't, and becomes the base", async () => {
     await store.update(id, { content: "First line. typed\n" });
     outside.changed("Note.md");
+    const saved = await onDisk();
+    await until(() => expect(text(outside.base("Note.md"))).toBe(saved));
     await idle();
     expect(delivered).toEqual([]);
-    expect(text(outside.base("Note.md"))).toBe(await onDisk());
   });
 
   it("an event in the middle of Gumply's own write doesn't either", async () => {
@@ -57,8 +61,6 @@ describe("L-E3b: what counts as an outside write of a live page", () => {
   it("an outside write right after an autosave does, with the autosaved bytes as its base", async () => {
     await store.update(id, { content: "First line. typed\n" });
     const saved = await onDisk();
-    outside.changed("Note.md");
-    await idle();
     let base: string | null = null;
     const seen: string[] = [];
     outside = createLiveOutside({
@@ -67,10 +69,10 @@ describe("L-E3b: what counts as an outside write of a live page", () => {
       settleMs: 40,
     });
     outside.open("Note.md");
-    await idle();
+    await until(() => expect(text(outside.base("Note.md"))).toBe(saved));
     await writeFile(file, `${saved}Outside.\n`);
     outside.changed("Note.md");
-    await idle();
+    await until(() => expect(seen).toHaveLength(1));
     expect(seen).toEqual([`${saved}Outside.\n`]);
     expect(base).toBe(saved);
   });
@@ -78,22 +80,33 @@ describe("L-E3b: what counts as an outside write of a live page", () => {
   it("our own bytes with one character changed do", async () => {
     await store.update(id, { content: "First line. typed\n" });
     outside.changed("Note.md");
-    await idle();
-    const changed = (await onDisk()).replace("typed", "typeD");
+    const saved = await onDisk();
+    await until(() => expect(text(outside.base("Note.md"))).toBe(saved));
+    const changed = saved.replace("typed", "typeD");
     await writeFile(file, changed);
     outside.changed("Note.md");
-    await idle();
+    await until(() => expect(delivered).toHaveLength(1));
     expect(delivered).toEqual([changed]);
   });
 
   it("a file caught half-written is delivered once, whole", async () => {
     const whole = `${await onDisk()}Outside.\n`;
-    // Written in steps that together take longer than one settle wait.
-    for (const part of ["", whole.slice(0, 20), whole.slice(0, 40), whole.slice(0, 60), whole]) {
-      await writeFile(file, part);
-      outside.changed("Note.md");
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
+    const parts: string[] = [];
+    outside = createLiveOutside({
+      // The other program gets one step further before every look at the file.
+      read: async (path) => {
+        const part = parts.shift();
+        if (part !== undefined) await writeFile(file, part);
+        return store.readWithOwnHash(path);
+      },
+      deliver: async (_path, bytes) => { delivered.push(text(bytes)!); },
+      settleMs: 10,
+      maxWaitMs: 20_000,
+    });
+    outside.open("Note.md");
+    parts.push("", whole.slice(0, 20), whole.slice(0, 40), whole.slice(0, 60), whole);
+    outside.changed("Note.md");
+    await until(() => expect(delivered).not.toEqual([]));
     await idle();
     expect(delivered).toEqual([whole]);
   });
@@ -104,6 +117,8 @@ describe("L-E3b: what counts as an outside write of a live page", () => {
       await writeFile(file, next);
       outside.changed("Note.md");
       outside.changed("Note.md");
+      await until(() => expect(delivered.at(-1)).toBe(next));
+      // The second report of the same write must not deliver it again.
       await idle();
     }
     expect(delivered).toEqual([`${ours}One.\n`, `${ours}One.\nTwo.\n`, ours]);
@@ -111,17 +126,16 @@ describe("L-E3b: what counts as an outside write of a live page", () => {
 
   it("the store's watcher reports its own writes and outside ones alike", async () => {
     const seen: string[] = [];
+    // A file of its own for the outside write: a late report of ours can't pass for it.
+    const other = join(root, "Other.md");
     store.startWatching();
     const off = store.onFileActivity((path) => seen.push(path));
     try {
-      await idle();
       await store.update(id, { content: "Ours.\n" });
-      await idle();
-      expect(seen).toContain(file);
-      seen.length = 0;
-      await writeFile(file, `${await onDisk()}Outside.\n`);
-      await idle();
-      expect(seen).toContain(file);
+      await until(() => expect(seen).toContain(file));
+      expect(seen).not.toContain(other);
+      await writeFile(other, "Outside.\n");
+      await until(() => expect(seen).toContain(other));
     } finally {
       off();
       store.stopWatching();
