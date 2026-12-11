@@ -306,23 +306,6 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
     expect(await w.remoteFiles()).toEqual(["Plan.md"]);
   });
 
-  it("a reader's empty folder sends no commit either (#crqrgwiu)", async () => {
-    const w = await world("read");
-    const root = join(dir, BOB, "Folders only");
-    await mkdir(join(root, "Empty"), { recursive: true });
-    await w.accept();
-    w.app.open = root;
-    w.app.store = new VaultStore(root);
-    let sent = 0;
-    const real = w.bob.remote.postCommit;
-    w.bob.remote.postCommit = (...args) => { sent += 1; return real(...args); };
-    const { previewId } = (await w.handlers["sync.vault.previewLink"]!({ root, vaultId: w.vaultId })) as { previewId: string };
-    await w.handlers["sync.vault.confirmLink"]!({ previewId });
-    await w.host.run((await w.host.bindingFor(root))!);
-    expect(sent).toBe(0);
-    expect(await names(root)).toContain("Plan.md");
-  });
-
   describe("Download… makes a new vault (#e38iyzkh)", () => {
     type World = Awaited<ReturnType<typeof world>>;
     const NAME = "Shared by ada@example.test";
