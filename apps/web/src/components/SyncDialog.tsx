@@ -30,11 +30,11 @@ import { useEscape } from "../lib/use-escape.js";
 /** null in the browser and in non-dev desktop runs (no bridge). */
 export function useDesktopSync(desktop: boolean): [SyncState | null, (state: SyncState) => void, () => void] {
   const [state, replace] = useState<SyncState | null>(null);
-  // Only `sync.state` carries what was looked up for the same account and vault: keep it across the others.
+  // Account events carry neither of these: the email stays with its account, the name with the open folder.
   const setState = useCallback((next: SyncState) => {
     replace((before) => {
-      if (!before || !next.accountId || before.accountId !== next.accountId) return next;
-      return { ...(before.email ? { email: before.email } : {}), ...(before.vaultName ? { vaultName: before.vaultName } : {}), ...next };
+      const email = next.accountId && before?.accountId === next.accountId ? before.email : undefined;
+      return { ...(email ? { email } : {}), ...(before?.vaultName ? { vaultName: before.vaultName } : {}), ...next };
     });
   }, []);
   // The whole answer, so a name or an email that is gone goes away.

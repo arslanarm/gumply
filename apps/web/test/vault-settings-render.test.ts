@@ -396,7 +396,7 @@ describe("the account's email", () => {
     await emit({ phase: "renew", accountId: "a" });
     expect(state()).toEqual({ phase: "renew", accountId: "a", email: "ada@example.test", vaultName: "Home" });
     await emit({ phase: "signed-out" });
-    expect(state()).toEqual({ phase: "signed-out" });
+    expect(state()).toEqual({ phase: "signed-out", vaultName: "Home" });
   });
 });
 
@@ -409,6 +409,9 @@ describe("the open vault's name in the app's state", () => {
     await emit({ kind: "vault", vaultId: "v1", state: "syncing" });
     expect(shown()).toBe("Home");
     await emit({ kind: "vault", vaultId: "v1", state: "idle", vaultName: "Family" });
+    expect(shown()).toBe("Family");
+    // Signing out leaves the folder and its name.
+    await emit({ phase: "signed-out" });
     expect(shown()).toBe("Family");
     await emit({ kind: "vault", vaultId: "v1", state: "idle", vaultName: null });
     expect(shown()).toBe("undefined");
