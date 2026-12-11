@@ -1182,6 +1182,7 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
       });
       if (saved) logLine("live_history_saved");
     },
+    onReleased: () => host.run(binding),
     onPageOpen: (path) => { outside.open(path); host.addLivePage(binding.vaultId, path); },
     onPageClose: (path) => { outside.close(path); host.removeLivePage(binding.vaultId, path); },
     mapBeforeReset: async ({ path, fileId, serverState, rejoin }) => {

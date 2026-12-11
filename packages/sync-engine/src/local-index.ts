@@ -2,7 +2,7 @@
 import { createHash, randomBytes } from "./platform-crypto.js";
 import { mkdir, readFile, readdir, rename, rm, unlink, writeFile } from "./platform-fs.js";
 import { dirname, join } from "./platform-path.js";
-import { EngineError, localPath, manifestPath, type FileKind, type StoredHead } from "./types.js";
+import { EngineError, localPath, manifestPath, type FileKind, type ManifestEntry, type StoredHead } from "./types.js";
 import { bytesToHex } from "./encoding.js";
 
 export interface IndexRow {
@@ -29,10 +29,27 @@ export interface IndexRow {
   scanAt?: number;
 }
 
+/**
+ * A server change this device has read but not handled, because a live session held the page
+ * (or its path) during the round. `head` is already past the commit, and the row's `base` must
+ * stay the version this device last agreed on, so the server's version is kept here.
+ */
+export interface DeferredChange {
+  fileId: string;
+  /** The server's version, or null when the id was removed there. */
+  entry: ManifestEntry | null;
+  /** Who made it: names a conflict copy and the brake's list. */
+  device?: string;
+  account?: string;
+  /** Read on the long-absent path (§7.2), so it may not be merged later either. */
+  longAbsent?: boolean;
+}
+
 export interface LocalIndexData {
   v: 1;
   head: StoredHead | null;
   rows: IndexRow[];
+  deferred?: DeferredChange[];
   /** The manifest's empty folders (base state, §6.1). */
   folders?: string[];
 }
@@ -59,6 +76,40 @@ function validRow(value: unknown): value is IndexRow {
     (row.scanHash === undefined || typeof row.scanHash === "string") &&
     (row.scanAt === undefined || Number.isFinite(row.scanAt))
   );
+}
+
+function parseDeferred(value: unknown): DeferredChange {
+  const item = value as Partial<DeferredChange> | null;
+  if (!item || typeof item !== "object" || typeof item.fileId !== "string" || item.entry === undefined) throw new EngineError("bad_index");
+  const entry = item.entry;
+  if (
+    entry !== null &&
+    (typeof entry !== "object" ||
+      entry.fileId !== item.fileId ||
+      typeof entry.path !== "string" ||
+      typeof entry.kind !== "string" ||
+      typeof entry.hash !== "string" ||
+      typeof entry.blobId !== "string" ||
+      !Number.isSafeInteger(entry.size) ||
+      !Number.isSafeInteger(entry.epoch))
+  ) {
+    throw new EngineError("bad_index");
+  }
+  return {
+    fileId: item.fileId,
+    entry: entry && {
+      fileId: entry.fileId,
+      path: manifestPath(entry.path),
+      kind: entry.kind,
+      hash: entry.hash,
+      size: entry.size,
+      blobId: entry.blobId,
+      epoch: entry.epoch,
+    },
+    ...(typeof item.device === "string" ? { device: item.device } : {}),
+    ...(typeof item.account === "string" ? { account: item.account } : {}),
+    ...(item.longAbsent === true ? { longAbsent: true } : {}),
+  };
 }
 
 export function parseIndex(raw: unknown): LocalIndexData {
@@ -92,7 +143,9 @@ export function parseIndex(raw: unknown): LocalIndexData {
     };
   });
   const folders = Array.isArray(data.folders) ? data.folders.filter((folder): folder is string => typeof folder === "string").map(manifestPath) : [];
-  return { v: 1, head: (head as StoredHead | null) ?? null, rows, folders };
+  if (data.deferred !== undefined && !Array.isArray(data.deferred)) throw new EngineError("bad_index");
+  const deferred = (data.deferred ?? []).map(parseDeferred);
+  return { v: 1, head: (head as StoredHead | null) ?? null, rows, folders, ...(deferred.length > 0 ? { deferred } : {}) };
 }
 
 export async function loadIndex(file: string): Promise<LocalIndexData> {
@@ -135,6 +188,12 @@ export function upsertRow(data: LocalIndexData, row: IndexRow): LocalIndexData {
 
 export function removeRow(data: LocalIndexData, fileId: string): LocalIndexData {
   return { ...data, rows: data.rows.filter((row) => row.fileId !== fileId) };
+}
+
+/** Replace the deferred changes; an ordinary round drops the ones it handled. */
+export function setDeferred(data: LocalIndexData, deferred: readonly DeferredChange[]): LocalIndexData {
+  const { deferred: _previous, ...rest } = data;
+  return deferred.length > 0 ? { ...rest, deferred: [...deferred] } : rest;
 }
 
 export function setHead(data: LocalIndexData, head: StoredHead): LocalIndexData {
