@@ -49,11 +49,21 @@ async function setup(page: import('@playwright/test').Page, scenario: Record<str
   await page.route('**/api/health', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ desktop: true, vaultPath: '/vault' }) }));
 }
 
-async function openSync(page: import('@playwright/test').Page) {
+/** Account: the invitations to you. */
+async function openAccount(page: import('@playwright/test').Page) {
   await page.getByTestId('settings-button').click();
   await page.getByTestId('settings-sync').click();
   await expect(page.getByTestId('sync-dialog')).toBeVisible();
-  await expect(page.getByTestId('sync-share')).toBeVisible();
+}
+/** Vault settings, from the vault's line in the sidebar. */
+async function openVault(page: import('@playwright/test').Page) {
+  await page.getByTestId('sync-status').click();
+  await expect(page.getByTestId('vault-settings')).toBeVisible();
+}
+/** Vault settings → People. */
+async function openPeople(page: import('@playwright/test').Page) {
+  await openVault(page);
+  await page.getByTestId('vault-settings-tab-people').click();
 }
 
 const lookup = {
@@ -65,7 +75,7 @@ const ownerMembers = [{ accountId: ACCOUNT, role: 'owner', state: 'active', emai
 test('U8: the owner invites; Invite stays disabled until the words are confirmed', async ({ page }) => {
   await setup(page, { lookup, members: ownerMembers });
   await page.goto('/');
-  await openSync(page);
+  await openPeople(page);
   await page.getByTestId('sync-share-email').fill('b@example.test');
   await page.getByTestId('sync-share-lookup').click();
   await expect(page.getByTestId('sync-share-code')).toHaveText('play clock load runway assault truly');
@@ -80,7 +90,7 @@ test('U8: the owner invites; Invite stays disabled until the words are confirmed
 test('U8: a generic lookup failure is shown, not a raw code', async ({ page }) => {
   await setup(page, { lookupError: 'account_not_found', members: ownerMembers });
   await page.goto('/');
-  await openSync(page);
+  await openPeople(page);
   await page.getByTestId('sync-share-email').fill('nobody@example.test');
   await page.getByTestId('sync-share-lookup').click();
   await expect(page.getByTestId('sync-share-error')).toContainText('No account with that email can sync here.');
@@ -89,8 +99,11 @@ test('U8: a generic lookup failure is shown, not a raw code', async ({ page }) =
 test('U8-4: invitations show without a bound vault; Share does not', async ({ page }) => {
   await setup(page, { noVault: true, invites: [{ id: INVITE, vaultId: VAULT, role: 'edit', inviterEmail: 'a@example.test', code: lookup.code }] });
   await page.goto('/');
-  await openSync(page);
+  await openAccount(page);
   await expect(page.getByTestId(`sync-invite-${INVITE}`)).toBeVisible();
+  await page.getByTestId('sync-dialog').getByRole('button', { name: 'Close' }).click();
+  await openPeople(page);
+  await expect(page.getByTestId('vault-settings-no-people')).toBeVisible();
   await expect(page.getByTestId('sync-share-email')).toHaveCount(0);
   await expect(page.getByTestId('sync-members')).toHaveCount(0);
 });
@@ -98,7 +111,7 @@ test('U8-4: invitations show without a bound vault; Share does not', async ({ pa
 test('U8-5: a non-owner viewer sees the members list but no invite form', async ({ page }) => {
   await setup(page, { accountId: OTHER, members: [...ownerMembers, { accountId: OTHER, role: 'edit', state: 'active', email: 'b@example.test' }] });
   await page.goto('/');
-  await openSync(page);
+  await openPeople(page);
   await expect(page.getByTestId(`sync-member-${OTHER}`)).toContainText('Can edit');
   await expect(page.getByTestId('sync-share-email')).toHaveCount(0);
   await expect(page.getByTestId('sync-members').locator('select')).toHaveCount(0);
@@ -115,7 +128,7 @@ test('U8-5: a non-owner viewer sees the members list but no invite form', async 
 test('U8: the invitee cannot accept before confirming; No declines once and says why', async ({ page }) => {
   await setup(page, { invites: [{ id: INVITE, vaultId: VAULT, role: 'edit', inviterEmail: 'a@example.test', code: lookup.code }] });
   await page.goto('/');
-  await openSync(page);
+  await openAccount(page);
   await page.getByTestId(`sync-invite-${INVITE}`).getByRole('button').click();
   await expect(page.getByTestId('sync-invite-code')).toHaveText('play clock load runway assault truly');
   await expect(page.getByTestId('sync-invite-accept')).toBeDisabled();
@@ -128,11 +141,11 @@ test('U8: the invitee cannot accept before confirming; No declines once and says
 test('U8: a member-code mismatch shows the invitee wording', async ({ page }) => {
   await setup(page, { invites: [{ id: INVITE, vaultId: VAULT, role: 'edit', inviterEmail: 'a@example.test', code: lookup.code }], acceptError: 'member_key_mismatch' });
   await page.goto('/');
-  await openSync(page);
+  await openAccount(page);
   await page.getByTestId(`sync-invite-${INVITE}`).getByRole('button').click();
   await page.getByTestId('sync-invite-confirmed').check();
   await page.getByTestId('sync-invite-accept').click();
-  await expect(page.getByTestId('sync-share-error')).toContainText("The code changed; don't accept. Compare again.");
+  await expect(page.getByTestId('sync-invites-error')).toContainText("The code changed; don't accept. Compare again.");
 });
 
 const invitation = { id: INVITE, vaultId: VAULT, role: 'edit', inviterEmail: 'a@example.test', code: lookup.code };
@@ -154,7 +167,7 @@ test('U8-6: accept never links the open vault (#tcue7arx)', async ({ page }) => 
     preview: { previewId: 'p1', summary: '0 the same, 12 will download, 40 will upload, 0 differ', files: [] },
   });
   await page.goto('/');
-  await openSync(page);
+  await openAccount(page);
   await acceptInvite(page);
   await expect(page.getByTestId('sync-invite-pending')).toHaveCount(0);
   // Invitations are read again after accepting; by then any link call would have been made.
@@ -171,16 +184,16 @@ test('U8-6: accept never links the open vault (#tcue7arx)', async ({ page }) => 
 test('U8-6b: an accepted vault that could not be opened now says where it is', async ({ page }) => {
   await setup(page, { invites: [invitation], acceptOpened: false });
   await page.goto('/');
-  await openSync(page);
+  await openAccount(page);
   await acceptInvite(page);
-  await expect(page.getByTestId('sync-share-notice')).toContainText('Open the new vault from the vault rail');
+  await expect(page.getByTestId('sync-invites-notice')).toContainText('Open the new vault from the vault rail');
   await expect(page.getByTestId('sync-vault-preview')).toHaveCount(0);
 });
 
 test('U8-6c: the invitation says where its new vault goes, and Choose folder… moves it', async ({ page }) => {
   await setup(page, { invites: [invitation], folder: '/home/sam/Documents/Gumply/Shared by a@example.test', chosen: '/home/sam/Work/Shared by a@example.test' });
   await page.goto('/');
-  await openSync(page);
+  await openAccount(page);
   await page.getByTestId(`sync-invite-${INVITE}`).getByRole('button').click();
   await expect(page.getByTestId('sync-invite-pending')).toContainText('new vault in its own folder. Everyone in the shared vault sees what you put in that folder.');
   await expect(page.getByTestId('sync-invite-folder')).toHaveText('/home/sam/Documents/Gumply/Shared by a@example.test');
@@ -191,28 +204,28 @@ test('U8-6c: the invitation says where its new vault goes, and Choose folder… 
 test('U8-6d: a folder inside a vault is refused with its own words', async ({ page }) => {
   await setup(page, { invites: [invitation], chooseError: 'folder_in_vault' });
   await page.goto('/');
-  await openSync(page);
+  await openAccount(page);
   await page.getByTestId(`sync-invite-${INVITE}`).getByRole('button').click();
   await page.getByTestId('sync-invite-choose-folder').click();
-  await expect(page.getByTestId('sync-share-error')).toContainText('inside another vault');
+  await expect(page.getByTestId('sync-invites-error')).toContainText('inside another vault');
 });
 
 test('U8-6f: a place that went away before Accept is said, and the new suggestion is shown', async ({ page }) => {
   await setup(page, { invites: [invitation], folder: '/media/stick/Shared by a@example.test', acceptError: 'folder_gone', folderAfterRefusal: '/home/sam/Documents/Gumply/Shared by a@example.test' });
   await page.goto('/');
-  await openSync(page);
+  await openAccount(page);
   await page.getByTestId(`sync-invite-${INVITE}`).getByRole('button').click();
   await expect(page.getByTestId('sync-invite-folder')).toHaveText('/media/stick/Shared by a@example.test');
   await page.getByTestId('sync-invite-confirmed').check();
   await page.getByTestId('sync-invite-accept').click();
-  await expect(page.getByTestId('sync-share-error')).toContainText("isn't there any more");
+  await expect(page.getByTestId('sync-invites-error')).toContainText("isn't there any more");
   await expect(page.getByTestId('sync-invite-folder')).toHaveText('/home/sam/Documents/Gumply/Shared by a@example.test');
 });
 
 test('U8-6e: a shared vault that is not linked yet offers Try again, not "Sync this vault"', async ({ page }) => {
   await setup(page, { vaultState: { state: 'pending', openingShared: true } });
   await page.goto('/');
-  await openSync(page);
+  await openVault(page);
   await expect(page.getByTestId('sync-opening-shared')).toContainText('Opening the shared vault');
   await expect(page.getByTestId('sync-vault-start')).toHaveCount(0);
   await page.evaluate((vaultId) => (window as any).__shareEmit({ kind: 'vault', vaultId, state: 'error', error: 'offline' }), VAULT);
@@ -225,7 +238,7 @@ test('U8-6e: a shared vault that is not linked yet offers Try again, not "Sync t
 test('U8: the members list shows an edit member read-only', async ({ page }) => {
   await setup(page, { members: [...ownerMembers, { accountId: OTHER, role: 'edit', state: 'active', email: 'b@example.test' }] });
   await page.goto('/');
-  await openSync(page);
+  await openPeople(page);
   await expect(page.getByTestId(`sync-member-${OTHER}`)).toContainText('Can edit');
   await expect(page.getByTestId(`sync-member-${ACCOUNT}`)).toContainText('Owner');
 });
@@ -254,28 +267,23 @@ async function oldDouble(page: import('@playwright/test').Page, shareError = fal
 test('U8: an older double without sharing commands still renders the dialog', async ({ page }) => {
   await oldDouble(page);
   await page.goto('/');
-  await page.getByTestId('settings-button').click();
-  await page.getByTestId('settings-sync').click();
-  await expect(page.getByTestId('sync-dialog')).toBeVisible();
-  await expect(page.getByTestId('sync-share')).toBeVisible();
-  await expect(page.getByTestId('sync-invites-empty')).toBeVisible();
-  await expect(page.getByTestId('sync-share-error')).toHaveCount(0);
+  await openAccount(page);
+  // Nothing to answer: the section isn't there, and that is no error.
+  await expect(page.getByTestId('sync-sign-out')).toBeVisible();
+  await expect(page.getByTestId('sync-invitations')).toHaveCount(0);
 });
 
 test('U8: a sharing command error renders instead of throwing', async ({ page }) => {
   await oldDouble(page, true);
   await page.goto('/');
-  await page.getByTestId('settings-button').click();
-  await page.getByTestId('settings-sync').click();
-  await expect(page.getByTestId('sync-dialog')).toBeVisible();
-  await expect(page.getByTestId('sync-share')).toBeVisible();
-  await expect(page.getByTestId('sync-share-error')).toContainText('Something went wrong');
+  await openAccount(page);
+  await expect(page.getByTestId('sync-invites-error')).toContainText('Something went wrong');
 });
 
 test('U8-8: a vault turned on while the dialog is open shows Share without reopening', async ({ page }) => {
   await setup(page, { noVault: true, members: ownerMembers });
   await page.goto('/');
-  await openSync(page);
+  await openPeople(page);
   await expect(page.getByTestId('sync-share-email')).toHaveCount(0);
   await page.evaluate((vaultId) => (window as any).__shareEmit({ kind: 'vault', vaultId, state: 'idle' }), VAULT);
   await expect(page.getByTestId('sync-share-email')).toBeVisible();
@@ -295,7 +303,7 @@ test('U9-2: owner Remove shows R1 wording and calls remove once; Revoke uses inv
     ],
   });
   await page.goto('/');
-  await openSync(page);
+  await openPeople(page);
   // Invite role choice is back.
   await page.getByTestId('sync-share-email').fill('b@example.test');
   await page.getByTestId('sync-share-lookup').click();
@@ -322,7 +330,7 @@ test('U9-2: a non-owner sees no invite/role/remove controls but can Leave', asyn
     ],
   });
   await page.goto('/');
-  await openSync(page);
+  await openPeople(page);
   await expect(page.getByTestId('sync-share-email')).toHaveCount(0);
   await expect(page.getByTestId('sync-members').locator('select')).toHaveCount(0);
   await expect(page.getByTestId(`sync-member-remove-${OTHER}`)).toHaveCount(0);
@@ -332,7 +340,7 @@ test('U9-2: a non-owner sees no invite/role/remove controls but can Leave', asyn
 test('U9-3: a removed binding shows the banner with Turn off and Link again', async ({ page }) => {
   await setup(page, { noVault: true });
   await page.goto('/');
-  await openSync(page);
+  await openVault(page);
   await page.evaluate((vaultId) => (window as any).__shareEmit({ kind: 'vault', vaultId, state: 'removed' }), VAULT);
   await expect(page.getByTestId('sync-removed')).toBeVisible();
   await expect(page.getByTestId('sync-removed')).toContainText('You no longer have access to this shared vault');
@@ -343,7 +351,7 @@ test('U9-3: a removed binding shows the banner with Turn off and Link again', as
 test('U9-3: a read binding shows the badge and the not-synced list', async ({ page }) => {
   await setup(page, { noVault: true });
   await page.goto('/');
-  await openSync(page);
+  await openVault(page);
   await page.evaluate((vaultId) => (window as any).__shareEmit({ kind: 'vault', vaultId, state: 'idle', role: 'read', notSynced: ['Plan.md', 'Draft.md'] }), VAULT);
   await expect(page.getByTestId('sync-read-only')).toBeVisible();
   await expect(page.getByTestId('sync-read-only')).toContainText('Can read');
@@ -354,6 +362,6 @@ test('U9-3: a read binding shows the badge and the not-synced list', async ({ pa
 test('U9-3b: opening the dialog on an already-removed binding shows the banner', async ({ page }) => {
   await setup(page, { vaultState: { state: 'removed', role: 'read' } });
   await page.goto('/');
-  await openSync(page);
+  await openVault(page);
   await expect(page.getByTestId('sync-removed')).toBeVisible();
 });

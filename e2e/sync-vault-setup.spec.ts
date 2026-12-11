@@ -44,9 +44,8 @@ async function setup(page: import('@playwright/test').Page, scenario: Record<str
 }
 
 async function openSync(page: import('@playwright/test').Page) {
-  await page.getByTestId('settings-button').click();
-  await page.getByTestId('settings-sync').click();
-  await expect(page.getByTestId('sync-dialog')).toBeVisible();
+  await page.getByTestId('sync-status').click();
+  await expect(page.getByTestId('vault-settings')).toBeVisible();
 }
 
 test('U-1: a folder with no sync tool shows both choices', async ({ page }) => {

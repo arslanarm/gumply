@@ -1,5 +1,5 @@
 /** U4: came-back toast stack; U8: one toast per new invitation. App-level so a collapsed sidebar cannot hide it. */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { syncBridge, syncCommand, type SyncEvent, type SyncInvite } from "../lib/sync-bridge.js";
 import { useT } from "../i18n/index.js";
 import { pageHash } from "../lib/routing.js";
@@ -16,11 +16,13 @@ function localStore(): AnnounceStorage | null {
   }
 }
 
-export function SyncToasts() {
+export function SyncToasts({ onInvites }: { /** How many invitations wait, after every check. */ onInvites?: (count: number) => void }) {
   const t = useT();
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [invites, setInvites] = useState<InviteToast[]>([]);
   const [signedIn, setSignedIn] = useState(false);
+  const report = useRef(onInvites);
+  report.current = onInvites;
 
   useEffect(() => {
     const bridge = syncBridge();
@@ -54,6 +56,7 @@ export function SyncToasts() {
     const find = () => {
       void syncCommand<SyncInvite[]>("sync.invites.list").then((list) => {
         if (!Array.isArray(list)) return;
+        report.current?.(list.length);
         const fresh = announceNewInvites(list, localStore());
         if (fresh.length === 0) return;
         setInvites((current) => {

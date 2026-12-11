@@ -71,6 +71,15 @@ describe("U8: sync.state carries the open vault id", () => {
     expect(await without["sync.state"]!({})).toEqual(state);
   });
 
+  it("carries the account's email when it is known, also while the sign-in is renewed", async () => {
+    const read = (account: object, emailOf: (accountId: string) => Promise<string | undefined>) =>
+      createC3Handlers({ setup: { state: async () => account } as never, publish: () => undefined, currentRoot: () => null, emailOf })["sync.state"]!({});
+    expect(await read({ phase: "renew", accountId: "account-a" }, async (id) => `${id}@example.test`)).toEqual({ phase: "renew", accountId: "account-a", email: "account-a@example.test" });
+    expect(await read(state, async () => undefined)).toEqual(state);
+    expect(await read(state, async () => { throw new Error("disk"); })).toEqual(state);
+    expect(await read({ phase: "signed-out" }, async () => "a@example.test")).toEqual({ phase: "signed-out" });
+  });
+
   it("still reports the linked vault when auth fails before the host exists", async () => {
     const signedOut = { phase: "renew" as const, accountId: "account-a" };
     const handlers = createC3Handlers({
@@ -286,6 +295,15 @@ describe("#tcue7arx shared vault commands", () => {
     expect(() => validateSyncCommand("sync.shared.resume", { root: "/vault" })).toThrow();
     const qr = `gumply-member:v1:${"A".repeat(43)}`;
     expect(() => validateSyncCommand("sync.invites.accept", { inviteId, codeConfirmed: true, qr, root: "/vault" })).toThrow();
+  });
+
+  it("downloading or opening a synced vault names the vault, never a folder (#e38iyzkh)", () => {
+    for (const command of ["sync.vault.place", "sync.vault.choosePlace", "sync.vault.download", "sync.vault.openLocal"]) {
+      expect(validateSyncCommand(command, { vaultId: inviteId })).toEqual({ command, args: { vaultId: inviteId } });
+      for (const key of ["root", "folder", "path"]) expect(() => validateSyncCommand(command, { vaultId: inviteId, [key]: "/vault" })).toThrow();
+      expect(() => validateSyncCommand(command, { vaultId: "x" })).toThrow();
+      expect(() => validateSyncCommand(command, undefined)).toThrow();
+    }
   });
 
   it("accept refuses instead of accepting without a new vault to open", async () => {

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { exportAccountPublicKey, generateAccountKeyPair, generateVaultKeyBytes } from "@gumply/sync-crypto";
-import { addBinding, createHttpRemote, fetchRemoteManifest, loadBindings, VaultSync, type Remote } from "@gumply/sync-engine";
+import { addBinding, createHttpRemote, fetchRemoteManifest, loadBindings, saveBindings, VaultSync, type Remote } from "@gumply/sync-engine";
 import { startTestSyncServer, type TestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
 import { VaultStore } from "../../../server/src/vault-store.js";
 import { createC3Handlers } from "../../src/sync/bridge-handlers.js";
@@ -126,7 +126,7 @@ async function world(role: "edit" | "read" = "edit") {
     syncDir: bob.syncDir,
     parents: () => [join(documents, "Gumply"), documents],
     knownVaults: () => app.known,
-    nameFor: (email) => (email ? `Shared by ${email}` : "Shared vault"),
+    nameFor: (email, own) => (own ? "Synced vault" : email ? `Shared by ${email}` : "Shared vault"),
     pickParent: async () => app.picked,
     open: async (folder) => {
       app.known.push(folder);
@@ -304,6 +304,120 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
     await w.host.run((await w.host.bindingFor(root))!);
     expect(w.host.state(w.vaultId)?.notSynced).toContain("My diary.md");
     expect(await w.remoteFiles()).toEqual(["Plan.md"]);
+  });
+
+  describe("Download… makes a new vault (#e38iyzkh)", () => {
+    type World = Awaited<ReturnType<typeof world>>;
+    const NAME = "Shared by ada@example.test";
+    /** The account has the vault, this computer doesn't: what a second device sees. */
+    const elsewhere = async (w: World) => {
+      await w.accept();
+      await saveBindings(w.bob.syncDir, []);
+      await rm(w.app.open, { recursive: true, force: true });
+      w.app.open = w.openVault;
+      w.app.known = [w.openVault];
+      w.app.store = new VaultStore(w.openVault);
+      await w.app.store.init();
+    };
+    const download = (w: World, vaultId = w.vaultId) => w.handlers["sync.vault.download"]!({ vaultId });
+    const userFiles = async (folder: string) => Object.fromEntries(Object.entries(await snapshot(folder))
+      .filter(([path, value]) => value !== "dir" && !path.includes(`${folder}/.gumply/`))
+      .map(([path, value]) => [path.slice(folder.length + 1), Buffer.from(value.split(":")[1]!, "base64").toString("utf8")]));
+
+    it("leaves the open vault byte-identical, sends nothing, and matches the server", async () => {
+      const w = await world();
+      await elsewhere(w);
+      const before = await snapshot(w.openVault);
+      const server = [w.test.commits(w.vaultId), w.test.blobRows(w.vaultId), w.test.vaultCount()];
+
+      const folder = join(w.documents, "Gumply", NAME);
+      expect(await w.handlers["sync.vault.place"]!({ vaultId: w.vaultId })).toEqual({ folder });
+      expect(await download(w)).toEqual({ vaultId: w.vaultId, opened: true });
+
+      expect(await snapshot(w.openVault)).toEqual(before);
+      expect(await userFiles(folder)).toEqual({ "Plan.md": "shared page\n" });
+      await w.host.run((await w.host.bindingFor(folder))!);
+      expect([w.test.commits(w.vaultId), w.test.blobRows(w.vaultId), w.test.vaultCount()]).toEqual(server);
+      expect(await snapshot(w.openVault)).toEqual(before);
+      expect((await loadBindings(w.bob.syncDir)).bindings).toMatchObject([{ localFolder: folder, vaultId: w.vaultId, pending: false }]);
+    });
+
+    it("your own vault has nobody's name on it, and goes where you choose", async () => {
+      const w = await world();
+      const { binding } = (await w.handlers["sync.vault.turnOn"]!({ root: w.openVault })) as { binding: { vaultId: string } };
+      const files = await userFiles(w.openVault);
+      await saveBindings(w.bob.syncDir, []);
+      const before = await snapshot(w.openVault);
+      const place = join(dir, BOB, "Elsewhere");
+      await mkdir(place);
+      w.app.picked = place;
+      const folder = join(place, "Synced vault");
+      expect(await w.handlers["sync.vault.choosePlace"]!({ vaultId: binding.vaultId })).toEqual({ folder });
+      expect(await names(place)).toEqual([]);
+      await download(w, binding.vaultId);
+      expect(w.app.open).toBe(folder);
+      expect(await userFiles(folder)).toEqual(files);
+      expect(await snapshot(w.openVault)).toEqual(before);
+    });
+
+    it("a vault that is already here is opened, not downloaded again", async () => {
+      const w = await world();
+      await w.accept();
+      const folder = w.app.open;
+      w.app.open = w.openVault;
+      await expect(download(w)).rejects.toMatchObject({ code: "already_here" });
+      expect(await names(join(w.documents, "Gumply"))).toEqual([NAME]);
+      expect(await w.handlers["sync.vault.openLocal"]!({ vaultId: w.vaultId })).toEqual({ opened: true });
+      expect(w.app.open).toBe(folder);
+      // Already open: nothing is opened again.
+      const opened = w.app.known.length;
+      expect(await w.handlers["sync.vault.openLocal"]!({ vaultId: w.vaultId })).toEqual({ opened: true });
+      expect(w.app.known).toHaveLength(opened);
+      // A cancelled switch (unsaved changes) says so.
+      w.app.switchTo = false;
+      w.app.open = w.openVault;
+      expect(await w.handlers["sync.vault.openLocal"]!({ vaultId: w.vaultId })).toEqual({ opened: false });
+      expect(w.app.open).toBe(w.openVault);
+    });
+
+    it("a folder deleted since then doesn't count as here", async () => {
+      const w = await world();
+      await w.accept();
+      await rm(w.app.open, { recursive: true, force: true });
+      w.app.open = w.openVault;
+      await expect(w.handlers["sync.vault.openLocal"]!({ vaultId: w.vaultId })).rejects.toMatchObject({ code: "not_here" });
+      await download(w);
+      expect(await userFiles(w.app.open)).toEqual({ "Plan.md": "shared page\n" });
+    });
+
+    it("without access, or offline, no folder is made", async () => {
+      const w = await world();
+      await elsewhere(w);
+      const places = await names(w.documents);
+      const made = await names(join(w.documents, "Gumply"));
+      w.app.online = false;
+      await expect(download(w)).rejects.toThrow("fetch failed");
+      w.app.online = true;
+      await w.ada.remote.removeMember!(w.vaultId, BOB);
+      await expect(download(w)).rejects.toMatchObject({ code: "vault_not_found" });
+      expect(await names(w.documents)).toEqual(places);
+      expect(await names(join(w.documents, "Gumply"))).toEqual(made);
+      expect(w.app.open).toBe(w.openVault);
+    });
+
+    it("a cancelled switch leaves it ready: opening it later finishes the download", async () => {
+      const w = await world();
+      await elsewhere(w);
+      w.app.switchTo = false;
+      expect(await download(w)).toEqual({ vaultId: w.vaultId, opened: false });
+      const folder = join(w.documents, "Gumply", NAME);
+      expect(await w.shared.pendingFor(folder)).toBe(w.vaultId);
+      w.app.open = folder;
+      w.app.store = new VaultStore(folder);
+      await w.app.store.init();
+      expect(await w.shared.finish(folder)).toBe(true);
+      expect(await userFiles(folder)).toEqual({ "Plan.md": "shared page\n" });
+    });
   });
 
   describe("Upload as new after Turn off (#c9v8wfkg)", () => {

@@ -1,18 +1,18 @@
 /** U1: turn sync on for this vault, or link it to an existing synced vault. */
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api/client.js";
-import { isDesktopApp } from "../lib/desktop-app.js";
 import { syncBridge, syncCommand } from "../lib/sync-bridge.js";
 import { startupVaultPath } from "../lib/ui-state.js";
 import { useT } from "../i18n/index.js";
-import { canChoose, createVaultFlow, vaultRow, waitForVault, type VaultPreview } from "../lib/sync-vault-flow.js";
-import { mergeNotes, tooLargeLine, type StoredNote } from "../lib/sync-status-flow.js";
+import { canChoose, createVaultFlow, linkSummary, vaultRow, waitForVault, type VaultPreview } from "../lib/sync-vault-flow.js";
 
 interface Detection { tool: string; level: "block" | "warn"; at?: string }
 interface VaultFact { vaultId: string; readable: boolean; name?: string; deviceName?: string; createdAt?: string; fileCount?: number }
 
-/** `linked`: the vault already syncs, so only its lists and progress show, never Upload or Link. */
-export function SyncVaultSetup({ focusVaultId, linked = false }: { focusVaultId?: string | null; linked?: boolean } = {}) {
+/**
+ * `linked`: the vault already syncs, so only its errors and progress show, never Upload or Link.
+ * `name`: the vault's name, for Vault settings' own first step (the browser's dialog has none).
+ */
+export function SyncVaultSetup({ focusVaultId, linked = false, name }: { focusVaultId?: string | null; linked?: boolean; name?: string } = {}) {
   const t = useT();
   const root = startupVaultPath ?? "";
   const [detection, setDetection] = useState<Detection | null | "none">(null);
@@ -25,26 +25,16 @@ export function SyncVaultSetup({ focusVaultId, linked = false }: { focusVaultId?
   const [showFiles, setShowFiles] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [vaultState, setVaultState] = useState<string | null>(null);
-  const [tooLarge, setTooLarge] = useState<string[]>([]);
-  const [recent, setRecent] = useState<StoredNote[]>([]);
-  const [showTooLarge, setShowTooLarge] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [finishTimedOut, setFinishTimedOut] = useState(false);
-  const desktop = isDesktopApp();
   const cancelRef = useRef<HTMLButtonElement | null>(null);
   const confirming = useRef(false);
   const selectedVault = useRef<string | null>(null);
   const flow = useRef(createVaultFlow((command, args) => syncCommand(command, args), root));
   useEffect(() => {
     const bridge = syncBridge();
-    void syncCommand<StoredNote[]>("sync.notes.list").then((list) => setRecent(Array.isArray(list) ? list : []), () => undefined);
-    void syncCommand<{ tooLarge?: string[] }>("sync.brake.review").then((current) => setTooLarge(current?.tooLarge ?? []), () => undefined);
     if (!bridge) return;
     return bridge.onState((next) => {
-      if (next.kind === "vault") {
-        if ("tooLarge" in next) setTooLarge((next.tooLarge as string[] | undefined) ?? []);
-        if ("notes" in next) void syncCommand<StoredNote[]>("sync.notes.list").then((list) => setRecent(Array.isArray(list) ? list : []), () => undefined);
-      }
       if (next.kind === "vault" && "vaultId" in next && next.vaultId === selectedVault.current) {
         if ("state" in next && typeof next.state === "string") setVaultState(next.state);
         if ("progress" in next && next.progress) setProgress(next.progress as { done: number; total: number });
@@ -57,25 +47,21 @@ export function SyncVaultSetup({ focusVaultId, linked = false }: { focusVaultId?
     setError(code === "offline" ? t("settings.sync.vault.offline") : code === "signed_out" ? t("settings.sync.signedOut") : code === "folder_already_linked" ? t("settings.sync.vault.alreadyLinked") : t("settings.sync.error"));
   };
 
-  /** U5b: show a too-large file in the file manager (the desktop only; the browser gets `revealed:false`). */
-  const revealTooLarge = async (path: string) => {
-    setError(null);
-    try {
-      await api.revealFile(path);
-    } catch (failure) {
-      fail(failure);
-    }
-  };
-
   const detect = async () => {
     setError(null);
     try {
       const found = await flow.current.detect();
       setDetection(found ?? "none");
       if (!found) setChoice("choose");
+      return !found;
     } catch (failure) {
       fail(failure);
+      return false;
     }
+  };
+  /** Straight to the list of vaults, unless another app syncs this folder: that is asked first. */
+  const connect = async () => {
+    if (await detect()) await loadVaults();
   };
 
   const turnOn = async () => {
@@ -185,45 +171,45 @@ export function SyncVaultSetup({ focusVaultId, linked = false }: { focusVaultId?
   // The list is the files the text above it is about, not what comes down too.
   const previewFiles = readOnly?.files ?? sharing?.files ?? preview?.files ?? [];
   const working = pending || vaultState === "pending" || vaultState === "syncing";
-  if (linked && !working && !error && !tooLarge.length && !recent.length) return null;
+  if (linked && !working && !error) return null;
+  const intro = name !== undefined && !detection && !preview && choice === "choose";
+
+  const continueButton = (
+    <button key="continue" type="button" className={sharing ? "button-secondary" : "button-primary"} data-testid="sync-vault-continue" disabled={pending} onClick={() => void confirm()}>
+      {sharing ? t("settings.sync.vault.shareUpload", { count: sharing.files.length }) : t("settings.sync.vault.continue")}
+    </button>
+  );
+  const cancelButton = (
+    <button key="cancel" type="button" ref={cancelRef} className={sharing ? "button-primary" : "button-secondary"} data-testid="sync-vault-cancel" onClick={() => { flow.current.cancel(); setPreview(null); }}>
+      {t("settings.sync.vault.cancel")}
+    </button>
+  );
 
   return (
     <section className="mcp-section" data-testid="sync-vault-setup">
-      {linked ? null : <h3>{t("settings.sync.vault.title")}</h3>}
-      {tooLargeLine({ tooLarge }, t) ? (
-        <div data-testid="sync-too-large">
-          <button type="button" className="button-secondary" onClick={() => setShowTooLarge((value) => !value)}>{tooLargeLine({ tooLarge }, t)}</button>
-          {showTooLarge ? (
-            <ul data-testid="sync-too-large-list">
-              {tooLarge.map((path) => (
-                <li key={path}>
-                  <span>{path}</span>
-                  {desktop ? (
-                    <button type="button" className="button-secondary" data-testid="sync-too-large-reveal" onClick={() => void revealTooLarge(path)}>
-                      {t("settings.sync.tooLarge.show")}
-                    </button>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-      ) : null}
-      {recent.length ? (
-        <details data-testid="sync-recent-notes">
-          <summary>{t("settings.sync.notes.recent")}</summary>
-          <ul>{recent.map((note) => <li key={note.key}>{note.path} · {note.device}</li>)}</ul>
-        </details>
+      {linked || name !== undefined ? null : <h3>{t("settings.sync.vault.title")}</h3>}
+      {intro && !linked ? (
+        <>
+          <p className="sync-lead">{t("settings.sync.vaultSettings.onlyHere", { name })}</p>
+          <p className="mcp-note">{t("settings.sync.vaultSettings.onlyHereText")}</p>
+        </>
       ) : null}
       {error ? <p className="mcp-error" role="alert" data-testid="sync-vault-error">{error}</p> : null}
       {working ? <p className="mcp-note" data-testid="sync-vault-progress">{progress ? t("settings.sync.vault.progress", { done: progress.done, total: progress.total }) : t("settings.sync.vault.uploading")}</p> : null}
       {finishing ? <p className="mcp-note" data-testid="sync-vault-finishing">{t("settings.sync.share.finishing")}</p> : null}
       {finishTimedOut ? <p className="mcp-note" data-testid="sync-vault-finish-timeout">{t("settings.sync.share.stillFinishing")}</p> : null}
       {linked ? null : (<>
-      {!detection ? (
+      {!detection && !(name !== undefined && (preview || choice === "link")) ? (
         <button type="button" className="button-primary" data-testid="sync-vault-start" onClick={() => void detect()}>
           {t("settings.sync.vault.syncThisVault")}
         </button>
+      ) : null}
+      {intro ? (
+        <p>
+          <button type="button" className="link-button" data-testid="sync-vault-connect" onClick={() => void connect()}>
+            {t("settings.sync.vaultSettings.connect")}
+          </button>
+        </p>
       ) : null}
       {blocked ? (
         <p className="mcp-note" data-testid="sync-vault-blocked">{t("settings.sync.vault.blocked", { tool: toolName })}</p>
@@ -248,8 +234,9 @@ export function SyncVaultSetup({ focusVaultId, linked = false }: { focusVaultId?
         </div>
       ) : null}
       {choice === "link" && !preview ? (
-        <div data-testid="sync-vault-list">
+        <div className="sync-vault-choice" data-testid="sync-vault-list">
           {vaults === null ? <p className="mcp-note">{t("settings.sync.vault.loading")}</p> : null}
+          {vaults?.length === 0 ? <p className="mcp-note" data-testid="sync-vault-none">{t("settings.sync.vault.none")}</p> : null}
           {vaults?.map((vault) => (
             <button
               key={vault.vaultId}
@@ -265,7 +252,7 @@ export function SyncVaultSetup({ focusVaultId, linked = false }: { focusVaultId?
         </div>
       ) : null}
       {preview ? (
-        <div data-testid="sync-vault-preview">
+        <div className={sharing ? "sync-share-warning" : undefined} data-testid="sync-vault-preview">
           {sharing ? (
             <div role="alert" data-testid="sync-vault-share-warning">
               <h4>{t("settings.sync.vault.shareTitle")}</h4>
@@ -290,7 +277,7 @@ export function SyncVaultSetup({ focusVaultId, linked = false }: { focusVaultId?
             </div>
           ) : (
             // The summary counts uploads, which a reader doesn't make.
-            <p className="mcp-note">{preview.summary}</p>
+            <p className="mcp-note">{linkSummary(preview.summary, t)}</p>
           )}
           {previewFiles.length ? (
             <button type="button" className="button-secondary" data-testid="sync-vault-toggle-files" onClick={() => setShowFiles((value) => !value)}>
@@ -300,12 +287,8 @@ export function SyncVaultSetup({ focusVaultId, linked = false }: { focusVaultId?
           {showFiles && previewFiles.length ? (
             <ul data-testid="sync-vault-files">{previewFiles.map((file) => <li key={file}>{file}</li>)}</ul>
           ) : null}
-          <button type="button" className={sharing ? "button-secondary" : "button-primary"} data-testid="sync-vault-continue" disabled={pending} onClick={() => void confirm()}>
-            {sharing ? t("settings.sync.vault.shareUpload", { count: sharing.files.length }) : t("settings.sync.vault.continue")}
-          </button>
-          <button type="button" ref={cancelRef} className={sharing ? "button-primary" : "button-secondary"} data-testid="sync-vault-cancel" onClick={() => { flow.current.cancel(); setPreview(null); }}>
-            {t("settings.sync.vault.cancel")}
-          </button>
+          {/* Before files go into someone else's vault, Cancel comes first and is the main button. */}
+          <div className="sync-actions">{sharing ? [cancelButton, continueButton] : [continueButton, cancelButton]}</div>
         </div>
       ) : null}
       </>)}

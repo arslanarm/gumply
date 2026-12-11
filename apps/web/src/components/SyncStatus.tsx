@@ -1,13 +1,19 @@
-/** U7: the sync status in the sidebar footer. */
+/** U7: the open vault's sync status, in the sidebar footer. */
 import { useEffect, useRef, useState } from "react";
 import { isAccountSyncState, syncBridge, syncCommand, type SyncEvent } from "../lib/sync-bridge.js";
-import { statusLabel, type VaultStatus } from "../lib/sync-status-flow.js";
+import { statusLabel, statusTone, type VaultStatus } from "../lib/sync-status-flow.js";
 import { applyAccountSnapshot, applyBrakeSnapshot, applySyncStatusEvent, type SyncStatusView } from "../lib/sync-status-event.js";
-import { useT } from "../i18n/index.js";
+import { useLanguage, useT } from "../i18n/index.js";
 import { workerTransportEnabled } from "../api/worker-transport.js";
 
-export function SyncStatus({ onOpen }: { onOpen: () => void }) {
+/**
+ * `name`: the vault's name. Then the account has its own line below (SyncAccountButton), so this one
+ * speaks only for the vault and stays while signed out. The browser app passes none.
+ */
+export function SyncStatus({ onOpen, name }: { onOpen: () => void; name?: string }) {
   const t = useT();
+  const language = useLanguage();
+  const named = name !== undefined;
   const [status, setStatus] = useState<VaultStatus | null>(null);
   const [available, setAvailable] = useState(false);
   /** Browser: the bound vault (absent for a local-only or turned-off vault). */
@@ -26,7 +32,7 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
     if (!bridge) return;
     const readAccount = () => {
       void syncCommand<{ phase?: string; accountId?: string; vaultId?: string; state?: VaultStatus["state"]; sharedNotConnected?: boolean }>("sync.state").then((account) => {
-        if (account?.phase === "signed-out" || !account?.accountId) return;
+        if (!account || (!named && (account.phase === "signed-out" || !account.accountId))) return;
         setAvailable(true);
         view.current = applyAccountSnapshot(view.current, workerTransportEnabled(), account);
         setBrowserVaultId(view.current.browserVaultId);
@@ -47,13 +53,13 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
     return bridge.onState((next: SyncEvent) => {
       // Adding a device reports on this channel too; that says nothing about the account.
       if (isAccountSyncState(next) && "phase" in next) {
-        setAvailable(next.phase !== "signed-out" && Boolean(next.accountId));
+        setAvailable(named || (next.phase !== "signed-out" && Boolean(next.accountId)));
       }
       apply(next);
       // A device that has just been added gets its account now, with no account event.
       if (next.kind === "link" && next.phase === "linked") readAccount();
     });
-  }, []);
+  }, [named]);
 
   if (!available) return null;
   const browser = workerTransportEnabled();
@@ -61,10 +67,19 @@ export function SyncStatus({ onOpen }: { onOpen: () => void }) {
   const label =
     browser && status?.state === "idle" && phase !== "renew"
       ? t("settings.sync.status.syncedWhileOpen")
-      : statusLabel(status && { ...status, phase }, t);
+      : statusLabel(status && { ...status, phase }, t, { accountShown: named, locale: language });
   return (
-    <button type="button" className="sync-status" data-testid="sync-status" onClick={onOpen}>
-      {label}
+    <button type="button" className={`sync-status${named ? " is-named" : ""}`} data-testid="sync-status" onClick={onOpen}>
+      {named ? (
+        <>
+          <span className={`sync-dot is-${statusTone(status && { ...status, phase })}`} aria-hidden="true" />
+          <span className="sync-status-text">
+            <b>{name}</b>: {label}
+          </span>
+        </>
+      ) : (
+        label
+      )}
     </button>
   );
 }

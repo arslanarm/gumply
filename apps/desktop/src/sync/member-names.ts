@@ -2,7 +2,7 @@
  * A1: per-vault display names for shared members (email until a name exists).
  * Cached under the sync app data; never keys or secrets.
  */
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { MemberView, Remote } from "@gumply/sync-engine";
 
@@ -22,6 +22,19 @@ export async function loadMemberNames(syncDir: string, vaultId: string): Promise
   } catch {
     return new Map();
   }
+}
+
+/**
+ * The account's own email, from any vault's member list seen so far (the sign-in has none).
+ * A list without emails stores account ids instead; those are not shown as one.
+ */
+export async function accountEmail(syncDir: string, accountId: string): Promise<string | undefined> {
+  const files = await readdir(join(syncDir, "member-names")).catch(() => [] as string[]);
+  for (const name of files.filter((entry) => entry.endsWith(".json"))) {
+    const own = (await loadMemberNames(syncDir, decodeURIComponent(name.slice(0, -".json".length)))).get(accountId);
+    if (own?.includes("@")) return own;
+  }
+  return undefined;
 }
 
 /** Store the member list's names (email, else account id). */
