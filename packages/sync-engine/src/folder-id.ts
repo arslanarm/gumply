@@ -11,7 +11,7 @@ import { isTrashPath } from "./decide.js";
 import { bytesToBase64Url } from "./encoding.js";
 import { writeGumplyFile } from "./gumply-file.js";
 import type { IndexRow } from "./local-index.js";
-import type { ScannedFile } from "./scan.js";
+import { isSyncedPath, type ScannedFile } from "./scan.js";
 import { EngineError } from "./types.js";
 
 /** Another folder is at the binding's path. Nothing syncs until it is linked again. */
@@ -64,7 +64,8 @@ export async function assertFolder(root: string, folderId: string | null): Promi
  * a few starter pages doesn't reach it.
  */
 export function indexFitsFolder(rows: readonly IndexRow[], files: readonly ScannedFile[]): boolean {
-  const known = rows.filter((row) => row.base !== null && !isTrashPath(row.path) && !row.path.startsWith(".gumply/"));
+  // A newer version's file is never here, so it says nothing about the folder (#ygwdqiwm).
+  const known = rows.filter((row) => row.base !== null && !isTrashPath(row.path) && !row.path.startsWith(".gumply/") && isSyncedPath(row.path));
   const paths = new Set(files.map((file) => file.path));
   const hashes = new Set(files.map((file) => file.hash));
   const found = known.filter((row) => paths.has(row.localPath) || hashes.has(row.base!));

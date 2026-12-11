@@ -4,6 +4,7 @@
  */
 import { conflictCopyName } from "./conflict-copy.js";
 import { VAULT_NAME_PATH } from "./vault-name.js";
+import { isSyncedPath } from "./scan.js";
 import { manifestPath, type Manifest, type ManifestEntry } from "./types.js";
 
 export type LinkAction =
@@ -46,6 +47,8 @@ export function planLink(input: {
   }
   const remoteByKey = new Map<string, ManifestEntry[]>();
   for (const entry of input.remote.files.values()) {
+    // A newer version's file is neither shown nor written here; the round keeps it in the index (#ygwdqiwm).
+    if (!isSyncedPath(entry.path)) continue;
     const key = fold(entry.path);
     const list = remoteByKey.get(key) ?? [];
     list.push(entry);

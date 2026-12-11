@@ -200,3 +200,13 @@ describe("bindings from before folder ids (#abdpia7m)", () => {
     expect(await idIn(w.root)).toBe(id);
   });
 });
+
+describe("indexFitsFolder and a newer version's files (#ygwdqiwm)", () => {
+  it("doesn't count a file this version never writes as missing from the folder", async () => {
+    const { indexFitsFolder } = await import("../../../src/sync/engine/folder-id.js");
+    const row = (path: string, base: string) => ({ fileId: path, path, localPath: path, kind: "settings" as const, base, blobId: "b", epoch: 1 });
+    const file = (path: string, hash: string) => ({ path, kind: "page" as const, hash, size: 1, mtimeMs: 0, ctimeMs: 0, ino: 0, scanAt: 0 });
+    const rows = [row("a.md", "h1"), row(".future/one.json", "x1"), row(".future/two.json", "x2"), row(".future/three.json", "x3")];
+    expect(indexFitsFolder(rows, [file("a.md", "h1")])).toBe(true);
+  });
+});

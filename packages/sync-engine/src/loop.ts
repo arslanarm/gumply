@@ -35,7 +35,7 @@ import { assertFolder, ensureFolderId, indexFitsFolder } from "./folder-id.js";
 import { answerHeld, holdBack, ownHeldFiles, type HeldAction, type HeldFile, type HoldCandidate } from "./held-back.js";
 import { clearOutbox } from "./outbox.js";
 import { newerVaultName, VAULT_NAME_PATH } from "./vault-name.js";
-import { scanVault, type ScannedFile, type ScanCacheEntry } from "./scan.js";
+import { isSyncedPath, scanVault, type ScannedFile, type ScanCacheEntry } from "./scan.js";
 import type { Remote } from "./remote.js";
 import { base64ToBytes, bytesToBase64Url, bytesToHex, utf8Decode } from "./encoding.js";
 
@@ -772,8 +772,9 @@ export class VaultSync {
         localById.set(remote.fileId, { file });
         continue;
       }
-      // A rename keeps the bytes: match an unmoved row with the same hash.
-      const match = index.rows.find((row) => !localById.has(row.fileId) && row.base === file.hash);
+      // A rename keeps the bytes: match an unmoved row with the same hash. Never a file this version
+      // doesn't sync: it is never here, so a new file with its bytes isn't it (#ygwdqiwm).
+      const match = index.rows.find((row) => !localById.has(row.fileId) && row.base === file.hash && isSyncedPath(row.path));
       if (match) localById.set(match.fileId, { file, row: match });
       else localById.set(reviewedIds.get(file.path) ?? newFileId(), { file });
     }
@@ -806,6 +807,27 @@ export class VaultSync {
       }
     }
     const ids = new Set<string>([...index.rows.map((row) => row.fileId), ...manifest.files.keys(), ...localById.keys()]);
+    // §6.1: a server file outside this version's list (a newer version's settings file) is never
+    // scanned here, so it would look deleted. It is neither written nor sent: the index only keeps
+    // what the server has for it, so that snapshots and later rounds still know it (#ygwdqiwm).
+    for (const id of ids) {
+      const remote = manifest.files.get(id);
+      const path = remote?.path ?? rowById.get(id)?.path;
+      if (path === undefined || localById.has(id)) continue;
+      if (isSyncedPath(path)) {
+        // Moved to a path this version syncs: it was never here, so it comes as a new file.
+        const row = rowById.get(id);
+        if (row && !isSyncedPath(row.path)) {
+          rowById.delete(id);
+          index = removeRow(index, id);
+        }
+        continue;
+      }
+      ids.delete(id);
+      index = remote
+        ? upsertRow(index, { fileId: id, path: remote.path, localPath: remote.path, kind: remote.kind, base: remote.hash, blobId: remote.blobId, epoch: remote.epoch })
+        : removeRow(index, id);
+    }
     const decisions = new Map<string, ReturnType<typeof decide>>();
     const deviceById = new Map<string, string>();
     const accountById = new Map<string, string>();

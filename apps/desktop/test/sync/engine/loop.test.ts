@@ -2470,3 +2470,85 @@ describe("A1: people's names in History", () => {
     expect(note?.device).toBe("B (b@example.test)");
   });
 });
+
+describe("a server file this version doesn't sync is left alone (#ygwdqiwm)", { timeout: 60_000 }, () => {
+  const serverFiles = async () => Object.fromEntries([...(await fetchRemoteManifest({ remote: remote(), vaultId, vaultKey, keysByEpoch: new Map([[1, vaultKey]]) } as never)).manifest.files.values()].map((file) => [file.path, file.hash]));
+  const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+  /** What a newer version sends: a settings file this one doesn't know. */
+  const newer = async (a: Device, change: (blob: { hash: string; size: number; blobId: string }) => Change, text?: string) => {
+    const index = JSON.parse(await readFile(join(a.binding, "index.json"), "utf8")) as { head: { seq: number; frameHash: string } };
+    const bytes = new TextEncoder().encode(text ?? "");
+    await uploadRound({
+      remote: a.remote, vaultId, epoch: 1, vaultKey, seq: index.head.seq + 1, prev: index.head.frameHash,
+      author: { account: accountId, device: deviceId, deviceName: "Newer" },
+      intent: { kind: "edit" }, changes: [change({ hash: sha(bytes), size: bytes.length, blobId: await computeBlobId(vaultKey, vaultId, bytes) })],
+      existingPaths: new Map(), outboxFile: join(dir, "newer-outbox.json"), readBlob: async () => bytes,
+    });
+    await a.sync.run();
+  };
+  const put = (path: string, base: string | null = null) => (blob: { hash: string; size: number; blobId: string }): Change => ({ op: "put", fileId: "future-1", path, kind: "settings", ...blob, epoch: 1, base });
+  const FUTURE = ".gumply/future.json";
+
+  it("isn't deleted or written here, however many rounds run", async () => {
+    const a = await device("A", { "Plan.md": "plan\n" });
+    const b = await device("B", { "Plan.md": "plan\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await newer(a, put(FUTURE), "{\"v\":1}\n");
+    const before = await serverFiles();
+    expect(Object.keys(before)).toContain(FUTURE);
+    for (let round = 0; round < 3; round += 1) { await b.sync.run(); await a.sync.run(); }
+    expect(await serverFiles()).toEqual(before);
+    await expect(readFile(join(b.root, FUTURE))).rejects.toMatchObject({ code: "ENOENT" });
+    // Its own edits still go out, and leave that file where it is.
+    await writeFile(join(b.root, "Plan.md"), "plan B\n");
+    await b.sync.run();
+    expect(Object.keys(await serverFiles()).sort()).toEqual([FUTURE, "Plan.md"]);
+  });
+
+  it("isn't copied or deleted when the newer version changes it", async () => {
+    const a = await device("A", { "Plan.md": "plan\n" });
+    const b = await device("B", { "Plan.md": "plan\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await newer(a, put(FUTURE), "{\"v\":1}\n");
+    await b.sync.run();
+    const first = (await serverFiles())[FUTURE]!;
+    await newer(a, put(FUTURE, first), "{\"v\":2}\n");
+    for (let round = 0; round < 3; round += 1) { await b.sync.run(); await a.sync.run(); }
+    const files = await serverFiles();
+    expect(Object.keys(files).sort()).toEqual([FUTURE, "Plan.md"]);
+    expect(files[FUTURE]).toBe(sha(new TextEncoder().encode("{\"v\":2}\n")));
+    expect((await readdir(b.root, { recursive: true })).filter((name) => !name.startsWith(".gumply/") || name.endsWith(".json")).filter((name) => /conflict|future/.test(name))).toEqual([]);
+  });
+
+  for (const text of ["{}\n", ""]) {
+    it(`isn't taken for a new page here with the same bytes (${JSON.stringify(text)})`, async () => {
+      const a = await device("A", { "Plan.md": "plan\n" });
+      const b = await device("B", { "Plan.md": "plan\n" });
+      await a.sync.run();
+      await b.sync.run();
+      await newer(a, put(FUTURE), text);
+      await b.sync.run();
+      await writeFile(join(b.root, "Copy.md"), text);
+      for (let round = 0; round < 2; round += 1) { await b.sync.run(); await a.sync.run(); }
+      const files = await serverFiles();
+      expect(Object.keys(files).sort()).toEqual([FUTURE, "Copy.md", "Plan.md"]);
+      expect(files[FUTURE]).toBe(sha(new TextEncoder().encode(text)));
+      expect(await readFile(join(a.root, "Copy.md"), "utf8")).toBe(text);
+    });
+  }
+
+  it("comes here once it moves to a path this version syncs", async () => {
+    const a = await device("A", { "Plan.md": "plan\n" });
+    const b = await device("B", { "Plan.md": "plan\n" });
+    await a.sync.run();
+    await b.sync.run();
+    await newer(a, put(FUTURE), "{\"v\":1}\n");
+    await b.sync.run();
+    await newer(a, () => ({ op: "move", fileId: "future-1", path: ".gumply/graph.json" }));
+    for (let round = 0; round < 2; round += 1) { await b.sync.run(); await a.sync.run(); }
+    expect(await readFile(join(b.root, ".gumply/graph.json"), "utf8")).toBe("{\"v\":1}\n");
+    expect(Object.keys(await serverFiles()).sort()).toEqual([".gumply/graph.json", "Plan.md"]);
+  });
+});
