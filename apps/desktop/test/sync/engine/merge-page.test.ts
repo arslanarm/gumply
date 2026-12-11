@@ -237,6 +237,15 @@ describe("`updated:` changed on both sides", () => {
     }
   });
 
+  it("compares two plain dates by day, and a plain date with a time only across days", () => {
+    const pair = (a: string, b: string) => [merged(note(t0, "x"), note(a, "x"), note(b, "x")), merged(note(t0, "x"), note(b, "x"), note(a, "x"))];
+    expect(pair("2026-12-12", "2026-12-13")).toEqual([note("2026-12-13", "x"), note("2026-12-13", "x")]);
+    expect(pair("2026-12-10", t2)).toEqual([note(t2, "x"), note(t2, "x")]);
+    // The day as written: this moment is still December 11 in UTC.
+    expect(pair("2026-12-11", "2026-12-12T01:00:00+03:00")).toEqual([note("2026-12-12T01:00:00+03:00", "x"), note("2026-12-12T01:00:00+03:00", "x")]);
+    expect(pair("2026-12-11", t2)).toEqual([null, null]);
+  });
+
   it("compares moments, not text", () => {
     expect(merged(note(t0, "x"), note("2026-12-11T12:30:00+03:00", "x"), note(t1, "x"))).toBe(note(t1, "x"));
   });

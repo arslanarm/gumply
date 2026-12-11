@@ -169,8 +169,16 @@ export function diff3Lines(
 /** A date, or a date and time with its zone: without one, two devices could read different moments. */
 const UPDATED_LINE = /^updated:[ \t]*(["']?)((\d{4}-\d{2}-\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?)\1[ \t]*$/;
 
+interface UpdatedLine {
+  index: number;
+  line: string;
+  day: string;
+  time: number;
+  dateOnly: boolean;
+}
+
 /** The one top-level `updated:` line with a readable date, or null. */
-function updatedLine(lines: readonly string[]): { index: number; line: string; time: number } | null {
+function updatedLine(lines: readonly string[]): UpdatedLine | null {
   const found = lines.flatMap((line, index) => (line.startsWith("updated:") ? [index] : []));
   if (found.length !== 1) return null;
   const index = found[0]!;
@@ -180,7 +188,14 @@ function updatedLine(lines: readonly string[]): { index: number; line: string; t
   // `Date.parse` rolls February 31 over into March.
   const midnight = Date.parse(day);
   if (Number.isNaN(time) || Number.isNaN(midnight) || new Date(midnight).toISOString().slice(0, 10) !== day) return null;
-  return { index, line, time };
+  return { index, line, day, time, dateOnly: value === day };
+}
+
+/** The later of two lines. A plain date says nothing about a time on its own day: null. */
+function laterUpdated(l: UpdatedLine, r: UpdatedLine): UpdatedLine | null {
+  if (l.dateOnly === r.dateOnly) return r.time > l.time ? r : l;
+  if (l.day === r.day) return null;
+  return r.day > l.day ? r : l;
 }
 
 /**
@@ -192,7 +207,8 @@ function settleUpdated(base: string[], local: string[], remote: string[]): void 
   const r = updatedLine(remote);
   if (!l || !r || l.line === r.line) return;
   const b = updatedLine(base);
-  const winner = b?.line === l.line ? r : b?.line === r.line ? l : r.time > l.time ? r : l;
+  const winner = b?.line === l.line ? r : b?.line === r.line ? l : laterUpdated(l, r);
+  if (!winner) return;
   local[l.index] = winner.line;
   remote[r.index] = winner.line;
   if (b) base[b.index] = winner.line;
