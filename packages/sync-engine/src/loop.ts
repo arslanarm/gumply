@@ -820,6 +820,15 @@ export class VaultSync {
       accountById.set(change.fileId, commit.author.account);
     }
     const port = createVaultStoreSyncPort(params.store);
+    const freeCopyPath = async (path: string): Promise<string> => {
+      const taken: string[] = [];
+      let copyPath = conflictCopyName(path, params.author.deviceName, now(), taken);
+      while (await port.exists(copyPath)) {
+        taken.push(copyPath.slice(copyPath.lastIndexOf("/") + 1));
+        copyPath = conflictCopyName(path, params.author.deviceName, now(), taken);
+      }
+      return copyPath;
+    };
     const fold = (path: string) => path.normalize("NFC").toLowerCase();
     // §6.3: a new remote file at the local spelling is a name clash; the local
     // file is renamed first (after the brake), then R downloads at its path.
@@ -831,13 +840,7 @@ export class VaultSync {
       );
       if (!localHit) continue;
       const [localId, localEntry] = localHit;
-      const taken: string[] = [];
-      let copyPath = conflictCopyName(localEntry.file.path, params.author.deviceName, now(), taken);
-      while (await port.exists(copyPath)) {
-        taken.push(copyPath.slice(copyPath.lastIndexOf("/") + 1));
-        copyPath = conflictCopyName(localEntry.file.path, params.author.deviceName, now(), taken);
-      }
-      clashMoves.push({ localId, localEntry, copyPath });
+      clashMoves.push({ localId, localEntry, copyPath: await freeCopyPath(localEntry.file.path) });
     }
     const candidates: HoldCandidate[] = [];
     const decideFor = (id: string) => {
@@ -1048,6 +1051,51 @@ export class VaultSync {
     }
     index = { ...index, folders: [...baseFolders].sort() };
 
+    /** The file takes the name the other side gave it before its new text is written or sent (#be38en24). */
+    const follows = (id: string): string | null => {
+      const row = rowById.get(id);
+      const local = localById.get(id)?.file;
+      const remote = manifest.files.get(id);
+      if (!row || row.base === null || !local || !remote || held.has(id) || heldBack.ids.has(id)) return null;
+      if (samePath(row.path, remote.path) || samePath(local.path, remote.path) || isTrashPath(local.path) || isTrashPath(remote.path)) return null;
+      return decisions.get(id)?.some((item) => ["fast-forward", "merge", "conflict-copy", "remote-wins-keep-local", "upload"].includes(item.action)) ? remote.path : null;
+    };
+    /** Every path this round puts a file at, unless that file is there already. */
+    const arrivesAt = (id: string): string | null => {
+      const remote = manifest.files.get(id);
+      if (!remote || held.has(id) || apart.has(id) || isTrashPath(remote.path)) return null;
+      const arrives = decisions.get(id)?.some((item) => ["download", "restore-remote", "apply-move", "move-to-remote"].includes(item.action));
+      return arrives ? remote.path : follows(id);
+    };
+    const leaves = (id: string): boolean => follows(id) !== null || Boolean(decisions.get(id)?.some((item) => ["apply-move", "move-to-remote", "apply-delete"].includes(item.action)));
+    // §6.3 also holds for a synced file: whatever else is at a path that a file arrives at steps aside first.
+    const order = new Map([...decisions.keys()].map((id, at) => [id, at]));
+    const idsAt = new Map<string, string[]>();
+    for (const [id, entry] of localById) idsAt.set(fold(entry.file.path), [...(idsAt.get(fold(entry.file.path)) ?? []), id]);
+    for (const [id, at] of order) {
+      const target = arrivesAt(id);
+      if (target === null) continue;
+      for (const otherId of idsAt.get(fold(target)) ?? []) {
+        // Two new files are handled above, and a file that leaves before this one arrives needs no other name.
+        if (otherId === id || held.has(otherId) || (!rowById.has(id) && !rowById.has(otherId)) || (leaves(otherId) && order.get(otherId)! < at)) continue;
+        const localEntry = localById.get(otherId)!;
+        clashMoves.push({ localId: otherId, localEntry, copyPath: await freeCopyPath(localEntry.file.path) });
+      }
+    }
+    // A round that fails after a rename must still know the file: its bytes may be new to the index.
+    let found = await loadIndex(indexFile(params.bindingDir));
+    const renameHere = async (id: string, to: string): Promise<void> => {
+      const entry = localById.get(id)!;
+      const from = entry.file.path;
+      await port.move(from, to, from.slice(0, from.lastIndexOf("/") + 1) === to.slice(0, to.lastIndexOf("/") + 1) ? "rename" : "move");
+      entry.file = { ...entry.file, path: to };
+      const row = rowById.get(id);
+      if (!row) return;
+      rowById.set(id, { ...row, localPath: to });
+      index = upsertRow(index, { ...index.rows.find((item) => item.fileId === id)!, localPath: to });
+      found = upsertRow(found, { ...found.rows.find((item) => item.fileId === id)!, localPath: to });
+      await saveIndex(indexFile(params.bindingDir), found);
+    };
     // §8: nothing of a tripped round is applied, so the local renames happen
     // only now, after the brake check and before any write.
     const heldMoves = clashMoves.filter((move) => !held.has(move.localId) && heldBack.ids.has(move.localId));
@@ -1055,9 +1103,9 @@ export class VaultSync {
     await saveHeldBack(heldMoves.flatMap((move) => heldBack.files.filter((file) => file.path === move.localEntry.file.path).map((file) => ({ ...file, path: move.copyPath }))));
     for (const move of clashMoves) {
       if (held.has(move.localId)) continue;
-      await port.move(move.localEntry.file.path, move.copyPath, "rename");
-      localById.set(move.localId, { ...move.localEntry, file: { ...move.localEntry.file, path: move.copyPath } });
-      for (const file of heldBack.files) if (heldBack.ids.has(move.localId) && file.path === move.localEntry.file.path) file.path = move.copyPath;
+      const from = move.localEntry.file.path;
+      await renameHere(move.localId, move.copyPath);
+      for (const file of heldBack.files) if (heldBack.ids.has(move.localId) && file.path === from) file.path = move.copyPath;
     }
 
     const baseCache = new BaseCache(join(params.bindingDir, "base"));
@@ -1126,6 +1174,12 @@ export class VaultSync {
         held.add(id);
         // This version of theirs already has its copy.
         if (putOff.get(id)?.entry?.hash === remote?.hash) continue;
+      }
+      const newName = follows(id);
+      if (newName !== null && local) {
+        const parent = local.file.path.slice(0, Math.max(0, local.file.path.lastIndexOf("/")));
+        if (parent) moveSourceFolders.add(parent);
+        await renameHere(id, newName);
       }
       for (const action of actions) {
         let mergedBytes: Uint8Array | undefined;
@@ -1272,7 +1326,7 @@ export class VaultSync {
         const base = uploadAction.action === "upload" ? uploadAction.base : uploadAction.base.hash;
         if (file.kind !== "page" && file.kind !== "board" && file.kind !== "base" && file.kind !== "ink" && file.kind !== "settings" && file.kind !== "file") continue;
         if (uploadAction.action === "upload-move") {
-          outgoing.push({ change: { op: "move", fileId: id, path: uploadAction.path }, base, row, file, byGumply: true });
+          outgoing.push({ change: { op: "move", fileId: id, path: file.path }, base, row, file, byGumply: true });
         } else {
           const bytes = await bytesOf(params, file);
           if (bytes === null) continue;
@@ -1460,7 +1514,8 @@ export class VaultSync {
       if (item.change.op === "move") {
         if (result.stopped && !committedIds.has(item.change.fileId)) continue;
         const moveId = item.change.fileId;
-        const row = rowById.get(moveId);
+        // Not the row from before the round: the other side's text may have been taken since.
+        const row = index.rows.find((entry) => entry.fileId === moveId);
         if (row) {
           index = upsertRow(index, {
             ...row,

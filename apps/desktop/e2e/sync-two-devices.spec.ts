@@ -3,7 +3,7 @@ import { removeScratch } from './support/teardown';
  * U-E2E: two real desktop instances sync one vault, edit, and brake, against
  * the open test server and the issuer double. Run via `npm run desktop:test`.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -463,4 +463,30 @@ test("#qbasczih: a vault is listed by its name, also after a rename on the other
   const nameIn = (vault: string) => (JSON.parse(readFileSync(join(vault, ".gumply", "vault.json"), "utf8")) as { name: string }).name;
   expect([nameIn(a.vault), nameIn(b.vault)]).toEqual(["Home notes", "Home notes"]);
   expect(await state(b.window)).toMatchObject({ ok: true, result: { vaultName: "Home notes" } });
+});
+
+test("#be38en24: a page renamed on one device and edited on the other stays one page with both changes", async () => {
+  test.setTimeout(240_000);
+  const { a, b } = await twoDevices();
+  writeFileSync(join(a.vault, "Plan.md"), "first\n");
+  await linkFolder(b.window);
+  const plans = (vault: string) => Object.fromEntries(readdirSync(vault).filter((name) => /^(Plan|Mine)/.test(name)).sort().map((name) => [name, readFileSync(join(vault, name), "utf8")]));
+  await expect.poll(() => plans(b.vault), { timeout: 60_000 }).toEqual({ "Plan.md": "first\n" });
+  const vaultId = (JSON.parse(readFileSync(join(b.userData, "sync", "vaults.json"), "utf8")) as { bindings: Array<{ vaultId: string }> }).bindings[0]!.vaultId;
+
+  // B renames it while it is off, and A's edit is on the server before B is back.
+  await b.app.close();
+  renameSync(join(b.vault, "Plan.md"), join(b.vault, "Mine.md"));
+  const before = server!.headSeq(vaultId);
+  writeFileSync(join(a.vault, "Plan.md"), "first\nfrom A\n");
+  await expect.poll(() => server!.headSeq(vaultId), { timeout: 60_000 }).toBeGreaterThan(before);
+
+  await launch("b");
+  const both = { "Mine.md": "first\nfrom A\n" };
+  await expect.poll(() => plans(b.vault), { timeout: 60_000 }).toEqual(both);
+  await expect.poll(() => plans(a.vault), { timeout: 60_000 }).toEqual(both);
+  // And the next edit on B reaches A without undoing A's.
+  writeFileSync(join(b.vault, "Mine.md"), "first\nfrom A\nfrom B\n");
+  await expect.poll(() => plans(a.vault), { timeout: 60_000 }).toEqual({ "Mine.md": "first\nfrom A\nfrom B\n" });
+  expect(plans(b.vault)).toEqual({ "Mine.md": "first\nfrom A\nfrom B\n" });
 });

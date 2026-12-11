@@ -160,6 +160,13 @@ describe("per-file decisions", () => {
     ]);
   });
 
+  it("keeps a local rename when both sides have the same new bytes, but not another case or a move to Trash", () => {
+    const same = (path: string, theirs = "A.md") => decide({ fileId: "f1", base: base("b"), local: local("n", path), remote: remote("n", theirs) });
+    expect(same("L.md")).toEqual([{ action: "record-base" }, { action: "upload-move", base: { hash: "n", path: "A.md" }, path: "L.md" }]);
+    for (const path of ["a.md", ".trash/t/A.md"]) expect(same(path)).toEqual([{ action: "move-to-remote", remote: remote("n") }]);
+    expect(same("L.md", "R.md")).toEqual([{ action: "move-to-remote", remote: remote("n", "R.md") }]);
+  });
+
   it("a remote edit beats a local trash move", () => {
     expect(
       decide({ fileId: "f1", base: base("b"), local: local("b", ".trash/t/A.md"), remote: remote("r") }),

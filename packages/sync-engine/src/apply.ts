@@ -181,6 +181,12 @@ export async function applyDecision(
   /** In-place actions keep the observed spelling; a new file uses the NFC path. */
   const inPlace = (remotePath: string): string =>
     input.local && input.local.path.normalize("NFC") === remotePath.normalize("NFC") ? input.local.path : remotePath;
+  /**
+   * New bytes go into the file where it is now. When the other side renamed it, the round has moved
+   * it already; when it was renamed here, the server's path is its old name (#be38en24).
+   */
+  const ownFile = (remotePath: string): string =>
+    input.local && !isTrashPath(input.local.path) && !isTrashPath(remotePath) ? input.local.path : inPlace(remotePath);
 
   switch (decision.action) {
     case "record-base":
@@ -197,9 +203,9 @@ export async function applyDecision(
     case "fast-forward": {
       const remote = decision.remote;
       if (input.remoteFilePath) {
-        return writeIncomingFromFile(vault, inPlace(remote.path), input.remoteFilePath, remote.kind, "sync-before", device);
+        return writeIncomingFromFile(vault, ownFile(remote.path), input.remoteFilePath, remote.kind, "sync-before", device);
       }
-      return writeIncoming(vault, inPlace(remote.path), bytesOf(input.remoteBytes), remote.kind, "sync-before", device);
+      return writeIncoming(vault, ownFile(remote.path), bytesOf(input.remoteBytes), remote.kind, "sync-before", device);
     }
 
     case "merge": {
@@ -211,7 +217,7 @@ export async function applyDecision(
       // .gumply/conflicts/ and take R; page, board and base get a copy of R.
       if (decision.remote.kind === "settings" || decision.remote.kind === "ink" || decision.remote.kind === "obsidian") {
         const backup = input.local && input.localBytes ? await vault.writeConflictBackup(decision.remote.path, decision.remote.kind, input.localBytes, now) : undefined;
-        const written = await writeIncoming(vault, inPlace(decision.remote.path), bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
+        const written = await writeIncoming(vault, ownFile(decision.remote.path), bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
         return backup ? { ...written, backup } : written;
       }
       return conflictCopy(vault, input.local?.path ?? decision.remote.path, input.remoteBytes, device, now, input.remoteFilePath);
@@ -225,7 +231,7 @@ export async function applyDecision(
 
     case "remote-wins-keep-local": {
       const backup = input.local && input.localBytes ? await vault.writeConflictBackup(decision.remote.path, decision.remote.kind, input.localBytes, now) : undefined;
-      const written = await writeIncoming(vault, inPlace(decision.remote.path), bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
+      const written = await writeIncoming(vault, ownFile(decision.remote.path), bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
       return backup ? { ...written, backup } : written;
     }
 

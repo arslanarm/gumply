@@ -71,7 +71,8 @@ export function holdBack(previous: readonly HeldFile[], candidates: readonly Hol
   };
   for (const item of candidates) {
     const known = (item.fresh ? undefined : byId.get(item.id)) ?? byPath.get(item.path);
-    if (known?.path === item.path && known.hash === item.hash) {
+    // Only someone else can change the bytes of a page that is merely renamed here.
+    if (known?.path === item.path && (known.hash === item.hash || (known.action === "move" && item.action === "move"))) {
       hold(item, known);
       continue;
     }
