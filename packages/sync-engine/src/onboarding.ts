@@ -17,7 +17,7 @@ import {
 import { EngineError, manifestPath, type Change, type CommitPlaintext, type Manifest, type ManifestEntry } from "./types.js";
 import { fetchRemoteManifest, linkPathKey, VaultSync, type LoopParams } from "./loop.js";
 import { scanVault, type ScannedFile } from "./scan.js";
-import { assertFolder, ensureFolderId, readFolderId } from "./folder-id.js";
+import { ensureFolderId, readFolderId } from "./folder-id.js";
 import { detectFolderSync, type FolderSyncDetection } from "./folder-sync.js";
 import { planLink, type LinkAction, type LinkPlan } from "./link-plan.js";
 import { computeBlobId } from "@gumply/sync-crypto";
@@ -198,8 +198,6 @@ export async function startFirstDevice(params: FirstDeviceParams): Promise<First
   const { bindings } = await loadBindings(params.syncDir);
   const existing = bindings.find((binding) => binding.localFolder === resolve(params.root));
   if (existing && !existing.pending) throw new EngineError("folder_already_linked");
-  // The interrupted upload belongs to the folder it started in.
-  if (existing?.folderId) await assertFolder(params.root, existing.folderId);
   const remote = params.remote;
   const pendingVaultId = await readPendingVault(params.syncDir, params.root);
   const isRetry = Boolean(params.vaultId || existing?.pending || pendingVaultId);

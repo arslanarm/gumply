@@ -56,9 +56,9 @@ export async function ensureFolderId(root: string, usedElsewhere: ReadonlySet<st
   return id;
 }
 
-/** Throws unless the folder at `root` is the one with this id. */
-export async function assertFolder(root: string, folderId: string): Promise<void> {
-  if ((await readFolderId(root)) === folderId) return;
+/** Throws unless the folder at `root` is the one with this id. Null: no folder is the right one. */
+export async function assertFolder(root: string, folderId: string | null): Promise<void> {
+  if (folderId !== null && (await readFolderId(root)) === folderId) return;
   const there = await stat(root).then(() => true, (error: unknown) => {
     if (missing(error)) return false;
     throw error;

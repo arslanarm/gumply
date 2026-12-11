@@ -183,6 +183,14 @@ describe("bindings from before folder ids (#abdpia7m)", () => {
     expect((await w.bound()).folderId).toBeUndefined();
   });
 
+  it("say the folder isn't there when it isn't", async () => {
+    const w = await synced();
+    await w.withoutId();
+    const sync = await w.sync();
+    await rename(w.root, `${w.root}-gone`);
+    await expect(sync.run()).rejects.toMatchObject({ code: "folder_missing" });
+  });
+
   it("keep an id the folder already has", async () => {
     const w = await synced();
     const id = await idIn(w.root);

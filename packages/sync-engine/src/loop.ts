@@ -31,7 +31,7 @@ import { BaseCache, emptyIndex, loadIndex, removeRow, saveIndex, setHead, upsert
 import { uploadRound, maybeWriteSnapshot, STREAM_BLOB_BYTES } from "./outgoing.js";
 import { resolveNameClashes } from "./names.js";
 import { conflictCopyName } from "./conflict-copy.js";
-import { assertFolder, ensureFolderId, indexFitsFolder, FOLDER_REPLACED } from "./folder-id.js";
+import { assertFolder, ensureFolderId, indexFitsFolder } from "./folder-id.js";
 import { scanVault, type ScannedFile, type ScanCacheEntry } from "./scan.js";
 import type { Remote } from "./remote.js";
 import { base64ToBytes, bytesToBase64Url, bytesToHex, utf8Decode } from "./encoding.js";
@@ -697,7 +697,7 @@ export class VaultSync {
     const scan = await scanVault(params.root, cache, Date.now(), params.readFile);
     const scanned = scan.files;
     if (adopts) {
-      if (!indexFitsFolder(index.rows, scanned)) throw new EngineError(FOLDER_REPLACED);
+      if (!indexFitsFolder(index.rows, scanned)) await assertFolder(params.root, null);
       // A folder we can't write to syncs as before and takes its id another time.
       await adoptFolder(params).catch(() => undefined);
     }
