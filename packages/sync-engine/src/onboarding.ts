@@ -280,6 +280,9 @@ const summaryOf = (summary: LinkPlan["summary"]) =>
 /** Read the remote manifest, scan the local folder and return E10a's plan + summary. */
 export async function previewLink(params: LinkParams): Promise<{ preview: LinkPreview; execute(): Promise<void> }> {
   folderSyncRefusal(await detectFolderSync(params.root, params.env), params.confirmNotSynced === true);
+  // Linking a folder that already has a live binding would create a second binding for it.
+  const already = (await loadBindings(params.syncDir)).bindings.find((item) => item.localFolder === resolve(params.root) && !item.pending);
+  if (already) throw new EngineError("folder_already_linked");
   const loopParams: LoopParams = {
     root: params.root,
     bindingDir: join(params.syncDir, params.bindingId),

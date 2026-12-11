@@ -85,6 +85,26 @@ describe("E10b: first device and linking", () => {
     expect(bindings.bindings).toHaveLength(1);
   });
 
+  it("refuses to link a folder that already has a binding", async () => {
+    const b = await vault("B", {});
+    const binding = { localFolder: b.root, vaultId: "11111111-1111-4111-8111-111111111111", accountId, bindingId: "b-binding" };
+    await addBinding(join(dir, "B", "appdata"), binding);
+    await expect(previewLink({
+      env: {},
+      syncDir: join(dir, "B", "appdata"),
+      root: b.root,
+      bindingId: binding.bindingId,
+      remote: remote(),
+      store: b.store,
+      vaultId: binding.vaultId,
+      accountId,
+      vaultKey: generateVaultKeyBytes(),
+      keysByEpoch: new Map(),
+      epoch: 1,
+      author: { account: accountId, device: deviceId, deviceName: "B" },
+    })).rejects.toThrow(/folder_already_linked/);
+  });
+
   it("resumes a crashed first upload without a second commit", async () => {
     const account = await generateAccountKeyPair();
     const a = await vault("A", { "p0.md": "zero\n", "p1.md": "one\n" });
