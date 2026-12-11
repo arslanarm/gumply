@@ -13,6 +13,8 @@ import { deleteVaultStorage } from "../lib/opfs-vault-sink.js";
 import { forgetVault, listVaults } from "../lib/vaults.js";
 import { browserDeviceName } from "../lib/device-name.js";
 import { clearStoredAuthConfig } from "../lib/auth-config.js";
+import { setSyncOpen, workerCommand } from "../api/worker-transport.js";
+import { createVault, setActiveVault } from "../lib/vaults.js";
 import { Icon } from "./Icon.js";
 
 interface AccountStatus {
@@ -41,6 +43,7 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
   const [recoveryText, setRecoveryText] = useState("");
   const [link, setLink] = useState<LinkPublicState | null>(null);
   const [devices, setDevices] = useState<Array<{ id: string; name: string; current: boolean }>>([]);
+  const [serverVaults, setServerVaults] = useState<Array<{ vaultId: string; readable: boolean; deviceName?: string; createdAt?: string; fileCount?: number }>>([]);
   const [forgetting, setForgetting] = useState(false);
   const [deleteLocal, setDeleteLocal] = useState(false);
 
@@ -60,8 +63,14 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
     try {
       const next = await device.status();
       setStatus(next);
-      if (next.state === "ready") setDevices(await device.devices());
-      else setDevices([]);
+      if (next.state === "ready") {
+        await workerCommand("sync.authChanged").catch(() => undefined);
+        setDevices(await device.devices());
+        setServerVaults((await workerCommand("sync.vault.list").catch(() => [])) as typeof serverVaults);
+      } else {
+        setDevices([]);
+        setServerVaults([]);
+      }
     } catch (cause) {
       setError(errorText(cause, t));
     }
@@ -119,7 +128,7 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
   const addByDesktop = () =>
     run(async () => {
       setLink({ phase: "starting" });
-      const result = await device.addWithDesktop(setLink);
+      const result = await device.addWithDesktop((state) => setLink((current) => ({ ...current, ...state })));
       if (result.ok) await refresh();
     });
 
@@ -256,10 +265,10 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
                 </div>
                 {link ? (
                   <p className="mcp-note" role="status" data-testid="browser-account-link-state">
-                    {link.phase === "code"
-                      ? t("browserAccount.linkCode", { code: link.code ?? "" })
-                      : link.phase === "failed"
-                        ? t("browserAccount.linkFailed")
+                    {link.phase === "failed"
+                      ? t("browserAccount.linkFailed")
+                      : link.code
+                        ? t("browserAccount.linkCode", { code: link.code })
                         : t("browserAccount.waiting")}
                   </p>
                 ) : null}
@@ -286,6 +295,38 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
             <p className="mcp-note" data-testid="browser-account-device">
               {t("browserAccount.thisDevice", { name: status.deviceName ?? "Browser" })}
             </p>
+            {serverVaults.length > 0 ? (
+              <>
+                <p className="settings-section-title" data-testid="browser-account-server-vaults">
+                  {t("browserAccount.serverVaults")}
+                </p>
+                <ul className="settings-list">
+                  {serverVaults.map((vault) => (
+                    <li key={vault.vaultId} className="settings-list-row" data-testid={`browser-account-server-${vault.vaultId}`}>
+                      <span>
+                        {vault.deviceName ?? vault.vaultId}
+                        {vault.fileCount !== undefined ? ` · ${vault.fileCount}` : ""}
+                      </span>
+                      <button
+                        type="button"
+                        className="settings-link"
+                        data-testid={`browser-account-open-${vault.vaultId}`}
+                        disabled={busy || !vault.readable}
+                        onClick={() => {
+                          const created = createVault(vault.deviceName ? `${vault.deviceName} (browser)` : "Synced vault");
+                          setActiveVault(created.id);
+                          setSyncOpen(vault.vaultId);
+                          window.location.assign("/");
+                        }}
+                      >
+                        {t("browserAccount.openVault")}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <p className="mcp-note">{t("browserAccount.syncedWhileOpen")}</p>
+              </>
+            ) : null}
             <p className="settings-section-title">{t("settings.sync.devices.title")}</p>
             <ul className="settings-list" data-testid="browser-account-devices">
               {devices.map((entry) => (

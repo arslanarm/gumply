@@ -11,6 +11,7 @@
  * `index.ts` does that for the Node entry point. A browser entry will install
  * WebCrypto/OPFS implementations instead.
  */
+import type { VaultKey } from "@gumply/sync-crypto";
 import type { EngineFs } from "./platform-fs.js";
 import type { EnginePath } from "./platform-path.js";
 import type { EngineCrypto } from "./platform-crypto.js";
@@ -34,7 +35,7 @@ export interface EnginePlatform {
    * pure-JS SHA-256/HMAC (WebCrypto has no incremental HMAC). It must equal
    * `computeBlobId` for the same bytes (B9-3).
    */
-  blobIdHasher(vaultKey: Uint8Array, vaultId: string): Promise<BlobIdHasher>;
+  blobIdHasher(vaultKey: VaultKey, vaultId: string): Promise<BlobIdHasher>;
   /** Injectable clock for tests that need to advance time. */
   now?: () => Date;
 }

@@ -2,11 +2,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { deriveFrameKey, generateVaultKeyBytes } from "@gumply/sync-crypto";
+import * as Y from "yjs";
+import { deriveFrameKey, encodeLivePayload, encryptLiveFrame, generateVaultKeyBytes, LIVE_KIND_Y_UPDATE } from "@gumply/sync-crypto";
 import type { DeviceSocket } from "../../src/sync/device-socket.js";
 import { createLiveOutbox } from "../../src/sync/live-outbox.js";
 import { createLiveBridge, type LiveBridgeEvent } from "../../src/sync/live-bridge.js";
-import { decodeLiveMessage, encodeLiveMessage, LIVE_AWARENESS, LIVE_END, LIVE_ERROR, LIVE_JOIN, LIVE_JOINED, LIVE_LEAVE, LIVE_UPDATE } from "../../src/sync/live-wire.js";
+import { decodeLiveMessage, encodeLiveMessage, LIVE_AWARENESS, LIVE_END, LIVE_ENDED, LIVE_ERROR, LIVE_JOIN, LIVE_JOINED, LIVE_LEAVE, LIVE_UPDATE, LIVE_UPDATE_OUT } from "../../src/sync/live-wire.js";
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 
@@ -35,6 +36,8 @@ class FakeSocket implements DeviceSocket {
     return true;
   }
   onBinary(l: (d: Uint8Array) => void): () => void { this.binary.add(l); return () => this.binary.delete(l); }
+  /** Deliver a server → client message (a peer's relayed frame, `ended`, …). */
+  deliver(data: Uint8Array): void { for (const listener of this.binary) listener(data); }
   private downs = new Set<() => void>();
   private opens = new Set<(reconnected: boolean) => void>();
   onOpen(l: (reconnected: boolean) => void): () => void { this.opens.add(l); return () => this.opens.delete(l); }
@@ -281,5 +284,136 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     expect(order.filter((step) => step === "open")).toHaveLength(order.filter((step) => step === "close").length);
     expect(order[order.length - 1]).toBe("close");
     expect(events).toContainEqual({ kind: "live", path: "Note.md", sessionId: "s1", event: "closed" });
+  });
+  // #8f59xcxa: when this device is done with a session, main learns which other devices took
+  // part, by the names their decrypted frames carried, and saves a "Live with" History version.
+  const peerUpdate = async (frameKey: CryptoKey, counter: number, name: string, sender = { account: "acct-b", device: "dev-b" }) => {
+    const doc = new Y.Doc();
+    doc.getText("t").insert(0, `from ${name}`);
+    const frame = await encryptLiveFrame({
+      frameKey,
+      epoch: 1,
+      sender,
+      counter,
+      vaultId: "v",
+      fileId: "f",
+      sessionId: "s1",
+      kind: LIVE_KIND_Y_UPDATE,
+      payload: encodeLivePayload(name, Y.encodeStateAsUpdate(doc)),
+    });
+    return encodeLiveMessage(LIVE_UPDATE_OUT, { vault: "v", sessionId: "s1", index: counter }, frame);
+  };
+
+  it("tells main which devices took part when the room ends (#8f59xcxa)", async () => {
+    const socket = new FakeSocket();
+    socket.seedRole = false;
+    const ends: Array<{ path: string; fileId: string; peers: unknown[] }> = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "acct-a", device: "dev-a", deviceName: "Laptop" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: () => undefined,
+      onSessionEnd: (info) => { ends.push(info); },
+    });
+    await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+    socket.deliver(await peerUpdate(key, 1, "Desktop"));
+    // A frame under another key fails decryption: its claimed name is never taken.
+    socket.deliver(await peerUpdate(await deriveFrameKey(generateVaultKeyBytes(), "v"), 2, "Impostor"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(ends).toHaveLength(0);
+    socket.deliver(encodeLiveMessage(LIVE_ENDED, { vault: "v", sessionId: "s1", seq: 7 }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(ends).toEqual([{ path: "Note.md", fileId: "f", peers: [{ account: "acct-b", device: "dev-b", deviceName: "Desktop" }] }]);
+  });
+
+  it("never lists this device as its own peer, even when its frames are replayed to it", async () => {
+    const socket = new FakeSocket();
+    socket.seedRole = false;
+    const ends: Array<{ peers: unknown[] }> = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "acct-a", device: "dev-a", deviceName: "Laptop" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: () => undefined,
+      onSessionEnd: (info) => { ends.push(info); },
+    });
+    await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+    // A rejoin or resume replays this device's own stored frames, correctly keyed.
+    socket.deliver(await peerUpdate(key, 1, "Laptop", { account: "acct-a", device: "dev-a" }));
+    socket.deliver(await peerUpdate(key, 2, "Desktop"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    socket.deliver(encodeLiveMessage(LIVE_ENDED, { vault: "v", sessionId: "s1", seq: 7 }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(ends.map((end) => end.peers)).toEqual([[{ account: "acct-b", device: "dev-b", deviceName: "Desktop" }]]);
+  });
+
+  it("a failed last-close end still records the session once", async () => {
+    const socket = new FakeSocket();
+    socket.seedRole = false;
+    const ends: Array<{ peers: unknown[] }> = [];
+    const logs: string[] = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "acct-a", device: "dev-a", deviceName: "Laptop" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: () => undefined,
+      log: (code) => logs.push(code),
+      commit: async () => { throw new Error("offline"); },
+      onSessionEnd: (info) => { ends.push(info); },
+    });
+    await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+    socket.deliver(await peerUpdate(key, 1, "Desktop"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // This device edits last, so its close tries to end the room; the commit fails.
+    bridge.update("Note.md", b64(new Uint8Array([1])));
+    bridge.close("Note.md");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(logs).toContain("live_close_end_failed");
+    expect(ends.map((end) => end.peers)).toEqual([[{ account: "acct-b", device: "dev-b", deviceName: "Desktop" }]]);
+  });
+
+  it("the device that ends or leaves the session records it too; a session alone records nothing", async () => {
+    const socket = new FakeSocket();
+    socket.seedRole = false;
+    const ends: Array<{ peers: unknown[] }> = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "acct-a", device: "dev-a", deviceName: "Laptop" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: () => undefined,
+      commit: async () => ({ seq: 3 }),
+      onSessionEnd: (info) => { ends.push(info); },
+    });
+    await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+    socket.deliver(await peerUpdate(key, 1, "Desktop"));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await bridge.end("Note.md");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(ends.map((end) => end.peers)).toEqual([[{ account: "acct-b", device: "dev-b", deviceName: "Desktop" }]]);
+
+    // Alone: closing records nothing.
+    const alone = new FakeSocket();
+    const aloneEnds: unknown[] = [];
+    const aloneBridge = createLiveBridge({
+      socket: alone,
+      identity: { account: "acct-a", device: "dev-a", deviceName: "Laptop" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: () => undefined,
+      onSessionEnd: (info) => { aloneEnds.push(info); },
+    });
+    await aloneBridge.open({ path: "Solo.md", fileId: "f-solo", readOnly: false });
+    aloneBridge.close("Solo.md");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(aloneEnds).toHaveLength(0);
   });
 });

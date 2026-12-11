@@ -890,8 +890,9 @@ export const api = {
 
 const historyPath = (id: PageId): string => `/history/${encodeURIComponent(id)}`;
 
-export type HistorySource = "app" | "external" | "mcp" | "import" | "restore";
-export type HistoryReason = "edit" | "session" | "rename" | "move" | "trash" | "before-restore" | "conflict" | "before-reload" | "database";
+/** Mirrors the server's `HistorySource`/`HistoryReason` (`apps/server/src/history.ts`); `sync` rows carry the author device in `client` (#9cdwggcy). */
+export type HistorySource = "app" | "external" | "mcp" | "import" | "restore" | "sync";
+export type HistoryReason = "edit" | "session" | "rename" | "move" | "trash" | "before-restore" | "conflict" | "before-reload" | "database" | "before-sync" | "sync" | "merge" | "live";
 
 /** #7prbquxu phase 4b: a file a database op wrote, with its version before and after. */
 export interface UndoFile {

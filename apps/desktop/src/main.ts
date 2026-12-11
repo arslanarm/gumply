@@ -66,6 +66,7 @@ import { createLiveBridge, type LiveBridge } from "./sync/live-bridge.js";
 import { createLiveOutbox } from "./sync/live-outbox.js";
 import { snapshotDifferingJoiner } from "./sync/live-bind-snapshot.js";
 import { LiveDocStore } from "./sync/live-doc.js";
+import { recordLiveSession } from "./sync/live-history.js";
 import type { VaultStore } from "../../server/src/vault-store.js";
 import type { Binding } from "./sync/engine/onboarding.js";
 import { loadIndex } from "./sync/engine/local-index.js";
@@ -1042,6 +1043,15 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
   // NOTE: frameKey/vaultKeys are captured for this open; a key rotation (R1) must re-derive
   // them, otherwise every frame is stale until the vault is reopened.
   const liveDir = join(app.getPath("userData"), "sync", binding.vaultId, "live");
+  const flushRenderers = async (): Promise<void> => {
+    await Promise.all(
+      [...windows].map((win) =>
+        win.webContents
+          .executeJavaScript("window.__gumplyFlush ? window.__gumplyFlush() : undefined")
+          .catch(() => undefined),
+      ),
+    );
+  };
   liveBridge = createLiveBridge({
     socket,
     identity: { account: material.accountId, device: material.deviceId, deviceName: material.deviceName },
@@ -1065,18 +1075,23 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
     },
     // The idle and L-W2 last-close ends run after the renderer flushes its autosave, so the
     // commit sees the typed text (window.__gumplyFlush waits for the pending PUTs).
-    flush: async () => {
-      await Promise.all(
-        [...windows].map((win) =>
-          win.webContents
-            .executeJavaScript("window.__gumplyFlush ? window.__gumplyFlush() : undefined")
-            .catch(() => undefined),
-        ),
-      );
-    },
+    flush: flushRenderers,
     commit: async () => {
       await host.run(binding);
       return { seq: await host.appliedSeq(binding) };
+    },
+    // #8f59xcxa: when this device is done with a session, History gets a "Live with <devices>"
+    // version of the page's final bytes (after the renderer's autosave has landed them).
+    onSessionEnd: async ({ path, peers }) => {
+      const saved = await recordLiveSession({
+        path,
+        peers,
+        ownAccount: material.accountId,
+        personNameFor: (account) => host.personNameFor(binding.vaultId, account),
+        flush: flushRenderers,
+        save: (input) => store.saveLiveVersion(input),
+      });
+      if (saved) logLine("live_history_saved");
     },
     onPageOpen: (path) => host.addLivePage(binding.vaultId, path),
     onPageClose: (path) => host.removeLivePage(binding.vaultId, path),

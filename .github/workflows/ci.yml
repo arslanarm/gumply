@@ -132,7 +132,16 @@ jobs:
           echo "Dir::Cache::Archives \"$HOME/apt-archives\";" | sudo tee /etc/apt/apt.conf.d/99gumply-ci-archives
           echo 'APT::Keep-Downloaded-Packages "true";' | sudo tee -a /etc/apt/apt.conf.d/99gumply-ci-archives
           sudo rm -f /etc/apt/apt.conf.d/docker-clean
-          npx playwright install-deps chromium firefox
+          # Some runners start with a stale or partial apt index ("Unable to
+          # locate package fonts-unifont", exit 100). Refresh it and retry.
+          for attempt in 1 2 3; do
+            npx playwright install-deps chromium firefox && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "install-deps failed (attempt $attempt); refreshing the apt index and retrying"
+            sleep 15
+            sudo rm -rf /var/lib/apt/lists/*
+            sudo apt-get update -qq || true
+          done
           sudo apt-get autoclean -qq   # drop .debs that are no longer current, so the cache doesn't grow
           sudo rm -f ~/apt-archives/lock
           sudo chown -R "$(id -u):$(id -g)" ~/apt-archives

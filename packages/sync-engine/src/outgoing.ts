@@ -3,6 +3,7 @@
  * The outbox is written before the first POST and retried with the same frame
  * and `clientCommitId`; snapshots compact the log.
  */
+import type { VaultKey } from "@gumply/sync-crypto";
 import { createReadStream } from "./platform-fs.js";
 import { open, stat } from "./platform-fs.js";
 import { Readable } from "./platform-stream.js";
@@ -27,7 +28,7 @@ export interface UploadRoundParams {
   vaultId: string;
   /** The current vault-key epoch; older blob epochs are re-encrypted on upload. */
   epoch: number;
-  vaultKey: Uint8Array;
+  vaultKey: VaultKey;
   seq: number;
   prev: string | null;
   author: CommitPlaintext["author"];
@@ -424,7 +425,7 @@ export interface SnapshotParamsIn {
   remote: Remote;
   vaultId: string;
   epoch: number;
-  vaultKey: Uint8Array;
+  vaultKey: VaultKey;
   manifest: Manifest;
   seq: number;
   prev: string | null;

@@ -22,6 +22,11 @@
  * - `data-md-blank-before`: the same count, `0` included, on every item but a
  *   list's first: a loose list writes each item's own gap back (#fy7pas58).
  *
+ * - `data-md-marker-gap`: the spaces after the item's marker when there are 2 to 4
+ *   (`*    item`, `1.   item`); one space is the default and isn't recorded
+ *   (#kwiis9tp). The item's continuation and nested lines are then indented to
+ *   its own content column, so nesting keeps its meaning.
+ *
  * And on a list: `data-md-after-text` when it starts right under a line of
  * text with no blank line (a nested list under its item's text, even in a
  * loose list).
@@ -38,6 +43,13 @@ export const BLANK_BEFORE_ATTR = "data-md-blank-before";
  * the name made the list split drop it (#q7ajxdr4). */
 export const LOOSE_JOIN_ATTR = "data-md-loose-join";
 export const AFTER_TEXT_ATTR = "data-md-after-text";
+export const MARKER_GAP_ATTR = "data-md-marker-gap";
+
+/** A recorded marker gap: 2 to 4 spaces (1 is the default; 5 or more would start indented code). */
+export function markerGap(value: unknown): number | null {
+  const gap = typeof value === "number" ? value : typeof value === "string" && /^[2-4]$/.test(value) ? Number(value) : NaN;
+  return Number.isInteger(gap) && gap >= 2 && gap <= 4 ? gap : null;
+}
 
 const LIST_OPEN = new Set(["bullet_list_open", "ordered_list_open"]);
 
@@ -50,6 +62,9 @@ const isBlank = (line: string | undefined) => line !== undefined && /^[ \t>]*$/.
 export function listSourceRule(state: any): void {
   const lines = String(state.src).split("\n");
   const tokens = state.tokens as any[];
+  // Lines that already gave an item its marker gap: an item nested on its parent's line
+  // (`* * x`) would otherwise read the parent's marker.
+  const gapLines = new Set<number>();
   tokens.forEach((token, index) => {
     if (LIST_OPEN.has(token.type) && token.map && tokens[index - 1]?.type === "paragraph_close") {
       if (!isBlank(lines[(token.map[0] as number) - 1])) token.attrSet(AFTER_TEXT_ATTR, "true");
@@ -62,6 +77,15 @@ export function listSourceRule(state: any): void {
     if (gap > 0) token.attrSet(GAP_ATTR, String(gap));
 
     const line = lines[first] ?? "";
+    // #kwiis9tp: the spaces between the marker and the item's text, as written.
+    const itemMarker = /^\d+$/.test(String(token.info ?? "")) ? `${token.info}${token.markup}` : String(token.markup ?? "");
+    if (itemMarker && !gapLines.has(first)) {
+      gapLines.add(first);
+      const afterQuotes = line.replace(/^(?:[ \t]*>[ \t]?)*/, "");
+      const escaped = itemMarker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const spaces = new RegExp(`^[ \\t]*${escaped}( +)\\S`).exec(afterQuotes)?.[1];
+      if (spaces && markerGap(String(spaces.length)) !== null) token.attrSet(MARKER_GAP_ATTR, String(spaces.length));
+    }
     if (/^\d+$/.test(String(token.info ?? "")) && (token.markup === "." || token.markup === ")")) {
       const marker = `${token.info}${token.markup}`;
       const at = line.indexOf(marker);
@@ -111,6 +135,13 @@ export const MarkdownListSource = Extension.create({
             parseHTML: (element: HTMLElement) => element.getAttribute(NUMBER_ATTR),
             renderHTML: () => ({}),
           },
+          markdownMarkerGap: {
+            default: null,
+            // A new item split off this one keeps its spacing, like its neighbours.
+            keepOnSplit: true,
+            parseHTML: (element: HTMLElement) => markerGap(element.getAttribute(MARKER_GAP_ATTR)),
+            renderHTML: () => ({}),
+          },
         },
       },
       {
@@ -129,6 +160,13 @@ export const MarkdownListSource = Extension.create({
             default: null,
             keepOnSplit: false,
             parseHTML: (element: HTMLElement) => (element.getAttribute(CHECK_ATTR) === "X" ? "X" : null),
+            renderHTML: () => ({}),
+          },
+          markdownMarkerGap: {
+            default: null,
+            // A new item split off this one keeps its spacing, like its neighbours.
+            keepOnSplit: true,
+            parseHTML: (element: HTMLElement) => markerGap(element.getAttribute(MARKER_GAP_ATTR)),
             renderHTML: () => ({}),
           },
         },
@@ -199,6 +237,13 @@ interface RenderListState {
  * the blank lines it was read with; an item with no record (a new one) follows
  * the list, as before. A tight list is written as before.
  */
+/** A prefix's width in columns (a tab counts to the next multiple of 4). */
+function columns(prefix: string): number {
+  let width = 0;
+  for (const char of prefix) width = char === "\t" ? width + 4 - (width % 4) : width + 1;
+  return width;
+}
+
 export function renderListKeepingGaps(
   state: RenderListState,
   node: PMNode,
@@ -217,7 +262,18 @@ export function renderListKeepingGaps(
       if (tight) state.flushClose(1);
       else if (typeof gap === "number") state.flushClose(gap + 1);
     }
-    state.wrapBlock(delim, firstDelim(index), node, () => state.render(child, node, index));
+    // #kwiis9tp: an item read with 2-4 spaces after its marker is written with them, and its
+    // continuation and nested lines are indented to its own content column (at least the list's
+    // usual indent), so a nested list stays nested.
+    const first = firstDelim(index);
+    const spaces = markerGap(child.attrs.markdownMarkerGap);
+    if (spaces !== null && first.endsWith(" ")) {
+      const spaced = `${first.slice(0, -1)}${" ".repeat(spaces)}`;
+      const itemDelim = columns(delim) >= spaced.length ? delim : " ".repeat(spaced.length);
+      state.wrapBlock(itemDelim, spaced, node, () => state.render(child, node, index));
+      return;
+    }
+    state.wrapBlock(delim, first, node, () => state.render(child, node, index));
   });
   state.inTightList = previousTight;
 }

@@ -26,6 +26,21 @@ import {
 } from "./bytes.js";
 import { randomBytes, subtle } from "./env.js";
 
+/**
+ * A vault key as raw bytes or as a non-extractable HKDF base `CryptoKey`
+ * (browser devices). Both derive the same frame and blob-id keys.
+ */
+export type VaultKey = Uint8Array | CryptoKey;
+
+export function isCryptoKey(value: VaultKey): value is CryptoKey {
+  return typeof CryptoKey !== "undefined" && value instanceof CryptoKey;
+}
+
+/** Frame key from either representation of the vault key. */
+export async function frameKeyFor(vaultKey: VaultKey, vaultId: string): Promise<CryptoKey> {
+  return isCryptoKey(vaultKey) ? deriveFrameKeyFromBase(vaultKey, vaultId) : deriveFrameKey(vaultKey, vaultId);
+}
+
 /** Frame magic; a format change bumps this so old frames are refused loudly. */
 export const FRAME_MAGIC = 1;
 export const KEY_EPOCH_BYTES = 4;

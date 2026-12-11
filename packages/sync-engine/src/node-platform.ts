@@ -11,6 +11,7 @@ import * as fsp from "node:fs/promises";
 import * as nodePath from "node:path";
 import * as nodeCrypto from "node:crypto";
 import * as nodeZlib from "node:zlib";
+import type { VaultKey } from "@gumply/sync-crypto";
 import { Readable } from "node:stream";
 import { BLOB_ID_CONTEXT } from "@gumply/sync-crypto";
 import { configurePlatform } from "./platform.js";
@@ -21,7 +22,8 @@ import { configurePlatform } from "./platform.js";
  * build has no sync-crypto `dist` and its esbuild alias covers only the root
  * entry, so importing the subpath would break the clean build. B9-3 guards both.
  */
-async function nodeBlobIdHasher(vaultKey: Uint8Array, vaultId: string) {
+async function nodeBlobIdHasher(vaultKey: VaultKey, vaultId: string) {
+  if (!(vaultKey instanceof Uint8Array)) throw new Error("node blob-id hasher needs raw vault-key bytes");
   const ikm = await crypto.subtle.importKey("raw", vaultKey as unknown as BufferSource, "HKDF", false, ["deriveBits"]);
   const raw = new Uint8Array(
     await crypto.subtle.deriveBits(

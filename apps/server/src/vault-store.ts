@@ -8211,6 +8211,33 @@ export class VaultStore {
     return this.enqueue(() => this.syncWriteConflictBackupNow(path, kind, bytes, now));
   }
 
+  /**
+   * #8f59xcxa: a live session this device took part in is over. Save the page's bytes now as a
+   * `sync` version with reason `live` and `client` = the other devices (already formatted, e.g.
+   * "Desktop" or "Laptop (Ann)"), so History says who it was edited with. The bytes are usually
+   * equal to the newest "You" version (autosave wrote them), so this is the one case
+   * `saveVersion` keeps an equal-bytes version. A page that isn't there any more is skipped.
+   */
+  saveLiveVersion(input: { path: string; client: string }): Promise<boolean> {
+    return this.enqueue(async () => {
+      const filePath = resolve(this.root, input.path);
+      if (!filePath.startsWith(`${this.root}${sep}`)) throw badRequest("Path escapes the vault");
+      const record = this.syncRecordAt(filePath);
+      const bytes = await readFile(filePath).catch(() => null);
+      if (!record || !bytes) return false;
+      await saveVersion(this.root, {
+        id: record.id,
+        ext: historyExt(record.kind),
+        bytes,
+        version: record.updated,
+        source: "sync",
+        reason: "live",
+        client: input.client,
+      });
+      return true;
+    });
+  }
+
 
   private syncRecordAt(filePath: string): PageRecord | undefined {
     for (const record of this.pages.values()) if (record.filePath === filePath) return record;

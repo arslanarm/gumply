@@ -2,6 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   computeBlobId,
   computeBlobIdFromBaseKey,
+  assertBlobId,
+  decryptBlob,
+  decryptCommit,
+  decryptSnapshot,
+  encryptBlob,
+  encryptCommit,
+  encryptSnapshot,
   decryptFrame,
   deriveFrameKey,
   deriveFrameKeyFromBase,
@@ -94,5 +101,18 @@ describe("CryptoKey entry points", () => {
 
     const payload = new Uint8Array([1, 2, 3, 4]);
     expect(await computeBlobIdFromBaseKey(base, "v1", payload)).toBe(await computeBlobId(raw, "v1", payload));
+  });
+
+  it("encrypts commits, snapshots and blobs with a non-extractable base key", async () => {
+    const raw = generateVaultKeyBytes();
+    const base = await importVaultKeyBase(raw);
+    const commit = await encryptCommit({ vaultKey: base, epoch: 1, vaultId: "v1", seq: 1, plaintext: new Uint8Array([1, 2]) });
+    expect(await decryptCommit({ vaultKey: raw, epoch: 1, vaultId: "v1", seq: 1, frame: commit })).toEqual(new Uint8Array([1, 2]));
+    const snapshot = await encryptSnapshot({ vaultKey: base, epoch: 1, vaultId: "v1", seq: 1, plaintext: new Uint8Array([3, 4, 5]) });
+    expect(await decryptSnapshot({ vaultKey: base, epoch: 1, vaultId: "v1", seq: 1, container: snapshot })).toEqual(new Uint8Array([3, 4, 5]));
+    const blobId = await computeBlobIdFromBaseKey(base, "v1", new Uint8Array([7, 8]));
+    const blob = await encryptBlob({ vaultKey: base, epoch: 1, vaultId: "v1", blobId, plaintext: new Uint8Array([7, 8]) });
+    expect(await decryptBlob({ vaultKey: base, epoch: 1, vaultId: "v1", blobId, container: blob })).toEqual(new Uint8Array([7, 8]));
+    await assertBlobId(blobId, base, "v1", new Uint8Array([7, 8]), 1);
   });
 });

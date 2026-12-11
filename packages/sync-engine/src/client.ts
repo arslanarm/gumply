@@ -97,6 +97,11 @@ export class SyncApiClient {
     return this.request("/api/me");
   }
 
+  /** B10c: a one-time ticket for the browser WebSocket (never in a log). */
+  wsTicket(): Promise<{ ticket: string }> {
+    return this.request("/api/ws/ticket", { method: "POST", session: true });
+  }
+
   registerDevice(name: string, publicKey: string, authPublicKey: string): Promise<SyncDevice> {
     return this.request<SyncDevice>("/api/devices", {
       method: "POST",

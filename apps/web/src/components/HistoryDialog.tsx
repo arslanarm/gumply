@@ -11,6 +11,7 @@ import { Editor } from "./Editor.js";
 import { Icon } from "./Icon.js";
 import { LineDiffView } from "./LineDiffView.js";
 import { hideManagedKeyChanges } from "../lib/history-diff.js";
+import { historyReasonNote, historySourceLabel } from "../lib/history-source-label.js";
 import { useModal } from "../lib/modal.js";
 
 /**
@@ -52,10 +53,7 @@ export function versionTime(iso: string, now = Date.now()): string {
 
 function useHistorySourceLabel() {
   const t = useT();
-  return (item: HistoryItem): string => {
-    if (item.source === "mcp") return item.client ? t("history.source.mcp", { client: item.client }) : t("history.source.mcpUnnamed");
-    return t(`history.source.${item.source}` as const);
-  };
+  return (item: HistoryItem): string => historySourceLabel(item, t);
 }
 
 export function HistoryDialog({ target, pages, onClose, onRestored, reconnectKey = 0, ownVersion }: HistoryDialogProps) {
@@ -313,10 +311,7 @@ export function HistoryDialog({ target, pages, onClose, onRestored, reconnectKey
     if (entry.restoredFrom) return t("history.reason.restoredFrom", { time: timeOf(entry.restoredFrom) || entry.restoredFrom });
     if (entry.title !== undefined) return t("history.renamedFrom", { title: entry.title });
     if (entry.folder !== undefined) return t("history.movedFrom", { folder: entry.folder === "" ? t("history.topLevel") : entry.folder });
-    if (entry.reason === "session" || entry.reason === "trash" || entry.reason === "conflict") return t(`history.reason.${entry.reason}` as const);
-    if (entry.reason === "before-reload") return t("history.reason.beforeReload");
-    if (entry.reason === "database") return t("history.reason.database");
-    return null;
+    return historyReasonNote(entry.reason, t);
   };
 
   // After a Retry that works, its button goes away: the keys go to the version list, not <body> (#2xx3uae4 P3).
