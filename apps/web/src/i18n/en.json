@@ -1319,6 +1319,8 @@
         "openingFailed": "The shared vault hasn't finished opening. Gumply keeps trying while it is open.",
         "folderInVault": "That folder is inside another vault. Choose a different folder.",
         "folderSynced": "That folder is already synced by another app. Choose a different folder.",
+        "folderGone": "That folder isn't there any more. Choose a different one, or connect its drive and choose it again.",
+        "folderNotWritable": "Gumply can't write to that folder. Choose a different one.",
         "folderNeeded": "Choose a folder for the shared vault first.",
         "decline": "Decline",
         "members": "Members",

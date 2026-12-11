@@ -1,6 +1,6 @@
 /** #tcue7arx: accepting an invitation makes a new vault and never touches the open one. */
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -242,6 +242,119 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
     expect(await choose()).toEqual({ folder: join(own, "Shared by ada@example.test") });
     await w.accept();
     expect(w.app.open).toBe(join(own, "Shared by ada@example.test"));
+  });
+
+  describe("the place for the new vault (#fkzkfwyi)", () => {
+    const NAME = "Shared by ada@example.test";
+    const chosen = async () => {
+      const w = await world();
+      const place = join(dir, BOB, "Work");
+      await mkdir(place);
+      w.app.picked = place;
+      const choose = () => w.handlers["sync.shared.choose"]!({ inviteId: w.inviteId });
+      const shown = async () => ((await w.handlers["sync.shared.folder"]!({ inviteId: w.inviteId })) as { folder: string | null }).folder;
+      /** The app started again: only what is on disk is left. */
+      const restarted = () => new SharedVaults((w.shared as unknown as { deps: ConstructorParameters<typeof SharedVaults>[0] }).deps);
+      return { w, place, choose, shown, restarted, invite: { id: w.inviteId, vaultId: w.vaultId, inviterEmail: "ada@example.test" } };
+    };
+    /** Nothing was accepted, made or opened. */
+    const nothingHappened = async (w: Awaited<ReturnType<typeof world>>) => {
+      expect(await w.bob.share.list()).toHaveLength(1);
+      expect(w.app.open).toBe(w.openVault);
+      expect(existsSync(join(w.documents, "Gumply"))).toBe(false);
+    };
+
+    it("is remembered: the next suggestion, also after a restart", async () => {
+      const { w, place, choose, restarted } = await chosen();
+      await choose();
+      expect(await names(place)).toEqual([]);
+      await w.accept();
+      expect(w.app.open).toBe(join(place, NAME));
+      const next = { id: "another", vaultId: "another-vault", inviterEmail: "eve@example.test" };
+      expect(await w.shared.location(next)).toEqual({ folder: join(place, "Shared by eve@example.test") });
+      expect(await restarted().location(next)).toEqual({ folder: join(place, "Shared by eve@example.test") });
+    });
+
+    it("cancelling keeps the suggested place, accepts nothing and remembers nothing", async () => {
+      const { w, choose, shown, restarted, invite } = await chosen();
+      w.app.picked = null;
+      const suggested = join(w.documents, "Gumply", NAME);
+      expect(await choose()).toEqual({ folder: suggested });
+      expect(await shown()).toBe(suggested);
+      expect(await restarted().location(invite)).toEqual({ folder: suggested });
+      await nothingHappened(w);
+    });
+
+    it("a refused folder changes neither the suggestion nor what is remembered", async () => {
+      const { w, place, choose, shown, restarted, invite } = await chosen();
+      await choose();
+      w.app.picked = w.openVault;
+      await expect(choose()).rejects.toMatchObject({ code: "folder_in_vault" });
+      expect(await shown()).toBe(join(place, NAME));
+      expect(await restarted().location(invite)).toEqual({ folder: join(place, NAME) });
+    });
+
+    it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a folder without write permission is refused", async () => {
+      const { w, place, choose, restarted, invite } = await chosen();
+      await chmod(place, 0o500);
+      try {
+        await expect(choose()).rejects.toMatchObject({ code: "folder_not_writable" });
+        await chmod(place, 0o700);
+        await choose();
+        await chmod(place, 0o500);
+        // It lost the permission after it was shown.
+        await expect(w.accept()).rejects.toMatchObject({ code: "folder_not_writable" });
+        await nothingHappened(w);
+        expect(await restarted().location(invite)).toEqual({ folder: join(w.documents, "Gumply", NAME) });
+      } finally {
+        await chmod(place, 0o700);
+      }
+    });
+
+    it("a folder that is gone is refused, never made again, and then another is suggested", async () => {
+      const { w, place, choose, shown } = await chosen();
+      w.app.picked = join(place, "gone");
+      await expect(choose()).rejects.toMatchObject({ code: "folder_gone" });
+      w.app.picked = place;
+      await choose();
+      await rm(place, { recursive: true });
+      await expect(w.accept()).rejects.toMatchObject({ code: "folder_gone" });
+      expect(existsSync(place)).toBe(false);
+      await nothingHappened(w);
+      expect(await shown()).toBe(join(w.documents, "Gumply", NAME));
+      await w.accept();
+      expect(w.app.open).toBe(join(w.documents, "Gumply", NAME));
+    });
+
+    it("a remembered place that went away after it was shown is refused, not swapped for another", async () => {
+      const { w, place, choose, restarted, invite } = await chosen();
+      await choose();
+      const again = restarted();
+      expect(await again.location(invite)).toEqual({ folder: join(place, NAME) });
+      await rm(place, { recursive: true });
+      const { code } = (await w.bob.share.list())[0]!;
+      await expect(again.accept(w.bob.share, invite, { codeConfirmed: true, qr: code.qr })).rejects.toMatchObject({ code: "folder_gone" });
+      await nothingHappened(w);
+    });
+
+    it("a remembered place that can't be used now isn't suggested, and is again when it can", async () => {
+      const { w, place, choose, restarted, invite } = await chosen();
+      await choose();
+      const suggested = { folder: join(w.documents, "Gumply", NAME) };
+      const remembered = { folder: join(place, NAME) };
+      await rename(place, `${place}.away`);
+      expect(await restarted().location(invite)).toEqual(suggested);
+      await rename(`${place}.away`, place);
+      expect(await restarted().location(invite)).toEqual(remembered);
+      for (const marker of [".gumply", ".stfolder"]) {
+        await mkdir(join(place, marker));
+        expect(await restarted().location(invite)).toEqual(suggested);
+        await rm(join(place, marker), { recursive: true });
+      }
+      expect(await restarted().location(invite)).toEqual(remembered);
+      await writeFile(join(w.bob.syncDir, "shared-place.json"), "not json");
+      expect(await restarted().location(invite)).toEqual(suggested);
+    });
   });
 
   it("a default place synced by another app stops before anything is accepted", async () => {

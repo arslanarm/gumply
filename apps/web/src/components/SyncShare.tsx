@@ -47,6 +47,7 @@ export function SyncShare({ vaultId: givenVaultId, accountId, focusInviteId }: {
   const [acceptQr, setAcceptQr] = useState<string | null>(null);
   /** Where the selected invitation opens as a new vault; null when the user must choose. */
   const [folder, setFolder] = useState<string | null>(null);
+  const [folderAsked, setFolderAsked] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [members, setMembers] = useState<SyncMember[]>([]);
   const lastFocused = useRef<string | null>(null);
@@ -133,10 +134,10 @@ export function SyncShare({ vaultId: givenVaultId, accountId, focusInviteId }: {
     if (!selected) return;
     let live = true;
     syncCommand<{ folder?: unknown } | null>("sync.shared.folder", { inviteId: selected.id }).then((place) => {
-      if (live && typeof place?.folder === "string") setFolder(place.folder);
+      if (live) setFolder(typeof place?.folder === "string" ? place.folder : null);
     }, () => undefined);
     return () => { live = false; };
-  }, [selected]);
+  }, [selected, folderAsked]);
 
   const chooseFolder = async () => {
     if (!selected) return;
@@ -210,6 +211,8 @@ export function SyncShare({ vaultId: givenVaultId, accountId, focusInviteId }: {
       await refresh();
     } catch (failure) {
       fail(failure, true);
+      // The place shown was refused: show the one suggested now.
+      if (String((failure as { code?: unknown }).code).startsWith("folder_")) setFolderAsked((count) => count + 1);
     } finally {
       setBusy(false);
     }
