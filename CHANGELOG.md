@@ -15,6 +15,9 @@ What changed in each Gumply release, newest first. Installers and full release n
 - **Live editing: a page can no longer stay read-only after you come back to it.** It happened when another device still had the page open, or when both opened it at the same moment.
 - **Live editing: a change another app makes to a page while you're away from it is kept when you come back.** If another device still had the page open, its text used to replace the change. Now the change is merged into the page. If it can't be merged, it's kept in History and a conflict copy.
 - Live editing: what you type after coming back to a page a second time reaches the other devices again.
+- **When you're allowed to edit a shared vault you could only read, Gumply asks before it uploads your files.** Files you had added or changed until then used to be uploaded without a question, and everyone in the vault could see them. Now you choose: upload them, or keep them on this computer. You can still upload them later in the vault's settings.
+- The review of many changes no longer counts Obsidian's own settings files, which Gumply never uploads.
+- Adding many files to a vault you can only read no longer opens the review of many changes, which also held up other people's changes.
 
 ## 1.1.0-rc.8: vaults listed by name, safer sharing and fewer conflict copies (2026-12-11)
 

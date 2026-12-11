@@ -6,6 +6,11 @@
 export type SyncPhase = "signed-out" | "unreachable" | "renew" | "needs-setup" | "awaiting-recovery-confirm" | "ready" | "needs-recovery";
 export type LinkPhase = "starting" | "waiting" | "commit" | "code" | "payload" | "linked" | "failed";
 
+export interface HeldBack {
+  owner: string | null;
+  files: Array<{ path: string; action: "upload" | "move" | "delete"; ask: boolean }>;
+}
+
 export interface SyncVaultState {
   kind: "vault";
   bindingId?: string;
@@ -21,6 +26,8 @@ export interface SyncVaultState {
   brake?: Array<{ fileId: string; path: string; action: string; device: string }>;
   /** H2: local paths a read-only member could not upload. */
   notSynced?: string[];
+  /** #v6nns3e8: what stayed here while the person could only read. Present when a round ends, if there is any. */
+  heldBack?: HeldBack;
   /** H2: the vault's role, for the read-only badge. */
   role?: "owner" | "edit" | "read";
   /** The vault's name when a round is over, null when it has none. Without the field nothing changed. */

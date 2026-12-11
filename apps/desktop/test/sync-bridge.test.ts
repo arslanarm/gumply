@@ -28,6 +28,7 @@ describe("sync bridge command allowlist", () => {
     expect(validateSyncCommand("sync.vault.previewLink", { root: "/vault", vaultId })).toEqual({ command: "sync.vault.previewLink", args: { root: "/vault", vaultId } });
     expect(validateSyncCommand("sync.vault.confirmLink", { previewId: "abc_DEF-123" })).toEqual({ command: "sync.vault.confirmLink", args: { previewId: "abc_DEF-123" } });
     expect(validateSyncCommand("sync.vault.rename", { name: "Work" })).toEqual({ command: "sync.vault.rename", args: { name: "Work" } });
+    expect(validateSyncCommand("sync.heldBack.answer", { upload: false, files: ["My diary.md"] })).toEqual({ command: "sync.heldBack.answer", args: { upload: false, files: ["My diary.md"] } });
     const deviceId = "11111111-1111-4111-8111-111111111111";
     expect(validateSyncCommand("sync.revokeDevice", { deviceId })).toEqual({
       command: "sync.revokeDevice",
@@ -50,6 +51,7 @@ describe("sync bridge command allowlist", () => {
     expect(() => validateSyncCommand("sync.revokeDevice", {})).toThrow();
     expect(() => validateSyncCommand("sync.listDevices", { x: 1 })).toThrow();
     expect(() => validateSyncCommand("sync.vault.detect", {})).toThrow();
+    for (const args of [{}, { upload: true }, { upload: "yes", files: [] }, { upload: true, files: [""] }, { upload: true, files: ["a"], root: "/v" }]) expect(() => validateSyncCommand("sync.heldBack.answer", args)).toThrow();
     for (const args of [{}, { name: " " }, { name: 1 }, { name: "a".repeat(201) }, { name: "a", root: "/v" }]) expect(() => validateSyncCommand("sync.vault.rename", args)).toThrow();
     expect(() => validateSyncCommand("sync.vault.previewLink", { root: "/v", vaultId: "nope" })).toThrow();
     expect(() => validateSyncCommand("sync.vault.confirmLink", { previewId: "../x" })).toThrow();
@@ -150,6 +152,7 @@ describe("U8: sync.state carries the open vault id", () => {
       expect(await name(bound, { state: "offline" })).toBe("Home notes");
       expect(await name(undefined, undefined, bound)).toBe("Home notes");
       expect(await name({ ...bound, folderReplaced: true })).toBeUndefined();
+      for (const lost of ["removed", "left"]) expect(await name({ ...bound, folderReplaced: true }, { state: lost, error: lost })).toBeUndefined();
       expect(await name(bound, { state: "error", error: "folder_replaced" })).toBeUndefined();
       expect(await name(undefined)).toBeUndefined();
     } finally {

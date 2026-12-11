@@ -1235,7 +1235,7 @@
         "readOnlyDownload": "Its files will be downloaded to this folder.",
         "readOnlyStay_one": "{{count}} file in this folder stays on this computer. Nobody else in that vault will see it.",
         "readOnlyStay_other": "{{count}} files in this folder stay on this computer. Nobody else in that vault will see them.",
-        "readOnlyLater": "If you are allowed to edit later, they will be uploaded to that vault. To keep them private, cancel and link the shared vault to a new, empty vault instead.",
+        "readOnlyLater": "If you are allowed to edit later, Gumply will ask before it uploads them.",
         "shareTitle": "Share the files in this folder?",
         "shareText_one": "{{count}} file from this folder will be uploaded to a vault shared by {{who}}. Everyone in that vault will see it.",
         "shareText_other": "{{count}} files from this folder will be uploaded to a vault shared by {{who}}. Everyone in that vault will see them.",
@@ -1308,6 +1308,21 @@
         "banner": "You no longer have access to this shared vault. Your files on this computer stay as they are.",
         "turnOff": "Turn off",
         "linkAgain": "Link again"
+      },
+      "heldBack": {
+        "title": "You can edit this vault now. Upload what stayed on this computer?",
+        "others_one": "{{count}} file you deleted or moved here will be deleted or moved for everyone in that vault.",
+        "others_other": "{{count}} files you deleted or moved here will be deleted or moved for everyone in that vault.",
+        "hint": "If you keep them here, nobody else sees them. Gumply asks again only if you change one of them.",
+        "deleted": "Deleted: {{path}}",
+        "moved": "Moved: {{path}}",
+        "keep": "Keep them here",
+        "upload": "Upload",
+        "apply": "Apply for everyone",
+        "kept_one": "{{count}} change stays only on this computer, from when you could only read this vault.",
+        "kept_other": "{{count}} changes stay only on this computer, from when you could only read this vault.",
+        "review": "Upload…",
+        "error": "That didn't work. Nothing was uploaded by this step. Try again."
       },
       "readOnly": {
         "badge": "Can read",

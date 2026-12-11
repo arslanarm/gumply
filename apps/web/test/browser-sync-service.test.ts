@@ -18,9 +18,9 @@ import {
 } from "@gumply/sync-crypto";
 import type { EngineVaultStore } from "@gumply/sync-engine/vault-port";
 import type { Remote } from "@gumply/sync-engine/remote";
-import type { RoundOutcome } from "@gumply/sync-engine/loop";
-import type { Binding } from "@gumply/sync-engine/onboarding";
-import { BrowserSyncService, type BrowserSyncConfig, type BrowserSyncDeps, type SyncAuth } from "../src/engine/sync/service.js";
+import { loadState, saveState, type RoundOutcome } from "@gumply/sync-engine/loop";
+import { loadBindings, saveBindings, type Binding } from "@gumply/sync-engine/onboarding";
+import { BrowserSyncService, SYNC_DIR, type BrowserSyncConfig, type BrowserSyncDeps, type SyncAuth } from "../src/engine/sync/service.js";
 import type { BrowserKeyMaterial } from "../src/lib/browser-keys.js";
 import { withRefreshLock } from "../src/lib/refresh-lock.js";
 
@@ -259,6 +259,46 @@ describe("B10 browser sync service", () => {
       const signedOut = service(parts, { auth: { ...parts.auth, material: async () => null }, currentBinding: async () => parts.binding });
       expect(await signedOut.command("sync.state", {})).toEqual({ phase: "needs-setup", vaultName: "Offline" });
       expect(await service(parts).command("sync.state", {})).not.toHaveProperty("vaultName");
+    } finally {
+      vi.restoreAllMocks();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a reader who becomes an editor is asked, and the answer is written before the next round (#v6nns3e8)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-browser-held-"));
+    const fs = platform().fs as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const inDir = (arg: unknown) => (typeof arg === "string" && arg.startsWith("/vault") ? join(dir, arg) : arg);
+    for (const name of ["readFile", "mkdir", "open", "rename"]) {
+      const real = fs[name]!.bind(fs);
+      vi.spyOn(fs, name).mockImplementation((...args: unknown[]) => real(...args.map(inDir)));
+    }
+    try {
+      const parts = await fixture();
+      const bindingDir = `${SYNC_DIR}/binding-1`;
+      await saveBindings(SYNC_DIR, [parts.binding]);
+      let role: "read" | "edit" = "read";
+      const remote = { ...parts.remote, getVaultInfo: async (id: string) => ({ id, keyEpoch: 1, role }), listMembers: async () => [{ role: "owner", email: "ada@example.test" }] } as unknown as Remote;
+      const file = { path: "Diary.md", hash: "h", action: "upload" as const, ask: true };
+      const seen: Array<{ role: unknown; state: unknown }> = [];
+      const sync = service(parts, {
+        currentBinding: async () => (await loadBindings(SYNC_DIR)).bindings[0] ?? null,
+        runRound: async (params) => {
+          const state = await loadState(bindingDir);
+          seen.push({ role: params.role, state });
+          if (params.role === "edit" && state.reader) await saveState(bindingDir, { ...state, reader: undefined, heldBack: [file] });
+          return (await loadState(bindingDir)).heldBack ? { ...OUTCOME, heldBack: [{ path: file.path, action: file.action, ask: true }] } : OUTCOME;
+        },
+      });
+      Object.assign(sync as unknown as object, { remote, binding: parts.binding });
+      await sync.command("sync.retry", {});
+      role = "edit";
+      await sync.command("sync.retry", {});
+      expect(seen).toMatchObject([{ role: "read" }, { role: "edit", state: { reader: true } }]);
+      expect(await sync.command("sync.state", {})).toMatchObject({ heldBack: { owner: "ada@example.test", files: [{ path: "Diary.md", ask: true }] } });
+      await sync.command("sync.heldBack.answer", { upload: true, files: ["Diary.md"] });
+      expect((seen[2]!.state as { heldBack?: unknown }).heldBack).toBeUndefined();
+      expect(await sync.command("sync.state", {})).not.toHaveProperty("heldBack");
     } finally {
       vi.restoreAllMocks();
       await rm(dir, { recursive: true, force: true });

@@ -6,6 +6,7 @@ import { accountMark, FOLDER_REPLACED, statusLabel, statusTone } from "../lib/sy
 import { vaultRailBridge, vaultRailCommand } from "../lib/vault-rail.js";
 import type { OpenVault } from "../lib/use-open-vault.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
+import { HeldBackPrompt } from "./SyncHeldBack.js";
 import { SyncNeedsLook } from "./SyncNeedsLook.js";
 import { SyncVaultName } from "./SyncVaultName.js";
 import { SyncVaultSetup } from "./SyncVaultSetup.js";
@@ -28,7 +29,8 @@ export function SyncVaultPane({ state, open, details, onTurnedOff }: { state: Sy
   const language = useLanguage();
   const [confirming, setConfirming] = useState(false);
   const [showFailed, setShowFailed] = useState(false);
-  const { vault, boundVaultId, noAccess, openingShared, notConnected, focusVaultId } = open;
+  const [reviewHeld, setReviewHeld] = useState(false);
+  const { vault, boundVaultId, noAccess, heldBack, openingShared, notConnected, focusVaultId } = open;
   const ready = state.phase === "ready";
   const status = { ...vault, state: vault?.state ?? "pending", phase: state.phase };
   const linked = Boolean(boundVaultId) && !openingShared;
@@ -120,6 +122,16 @@ export function SyncVaultPane({ state, open, details, onTurnedOff }: { state: Sy
           ) : null}
         </section>
       ) : null}
+
+      {ready && heldBack && !noAccess ? (
+        <section className="mcp-section" data-testid="sync-kept-here">
+          <p className="mcp-note">{t("settings.sync.heldBack.kept", { count: heldBack.files.length })}</p>
+          <button type="button" className="button-secondary" data-testid="sync-kept-here-review" onClick={() => setReviewHeld(true)}>
+            {t("settings.sync.heldBack.review")}
+          </button>
+        </section>
+      ) : null}
+      {reviewHeld && heldBack ? <HeldBackPrompt heldBack={heldBack} onDone={() => setReviewHeld(false)} /> : null}
 
       {ready && openingShared ? (
         <section className="mcp-section" data-testid="sync-opening-shared">

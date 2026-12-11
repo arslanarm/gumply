@@ -3,15 +3,16 @@ import { mkdtemp, mkdir, readdir, readFile, rename, rm, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readHistory, historyDir } from "../../../../server/src/history.js";
 import { computeBlobId, decryptCommit } from "@gumply/sync-crypto";
 import { VaultStore } from "../../../../server/src/vault-store.js";
 import { startTestSyncServer, type TestSyncServer } from "../../../../../packages/sync-test-server/src/index.js";
+import { fetchRemoteManifest } from "@gumply/sync-engine";
 import { createHttpRemote, type Remote } from "../../../src/sync/engine/remote.js";
 import { uploadRound } from "../../../src/sync/engine/outgoing.js";
 import type { Change } from "../../../src/sync/engine/types.js";
-import { assertCommitRevives, cameBackApplies, PART_WAIT_CAP_MS, VaultSync } from "../../../src/sync/engine/loop.js";
+import { assertCommitRevives, cameBackApplies, PART_WAIT_CAP_MS, answerHeldBack, isHeldBack, markReader, VaultSync } from "../../../src/sync/engine/loop.js";
 
 let server: TestSyncServer | null = null;
 let vaultId = "";
@@ -1681,7 +1682,7 @@ describe("H2: read-only members", () => {
     expect(copied.applied).toBeGreaterThan(0);
   });
 
-  it("H2-3/H2-6 read edits wait; switching to edit uploads them", { timeout: 60_000 }, async () => {
+  it("H2-3/H2-6 read edits wait; switching to edit uploads them only after a yes (#v6nns3e8)", { timeout: 60_000 }, async () => {
     const files = { "Plan.md": "one\n" };
     const a = await device("A", files);
     const b = await device("B", files, undefined, { role: "read" });
@@ -1689,11 +1690,386 @@ describe("H2: read-only members", () => {
     await b.sync.run();
     await writeFile(join(b.root, "Plan.md"), "kept local\n");
     expect((await b.sync.run()).notSynced).toContain("Plan.md");
-    // The owner granted edit: the next round is edit and uploads.
-    const edited = await b.restart({ role: "edit" }).run();
-    expect(edited.notSynced ?? []).toHaveLength(0);
+    // The owner granted edit: the next rounds may upload, but ask first.
+    const editor = b.restart({ role: "edit" });
+    for (let round = 0; round < 2; round += 1) {
+      expect((await editor.run()).heldBack).toEqual([{ path: "Plan.md", action: "upload", ask: true }]);
+    }
+    await a.sync.run();
+    expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe("one\n");
+    await answerHeldBack(b.binding, { upload: true, files: ["Plan.md"] });
+    expect(await editor.run()).not.toHaveProperty("heldBack");
     await a.sync.run();
     expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe("kept local\n");
+  });
+
+  for (const [how, base, mine, theirs] of [
+    ["to the same line", "one\n", "mine\n", "theirs\n"],
+    // These two would merge, and the merged page would no longer be what the person kept.
+    ["to another paragraph", "top\n\nmiddle\n\nend\n", "my top\n\nmiddle\n\nend\n", "top\n\nmiddle\n\ntheir end\n"],
+  ] as const) it(`a kept edit takes the other side's edit ${how} as a copy, and neither is sent (#v6nns3e8)`, { timeout: 60_000 }, async () => {
+    const files = { "Plan.md": base };
+    const a = await device("A", files);
+    const b = await device("B", files, undefined, { role: "read" });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(b.root, "Plan.md"), mine);
+    const editor = b.restart({ role: "edit" });
+    await editor.run();
+    await answerHeldBack(b.binding, { upload: false, files: ["Plan.md"] });
+    await writeFile(join(a.root, "Plan.md"), theirs);
+    await a.sync.run();
+    const commits = server!.commits(vaultId).length;
+    for (let round = 0; round < 2; round += 1) {
+      const out = await editor.run();
+      expect(out.heldBack).toEqual([{ path: "Plan.md", action: "upload", ask: false }]);
+    }
+    expect(server!.commits(vaultId)).toHaveLength(commits);
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe(mine);
+    expect((await readdir(b.root)).filter((name) => name.includes("Gumply sync conflict"))).toHaveLength(1);
+  });
+
+  describe("after Keep or before an answer (#v6nns3e8 review)", { timeout: 60_000 }, () => {
+    const serverFiles = async () => [...(await fetchRemoteManifest({ remote: remote(), vaultId, vaultKey, keysByEpoch: new Map([[1, vaultKey]]) } as never)).manifest.files.values()].map((file) => file.path).sort();
+    /** B changed something as a reader and may edit now. `offline.now` makes B's commits fail. */
+    const promoted = async (change: (root: string) => Promise<unknown>, files: Record<string, string> = { "Plan.md": "one\n" }) => {
+      const offline = { now: false };
+      const a = await device("A", files);
+      const b = await device("B", files, (base) => ({ ...base, postCommit: async (...args) => { if (offline.now) throw new Error("fetch failed"); return base.postCommit(...args); } }), { role: "read" });
+      await a.sync.run();
+      await b.sync.run();
+      await change(b.root);
+      const editor = b.restart({ role: "edit" });
+      const first = (await editor.run()).heldBack!;
+      const answer = async (upload: boolean) => answerHeldBack(b.binding, { upload, files: first.map((file) => file.path) });
+      return { a, b, editor, offline, answer };
+    };
+    const diary = (root: string) => writeFile(join(root, "Diary.md"), "SECRET\n");
+    const copies = async (root: string) => (await readdir(root)).filter((name) => name.includes("Gumply sync conflict"));
+
+    it("a kept file renamed under a new file with its old name isn't sent, nor is a copy of one", async () => {
+      const { b, editor, answer } = await promoted(diary);
+      await answer(false);
+      await rename(join(b.root, "Diary.md"), join(b.root, "Old diary.md"));
+      await diary(b.root);
+      await writeFile(join(b.root, "Diary.md"), "a new one\n");
+      await editor.run();
+      await writeFile(join(b.root, "Diary 2.md"), "SECRET\n");
+      await editor.run();
+      expect(await serverFiles()).toEqual(["Plan.md"]);
+    });
+
+    for (const keep of [true, false]) {
+      it(`a held file moved aside for another person's isn't forgotten when the round then fails (kept: ${keep})`, async () => {
+        const { a, b, editor, offline, answer } = await promoted(diary);
+        if (keep) await answer(false);
+        await writeFile(join(a.root, "Diary.md"), "theirs\n");
+        await a.sync.run();
+        await writeFile(join(b.root, "Other.md"), "for everyone\n");
+        offline.now = true;
+        await expect(editor.run()).rejects.toThrow("fetch failed");
+        offline.now = false;
+        const out = await editor.run();
+        const [aside] = await copies(b.root);
+        expect(await readFile(join(b.root, aside!), "utf8")).toBe("SECRET\n");
+        expect(out.heldBack).toEqual([{ path: aside, action: "upload", ask: !keep }]);
+        expect(await serverFiles()).toEqual(["Diary.md", "Other.md", "Plan.md"]);
+      });
+    }
+
+    it("nor when it is also edited before the next round", async () => {
+      const { a, b, editor, offline } = await promoted(diary);
+      await writeFile(join(a.root, "Diary.md"), "theirs\n");
+      await a.sync.run();
+      await writeFile(join(b.root, "Other.md"), "for everyone\n");
+      offline.now = true;
+      await expect(editor.run()).rejects.toThrow("fetch failed");
+      offline.now = false;
+      const [aside] = await copies(b.root);
+      await writeFile(join(b.root, aside!), "SECRET, longer\n");
+      expect((await editor.run()).heldBack).toEqual([{ path: aside, action: "upload", ask: true }]);
+      expect(await serverFiles()).toEqual(["Diary.md", "Other.md", "Plan.md"]);
+    });
+
+    it("a held file moved aside is listed under its new name at once, and stays held when edited next", async () => {
+      const { a, b, editor, answer } = await promoted(diary);
+      await answer(false);
+      await writeFile(join(a.root, "Diary.md"), "theirs\n");
+      await a.sync.run();
+      const out = await editor.run();
+      const [aside] = await copies(b.root);
+      expect(out.heldBack).toEqual([{ path: aside, action: "upload", ask: false }]);
+      await writeFile(join(b.root, aside!), "SECRET, longer\n");
+      expect((await editor.run()).heldBack).toEqual([{ path: aside, action: "upload", ask: true }]);
+      expect(await serverFiles()).toEqual(["Diary.md", "Plan.md"]);
+    });
+
+    it("a kept file renamed in a round that stops for the many-changes review isn't forgotten", async () => {
+      const files = manyPages(12);
+      const { a, b, editor, answer } = await promoted(diary, files);
+      await answer(false);
+      for (const path of Object.keys(files)) await writeFile(join(a.root, path), `theirs ${path}\n`);
+      await a.sync.run();
+      await a.sync.continuePending();
+      await rename(join(b.root, "Diary.md"), join(b.root, "Old diary.md"));
+      await writeFile(join(b.root, "Diary.md"), "a new one\n");
+      expect((await editor.run()).pending).toBeDefined();
+      await writeFile(join(b.root, "Old diary.md"), "SECRET, longer\n");
+      await editor.continuePending();
+      await editor.run();
+      expect(await readFile(join(b.root, Object.keys(files)[0]!), "utf8")).toContain("theirs");
+      expect(await serverFiles()).toEqual(Object.keys(files).sort());
+    });
+
+    it("nor when moving it aside fails", async () => {
+      const { a, b, editor } = await promoted(diary);
+      await writeFile(join(a.root, "Diary.md"), "theirs\n");
+      await a.sync.run();
+      const move = vi.spyOn(b.store, "syncMove").mockRejectedValueOnce(new Error("EBUSY"));
+      await expect(editor.run()).rejects.toThrow("EBUSY");
+      move.mockRestore();
+      await editor.run();
+      expect(await serverFiles()).toEqual(["Diary.md", "Plan.md"]);
+    });
+
+    it("Upload merges with what the other person changed meanwhile, also after a failed round", async () => {
+      const { a, b, editor, offline, answer } = await promoted((root) => writeFile(join(root, "Plan.md"), "my top\n\nmiddle\n\nend\n"), { "Plan.md": "top\n\nmiddle\n\nend\n" });
+      await writeFile(join(a.root, "Plan.md"), "top\n\nmiddle\n\ntheir end\n");
+      await a.sync.run();
+      await writeFile(join(b.root, "Other.md"), "for everyone\n");
+      offline.now = true;
+      await expect(editor.run()).rejects.toThrow("fetch failed");
+      offline.now = false;
+      for (let round = 0; round < 2; round += 1) await editor.run();
+      // Their version is here to read, once, and isn't sent back to them.
+      expect(await copies(b.root)).toHaveLength(1);
+      expect(await serverFiles()).toEqual(["Other.md", "Plan.md"]);
+      await answer(true);
+      for (let round = 0; round < 2; round += 1) expect(await editor.run()).not.toHaveProperty("heldBack");
+      await a.sync.run();
+      expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe("my top\n\nmiddle\n\ntheir end\n");
+      expect(await serverFiles()).toEqual(["Other.md", "Plan.md"]);
+    });
+
+    const page = "top\n\nmiddle\n\nend\n";
+    const mine = "my top\n\nmiddle\n\nend\n";
+    const keepsMine = () => promoted((root) => writeFile(join(root, "Plan.md"), mine), { "Plan.md": page });
+
+    it("shows one copy with the other person's latest text, and removes it after Upload", async () => {
+      const { a, b, editor, answer } = await keepsMine();
+      for (const text of ["v1", "v2", "v3"]) {
+        await writeFile(join(a.root, "Plan.md"), `${page}${text}\n`);
+        await a.sync.run();
+        expect((await b.restart({ role: "edit" }).run()).conflictCopies).toHaveLength(1);
+        expect((await b.restart({ role: "edit" }).run()).conflictCopies).toEqual([]);
+        const [copy, ...more] = await copies(b.root);
+        expect(more).toEqual([]);
+        expect(await readFile(join(b.root, copy!), "utf8")).toBe(`${page}${text}\n`);
+      }
+      // One that was changed here is the person's own, and stays.
+      const [own] = await copies(b.root);
+      await writeFile(join(b.root, own!), "my notes on it\n");
+      await writeFile(join(a.root, "Plan.md"), `${page}v4\n`);
+      await a.sync.run();
+      expect((await editor.run()).heldBack).toContainEqual({ path: own, action: "upload", ask: true });
+      expect(await copies(b.root)).toHaveLength(2);
+      await answer(true);
+      await editor.run();
+      expect(await copies(b.root)).toEqual([own]);
+      expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("my top\n\nmiddle\n\nend\nv4\n");
+    });
+
+    it("doesn't remove a copy that is changed during the round", async () => {
+      let during: (() => Promise<void>) | null = null;
+      const a = await device("A", { "Plan.md": page });
+      const b = await device("B", { "Plan.md": page }, (base) => ({ ...base, getBlob: async (...args) => { const work = during; during = null; await work?.(); return base.getBlob!(...args); } }), { role: "read" });
+      await a.sync.run();
+      await b.sync.run();
+      await writeFile(join(b.root, "Plan.md"), mine);
+      const editor = b.restart({ role: "edit" });
+      await editor.run();
+      await writeFile(join(a.root, "Plan.md"), `${page}v1\n`);
+      await a.sync.run();
+      await editor.run();
+      const [copy] = await copies(b.root);
+      await writeFile(join(a.root, "Plan.md"), `${page}v2\n`);
+      await a.sync.run();
+      during = () => writeFile(join(b.root, copy!), "my notes on it\n");
+      await editor.run();
+      expect(during).toBeNull();
+      expect(await readFile(join(b.root, copy!), "utf8")).toBe("my notes on it\n");
+      await editor.run();
+      expect(await serverFiles()).toEqual(["Plan.md"]);
+    });
+
+    it("Upload after both changed the same line gives everyone the other version as a conflict copy", async () => {
+      const { a, b, editor, answer } = await keepsMine();
+      await writeFile(join(a.root, "Plan.md"), "their top\n\nmiddle\n\nend\n");
+      await a.sync.run();
+      await editor.run();
+      await answer(true);
+      for (let round = 0; round < 2; round += 1) { await editor.run(); await a.sync.run(); }
+      for (const root of [a.root, b.root]) {
+        const [copy, ...more] = await copies(root);
+        expect(more).toEqual([]);
+        expect(await readFile(join(root, copy!), "utf8")).toBe("their top\n\nmiddle\n\nend\n");
+        expect(await readFile(join(root, "Plan.md"), "utf8")).toBe(mine);
+      }
+    });
+
+    it("keeps the other person's change put off through a demotion and a second promotion", async () => {
+      const { a, b, editor, answer } = await keepsMine();
+      await answer(false);
+      await writeFile(join(a.root, "Plan.md"), `${page}theirs\n`);
+      await a.sync.run();
+      await editor.run();
+      const reader = b.restart({ role: "read" });
+      for (let round = 0; round < 2; round += 1) await reader.run();
+      await markReader(b.binding);
+      const again = b.restart({ role: "edit" });
+      expect((await again.run()).heldBack).toEqual([{ path: "Plan.md", action: "upload", ask: false }]);
+      expect(await copies(b.root)).toHaveLength(1);
+      await a.sync.run();
+      expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe(`${page}theirs\n`);
+      await answer(true);
+      await again.run();
+      await a.sync.run();
+      expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe(`${mine}theirs\n`);
+      expect(await isHeldBack(b.binding, "Plan.md")).toBe(false);
+    });
+
+    for (const what of ["deletes", "moves"]) {
+      it(`nothing is sent when the other person ${what} a kept page they had changed`, async () => {
+        const { a, b, editor, answer } = await keepsMine();
+        await answer(false);
+        await writeFile(join(a.root, "Plan.md"), `${page}theirs\n`);
+        await a.sync.run();
+        await editor.run();
+        if (what === "moves") await rename(join(a.root, "Plan.md"), join(a.root, "Moved.md"));
+        else await rm(join(a.root, "Plan.md"));
+        await a.sync.run();
+        const before = await serverFiles();
+        for (let round = 0; round < 3; round += 1) await editor.run();
+        expect(await serverFiles()).toEqual(before);
+        expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe(mine);
+      });
+    }
+
+    it("doesn't ask about .obsidian files, which are never uploaded", async () => {
+      const obsidian = async (root: string) => {
+        await mkdir(join(root, ".obsidian"));
+        for (const name of ["app.json", "appearance.json"]) await writeFile(join(root, ".obsidian", name), "{}");
+      };
+      const { b, editor, answer } = await promoted(async (root) => { await obsidian(root); await diary(root); });
+      expect((await editor.run()).heldBack).toEqual([{ path: "Diary.md", action: "upload", ask: true }]);
+      await answer(true);
+      expect(await editor.run()).not.toHaveProperty("heldBack");
+      expect(await serverFiles()).toEqual(["Diary.md", "Plan.md"]);
+      expect(await readdir(join(b.root, ".obsidian"))).toEqual(["app.json", "appearance.json"]);
+    });
+
+    it("asks nothing when .obsidian files are all they have, not even to review many changes", async () => {
+      const plugins = Object.fromEntries(Array.from({ length: 30 }, (_, index) => [`.obsidian/plugins/p${index}/data.json`, `${index}`]));
+      const a = await device("A", { "Plan.md": "one\n" });
+      const b = await device("B", { "Plan.md": "one\n", ...plugins }, undefined, { role: "read" });
+      await a.sync.run();
+      await b.sync.run();
+      const out = await b.restart({ role: "edit" }).run();
+      expect(out).not.toHaveProperty("heldBack");
+      expect(out.pending).toBeUndefined();
+      expect(await serverFiles()).toEqual(["Plan.md"]);
+    });
+
+    for (const what of ["deleted", "filled"]) {
+      it(`a shared empty folder they ${what} as a reader stays for everyone`, async () => {
+        const a = await device("A", { "Plan.md": "one\n" });
+        const b = await device("B", { "Plan.md": "one\n" }, undefined, { role: "read" });
+        await mkdir(join(a.root, "Ideas"));
+        await a.sync.run();
+        await b.sync.run();
+        expect(await readdir(b.root)).toContain("Ideas");
+        // No round as a reader sees it: the first one is an editor's.
+        if (what === "deleted") await rm(join(b.root, "Ideas"), { recursive: true });
+        else await writeFile(join(b.root, "Ideas", "Secret.md"), "SECRET\n");
+        const commits = server!.commits(vaultId).length;
+        const editor = b.restart({ role: "edit" });
+        for (let round = 0; round < 3; round += 1) await editor.run();
+        expect(server!.commits(vaultId)).toHaveLength(commits);
+        await a.sync.run();
+        expect(await readdir(a.root)).toContain("Ideas");
+        expect(await readdir(b.root)).toContain("Ideas");
+      });
+    }
+
+    for (const [file, theirs] of [
+      ["graph.json", '{"zoom":3}'],
+      ["vault.json", '{"v":1,"name":"Theirs","renamedAt":"2026-12-01T00:00:00.000Z"}'],
+    ] as const) {
+      it(`takes the other person's .gumply/${file} over a held one, and keeps ours in conflicts`, async () => {
+        const ours = file === "graph.json" ? '{"zoom":2}' : '{"v":1,"name":"Ours","renamedAt":"2026-12-05T00:00:00.000Z"}';
+        const path = join(".gumply", file);
+        const { a, b, editor, answer } = await promoted(async (root) => { await writeFile(join(root, path), ours); await diary(root); }, { "Plan.md": "one\n", [path]: '{"v":1,"name":"Old"}' });
+        await answer(false);
+        await writeFile(join(a.root, path), theirs);
+        await a.sync.run();
+        const commits = server!.commits(vaultId).length;
+        for (let round = 0; round < 2; round += 1) await editor.run();
+        expect(server!.commits(vaultId)).toHaveLength(commits);
+        expect(await readFile(join(b.root, path), "utf8")).toBe(theirs);
+        expect((await readdir(join(b.root, ".gumply"))).filter((name) => name.includes("conflict"))).toEqual(["conflicts"]);
+        const kept = await readdir(join(b.root, ".gumply", "conflicts"));
+        expect(await Promise.all(kept.map((name) => readFile(join(b.root, ".gumply", "conflicts", name), "utf8")))).toEqual([ours]);
+      });
+    }
+
+    it("a kept rename renamed again asks again", async () => {
+      const { b, editor, answer } = await promoted((root) => rename(join(root, "Plan.md"), join(root, "Mine.md")));
+      await answer(false);
+      await rename(join(b.root, "Mine.md"), join(b.root, "Mine 2.md"));
+      expect((await editor.run()).heldBack).toEqual([{ path: "Mine 2.md", action: "move", ask: true }]);
+      expect(await serverFiles()).toEqual(["Plan.md"]);
+    });
+
+    it("many kept pages that others changed don't open the review in every round", async () => {
+      const files = manyPages(12);
+      const { a, b, editor, answer } = await promoted(async (root) => { for (const path of Object.keys(files)) await writeFile(join(root, path), `mine ${path}\n`); }, files);
+      await answer(false);
+      for (const path of Object.keys(files)) await writeFile(join(a.root, path), `theirs ${path}\n`);
+      await a.sync.run();
+      await a.sync.continuePending();
+      await writeFile(join(a.root, "Other.md"), "other\n");
+      await a.sync.run();
+      for (let round = 0; round < 3; round += 1) expect((await editor.run()).pending).toBeUndefined();
+      expect(await readFile(join(b.root, "Other.md"), "utf8")).toBe("other\n");
+      // The brake's usual question after Upload: each page counts once.
+      await answer(true);
+      expect((await editor.run()).pending).toMatchObject({ items: { length: 12 } });
+    });
+  });
+
+  it("many held files ask once, not through the many-changes review; after Upload the review applies (#v6nns3e8)", { timeout: 60_000 }, async () => {
+    const a = await device("A", { "Plan.md": "one\n" });
+    const b = await device("B", { "Plan.md": "one\n" }, undefined, { role: "read" });
+    await a.sync.run();
+    await b.sync.run();
+    for (const [path, text] of Object.entries(manyPages(30))) await writeFile(join(b.root, path), text);
+    // A reader sends nothing, so there is nothing to review.
+    const reading = await b.sync.run();
+    expect(reading.pending).toBeUndefined();
+    expect(reading.notSynced).toHaveLength(30);
+    const editor = b.restart({ role: "edit" });
+    const first = await editor.run();
+    expect(first.pending).toBeUndefined();
+    expect(first.heldBack).toHaveLength(30);
+    await answerHeldBack(b.binding, { upload: true, files: first.heldBack!.map((file) => file.path) });
+    expect((await editor.run()).pending).toBeDefined();
+  });
+
+  it("a reader's own empty folder isn't removed by the next round", async () => {
+    const b = await device("B", { "Plan.md": "one\n" }, undefined, { role: "read" });
+    await mkdir(join(b.root, "Ideas"));
+    for (let round = 0; round < 3; round += 1) await b.sync.run();
+    expect(await readdir(b.root)).toContain("Ideas");
   });
 
   it("H2-9 the round outcome carries paths, never key or wrapping bytes", async () => {

@@ -55,6 +55,7 @@ export interface SyncVaultState {
   conflictCopies?: string[];
   backups?: string[];
   notSynced?: string[];
+  heldBack?: { owner: string | null; files: Array<{ path: string; action: "upload" | "move" | "delete"; ask: boolean }> };
   brake?: Array<{ fileId: string; path: string; action: string; device: string }>;
 }
 

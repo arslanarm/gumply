@@ -14,7 +14,7 @@ import { FOLDER_REPLACED } from "./engine/folder-id.js";
 import { readLocalVaultName, writeVaultName } from "./engine/vault-name.js";
 import { clearTurnedOff, markTurnedOff, turnedOffVault } from "./turned-off.js";
 import { clearPendingForVault, recordPendingSelfWrap } from "./share.js";
-import { VaultSync, type LoopParams, type RoundOutcome } from "./engine/loop.js";
+import { answerHeldBack, isHeldBack, VaultSync, type LoopParams, type RoundOutcome } from "./engine/loop.js";
 import { loadIndex } from "./engine/local-index.js";
 import { createHttpRemote, type Remote } from "./engine/remote.js";
 import { ignoreRefusedUpload, linkReadOnly, linkSharing, withoutUploads, type LinkReadOnly, type LinkSharing } from "./link-sharing.js";
@@ -28,6 +28,12 @@ import type { VaultStore } from "../../../server/src/vault-store.js";
 
 export type HostStateName = "off" | "pending" | "syncing" | "idle" | "paused" | "brake" | "offline" | "error" | "removed" | "left";
 
+export interface HeldBack {
+  /** The owner's email, or null when the server doesn't tell. */
+  owner: string | null;
+  files: Array<{ path: string; action: "upload" | "move" | "delete"; ask: boolean }>;
+}
+
 export interface HostState {
   bindingId: string;
   vaultId: string;
@@ -40,6 +46,8 @@ export interface HostState {
   tooLarge?: string[];
   /** H2: local paths a read-only member could not upload. */
   notSynced?: string[];
+  /** #v6nns3e8: what stayed here while the person could only read; `ask` until they answer. */
+  heldBack?: HeldBack;
   /** H2: the vault's role, for the read-only badge. */
   role?: "owner" | "edit" | "read";
   /** The vault's name once a round is over; null when it has none. Not set while nothing new is known about it. */
@@ -275,8 +283,10 @@ export class SyncEngineHost {
     // H2: never derive a role from a null 404; persist a real one so a
     // restart still knows an owner from a member.
     if (info?.role) {
+      // Before anything acts on the new role, and not optional: it also records
+      // that a reader became an editor (#v6nns3e8). `binding` can be an older copy.
+      await setBindingRole(this.deps.syncDir, binding.bindingId, info.role);
       this.roles.set(binding.vaultId, info.role);
-      if (binding.role !== info.role) await setBindingRole(this.deps.syncDir, binding.bindingId, info.role).catch(() => undefined);
     }
     const knownRole = info?.role ?? this.roles.get(binding.vaultId) ?? binding.role;
     return {
@@ -323,6 +333,7 @@ export class SyncEngineHost {
         ...(outcome.backups ? { backups: outcome.backups } : {}),
         ...(outcome.tooLarge ? { tooLarge: outcome.tooLarge } : {}),
         ...(outcome.notSynced ? { notSynced: outcome.notSynced } : {}),
+        ...(outcome.heldBack ? { heldBack: { owner: await this.ownerOf(binding.vaultId), files: outcome.heldBack } } : {}),
         ...(role ? { role } : {}),
         vaultName: await readLocalVaultName(binding.localFolder),
         ...(outcome.pending ? { brake: (outcome.pending as { items: Array<{ fileId: string; path: string; action: string; device: string }> }).items } : {}),
@@ -388,6 +399,26 @@ export class SyncEngineHost {
 
   continueBrake(binding: Binding): Promise<void> {
     return this.lockedAction(binding, async () => (await this.syncFor(binding)).continuePending());
+  }
+
+  private async ownerOf(vaultId: string): Promise<string | null> {
+    const rows = (await this.deps.remote().listMembers?.(vaultId).catch(() => [])) ?? [];
+    return rows.find((row) => row.role === "owner")?.email ?? null;
+  }
+
+  /** #v6nns3e8: send the held files the person was shown, or leave them here. */
+  async answerHeldBack(binding: Binding, answer: { upload: boolean; files: string[] }): Promise<void> {
+    await this.lockedAction(binding, async () => {
+      await answerHeldBack(join(this.deps.syncDir, binding.bindingId), answer);
+      return undefined;
+    });
+    await this.run(binding);
+  }
+
+  /** A live session would send the page's local text: not while it is held back. Unknown counts as held. A reader's session sends nothing. */
+  async isHeldBack(binding: Binding, path: string): Promise<boolean> {
+    if ((this.roles.get(binding.vaultId) ?? binding.role) === "read") return false;
+    return isHeldBack(join(this.deps.syncDir, binding.bindingId), path).catch(() => true);
   }
 
   stop(binding: Binding): Promise<void> {
@@ -553,6 +584,7 @@ export class SyncEngineHost {
       keysByEpoch: keys,
       epoch,
       author: this.deps.author,
+      ...(info?.role ? { role: info.role } : {}),
       ...(this.deps.now ? { now: this.deps.now } : {}),
       ...(input.confirmNotSynced ? { confirmNotSynced: true } : {}),
       env: process.env,

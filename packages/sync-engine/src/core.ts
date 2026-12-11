@@ -8,6 +8,7 @@ export * from "./conflict-copy.js";
 export * from "./decide.js";
 export * from "./folder-id.js";
 export * from "./vault-name.js";
+export * from "./held-back.js";
 export * from "./folder-sync.js";
 export * from "./link-plan.js";
 export * from "./local-index.js";

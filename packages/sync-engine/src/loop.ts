@@ -32,6 +32,8 @@ import { uploadRound, maybeWriteSnapshot, STREAM_BLOB_BYTES } from "./outgoing.j
 import { resolveNameClashes } from "./names.js";
 import { conflictCopyName } from "./conflict-copy.js";
 import { assertFolder, ensureFolderId, indexFitsFolder } from "./folder-id.js";
+import { answerHeld, holdBack, ownHeldFiles, type HeldAction, type HeldFile, type HoldCandidate } from "./held-back.js";
+import { clearOutbox } from "./outbox.js";
 import { newerVaultName, VAULT_NAME_PATH } from "./vault-name.js";
 import { scanVault, type ScannedFile, type ScanCacheEntry } from "./scan.js";
 import type { Remote } from "./remote.js";
@@ -53,6 +55,10 @@ export interface SyncState {
   pending?: ReturnType<typeof pendingState> extends { pending: infer P } ? P : never;
   longAbsent?: boolean;
   waiting?: WaitingState;
+  /** The last round was a reader's: what is local now was never sent (#v6nns3e8). */
+  reader?: true;
+  /** What a reader's rounds left here and the person hasn't agreed to send. */
+  heldBack?: HeldFile[];
   commitsSinceSnapshot: number;
   commitBytesSinceSnapshot: number;
 }
@@ -117,6 +123,8 @@ export interface RoundOutcome {
   retryAt?: string;
   /** H2: local paths a read-only member could not upload. */
   notSynced?: string[];
+  /** Held back since the person could only read, for the question before they are sent. */
+  heldBack?: Array<{ path: string; action: HeldAction; ask: boolean }>;
 }
 
 /** Wait limits for an open part group (§8.1 rule 3c/3d), on the receiver's clock. */
@@ -164,6 +172,8 @@ export async function loadState(bindingDir: string): Promise<SyncState> {
       ...(raw.pending ? { pending: raw.pending } : {}),
       ...(raw.longAbsent ? { longAbsent: true } : {}),
       ...(raw.waiting && typeof raw.waiting === "object" ? { waiting: raw.waiting } : {}),
+      ...(raw.reader ? { reader: true as const } : {}),
+      ...(Array.isArray(raw.heldBack) && raw.heldBack.length > 0 ? { heldBack: raw.heldBack } : {}),
       commitsSinceSnapshot: Number(raw.commitsSinceSnapshot ?? 0),
       commitBytesSinceSnapshot: Number(raw.commitBytesSinceSnapshot ?? 0),
     };
@@ -233,6 +243,24 @@ async function clearBindingPending(params: LoopParams): Promise<void> {
 
 export async function saveState(bindingDir: string, state: SyncState): Promise<void> {
   await fsyncWrite(stateFile(bindingDir), JSON.stringify(state));
+}
+
+/** The person could only read until now; kept on disk, so a crash or a failed round can't lose it. */
+export async function markReader(bindingDir: string): Promise<void> {
+  const state = await loadState(bindingDir);
+  if (!state.reader) await saveState(bindingDir, { ...state, reader: true });
+}
+
+/** Record the answer for the held files the person was shown. The next round acts on it. */
+export async function answerHeldBack(bindingDir: string, answer: { upload: boolean; files: readonly string[] }): Promise<void> {
+  const state = await loadState(bindingDir);
+  if (state.heldBack) await saveState(bindingDir, { ...state, heldBack: answerHeld(state.heldBack, answer) });
+}
+
+/** True while this path must not leave the device by any way, a live session included. */
+export async function isHeldBack(bindingDir: string, path: string): Promise<boolean> {
+  const state = await loadState(bindingDir);
+  return state.reader === true || (state.heldBack ?? []).some((file) => file.path === path);
 }
 
 function newFileId(): string {
@@ -685,6 +713,13 @@ export class VaultSync {
     await cleanTemps(params.root);
     let index = await loadIndex(indexFile(params.bindingDir));
     let state = await loadState(params.bindingDir);
+    const readOnly = params.role === "read";
+    if (readOnly && !state.reader) {
+      state = { ...state, reader: true };
+      await saveState(params.bindingDir, state);
+    }
+    // A commit left from then would go out before anything below is decided.
+    if (state.reader) await clearOutbox(outboxFile(params.bindingDir));
     const pulled = await pull(params, index, state);
     const baseHeadSeq = index.head?.seq ?? 0;
     if (pulled.head) index = setHead(index, pulled.head);
@@ -804,7 +839,8 @@ export class VaultSync {
       }
       clashMoves.push({ localId, localEntry, copyPath });
     }
-    for (const id of ids) {
+    const candidates: HoldCandidate[] = [];
+    const decideFor = (id: string) => {
       const row = rowById.get(id);
       const local = localById.get(id);
       const remote = manifest.files.get(id);
@@ -812,21 +848,66 @@ export class VaultSync {
       const localVersion: LocalVersion | null = local ? { hash: local.file.hash, path: local.file.path, kind: local.file.kind } : null;
       const longAbsent = pulled.longAbsent || putOff.get(id)?.longAbsent === true;
       const decided = decide({ fileId: id, base, local: localVersion, remote: remote ?? null, longAbsent });
+      return { row, local, remote, base, localVersion, longAbsent, decided };
+    };
+    if (!readOnly && (state.reader || state.heldBack)) {
+      for (const id of ids) {
+        const { row, local, decided } = decideFor(id);
+        const path = local?.file.path ?? row?.localPath;
+        if (path === undefined || !decided.some((action) => SENDS_LOCAL.has(action.action))) continue;
+        if (neverSent(local?.file.kind, decided)) continue;
+        const action = !local || (row && isTrashPath(path)) ? "delete" : decided.some((item) => item.action === "upload-move") ? "move" : "upload";
+        candidates.push({ id, path, hash: local?.file.hash ?? null, action, fresh: !row });
+      }
+      for (const folder of scan.folders) {
+        if (!(index.folders ?? []).includes(folder) && !manifest.folders.has(folder)) candidates.push({ id: `${folder}/`, path: `${folder}/`, hash: "", action: "upload", fresh: true });
+      }
+    }
+    const present = new Map([...scanned.map((file) => [file.path, file.hash] as const), ...[...scan.folders].map((folder) => [`${folder}/`, ""] as const)]);
+    // A reader sends nothing, so nothing is decided anew. What was held stays so, with the other side's changes put off.
+    const heldBack = readOnly
+      ? { ids: new Set((state.heldBack ?? []).flatMap((file) => file.id ?? [])), files: [...(state.heldBack ?? [])] }
+      : holdBack(state.heldBack ?? [], candidates, present, state.reader === true);
+    const staysLocal = (id: string): boolean => readOnly || heldBack.ids.has(id);
+    /** Saved before each step that gives a held file or its copy a path: a round that fails later must not forget it. */
+    const saveHeldBack = async (more: readonly HeldFile[] = []): Promise<void> => {
+      const files = [...heldBack.files, ...more];
+      if (JSON.stringify(files) === JSON.stringify(state.heldBack ?? [])) return;
+      state = { ...state, heldBack: files };
+      await saveState(params.bindingDir, state);
+    };
+    /** Removes a local copy of another person's version, unless it was changed here. */
+    const removeCopy = async (copy: HeldFile): Promise<void> => {
+      const file = scannedByPath.get(copy.path);
+      if (!file || file.hash !== copy.hash || sha(await readFile(join(params.root, copy.path)).catch(() => new Uint8Array())) !== copy.hash) return;
+      await port.remove(copy.path);
+      heldBack.files.splice(heldBack.files.indexOf(copy), 1);
+    };
+    /**
+     * Held pages that someone else changed too. Their change is put off as for a
+     * live page, so that Upload merges with it. Meanwhile a copy of it is here.
+     */
+    const apart = new Set<string>();
+    for (const id of ids) {
+      const { row, local, remote, base, localVersion, longAbsent, decided } = decideFor(id);
       // §7.2: a long-absent device that cannot prove B is an ancestor of R
       // always makes a conflict copy when L differs from B.
       if (remote?.path === VAULT_NAME_PATH && local) {
         // One name, never a copy file: the newer rename wins (below), and the other goes to `.gumply/conflicts/`.
         decisions.set(id, decide({ fileId: id, base, local: localVersion, remote }).map((item) =>
-          item.action === "merge" || item.action === "conflict-copy" ? { action: params.role === "read" ? "remote-wins-keep-local" : "merge", remote } : item));
+          item.action === "merge" || item.action === "conflict-copy" ? { action: staysLocal(id) ? "remote-wins-keep-local" : "merge", remote } : item));
       } else if (longAbsent && row && row.base !== null && local && remote && local.file.hash !== row.base && local.file.hash !== remote.hash) {
         decisions.set(id, [{ action: "conflict-copy", remote }]);
-      } else if (params.role === "read" && row && row.base !== null && local && remote && local.file.hash !== row.base && remote.hash !== row.base) {
+      } else if (heldBack.ids.has(id) && remote?.kind === "settings" && decided.some((item) => item.action === "merge")) {
+        decisions.set(id, [{ action: "remote-wins-keep-local", remote }]);
+      } else if (staysLocal(id) && row && row.base !== null && local && remote && local.file.hash !== row.base && remote.hash !== row.base) {
         // H2: a read member never overwrites; a remote change to a locally
         // edited path arrives as a conflict copy.
         decisions.set(id, [{ action: "conflict-copy", remote }]);
       } else {
         decisions.set(id, decided);
       }
+      if (heldBack.ids.has(id) && row && row.base !== null && decisions.get(id)!.some((item) => item.action === "conflict-copy")) apart.add(id);
     }
 
     // L-W1-6: the live page is written by the session's autosave and committed at its end;
@@ -865,10 +946,13 @@ export class VaultSync {
     const resumesUpload = pulled.commits.some((commit) => commit.intent.kind === "initial" && commit.author.account === params.author.account && commit.author.device === params.author.device);
     // The brake runs before anything is applied or uploaded (§8).
     {
+      const putOffNow = new Set([...held, ...apart]);
       const brakeOutgoing: OutgoingChange[] = [];
       for (const [id, actions] of decisions) {
-        if (held.has(id)) continue;
+        // Only what this round would send: a reader sends nothing.
+        if (held.has(id) || staysLocal(id)) continue;
         const local = localById.get(id)?.file;
+        if (neverSent(local?.kind, actions)) continue;
         for (const action of actions) {
           if (action.action === "upload") {
             brakeOutgoing.push({
@@ -892,11 +976,11 @@ export class VaultSync {
       const brakeRound: BrakeRound = {
         intent: firstUpload ? "initial" : "edit",
         // A held page's change counts in the round that handles it, not in this one.
-        commits: [...releasedCommits(putOff, held, pulled.commits, manifest, rowById, (item) => formatDevice(item.account ?? params.author.account, item.device ?? "remote")), ...pulled.commits.map((commit) => ({
+        commits: [...releasedCommits(putOff, putOffNow, pulled.commits, manifest, rowById, (item) => formatDevice(item.account ?? params.author.account, item.device ?? "remote")), ...pulled.commits.map((commit) => ({
           intent: commit.intent.kind,
           author: { deviceName: formatDevice(commit.author.account, commit.author.deviceName) },
           changes: commit.changes
-            .filter((change) => !("fileId" in change) || !held.has(change.fileId))
+            .filter((change) => !("fileId" in change) || !putOffNow.has(change.fileId))
             .filter((change) => !isOwnLinkUpload(params, commit.author, change))
             .map((change) => ({ ...change, device: formatDevice(commit.author.account, commit.author.deviceName) })),
         }))],
@@ -911,6 +995,7 @@ export class VaultSync {
         ? assessment.items.some((item) => !new Set(pending.items.map(key)).has(key(item)))
         : assessment.trips;
       if (unreviewed) {
+        await saveHeldBack();
         state = { ...state, ...(pendingState(brakeRound, assessment) as SyncState) };
         await saveState(params.bindingDir, state);
         return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: scan.tooLarge, uploaded: 0, seq: pulled.head?.seq ?? 0, longAbsent: pulled.longAbsent, pending: (state as { pending?: never }).pending, paused: false, drained: false, changed: [] };
@@ -931,12 +1016,14 @@ export class VaultSync {
         // The folder gained files: it is implied by them now, so the empty
         // folder entry goes away and it can never become an outgoing rmdir
         // for a folder that once had files.
-        if (remoteFolders.has(folder)) folderChanges.push({ op: "rmdir", path: folder });
+        if (remoteFolders.has(folder) && !state.reader) folderChanges.push({ op: "rmdir", path: folder });
         baseFolders.delete(folder);
       } else if (remoteFolders.has(folder)) {
         // The local empty folder is already gone: upload the rmdir, do not
-        // try to remove a directory that is not there.
-        folderChanges.push({ op: "rmdir", path: folder });
+        // try to remove a directory that is not there. A reader's deletion
+        // isn't sent: the folder comes back below.
+        if (state.reader) baseFolders.delete(folder);
+        else folderChanges.push({ op: "rmdir", path: folder });
       }
     }
     for (const folder of remoteFolders) {
@@ -944,7 +1031,7 @@ export class VaultSync {
       if (!(await exists(folder))) mkdirs.push(folder);
     }
     for (const folder of scan.folders) {
-      if (!baseFolders.has(folder) && !remoteFolders.has(folder)) folderChanges.push({ op: "dir", path: folder });
+      if (!baseFolders.has(folder) && !remoteFolders.has(folder) && !staysLocal(`${folder}/`)) folderChanges.push({ op: "dir", path: folder });
     }
     for (const path of mkdirs) {
       await port.mkdir(path);
@@ -963,10 +1050,14 @@ export class VaultSync {
 
     // §8: nothing of a tripped round is applied, so the local renames happen
     // only now, after the brake check and before any write.
+    const heldMoves = clashMoves.filter((move) => !held.has(move.localId) && heldBack.ids.has(move.localId));
+    // Both paths: the rename itself may fail, too.
+    await saveHeldBack(heldMoves.flatMap((move) => heldBack.files.filter((file) => file.path === move.localEntry.file.path).map((file) => ({ ...file, path: move.copyPath }))));
     for (const move of clashMoves) {
       if (held.has(move.localId)) continue;
       await port.move(move.localEntry.file.path, move.copyPath, "rename");
       localById.set(move.localId, { ...move.localEntry, file: { ...move.localEntry.file, path: move.copyPath } });
+      for (const file of heldBack.files) if (heldBack.ids.has(move.localId) && file.path === move.localEntry.file.path) file.path = move.copyPath;
     }
 
     const baseCache = new BaseCache(join(params.bindingDir, "base"));
@@ -995,7 +1086,6 @@ export class VaultSync {
     const backups: string[] = [];
     const mergedById = new Map<string, Uint8Array>();
     let applied = 0;
-    const readOnly = params.role === "read";
     const notSynced: string[] = [];
     if (readOnly) {
       for (const [id, actions] of decisions) {
@@ -1031,6 +1121,11 @@ export class VaultSync {
         // The file changed or went away after the scan: the next round decides again.
         held.add(id);
         continue;
+      }
+      if (apart.has(id)) {
+        held.add(id);
+        // This version of theirs already has its copy.
+        if (putOff.get(id)?.entry?.hash === remote?.hash) continue;
       }
       for (const action of actions) {
         let mergedBytes: Uint8Array | undefined;
@@ -1114,9 +1209,18 @@ export class VaultSync {
             }
           }
         }
-        if (result.conflictCopy) conflictCopies.push(result.conflictCopy);
+        if (result.conflictCopy) {
+          conflictCopies.push(result.conflictCopy);
+          if (heldBack.ids.has(id) && remote) {
+            const older = heldBack.files.filter((file) => file.of === id);
+            heldBack.files.push({ path: result.conflictCopy, hash: remote.hash, action: "upload", ask: false, copy: true, of: id });
+            await saveHeldBack();
+            // One copy with their latest text, not one for each time they save.
+            for (const copy of older) await removeCopy(copy);
+          }
+        }
         if (result.backup) backups.push(result.backup);
-        if (remote && (result.recordBase || result.wrote || result.trash || result.conflictCopy)) {
+        if (remote && !apart.has(id) && (result.recordBase || result.wrote || result.trash || result.conflictCopy)) {
           // An applied move (including into Trash) changes the index path to the
           // committed path; the hash stays the same, so a later remove still
           // matches B and takes apply-delete.
@@ -1140,6 +1244,7 @@ export class VaultSync {
       }
 
       // Outgoing decisions.
+      if (heldBack.ids.has(id)) continue;
       for (const action of actions) {
         const localFile = local?.file;
         const merged = mergedById.get(id);
@@ -1180,7 +1285,7 @@ export class VaultSync {
 
     // upload-delete / upload-remove local decisions.
     for (const [id, actions] of decisions) {
-      if (held.has(id)) continue;
+      if (held.has(id) || heldBack.ids.has(id)) continue;
       for (const action of actions) {
         if (action.action === "upload-remove") {
           const row = rowById.get(id);
@@ -1425,9 +1530,17 @@ export class VaultSync {
     if (pulled.longAbsent) state.longAbsent = true;
     // The group is applied (or gone); a later group is judged on its own.
     delete (state as { waiting?: WaitingState }).waiting;
+    if (!readOnly) {
+      // The page is sent or back in sync, and their version is in it or in a conflict copy for everyone.
+      for (const copy of heldBack.files.filter((file) => file.of && !heldBack.ids.has(file.of))) if (!result.stopped) await removeCopy(copy);
+      delete state.reader;
+      delete state.heldBack;
+      if (heldBack.files.length > 0) state.heldBack = heldBack.files;
+    }
+    const asked = ownHeldFiles(state.heldBack ?? []).map(({ path, action, ask }) => ({ path, action, ask }));
     await saveState(params.bindingDir, state);
     if (!result.stopped) await clearBindingPending(params);
-    return { applied, notes, conflictCopies, backups, tooLarge: [...new Set([...scan.tooLarge, ...result.tooLarge])], uploaded: result.commits, seq: result.seq, longAbsent: pulled.longAbsent, paused: false, drained: false, changed: result.changed, ...(readOnly ? { notSynced } : {}), ...(result.stopped ? { stopped: true } : {}) };
+    return { applied, notes, conflictCopies, backups, tooLarge: [...new Set([...scan.tooLarge, ...result.tooLarge])], uploaded: result.commits, seq: result.seq, longAbsent: pulled.longAbsent, paused: false, drained: false, changed: result.changed, ...(readOnly ? { notSynced } : asked.length > 0 ? { heldBack: asked } : {}), ...(result.stopped ? { stopped: true } : {}) };
   }
 }
 
@@ -1470,6 +1583,14 @@ function withScan(index: LocalIndexData, files: readonly ScannedFile[]): LocalIn
     next = upsertRow(next, { ...row, scanSize: file.size, scanMtimeMs: file.mtimeMs, scanCtimeMs: file.ctimeMs, scanIno: file.ino, scanHash: file.hash, scanAt: file.scanAt });
   }
   return next;
+}
+
+/** Decisions that send something of this device: its bytes, a path or a delete. */
+const SENDS_LOCAL: ReadonlySet<string> = new Set(["upload", "upload-move", "upload-delete", "upload-remove", "keep-local-new-id", "merge", "conflict-copy"]);
+
+/** `.obsidian/` files stay on the device: the upload skips them, so they are neither asked about nor counted. */
+function neverSent(kind: FileKind | undefined, actions: ReturnType<typeof decide>): boolean {
+  return kind === "obsidian" && actions.every((action) => action.action === "upload" || action.action === "upload-move");
 }
 
 function localFileNeedsUpload(actions: ReturnType<typeof decide>): boolean {

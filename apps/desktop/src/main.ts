@@ -1441,7 +1441,7 @@ async function resolveLiveFileId(path: string): Promise<string | null> {
   if (!binding || binding.folderReplaced) return null;
   const index = await loadIndex(join(app.getPath("userData"), "sync", binding.bindingId, "index.json")).catch(() => null);
   const row = index?.rows.find((entry) => entry.kind === "page" && (entry.localPath === path || entry.path === path));
-  return row?.fileId ?? null;
+  return row && !(await host.isHeldBack(binding, row.localPath)) ? row.fileId : null;
 }
 
 /** L-W1: is the current vault read-only for this account? Fail closed (unknown ⇒ read-only). */

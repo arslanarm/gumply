@@ -306,6 +306,163 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
     expect(await w.remoteFiles()).toEqual(["Plan.md"]);
   });
 
+  describe("a reader becomes an editor (#v6nns3e8)", () => {
+    type World = Awaited<ReturnType<typeof world>>;
+    const MINE = ["Journal/Day.md", "My diary.md", "Plan.md"];
+    const binding = async (w: World) => (await w.host.bindingFor(w.app.open))!;
+    const round = async (w: World) => w.host.run(await binding(w));
+    const promote = (w: World) => w.ada.remote.setMemberRole!(w.vaultId, BOB, "edit");
+    const heldBack = (w: World) => w.host.state(w.vaultId)?.heldBack;
+    const asked = (w: World) => (heldBack(w)?.files ?? []).filter((file) => file.ask).map((file) => file.path).filter((path) => !path.includes("("));
+    const answer = (w: World, upload: boolean) => w.handlers["sync.heldBack.answer"]!({ upload, files: heldBack(w)!.files.map((file) => file.path) });
+    const outbox = async (w: World) => readFile(join(w.bob.syncDir, (await binding(w)).bindingId, "outbox", "pending.json"), "utf8").catch(() => null);
+    const open = async (w: World, root: string) => {
+      w.app.open = root;
+      w.app.store = new VaultStore(root);
+      await w.app.store.init();
+    };
+    /** Bob linked `root` as a reader; `rounds` of his ran before Ada let him edit. */
+    const linked = async (root: (w: World) => string | Promise<string>, rounds = 1): Promise<World> => {
+      const w = await world("read");
+      await w.accept();
+      await open(w, await root(w));
+      const { previewId } = (await w.handlers["sync.vault.previewLink"]!({ root: w.app.open, vaultId: w.vaultId })) as { previewId: string };
+      await w.handlers["sync.vault.confirmLink"]!({ previewId });
+      for (let index = 0; index < rounds; index += 1) await round(w);
+      return w;
+    };
+    const ownVault = (w: World) => w.openVault;
+
+    for (const rounds of [0, 1, 2]) {
+      it(`sends nothing until they agree (${rounds} rounds as a reader)`, async () => {
+        const w = await linked(ownVault, rounds);
+        const commits = w.test.commits(w.vaultId);
+        const blobs = w.test.blobRows(w.vaultId);
+        await promote(w);
+        for (let index = 0; index < 3; index += 1) await round(w);
+
+        expect(w.test.commits(w.vaultId)).toEqual(commits);
+        expect(w.test.blobRows(w.vaultId)).toEqual(blobs);
+        expect(w.host.state(w.vaultId)).toMatchObject({ state: "idle", role: "edit", heldBack: { owner: "ada@example.test" } });
+        expect(asked(w)).toEqual(MINE);
+        expect(await w.handlers["sync.state"]!({})).toMatchObject({ heldBack: { owner: "ada@example.test" } });
+
+        await answer(w, true);
+        expect(await w.remoteFiles()).toEqual(expect.arrayContaining(MINE));
+        expect(heldBack(w)).toBeUndefined();
+      });
+    }
+
+    it("Keep them here: they stay, a new page syncs, and only a change asks again", async () => {
+      const w = await linked(ownVault);
+      await promote(w);
+      await round(w);
+      await answer(w, false);
+      await writeFile(join(w.app.open, "Meeting.md"), "for everyone\n");
+      await round(w);
+      expect(await w.remoteFiles()).toEqual(["Meeting.md", "Plan.md"]);
+      expect(asked(w)).toEqual([]);
+      expect(heldBack(w)!.files.map((file) => file.path)).toEqual(expect.arrayContaining(MINE));
+
+      await writeFile(join(w.app.open, "My diary.md"), "still private\n");
+      await round(w);
+      expect(asked(w)).toEqual(["My diary.md"]);
+      expect(await w.remoteFiles()).toEqual(["Meeting.md", "Plan.md"]);
+    });
+
+    it("while nobody has answered, other people's changes still arrive", async () => {
+      const w = await linked(ownVault);
+      await promote(w);
+      await round(w);
+      const ada = new VaultStore(join(dir, ADA, "vault"));
+      await ada.init();
+      await writeFile(join(dir, ADA, "vault", "News.md"), "from Ada\n");
+      const key = (await w.ada.keys.vaultKeysFor(w.vaultId)).get(1)!;
+      await new VaultSync({ root: join(dir, ADA, "vault"), bindingDir: join(w.ada.syncDir, "a"), vaultId: w.vaultId, remote: w.ada.remote, store: ada, vaultKey: key, keysByEpoch: new Map([[1, key]]), epoch: 1, author: w.ada.author }).run();
+      await round(w);
+      expect(await readFile(join(w.app.open, "News.md"), "utf8")).toBe("from Ada\n");
+      expect(asked(w)).toEqual(MINE);
+    });
+
+    it("an edit and a delete made as a reader are asked about too", async () => {
+      const w = await world("read");
+      await w.accept();
+      await round(w);
+      await writeFile(join(w.app.open, "Plan.md"), "my version\n");
+      await round(w);
+      await promote(w);
+      await round(w);
+      expect(heldBack(w)!.files).toEqual([{ path: "Plan.md", action: "upload", ask: true }]);
+      await rm(join(w.app.open, "Plan.md"));
+      await round(w);
+      expect(heldBack(w)!.files).toEqual([{ path: "Plan.md", action: "delete", ask: true }]);
+      expect(await w.remoteFiles()).toEqual(["Plan.md"]);
+    });
+
+    it("a live session is refused for a held page only, and not for a reader", async () => {
+      const w = await linked(ownVault);
+      const isHeld = async (path: string) => w.host.isHeldBack(await binding(w), path);
+      expect(await isHeld("Plan.md")).toBe(false);
+      await promote(w);
+      await round(w);
+      expect(await isHeld("Plan.md")).toBe(true);
+      expect(await isHeld("Other.md")).toBe(false);
+    });
+
+    it("until the first round as an editor is done, or when its state can't be read, every page counts as held", async () => {
+      const w = await linked(ownVault);
+      const isHeld = async (path: string) => w.host.isHeldBack(await binding(w), path);
+      await promote(w);
+      const real = w.bob.remote.listCommits;
+      Object.assign(w.bob.remote, { listCommits: () => Promise.reject(new TypeError("fetch failed")) });
+      await round(w).catch(() => undefined);
+      // The new role is known, but nothing has been compared yet.
+      expect((await binding(w)).role).toBe("edit");
+      expect(heldBack(w)).toBeUndefined();
+      expect(await isHeld("Plan.md")).toBe(true);
+
+      Object.assign(w.bob.remote, { listCommits: real });
+      await round(w);
+      expect(await isHeld("Other.md")).toBe(false);
+      await writeFile(join(w.bob.syncDir, (await binding(w)).bindingId, "state.json"), "{broken");
+      expect(await isHeld("Other.md")).toBe(true);
+    });
+
+    /** The link has only a folder to send, so it gets as far as the commit (`postCommit`). */
+    const emptyFolder = async (w: World) => {
+      const root = join(dir, BOB, "Almost empty");
+      await mkdir(join(root, "Secret plans"), { recursive: true });
+      await writeFile(join(root, "Plan.md"), "shared page\n");
+      return root;
+    };
+
+    it("a reader's link that adds only an empty folder sends no commit", async () => {
+      const sent: string[] = [];
+      const w = await linked(async (w) => {
+        const real = w.bob.remote.postCommit;
+        Object.assign(w.bob.remote, { postCommit: (...args: Parameters<typeof real>) => { sent.push("postCommit"); return real(...args); } });
+        return emptyFolder(w);
+      });
+      await round(w);
+      expect(sent).toEqual([]);
+      expect(await names(w.app.open)).toContain("Secret plans");
+    });
+
+    it("a commit left from the reader's time is dropped, and the folder is asked about", async () => {
+      const w = await linked(emptyFolder, 0);
+      expect(await outbox(w)).not.toBeNull();
+      const commits = w.test.commits(w.vaultId);
+      await promote(w);
+      await round(w);
+      await round(w);
+      expect(w.test.commits(w.vaultId)).toEqual(commits);
+      expect(await outbox(w)).toBeNull();
+      expect(asked(w)).toEqual(["Secret plans/"]);
+      await answer(w, true);
+      expect(w.test.commits(w.vaultId)).toHaveLength(commits.length + 1);
+    });
+  });
+
   describe("Download… makes a new vault (#e38iyzkh)", () => {
     type World = Awaited<ReturnType<typeof world>>;
     const NAME = "Shared by ada@example.test";
