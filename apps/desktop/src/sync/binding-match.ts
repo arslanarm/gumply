@@ -4,15 +4,22 @@
  * path still finds the binding. On Windows and macOS another spelling in upper or lower case is
  * accepted too, but only if the disk says it is the same folder: both systems can also have
  * `Vault` and `vault` side by side, and syncing one as the other would upload it and delete
- * the other's pages. A moved folder cannot be identified without a stable vault id, so this
- * does not guess.
+ * the other's pages. A moved folder is not looked for.
+ *
+ * The path only finds the binding. Whether it is still the same folder is told by its id
+ * (#abdpia7m): a binding found for another folder is marked `folderReplaced`, never used as is.
  */
 import { realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
+import { readFolderId } from "./engine/folder-id.js";
 
 export interface BindingFolder {
   localFolder: string;
+  folderId?: string;
 }
+
+/** `folderReplaced`: another folder is at the path now. Say so and offer to link again; never sync or bind a live page. */
+export type FoundBinding<T> = T & { folderReplaced?: true };
 
 export interface MatchDeps {
   platform?: NodeJS.Platform;
@@ -35,8 +42,18 @@ export async function findBindingFor<T extends BindingFolder>(
   bindings: readonly T[],
   root: string | null | undefined,
   deps: MatchDeps = {},
-): Promise<T | undefined> {
+): Promise<FoundBinding<T> | undefined> {
   if (!root) return undefined;
+  const binding = await findByPath(bindings, root, deps);
+  if (!binding?.folderId) return binding;
+  // Not there or not readable (an unplugged drive) is not another folder; a round finds out which.
+  const facts = deps.stat ?? ((path: string) => stat(path, { bigint: true }));
+  const there = await facts(root).then(() => true, () => false);
+  const id = await readFolderId(root).catch(() => binding.folderId);
+  return there && id !== binding.folderId ? { ...binding, folderReplaced: true } : binding;
+}
+
+async function findByPath<T extends BindingFolder>(bindings: readonly T[], root: string, deps: MatchDeps): Promise<T | undefined> {
   const exact = bindings.find((binding) => binding.localFolder === root);
   if (exact) return exact;
   const resolved = resolve(root);

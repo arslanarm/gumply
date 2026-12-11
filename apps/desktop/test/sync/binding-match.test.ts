@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -33,6 +33,28 @@ describe("L-E3b: robust binding matching (owner bug)", () => {
     const host = new SyncEngineHost({ syncDir, accountId: "a" } as never);
     expect(await host.bindingFor(link)).toEqual({ ...binding, localFolder: link });
     expect(await host.bindingFor(vault)).toEqual(binding);
+  });
+
+  it("marks the binding when another folder is at its path (#abdpia7m)", async () => {
+    const vault = join(dir, "Ided");
+    const make = async (id?: string) => {
+      await mkdir(join(vault, ".gumply"), { recursive: true });
+      if (id) await writeFile(join(vault, ".gumply", "sync-folder.json"), JSON.stringify({ v: 1, id }));
+    };
+    const bindings = [{ localFolder: vault, vaultId: "v1", folderId: "one" }];
+    const replaced = async () => (await findBindingFor(bindings, vault))?.folderReplaced;
+    // An unplugged drive is not another folder.
+    expect(await findBindingFor(bindings, vault)).toEqual(bindings[0]);
+    await make("one");
+    expect(await findBindingFor(bindings, vault)).toEqual(bindings[0]);
+    await rename(vault, `${vault}-gone`);
+    await make("two");
+    expect(await replaced()).toBe(true);
+    await rm(vault, { recursive: true });
+    await make();
+    expect(await replaced()).toBe(true);
+    // A binding from before folder ids: a round decides.
+    expect(await findBindingFor([{ localFolder: vault, vaultId: "v1" }], vault)).toEqual({ localFolder: vault, vaultId: "v1" });
   });
 
   it("never binds an unrelated folder", async () => {

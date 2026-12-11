@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { exportAccountPublicKey, unwrapVaultKey, wrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
 import type { Binding } from "./engine/onboarding.js";
 import { loadBindings, previewLink, saveBindings, setBindingRole, startFirstDevice, type FirstDeviceParams, type FirstDeviceResult, type LinkParams } from "./engine/onboarding.js";
-import { findBindingFor } from "./binding-match.js";
+import { findBindingFor, type FoundBinding } from "./binding-match.js";
 import { detectFolderSync } from "./engine/folder-sync.js";
 import { clearTurnedOff, markTurnedOff, turnedOffVault } from "./turned-off.js";
 import { clearPendingForVault, recordPendingSelfWrap } from "./share.js";
@@ -581,8 +581,8 @@ export class SyncEngineHost {
     });
   }
 
-  /** Read the binding for a folder, if any. */
-  async bindingFor(root: string): Promise<Binding | undefined> {
+  /** Read the binding for a folder, if any. With `folderReplaced`, every round refuses to run. */
+  async bindingFor(root: string): Promise<FoundBinding<Binding> | undefined> {
     const binding = await findBindingFor((await loadBindings(this.deps.syncDir)).bindings, root);
     // Found by another spelling of the path (a symlink): work in the folder as it is open now,
     // or the open-vault checks, which compare paths, would skip every round.

@@ -94,6 +94,37 @@ describe("SyncDialog: a linked vault never offers Upload/Link", () => {
   });
 });
 
+describe("SyncDialog: another folder took the synced one's place (#abdpia7m)", () => {
+  for (const [from, start, event] of [
+    ["sync.state", { state: "error", error: "folder_replaced" }, null],
+    ["a round", { state: "syncing" }, { kind: "vault", vaultId: "v1", state: "error", error: "folder_replaced" }],
+  ] as const) {
+    it(`says so and offers only Link again, which opens the preview (from ${from})`, async () => {
+      mocks.state.current = { phase: "ready", accountId: "a", vaultId: "v1", ...start };
+      mocks.vaults = [{ vaultId: "v1", readable: true }];
+      const { container, root } = await render(dialog({ phase: "ready", accountId: "a" }));
+      if (event) await emit(event);
+      expect(get(container, "sync-vault-state")?.textContent).toBe("This isn't the folder that was synced");
+      expect(get(container, "sync-folder-replaced")?.textContent).toContain("Nothing has been uploaded or changed");
+      expect(get(container, "sync-vault-start")).toBeNull();
+      await act(async () => get(container, "sync-folder-link-again")!.click());
+      await settle();
+      expect(get(container, "sync-vault-preview")).not.toBeNull();
+      await emit({ kind: "vault", vaultId: "v1", state: "idle" });
+      expect(get(container, "sync-folder-replaced")).toBeNull();
+      await act(async () => root.unmount());
+    });
+  }
+
+  it("the sidebar names it as well", async () => {
+    mocks.state.current = { phase: "ready", accountId: "a", vaultId: "v1", state: "error", error: "folder_replaced" };
+    mocks.brake = { state: "error", error: "folder_replaced", vaultId: "v1" };
+    const { container, root } = await render(createElement(SyncStatus, { onOpen: () => undefined }));
+    expect(get(container, "sync-status")?.textContent).toBe("This isn't the folder that was synced");
+    await act(async () => root.unmount());
+  });
+});
+
 describe("Members list: the visible row separates the account and the role", () => {
   it("renders 'account · role' and 'account · invited · role'", async () => {
     mocks.members = [

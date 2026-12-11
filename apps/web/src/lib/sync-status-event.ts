@@ -1,5 +1,5 @@
 /** Pure status reducer so browser-only clearing never wipes desktop state. */
-import { SHARED_NOT_CONNECTED, type VaultStatus } from "./sync-status-flow.js";
+import { FOLDER_REPLACED, SHARED_NOT_CONNECTED, type VaultStatus } from "./sync-status-flow.js";
 
 export interface SyncStatusView {
   status: VaultStatus | null;
@@ -8,7 +8,10 @@ export interface SyncStatusView {
   phase?: string;
 }
 
-type Account = { phase?: string; vaultId?: string; state?: VaultStatus["state"]; sharedNotConnected?: boolean };
+type Account = { phase?: string; vaultId?: string; state?: VaultStatus["state"]; error?: string; sharedNotConnected?: boolean };
+
+/** The one error a snapshot has to name; the others come with the first round's event. */
+const replaced = (from: { error?: string }) => (from.error === FOLDER_REPLACED ? { error: FOLDER_REPLACED } : {});
 
 export function applySyncStatusEvent(view: SyncStatusView, browser: boolean, event: unknown): SyncStatusView {
   const next = event as { kind?: string; phase?: string; vaultId?: string; state?: VaultStatus["state"] };
@@ -43,7 +46,7 @@ export function applyAccountSnapshot(
   if (!browser) {
     const status: VaultStatus | null = account?.sharedNotConnected
       ? { state: "error", error: SHARED_NOT_CONNECTED }
-      : vaultId ? { state: account?.state ?? "pending" } : null;
+      : vaultId ? { state: account?.state ?? "pending", ...replaced(account!) } : null;
     return { ...view, ...phase, status: view.status?.state ? view.status : status };
   }
   return { ...phase, status: vaultId ? { state: account?.state ?? "idle" } : null, browserVaultId: vaultId };
@@ -52,11 +55,11 @@ export function applyAccountSnapshot(
 /** Startup: `sync.brake.review` (the initial vault status on desktop and browser). */
 export function applyBrakeSnapshot(
   view: SyncStatusView,
-  brake: { state?: VaultStatus["state"]; lastSyncedAt?: string } | null | undefined,
+  brake: { state?: VaultStatus["state"]; error?: string; lastSyncedAt?: string } | null | undefined,
 ): SyncStatusView {
   if (!brake?.state) return view;
   return {
     ...view,
-    status: { state: brake.state, ...(brake.lastSyncedAt ? { lastSyncedAt: brake.lastSyncedAt } : {}) },
+    status: { state: brake.state, ...replaced(brake), ...(brake.lastSyncedAt ? { lastSyncedAt: brake.lastSyncedAt } : {}) },
   };
 }

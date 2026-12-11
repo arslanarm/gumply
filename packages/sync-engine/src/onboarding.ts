@@ -17,6 +17,7 @@ import {
 import { EngineError, manifestPath, type Change, type CommitPlaintext, type Manifest, type ManifestEntry } from "./types.js";
 import { fetchRemoteManifest, linkPathKey, VaultSync, type LoopParams } from "./loop.js";
 import { scanVault, type ScannedFile } from "./scan.js";
+import { assertFolder, ensureFolderId, readFolderId } from "./folder-id.js";
 import { detectFolderSync, type FolderSyncDetection } from "./folder-sync.js";
 import { planLink, type LinkAction, type LinkPlan } from "./link-plan.js";
 import { computeBlobId } from "@gumply/sync-crypto";
@@ -38,6 +39,8 @@ export interface Binding {
    * the onboarding flow) once a round succeeds.
    */
   pending?: boolean;
+  /** The id in the folder's `.gumply/sync-folder.json`; none on a binding from before folder ids until its next round. */
+  folderId?: string;
   /** H2: the last known role on the server, persisted for a restart. */
   role?: "owner" | "edit" | "read";
 }
@@ -126,6 +129,12 @@ function bindingIdFor(bindings: readonly Binding[]): string {
   }
 }
 
+/** The id of the folder being bound; a copy of another bound folder gets its own. */
+async function folderIdFor(syncDir: string, root: string): Promise<string> {
+  const { bindings } = await loadBindings(syncDir);
+  return ensureFolderId(root, new Set(bindings.flatMap((item) => (item.folderId && item.localFolder !== resolve(root) ? [item.folderId] : []))));
+}
+
 export async function addBinding(syncDir: string, binding: Binding): Promise<void> {
   const { bindings } = await loadBindings(syncDir);
   await saveBindings(syncDir, [...bindings.filter((item) => item.localFolder !== binding.localFolder), binding]);
@@ -189,6 +198,8 @@ export async function startFirstDevice(params: FirstDeviceParams): Promise<First
   const { bindings } = await loadBindings(params.syncDir);
   const existing = bindings.find((binding) => binding.localFolder === resolve(params.root));
   if (existing && !existing.pending) throw new EngineError("folder_already_linked");
+  // The interrupted upload belongs to the folder it started in.
+  if (existing?.folderId) await assertFolder(params.root, existing.folderId);
   const remote = params.remote;
   const pendingVaultId = await readPendingVault(params.syncDir, params.root);
   const isRetry = Boolean(params.vaultId || existing?.pending || pendingVaultId);
@@ -223,6 +234,7 @@ export async function startFirstDevice(params: FirstDeviceParams): Promise<First
     vaultId,
     accountId: params.accountId,
     bindingId: bindingIdFor(bindings),
+    folderId: await folderIdFor(params.syncDir, params.root),
     pending: true,
   };
   await addBinding(params.syncDir, { ...binding, pending: true });
@@ -243,7 +255,7 @@ export async function startFirstDevice(params: FirstDeviceParams): Promise<First
   });
   const outcome = await loop.run();
   if (outcome.pending) return { binding: { ...binding, pending: true }, vaultKey, epoch, pending: outcome.pending };
-  await addBinding(params.syncDir, { ...binding, pending: false });
+  await markBindingLinked(params.syncDir, binding.bindingId);
   await clearPendingVault(params.syncDir, params.root);
   return { binding: { ...binding, pending: false }, vaultKey, epoch };
 }
@@ -286,7 +298,8 @@ export async function previewLink(params: LinkParams): Promise<{ preview: LinkPr
   const already = (await loadBindings(params.syncDir)).bindings.find(
     (item) => item.localFolder === resolve(params.root) && !item.pending && item.vaultId !== params.vaultId,
   );
-  if (already) throw new EngineError("folder_already_linked");
+  // Another folder at that path isn't the bound one, so it may be linked to any vault.
+  if (already && !(already.folderId && (await readFolderId(params.root)) !== already.folderId)) throw new EngineError("folder_already_linked");
   const loopParams: LoopParams = {
     root: params.root,
     bindingDir: join(params.syncDir, params.bindingId),
@@ -334,13 +347,15 @@ async function executeLink(
   scanned: readonly ScannedFile[],
 ): Promise<void> {
   const bindingDir = join(params.syncDir, params.bindingId);
-  await addBinding(params.syncDir, {
+  const binding: Binding = {
     localFolder: resolve(params.root),
     vaultId: params.vaultId,
     accountId: params.accountId,
     bindingId: params.bindingId,
+    folderId: await folderIdFor(params.syncDir, params.root),
     pending: true,
-  });
+  };
+  await addBinding(params.syncDir, binding);
   const port = createVaultStoreSyncPort(params.store);
   const byPath = new Map(scanned.map((file) => [file.path, file]));
   let index = emptyIndex();
@@ -471,13 +486,7 @@ async function executeLink(
   index = { ...index, folders: [...folders].sort() };
   if (result && result.commits > 0 && result.prev !== null) index = setHead(index, { seq: result.seq - 1, frameHash: result.prev });
   await saveIndex(join(bindingDir, "index.json"), index);
-  await addBinding(params.syncDir, {
-    localFolder: resolve(params.root),
-    vaultId: params.vaultId,
-    accountId: params.accountId,
-    bindingId: params.bindingId,
-    pending: false,
-  });
+  await addBinding(params.syncDir, { ...binding, pending: false });
 }
 
 const LINK_RETRIES = 5;

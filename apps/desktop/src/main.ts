@@ -65,7 +65,8 @@ import { startSyncTriggers } from "./sync/sync-triggers.js";
 import { createLiveBridge, type LiveBridge } from "./sync/live-bridge.js";
 import { manifestBaseFor } from "./sync/live-map-base.js";
 import { createLiveOutside } from "./sync/live-outside.js";
-import { findBindingFor } from "./sync/binding-match.js";
+import { findBindingFor, type FoundBinding } from "./sync/binding-match.js";
+import { FOLDER_REPLACED } from "./sync/engine/folder-id.js";
 import { loadBindings } from "./sync/engine/onboarding.js";
 import { createLiveOutbox } from "./sync/live-outbox.js";
 import { snapshotDifferingJoiner } from "./sync/live-bind-snapshot.js";
@@ -1104,12 +1105,14 @@ function liveFrontmatterPrefix(text: string): string {
 }
 
 /** L-W1: build the live bridge for the now-open bound vault (one socket, keys from the store). */
-async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: SyncEngineHost, store: VaultStore): Promise<void> {
+async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSetup, host: SyncEngineHost, store: VaultStore): Promise<void> {
   if (!liveEditingEnabled) return;
   for (const off of liveOutsideWatchOff) off();
   liveOutsideWatchOff = [];
   liveBridge?.closeAll();
   liveBridge = null;
+  // Another folder is at the bound path: its pages are not the ones other devices edit.
+  if (binding.folderReplaced || host.state(binding.vaultId)?.error === FOLDER_REPLACED) return;
   const socket = syncTriggers?.socket;
   if (!socket || !publishLive) return;
   const material = await setup.keys.load();
@@ -1416,7 +1419,7 @@ async function resolveLiveFileId(path: string): Promise<string | null> {
   const root = vaultPath;
   if (!host || !root) return null;
   const binding = await host.bindingFor(root).catch(() => undefined);
-  if (!binding) return null;
+  if (!binding || binding.folderReplaced) return null;
   const index = await loadIndex(join(app.getPath("userData"), "sync", binding.bindingId, "index.json")).catch(() => null);
   const row = index?.rows.find((entry) => entry.kind === "page" && (entry.localPath === path || entry.path === path));
   return row?.fileId ?? null;
@@ -1554,7 +1557,7 @@ function setUpSyncBridge(): void {
             bindingAtPath: async (root) => {
               const { bindings } = await loadBindings(join(app.getPath("userData"), "sync")).catch(() => ({ v: 1 as const, bindings: [] }));
               const binding = await findBindingFor(bindings, root);
-              return binding ? { vaultId: binding.vaultId, ...(binding.role ? { role: binding.role } : {}) } : undefined;
+              return binding ? { vaultId: binding.vaultId, ...(binding.role ? { role: binding.role } : {}), ...(binding.folderReplaced ? { folderReplaced: true as const } : {}) } : undefined;
             },
           })
         : {}),

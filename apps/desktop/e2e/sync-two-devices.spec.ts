@@ -3,7 +3,7 @@ import { removeScratch } from './support/teardown';
  * U-E2E: two real desktop instances sync one vault, edit, and brake, against
  * the open test server and the issuer double. Run via `npm run desktop:test`.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -375,4 +375,39 @@ test("#xc7as36c: the vault changes between the link preview and Continue, and li
   await expect.poll(() => linked(b.window), { timeout: 60_000 }).toEqual(["Late page 0", "Only on B 0"]);
   await expect.poll(() => linked(a.window), { timeout: 60_000 }).toEqual(["Late page 0", "Only on B 0"]);
   await expect(b.window.getByTestId("sync-brake")).toHaveCount(0);
+});
+
+test("#abdpia7m: another folder at the vault's path uploads nothing and can be linked again", async () => {
+  test.setTimeout(240_000);
+  const { a, b } = await twoDevices();
+  await createPages(a.window, 3, "Shared page");
+  await linkFolder(b.window);
+  const shared = async (window: Page) => new Set((await titles(window, "/api/pages")).filter((title) => title.startsWith("Shared page"))).size;
+  await expect.poll(() => shared(b.window), { timeout: 60_000 }).toBe(3);
+  const vaultId = (JSON.parse(readFileSync(join(b.userData, "sync", "vaults.json"), "utf8")) as { bindings: Array<{ vaultId: string }> }).bindings[0]!.vaultId;
+
+  await b.app.close();
+  rmSync(b.vault, { recursive: true });
+  mkdirSync(b.vault);
+  for (const name of ["Stranger 1", "Stranger 2"]) writeFileSync(join(b.vault, `${name}.md`), `${name}\n`);
+  const before = server!.headSeq(vaultId);
+
+  const again = await launch("b");
+  await openSync(again.window);
+  // Long enough for several rounds: startup, the watcher and the poll.
+  await again.window.waitForTimeout(10_000);
+  expect(server!.headSeq(vaultId)).toBe(before);
+  expect(await shared(a.window)).toBe(3);
+  expect(await shared(again.window)).toBe(0);
+  await expect(again.window.getByTestId("sync-folder-replaced")).toBeVisible();
+
+  await again.window.getByTestId("sync-folder-link-again").click();
+  await expect(again.window.getByTestId("sync-vault-preview")).toBeVisible({ timeout: 20_000 });
+  await again.window.getByTestId("sync-vault-continue").click();
+  await expect(again.window.getByTestId("sync-vault-preview")).toHaveCount(0, { timeout: 30_000 });
+  await expect(again.window.getByTestId("sync-folder-replaced")).toHaveCount(0);
+  await expect.poll(() => shared(again.window), { timeout: 60_000 }).toBe(3);
+  await expect.poll(async () => (await titles(a.window, "/api/pages")).filter((title) => title.startsWith("Stranger")).sort(), { timeout: 60_000 })
+    .toEqual(["Stranger 1", "Stranger 2"]);
+  expect(await shared(a.window)).toBe(3);
 });

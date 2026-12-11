@@ -1275,6 +1275,7 @@
         "signInAgain": "Sign in again to sync",
         "noAccess": "You no longer have access",
         "notConnected": "Not connected to the shared vault",
+        "folderReplaced": "This isn't the folder that was synced",
         "deviceRemoved": "This device was removed from your account. Link it again to keep syncing.",
         "syncedWhileOpen": "Synced while this tab is open"
       },
@@ -1282,6 +1283,7 @@
         "line": "{{count}} files are too large to sync (over 100 MB)",
         "show": "Show in folder"
       },
+      "folderReplaced": "The folder that was synced is gone, and another one is in its place. Nothing has been uploaded or changed. If you want to sync this folder, choose “Link again”: you'll see what will change first. If you still have the old folder, put it back to go on syncing.",
       "removed": {
         "banner": "You no longer have access to this shared vault. Your files on this computer stay as they are.",
         "turnOff": "Turn off",

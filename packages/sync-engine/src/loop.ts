@@ -31,6 +31,7 @@ import { BaseCache, emptyIndex, loadIndex, removeRow, saveIndex, setHead, upsert
 import { uploadRound, maybeWriteSnapshot, STREAM_BLOB_BYTES } from "./outgoing.js";
 import { resolveNameClashes } from "./names.js";
 import { conflictCopyName } from "./conflict-copy.js";
+import { assertFolder, ensureFolderId, indexFitsFolder, FOLDER_REPLACED } from "./folder-id.js";
 import { scanVault, type ScannedFile, type ScanCacheEntry } from "./scan.js";
 import type { Remote } from "./remote.js";
 import { base64ToBytes, bytesToBase64Url, bytesToHex, utf8Decode } from "./encoding.js";
@@ -169,6 +170,46 @@ export async function loadState(bindingDir: string): Promise<SyncState> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyState();
     throw error;
   }
+}
+
+interface BindingFile {
+  bindings: Array<{ bindingId?: unknown; folderId?: string }>;
+}
+
+/** `vaults.json`, or null without one (unit tests). */
+async function readBindings(params: LoopParams): Promise<BindingFile | null> {
+  if (!params.syncDir || !params.bindingId) return null;
+  try {
+    const data = JSON.parse(await readFile(join(params.syncDir, "vaults.json"), "utf8")) as { v?: unknown; bindings?: unknown };
+    if (data.v !== 1 || !Array.isArray(data.bindings)) throw new EngineError("bad_bindings");
+    return data as BindingFile;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+/**
+ * §9: the binding must belong to the folder at its path. Read from disk every
+ * round, as the caller's copy can be older. True when the binding is from
+ * before folder ids and still has to take one.
+ */
+async function checkFolder(params: LoopParams): Promise<boolean> {
+  const binding = (await readBindings(params))?.bindings.find((item) => item.bindingId === params.bindingId);
+  if (!binding) return false;
+  if (!binding.folderId) return true;
+  await assertFolder(params.root, binding.folderId);
+  return false;
+}
+
+/** The folder first, then the binding: a crash in between leaves an id the next round takes. */
+async function adoptFolder(params: LoopParams): Promise<void> {
+  const data = await readBindings(params);
+  if (!data) return;
+  const others = data.bindings.filter((item) => item.bindingId !== params.bindingId);
+  const folderId = await ensureFolderId(params.root, new Set(others.flatMap((item) => (item.folderId ? [item.folderId] : []))));
+  const bindings = data.bindings.map((item) => (item.bindingId === params.bindingId ? { ...item, folderId } : item));
+  await fsyncWrite(join(params.syncDir!, "vaults.json"), JSON.stringify({ v: 1, bindings }));
 }
 
 async function clearBindingPending(params: LoopParams): Promise<void> {
@@ -631,6 +672,7 @@ export class VaultSync {
     // A1: another person's versions read "<device> (<person>)"; own unchanged.
     const formatDevice = (account: string, deviceName: string): string =>
       formatDeviceLabel(account, deviceName, params.author.account, params.personNameFor);
+    const adopts = await checkFolder(params);
     await cleanTemps(params.root);
     let index = await loadIndex(indexFile(params.bindingDir));
     let state = await loadState(params.bindingDir);
@@ -654,6 +696,11 @@ export class VaultSync {
     }
     const scan = await scanVault(params.root, cache, Date.now(), params.readFile);
     const scanned = scan.files;
+    if (adopts) {
+      if (!indexFitsFolder(index.rows, scanned)) throw new EngineError(FOLDER_REPLACED);
+      // A folder we can't write to syncs as before and takes its id another time.
+      await adoptFolder(params).catch(() => undefined);
+    }
     const scannedByPath = new Map(scanned.map((file) => [file.path, file]));
     const used = new Set<string>();
     const localById = new Map<string, { file: ScannedFile; row?: IndexRow }>();
