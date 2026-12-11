@@ -904,6 +904,28 @@ describe("L-E3b renderer mapping seam", () => {
     }
   });
 
+  it("keeps an earlier editor's mapper when a second editor on the path goes away (split view)", async () => {
+    const mkBridge = (): LiveBridge => ({
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: () => () => undefined,
+    });
+    const first = makeEditor("Alpha", [createLiveExtension({ pageId: "p5", path: "p5.md", kind: "page", bridge: mkBridge() })]);
+    const second = makeEditor("Alpha", [createLiveExtension({ pageId: "p5", path: "p5.md", kind: "page", bridge: mkBridge() })]);
+    const session = prosemirrorToYDoc(first.state.doc, "prosemirror");
+    try {
+      await settle();
+      second.destroy();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
+      await expect(map!({ mode: "join", pageId: "p5.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Alpha" })).resolves.toEqual({ mapped: true });
+    } finally {
+      first.destroy();
+      session.destroy();
+    }
+  });
+
   it("does not map a conflicting local edit (Must 1)", async () => {
     const bridge: LiveBridge = {
       open: async () => ({ sessionId: "s", role: "bind" }),
