@@ -2,7 +2,9 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
-## Unreleased
+## 1.1.0-rc.8: vaults listed by name, safer sharing and fewer conflict copies (2026-12-11)
+
+The eighth test version of Gumply 1.1.
 
 **New**
 - **Synced vaults are listed by name.** The list used to say only which device created a vault and when. A vault gets its name when you turn sync on: the folder's name on the desktop, or the name you gave it in the browser app. Renaming it in the browser app changes it in your other devices' lists. Vaults you already sync keep the old line until they're renamed. The name is encrypted like your notes. Update all your devices: an older version removes the name.
@@ -22,6 +24,14 @@ What changed in each Gumply release, newest first. Installers and full release n
 - **A synced change to a page that's open in live editing is no longer lost.** If another device changed, renamed or deleted the page during the session, that change now arrives when the session ends.
 - **A device that joined an existing vault now merges edits to a page changed on both sides.** It used to make a conflict copy until it had synced that page once.
 - Live editing: opening another page right after leaving one no longer leaves the other device in the old session.
+
+**Updating**
+- Test versions are offered only to test-version installs. Your notes and settings don't change.
+- **Update all your devices**, including the people you share vaults with: an older version removes a vault's name.
+- Live editing (typing together in the same page) is still off. It comes back once the last problem found in testing is fixed.
+
+**Quality**
+- Typecheck clean; 4,558 unit tests and 85 desktop tests pass, including two-device, two-account and live-editing tests, and the end-to-end suite passes on Chromium and Firefox.
 
 ## 1.1.0-rc.7: shared vaults always open as a new vault (2026-12-11)
 

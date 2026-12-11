@@ -1,6 +1,6 @@
 {
   "name": "@gumply/mcp",
-  "version": "1.1.0-rc.7",
+  "version": "1.1.0-rc.8",
   "private": true,
   "description": "Gumply MCP server: lets AI apps read (and, if allowed, add to) a vault over stdio",
   "license": "MIT",
