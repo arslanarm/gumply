@@ -2,6 +2,11 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## Unreleased
+
+**Fixed**
+- Editing a page no longer changes the spacing after list markers elsewhere on the page.
+
 ## 1.1.0-rc.5: easier first setup, names in shared History, safer vault switching (2026-12-10)
 
 The fifth test version of Gumply 1.1.

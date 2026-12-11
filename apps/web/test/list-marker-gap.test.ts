@@ -122,9 +122,24 @@ describe("list marker spacing survives re-serialisation (#kwiis9tp)", () => {
     expect(gaps).toEqual([4, null]);
   });
 
-  it("a new list keeps one space after its marker", () => {
-    const editor = makeEditor("- plain item\n  - nested\n\nPara.");
-    editor.view.dispatch(editor.state.tr.insertText(" X", positionAfter(editor.state.doc, "Para.")));
-    expect(readMarkdown(editor)).toBe("- plain item\n  - nested\n\nPara. X");
+  it("canonical lists serialise byte-for-byte as before (one space; 2- and 3-space nesting)", () => {
+    const pages = [
+      "- plain item\n  - nested\n\nPara.",
+      "* star item\n  * nested star\n\nPara.",
+      "1. one\n   1. nested one\n2. two\n\nPara.",
+      "- [ ] task\n  - [x] nested done\n\nPara.",
+      "- loose one\n\n- loose two\n\nPara.",
+    ];
+    for (const page of pages) {
+      expect(readMarkdown(makeEditor(page))).toBe(page);
+      const editor = makeEditor(page);
+      editor.view.dispatch(editor.state.tr.insertText(" X", positionAfter(editor.state.doc, "Para.")));
+      expect(readMarkdown(editor)).toBe(page.replace("Para.", "Para. X"));
+      // Nothing is recorded for one space, so a canonical list carries no new attribute.
+      editor.state.doc.descendants((node) => {
+        if (node.type.name === "listItem" || node.type.name === "taskItem") expect(node.attrs.markdownMarkerGap).toBeNull();
+        return true;
+      });
+    }
   });
 });
