@@ -30,6 +30,8 @@ The eighth test version of Gumply 1.1.
 - **A synced change to a page that's open in live editing is no longer lost.** If another device changed, renamed or deleted the page during the session, that change now arrives when the session ends.
 - **A device that joined an existing vault now merges edits to a page changed on both sides.** It used to make a conflict copy until it had synced that page once.
 - Live editing: opening another page right after leaving one no longer leaves the other device in the old session.
+- **Live editing: tags and other properties changed in another app are now taken into the open page.** They used to go to a conflict copy. Other devices get them when the live session ends.
+- **Live editing: a page can no longer stay read-only after you come back to it.** It happened when another device still had the page open, or when both opened it at the same moment.
 
 **Updating**
 - Test versions are offered only to test-version installs. Your notes and settings don't change.

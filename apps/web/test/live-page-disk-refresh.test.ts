@@ -13,6 +13,9 @@ import { setupDom } from "./support/editor.js";
 /** The vault on "disk": what the stubbed server answers from. */
 const disk = vi.hoisted(() => ({ pages: new Map<string, unknown>(), redirects: new Map<string, string>() }));
 
+/** What the app last gave the editor. */
+const editorProps = vi.hoisted(() => ({}) as { page?: Page; adopt?: ((id: string, version: string) => void) | undefined });
+
 vi.mock("../src/api/client.js", async (original) => {
   const actual = await original<typeof import("../src/api/client.js")>();
   const known: Record<string, (...args: never[]) => Promise<unknown>> = {
@@ -35,7 +38,9 @@ vi.mock("../src/api/client.js", async (original) => {
 
 vi.mock("../src/components/Editor.js", () => ({
   // Like the real editor, it takes the page's content when it mounts and keeps it until a remount.
-  Editor: ({ page, onReady }: { page: Page; onReady?: (controls: unknown) => void }) => {
+  Editor: ({ page, onReady, onOutsideAdopted }: { page: Page; onReady?: (controls: unknown) => void; onOutsideAdopted?: (id: string, version: string) => void }) => {
+    editorProps.page = page;
+    editorProps.adopt = onOutsideAdopted;
     const [content] = useState(page.content);
     useEffect(() => {
       onReady?.({ pageId: page.id, flush: async () => undefined, isDirty: () => false, getSelection: () => null, focusAt: () => undefined, focusBody: () => undefined, getMarkdown: () => content, outline: () => [], subscribeOutline: () => () => undefined, retire: () => undefined, revealImage: () => false });
@@ -120,6 +125,62 @@ describe("L-E3b: the disk poll and a live page (App)", () => {
     live.rememberLivePageState("Note", { active: false, offline: false, readOnly: false });
     await poll();
     expect(body()).toBe("after");
+  });
+
+  it("takes over the properties of a live page for exactly the version the session has accounted for", async () => {
+    goLive();
+    const tagged = (tag: string, minute: number) => ({ ...page("Note", "before", minute), tags: [tag] }) as Page;
+    const seen = tagged("new", 2);
+    disk.pages.set("Note", seen);
+    await poll();
+    // The poll alone must not: the editor would save from a version nobody has looked at.
+    expect(editorProps.page?.tags).toEqual([]);
+    expect(editorProps.page?.updated).not.toBe(seen.updated);
+    editorProps.adopt!("Note", seen.updated);
+    await settle();
+    expect(editorProps.page?.tags).toEqual(["new"]);
+    expect(editorProps.page?.updated).toBe(seen.updated);
+
+    // Changed again before the app looked: that write hasn't been accounted for.
+    const accounted = tagged("second", 3);
+    disk.pages.set("Note", tagged("third", 4));
+    editorProps.adopt!("Note", accounted.updated);
+    await settle();
+    expect(editorProps.page?.updated).toBe(seen.updated);
+    expect(body()).toBe("before");
+  });
+
+  it("doesn't go back to the version before one the app has since taken", async () => {
+    goLive();
+    const tagged = (tag: string, minute: number) => ({ ...page("Note", "before", minute), tags: [tag] }) as Page;
+    disk.pages.set("Note", tagged("second", 3));
+    editorProps.adopt!("Note", tagged("second", 3).updated);
+    await settle();
+    expect(editorProps.page?.tags).toEqual(["second"]);
+    // The answer for the earlier write comes last.
+    disk.pages.set("Note", tagged("first", 2));
+    editorProps.adopt!("Note", tagged("first", 2).updated);
+    await settle();
+    expect(editorProps.page?.tags).toEqual(["second"]);
+  });
+
+  it("a live page's late answer leaves the page opened after it, and one that moved, alone", async () => {
+    goLive();
+    const adopt = editorProps.adopt!;
+    disk.pages.set("Moved", { ...page("Moved", "before", 2), tags: ["new"] });
+    disk.redirects.set("Note", "Moved");
+    adopt("Note", page("Moved", "", 2).updated);
+    await settle();
+    expect(editorProps.page).toMatchObject({ id: "Note", tags: [] });
+    disk.redirects.clear();
+
+    disk.pages.set("Note", { ...page("Note", "before", 2), tags: ["new"] });
+    await act(async () => { window.location.hash = "#/Other"; window.dispatchEvent(new window.Event("hashchange")); });
+    await settle();
+    expect(editorProps.page?.id).toBe("Other");
+    adopt("Note", page("Note", "", 2).updated);
+    await settle();
+    expect(editorProps.page).toMatchObject({ id: "Other", tags: [], content: "other" });
   });
 
   it("an outside edit reloads a page that isn't live", async () => {

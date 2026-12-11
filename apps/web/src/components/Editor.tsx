@@ -177,6 +177,8 @@ export interface EditorProps {
   onSaveError?: (error: unknown) => void;
   /** After a save: the server's page and the id it was saved under. */
   onSaved?: (page: Page, savedId: string) => void;
+  /** L-E3b: a live page took in an outside write as it is in the file: its version, with nothing saved since. */
+  onOutsideAdopted?: (id: string, version: string) => void;
   /**
    * #im3em6tq: a rename of this page (or its parent) in flight, if any: a save
    * waits for it, then goes to the new id (and, for the page itself, the
@@ -300,6 +302,7 @@ export function Editor({
   onSaveState,
   onSaveError,
   onSaved,
+  onOutsideAdopted,
   waitForRename,
   onRenameRewroteOwn,
   onConflictBackup,
@@ -341,6 +344,8 @@ export function Editor({
   waitForRenameRef.current = waitForRename;
   const onRenameRewroteOwnRef = useRef(onRenameRewroteOwn);
   onRenameRewroteOwnRef.current = onRenameRewroteOwn;
+  const onOutsideAdoptedRef = useRef(onOutsideAdopted);
+  onOutsideAdoptedRef.current = onOutsideAdopted;
   const onConflictBackupRef = useRef(onConflictBackup);
   onConflictBackupRef.current = onConflictBackup;
   const onHeadingResultRef = useRef(onHeadingResult);
@@ -971,7 +976,11 @@ export function Editor({
           // The outside edit is in the text, or in a conflict copy. Save from its version, which
           // also settles a save that met the file before that.
           const instance = editorRef.current;
-          if (instance) void autosave.retryWith(() => readMarkdown(instance));
+          if (!instance) return;
+          void autosave.retryWith(() => readMarkdown(instance)).then(() => {
+            // Nothing was written from that version, so no save tells the app what the file holds now.
+            if (versionRef.current === version) onOutsideAdoptedRef.current?.(pageIdRef.current, version);
+          });
         },
       }),
       Callout,

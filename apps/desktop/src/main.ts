@@ -1209,12 +1209,11 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
       const result = base === null || !mainWindow ? { mapped: false } : await mainWindow.webContents.executeJavaScript(
         `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({ mode: "outside", pageId: path, base, text, version, frontmatter: liveFrontmatterPrefix(base) })}) : Promise.resolve({mapped:false})`,
       ).catch(() => ({ mapped: false }));
-      // A frontmatter-only outside result (mapped with `frontmatter`) falls through to the same
-      // snapshot path as an unmapped one: it writes History `before-sync`, lists names with their
-      // extension (no same-second overwrite) and returns the copy path so `diverged` fires.
+      // Mapped: the text change is in the session, or only the properties changed and the file has
+      // them already. Anything else goes to History and a conflict copy.
       logLine(`live_outside_map:${fileId}:mapped=${result?.mapped === true}:version=${version !== null}`);
-      if (result && result.mapped === true && result.frontmatter === undefined) return null;
-      logLine(`live_outside_copy:${fileId}:mapped=${result?.mapped === true}:frontmatter=${result?.frontmatter !== undefined}:bytes=${bytes.length}:sha256=${hash}`);
+      if (result?.mapped === true) return null;
+      logLine(`live_outside_copy:${fileId}:bytes=${bytes.length}:sha256=${hash}`);
       const copied: { hash?: string; text?: string } = {};
       const copyPath = await snapshotDifferingJoiner({
         bindingDir: join(app.getPath("userData"), "sync", binding.bindingId),
