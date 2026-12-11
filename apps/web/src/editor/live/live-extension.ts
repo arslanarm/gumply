@@ -181,15 +181,16 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       };
       const yText = (target: Y.Doc) => mapOptions ? mapOptions.serializeYDoc(target) : "";
       const liveMaps = ((window as unknown as { __gumplyLiveMaps?: Map<string, (request: unknown) => Promise<{ mapped: boolean }>> }).__gumplyLiveMaps ??= new Map());
-      const liveMap = async (request: { mode: "join" | "outside"; pageId?: string; serverState?: string; base?: string; text?: string }) => {
+      const liveMap = async (request: { mode: "join" | "outside"; pageId?: string; serverState?: string; base?: string; text?: string; frontmatter?: string }) => {
         // Main keys map requests by the vault-relative path (the same key as sync.live.*).
         if (request.pageId !== options.path) return { mapped: false };
         if (!mapOptions) return { mapped: false };
         if (request.mode === "join" && typeof request.serverState === "string") {
           const server = new Y.Doc();
           Y.applyUpdate(server, base64Bytes(request.serverState), "map-request");
-          const current = mapOptions.serializeYDoc(server);
-          const result = mapLiveEdit(server, request.base ?? editorText(), current, editorText(), mapOptions);
+          const prefix = typeof request.frontmatter === "string" ? request.frontmatter : "";
+          const current = prefix + mapOptions.serializeYDoc(server);
+          const result = mapLiveEdit(server, request.base ?? editorText(), current, prefix + editorText(), mapOptions);
           if (!result.mapped) {
             server.destroy();
             return { mapped: false };
@@ -199,7 +200,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           return { mapped: true };
         }
         if (request.mode === "outside" && typeof request.text === "string" && typeof request.base === "string" && doc) {
-          const current = mapOptions.serializeYDoc(doc);
+          const prefix = typeof request.frontmatter === "string" ? request.frontmatter : "";
+          const current = prefix + mapOptions.serializeYDoc(doc);
           const result = mapLiveEdit(doc, request.base, current, request.text, mapOptions);
           return { mapped: result.mapped };
         }
