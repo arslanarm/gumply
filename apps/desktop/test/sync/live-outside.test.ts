@@ -124,6 +124,37 @@ describe("L-E3b: what counts as an outside write of a live page", { timeout: 30_
     expect(delivered).toEqual([`${ours}One.\n`, `${ours}One.\nTwo.\n`, ours]);
   });
 
+  it("a write that lands before the last one's version is looked up is delivered next, compared with that one", async () => {
+    const ours = await onDisk();
+    const before = store.get(id).updated;
+    const [first, second] = [`${ours}One.\n`, `${ours}One.\nTwo.\n`];
+    const seen: Array<{ text: string; base: string | null; version: boolean }> = [];
+    outside = createLiveOutside({
+      read: (path) => store.readWithOwnHash(path),
+      deliver: async (path, bytes) => {
+        if (seen.length === 0) {
+          await writeFile(file, second);
+          outside.changed(path);
+        }
+        const version = await store.versionOfBytes(path, store.contentHash(bytes));
+        seen.push({ text: text(bytes)!, base: text(outside.base(path)), version: version !== null });
+      },
+      settleMs: 40,
+    });
+    outside.open("Note.md");
+    await until(() => expect(text(outside.base("Note.md"))).toBe(ours));
+    await writeFile(file, first);
+    outside.changed("Note.md");
+    await until(() => expect(seen).toHaveLength(2));
+    // The first has no version, so the page isn't told of it, and a save from before is refused.
+    expect(seen).toEqual([
+      { text: first, base: ours, version: false },
+      { text: second, base: first, version: true },
+    ]);
+    await expect(store.update(id, { content: "typed\n", expectedUpdated: before })).rejects.toThrow("changed on disk");
+    expect(await onDisk()).toBe(second);
+  });
+
   it("the store's watcher reports its own writes and outside ones alike", async () => {
     const seen: string[] = [];
     // A file of its own for the outside write: a late report of ours can't pass for it.
