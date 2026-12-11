@@ -134,7 +134,7 @@ describe("W2 watcher trigger", () => {
     }
   });
 
-  it("vault.updated for the open vault starts one round", async () => {
+  it("vault.updated for the open vault starts one round (besides the first open's)", async () => {
     const server = new WebSocketServer({ port: 0 });
     await new Promise<void>((resolve) => server.once("listening", () => resolve()));
     const port = (server.address() as { port: number }).port;
@@ -158,14 +158,15 @@ describe("W2 watcher trigger", () => {
         socket.send(JSON.stringify({ event: "vault.updated", vault: "v-open", seq: 6 }));
         setTimeout(resolve, 100);
       }));
-      expect(runs).toHaveLength(1);
+      // One round for the first open, one for seq 6. Seq 5 (applied) and v-other start none.
+      expect(runs).toHaveLength(2);
     } finally {
       triggers.stop();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 
-  it("a dropped socket reconnects and runs one round", async () => {
+  it("a dropped socket reconnects and runs one more round", async () => {
     const server = new WebSocketServer({ port: 0 });
     await new Promise<void>((resolve) => server.once("listening", () => resolve()));
     const port = (server.address() as { port: number }).port;
@@ -189,6 +190,31 @@ describe("W2 watcher trigger", () => {
     try {
       await new Promise((resolve) => setTimeout(resolve, 250));
       expect(connections).toBeGreaterThanOrEqual(2);
+      // The first open's round, plus one for the reconnect.
+      expect(runs).toHaveLength(2);
+    } finally {
+      triggers.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("the first socket open starts a round (a change made before the socket was up isn't left waiting)", async () => {
+    const server = new WebSocketServer({ port: 0 });
+    await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const runs: number[] = [];
+    const triggers = startSyncTriggers({
+      root: () => "/vault",
+      vaultId: () => "v",
+      store: fakeStore(),
+      run: async () => { runs.push(1); },
+      baseUrl: () => `http://127.0.0.1:${port}`,
+      getAccessToken: async () => "token",
+      getDeviceSession: async () => "session",
+      log: () => undefined,
+    });
+    try {
+      await new Promise<void>((resolve) => server.once("connection", () => setTimeout(resolve, 100)));
       expect(runs).toHaveLength(1);
     } finally {
       triggers.stop();

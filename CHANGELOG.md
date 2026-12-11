@@ -11,6 +11,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 - **The review before a large sync no longer gets skipped when another device has just joined.** If many of your files were replaced or deleted at that moment, the changes could go out without asking. Gumply now asks on both devices.
 - **The Sync status says what is true for this vault.** It used to say "Synced" when you had lost access to a shared vault or had to sign in again. A vault that already syncs no longer offers "Sync this vault" while your sign-in needs renewing, and you can link a shared vault again after losing and regaining access.
 - If the folder of a shared vault you accepted can't be connected, Gumply now says so.
+- **A change made right after opening a synced vault, or a change from another device that arrived in that moment, is no longer left waiting** until the next edit. Gumply now syncs once more as soon as it connects.
 
 ## 1.1.0-rc.7: shared vaults always open as a new vault (2026-12-11)
 

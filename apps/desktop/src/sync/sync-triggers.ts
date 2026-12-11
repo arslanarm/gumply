@@ -87,9 +87,12 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void; socket
     retryMs: deps.retryMs,
     maxRetryMs: deps.maxRetryMs,
   });
-  socket.onOpen((reconnected) => {
+  socket.onOpen(() => {
     stopPoll();
-    if (reconnected) trigger();
+    // Every open, the first included, starts a round: a local edit made after the
+    // vault's first round scanned, or a vault.updated sent before the socket was up,
+    // would otherwise wait for an unrelated trigger.
+    trigger();
   });
   socket.onDown(startPoll);
   socket.onStop(stopPoll);
