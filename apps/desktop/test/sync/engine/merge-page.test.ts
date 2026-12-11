@@ -223,6 +223,20 @@ describe("`updated:` changed on both sides", () => {
     expect(merged(note(t0, "x"), note(t2, "x"), note(t1, "x"))).toBe(note(t2, "x"));
   });
 
+  it("the only side that changed it wins, even with an earlier date", () => {
+    expect(merged(note(t1, "One.\n\nTwo.\n\nThree."), note(t1, "One, B.\n\nTwo.\n\nThree."), note(t0, "One.\n\nTwo.\n\nThree, A.", "tags: [a]")))
+      .toBe(note(t0, "One, B.\n\nTwo.\n\nThree, A.", "tags: [a]"));
+    expect(merged(note(t1, "One.\n\nTwo.\n\nThree."), note(t0, "One, B.\n\nTwo.\n\nThree.", "tags: [b]"), note(t1, "One.\n\nTwo.\n\nThree, A.")))
+      .toBe(note(t0, "One, B.\n\nTwo.\n\nThree, A.", "tags: [b]"));
+  });
+
+  it("takes a plain or quoted date, and only a whole, real one with a zone for its time", () => {
+    for (const good of ["2026-12-12", '"2026-12-12"', "'2026-12-12T00:00Z'"]) expect(merged(note(t0, "x"), note(good, "x"), note(t2, "x"))).toBe(note(good, "x"));
+    for (const bad of ["2026-12-12 (reviewed by Ada)", "2026-02-31", "2026-02-31T10:00:00Z", "2026-12-12T10:00:00", "2026-12-12 10:00", "\"2026-12-12'", "2026-12-12 # why"]) {
+      expect(merged(note(t0, "x"), note(bad, "x"), note(t2, "x")), bad).toBeNull();
+    }
+  });
+
   it("compares moments, not text", () => {
     expect(merged(note(t0, "x"), note("2026-12-11T12:30:00+03:00", "x"), note(t1, "x"))).toBe(note(t1, "x"));
   });

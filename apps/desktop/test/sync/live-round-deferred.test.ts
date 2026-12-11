@@ -1,5 +1,6 @@
 /** #aa4fgpva: a server change to a page a live session holds is put off, never forgotten. */
-import { readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { decryptSnapshot } from "@gumply/sync-crypto";
@@ -182,6 +183,119 @@ describe("a change uploaded while another device's session holds the page", () =
     expect(await visible(b.root)).toEqual(["Live.md"]);
   }, 30000);
 
+  it("a page whose session starts after the brake check is left alone", async () => {
+    const { a, b } = await twoDevices({ "Live.md": page("[]") }, []);
+    await writeFile(join(a.root, "Live.md"), page("[new]"));
+    await mkdir(join(a.root, "Folder"));
+    await a.sync.run();
+    // New folders are made after the brake and before any file is written.
+    const opening = new VaultSync({ ...paramsOf(b), excludePaths: () => new Set(existsSync(join(b.root, "Folder")) ? ["Live.md"] : []) });
+    await opening.run();
+    expect(existsSync(join(b.root, "Folder"))).toBe(true);
+    expect(await text(join(b.root, "Live.md"))).toBe(page("[]"));
+    expect(await deferredOf(b)).toMatchObject([{ entry: { path: "Live.md" } }]);
+    await b.sync.run();
+    expect(await text(join(b.root, "Live.md"))).toBe(page("[new]"));
+  }, 30000);
+
+  it("a page whose session starts while the round writes another page is left alone", async () => {
+    const { a, b } = await twoDevices({ "P.md": page("[]"), "Q.md": page("[]") }, []);
+    for (const name of ["P.md", "Q.md"]) await writeFile(join(a.root, name), page("[new]"));
+    await a.sync.run();
+    const isNew = (name: string) => readFileSync(join(b.root, name), "utf8").includes("new");
+    // Whichever is written first, the other one goes live at that moment.
+    const opening = new VaultSync({ ...paramsOf(b), excludePaths: () => new Set(isNew("P.md") ? ["Q.md"] : isNew("Q.md") ? ["P.md"] : []) });
+    await opening.run();
+    expect([isNew("P.md"), isNew("Q.md")].sort()).toEqual([false, true]);
+    await b.sync.run();
+    expect([isNew("P.md"), isNew("Q.md")]).toEqual([true, true]);
+  }, 30000);
+
+  it("a held page that was deleted or renamed here isn't counted or sent, and a clash moves nothing", async () => {
+    const gone = Array.from({ length: 12 }, (_, index) => `Gone${index}.md`);
+    const { a, b } = await twoDevices(Object.fromEntries([...gone, "Moved.md"].map((name) => [name, `${name}\n`])), [...gone, "Moved.md", "Clash.md"]);
+    for (const name of gone) await rm(join(b.root, name));
+    await rename(join(b.root, "Moved.md"), join(b.root, "Elsewhere.md"));
+    await writeFile(join(b.root, "Clash.md"), "B's\n");
+    await writeFile(join(a.root, "Clash.md"), "A's\n");
+    await a.sync.run();
+    const head = h.head();
+    const during = await b.sync.run();
+    expect(during.pending).toBeUndefined();
+    expect(h.head()).toBe(head);
+    expect(await visible(b.root)).toEqual(["Clash.md", "Elsewhere.md"]);
+    expect(await text(join(b.root, "Clash.md"))).toBe("B's\n");
+    // Released: 12 deletes are asked about, then go out; the clash keeps both texts.
+    live.clear();
+    expect((await b.sync.run()).pending).toBeDefined();
+    await b.sync.continuePending();
+    const after = await visible(b.root);
+    expect(after).toHaveLength(3);
+    expect(after).toEqual(expect.arrayContaining(["Clash.md", "Elsewhere.md"]));
+    expect((await Promise.all(after.map((name) => text(join(b.root, name))))).sort()).toEqual(["A's\n", "B's\n", "Moved.md\n"]);
+  }, 30000);
+
+  it("a long-absent device still makes a copy after the session, never a merge", async () => {
+    const { a, b } = await twoDevices({ "Live.md": page("[]") }, ["Live.md"]);
+    for (const tags of ["[one]", "[two]", "[new]"]) {
+      await writeFile(join(a.root, "Live.md"), page(tags));
+      await new VaultSync({ ...paramsOf(a), snapshotEveryCommits: 1 }).run();
+    }
+    h.pruneCommitsBeforeSnapshot();
+    expect((await b.sync.run()).longAbsent).toBe(true);
+    expect((await b.sync.run()).longAbsent).toBe(false); // held through an ordinary round too
+    await writeFile(join(b.root, "Live.md"), page("[]", "Two, typed."));
+    live.clear();
+    const outcome = await b.sync.run();
+    expect(outcome.longAbsent).toBe(false);
+    expect(outcome.conflictCopies).toHaveLength(1);
+    expect(await text(join(b.root, "Live.md"))).toBe(page("[]", "Two, typed."));
+    expect(await text(join(b.root, outcome.conflictCopies[0]!))).toBe(page("[new]"));
+  }, 30000);
+
+  it("a linked device merges again after an upload that failed", async () => {
+    const { a, b } = await twoDevices({ "Page.md": "One.\n\nTwo.\n\nThree.\n" }, []);
+    await rm(join(b.binding, "base"), { recursive: true, force: true });
+    await writeFile(join(a.root, "Page.md"), "One, A.\n\nTwo.\n\nThree.\n");
+    await a.sync.run();
+    await writeFile(join(b.root, "Page.md"), "One.\n\nTwo.\n\nThree, B.\n");
+    const params = paramsOf(b);
+    const offline = new VaultSync({ ...params, remote: { ...params.remote, postCommit: async () => { throw new Error("offline"); } } });
+    await expect(offline.run()).rejects.toThrow("offline");
+    expect(await text(join(b.root, "Page.md"))).toBe("One, A.\n\nTwo.\n\nThree, B.\n");
+    await writeFile(join(a.root, "Page.md"), "One, A.\n\nTwo, A.\n\nThree.\n");
+    await a.sync.run();
+    await b.sync.run();
+    await a.sync.run();
+    for (const device of [a, b]) {
+      expect(await text(join(device.root, "Page.md"))).toBe("One, A.\n\nTwo, A.\n\nThree, B.\n");
+      expect(await visible(device.root)).toEqual(["Page.md"]);
+    }
+  }, 30000);
+
+  it("never merges over a base with other bytes than the index names", async () => {
+    const { a, b } = await twoDevices({ "Page.md": "One.\n\nTwo.\n" }, []);
+    const [cached] = await readdir(join(b.binding, "base"));
+    await writeFile(join(b.binding, "base", cached!), "One.\n\nTwo, B.\n"); // damaged on disk
+    await writeFile(join(a.root, "Page.md"), "One, A.\n\nTwo.\n");
+    await a.sync.run();
+    await writeFile(join(b.root, "Page.md"), "One.\n\nTwo, B.\n");
+    const outcome = await b.sync.run();
+    expect(outcome.conflictCopies).toHaveLength(1);
+    expect(await text(join(b.root, "Page.md"))).toBe("One.\n\nTwo, B.\n");
+  }, 30000);
+
+  it("put-off renames are listed as moves", async () => {
+    const names = Array.from({ length: 10 }, (_, index) => `M${index}.md`);
+    const { a, b } = await twoDevices(Object.fromEntries(names.map((name) => [name, `${name}\n`])), names);
+    for (const name of names) await rename(join(a.root, name), join(a.root, `New ${name}`));
+    if ((await a.sync.run()).pending) await a.sync.continuePending();
+    await b.sync.run();
+    live.clear();
+    const asked = (await b.sync.run()).pending as { items: Array<{ action: string }> } | undefined;
+    expect(asked?.items.map((item) => item.action)).toEqual(names.map(() => "move"));
+  }, 30000);
+
   it("a snapshot written during the session holds the server's version", async () => {
     const { a, b } = await twoDevices({ "Live.md": page("[]"), "Other.md": "other\n" }, ["Live.md"]);
     await writeFile(join(a.root, "Live.md"), page("[new]"));
@@ -261,7 +375,7 @@ describe("the index's deferred changes", () => {
     expect(parseIndex(bare)).toEqual(bare);
     expect(parseIndex({ ...bare, deferred: [{ fileId: "f", entry, longAbsent: true }, { fileId: "g", entry: null }] }).deferred)
       .toEqual([{ fileId: "f", entry, longAbsent: true }, { fileId: "g", entry: null }]);
-    for (const deferred of [{}, [null], [{ fileId: "f" }], [{ fileId: "g", entry }], [{ fileId: "f", entry: { ...entry, hash: 1 } }]]) {
+    for (const deferred of [{}, [null], [{ fileId: "f" }], [{ fileId: "g", entry }], [{ fileId: "f", entry: { ...entry, hash: 1 } }], ...(["path", "kind", "blobId", "size", "epoch"] as const).map((field) => [{ fileId: "f", entry: { ...entry, [field]: null } }])]) {
       expect(() => parseIndex({ ...bare, deferred })).toThrow("bad_index");
     }
   });

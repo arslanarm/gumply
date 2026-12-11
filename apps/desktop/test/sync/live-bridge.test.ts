@@ -313,6 +313,33 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     }, 10000);
   }
 
+  it("a window that never answers doesn't keep the page out of sync", async () => {
+    const socket = new FakeSocket();
+    const order: string[] = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "A" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: () => undefined,
+      onPageClose: () => order.push("release"),
+      flush: () => new Promise(() => undefined),
+      onReleased: () => { order.push("round"); },
+    });
+    await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+    vi.useFakeTimers();
+    try {
+      bridge.close("Note.md");
+      await vi.advanceTimersByTimeAsync(4_900);
+      expect(order).toEqual([]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(order).toEqual(["release", "round"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 10000);
+
   it("another page joining or ending on the same socket leaves this page's session alone", async () => {
     const socket = new FakeSocket();
     const events: LiveBridgeEvent[] = [];

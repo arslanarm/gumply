@@ -166,7 +166,8 @@ export function diff3Lines(
   return out;
 }
 
-const UPDATED_LINE = /^updated:[ \t]*(["']?)(\d{4}-\d{2}-\d{2}[^"'#]*?)\1[ \t]*$/;
+/** A date, or a date and time with its zone: without one, two devices could read different moments. */
+const UPDATED_LINE = /^updated:[ \t]*(["']?)((\d{4}-\d{2}-\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?)\1[ \t]*$/;
 
 /** The one top-level `updated:` line with a readable date, or null. */
 function updatedLine(lines: readonly string[]): { index: number; line: string; time: number } | null {
@@ -174,8 +175,12 @@ function updatedLine(lines: readonly string[]): { index: number; line: string; t
   if (found.length !== 1) return null;
   const index = found[0]!;
   const line = lines[index]!;
-  const time = Date.parse(UPDATED_LINE.exec(line)?.[2] ?? "");
-  return Number.isNaN(time) ? null : { index, line, time };
+  const [, , value = "", day = ""] = UPDATED_LINE.exec(line) ?? [];
+  const time = Date.parse(value);
+  // `Date.parse` rolls February 31 over into March.
+  const midnight = Date.parse(day);
+  if (Number.isNaN(time) || Number.isNaN(midnight) || new Date(midnight).toISOString().slice(0, 10) !== day) return null;
+  return { index, line, time };
 }
 
 /**

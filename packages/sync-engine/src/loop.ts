@@ -780,22 +780,30 @@ export class VaultSync {
     // a round must neither upload nor overwrite it while a session holds it. A file that
     // the server puts at a held page's path waits too: writing it would replace the page.
     const held = new Set<string>();
+    /** Already applied or queued by this round: too late to put off. */
+    const handled = new Set<string>();
     const holdLivePages = (): void => {
-      for (const path of params.excludePaths?.() ?? []) excludedPaths.add(path);
-      if (excludedPaths.size === 0) return;
       const heldPaths = new Set<string>();
       for (const id of decisions.keys()) {
-        const path = localById.get(id)?.file.path ?? rowById.get(id)?.path;
-        if (!path || !excludedPaths.has(path)) continue;
+        // Both names of a page renamed here since the last round.
+        const paths = [localById.get(id)?.file.path, rowById.get(id)?.path].filter((path) => path !== undefined);
+        if (handled.has(id) || !paths.some((path) => excludedPaths.has(path))) continue;
         held.add(id);
-        heldPaths.add(fold(path));
+        for (const path of paths) heldPaths.add(fold(path));
       }
       for (const id of decisions.keys()) {
         const target = manifest.files.get(id)?.path;
-        if (target && heldPaths.has(fold(target))) held.add(id);
+        if (target && !handled.has(id) && heldPaths.has(fold(target))) held.add(id);
       }
     };
-    holdLivePages();
+    /** Sessions start while a round runs: each file is checked just before it's touched. */
+    const holdNewLivePages = (): void => {
+      const known = excludedPaths.size;
+      for (const path of params.excludePaths?.() ?? []) excludedPaths.add(path);
+      if (excludedPaths.size > known) holdLivePages();
+    };
+    for (const path of params.excludePaths?.() ?? []) excludedPaths.add(path);
+    if (excludedPaths.size > 0) holdLivePages();
 
     // §8: this device's side of the round. What other devices sent never changes it.
     const firstUpload = index.rows.length === 0 && pulled.head === null && pulled.commits.length === 0;
@@ -948,10 +956,10 @@ export class VaultSync {
 
     const remoteBytesFor = (entry: ManifestEntry) => readBlob(params.remote, params.vaultId, entry, params.keysByEpoch);
 
-    // A session may have started since the brake.
-    holdLivePages();
     for (const [id, actions] of decisions) {
+      holdNewLivePages();
       if (held.has(id)) continue;
+      handled.add(id);
       const row = rowById.get(id);
       const local = localById.get(id);
       let localBytes = local?.file.bytes;
@@ -990,6 +998,8 @@ export class VaultSync {
           const recovered = await recoverBytes(row);
           const baseBytes = recovered && sha(recovered) === row.base ? recovered : null;
           if (baseBytes) {
+            // Kept for a retry: if the upload fails, the row names this base but no longer its blob.
+            await baseCache.put(remote.kind, baseBytes).catch(() => undefined);
             const result = mergeByKind(remote.kind, remote.path, baseBytes, localNow!, remoteBytes!);
             if (result.ok) {
               mergedBytes = result.bytes;
