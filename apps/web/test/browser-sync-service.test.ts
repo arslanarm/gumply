@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   decryptCommit,
   encryptCommit,
@@ -18,6 +18,91 @@ import type { BrowserKeyMaterial } from "../src/lib/browser-keys.js";
 import { withRefreshLock } from "../src/lib/refresh-lock.js";
 
 const ACCOUNT = "account-1";
+
+/*
+ * #8td66vfk: every test gets its own Web Locks and leaves nothing behind.
+ *
+ * The service takes a cross-tab lock (`navigator.locks`, `ifAvailable`) around each round and
+ * skips the round when it's held. Node 24 has a real, process-wide `navigator.locks` (Node 22
+ * has none), and every test here uses the binding id `binding-1`: a round still running from an
+ * earlier test held `gumply:sync:binding-1`, so under CI load a later test's round was silently
+ * skipped. A failed test also left fake timers and stubbed globals on, which hung the rest. So:
+ * a fresh in-memory lock manager per test, services stopped and timers/globals restored after
+ * each, fake timers instead of real sleeps, and waits on the service's own round calls instead
+ * of polling.
+ */
+function fakeLocks() {
+  const held = new Map<string, Promise<void>>();
+  const manager = {
+    async request(name: string, optionsOrRun: unknown, maybeRun?: (lock: unknown) => Promise<unknown>): Promise<unknown> {
+      const options = (typeof optionsOrRun === "function" ? {} : (optionsOrRun ?? {})) as { ifAvailable?: boolean };
+      const run = (typeof optionsOrRun === "function" ? optionsOrRun : maybeRun) as (lock: unknown) => Promise<unknown>;
+      if (options.ifAvailable && held.has(name)) return run(null);
+      while (held.has(name)) await held.get(name);
+      let release!: () => void;
+      held.set(name, new Promise<void>((resolve) => (release = resolve)));
+      try {
+        return await run({ name });
+      } finally {
+        held.delete(name);
+        release();
+      }
+    },
+  };
+  return { manager, held };
+}
+
+const OUTCOME = { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], seq: 0, uploaded: 0 } as unknown as RoundOutcome;
+
+/** A `runRound` dep that counts calls and lets a test await the n-th one. */
+function rounds() {
+  let count = 0;
+  const waiters: Array<{ n: number; resolve: () => void }> = [];
+  return {
+    get count() {
+      return count;
+    },
+    runRound: async () => {
+      count += 1;
+      for (const waiter of waiters.splice(0)) {
+        if (count >= waiter.n) waiter.resolve();
+        else waiters.push(waiter);
+      }
+      return OUTCOME;
+    },
+    /** Resolves once `runRound` has been called `n` times. */
+    reached(n: number): Promise<void> {
+      return count >= n ? Promise.resolve() : new Promise<void>((resolve) => waiters.push({ n, resolve }));
+    },
+  };
+}
+
+/** No real WebSocket in unit tests: a socket trigger that is down unless a test says otherwise. */
+const idleTrigger = () => ({ connected: false, start: () => undefined, stop: () => undefined });
+
+let locks: ReturnType<typeof fakeLocks>;
+const created: BrowserSyncService[] = [];
+
+/** Build a service that is stopped after the test, with no real socket. */
+function build(deps: BrowserSyncDeps, config: BrowserSyncConfig): BrowserSyncService {
+  const sync = new BrowserSyncService({ trigger: idleTrigger(), ...deps }, config);
+  created.push(sync);
+  return sync;
+}
+
+beforeEach(() => {
+  locks = fakeLocks();
+  vi.stubGlobal("navigator", { locks: locks.manager });
+});
+
+afterEach(() => {
+  for (const sync of created.splice(0)) sync.stop();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+/** Fake timers for setTimeout/setInterval only: crypto and promises keep running for real. */
+const fakeTimers = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
 
 async function fixture() {
   const account = await generateAccountKeyPair();
@@ -73,7 +158,7 @@ async function fixture() {
 
 function service(parts: Awaited<ReturnType<typeof fixture>>, extra: Partial<BrowserSyncDeps> = {}) {
   const config: BrowserSyncConfig = { issuer: "https://auth.test", clientId: "c", apiUrl: "https://sync.test" };
-  return new BrowserSyncService(
+  return build(
     {
       store: {} as EngineVaultStore,
       post: () => undefined,
@@ -112,7 +197,7 @@ describe("B10 browser sync service", () => {
     let downloads = 0;
     let binding: Binding | null = null;
     const config = { openVaultId: "A" };
-    const sync = new BrowserSyncService(
+    const sync = build(
       {
         store: {} as EngineVaultStore,
         post: () => undefined,
@@ -139,13 +224,18 @@ describe("B10 browser sync service", () => {
     let calls = 0;
     let release: (() => void) | null = null;
     let started: (() => void) | null = null;
+    let secondCall: (() => void) | null = null;
     const roundStarted = new Promise<void>((resolve) => {
       started = resolve;
+    });
+    const secondStarted = new Promise<void>((resolve) => {
+      secondCall = resolve;
     });
     const sync = service(parts, {
       currentBinding: async () => parts.binding,
       runRound: async () => {
         calls += 1;
+        if (calls === 2) secondCall!();
         started!();
         await new Promise<void>((resolve) => {
           release = resolve;
@@ -160,36 +250,31 @@ describe("B10 browser sync service", () => {
     const second = (sync as unknown as { runRound: () => Promise<void> }).runRound();
     release!();
     await Promise.all([first, second]);
-    await vi.waitFor(() => expect(calls).toBe(2));
+    // The rerun starts after the first round's finally: wait for that call, not a poll.
+    await secondStarted;
+    expect(calls).toBe(2);
   });
 
   it("two tabs on one binding never run two rounds (cross-tab lock)", async () => {
+    fakeTimers();
     const parts = await fixture();
-    const held = new Set<string>();
-    vi.stubGlobal("navigator", {
-      locks: {
-        request: async (name: string, options: { ifAvailable?: boolean }, run: (lock: unknown) => Promise<unknown>) => {
-          if (options?.ifAvailable && held.has(name)) return run(null);
-          held.add(name);
-          try {
-            return await run({ name });
-          } finally {
-            held.delete(name);
-          }
-        },
-      },
-    });
+    // The per-test lock manager (beforeEach) is the shared cross-tab lock here.
     let calls = 0;
     let release: (() => void) | null = null;
     let started: (() => void) | null = null;
+    let retried: (() => void) | null = null;
     const roundStarted = new Promise<void>((resolve) => {
       started = resolve;
+    });
+    const retryStarted = new Promise<void>((resolve) => {
+      retried = resolve;
     });
     const make = (_label?: string) =>
       service(parts, {
         currentBinding: async () => parts.binding,
         runRound: async () => {
           calls += 1;
+          if (calls === 2) retried!();
           started!();
           await new Promise<void>((resolve) => {
             release = resolve;
@@ -209,8 +294,9 @@ describe("B10 browser sync service", () => {
     release!();
     await one;
     expect(calls).toBe(1);
-    // The busy tab retries shortly instead of waiting for the 30 s poll.
-    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    // The busy tab retries shortly (1 s) instead of waiting for the 30 s poll.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await retryStarted;
     expect(calls).toBe(2);
     first.stop();
     second.stop();
@@ -218,6 +304,7 @@ describe("B10 browser sync service", () => {
   });
 
   it("two tabs opening the same vault download and bind exactly once", async () => {
+    fakeTimers();
     const parts = await fixture();
     const held = new Set<string>();
     let contend: (() => void) | null = null;
@@ -240,14 +327,19 @@ describe("B10 browser sync service", () => {
     });
     let binding: Binding | null = null;
     let previews = 0;
-    const rounds = new Map<string, number>();
+    const roundCounts = new Map<string, number>();
+    const firstRounds: Record<string, () => void> = {};
+    const roundsSeen = {
+      first: new Promise<void>((resolve) => (firstRounds.first = resolve)),
+      second: new Promise<void>((resolve) => (firstRounds.second = resolve)),
+    };
     let release: (() => void) | null = null;
     let started: (() => void) | null = null;
     const previewStarted = new Promise<void>((resolve) => {
       started = resolve;
     });
     const make = (label: string) =>
-      new BrowserSyncService(
+      build(
         {
           store: {} as EngineVaultStore,
           post: () => undefined,
@@ -255,7 +347,8 @@ describe("B10 browser sync service", () => {
           remote: parts.remote,
           currentBinding: async () => binding,
           runRound: async () => {
-            rounds.set(label, (rounds.get(label) ?? 0) + 1);
+            roundCounts.set(label, (roundCounts.get(label) ?? 0) + 1);
+            firstRounds[label]?.();
             return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], seq: 0, uploaded: 0 } as unknown as RoundOutcome;
           },
           previewLink: (async () => {
@@ -288,11 +381,13 @@ describe("B10 browser sync service", () => {
     await Promise.all([one, two]);
     expect(previews).toBe(1);
     expect(binding).not.toBeNull();
-    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    // The tab that lost the download lock re-checks after 1 s and binds to the result.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await Promise.all([roundsSeen.first, roundsSeen.second]);
     expect((first as unknown as { binding: Binding | null }).binding?.vaultId).toBe("A");
     expect((second as unknown as { binding: Binding | null }).binding?.vaultId).toBe("A");
-    expect(rounds.get("first")).toBeGreaterThan(0);
-    expect(rounds.get("second")).toBeGreaterThan(0);
+    expect(roundCounts.get("first")).toBeGreaterThan(0);
+    expect(roundCounts.get("second")).toBeGreaterThan(0);
     first.stop();
     second.stop();
     vi.unstubAllGlobals();
@@ -300,10 +395,12 @@ describe("B10 browser sync service", () => {
 
 
   it("a tab that loses the download lock retries and binds without a reload", async () => {
+    fakeTimers();
     const parts = await fixture();
     let binding: Binding | null = null;
     let downloads = 0;
-    const sync = new BrowserSyncService(
+    const counted = rounds();
+    const sync = build(
       {
         store: {} as EngineVaultStore,
         post: () => undefined,
@@ -314,7 +411,7 @@ describe("B10 browser sync service", () => {
           downloads += 1;
           return false;
         },
-        runRound: async () => ({ applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], seq: 0, uploaded: 0 }) as unknown as RoundOutcome,
+        runRound: counted.runRound,
       },
       { issuer: "https://auth.test", clientId: "c", apiUrl: "https://sync.test", openVaultId: "A" },
     );
@@ -322,7 +419,9 @@ describe("B10 browser sync service", () => {
     expect(downloads).toBe(1);
     expect((sync as unknown as { binding: Binding | null }).binding).toBeNull();
     binding = parts.binding;
-    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    // The 1 s re-check finds the other tab's binding and starts syncing it.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await counted.reached(1);
     expect((sync as unknown as { binding: Binding | null }).binding?.vaultId).toBe("A");
     expect((sync as unknown as { config: { openVaultId?: string } }).config.openVaultId).toBeUndefined();
     expect(downloads).toBe(1);
@@ -330,47 +429,40 @@ describe("B10 browser sync service", () => {
   });
 
   it("runs no 30 s round while the socket is connected", async () => {
-    vi.useFakeTimers();
+    fakeTimers();
     const parts = await fixture();
-    let rounds = 0;
+    const counted = rounds();
     const trigger = { connected: true, start: () => undefined, stop: () => undefined };
     const sync = service(parts, {
       currentBinding: async () => parts.binding,
       trigger,
-      runRound: async () => {
-        rounds += 1;
-        return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], seq: 0, uploaded: 0 } as unknown as RoundOutcome;
-      },
+      runRound: counted.runRound,
     });
+    // start() awaits the first round.
     await sync.start();
-    await vi.advanceTimersByTimeAsync(0);
-    const afterStart = rounds;
-    expect(afterStart).toBeGreaterThan(0);
+    expect(counted.count).toBe(1);
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(rounds).toBe(afterStart);
+    expect(counted.count).toBe(1);
     trigger.connected = false;
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(rounds).toBe(afterStart + 1);
-    sync.stop();
-    vi.useRealTimers();
+    await counted.reached(2);
+    expect(counted.count).toBe(2);
   });
 
   it("ignores another vault's socket event", async () => {
     const parts = await fixture();
-    let rounds = 0;
+    const counted = rounds();
     const sync = service(parts, {
       currentBinding: async () => parts.binding,
-      runRound: async () => {
-        rounds += 1;
-        return { applied: 0, notes: [], conflictCopies: [], backups: [], tooLarge: [], seq: 0, uploaded: 0 } as unknown as RoundOutcome;
-      },
+      runRound: counted.runRound,
     });
     (sync as unknown as { binding: Binding | null }).binding = parts.binding;
     (sync as unknown as { remote: Remote | null }).remote = parts.remote;
     (sync as unknown as { socketEvent: (event: unknown) => void }).socketEvent({ event: "vault.updated", vault: "other" });
-    expect(rounds).toBe(0);
     (sync as unknown as { socketEvent: (event: unknown) => void }).socketEvent({ event: "vault.updated", vault: "A" });
-    await vi.waitFor(() => expect(rounds).toBe(1));
+    await counted.reached(1);
+    // Only A's event ran a round: "other" started none, before or alongside it.
+    expect(counted.count).toBe(1);
   });
 
 
@@ -416,24 +508,8 @@ describe("B10 browser sync service", () => {
 
   it("two concurrent turn-on calls create one server vault", async () => {
     const parts = await fixture();
-    const held = new Set<string>();
-    vi.stubGlobal("navigator", {
-      locks: {
-        request: async (name: string, optionsOrRun: unknown, maybeRun?: (lock: unknown) => Promise<unknown>) => {
-          const run = (typeof optionsOrRun === "function" ? optionsOrRun : maybeRun) as (lock: unknown) => Promise<unknown>;
-          if (held.has(name)) {
-            // Serialize like the real lock (the second waits, then re-checks).
-            while (held.has(name)) await new Promise((resolve) => setTimeout(resolve, 0));
-          }
-          held.add(name);
-          try {
-            return await run({ name });
-          } finally {
-            held.delete(name);
-          }
-        },
-      },
-    });
+    // The per-test lock manager serialises the two turn-ons like the real lock (the second
+    // waits, then re-checks), without polling on a timer.
     let binding: Binding | null = null;
     let creates = 0;
     const make = () =>
