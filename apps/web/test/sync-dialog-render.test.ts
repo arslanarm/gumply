@@ -21,8 +21,8 @@ const mocks = vi.hoisted(() => ({
   listeners: new Set<(event: unknown) => void>(),
 }));
 
-vi.mock("../src/lib/sync-bridge.js", () => ({
-  isAccountSyncState: () => true,
+vi.mock("../src/lib/sync-bridge.js", async (original) => ({
+  isAccountSyncState: (await original<typeof import("../src/lib/sync-bridge.js")>()).isAccountSyncState,
   syncBridge: () => ({
     onState: (listener: (event: unknown) => void) => {
       mocks.listeners.add(listener);
@@ -154,6 +154,32 @@ describe("the status says what is true, in the dialog and in the sidebar", () =>
     expect(get(container, "sync-status")?.textContent).toBe("Synced");
     await emit({ kind: "vault", vaultId: "v1", state: "removed", error: "removed" });
     expect(get(container, "sync-status")?.textContent).toBe("You no longer have access");
+    await act(async () => root.unmount());
+  });
+
+  it("stays in the sidebar while this device adds another one (#4h7in88q)", async () => {
+    mocks.state.current = { phase: "ready", accountId: "a", vaultId: "v1", state: "idle" };
+    mocks.brake = { vaultId: "v1", state: "idle" };
+    const { container, root } = await render(createElement(SyncStatus, { onOpen: () => undefined }));
+    for (const phase of ["commit", "code", "payload", "failed", "linked"]) {
+      await emit({ kind: "link", phase, deviceName: "Laptop" });
+      expect(get(container, "sync-status")?.textContent, phase).toBe("Synced");
+    }
+    await emit({ phase: "signed-out" });
+    expect(get(container, "sync-status")).toBeNull();
+    await act(async () => root.unmount());
+  });
+
+  it("appears on the new device once it is added (#4h7in88q)", async () => {
+    mocks.state.current = { phase: "needs-setup" };
+    const { container, root } = await render(createElement(SyncStatus, { onOpen: () => undefined }));
+    await emit({ kind: "link", phase: "payload" });
+    expect(get(container, "sync-status")).toBeNull();
+    mocks.state.current = { phase: "ready", accountId: "a" };
+    await emit({ kind: "link", phase: "linked" });
+    expect(get(container, "sync-status")?.textContent).toBe("Sync off");
+    await emit({ kind: "vault", vaultId: "v1", state: "idle" });
+    expect(get(container, "sync-status")?.textContent).toBe("Synced");
     await act(async () => root.unmount());
   });
 

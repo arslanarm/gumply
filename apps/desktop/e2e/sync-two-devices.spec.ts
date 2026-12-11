@@ -252,6 +252,9 @@ async function twoDevices(): Promise<{ a: Awaited<ReturnType<typeof launch>>; b:
   await a.window.locator(".device-link-dialog button[type=submit]").click();
   await expect(b.window.getByTestId("device-link-result")).toContainText("Device added", { timeout: 20_000 });
   await expect(a.window.getByTestId("device-link-result")).toContainText("Device added", { timeout: 20_000 });
+  // The sidebar keeps the status where it was, and gets one on the new device (#4h7in88q).
+  await expect(a.window.getByTestId("sync-status")).toContainText("Synced");
+  await expect(b.window.getByTestId("sync-status")).toContainText("Sync off");
   await b.window.getByTestId("device-link-dialog").getByRole("button", { name: /close/i }).click();
   await openSync(b.window);
   return { a, b };
