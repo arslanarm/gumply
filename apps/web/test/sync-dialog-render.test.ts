@@ -34,6 +34,8 @@ vi.mock("../src/lib/sync-bridge.js", () => ({
     if (name === "sync.members.list") return mocks.members;
     if (name === "sync.listDevices" || name === "sync.invites.list" || name === "sync.notes.list") return [];
     if (name === "sync.vault.list") return mocks.vaults;
+    if (name === "sync.vault.detect") return null;
+    if (name === "sync.vault.turnOn" && mocks.linkError) throw Object.assign(new Error(mocks.linkError), { code: mocks.linkError });
     if (name === "sync.vault.previewLink" && mocks.linkError) throw Object.assign(new Error(mocks.linkError), { code: mocks.linkError });
     if (name === "sync.vault.previewLink") return { previewId: "p1", summary: "2 the same" };
     if (name === "sync.brake.review") return mocks.brake;
@@ -216,6 +218,19 @@ describe("linking a folder that is still connected to another vault", () => {
       const { container, root } = await render(dialog({ phase: "ready", accountId: "a" }));
       await act(async () => { get(container, "sync-removed-link-again")!.click(); });
       await settle();
+      expect(get(container, "sync-vault-error")?.textContent).toContain(words);
+      await act(async () => root.unmount());
+    });
+
+    it(`says it for Upload too (${language})`, async () => {
+      await setLanguage(language);
+      mocks.state.current = { phase: "ready", accountId: "a" };
+      mocks.linkError = "folder_already_linked";
+      const { container, root } = await render(dialog({ phase: "ready", accountId: "a" }));
+      for (const id of ["sync-vault-start", "sync-vault-new"]) {
+        await act(async () => { get(container, id)!.click(); });
+        await settle();
+      }
       expect(get(container, "sync-vault-error")?.textContent).toContain(words);
       await act(async () => root.unmount());
     });
