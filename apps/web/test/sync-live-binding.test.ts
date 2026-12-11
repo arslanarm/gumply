@@ -930,6 +930,7 @@ describe("L-E3b renderer mapping seam", () => {
   it("an outside write merges against the older base and keeps peer edits (Must 2)", async () => {
     const hub = new Hub();
     const editor = liveEditor("Alpha\n\nBeta peer", hub, "Laptop A").editor;
+    const peer = liveEditor("Alpha\n\nBeta peer", hub, "Laptop B").editor;
     try {
       await settle();
       const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
@@ -938,8 +939,12 @@ describe("L-E3b renderer mapping seam", () => {
       const text = readMarkdown(editor);
       expect(text).toContain("Alpha outside");
       expect(text).toContain("Beta peer");
+      // The mapped outside edit is relayed to the other device live.
+      await settle();
+      expect(readMarkdown(peer)).toContain("Alpha outside");
     } finally {
       editor.destroy();
+      peer.destroy();
     }
   });
 
