@@ -369,6 +369,15 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
       expect(await names(join(w.documents, "Gumply"))).toEqual([NAME]);
       expect(await w.handlers["sync.vault.openLocal"]!({ vaultId: w.vaultId })).toEqual({ opened: true });
       expect(w.app.open).toBe(folder);
+      // Already open: nothing is opened again.
+      const opened = w.app.known.length;
+      expect(await w.handlers["sync.vault.openLocal"]!({ vaultId: w.vaultId })).toEqual({ opened: true });
+      expect(w.app.known).toHaveLength(opened);
+      // A cancelled switch (unsaved changes) says so.
+      w.app.switchTo = false;
+      w.app.open = w.openVault;
+      expect(await w.handlers["sync.vault.openLocal"]!({ vaultId: w.vaultId })).toEqual({ opened: false });
+      expect(w.app.open).toBe(w.openVault);
     });
 
     it("a folder deleted since then doesn't count as here", async () => {

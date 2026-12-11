@@ -300,7 +300,7 @@ describe("#tcue7arx shared vault commands", () => {
   it("downloading or opening a synced vault names the vault, never a folder (#e38iyzkh)", () => {
     for (const command of ["sync.vault.place", "sync.vault.choosePlace", "sync.vault.download", "sync.vault.openLocal"]) {
       expect(validateSyncCommand(command, { vaultId: inviteId })).toEqual({ command, args: { vaultId: inviteId } });
-      expect(() => validateSyncCommand(command, { vaultId: inviteId, root: "/vault" })).toThrow();
+      for (const key of ["root", "folder", "path"]) expect(() => validateSyncCommand(command, { vaultId: inviteId, [key]: "/vault" })).toThrow();
       expect(() => validateSyncCommand(command, { vaultId: "x" })).toThrow();
       expect(() => validateSyncCommand(command, undefined)).toThrow();
     }
