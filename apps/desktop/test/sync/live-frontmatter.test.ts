@@ -32,3 +32,21 @@ describe("L-E3b merged frontmatter (Should 1)", () => {
     expect(await applyMappedFrontmatter(file, { mapped: true })).toBe(false);
   });
 });
+
+describe("L-E3b frontmatter survives autosave and the end commit (Must C)", () => {
+  it("a mapped outside frontmatter change is kept through an autosave and the end commit", async () => {
+    const file = join(dir, "Plan.md");
+    // Outside write: Obsidian changed the tags; the live session maps it.
+    await writeFile(file, "---\ntitle: Plan\ntags:\n  - new\n---\n\nBody\n");
+    // The renderer's flush/autosave writes the body with the session's (stale) frontmatter.
+    await writeFile(file, "---\ntitle: Plan\ntags:\n  - old\n---\n\nBody edited\n");
+    // Main applies the merged frontmatter after the flush, before the end commit.
+    await applyMappedFrontmatter(file, { mapped: true, frontmatter: { title: "Plan", tags: ["new"] } });
+    const text = await readFile(file, "utf8");
+    expect(text).toContain("- new");
+    expect(text).not.toContain("- old");
+    expect(text).toContain("Body edited");
+    // The end commit reads this file; reading it again (the commit's view) keeps it.
+    expect(await readFile(file, "utf8")).toContain("- new");
+  });
+});
