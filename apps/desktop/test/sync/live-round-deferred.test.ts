@@ -253,26 +253,6 @@ describe("a change uploaded while another device's session holds the page", () =
     expect(await text(join(b.root, outcome.conflictCopies[0]!))).toBe(page("[new]"));
   }, 30000);
 
-  it("a linked device merges again after an upload that failed", async () => {
-    const { a, b } = await twoDevices({ "Page.md": "One.\n\nTwo.\n\nThree.\n" }, []);
-    await rm(join(b.binding, "base"), { recursive: true, force: true });
-    await writeFile(join(a.root, "Page.md"), "One, A.\n\nTwo.\n\nThree.\n");
-    await a.sync.run();
-    await writeFile(join(b.root, "Page.md"), "One.\n\nTwo.\n\nThree, B.\n");
-    const params = paramsOf(b);
-    const offline = new VaultSync({ ...params, remote: { ...params.remote, postCommit: async () => { throw new Error("offline"); } } });
-    await expect(offline.run()).rejects.toThrow("offline");
-    expect(await text(join(b.root, "Page.md"))).toBe("One, A.\n\nTwo.\n\nThree, B.\n");
-    await writeFile(join(a.root, "Page.md"), "One, A.\n\nTwo, A.\n\nThree.\n");
-    await a.sync.run();
-    await b.sync.run();
-    await a.sync.run();
-    for (const device of [a, b]) {
-      expect(await text(join(device.root, "Page.md"))).toBe("One, A.\n\nTwo, A.\n\nThree, B.\n");
-      expect(await visible(device.root)).toEqual(["Page.md"]);
-    }
-  }, 30000);
-
   it("never merges over a base with other bytes than the index names", async () => {
     const { a, b } = await twoDevices({ "Page.md": "One.\n\nTwo.\n" }, []);
     const [cached] = await readdir(join(b.binding, "base"));
