@@ -420,6 +420,15 @@ describe("a reader became an editor: ask before the upload (#v6nns3e8)", () => {
     });
   }
 
+  it("Escape keeps them here", async () => {
+    const { container, root } = await open();
+    await emit(idle([file("Diary.md")]));
+    await act(async () => { document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(mocks.answers).toEqual([{ upload: false, files: ["Diary.md"] }]);
+    expect(get(container, "sync-held-back")).toBeNull();
+    await act(async () => root.unmount());
+  });
+
   it("Upload sends exactly the files that were shown, and deletes are named", async () => {
     mocks.state.current = ready;
     const { container, root } = await open();

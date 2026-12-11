@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { deriveFrameKey, generateVaultKeyBytes } from "@gumply/sync-crypto";
+import { deriveFrameKey, encodeLivePayload, encryptLiveFrame, generateVaultKeyBytes, LIVE_KIND_Y_UPDATE } from "@gumply/sync-crypto";
 import { startTestSyncServer, type TestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
 import { startDeviceSocket, type DeviceSocket } from "../../src/sync/device-socket.js";
 import { createLiveOutbox } from "../../src/sync/live-outbox.js";
@@ -611,6 +611,105 @@ describe("LiveSessions relay (L-W1)", () => {
     a.socket.stop();
     b.socket.stop();
   }, 15000);
+
+  it("a page opened again in a room it left is compared with its file, unsent edits included once (#fedvuk46)", async () => {
+    const b = await peer(bDevice, "B", "Base", "page-again");
+    await b.session.start();
+    const a = await peer(aDevice, "A", "", "page-again");
+    await a.session.start();
+    await waitFor(() => a.page.value() === "Base");
+    a.page.text.insert(4, " sent");
+    await waitFor(() => b.page.value() === "Base sent");
+    // Typed with the connection gone: only the outbox has it.
+    a.socket.stop();
+    a.page.text.insert(9, " unsent");
+    const entries = async () => (await outbox("A", "page-again").load()).entries.length;
+    await expect.poll(entries, { timeout: 6_000 }).toBe(2);
+    a.session.stop();
+
+    // One from an older room, still in the outbox, has no place in this one.
+    const older = new Y.Doc();
+    older.getText("t").insert(0, "Older room. ");
+    await outbox("A", "page-again").append(await encryptLiveFrame({
+      frameKey, epoch: 1, sender: { account: accountId, device: aDevice.deviceId }, counter: 0, vaultId, fileId: "page-again",
+      sessionId: "older-room", kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("A", Y.encodeStateAsUpdate(older)),
+    }), "older-room");
+
+    const seen: Array<{ rejoin: boolean; text: string }> = [];
+    let copied = 0;
+    let saved = "";
+    const again = await peer(aDevice, "A", "file", "page-again", {
+      doc: {
+        load: async () => null,
+        write: async (state) => {
+          const doc = new Y.Doc();
+          Y.applyUpdate(doc, state);
+          saved = doc.getText("t").toString();
+        },
+        delete: async () => undefined,
+      },
+      mapBeforeReset: ({ rejoin, serverState }) => {
+        const doc = new Y.Doc();
+        Y.applyUpdate(doc, serverState);
+        seen.push({ rejoin, text: doc.getText("t").toString() });
+        return "unmapped";
+      },
+      onBeforeBind: async () => { copied += 1; },
+    });
+    await again.session.start();
+    expect(seen).toEqual([{ rejoin: false, text: "Base sent unsent" }]);
+    expect(copied).toBe(1);
+    expect(again.page.value()).toBe("Base sent unsent");
+    await waitFor(() => b.page.value() === "Base sent unsent");
+    again.page.text.insert(0, "More. ");
+    await waitFor(() => b.page.value() === "More. Base sent unsent");
+    // The crash-safe state has them as well.
+    await expect.poll(() => saved, { timeout: 6_000 }).toBe("More. Base sent unsent");
+    again.session.stop(); b.session.stop();
+    again.socket.stop(); b.socket.stop();
+  }, 30000);
+
+  it("in a room the server has nothing for, the unsent edits replace the file, not join it (#fedvuk46)", async () => {
+    // A reader keeps the room and never seeds it.
+    const b = await peer(bDevice, "B", "", "page-empty-room", { readOnly: true });
+    await b.session.start();
+    const a = await peer(aDevice, "A", "", "page-empty-room");
+    await a.session.start();
+    a.socket.stop();
+    a.page.text.insert(0, "unsent");
+    await expect.poll(async () => (await outbox("A", "page-empty-room").load()).entries.length, { timeout: 6_000 }).toBe(1);
+    a.session.stop();
+    const again = await peer(aDevice, "A", "file", "page-empty-room");
+    await again.session.start();
+    expect(again.page.value()).toBe("unsent");
+    await waitFor(() => b.page.value() === "unsent");
+    again.session.stop(); b.session.stop();
+    again.socket.stop(); b.socket.stop();
+  }, 30000);
+
+  it("an edit made on a later visit to the same room still reaches the other device (#fedvuk46)", async () => {
+    const b = await peer(bDevice, "B", "Base", "page-visits");
+    await b.session.start();
+    const visit = async (text: string) => {
+      const a = await peer(aDevice, "A", "", "page-visits");
+      await a.session.start();
+      // B's first state may reach the server after A does.
+      await waitFor(() => a.page.value().startsWith("Base"));
+      if (text) {
+        a.page.text.insert(a.page.text.length, text);
+        await waitFor(() => b.page.value().endsWith(text));
+      }
+      a.session.stop();
+      a.socket.stop();
+    };
+    await visit(" one");
+    // Seeing its own frames on the server empties A's outbox, the only place the counter was kept.
+    await visit("");
+    await visit(" two");
+    expect(b.page.value()).toBe("Base one two");
+    b.session.stop();
+    b.socket.stop();
+  }, 30000);
 
   it("resumes a real joining peer's .ydoc when the same session is live (M2)", async () => {
     const { a, b, fixture } = await offlineJoiner("page-real-resume", "BASE", "UNSENT");

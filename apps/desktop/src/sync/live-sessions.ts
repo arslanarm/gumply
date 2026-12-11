@@ -13,6 +13,7 @@ import {
   decryptLiveFrame,
   encodeLivePayload,
   encryptLiveFrame,
+  liveFrameHeader,
   LIVE_KIND_AWARENESS,
   LIVE_KIND_SNAPSHOT,
   LIVE_KIND_Y_UPDATE,
@@ -308,12 +309,12 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     const loaded = await outbox.load();
     deps.log?.(`live_outbox_size:${loaded.entries.length}:${loaded.entries.reduce((n, entry) => n + entry.frame.length, 0)}`);
     // A rejoin keeps the local Y document (it already has the server state from the first
-    // join) and merges new updates; a fresh join replaces its own file-derived copy.
-    const outboxRejoin = loaded.entries.some((entry) => entry.sessionId === header.sessionId);
+    // join) and merges new updates; a fresh join replaces its own file-derived copy. A page left
+    // and opened again is a fresh join: its editor holds the file, whatever the outbox has.
     // Resume only counts as a rejoin into the same room; a new/other session discards it.
     const sessionMatches = resumed && resumeState !== null && header.sessionId === resumeSessionId && header.seed === false;
     const staleResume = resumed && !sessionMatches;
-    const rejoin = hasJoined || sessionMatches || outboxRejoin;
+    const rejoin = hasJoined || sessionMatches;
     const snapshot = header.snapshot ? b64(header.snapshot) : null;
     const updateFrames = header.updates.map(b64);
     const updateBodies: Uint8Array[] = [];
@@ -328,10 +329,33 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     }
 
     const serverState = serverStateUpdate(snapshotBody, updateBodies);
-    const mapping = staleResume ? undefined : await deps.mapBeforeReset?.({ sessionId: header.sessionId, rejoin, serverState });
+
+    // Prune acknowledged outbox entries (rejoin counter rule, then the shadow state vector).
+    const byCounter = pruneByCounter(loaded.entries, header.sessionId, identity.device, updateFrames);
+    let remaining = loaded.entries.filter((entry) => !byCounter.includes(entry.id));
+    const byState = pruneByStateVector(
+      remaining.map((entry) => ({ id: entry.id, update: entry.update })),
+      serverState,
+    );
+    remaining = remaining.filter((entry) => !byState.includes(entry.id));
+    // What this device typed here on an earlier visit and the server doesn't have yet. It's part
+    // of the session, and in the file too: a mapping without it would put it in twice.
+    const unsent: Uint8Array[] = [];
+    let roomState = serverState;
+    for (const entry of remaining) {
+      if (entry.sessionId !== header.sessionId) continue;
+      try {
+        roomState = serverStateUpdate(roomState, [entry.update]);
+        unsent.push(entry.update);
+      } catch {
+        // An unreadable entry is still resent below, but must not keep the page from opening.
+      }
+    }
+
+    const mapping = staleResume ? undefined : await deps.mapBeforeReset?.({ sessionId: header.sessionId, rejoin, serverState: roomState });
     if (mapping !== "mapped" && !rejoin) {
       // A stale resume's unsent bytes are what must be preserved; a fresh joiner's file is.
-      const preserve = staleResume ? resumeState : serverState;
+      const preserve = staleResume ? resumeState : roomState;
       if (preserve && preserve.length > 0) {
         const copyPath = await deps.onBeforeBind?.(preserve);
         if (typeof copyPath === "string") deps.onDiverged?.(copyPath);
@@ -360,27 +384,28 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     if (applied < header.baseIndex + updateBodies.length - 1) {
       applied = header.baseIndex + updateBodies.length - 1;
     }
+    if (!rejoin) {
+      unsent.forEach((update, i) => {
+        if (i === 0 && !snapshotBody && updateBodies.length === 0) page.resetTo(update);
+        else page.applyUpdate(update);
+      });
+    }
 
     // The `.ydoc` must hold the full session state, not just this device's deltas: a joiner's
     // resume would otherwise come back empty (L-W2 review M1). A fresh join replaces it.
     if (!rejoin) sessionDoc = new Y.Doc();
-    if (serverState.length > 0) Y.applyUpdate(sessionDoc, serverState, "server");
+    if (roomState.length > 0) Y.applyUpdate(sessionDoc, roomState, "server");
     scheduleDocWrite();
 
-    // Keep the per-session counter monotonic across a restart/rejoin.
-    const maxOwn = loaded.entries
-      .filter((entry) => entry.sessionId === header.sessionId)
-      .reduce((max, entry) => Math.max(max, entry.counter), -1);
+    // Keep the per-session counter monotonic across a restart, a rejoin or a later visit: the
+    // others drop a counter they have seen. The outbox forgets frames the server has, so those count too.
+    const maxOwn = Math.max(
+      -1,
+      ...loaded.entries.filter((entry) => entry.sessionId === header.sessionId).map((entry) => entry.counter),
+      ...updateFrames.map(liveFrameHeader).filter((frame) => frame.sender.device === identity.device).map((frame) => frame.counter),
+    );
     if (maxOwn + 1 > counter) counter = maxOwn + 1;
 
-    // Prune acknowledged outbox entries (rejoin counter rule, then the shadow state vector).
-    const byCounter = pruneByCounter(loaded.entries, header.sessionId, identity.device, updateFrames);
-    let remaining = loaded.entries.filter((entry) => !byCounter.includes(entry.id));
-    const byState = pruneByStateVector(
-      remaining.map((entry) => ({ id: entry.id, update: entry.update })),
-      serverState,
-    );
-    remaining = remaining.filter((entry) => !byState.includes(entry.id));
     const drop = [...byCounter, ...byState];
     if (drop.length > 0) await outbox.remove(drop);
 

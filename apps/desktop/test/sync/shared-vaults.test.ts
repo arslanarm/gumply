@@ -409,6 +409,25 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
       expect(await isHeld("Other.md")).toBe(false);
     });
 
+    it("until the first round as an editor is done, or when its state can't be read, every page counts as held", async () => {
+      const w = await linked(ownVault);
+      const isHeld = async (path: string) => w.host.isHeldBack(await binding(w), path);
+      await promote(w);
+      const real = w.bob.remote.listCommits;
+      Object.assign(w.bob.remote, { listCommits: () => Promise.reject(new TypeError("fetch failed")) });
+      await round(w).catch(() => undefined);
+      // The new role is known, but nothing has been compared yet.
+      expect((await binding(w)).role).toBe("edit");
+      expect(heldBack(w)).toBeUndefined();
+      expect(await isHeld("Plan.md")).toBe(true);
+
+      Object.assign(w.bob.remote, { listCommits: real });
+      await round(w);
+      expect(await isHeld("Other.md")).toBe(false);
+      await writeFile(join(w.bob.syncDir, (await binding(w)).bindingId, "state.json"), "{broken");
+      expect(await isHeld("Other.md")).toBe(true);
+    });
+
     /** The link has only a folder to send, so it gets as far as the commit (`postCommit`). */
     const emptyFolder = async (w: World) => {
       const root = join(dir, BOB, "Almost empty");
