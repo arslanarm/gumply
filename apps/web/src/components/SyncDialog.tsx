@@ -10,6 +10,7 @@ import {
   isAccountSyncState,
   syncBridge,
   syncCommand,
+  type HeldBack,
   type SyncDevice,
   type SyncVaultState,
   type SyncRecovery,
@@ -25,6 +26,7 @@ import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
 import { SyncVaultSetup } from "./SyncVaultSetup.js";
 import { SyncShare } from "./SyncShare.js";
+import { HeldBackPrompt } from "./SyncHeldBack.js";
 import { useEscape } from "../lib/use-escape.js";
 
 /** null in the browser and in non-dev desktop runs (no bridge). */
@@ -84,6 +86,9 @@ export function SyncDialog({
   /** The open folder was made for a shared vault, but is no longer the one that was recorded. */
   const [notConnected, setNotConnected] = useState(false);
   const [vault, setVault] = useState<SyncVaultState | null>(null);
+  /** #v6nns3e8: kept when an event between two rounds says nothing about it. */
+  const [heldBack, setHeldBack] = useState<HeldBack | null>(null);
+  const [reviewHeld, setReviewHeld] = useState(false);
   const [error, setError] = useState<{ code?: string; text: string } | null>(null);
   const [recovery, setRecovery] = useState<SyncRecovery | null>(null);
   const [qr, setQr] = useState<string | null>(null);
@@ -110,10 +115,11 @@ export function SyncDialog({
   useEffect(() => {
     // The current binding may already be removed/read-only before this dialog
     // opens; sync.state carries it, then live vault events keep it fresh.
-    void syncCommand<{ vaultId?: unknown; state?: unknown; role?: unknown; error?: unknown; notSynced?: unknown; openingShared?: unknown; sharedNotConnected?: unknown }>("sync.state").then((current) => {
+    void syncCommand<{ vaultId?: unknown; state?: unknown; role?: unknown; error?: unknown; notSynced?: unknown; heldBack?: HeldBack; openingShared?: unknown; sharedNotConnected?: unknown }>("sync.state").then((current) => {
       setOpeningShared(current?.openingShared === true);
       setNotConnected(current?.sharedNotConnected === true);
       if (!current || typeof current.vaultId !== "string" || typeof current.state !== "string") return;
+      setHeldBack(current.heldBack ?? null);
       setVault({
         kind: "vault",
         vaultId: current.vaultId,
@@ -136,6 +142,7 @@ export function SyncDialog({
         }
         setVault(event);
         if (event.state === "idle") {
+          setHeldBack(event.heldBack ?? null);
           setOpeningShared(false);
           setNotConnected(false);
           // Linked again: back from the preview to the linked view.
@@ -265,6 +272,7 @@ export function SyncDialog({
   const second = recovery?.confirmIndices[1] ?? 2;
 
   return (
+    <>
     <div
       className="modal-backdrop"
       onMouseDown={(event) => {
@@ -469,6 +477,14 @@ export function SyncDialog({
                 ) : null}
               </section>
             ) : null}
+            {heldBack && vault?.role !== "read" && !noAccess ? (
+              <section className="mcp-section" data-testid="sync-kept-here">
+                <p className="mcp-note">{t("settings.sync.heldBack.kept", { count: heldBack.files.length })}</p>
+                <button type="button" className="button-secondary" data-testid="sync-kept-here-review" onClick={() => setReviewHeld(true)}>
+                  {t("settings.sync.heldBack.review")}
+                </button>
+              </section>
+            ) : null}
             {openingShared ? (
               <section className="mcp-section" data-testid="sync-opening-shared">
                 <p className="mcp-note">{t(vault?.state === "error" ? "settings.sync.share.openingFailed" : "settings.sync.share.opening")}</p>
@@ -535,5 +551,7 @@ export function SyncDialog({
         ) : null}
       </div>
     </div>
+    {reviewHeld && heldBack ? <HeldBackPrompt heldBack={heldBack} onDone={() => setReviewHeld(false)} /> : null}
+    </>
   );
 }

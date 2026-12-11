@@ -11,7 +11,7 @@ import { startTestSyncServer, type TestSyncServer } from "../../../../../package
 import { createHttpRemote, type Remote } from "../../../src/sync/engine/remote.js";
 import { uploadRound } from "../../../src/sync/engine/outgoing.js";
 import type { Change } from "../../../src/sync/engine/types.js";
-import { assertCommitRevives, cameBackApplies, PART_WAIT_CAP_MS, VaultSync } from "../../../src/sync/engine/loop.js";
+import { assertCommitRevives, cameBackApplies, PART_WAIT_CAP_MS, answerHeldBack, VaultSync } from "../../../src/sync/engine/loop.js";
 
 let server: TestSyncServer | null = null;
 let vaultId = "";
@@ -1681,7 +1681,7 @@ describe("H2: read-only members", () => {
     expect(copied.applied).toBeGreaterThan(0);
   });
 
-  it("H2-3/H2-6 read edits wait; switching to edit uploads them", { timeout: 60_000 }, async () => {
+  it("H2-3/H2-6 read edits wait; switching to edit uploads them only after a yes (#v6nns3e8)", { timeout: 60_000 }, async () => {
     const files = { "Plan.md": "one\n" };
     const a = await device("A", files);
     const b = await device("B", files, undefined, { role: "read" });
@@ -1689,11 +1689,69 @@ describe("H2: read-only members", () => {
     await b.sync.run();
     await writeFile(join(b.root, "Plan.md"), "kept local\n");
     expect((await b.sync.run()).notSynced).toContain("Plan.md");
-    // The owner granted edit: the next round is edit and uploads.
-    const edited = await b.restart({ role: "edit" }).run();
-    expect(edited.notSynced ?? []).toHaveLength(0);
+    // The owner granted edit: the next rounds may upload, but ask first.
+    const editor = b.restart({ role: "edit" });
+    for (let round = 0; round < 2; round += 1) {
+      expect((await editor.run()).heldBack).toEqual([{ path: "Plan.md", action: "upload", ask: true }]);
+    }
+    await a.sync.run();
+    expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe("one\n");
+    await answerHeldBack(b.binding, { upload: true, files: ["Plan.md"] });
+    expect(await editor.run()).not.toHaveProperty("heldBack");
     await a.sync.run();
     expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe("kept local\n");
+  });
+
+  for (const [how, base, mine, theirs] of [
+    ["to the same line", "one\n", "mine\n", "theirs\n"],
+    // These two would merge, and the merged page would no longer be what the person kept.
+    ["to another paragraph", "top\n\nmiddle\n\nend\n", "my top\n\nmiddle\n\nend\n", "top\n\nmiddle\n\ntheir end\n"],
+  ] as const) it(`a kept edit takes the other side's edit ${how} as a copy, and neither is sent (#v6nns3e8)`, { timeout: 60_000 }, async () => {
+    const files = { "Plan.md": base };
+    const a = await device("A", files);
+    const b = await device("B", files, undefined, { role: "read" });
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(b.root, "Plan.md"), mine);
+    const editor = b.restart({ role: "edit" });
+    await editor.run();
+    await answerHeldBack(b.binding, { upload: false, files: ["Plan.md"] });
+    await writeFile(join(a.root, "Plan.md"), theirs);
+    await a.sync.run();
+    const commits = server!.commits(vaultId).length;
+    for (let round = 0; round < 2; round += 1) {
+      const out = await editor.run();
+      expect(out.heldBack).toHaveLength(2);
+      expect(out.heldBack!.some((file) => file.ask)).toBe(false);
+    }
+    expect(server!.commits(vaultId)).toHaveLength(commits);
+    expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe(mine);
+    expect((await readdir(b.root)).filter((name) => name.includes("Gumply sync conflict"))).toHaveLength(1);
+  });
+
+  it("many held files ask once, not through the many-changes review; after Upload the review applies (#v6nns3e8)", { timeout: 60_000 }, async () => {
+    const a = await device("A", { "Plan.md": "one\n" });
+    const b = await device("B", { "Plan.md": "one\n" }, undefined, { role: "read" });
+    await a.sync.run();
+    await b.sync.run();
+    for (const [path, text] of Object.entries(manyPages(30))) await writeFile(join(b.root, path), text);
+    // A reader sends nothing, so there is nothing to review.
+    const reading = await b.sync.run();
+    expect(reading.pending).toBeUndefined();
+    expect(reading.notSynced).toHaveLength(30);
+    const editor = b.restart({ role: "edit" });
+    const first = await editor.run();
+    expect(first.pending).toBeUndefined();
+    expect(first.heldBack).toHaveLength(30);
+    await answerHeldBack(b.binding, { upload: true, files: first.heldBack!.map((file) => file.path) });
+    expect((await editor.run()).pending).toBeDefined();
+  });
+
+  it("a reader's own empty folder isn't removed by the next round", async () => {
+    const b = await device("B", { "Plan.md": "one\n" }, undefined, { role: "read" });
+    await mkdir(join(b.root, "Ideas"));
+    for (let round = 0; round < 3; round += 1) await b.sync.run();
+    expect(await readdir(b.root)).toContain("Ideas");
   });
 
   it("H2-9 the round outcome carries paths, never key or wrapping bytes", async () => {

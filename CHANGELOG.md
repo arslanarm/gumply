@@ -2,6 +2,12 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## Unreleased
+
+**Fixed**
+- **When you're allowed to edit a shared vault you could only read, Gumply asks before it uploads your files.** Files you had added or changed until then used to be uploaded without a question, and everyone in the vault could see them. Now you choose: upload them, or keep them on this computer. You can still upload them later in the Sync dialog.
+- Adding many files to a vault you can only read no longer opens the review of many changes, which also held up other people's changes.
+
 ## 1.1.0-rc.8: vaults listed by name, safer sharing and fewer conflict copies (2026-12-11)
 
 The eighth test version of Gumply 1.1.

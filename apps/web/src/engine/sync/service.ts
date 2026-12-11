@@ -19,10 +19,11 @@ import {
   loadBindings,
   previewLink,
   saveBindings,
+  setBindingRole,
   startFirstDevice,
   type Binding,
 } from "@gumply/sync-engine/onboarding";
-import { VaultSync, type LoopParams, type RoundOutcome } from "@gumply/sync-engine/loop";
+import { answerHeldBack, VaultSync, type LoopParams, type RoundOutcome } from "@gumply/sync-engine/loop";
 import { readLocalVaultName, readVaultName, writeVaultName } from "@gumply/sync-engine/vault-name";
 import type { EngineVaultStore } from "@gumply/sync-engine/vault-port";
 import type { CommitPlaintext } from "@gumply/sync-engine/types";
@@ -49,6 +50,11 @@ export interface VaultFact {
   fileCount?: number;
 }
 
+export interface BrowserHeldBack {
+  owner: string | null;
+  files: NonNullable<RoundOutcome["heldBack"]>;
+}
+
 export interface BrowserSyncState {
   kind: "vault";
   bindingId: string;
@@ -58,6 +64,8 @@ export interface BrowserSyncState {
   error?: string;
   /** The vault's name when a round is over; null when it has none. */
   vaultName?: string | null;
+  /** #v6nns3e8: what stayed here while the person could only read. */
+  heldBack?: BrowserHeldBack;
   progress?: { done: number; total: number };
 }
 
@@ -69,6 +77,7 @@ export interface BrowserAccountState {
   deviceName?: string;
   vaultId?: string;
   vaultName?: string;
+  heldBack?: BrowserHeldBack;
   state?: BrowserSyncState["state"];
 }
 
@@ -110,6 +119,9 @@ export class BrowserSyncService {
   private rerun = false;
   private closed = false;
   private visible = true;
+  private heldBack: BrowserHeldBack | undefined;
+  /** Answers waiting for the next round, which alone may write the sync state. */
+  private heldAnswers: Array<{ upload: boolean; files: string[] }> = [];
   private lastState: BrowserSyncState["state"] | undefined;
   private socketTrigger: { connected: boolean; start(): void; stop(): void } | null = null;
 
@@ -258,7 +270,7 @@ export class BrowserSyncService {
     // Signed out the binding isn't loaded, but the vault is still bound and named.
     const bound = this.binding ?? (await this.currentBinding().catch(() => null));
     const vaultName = bound ? await readLocalVaultName(ROOT) : null;
-    return { ...(await this.accountState()), ...(this.binding ? { vaultId: this.binding.vaultId } : {}), ...(vaultName ? { vaultName } : {}) };
+    return { ...(await this.accountState()), ...(this.binding ? { vaultId: this.binding.vaultId } : {}), ...(vaultName ? { vaultName } : {}), ...(this.binding && this.heldBack ? { heldBack: this.heldBack } : {}) };
   }
 
   private socketEvent(event: unknown): void {
@@ -340,7 +352,11 @@ export class BrowserSyncService {
     const keysByEpoch = await this.keysFor(material, binding.vaultId, epoch);
     const vaultKey = keysByEpoch.get(epoch);
     if (!vaultKey) throw new Error("no_vault_key");
+    // Records a reader who became an editor, so it must not fail quietly (#v6nns3e8).
+    if (info?.role) await setBindingRole(SYNC_DIR, binding.bindingId, info.role);
+    const role = info?.role ?? binding.role;
     return {
+      ...(role ? { role } : {}),
       root: ROOT,
       bindingDir: `${SYNC_DIR}/${binding.bindingId}`,
       vaultId: binding.vaultId,
@@ -403,9 +419,15 @@ export class BrowserSyncService {
         }
         this.publishVault({ state: "syncing" });
         try {
+          while (this.heldAnswers.length > 0) {
+            await answerHeldBack(`${SYNC_DIR}/${this.binding.bindingId}`, this.heldAnswers[0]!);
+            this.heldAnswers.shift();
+          }
           const params = await this.params(this.binding);
           const outcome = this.deps.runRound ? await this.deps.runRound(params) : await new VaultSync(params).run();
+          this.heldBack = outcome.heldBack ? { owner: await this.ownerOf(this.binding.vaultId), files: outcome.heldBack } : undefined;
           this.publishVault({
+            ...(this.heldBack ? { heldBack: this.heldBack } : {}),
             state: outcome.pending ? "paused" : outcome.waiting ? "syncing" : "idle",
             lastSyncedAt: (this.deps.now?.() ?? new Date()).toISOString(),
             vaultName: await readLocalVaultName(ROOT),
@@ -424,6 +446,11 @@ export class BrowserSyncService {
     }
   }
 
+  private async ownerOf(vaultId: string): Promise<string | null> {
+    const rows = (await this.remote?.listMembers?.(vaultId).catch(() => [])) ?? [];
+    return rows.find((row) => row.role === "owner")?.email ?? null;
+  }
+
   /** B10a open: download a server vault into the current (fresh) browser vault. */
   private async download(vaultId: string, material: BrowserKeyMaterial): Promise<boolean> {
     if (!this.remote?.getVaultInfo || !this.remote.getWrapping) throw new Error("not_ready");
@@ -438,7 +465,7 @@ export class BrowserSyncService {
     const run = async (): Promise<boolean> => {
       if (await this.currentBinding()) return true;
       const bindingId = base64Url(crypto.getRandomValues(new Uint8Array(16)));
-      await this.downloadWith(vaultId, material, bindingId, keysByEpoch, info.keyEpoch);
+      await this.downloadWith(vaultId, material, bindingId, keysByEpoch, info.keyEpoch, info.role);
       return true;
     };
     if (locks?.request) {
@@ -453,6 +480,7 @@ export class BrowserSyncService {
     bindingId: string,
     keysByEpoch: Map<number, VaultKey>,
     epoch: number,
+    role: Binding["role"],
   ): Promise<void> {
     const vaultKey = keysByEpoch.get(epoch);
     if (!vaultKey) throw new Error("no_vault_key");
@@ -468,6 +496,7 @@ export class BrowserSyncService {
       vaultKey,
       keysByEpoch,
       epoch: info.keyEpoch,
+      ...(role ? { role } : {}),
       author: await this.author(material),
       env: {},
       ...(this.deps.now ? { now: this.deps.now } : {}),
@@ -598,6 +627,8 @@ export class BrowserSyncService {
     this.stop();
     this.binding = null;
     this.lastState = "off";
+    this.heldBack = undefined;
+    this.heldAnswers = [];
     this.publishAccount({ phase: "ready", state: "off" });
     return { ok: true };
   }
@@ -631,6 +662,10 @@ export class BrowserSyncService {
         return this.turnOn(nameArg(args));
       case "sync.vault.rename":
         return this.renameVault(nameArg(args) ?? "");
+      case "sync.heldBack.answer":
+        this.heldAnswers.push(args as { upload: boolean; files: string[] });
+        await this.runRound();
+        return { ok: true };
       case "sync.vault.turnOff":
         return this.turnOff();
       case "sync.vault.previewLink":

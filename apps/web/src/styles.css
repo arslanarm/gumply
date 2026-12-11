@@ -3398,6 +3398,13 @@ input {
   overflow-y: auto;
 }
 
+/* #v6nns3e8: the buttons stay in view under a long list. */
+.sync-held-back-files {
+  max-height: 40vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
 .mcp-dialog-head {
   display: flex;
   align-items: center;

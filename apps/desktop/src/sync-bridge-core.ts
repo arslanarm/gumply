@@ -20,6 +20,7 @@ export type SyncCommandName =
   | "sync.vault.list"
   | "sync.vault.turnOff"
   | "sync.vault.rename"
+  | "sync.heldBack.answer"
   | "sync.brake.review"
   | "sync.brake.continue"
   | "sync.brake.stop"
@@ -57,6 +58,7 @@ export type SyncCommandArgs =
   | { root: string; confirmNotSynced?: boolean }
   | { root: string; vaultId: string; confirmNotSynced?: boolean }
   | { previewId: string }
+  | { upload: boolean; files: string[] }
   | { email: string }
   | { vaultId: string; accountId: string; role: "edit" | "read"; codeConfirmed: boolean; qr: string }
   | { inviteId: string }
@@ -108,7 +110,7 @@ export function validateSyncCommand(name: unknown, args: unknown): { command: Sy
   if (typeof name !== "string") throw bad("command name must be a string");
   const SHARING: readonly string[] = ["sync.share.lookup", "sync.share.invite", "sync.invites.accept", "sync.invites.decline", "sync.shared.folder", "sync.shared.choose", "sync.members.list", "sync.members.revoke", "sync.members.setRole", "sync.members.remove", "sync.members.leave"];
   const LIVE: readonly string[] = ["sync.live.open", "sync.live.update", "sync.live.awareness", "sync.live.close", "sync.live.end"];
-  if (name !== "link.typeCode" && name !== "sync.confirmWords" && name !== "sync.revokeDevice" && name !== "sync.vault.detect" && name !== "sync.vault.turnOn" && name !== "sync.vault.previewLink" && name !== "sync.vault.confirmLink" && name !== "sync.vault.rename" && !SHARING.includes(name) && !LIVE.includes(name) && !NO_ARGS.has(name as SyncCommandName)) {
+  if (name !== "link.typeCode" && name !== "sync.confirmWords" && name !== "sync.revokeDevice" && name !== "sync.vault.detect" && name !== "sync.vault.turnOn" && name !== "sync.vault.previewLink" && name !== "sync.vault.confirmLink" && name !== "sync.vault.rename" && name !== "sync.heldBack.answer" && !SHARING.includes(name) && !LIVE.includes(name) && !NO_ARGS.has(name as SyncCommandName)) {
     throw bad(`unknown command ${name}`);
   }
   const command = name as SyncCommandName;
@@ -178,6 +180,13 @@ export function validateSyncCommand(name: unknown, args: unknown): { command: Sy
     if (typeof vaultName !== "string" || vaultName.trim().length === 0 || vaultName.length > 200) throw bad("name must be 1 to 200 characters");
     if (Object.keys(record as object).some((key) => key !== "name")) throw bad("rename takes only name");
     return { command, args: { name: vaultName } };
+  }
+  if (command === "sync.heldBack.answer") {
+    const { upload, files } = record as { upload?: unknown; files?: unknown };
+    if (typeof upload !== "boolean") throw bad("upload must be boolean");
+    if (!Array.isArray(files) || !files.every((file) => typeof file === "string" && file.length > 0 && file.length <= 4096)) throw bad("files must be paths");
+    if (Object.keys(record as object).some((key) => key !== "upload" && key !== "files")) throw bad("answer takes upload and files");
+    return { command, args: { upload, files: files as string[] } };
   }
   if (command === "sync.vault.confirmLink") {
     const previewId = (record as { previewId?: unknown }).previewId;

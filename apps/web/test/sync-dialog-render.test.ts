@@ -8,6 +8,7 @@ import { createRoot } from "react-dom/client";
 import { act } from "react-dom/test-utils";
 import { SyncDialog } from "../src/components/SyncDialog.js";
 import { SyncStatus } from "../src/components/SyncStatus.js";
+import { SyncHeldBack } from "../src/components/SyncHeldBack.js";
 import { SyncShare } from "../src/components/SyncShare.js";
 import { setupDom } from "./support/editor.js";
 import { setLanguage } from "../src/i18n/index.js";
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   linkError: null as string | null,
   sharing: null as { owner: string | null; files: string[] } | null,
   readOnly: null as { files: string[] } | null,
+  answers: [] as unknown[],
   brake: null as Record<string, unknown> | null,
   listeners: new Set<(event: unknown) => void>(),
 }));
@@ -31,7 +33,8 @@ vi.mock("../src/lib/sync-bridge.js", async (original) => ({
     },
     command: async () => ({}),
   }),
-  syncCommand: async (name: string) => {
+  syncCommand: async (name: string, args?: unknown) => {
+    if (name === "sync.heldBack.answer") { mocks.answers.push(args); return { ok: true }; }
     if (name === "sync.state") return mocks.state.current;
     if (name === "sync.members.list") return mocks.members;
     if (name === "sync.listDevices" || name === "sync.invites.list" || name === "sync.notes.list") return [];
@@ -64,6 +67,7 @@ afterEach(async () => {
   mocks.linkError = null;
   mocks.sharing = null;
   mocks.readOnly = null;
+  mocks.answers = [];
   mocks.listeners.clear();
   await setLanguage("en");
 });
@@ -335,8 +339,8 @@ describe("the warning before files go into someone else's vault (#fzp6zb3i)", ()
   }
 
   for (const [language, one, two, later, button] of [
-    ["en", "1 file in this folder stays on this computer. Nobody else in that vault will see it.", "2 files in this folder stay on this computer. Nobody else in that vault will see them.", "If you are allowed to edit later, they will be uploaded", "Continue"],
-    ["ru", "1 файл из этой папки останется на этом компьютере. Другие участники хранилища его не увидят.", "2 файла из этой папки останутся на этом компьютере. Другие участники хранилища их не увидят.", "Если позже вам разрешат редактировать, они попадут", "Продолжить"],
+    ["en", "1 file in this folder stays on this computer. Nobody else in that vault will see it.", "2 files in this folder stay on this computer. Nobody else in that vault will see them.", "If you are allowed to edit later, Gumply will ask before it uploads them.", "Continue"],
+    ["ru", "1 файл из этой папки останется на этом компьютере. Другие участники хранилища его не увидят.", "2 файла из этой папки останутся на этом компьютере. Другие участники хранилища их не увидят.", "Если позже вам разрешат редактировать, Gumply спросит, прежде чем загрузить их.", "Продолжить"],
   ] as const) {
     it(`a reader is told the files stay here, and gets no upload button (#crqrgwiu, ${language})`, async () => {
       await setLanguage(language);
@@ -375,6 +379,73 @@ describe("the warning before files go into someone else's vault (#fzp6zb3i)", ()
     expect(get(container, "sync-vault-continue")?.textContent).toBe("Continue");
     expect(get(container, "sync-vault-continue")!.className).toBe("button-primary");
     expect(document.activeElement).not.toBe(get(container, "sync-vault-cancel"));
+    await act(async () => root.unmount());
+  });
+});
+
+describe("a reader became an editor: ask before the upload (#v6nns3e8)", () => {
+  const file = (path: string, action = "upload", ask = true) => ({ path, action, ask });
+  const idle = (files: object[] | null, owner: string | null = "ada@example.test") => ({ kind: "vault", vaultId: "v1", state: "idle", role: "edit", ...(files ? { heldBack: { owner, files } } : {}) });
+  const ready = { phase: "ready", accountId: "a", vaultId: "v1" };
+  const open = async () => {
+    mocks.state.current = ready;
+    return render(createElement(SyncHeldBack));
+  };
+
+  for (const [language, text, upload, keep] of [
+    ["en", "2 files from this folder will be uploaded to a vault shared by ada@example.test. Everyone in that vault will see them.", "Upload 2 files", "Keep them here"],
+    ["ru", "Из этой папки загрузятся 2 файла в хранилище, к которому у вас есть доступ от ada@example.test. Их увидят все участники этого хранилища.", "Загрузить 2 файла", "Оставить здесь"],
+  ] as const) {
+    it(`says what will be seen by whom, and Enter keeps it here (${language})`, async () => {
+      await setLanguage(language);
+      const { container, root } = await open();
+      expect(get(container, "sync-held-back")).toBeNull();
+      await emit(idle([file("Diary.md"), file("Plan.md"), file("Kept.md", "upload", false)]));
+      const prompt = get(container, "sync-held-back")!;
+      expect(prompt.textContent).toContain(text);
+      expect(get(container, "sync-held-back-files")!.textContent).toBe("Diary.mdPlan.md");
+      expect(get(container, "sync-held-back-upload")!.textContent).toBe(upload);
+      expect(document.activeElement).toBe(get(container, "sync-held-back-keep"));
+      expect(document.activeElement!.textContent).toBe(keep);
+      await act(async () => { (document.activeElement as HTMLElement).click(); });
+      expect(mocks.answers).toEqual([{ upload: false, files: ["Diary.md", "Plan.md"] }]);
+      expect(get(container, "sync-held-back")).toBeNull();
+      await act(async () => root.unmount());
+    });
+  }
+
+  it("Upload sends exactly the files that were shown, and deletes are named", async () => {
+    mocks.state.current = ready;
+    const { container, root } = await open();
+    await emit(idle([file("Diary.md"), file(".trash/t1/Plan.md", "delete")], null));
+    const prompt = get(container, "sync-held-back")!;
+    expect(prompt.textContent).toContain("1 file from this folder will be uploaded to a vault that someone else shares with you.");
+    expect(prompt.textContent).toContain("1 file you deleted or moved here will be deleted or moved for everyone in that vault.");
+    expect(get(container, "sync-held-back-files")!.textContent).toBe("Diary.mdDeleted: Plan.md");
+    await act(async () => { get(container, "sync-held-back-upload")!.click(); });
+    expect(mocks.answers).toEqual([{ upload: true, files: ["Diary.md", ".trash/t1/Plan.md"] }]);
+    await act(async () => root.unmount());
+  });
+
+  it("stays through a round in progress and closes when nothing is left to ask", async () => {
+    const { container, root } = await open();
+    await emit(idle([file("Diary.md")]));
+    await emit({ kind: "vault", vaultId: "v1", state: "syncing" });
+    expect(get(container, "sync-held-back")).not.toBeNull();
+    await emit(idle([file("Diary.md", "upload", false)]));
+    expect(get(container, "sync-held-back")).toBeNull();
+    await act(async () => root.unmount());
+  });
+
+  it("the Sync dialog counts what was kept and can still upload it", async () => {
+    mocks.state.current = { ...ready, state: "idle", role: "edit", heldBack: { owner: null, files: [file("Diary.md", "upload", false)] } };
+    const { container, root } = await render(dialog(ready));
+    expect(get(container, "sync-kept-here")!.textContent).toContain("1 change stays only on this computer");
+    await act(async () => { get(container, "sync-kept-here-review")!.click(); });
+    await act(async () => { get(container, "sync-held-back-upload")!.click(); });
+    expect(mocks.answers).toEqual([{ upload: true, files: ["Diary.md"] }]);
+    await emit(idle(null));
+    expect(get(container, "sync-kept-here")).toBeNull();
     await act(async () => root.unmount());
   });
 });
