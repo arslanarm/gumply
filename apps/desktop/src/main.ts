@@ -77,6 +77,7 @@ import { loadIndex } from "./sync/engine/local-index.js";
 import { deriveFrameKey } from "@gumply/sync-crypto";
 import { ShareController } from "./sync/share.js";
 import { SharedVaults } from "./sync/shared-vaults.js";
+import { parseFrontmatter } from "@gumply/core";
 import { createHttpRemote } from "@gumply/sync-engine";
 import { linuxPasswordStoreSwitch } from "./sync/password-store.js";
 import { dbusCall, shouldWakeSecretService, wakeSecretService } from "./sync/keyring-wake.js";
@@ -1208,7 +1209,7 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
       logLine(`live_outside_map:${fileId}:mapped=${result?.mapped === true}:version=${version !== null}`);
       if (result && result.mapped === true && result.frontmatter === undefined) return null;
       logLine(`live_outside_copy:${fileId}:mapped=${result?.mapped === true}:frontmatter=${result?.frontmatter !== undefined}:bytes=${bytes.length}:sha256=${hash}`);
-      const copied: { hash?: string } = {};
+      const copied: { hash?: string; text?: string } = {};
       const copyPath = await snapshotDifferingJoiner({
         bindingDir: join(app.getPath("userData"), "sync", binding.bindingId),
         root: binding.localFolder,
@@ -1238,6 +1239,7 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
         writeCopy: async (name, data) => {
           await store.syncWriteConflictCopy(name, data);
           copied.hash = store.contentHash(data);
+          copied.text = parseFrontmatter(Buffer.from(data).toString("utf8")).content;
         },
         log: (code) => logLine(code),
       });
@@ -1247,7 +1249,7 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
       logLine(`live_outside_copied:${fileId}:version=${copiedVersion !== null}`);
       if (copiedVersion !== null) {
         await mainWindow?.webContents.executeJavaScript(
-          `window.__gumplyLiveMap?.(${JSON.stringify({ mode: "copied", pageId: path, version: copiedVersion })})`,
+          `window.__gumplyLiveMap?.(${JSON.stringify({ mode: "copied", pageId: path, version: copiedVersion, text: copied.text })})`,
         ).catch(() => undefined);
       }
       return copyPath;
