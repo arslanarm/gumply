@@ -42,6 +42,17 @@ describe("linking plan", () => {
     );
   });
 
+  it("leaves out a newer version's settings file: nothing to download or count (#ygwdqiwm)", () => {
+    const plan = planLink({
+      local: new Map(),
+      remote: manifest([entry("f1", "page.md", "h1"), { ...entry("f2", ".gumply/future.json", "h2"), kind: "settings" }, { ...entry("f3", ".gumply/graph.json", "h3"), kind: "settings" }]),
+      deviceName: "Laptop",
+      now,
+    });
+    expect(plan.actions.map((action) => action.path).sort()).toEqual([".gumply/graph.json", "page.md"]);
+    expect(plan.summary).toEqual({ same: 0, download: 2, upload: 0, differ: 0 });
+  });
+
   it("matches NFD local names to NFC remote names with equal hashes", () => {
     const plan = planLink({
       local: new Map([["Cafe\u0301.md", "h1"]]),

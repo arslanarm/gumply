@@ -47,6 +47,11 @@ function kindOf(path: string): FileKind {
   return "file";
 }
 
+/** What this version syncs (§6.1). A newer version may sync more: see `isSyncedPath`'s use in the round. */
+export function isSyncedPath(path: string): boolean {
+  return allowed(path);
+}
+
 function allowed(path: string): boolean {
   const parts = path.split("/");
   const top = parts[0]!;
