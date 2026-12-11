@@ -505,12 +505,16 @@ test("L-E3b C: tags changed outside are taken into a live page, with no copy, an
   await expect(a.window.getByTestId("live-with")).toBeVisible();
   await expect(a.window.getByTestId("live-outside")).toHaveCount(0);
 
-  // So does the end of the session, on both devices.
+  // So does the end of the session: A made the last edit, so it ends when A leaves. B still has
+  // the page open, and gets the tag now, in its file and on the page.
   await openPage(a.window, "Tags 1");
-  await openPage(b.window, "Tags 1");
   for (const path of [file, other]) await expect.poll(holds(path, "Second line. edited"), { timeout: 120_000 }).toBe(true);
+  await expect(b.window.getByTestId("live-with")).toHaveCount(0);
+  await expect(b.window.getByTestId("property-value-tags")).toContainText("new", { timeout: 30_000 });
+  await expect(b.window.getByTestId("editor").locator(".ProseMirror")).toContainText("Second line. edited");
 
   // And one more edit after it.
+  await openPage(b.window, "Tags 1");
   await openPage(a.window, "Tags 0");
   await expect(a.window.getByTestId("property-value-tags")).toContainText("new");
   await typeInto(a.window, " again");
