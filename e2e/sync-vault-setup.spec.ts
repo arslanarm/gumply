@@ -118,6 +118,39 @@ test('U-2: Cancel leaves no confirm call', async ({ page }) => {
   expect(confirms).toBe(0);
 });
 
+test('U-2b: linking files to a vault someone else shares warns first, and Enter does not confirm', async ({ page }) => {
+  await setup(page, {
+    vaults: [{ vaultId: 'v1', readable: true, deviceName: 'Laptop', createdAt: '2026-12-03T10:00:00Z', fileCount: 12 }],
+    preview: { previewId: 'p1', summary: '1 will download, 2 will upload', files: ['Diary.md', 'Plan.md', 'Theirs.md'], sharing: { owner: 'ada@example.test', files: ['Diary.md', 'Plan.md'] } },
+  });
+  const confirms = () => page.evaluate(() => (window as any).__syncCalls.filter((call: { command: string }) => call.command === 'sync.vault.confirmLink').length);
+  await page.goto('/');
+  await openSync(page);
+  await page.getByTestId('sync-vault-start').click();
+  await page.getByTestId('sync-vault-link').click();
+  await page.getByTestId('sync-vault-v1').click();
+  const warning = page.getByTestId('sync-vault-share-warning');
+  await expect(warning).toContainText('2 files from this folder will be uploaded to a vault shared by ada@example.test. Everyone in that vault will see them.');
+  await expect(page.getByTestId('sync-vault-cancel')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('sync-vault-preview')).toHaveCount(0);
+  expect(await confirms()).toBe(0);
+
+  // From the keyboard alone as well: the list row again, then Enter twice.
+  await page.getByTestId('sync-vault-v1').focus();
+  await page.keyboard.press('Enter');
+  await expect(warning).toBeVisible();
+  await expect(page.getByTestId('sync-vault-cancel')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(warning).toHaveCount(0);
+  expect(await confirms()).toBe(0);
+
+  // Uploading takes its own button.
+  await page.getByTestId('sync-vault-v1').click();
+  await page.getByRole('button', { name: 'Upload 2 files' }).click();
+  await expect.poll(confirms).toBe(1);
+});
+
 test('U-2: progress and needs_linking', async ({ page }) => {
   await setup(page, {
     delayConfirm: true,

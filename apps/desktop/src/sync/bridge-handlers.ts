@@ -157,11 +157,11 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       const { root, vaultId, confirmNotSynced } = args as { root: string; vaultId: string; confirmNotSynced?: boolean };
       const previewId = randomBytes(16).toString("base64url");
       const bindingId = randomBytes(16).toString("base64url");
-      const { summary, files, execute } = await hostOrThrow().previewLinkFolder({ root, vaultId, bindingId, ...(confirmNotSynced !== undefined ? { confirmNotSynced } : {}) });
+      const { summary, files, sharing, execute } = await hostOrThrow().previewLinkFolder({ root, vaultId, bindingId, ...(confirmNotSynced !== undefined ? { confirmNotSynced } : {}) });
       const timer = setTimeout(() => previews.delete(previewId), 10 * 60 * 1000);
       timer.unref?.();
       previews.set(previewId, { execute, root, timer });
-      return { previewId, summary, files };
+      return { previewId, summary, files, ...(sharing ? { sharing } : {}) };
     },
     "sync.vault.confirmLink": async (args) => {
       const { previewId } = args as { previewId: string };

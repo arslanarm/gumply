@@ -6,6 +6,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 **New**
 - **Choose where a shared vault goes.** When you accept an invitation, Gumply suggests the place you chose last time. It also tells you if it can't write to the folder you pick, or if that folder is gone.
+- **A warning before your files go into someone else's vault.** When you link a folder that has files to a vault another person shares with you, Gumply says how many files will be uploaded and who shares the vault. Pressing Enter cancels.
 
 **Fixed**
 - **The review before a large sync no longer gets skipped when another device has just joined.** If many of your files were replaced or deleted at that moment, the changes could go out without asking. Gumply now asks on both devices.
