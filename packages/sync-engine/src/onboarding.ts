@@ -15,7 +15,7 @@ import {
   type AccountKeyPair,
 } from "@gumply/sync-crypto";
 import { EngineError, manifestPath, type Change, type CommitPlaintext, type Manifest, type ManifestEntry } from "./types.js";
-import { fetchRemoteManifest, linkPathKey, VaultSync, type LoopParams } from "./loop.js";
+import { fetchRemoteManifest, linkPathKey, markReader, VaultSync, type LoopParams } from "./loop.js";
 import { scanVault, type ScannedFile } from "./scan.js";
 import { ensureFolderId, readFolderId } from "./folder-id.js";
 import { writeVaultName } from "./vault-name.js";
@@ -141,11 +141,15 @@ export async function addBinding(syncDir: string, binding: Binding): Promise<voi
   await saveBindings(syncDir, [...bindings.filter((item) => item.localFolder !== binding.localFolder), binding]);
 }
 
-/** H2: persist the binding's last known role (survives a restart). */
+/**
+ * H2: persist the binding's last known role (survives a restart). When it stops
+ * being "read", the round is told first: what is local now was never sent.
+ */
 export async function setBindingRole(syncDir: string, bindingId: string, role: "owner" | "edit" | "read"): Promise<void> {
   const { bindings } = await loadBindings(syncDir);
   const binding = bindings.find((item) => item.bindingId === bindingId);
   if (!binding || binding.role === role) return;
+  if (binding.role === "read") await markReader(join(syncDir, bindingId));
   await saveBindings(syncDir, bindings.map((item) => item.bindingId === bindingId ? { ...item, role } : item));
 }
 
@@ -284,6 +288,8 @@ export interface LinkParams {
   author: CommitPlaintext["author"];
   now?: () => Date;
   confirmNotSynced?: boolean;
+  /** The person's role in the vault, kept on the binding: the first round may already find another one. */
+  role?: Binding["role"];
   /** Environment for OS sync-root detection (the desktop passes its environment). */
   env: Record<string, string | undefined>;
 }
@@ -355,6 +361,7 @@ async function executeLink(
     accountId: params.accountId,
     bindingId: params.bindingId,
     folderId: await folderIdFor(params.syncDir, params.root),
+    ...(params.role ? { role: params.role } : {}),
     pending: true,
   };
   await addBinding(params.syncDir, binding);

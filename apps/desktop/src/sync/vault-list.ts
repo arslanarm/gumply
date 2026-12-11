@@ -128,10 +128,14 @@ export async function listVaultFacts(deps: {
   return items.map((item) => ({ ...item, ...owners.get(item.vaultId) }));
 }
 
-/** Only a label: a member list that can't be read leaves the email out. */
+/** The vault owner's email. Only a label: null when the member list can't be read or has none. */
+export async function ownerEmailOf(remote: Remote, vaultId: string): Promise<string | null> {
+  const members = (await remote.listMembers?.(vaultId).catch(() => [])) ?? [];
+  return members.find((row) => row.role === "owner")?.email ?? null;
+}
+
 export async function vaultOwnerOf(remote: Remote, vaultId: string, role: string): Promise<{ own: boolean; ownerEmail?: string }> {
   if (role === "owner") return { own: true };
-  const members = (await remote.listMembers?.(vaultId).catch(() => [])) ?? [];
-  const email = members.find((row) => row.role === "owner")?.email;
+  const email = await ownerEmailOf(remote, vaultId);
   return { own: false, ...(email ? { ownerEmail: email } : {}) };
 }

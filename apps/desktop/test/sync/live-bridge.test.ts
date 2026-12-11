@@ -313,6 +313,79 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     }, 10000);
   }
 
+  // #fedvuk46: what the file held on leaving is noted after the last save, and before the page is
+  // released: a round may then bring in changes the room doesn't have.
+  for (const how of ["leaves", "ends", "quits", "room ended"] as const) {
+    it(`notes what the file holds when a page is left (${how})`, async () => {
+      const socket = new FakeSocket();
+      const order: string[] = [];
+      const bridge = createLiveBridge({
+        socket,
+        identity: { account: "a", device: "d", deviceName: "A" },
+        vaultId: "v",
+        frameKey: async () => ({ epoch: 1, key }),
+        outboxFor: () => createLiveOutbox({ dir, vaultId: "v", fileId: `left-${how}`, keyForEpoch: async () => key }),
+        emit: () => undefined,
+        onPageClose: () => order.push("release"),
+        onLeft: async ({ path, fileId, sessionId }) => {
+          order.push(`note:${path}:${fileId}:${sessionId}`);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          order.push("noted");
+        },
+        flush: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          order.push("flush");
+        },
+        commit: async () => { order.push("commit"); return { seq: 5 }; },
+        onReleased: () => { order.push("round"); },
+      });
+      await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+      const note = ["note:Note.md:f:s1", "noted"];
+      if (how === "leaves") {
+        bridge.close("Note.md");
+        await vi.waitFor(() => expect(order).toContain("round"));
+        expect(order).toEqual(["flush", ...note, "release", "round"]);
+      } else if (how === "ends") {
+        bridge.update("Note.md", b64(Y.encodeStateAsUpdate(new Y.Doc())));
+        bridge.close("Note.md");
+        await vi.waitFor(() => expect(socket.sent).toContain(LIVE_END));
+        expect(order).toEqual(["flush", ...note, "release", "commit"]);
+      } else if (how === "quits") {
+        await bridge.closeAll();
+        // Asked while the page is still held, and done before the app goes on quitting.
+        expect(order).toEqual([note[0], "release", "noted"]);
+      } else {
+        socket.deliver(encodeLiveMessage(LIVE_ENDED, { vault: "v", fileId: "f", sessionId: "s1", seq: 5 }));
+        await vi.waitFor(() => expect(order).toContain("round"));
+        expect(order).toEqual(["flush", "release", "round"]);
+      }
+    }, 10000);
+  }
+
+  it("opening a page again waits for the note before the file is compared", async () => {
+    const socket = new FakeSocket();
+    const order: string[] = [];
+    let noted = (): void => undefined;
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "A" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: () => createLiveOutbox({ dir, vaultId: "v", fileId: "left-again", keyForEpoch: async () => key }),
+      emit: () => undefined,
+      onLeft: () => new Promise((resolve) => { noted = () => { order.push("noted"); resolve(); }; }),
+      mapBeforeReset: async () => { order.push("compare"); return "mapped" as const; },
+    });
+    await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+    bridge.close("Note.md");
+    const again = bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+    await vi.waitFor(() => expect(socket.sent.filter((type) => type === LIVE_JOIN)).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    noted();
+    await again;
+    expect(order).toEqual(["compare", "noted", "compare"]);
+  }, 10000);
+
   it("a window that never answers doesn't keep the page out of sync", async () => {
     const socket = new FakeSocket();
     const order: string[] = [];

@@ -448,3 +448,69 @@ test('U-E2E-2: setup, share by email, same words, accept into a new vault, edit 
   await expect(b.window.getByTestId('sync-status')).toContainText('Sync off', { timeout: 30_000 });
   await expect(b.window.getByTestId('vault-settings')).toHaveCount(0);
 });
+
+test('a reader who becomes an editor is asked before their files are uploaded (#v6nns3e8)', async () => {
+  test.setTimeout(600_000);
+  const command = (window: Page, name: string, args: unknown = {}): Promise<unknown> =>
+    window.evaluate(async ([name, args]) => {
+      const bridge = (window as unknown as { gumplySync: { command(name: string, args: unknown): Promise<{ ok: boolean; result?: unknown; error?: string }> } }).gumplySync;
+      const answer = await bridge.command(name as string, args);
+      if (!answer.ok) throw new Error(answer.error);
+      return answer.result;
+    }, [name, args] as const);
+
+  const a = await launch('a');
+  await signIn(a.app, ADA);
+  await openSync(a.window);
+  await setupFirstDevice(a.window);
+  await resetVault(a.window);
+  rmSync(join(a.vault, '.gumply'), { recursive: true, force: true });
+  await turnOn(a.window);
+  await createPage(a.window, 'From A');
+  const b = await launch('b');
+  await signIn(b.app, BOB);
+  await openSync(b.window);
+  await setupFirstDevice(b.window);
+
+  // The invitation's own screens are covered above.
+  const vaultId = ((await command(a.window, 'sync.state')) as { vaultId: string }).vaultId;
+  const { code } = (await command(a.window, 'sync.share.lookup', { email: BOB_EMAIL })) as { code: { qr: string } };
+  await command(a.window, 'sync.share.invite', { vaultId, accountId: BOB, role: 'read', codeConfirmed: true, qr: code.qr });
+  const [invite] = (await command(b.window, 'sync.invites.list')) as Array<{ id: string; code: { qr: string } }>;
+  const { folder } = (await command(b.window, 'sync.shared.folder', { inviteId: invite!.id })) as { folder: string };
+  // Accepting reloads the window on the new vault, so its answer may never arrive.
+  await command(b.window, 'sync.invites.accept', { inviteId: invite!.id, codeConfirmed: true, qr: invite!.code.qr }).catch(() => undefined);
+  await expect.poll(() => existsSync(join(folder, 'From A.md')), { timeout: 60_000 }).toBe(true);
+  await expect(b.window.getByTestId('settings-button')).toBeVisible({ timeout: 30_000 });
+
+  writeFileSync(join(folder, 'My diary.md'), 'nobody else may read this\n');
+  const stateOfB = async () => (await command(b.window, 'sync.state').catch(() => null)) as { role?: string; notSynced?: string[] } | null;
+  await expect.poll(async () => (await stateOfB())?.notSynced ?? [], { timeout: 60_000 }).toContain('My diary.md');
+  const commits = server!.commits(vaultId).length;
+
+  await command(a.window, 'sync.members.setRole', { vaultId, accountId: BOB, role: 'edit' });
+  // Any change starts B's next round; a poll would too.
+  writeFileSync(join(folder, 'My diary.md'), 'nobody else may read this yet\n');
+  const prompt = b.window.getByTestId('sync-held-back');
+  await expect(prompt).toBeVisible({ timeout: 90_000 });
+  await expect(prompt).toContainText(`uploaded to a vault shared by ${ADA_EMAIL}. Everyone in that vault will see`);
+  await expect(b.window.getByTestId('sync-held-back-files')).toContainText('My diary.md');
+  expect(server!.commits(vaultId)).toHaveLength(commits);
+
+  // Enter keeps them here.
+  await expect(b.window.getByTestId('sync-held-back-keep')).toBeFocused();
+  await b.window.keyboard.press('Enter');
+  await expect(prompt).toHaveCount(0);
+
+  // A page made after that syncs without a question.
+  await createPage(b.window, 'For everyone');
+  await expect.poll(() => titles(a.window), { timeout: 120_000 }).toContain('For everyone');
+  await expect(prompt).toHaveCount(0);
+  expect(await titles(a.window)).not.toContain('My diary');
+
+  // They can still change their mind in Vault settings.
+  await openVault(b.window);
+  await b.window.getByTestId('sync-kept-here-review').click();
+  await b.window.getByTestId('sync-held-back-upload').click();
+  await expect.poll(() => titles(a.window), { timeout: 120_000 }).toContain('My diary');
+});

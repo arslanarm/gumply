@@ -1,6 +1,6 @@
 /** The open vault's sync state, for Vault settings (and the browser's Sync dialog). */
 import { useEffect, useState } from "react";
-import { syncBridge, syncCommand, type SyncState, type SyncVaultState } from "./sync-bridge.js";
+import { syncBridge, syncCommand, type HeldBack, type SyncState, type SyncVaultState } from "./sync-bridge.js";
 import { FOLDER_REPLACED, SHARED_NOT_CONNECTED } from "./sync-status-flow.js";
 
 export interface OpenVault {
@@ -8,6 +8,8 @@ export interface OpenVault {
   /** The synced vault this folder is linked to; none while it is only on this computer. */
   boundVaultId: string | undefined;
   noAccess: boolean;
+  /** #v6nns3e8: what stays only here from the time this person could only read the vault. */
+  heldBack: HeldBack | null;
   /** #tcue7arx: the open vault is a newly accepted shared one that isn't linked yet. */
   openingShared: boolean;
   /** The open folder was made for a shared vault, but is no longer the one that was recorded. */
@@ -23,6 +25,8 @@ export interface OpenVault {
 
 export function useOpenVault(state: SyncState): OpenVault {
   const [vault, setVault] = useState<SyncVaultState | null>(null);
+  // Kept when an event between two rounds says nothing about it.
+  const [heldBack, setHeldBack] = useState<HeldBack | null>(null);
   const [focusVaultId, setFocusVaultId] = useState<string | null>(null);
   const [openingShared, setOpeningShared] = useState(false);
   const [notConnected, setNotConnected] = useState(false);
@@ -31,10 +35,11 @@ export function useOpenVault(state: SyncState): OpenVault {
   useEffect(() => {
     // The current binding may already be removed/read-only before the dialog
     // opens; sync.state carries it, then live vault events keep it fresh.
-    void syncCommand<{ vaultId?: unknown; state?: unknown; role?: unknown; error?: unknown; notSynced?: unknown; openingShared?: unknown; sharedNotConnected?: unknown }>("sync.state").then((current) => {
+    void syncCommand<{ vaultId?: unknown; state?: unknown; role?: unknown; error?: unknown; notSynced?: unknown; heldBack?: HeldBack; openingShared?: unknown; sharedNotConnected?: unknown }>("sync.state").then((current) => {
       setOpeningShared(current?.openingShared === true);
       setNotConnected(current?.sharedNotConnected === true);
       if (!current || typeof current.vaultId !== "string" || typeof current.state !== "string") return;
+      setHeldBack(current.heldBack ?? null);
       setVault({
         kind: "vault",
         vaultId: current.vaultId,
@@ -63,6 +68,7 @@ export function useOpenVault(state: SyncState): OpenVault {
         }
         setVault(event);
         if (event.state === "idle") {
+          setHeldBack(event.heldBack ?? null);
           setOpeningShared(false);
           setNotConnected(false);
           // Linked again: back from the preview to the linked view.
@@ -87,6 +93,7 @@ export function useOpenVault(state: SyncState): OpenVault {
     vault,
     boundVaultId: vault?.state === "off" ? undefined : vault?.vaultId ?? state.vaultId,
     noAccess: vault?.state === "removed" || vault?.state === "left",
+    heldBack: vault && vault.state !== "off" && vault.role !== "read" ? heldBack : null,
     openingShared,
     notConnected,
     focusVaultId,

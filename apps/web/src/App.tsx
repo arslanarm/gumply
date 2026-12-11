@@ -132,6 +132,7 @@ import { DeviceLinkDialog } from "./components/DeviceLinkDialog.js";
 import { isLinkState, openLinkRequest, type LinkState } from "./lib/link-request.js";
 import { BrowserAccountDialog } from "./components/BrowserAccountDialog.js";
 import { SyncBrake } from "./components/SyncBrake.js";
+import { SyncHeldBack } from "./components/SyncHeldBack.js";
 import { SyncAccountButton } from "./components/SyncAccountButton.js";
 import { SyncStatus } from "./components/SyncStatus.js";
 import { VaultSettings } from "./components/VaultSettings.js";
@@ -3966,6 +3967,7 @@ export function App() {
       {deviceLinkMode ? <DeviceLinkDialog mode={deviceLinkMode} request={openLinkRequest(linkRequest, Date.now())} onClose={() => setDeviceLinkMode(null)} /> : null}
       {accountOpen && workerTransportEnabled() ? <BrowserAccountDialog open={accountOpen} onClose={() => setAccountOpen(false)} /> : null}
       <SyncBrake name={syncVaultName} />
+      <SyncHeldBack />
       <SyncToasts onInvites={setSyncInvites} />
 
       {shortcutsOpen ? <ShortcutsDialog onClose={() => setShortcutsOpen(false)} /> : null}

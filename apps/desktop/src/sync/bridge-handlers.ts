@@ -72,8 +72,6 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       if (!(deps.liveEnabled?.() ?? false)) throw Object.assign(new Error("not_live"), { code: "not_live" });
       const live = liveOrThrow();
       const path = String((args as { path: string }).path);
-      const fileId = (await deps.liveFileId?.(path)) ?? null;
-      if (!fileId) throw Object.assign(new Error("not_live"), { code: "not_live" });
       // Fail closed: an unknown, missing or erroring role is treated as read-only (never seeds).
       let readOnly = true;
       if (deps.liveReadOnly) {
@@ -83,6 +81,9 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
           readOnly = true;
         }
       }
+      // After the role: a page held back from a reader's time is refused only once they may edit.
+      const fileId = (await deps.liveFileId?.(path)) ?? null;
+      if (!fileId) throw Object.assign(new Error("not_live"), { code: "not_live" });
       return live.open({ path, fileId, readOnly });
     },
     "sync.live.update": (args) => {
@@ -225,7 +226,7 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       if (!noAccess && ((binding ?? fallback)?.folderReplaced || current?.error === FOLDER_REPLACED)) {
         return { ...state, vaultId, state: "error", error: FOLDER_REPLACED };
       }
-      const vaultName = root ? await readLocalVaultName(root) : null;
+      const vaultName = root && !(binding ?? fallback)?.folderReplaced ? await readLocalVaultName(root) : null;
       return {
         ...state,
         vaultId,
@@ -233,6 +234,7 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
         ...(current?.state ? { state: current.state } : fallback ? { state: "offline" } : {}),
         ...(current?.role ?? fallback?.role ? { role: current?.role ?? fallback!.role } : {}),
         ...(current?.notSynced ? { notSynced: current.notSynced } : {}),
+        ...(current?.heldBack ? { heldBack: current.heldBack } : {}),
       };
     },
     "sync.retry": async () => {
@@ -309,6 +311,7 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
     "sync.brake.stop": () => withBinding((host, binding) => host.stop(binding)),
     "sync.resume": () => withBinding((host, binding) => host.resume(binding)),
     "sync.vault.rename": (args) => withBinding((host, binding) => host.renameVault(binding, (args as { name: string }).name)),
+    "sync.heldBack.answer": (args) => withBinding((host, binding) => host.answerHeldBack(binding, args as { upload: boolean; files: string[] })),
     "sync.vault.turnOff": () => withBinding((host, binding) => host.turnOff(binding)),
   };
 
