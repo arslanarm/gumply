@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { deriveFrameKey, encodeLivePayload, encryptLiveFrame, generateVaultKeyBytes, LIVE_KIND_Y_UPDATE } from "@gumply/sync-crypto";
 import type { DeviceSocket } from "../../src/sync/device-socket.js";
@@ -285,6 +285,58 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     expect(order[order.length - 1]).toBe("close");
     expect(events).toContainEqual({ kind: "live", path: "Note.md", sessionId: "s1", event: "closed" });
   });
+
+  // #aa4fgpva: rounds put off the changes to a held page, so leaving it starts one.
+  for (const how of ["the room ends", "the page closes"] as const) {
+    it(`when ${how}, the page is saved, released, then synced`, async () => {
+      const socket = new FakeSocket();
+      const order: string[] = [];
+      let flushed = (): void => undefined;
+      const bridge = createLiveBridge({
+        socket,
+        identity: { account: "a", device: "d", deviceName: "A" },
+        vaultId: "v",
+        frameKey: async () => ({ epoch: 1, key }),
+        outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+        emit: () => undefined,
+        onPageClose: (path) => order.push(`release:${path}`),
+        flush: () => { order.push("flush"); return new Promise((resolve) => { flushed = resolve; }); },
+        commit: async () => { order.push("commit"); return { seq: 5 }; },
+        onReleased: () => { order.push("round"); },
+      });
+      await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+      if (how === "the room ends") socket.deliver(encodeLiveMessage(LIVE_ENDED, { vault: "v", fileId: "f", sessionId: "s1", seq: 5 }));
+      else bridge.close("Note.md"); // nothing typed here, so this device makes no end commit
+      await vi.waitFor(() => expect(order).toEqual(["flush"]));
+      flushed();
+      await vi.waitFor(() => expect(order).toEqual(["flush", "release:Note.md", "round"]));
+    }, 10000);
+  }
+
+  it("a page opened again before its last save landed stays held", async () => {
+    const socket = new FakeSocket();
+    const order: string[] = [];
+    let flushed = (): void => undefined;
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "A" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: () => undefined,
+      onPageOpen: () => order.push("hold"),
+      onPageClose: () => order.push("release"),
+      flush: () => new Promise((resolve) => { flushed = resolve; }),
+      onReleased: () => { order.push("round"); },
+    });
+    await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+    bridge.close("Note.md");
+    await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+    flushed();
+    await vi.waitFor(() => expect(order).toContain("round"));
+    expect(order).toEqual(["hold", "hold", "round"]);
+  }, 10000);
+
   // #8f59xcxa: when this device is done with a session, main learns which other devices took
   // part, by the names their decrypted frames carried, and saves a "Live with" History version.
   const peerUpdate = async (frameKey: CryptoKey, counter: number, name: string, sender = { account: "acct-b", device: "dev-b" }) => {

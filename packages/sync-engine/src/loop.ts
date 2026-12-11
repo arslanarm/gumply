@@ -19,15 +19,15 @@ import {
   openBlob,
 } from "@gumply/sync-crypto";
 import { EngineError, type Change, type CommitIntent, type CommitPlaintext, type FileKind, type Manifest, type ManifestEntry, type StoredHead } from "./types.js";
-import { decide, isTrashPath, type BaseVersion, type LocalVersion } from "./decide.js";
+import { decide, isTrashPath, samePath, type BaseVersion, type LocalVersion } from "./decide.js";
 import { applyDecision, type ApplyResult, type SyncNote, type SyncVaultPort } from "./apply.js";
 import { createVaultStoreSyncPort, type EngineVaultStore } from "./vault-port.js";
 import { platform } from "./platform.js";
-import { assessRound, pendingState, resume, stopRound, type BrakeRound, type BrakeState, type OutgoingChange, type PendingBrakeRound } from "./brake.js";
+import { assessRound, pendingState, resume, stopRound, type BrakeRound, type BrakeState, type IncomingCommit, type OutgoingChange, type PendingBrakeRound } from "./brake.js";
 import { mergeByKind } from "./merge-by-kind.js";
 import { decodeSnapshot, foldCommits, manifestFromSnapshot, snapshotOf } from "./manifest.js";
 import { verifyCommit, verifyHead, verifySnapshot } from "./log.js";
-import { BaseCache, emptyIndex, loadIndex, removeRow, saveIndex, setHead, upsertRow, type IndexRow, type LocalIndexData } from "./local-index.js";
+import { BaseCache, emptyIndex, loadIndex, removeRow, saveIndex, setDeferred, setHead, upsertRow, type DeferredChange, type IndexRow, type LocalIndexData } from "./local-index.js";
 import { uploadRound, maybeWriteSnapshot, STREAM_BLOB_BYTES } from "./outgoing.js";
 import { resolveNameClashes } from "./names.js";
 import { conflictCopyName } from "./conflict-copy.js";
@@ -516,7 +516,11 @@ async function pull(params: LoopParams, index: LocalIndexData, state: SyncState)
   }
 }
 
-/** The base manifest is the index's rows (B for every file). */
+/**
+ * The server's manifest at the stored head: the index's rows, with the changes
+ * a live session made this device put off laid over them. Without those, a put-off
+ * change would be forgotten and the page's next upload would replace it.
+ */
 function manifestBase(index: LocalIndexData): Manifest {
   const files = new Map<string, ManifestEntry>();
   for (const row of index.rows) {
@@ -530,6 +534,10 @@ function manifestBase(index: LocalIndexData): Manifest {
       blobId: row.blobId,
       epoch: row.epoch,
     });
+  }
+  for (const { fileId, entry } of index.deferred ?? []) {
+    if (entry) files.set(fileId, { ...entry });
+    else files.delete(fileId);
   }
   return { files, folders: new Set(index.folders ?? []) };
 }
@@ -646,6 +654,9 @@ export class VaultSync {
         }
       }
     }
+    // Read before the scan too: a page released while this round runs may have been
+    // scanned before its session's last save, so it waits for the next round.
+    const excludedPaths = new Set(params.excludePaths?.() ?? []);
     const cache = new Map<string, ScanCacheEntry>();
     for (const row of index.rows) {
       if (row.scanHash !== undefined && row.scanMtimeMs !== undefined && row.scanCtimeMs !== undefined && row.scanIno !== undefined && row.scanSize !== undefined && row.scanAt !== undefined) {
@@ -714,6 +725,11 @@ export class VaultSync {
     const decisions = new Map<string, ReturnType<typeof decide>>();
     const deviceById = new Map<string, string>();
     const accountById = new Map<string, string>();
+    const putOff = new Map((index.deferred ?? []).map((item) => [item.fileId, item]));
+    for (const item of putOff.values()) {
+      if (item.device !== undefined) deviceById.set(item.fileId, item.device);
+      if (item.account !== undefined) accountById.set(item.fileId, item.account);
+    }
     for (const commit of pulled.commits) for (const change of commit.changes) {
       if (!("fileId" in change)) continue;
       deviceById.set(change.fileId, commit.author.deviceName);
@@ -745,10 +761,11 @@ export class VaultSync {
       const remote = manifest.files.get(id);
       const base: BaseVersion | null = row && row.base !== null ? { hash: row.base, path: row.path } : null;
       const localVersion: LocalVersion | null = local ? { hash: local.file.hash, path: local.file.path, kind: local.file.kind } : null;
-      const decided = decide({ fileId: id, base, local: localVersion, remote: remote ?? null, longAbsent: pulled.longAbsent });
+      const longAbsent = pulled.longAbsent || putOff.get(id)?.longAbsent === true;
+      const decided = decide({ fileId: id, base, local: localVersion, remote: remote ?? null, longAbsent });
       // §7.2: a long-absent device that cannot prove B is an ancestor of R
       // always makes a conflict copy when L differs from B.
-      if (pulled.longAbsent && row && row.base !== null && local && remote && local.file.hash !== row.base && local.file.hash !== remote.hash) {
+      if (longAbsent && row && row.base !== null && local && remote && local.file.hash !== row.base && local.file.hash !== remote.hash) {
         decisions.set(id, [{ action: "conflict-copy", remote }]);
       } else if (params.role === "read" && row && row.base !== null && local && remote && local.file.hash !== row.base && remote.hash !== row.base) {
         // H2: a read member never overwrites; a remote change to a locally
@@ -759,6 +776,27 @@ export class VaultSync {
       }
     }
 
+    // L-W1-6: the live page is written by the session's autosave and committed at its end;
+    // a round must neither upload nor overwrite it while a session holds it. A file that
+    // the server puts at a held page's path waits too: writing it would replace the page.
+    const held = new Set<string>();
+    const holdLivePages = (): void => {
+      for (const path of params.excludePaths?.() ?? []) excludedPaths.add(path);
+      if (excludedPaths.size === 0) return;
+      const heldPaths = new Set<string>();
+      for (const id of decisions.keys()) {
+        const path = localById.get(id)?.file.path ?? rowById.get(id)?.path;
+        if (!path || !excludedPaths.has(path)) continue;
+        held.add(id);
+        heldPaths.add(fold(path));
+      }
+      for (const id of decisions.keys()) {
+        const target = manifest.files.get(id)?.path;
+        if (target && heldPaths.has(fold(target))) held.add(id);
+      }
+    };
+    holdLivePages();
+
     // §8: this device's side of the round. What other devices sent never changes it.
     const firstUpload = index.rows.length === 0 && pulled.head === null && pulled.commits.length === 0;
     // A device pulls its own `initial` commit only when its first upload or link
@@ -768,6 +806,7 @@ export class VaultSync {
     {
       const brakeOutgoing: OutgoingChange[] = [];
       for (const [id, actions] of decisions) {
+        if (held.has(id)) continue;
         const local = localById.get(id)?.file;
         for (const action of actions) {
           if (action.action === "upload") {
@@ -791,13 +830,15 @@ export class VaultSync {
       }
       const brakeRound: BrakeRound = {
         intent: firstUpload ? "initial" : "edit",
-        commits: pulled.commits.map((commit) => ({
+        // A held page's change counts in the round that handles it, not in this one.
+        commits: [...releasedCommits(putOff, held, pulled.commits, manifest, rowById, (item) => formatDevice(item.account ?? params.author.account, item.device ?? "remote")), ...pulled.commits.map((commit) => ({
           intent: commit.intent.kind,
           author: { deviceName: formatDevice(commit.author.account, commit.author.deviceName) },
           changes: commit.changes
+            .filter((change) => !("fileId" in change) || !held.has(change.fileId))
             .filter((change) => !isOwnLinkUpload(params, commit.author, change))
             .map((change) => ({ ...change, device: formatDevice(commit.author.account, commit.author.deviceName) })),
-        })),
+        }))],
         localFileIds: [...localById.keys()],
         outgoing: brakeOutgoing,
         syncedFiles: Math.max(manifest.files.size, scanned.length),
@@ -862,6 +903,7 @@ export class VaultSync {
     // §8: nothing of a tripped round is applied, so the local renames happen
     // only now, after the brake check and before any write.
     for (const move of clashMoves) {
+      if (held.has(move.localId)) continue;
       await port.move(move.localEntry.file.path, move.copyPath, "rename");
       localById.set(move.localId, { ...move.localEntry, file: { ...move.localEntry.file, path: move.copyPath } });
     }
@@ -906,16 +948,12 @@ export class VaultSync {
 
     const remoteBytesFor = (entry: ManifestEntry) => readBlob(params.remote, params.vaultId, entry, params.keysByEpoch);
 
-    const excludedPaths = params.excludePaths?.() ?? new Set<string>();
+    // A session may have started since the brake.
+    holdLivePages();
     for (const [id, actions] of decisions) {
+      if (held.has(id)) continue;
       const row = rowById.get(id);
       const local = localById.get(id);
-      // L-W1-6: the live page is written by the session's autosave and committed at its end;
-      // a round must neither upload nor overwrite it while a session holds it.
-      if (excludedPaths.size > 0) {
-        const path = local?.file.path ?? row?.path;
-        if (path && excludedPaths.has(path)) continue;
-      }
       let localBytes = local?.file.bytes;
       const bytesNow = async (): Promise<Uint8Array | undefined> => {
         if (!local) return undefined;
@@ -928,7 +966,11 @@ export class VaultSync {
         !!remote && remote.kind === "file" && remote.size > STREAM_BLOB_BYTES && !!params.remote.getBlobStream;
       const needsLocalBytes = actions.some((action) => ["merge", "conflict-copy", "remote-wins-keep-local"].includes(action.action));
       // Item 3: a large attachment's conflict-copy never reads the local bytes whole.
-      if (needsLocalBytes && local && !largeFile && !(await bytesNow())) continue;
+      if (needsLocalBytes && local && !largeFile && !(await bytesNow())) {
+        // The file changed or went away after the scan: the next round decides again.
+        held.add(id);
+        continue;
+      }
       for (const action of actions) {
         let mergedBytes: Uint8Array | undefined;
         // A large attachment is never merged (both versions are kept), so any
@@ -1012,7 +1054,7 @@ export class VaultSync {
             path: remote.path,
             localPath: nextLocalPath,
             kind: remote.kind,
-            base: mergedBytes ? row?.base ?? remote.hash : remote.hash,
+            base: mergedBytes && sha(mergedBytes) !== remote.hash ? row?.base ?? remote.hash : remote.hash,
             blobId: remote.blobId,
             epoch: remote.epoch,
             phantom:
@@ -1029,7 +1071,8 @@ export class VaultSync {
       for (const action of actions) {
         const localFile = local?.file;
         const merged = mergedById.get(id);
-        if (merged && localFile && remote) {
+        // A merge that gives the server's own bytes has nothing to send.
+        if (merged && localFile && remote && sha(merged) !== remote.hash) {
           const file: ScannedFile = { path: localFile.path, kind: remote.kind, hash: sha(merged), size: merged.length, mtimeMs: localFile.mtimeMs, ctimeMs: localFile.ctimeMs, ino: localFile.ino, scanAt: localFile.scanAt, bytes: merged };
           outgoing.push({ change: await putChange(params, file, id, remote.hash), bytes: merged, base: remote.hash, row, file, byGumply: true });
         }
@@ -1065,6 +1108,7 @@ export class VaultSync {
 
     // upload-delete / upload-remove local decisions.
     for (const [id, actions] of decisions) {
+      if (held.has(id)) continue;
       for (const action of actions) {
         if (action.action === "upload-remove") {
           const row = rowById.get(id);
@@ -1158,6 +1202,25 @@ export class VaultSync {
         current = current.includes("/") ? current.slice(0, current.lastIndexOf("/")) : "";
       }
     }
+
+    // The head is past these changes, so the index keeps what the server has for them.
+    const deferred: DeferredChange[] = [];
+    for (const id of held) {
+      const entry = manifest.files.get(id) ?? null;
+      const row = rowById.get(id);
+      const known = row && row.base !== null ? row : null;
+      if (entry ? known && known.base === entry.hash && samePath(known.path, entry.path) : !known) continue;
+      const device = deviceById.get(id);
+      const account = accountById.get(id);
+      deferred.push({
+        fileId: id,
+        entry,
+        ...(device !== undefined ? { device } : {}),
+        ...(account !== undefined ? { account } : {}),
+        ...(pulled.longAbsent || putOff.get(id)?.longAbsent ? { longAbsent: true } : {}),
+      });
+    }
+    index = setDeferred(index, deferred);
 
     index = withScan(index, scanned);
     await saveIndex(indexFile(params.bindingDir), index);
@@ -1294,6 +1357,36 @@ export class VaultSync {
     if (!result.stopped) await clearBindingPending(params);
     return { applied, notes, conflictCopies, backups, tooLarge: [...new Set([...scan.tooLarge, ...result.tooLarge])], uploaded: result.commits, seq: result.seq, longAbsent: pulled.longAbsent, paused: false, drained: false, changed: result.changed, ...(readOnly ? { notSynced } : {}), ...(result.stopped ? { stopped: true } : {}) };
   }
+}
+
+/**
+ * §8: changes put off by a live session count in the round that handles them. Their commits
+ * were read earlier, so each is counted here as the one change it amounts to now.
+ */
+function releasedCommits(
+  putOff: ReadonlyMap<string, DeferredChange>,
+  held: ReadonlySet<string>,
+  commits: readonly CommitPlaintext[],
+  manifest: Manifest,
+  rowById: ReadonlyMap<string, IndexRow>,
+  deviceOf: (item: DeferredChange) => string,
+): IncomingCommit[] {
+  const again = new Set(commits.flatMap((commit) => commit.changes.flatMap((change) => ("fileId" in change ? [change.fileId] : []))));
+  const result: IncomingCommit[] = [];
+  for (const item of putOff.values()) {
+    const fileId = item.fileId;
+    // A newer commit for the same file is counted on its own.
+    if (held.has(fileId) || again.has(fileId)) continue;
+    const entry = manifest.files.get(fileId);
+    const row = rowById.get(fileId);
+    const change: Change = !entry
+      ? { op: "remove", fileId }
+      : row && !samePath(row.path, entry.path)
+        ? { op: "move", fileId, path: entry.path }
+        : { op: "put", ...entry, base: row?.base ?? null };
+    result.push({ intent: "edit", author: { deviceName: deviceOf(item) }, changes: [change] });
+  }
+  return result;
 }
 
 function withScan(index: LocalIndexData, files: readonly ScannedFile[]): LocalIndexData {
