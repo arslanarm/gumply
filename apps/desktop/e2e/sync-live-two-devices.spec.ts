@@ -305,10 +305,12 @@ test("L-E2E: two desktop instances edit one live page at once", async () => {
   await a.window.evaluate(async (id) => {
     await fetch(`/api/pages/${encodeURIComponent(id)}`, {
       method: "PUT", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ content: "Alpha paragraph.\n\nMiddle paragraph stays.\n\nGamma paragraph.\n" }),
+      body: JSON.stringify({ content: "Alpha paragraph.\n\nMiddle paragraph stays.\n\nGamma paragraph.\n\nAn untouched block.\n" }),
     });
   }, liveId);
   await a.window.waitForTimeout(1500);
+  const before = noteByPrefix(a.vault, "Live page 0");
+  expect(before).not.toBeNull();
 
   const b = await openSecondDevice(a, "b", "");
   // Wait for the page to exist in both local vaults before opening it live.
@@ -353,9 +355,16 @@ test("L-E2E: two desktop instances edit one live page at once", async () => {
     }, { timeout: 60_000 }).toBe(true);
   }
 
-  // A's undo reverts only A's text; B's survives.
+  // A's undo reverts only A's text; B's survives. Undo until A's first paragraph is the
+  // original again (remote edits are not tracked, so extra undos cannot touch B's text).
   await editorA.getByText("Edit-A", { exact: false }).click();
-  await a.window.keyboard.press("Control+z");
+  const alphaLine = async () => (await editorA.innerText()).split("\n")[0]!;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    if ((await alphaLine()) === "Alpha paragraph.") break;
+    await a.window.keyboard.press("Control+z");
+    await a.window.waitForTimeout(150);
+  }
+  await expect.poll(alphaLine, { timeout: 30_000 }).toBe("Alpha paragraph.");
   await expect.poll(async () => (await editorA.innerText()).includes("Edit-B"), { timeout: 30_000 }).toBe(true);
   expect(await editorA.innerText()).not.toContain("Edit-A");
   expect(await editorB.innerText()).toContain("Edit-B");
@@ -363,16 +372,35 @@ test("L-E2E: two desktop instances edit one live page at once", async () => {
   // Leave the page on both; the last editor's close commits the session.
   await openPage(a.window, "Live page 1");
   await openPage(b.window, "Live page 1");
-  await a.window.waitForTimeout(3000);
 
-  const fileA = noteByPrefix(a.vault, "Live page 0");
-  const fileB = noteByPrefix(b.vault, "Live page 0");
-  expect(fileA).not.toBeNull();
+  // Exact bytes: the pre-session body with only " Edit-B" inserted (A's edit was undone);
+  // the frontmatter keeps everything except the `updated` timestamp.
+  const bodyOf = (text: string): string => {
+    const close = text.indexOf("\n---\n", 4);
+    return close < 0 ? text : text.slice(close + 5);
+  };
+  const frontmatterOf = (text: string): string => {
+    const close = text.indexOf("\n---\n", 4);
+    const head = close < 0 ? "" : text.slice(0, close);
+    return head.split("\n").filter((line) => !line.startsWith("updated:")).join("\n");
+  };
+  const expectedBody = bodyOf(before!).replace("Gamma paragraph.", "Gamma paragraph. Edit-B");
+  await expect.poll(() => {
+    const after = noteByPrefix(a.vault, "Live page 0");
+    return after !== null && bodyOf(after) === expectedBody;
+  }, { timeout: 120_000 }).toBe(true);
+  await expect.poll(() => {
+    const after = noteByPrefix(b.vault, "Live page 0");
+    return after !== null && bodyOf(after) === expectedBody;
+  }, { timeout: 120_000 }).toBe(true);
+
+  await expect.poll(() => noteByPrefix(a.vault, "Live page 0") === noteByPrefix(b.vault, "Live page 0"), {
+    timeout: 120_000,
+  }).toBe(true);
+  const fileA = noteByPrefix(a.vault, "Live page 0")!;
+  const fileB = noteByPrefix(b.vault, "Live page 0")!;
+  expect(bodyOf(fileA)).toBe(expectedBody);
+  expect(bodyOf(fileB)).toBe(expectedBody);
   expect(fileA).toBe(fileB);
-  expect(fileA).toContain("Edit-B");
-  expect(fileA).toContain("Middle paragraph stays.");
-  expect(fileA).toContain("Gamma paragraph.");
-  // Untouched frontmatter and blocks stay intact.
-  expect(fileA).toContain("title: Live page 0");
-  expect(fileA).toContain("Middle paragraph stays.");
+  expect(frontmatterOf(fileA)).toBe(frontmatterOf(before!));
 });
