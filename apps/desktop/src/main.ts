@@ -1150,6 +1150,11 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
   const ownChanges = new Set<string>();
   /** The last round before a join went through, so the file isn't older than the room's start. */
   let syncedBeforeJoin = false;
+  /** A live page's copy is a new file: sync it now, so other devices have it before they decide. */
+  const syncCopy = (copyPath: string | null | void): string | null | void => {
+    if (typeof copyPath === "string") void host.run(binding).catch(() => undefined);
+    return copyPath;
+  };
   /** The index with this page marked as differing, so the shared snapshot path keeps its bytes. */
   const loadIndexDiffering = async (file: string, path: string, fileId: string) => {
     const index = await loadIndex(file).catch(() => null);
@@ -1289,10 +1294,9 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
           `window.__gumplyLiveMap?.(${JSON.stringify({ mode: "copied", pageId: path, version: copiedVersion, text: copied.text })})`,
         ).catch(() => undefined);
       }
-      return copyPath;
+      return syncCopy(copyPath);
     },
-    onBeforeBind: async ({ path, fileId }) =>
-      snapshotDifferingJoiner({
+    onBeforeBind: async ({ path, fileId }) => syncCopy(await snapshotDifferingJoiner({
         bindingDir: join(app.getPath("userData"), "sync", binding.bindingId),
         root: binding.localFolder,
         path,
@@ -1318,7 +1322,7 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
           store.syncWrite({ path, bytes, kind: "page", history: "sync-before", client: material.deviceName }),
         writeCopy: (copyPath, bytes) => store.syncWriteConflictCopy(copyPath, bytes),
         log: (code) => logLine(code),
-      }),
+      })),
   });
 }
 
