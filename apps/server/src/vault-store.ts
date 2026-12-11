@@ -2974,15 +2974,6 @@ export class VaultStore {
     return { values, changed: [...changed], renames };
   }
 
-  /**
-   * A frontmatter-only merge wrote this page but must not move its version: the open editor's
-   * in-flight save still carries the previous `expectedUpdated`. A real body edit is not adopted.
-   */
-  adoptFrontmatterKeepingVersion(id: PageId, updated: string): void {
-    const record = this.require(this.resolveId(id));
-    record.updated = updated;
-  }
-
   /** The page id whose file is `relativePath` (vault-relative), if any. */
   idAtFile(relativePath: string): PageId | null {
     const target = relativePath.replace(/\\/g, "/");

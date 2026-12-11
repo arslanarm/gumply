@@ -470,9 +470,10 @@ test("L-E3b C: an outside frontmatter change survives a live session and autosav
   // The session goes on: the editor still accepts typing after the copy + banner.
   await typeInto(a.window, "edited");
   await expect.poll(async () => (await a.window.getByTestId("editor").locator(".ProseMirror").innerText()).includes("edited"), { timeout: 30_000 }).toBe(true);
-  // Leave; the outside bytes are safe in the conflict copy.
+  // Leave; the typed body reaches the file and the outside bytes stay in the conflict copy.
   await openPage(a.window, "FM page 1");
   await openPage(b.window, "FM page 1");
+  await expect.poll(() => readFileSync(pageFile, "utf8").includes("edited"), { timeout: 120_000 }).toBe(true);
   await expect.poll(() => {
     const names = readdirSync(a.vault).filter((name) => /sync conflict/i.test(name) && name.endsWith(".md"));
     return names.some((name) => readFileSync(join(a.vault, name), "utf8").includes("- new"));

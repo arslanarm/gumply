@@ -1,4 +1,3 @@
-import { applyOutsideFrontmatterOrdered } from "./sync/live-outside-order.js";
 /**
  * Gumply desktop (D26): an Electron shell around the existing server.
  *
@@ -65,7 +64,7 @@ import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
 import { createLiveBridge, type LiveBridge } from "./sync/live-bridge.js";
 import { manifestBaseFor } from "./sync/live-map-base.js";
-import { applyOutsideFrontmatter } from "./sync/live-frontmatter.js";
+import { conflictCopyName } from "@gumply/sync-engine";
 import { createLiveOutbox } from "./sync/live-outbox.js";
 import { snapshotDifferingJoiner } from "./sync/live-bind-snapshot.js";
 import { LiveDocStore } from "./sync/live-doc.js";
@@ -890,7 +889,6 @@ let syncTriggers: ReturnType<typeof startSyncTriggers> | null = null;
 let liveBridge: LiveBridge | null = null;
 let liveOutsideWatchOff: Array<() => void> = [];
 const liveOpenPaths = new Set<string>();
-const livePendingFrontmatter = new Map<string, unknown>();
 const liveInternalWrites = new Map<string, string>();
 let publishLive: ((event: SyncEvent) => void) | null = null;
 /** Safety switch (§15.2.7/§15.7 item 14): off in packaged builds until L-E2E passes. */
@@ -1107,18 +1105,7 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
     // commit sees the typed text (window.__gumplyFlush waits for the pending PUTs).
     flush: flushRenderers,
     commit: async () => {
-      for (const [path, frontmatter] of livePendingFrontmatter) {
-        const absolute = join(binding.localFolder, path);
-        await applyOutsideFrontmatter(store, absolute, { mapped: true, frontmatter }).catch(() => false);
-        const pageIdAtPath = store.idAtFile(path);
-        if (pageIdAtPath) {
-          mainWindow?.webContents.send("gumply-sync:page-updated", { id: pageIdAtPath, updated: store.get(pageIdAtPath).updated, frontmatter });
-        }
-        const text = await readFile(absolute, "utf8").catch(() => null);
-        if (text !== null) liveInternalWrites.set(path, text);
-      }
       await host.run(binding);
-      livePendingFrontmatter.clear();
       return { seq: await host.appliedSeq(binding) };
     },
     // #8f59xcxa: when this device is done with a session, History gets a "Live with <devices>"
@@ -1161,27 +1148,13 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
       ).catch(() => ({ mapped: false }));
       if (result && result.mapped === true) {
         if (result.frontmatter !== undefined) {
-          livePendingFrontmatter.set(path, result.frontmatter);
-          const absolute = join(binding.localFolder, path);
-          const pageIdBefore = store.idAtFile(path);
-          const versionBefore = pageIdBefore ? store.get(pageIdBefore).updated : null;
-          const applied = await applyOutsideFrontmatterOrdered({
-            flush: () => flushRenderers().catch(() => undefined),
-            apply: () => applyOutsideFrontmatter(store, absolute, result as { mapped: boolean; frontmatter?: unknown }).catch(() => false),
-            publish: () => {
-              const pageIdAtPath = store.idAtFile(path);
-              if (pageIdAtPath) {
-                // A frontmatter-only merge keeps the version so the open editor's pending save
-                // (sent with the old expectedUpdated) still succeeds; a body edit keeps the new one.
-                if (versionBefore) store.adoptFrontmatterKeepingVersion(pageIdAtPath, versionBefore);
-                mainWindow?.webContents.send("gumply-sync:page-updated", { id: pageIdAtPath, updated: store.get(pageIdAtPath).updated, frontmatter: result.frontmatter });
-              }
-            },
-          });
-          if (applied) {
-            const text = await readFile(absolute, "utf8").catch(() => null);
-            if (text !== null) liveInternalWrites.set(path, text);
-          }
+          // A frontmatter-only outside change during a live session takes the safe copy path:
+          // the outside bytes go to a real conflict copy and the bridge emits `diverged`.
+          const folder = dirname(join(binding.localFolder, path));
+          const taken = readdirSync(folder).map((name) => name.replace(/\.md$/i, ""));
+          const copyPath = conflictCopyName(path, material.deviceName, new Date(), taken);
+          await store.syncWriteConflictCopy(copyPath, bytes);
+          return copyPath;
         }
         return null;
       }
