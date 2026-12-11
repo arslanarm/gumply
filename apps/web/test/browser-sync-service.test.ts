@@ -458,10 +458,15 @@ describe("B10 browser sync service", () => {
     });
     (sync as unknown as { binding: Binding | null }).binding = parts.binding;
     (sync as unknown as { remote: Remote | null }).remote = parts.remote;
+    const running = () => (sync as unknown as { running: boolean }).running;
+    // runRound marks itself running synchronously, before its first await: so whether an event
+    // started a round is known at once, with no waiting or polling.
     (sync as unknown as { socketEvent: (event: unknown) => void }).socketEvent({ event: "vault.updated", vault: "other" });
+    expect(running()).toBe(false);
+    expect(counted.count).toBe(0);
     (sync as unknown as { socketEvent: (event: unknown) => void }).socketEvent({ event: "vault.updated", vault: "A" });
+    expect(running()).toBe(true);
     await counted.reached(1);
-    // Only A's event ran a round: "other" started none, before or alongside it.
     expect(counted.count).toBe(1);
   });
 
