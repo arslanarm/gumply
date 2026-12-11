@@ -66,6 +66,18 @@ describe("U8: sync.state carries the open vault id", () => {
     expect(await without["sync.state"]!({})).toEqual(state);
   });
 
+  it("still reports the linked vault when auth fails before the host exists", async () => {
+    const signedOut = { phase: "renew" as const, accountId: "account-a" };
+    const handlers = createC3Handlers({
+      setup: { state: async () => signedOut } as never,
+      publish: () => undefined,
+      host: () => null,
+      currentRoot: () => "/vault",
+      bindingAtPath: async (root) => (root === "/vault" ? { vaultId: "vault-disk", role: "owner" } : undefined),
+    });
+    expect(await handlers["sync.state"]!({})).toEqual({ ...signedOut, vaultId: "vault-disk", role: "owner" });
+  });
+
   it("carries the host's state, role and notSynced for the bound vault", async () => {
     const withState = createC3Handlers({
       setup,

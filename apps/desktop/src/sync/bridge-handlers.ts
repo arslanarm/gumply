@@ -11,7 +11,7 @@ import type { SyncState } from "./types.js";
 import type { ShareController } from "./share.js";
 import type { LiveBridge } from "./live-bridge.js";
 
-export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void; live?: () => LiveBridge | null; liveFileId?: (path: string) => Promise<string | null>; liveReadOnly?: () => Promise<boolean> | boolean; liveEnabled?: () => boolean }): Record<string, SyncCommandHandler> {
+export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void; live?: () => LiveBridge | null; liveFileId?: (path: string) => Promise<string | null>; liveReadOnly?: () => Promise<boolean> | boolean; liveEnabled?: () => boolean; bindingAtPath?: (root: string) => Promise<{ vaultId: string; role?: string } | undefined> }): Record<string, SyncCommandHandler> {
   const state = async () => {
     const next = await deps.setup.state();
     deps.publish(next);
@@ -158,14 +158,18 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       // U8: the renderer needs the open vault's id for the sharing commands.
       const root = deps.currentRoot?.();
       const host = deps.host?.();
-      const binding = root && host ? await host.bindingFor(root).catch(() => undefined) : undefined;
-      if (!binding) return state;
-      const current = host?.state?.(binding.vaultId);
+      let binding = root && host ? await host.bindingFor(root).catch(() => undefined) : undefined;
+      // Auth can fail before the host is built; the binding still exists on disk. Report it so
+      // the dialog shows the vault as linked (with its sign-in state), never as "Upload/Link".
+      const fallback = !binding && root ? await deps.bindingAtPath?.(root).catch(() => undefined) : undefined;
+      if (!binding && !fallback) return state;
+      const vaultId = binding?.vaultId ?? fallback!.vaultId;
+      const current = host?.state?.(vaultId);
       return {
         ...state,
-        vaultId: binding.vaultId,
+        vaultId,
         ...(current?.state ? { state: current.state } : {}),
-        ...(current?.role ? { role: current.role } : {}),
+        ...(current?.role ?? fallback?.role ? { role: current?.role ?? fallback!.role } : {}),
         ...(current?.notSynced ? { notSynced: current.notSynced } : {}),
       };
     },

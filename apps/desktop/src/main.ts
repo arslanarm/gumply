@@ -63,6 +63,8 @@ import { closeOpenBinding, runOpenVaultRound } from "./sync/host-start.js";
 import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
 import { createLiveBridge, type LiveBridge } from "./sync/live-bridge.js";
+import { findBindingFor } from "./sync/binding-match.js";
+import { loadBindings } from "./sync/engine/onboarding.js";
 import { createLiveOutbox } from "./sync/live-outbox.js";
 import { snapshotDifferingJoiner } from "./sync/live-bind-snapshot.js";
 import { LiveDocStore } from "./sync/live-doc.js";
@@ -1388,6 +1390,11 @@ function setUpSyncBridge(): void {
             liveFileId: resolveLiveFileId,
             liveReadOnly: currentReadOnly,
             liveEnabled: () => liveEditingEnabled,
+            bindingAtPath: async (root) => {
+              const { bindings } = await loadBindings(join(app.getPath("userData"), "sync")).catch(() => ({ v: 1 as const, bindings: [] }));
+              const binding = await findBindingFor(bindings, root);
+              return binding ? { vaultId: binding.vaultId, ...(binding.role ? { role: binding.role } : {}) } : undefined;
+            },
           })
         : {}),
       ...(linkHandlers
