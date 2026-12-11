@@ -719,7 +719,7 @@ test("#4mftbax5: a change a first-time joiner synced before that can't be merged
   expect(readFileSync(join(a.vault, copies[0]!), "utf8")).toBe(outside);
   expect((await historyOf(a.window, "Joins 0")).some((version) => version.includes("Rewritten outside."))).toBe(true);
 
-  // The copy is synced at once, while the page is still open.
+  // The copy reaches B while the page is still open (the autosave after the join syncs it).
   await expect.poll(() => conflictCopies(b.vault), { timeout: 15_000 }).toEqual(copies);
   // With nobody typing, A's file takes the page's text.
   await expect.poll(() => readFileSync(file, "utf8"), { timeout: 30_000 }).toContain("Second line. fromB");
