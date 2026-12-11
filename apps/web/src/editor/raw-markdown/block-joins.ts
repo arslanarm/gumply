@@ -265,6 +265,36 @@ interface QuoteState {
   out: string;
   wrapBlock(delim: string, firstDelim: string | null, node: PMNode, f: () => void): void;
   renderContent(node: PMNode): void;
+  render(node: PMNode, parent: PMNode, index: number): void;
+}
+
+/** Blocks that carry their own source, extra leading spaces included (a quote's gap is theirs). */
+const TEXT_BLOCKS = new Set(["paragraph", "heading"]);
+
+/**
+ * #smcensum: a quote's content with its recorded gap after `>` (`gapPrefix`, e.g. `>  `) only
+ * where the source had it: the quote's first line (wrapBlock's first prefix) and the lines of its
+ * other blocks (lists, code, nested quotes). A paragraph's or heading's lines keep the canonical
+ * `> ` because their own source already holds any extra spaces; adding the gap there would double
+ * them, or strip a canonical space for a gap of 0.
+ */
+function renderQuoteContent(state: QuoteState, node: PMNode, gapPrefix: string | null): void {
+  if (gapPrefix === null) {
+    state.renderContent(node);
+    return;
+  }
+  const inner = state.delim;
+  const gapped = `${inner.slice(0, inner.length - "> ".length)}${gapPrefix}`;
+  node.forEach((child, _offset, index) => {
+    const start = state.out.length;
+    state.render(child, node, index);
+    if (TEXT_BLOCKS.has(child.type.name)) return;
+    // Only whole lines this block started: the text before the first newline continues a line
+    // whose prefix was written earlier (the quote's first line already has the gap).
+    const written = state.out.slice(start).split("\n");
+    const fixed = written.map((line, i) => (i > 0 && line.startsWith(inner) ? gapped + line.slice(inner.length) : line));
+    state.out = state.out.slice(0, start) + fixed.join("\n");
+  });
 }
 
 /**
@@ -277,11 +307,11 @@ export const MarkdownBlockquote = Blockquote.extend({
       ...this.parent?.(),
       markdown: {
         serialize(state: QuoteState, node: PMNode) {
-          // #smcensum: the spaces after `>` as read (one by default).
+          // #smcensum: the spaces after `>` as read, on the lines that had them (one by default).
           const gap = quoteGap(node.attrs.markdownQuoteGap);
-          const prefix = `>${" ".repeat(gap ?? 1)}`;
+          const gapPrefix = gap === null ? null : `>${" ".repeat(gap)}`;
           if (!node.attrs.markdownTight || !/>\s*$/.test(state.delim)) {
-            state.wrapBlock(prefix, null, node, () => state.renderContent(node));
+            state.wrapBlock("> ", gapPrefix, node, () => renderQuoteContent(state, node, gapPrefix));
             return;
           }
           const outer = state.delim;
@@ -291,7 +321,7 @@ export const MarkdownBlockquote = Blockquote.extend({
           const lineStart = state.out.lastIndexOf("\n") + 1;
           if (state.out.slice(lineStart) === outer) state.out = state.out.slice(0, lineStart) + tight;
           state.delim = tight;
-          state.wrapBlock(prefix, null, node, () => state.renderContent(node));
+          state.wrapBlock("> ", gapPrefix, node, () => renderQuoteContent(state, node, gapPrefix));
           state.delim = outer;
         },
       },

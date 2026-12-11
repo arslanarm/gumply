@@ -62,6 +62,11 @@ describe("the spaces after a quote's `>` (#smcensum)", () => {
   it("extra spaces before text are the text's own (not doubled)", () => keepsBytes(">   text\n>   more\n\nPara."));
   it("a quote inside a list item", () => keepsBytes("- item\n\n  >  quoted in item\n\nPara."));
   it("a gap before a nested quote", () => keepsBytes(">  > inner\n\nPara."));
+  // @opus-reviewer's rows: the gap is written only where the source had it.
+  it("a later paragraph keeps its own spacing (not the quote's gap added on top)", () =>
+    keepsBytes(">  -  x\n>\n>  para after\n\nPara."));
+  it("no space on the first line only: a canonical later line keeps its space", () => keepsBytes(">text\n> more\n\nPara."));
+  it("a list keeps the gap on every one of its lines", () => keepsBytes(">  - a\n>  - b\n\nPara."));
 });
 
 describe("canonical pages serialise exactly as before (#smcensum)", () => {
