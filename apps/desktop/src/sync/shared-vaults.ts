@@ -50,7 +50,10 @@ const codeOf = (error: unknown): string => {
   return typeof code === "string" ? code : "failed";
 };
 
-/** Which folder this is, whatever its path: inode and creation time. Null when it's not there. */
+/**
+ * Which folder this is, whatever its path. Both parts are needed: a new folder often gets the
+ * inode of the one just deleted. Null when it can't be read, which is not a different folder.
+ */
 async function folderId(folder: string): Promise<string | null> {
   try {
     const facts = await stat(folder, { bigint: true });
@@ -167,7 +170,8 @@ export class SharedVaults {
     if (!row || (await folderId(row.folder)) !== row.folderId) return null;
     if ((await loadBindings(this.deps.syncDir)).bindings.some((binding) => binding.localFolder === row.folder)) return null;
     const names = await readdir(row.folder).catch(() => null);
-    return names?.length === 0 ? row.folder : null;
+    // `.gumply/` is what the app itself writes in a vault it opens.
+    return names?.every((name) => name === ".gumply") ? row.folder : null;
   }
 
   private parent(): string | null {

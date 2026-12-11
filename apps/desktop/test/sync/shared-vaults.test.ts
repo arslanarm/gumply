@@ -322,6 +322,8 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
     /** Delete the new folder, copy the private vault there, and open it as the app does. */
     const replaceAndOpen = async (w: Awaited<ReturnType<typeof world>>, folder: string) => {
       await rm(folder, { recursive: true });
+      // The new folder may get the same inode; its creation time must tick over, as it does for people.
+      await new Promise((done) => setTimeout(done, 50));
       await cp(w.openVault, folder, { recursive: true });
       const before = await snapshot(folder);
       const commits = w.test.commits(w.vaultId);
@@ -419,6 +421,8 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
 
     it("accepting again uses the same, still empty folder", async () => {
       const { w, first } = await lost();
+      // What the app writes when it opens a vault doesn't count as the user's.
+      await mkdir(join(first!, ".gumply"));
       expect(first).toBe(join(w.documents, "Gumply", "Shared by ada@example.test"));
       expect(await w.shared.pendingFor(first)).toBe(w.vaultId);
       expect(await w.handlers["sync.shared.folder"]!({ inviteId: w.inviteId })).toEqual({ folder: first });
