@@ -166,6 +166,33 @@ export function diff3Lines(
   return out;
 }
 
+const UPDATED_LINE = /^updated:[ \t]*(["']?)(\d{4}-\d{2}-\d{2}[^"'#]*?)\1[ \t]*$/;
+
+/** The one top-level `updated:` line with a readable date, or null. */
+function updatedLine(lines: readonly string[]): { index: number; line: string; time: number } | null {
+  const found = lines.flatMap((line, index) => (line.startsWith("updated:") ? [index] : []));
+  if (found.length !== 1) return null;
+  const index = found[0]!;
+  const line = lines[index]!;
+  const time = Date.parse(UPDATED_LINE.exec(line)?.[2] ?? "");
+  return Number.isNaN(time) ? null : { index, line, time };
+}
+
+/**
+ * Every save stamps `updated:`, so two devices that edited one page always differ there. It's
+ * not the user's text: the later date wins, and the line takes no further part in the merge.
+ */
+function settleUpdated(base: string[], local: string[], remote: string[]): void {
+  const l = updatedLine(local);
+  const r = updatedLine(remote);
+  if (!l || !r || l.line === r.line) return;
+  const b = updatedLine(base);
+  const winner = b?.line === l.line ? r : b?.line === r.line ? l : r.time > l.time ? r : l;
+  local[l.index] = winner.line;
+  remote[r.index] = winner.line;
+  if (b) base[b.index] = winner.line;
+}
+
 interface NoteEnvelope {
   bom: string;
   eol: string;
@@ -230,16 +257,17 @@ export function mergePage(base: Uint8Array, local: Uint8Array, remote: Uint8Arra
     // lines inside a block list/scalar/nested map conflict.
     const simpleKeyTouching: AllowTouching = (baseLines, a, b) =>
       [...baseLines.slice(a.start, a.end), ...a.lines, ...baseLines.slice(b.start, b.end), ...b.lines].every(simpleKeyLine);
-    const yamlMerged = diff3Lines(yamlLines(baseYaml), yamlLines(localYaml), yamlLines(remoteYaml), simpleKeyTouching);
+    const lines = [yamlLines(baseYaml), yamlLines(localYaml), yamlLines(remoteYaml)] as const;
+    settleUpdated(...lines);
+    const yamlMerged = diff3Lines(...lines, simpleKeyTouching);
     if (yamlMerged === null) return { ok: false };
     mergedYaml = yamlMerged.join("\n");
   }
 
-  const body = diff3Lines(
-    splitLines(baseNote.content),
-    splitLines(localNote.content),
-    splitLines(remoteNote.content),
-  );
+  // The same body on both sides (a live session ends that way) needs no diff, whatever its size.
+  const body = localNote.content === remoteNote.content
+    ? splitLines(localNote.content)
+    : diff3Lines(splitLines(baseNote.content), splitLines(localNote.content), splitLines(remoteNote.content));
   if (body === null) return { ok: false };
 
   const envelope: NoteEnvelope = {

@@ -209,3 +209,42 @@ describe("page merge properties", () => {
     }
   });
 });
+
+describe("`updated:` changed on both sides", () => {
+  const note = (updated: string, body: string, extra = "tags: []") => `---\n${extra}\nupdated: ${updated}\ncreated: 2026-01-01\n---\n\n${body}\n`;
+  const [t0, t1, t2] = ["2026-12-11T10:00:00.000Z", "2026-12-11T10:01:00.000Z", "2026-12-11T10:02:00.000Z"];
+  const merged = (base: string, local: string, remote: string) => {
+    const result = mergePage(B(base), B(local), B(remote));
+    return result.ok ? text(result.bytes) : null;
+  };
+
+  it("the later date wins, whichever side has it", () => {
+    expect(merged(note(t0, "x"), note(t1, "x"), note(t2, "x"))).toBe(note(t2, "x"));
+    expect(merged(note(t0, "x"), note(t2, "x"), note(t1, "x"))).toBe(note(t2, "x"));
+  });
+
+  it("compares moments, not text", () => {
+    expect(merged(note(t0, "x"), note("2026-12-11T12:30:00+03:00", "x"), note(t1, "x"))).toBe(note(t1, "x"));
+  });
+
+  it("edits of different paragraphs merge, and so does a property next to it", () => {
+    const block = "tags:\n  - new";
+    expect(merged(note(t0, "One.\n\nTwo.\n\nThree."), note(t1, "One, B.\n\nTwo.\n\nThree."), note(t2, "One.\n\nTwo.\n\nThree, A.", block)))
+      .toBe(note(t2, "One, B.\n\nTwo.\n\nThree, A.", block));
+  });
+
+  it("the same paragraph or the same other property still conflicts", () => {
+    expect(merged(note(t0, "x"), note(t1, "mine"), note(t2, "theirs"))).toBeNull();
+    expect(merged(note(t0, "x"), note(t1, "x", "tags: [a]"), note(t2, "x", "tags: [b]"))).toBeNull();
+  });
+
+  it("a value that isn't a date, or a second `updated:` line, conflicts as before", () => {
+    expect(merged(note(t0, "x"), note("soon", "x"), note(t2, "x"))).toBeNull();
+    expect(merged(note(t0, "x"), note(`${t1}\nupdated: ${t1}`, "x"), note(t2, "x"))).toBeNull();
+  });
+
+  it("the same large rewrite on both sides needs no diff", () => {
+    const long = (word: string) => Array.from({ length: 2500 }, (_, index) => `${word} ${index}`).join("\n");
+    expect(merged(note(t0, long("old")), note(t1, long("new")), note(t2, long("new")))).toBe(note(t2, long("new")));
+  });
+});
