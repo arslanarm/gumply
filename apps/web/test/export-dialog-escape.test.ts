@@ -18,6 +18,11 @@ let root: ReturnType<typeof createRoot>;
 
 beforeEach(async () => {
   setupDom();
+  // useModal's focus step reads these; the shared jsdom setup leaves them out. Without them the
+  // focus microtask threw an unhandled ReferenceError, which made the full `npm test` exit 1.
+  const g = globalThis as unknown as Record<string, unknown>;
+  g.HTMLInputElement = window.HTMLInputElement;
+  g.CSS ??= { escape: (value: string) => value.replace(/["\\]/g, "\\$&") };
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
   await setLanguage("en");
   container = document.createElement("div");
