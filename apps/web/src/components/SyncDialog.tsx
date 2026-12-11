@@ -43,6 +43,8 @@ export function useDesktopSync(desktop: boolean): [SyncState | null, (state: Syn
   const refresh = useCallback(() => {
     syncCommand<SyncState>("sync.state").then(replace, () => undefined);
   }, []);
+  const known = useRef<string | undefined>(undefined);
+  known.current = state?.vaultId;
   useEffect(() => {
     if (!desktop) return;
     const bridge = syncBridge();
@@ -55,6 +57,8 @@ export function useDesktopSync(desktop: boolean): [SyncState | null, (state: Syn
       if (next.kind !== "vault") return;
       // Turned off: the vault's id and name no longer count.
       if (next.state === "off") refresh();
+      // Turned on or linked since the window opened: read its id and name (and then look for the email).
+      else if (next.state === "idle" && next.vaultId !== known.current) refresh();
       else if (next.vaultName !== undefined) {
         const { vaultName } = next;
         replace((before) => {

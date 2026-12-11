@@ -548,6 +548,22 @@ describe("the account's email", () => {
     expect(state()).toEqual({ phase: "ready", accountId: "b" });
   });
 
+  it("is looked up when sync is turned on after the window opened", async () => {
+    mocks.answers["sync.state"] = { phase: "ready", accountId: "a" };
+    mocks.answers["sync.members.list"] = [{ accountId: "a", email: "ada@example.test" }];
+    await render(createElement(Probe));
+    expect(named("sync.members.list")).toHaveLength(0);
+    mocks.answers["sync.state"] = { phase: "ready", accountId: "a", vaultId: "v1", email: "ada@example.test" };
+    await emit({ kind: "vault", vaultId: "v1", state: "syncing" });
+    expect(state()).not.toHaveProperty("vaultId");
+    await emit({ kind: "vault", vaultId: "v1", state: "idle" });
+    expect(state()).toMatchObject({ vaultId: "v1", email: "ada@example.test" });
+    // Later rounds of the same vault ask nothing more.
+    const asked = named("sync.state").length;
+    await emit({ kind: "vault", vaultId: "v1", state: "idle" });
+    expect(named("sync.state")).toHaveLength(asked);
+  });
+
   it("is kept for the same account only", async () => {
     mocks.answers["sync.state"] = { phase: "ready", accountId: "a", vaultId: "v1", email: "ada@example.test", vaultName: "Home" };
     await render(createElement(Probe));
@@ -572,6 +588,9 @@ describe("the open vault's name in the app's state", () => {
     // Signing out leaves the folder and its name.
     await emit({ phase: "signed-out" });
     expect(shown()).toBe("Family");
+    // Signed in again: the first round reads the whole state once more.
+    synced({ vaultName: "Family" });
+    await emit({ kind: "vault", vaultId: "v1", state: "idle" });
     await emit({ kind: "vault", vaultId: "v1", state: "idle", vaultName: null });
     expect(shown()).toBe("undefined");
     await emit({ kind: "vault", vaultId: "v1", state: "idle", vaultName: "Family" });
