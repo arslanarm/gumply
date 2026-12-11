@@ -429,9 +429,11 @@ test("#qbasczih: a vault is listed by its name, also after a rename on the other
   expect(await listed()).toMatch(/^vault( · \d+ files)?$/);
 
   // No rename button on the desktop yet: this is the command it will send.
-  const renamed = await a.window.evaluate(() =>
-    (window as unknown as { gumplySync: { command(name: string, args: unknown): Promise<unknown> } }).gumplySync.command("sync.vault.rename", { name: "Home notes" }));
-  expect(renamed).toMatchObject({ ok: true });
+  const command = (window: Page, name: string, args: object) => window.evaluate(([name, args]) =>
+    (globalThis as unknown as { gumplySync: { command(name: string, args: unknown): Promise<unknown> } }).gumplySync.command(name, args), [name, args] as const);
+  expect(await command(a.window, "sync.state", {})).toMatchObject({ ok: true, result: { vaultName: "vault" } });
+  expect(await command(a.window, "sync.vault.rename", { name: "Home notes" })).toMatchObject({ ok: true });
+  expect(await command(a.window, "sync.state", {})).toMatchObject({ ok: true, result: { vaultName: "Home notes" } });
   await b.window.locator(".sync-dialog .icon-button").click();
   await openSync(b.window);
   await b.window.getByTestId("sync-vault-start").click();
@@ -444,4 +446,5 @@ test("#qbasczih: a vault is listed by its name, also after a rename on the other
   await expect(b.window.getByTestId("sync-vault-preview")).toHaveCount(0, { timeout: 30_000 });
   const nameIn = (vault: string) => (JSON.parse(readFileSync(join(vault, ".gumply", "vault.json"), "utf8")) as { name: string }).name;
   expect([nameIn(a.vault), nameIn(b.vault)]).toEqual(["Home notes", "Home notes"]);
+  expect(await command(b.window, "sync.state", {})).toMatchObject({ ok: true, result: { vaultName: "Home notes" } });
 });

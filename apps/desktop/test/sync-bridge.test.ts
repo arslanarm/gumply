@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isTrustedSyncSender, syncCommandFailureLog, validateSyncCommand } from "../src/sync-bridge-core.js";
 import { createC3Handlers } from "../src/sync/bridge-handlers.js";
@@ -116,6 +119,33 @@ describe("U8: sync.state carries the open vault id", () => {
     expect(await said({ vaultId: "vault-1" }, { state: "error", error: "folder_replaced" })).toEqual(expected);
     expect(await said({}, undefined, replaced)).toEqual(expected);
     expect(await said(replaced, { state: "removed", error: "removed" })).toMatchObject({ state: "removed" });
+  });
+
+  it("gives the open synced vault's name, also offline, but not another folder's (#3ptkbr8z)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gumply-state-name-"));
+    try {
+      const name = async (binding: object | undefined, hostState?: object, fallback?: object) => {
+        const handlers = createC3Handlers({
+          setup,
+          publish: () => undefined,
+          host: () => (fallback ? null : { bindingFor: async () => binding, state: () => hostState }) as never,
+          currentRoot: () => root,
+          bindingAtPath: async () => fallback as never,
+        });
+        return ((await handlers["sync.state"]!({})) as { vaultName?: string }).vaultName;
+      };
+      const bound = { vaultId: "vault-1" };
+      expect(await name(bound)).toBeUndefined();
+      await mkdir(join(root, ".gumply"));
+      await writeFile(join(root, ".gumply", "vault.json"), JSON.stringify({ v: 1, name: "Home notes" }));
+      expect(await name(bound, { state: "offline" })).toBe("Home notes");
+      expect(await name(undefined, undefined, bound)).toBe("Home notes");
+      expect(await name({ ...bound, folderReplaced: true })).toBeUndefined();
+      expect(await name(bound, { state: "error", error: "folder_replaced" })).toBeUndefined();
+      expect(await name(undefined)).toBeUndefined();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("renames the open vault, and only a synced one (#qbasczih)", async () => {

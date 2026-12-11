@@ -48,6 +48,11 @@ export function parseVaultName(bytes: Uint8Array): string | null {
   return parse(bytes)?.name ?? null;
 }
 
+/** The name in a vault's own folder, without the network. Null when it has none or it can't be read. */
+export async function readLocalVaultName(root: string): Promise<string | null> {
+  return readFile(join(root, ".gumply", "vault.json")).then((bytes) => parseVaultName(new Uint8Array(bytes)), () => null);
+}
+
 /** Two devices renamed the vault: whose file stays. The newer rename; the committed one when that can't be told. */
 export function newerVaultName(local: Uint8Array, remote: Uint8Array): "local" | "remote" {
   const l = parse(local);
