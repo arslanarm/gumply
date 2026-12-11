@@ -428,6 +428,18 @@ test("L-E2E: two desktop instances edit one live page at once", async () => {
   }
 });
 
+/** Counts every time "Reload / Keep mine" is on screen from now on, however briefly. */
+async function watchForPrompt(window: Page): Promise<() => Promise<number>> {
+  await window.evaluate(() => {
+    const seen = window as unknown as { __prompts: number };
+    seen.__prompts = 0;
+    const look = () => { if (document.querySelector('[data-testid="conflict-keep-mine"]')) seen.__prompts += 1; };
+    look();
+    new MutationObserver(look).observe(document.body, { childList: true, subtree: true });
+  });
+  return () => window.evaluate(() => (window as unknown as { __prompts: number }).__prompts);
+}
+
 test("L-E3b C: an outside frontmatter change survives a live session and autosave", async () => {
   test.setTimeout(420_000);
   const a = await launch("a");
@@ -461,6 +473,7 @@ test("L-E3b C: an outside frontmatter change survives a live session and autosav
   // change takes the safe path: a conflict copy + the "changed outside" banner, session on.
   const outside = original.replace(/tags: .*\n/, "tags:\n  - new\n");
   expect(outside).not.toBe(original);
+  const prompts = await watchForPrompt(a.window);
   writeFileSync(pageFile, outside);
   await expect.poll(async () => (await a.window.getByTestId("live-outside").count()) > 0, { timeout: 60_000 }).toBe(true);
   const copies = () => readdirSync(a.vault).filter((name) => /sync conflict/i.test(name) && name.endsWith(".md"));
@@ -470,7 +483,12 @@ test("L-E3b C: an outside frontmatter change survives a live session and autosav
   // The session goes on: the editor still accepts typing after the copy + banner.
   await typeInto(a.window, "edited");
   await expect.poll(async () => (await a.window.getByTestId("editor").locator(".ProseMirror").innerText()).includes("edited"), { timeout: 30_000 }).toBe(true);
-  // Leave; the typed body reaches the file and the outside bytes stay in the conflict copy.
+  // Still live: the typed text is saved, without asking.
+  await expect.poll(() => readFileSync(pageFile, "utf8"), { timeout: 30_000 }).toContain("edited");
+  await expect(a.window.getByTestId("live-with")).toBeVisible();
+  expect(await prompts()).toBe(0);
+  expect(copies().map((name) => readFileSync(join(a.vault, name), "utf8"))).toEqual([outside]);
+  // Leave; the typed body stays in the file and the outside bytes stay in the conflict copy.
   await openPage(a.window, "FM page 1");
   await openPage(b.window, "FM page 1");
   await expect.poll(() => readFileSync(pageFile, "utf8").includes("edited"), { timeout: 120_000 }).toBe(true);
@@ -542,6 +560,7 @@ test("L-E3b: an outside body edit of a live page merges with the typing, with no
   // An autosave first, so the outside edit starts from bytes newer than the synced version.
   await typeInto(a.window, " saved");
   await expect.poll(() => readFileSync(file, "utf8"), { timeout: 30_000 }).toContain(" saved");
+  const prompts = await watchForPrompt(a.window);
   writeFileSync(file, readFileSync(file, "utf8").replace("First line.", "First line, outside."));
   await typeInto(a.window, " edited");
 
@@ -552,7 +571,7 @@ test("L-E3b: an outside body edit of a live page merges with the typing, with no
   }, { timeout: 30_000 }).toBe(true);
   await expect(b.window.getByTestId("editor").locator(".ProseMirror")).toContainText("First line, outside.", { timeout: 30_000 });
   await expect(a.window.getByTestId("live-with")).toBeVisible();
-  await expect(a.window.getByTestId("conflict-keep-mine")).toHaveCount(0);
+  expect(await prompts()).toBe(0);
   await expect(a.window.getByTestId("live-outside")).toHaveCount(0);
   expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
 
@@ -565,6 +584,13 @@ test("L-E3b: an outside body edit of a live page merges with the typing, with no
   const copies = conflictCopies(a.vault);
   expect(copies).toHaveLength(1);
   expect(readFileSync(join(a.vault, copies[0]!), "utf8")).toBe(unmappable);
+  // Still live: the typed text is saved, without asking.
+  await typeInto(a.window, " last");
+  await expect.poll(() => readFileSync(file, "utf8"), { timeout: 30_000 }).toContain(" saved edited last");
+  await expect(a.window.getByTestId("live-with")).toBeVisible();
+  expect(await prompts()).toBe(0);
+  expect(conflictCopies(a.vault)).toEqual(copies);
+  expect(readFileSync(join(a.vault, copies[0]!), "utf8")).toBe(unmappable);
 });
 
 test("L-E3b: an outside edit right where you type keeps a copy and the typed text", async () => {
@@ -572,6 +598,7 @@ test("L-E3b: an outside edit right where you type keeps a copy and the typed tex
   const { a, b, file } = await openLivePage("Touching");
   const outside = `${readFileSync(file, "utf8").trimEnd()}\n\nOutside line.\n`;
   // The typing is in the document, not saved yet, when another program appends at the same spot.
+  const prompts = await watchForPrompt(a.window);
   await typeInto(a.window, " typed");
   expect(readFileSync(file, "utf8")).not.toContain(" typed");
   writeFileSync(file, outside);
@@ -584,6 +611,10 @@ test("L-E3b: an outside edit right where you type keeps a copy and the typed tex
   // The session goes on, on both devices, and its text is what the page ends with.
   await typeInto(a.window, " more");
   await expect(b.window.getByTestId("editor").locator(".ProseMirror")).toContainText("Second line. typed more", { timeout: 30_000 });
+  // Still live: the typed text is saved, without asking.
+  await expect.poll(() => readFileSync(file, "utf8"), { timeout: 30_000 }).toContain("Second line. typed more");
+  await expect(a.window.getByTestId("live-with")).toBeVisible();
+  expect(await prompts()).toBe(0);
   await openPage(a.window, "Touching 1");
   await openPage(b.window, "Touching 1");
   for (const path of [file, join(b.vault, "Touching 0.md")]) {

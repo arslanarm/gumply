@@ -100,7 +100,7 @@ class Hub {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 40));
 
-function liveEditor(content: string, hub: Hub, name = "Laptop", options: { kind?: string; enabled?: boolean; announceName?: string; onOutsideMapped?: (version: string) => void } = {}) {
+function liveEditor(content: string, hub: Hub, name = "Laptop", options: { kind?: string; enabled?: boolean; announceName?: string; onOutsideAccounted?: (version: string) => void } = {}) {
   const states: Array<{ sessionId: string | null; joined: boolean }> = [];
   const editor = makeEditor(content, [
     createLiveExtension({
@@ -111,7 +111,7 @@ function liveEditor(content: string, hub: Hub, name = "Laptop", options: { kind?
       bridge: hub.client(options.announceName ?? name),
       ...(options.announceName === undefined ? { user: { name } } : {}),
       onState: (state) => states.push(state),
-      ...(options.onOutsideMapped ? { onOutsideMapped: options.onOutsideMapped } : {}),
+      ...(options.onOutsideAccounted ? { onOutsideAccounted: options.onOutsideAccounted } : {}),
     }),
     ShortcutHistory,
   ]);
@@ -987,10 +987,10 @@ describe("L-E3b renderer mapping seam", () => {
     }
   });
 
-  it("hands on the version of exactly the outside bytes it mapped, after the edit is in, and none otherwise", async () => {
+  it("hands on the version of exactly the outside bytes it mapped, after the edit is in, or main copied, and none otherwise", async () => {
     const hub = new Hub();
     const seen: Array<[string, string]> = [];
-    const editor: Editor = liveEditor("Alpha\n\nBeta typed", hub, "Laptop A", { onOutsideMapped: (version) => seen.push([version, readMarkdown(editor)]) }).editor;
+    const editor: Editor = liveEditor("Alpha\n\nBeta typed", hub, "Laptop A", { onOutsideAccounted: (version) => seen.push([version, readMarkdown(editor)]) }).editor;
     try {
       await settle();
       const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap!;
@@ -1000,6 +1000,11 @@ describe("L-E3b renderer mapping seam", () => {
       // It conflicts with the typing: not mapped, so the next save must still meet it.
       await expect(map({ ...outside, text: "Alpha\n\nBeta outside", version: "v3" })).resolves.toEqual({ mapped: false });
       expect(seen).toHaveLength(1);
+      // Once main has put those bytes in a copy, it does, and the text stays the session's.
+      await map({ mode: "copied", pageId: "other.md", version: "v3" });
+      expect(seen).toHaveLength(1);
+      await map({ mode: "copied", pageId: "page.md", version: "v3" });
+      expect(seen[1]).toEqual(["v3", "Alpha outside\n\nBeta typed"]);
     } finally {
       editor.destroy();
     }

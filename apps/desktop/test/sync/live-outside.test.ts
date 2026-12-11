@@ -1,9 +1,10 @@
 /** L-E3b: only another program's settled bytes are an outside write, on a real vault. */
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { VaultStore } from "../../../server/src/vault-store.js";
+import { snapshotDifferingJoiner } from "../../src/sync/live-bind-snapshot.js";
 import { createLiveOutside, type LiveOutside } from "../../src/sync/live-outside.js";
 
 const text = (bytes: Uint8Array | null) => (bytes ? Buffer.from(bytes).toString("utf8") : null);
@@ -142,5 +143,37 @@ describe("L-E3b: what counts as an outside write of a live page", () => {
     const latest = await store.readWithOwnHash("Note.md");
     const now = await store.versionOfBytes("Note.md", latest!.hash);
     await expect(store.update(id, { content: "First line.\n\nOutside, typed.\n", expectedUpdated: now! })).resolves.toBeTruthy();
+  });
+
+  it("after a copy, a save from the copied bytes' version goes through, unless the file changed again", async () => {
+    const copy = async (bytes: string) => {
+      await writeFile(file, bytes);
+      const copied: string[] = [];
+      await snapshotDifferingJoiner({
+        bindingDir: root, root, path: "Note.md", fileId: "f", deviceName: "Laptop",
+        loadIndexFile: async () => null,
+        readBytes: async (path) => new Uint8Array(await readFile(path)),
+        listTaken: (folder) => readdir(join(root, folder)),
+        writeHistory: (data) => store.syncWrite({ path: "Note.md", bytes: data, kind: "page", history: "sync-before", client: "Laptop" }),
+        writeCopy: async (path, data) => { await store.syncWriteConflictCopy(path, data); copied.push(store.contentHash(data)); },
+      });
+      return copied[0]!;
+    };
+    const ours = await onDisk();
+
+    const first = await copy(`${ours}Outside.\n`);
+    const version = await store.versionOfBytes("Note.md", first);
+    expect(version).not.toBeNull();
+    await writeFile(file, `${ours}Later.\n`);
+    expect(await store.versionOfBytes("Note.md", first)).toBeNull();
+    await expect(store.update(id, { content: "typed\n", expectedUpdated: version! })).rejects.toThrow("changed on disk");
+    expect(await onDisk()).toBe(`${ours}Later.\n`);
+
+    const second = await copy(`${ours}Later.\n`);
+    await store.update(id, { content: "typed\n", expectedUpdated: (await store.versionOfBytes("Note.md", second))! });
+    expect(await onDisk()).toContain("typed");
+    const copies = (await readdir(root)).filter((name) => name.includes("sync conflict"));
+    const kept = await Promise.all(copies.map((name) => readFile(join(root, name), "utf8")));
+    expect(kept.sort()).toEqual([`${ours}Later.\n`, `${ours}Outside.\n`]);
   });
 });

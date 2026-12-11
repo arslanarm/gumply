@@ -1144,7 +1144,8 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
       logLine(`live_outside_map:${fileId}:mapped=${result?.mapped === true}:version=${version !== null}`);
       if (result && result.mapped === true && result.frontmatter === undefined) return null;
       logLine(`live_outside_copy:${fileId}:mapped=${result?.mapped === true}:frontmatter=${result?.frontmatter !== undefined}:bytes=${bytes.length}:sha256=${hash}`);
-      return snapshotDifferingJoiner({
+      const copied: { hash?: string } = {};
+      const copyPath = await snapshotDifferingJoiner({
         bindingDir: join(app.getPath("userData"), "sync", binding.bindingId),
         root: binding.localFolder,
         path,
@@ -1170,9 +1171,22 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
           try { return readdirSync(folder ? join(binding.localFolder, folder) : binding.localFolder); } catch { return []; }
         },
         writeHistory: (data) => store.syncWrite({ path, bytes: data, kind: "page", history: "sync-before", client: material.deviceName }),
-        writeCopy: (copyPath, data) => store.syncWriteConflictCopy(copyPath, data),
+        writeCopy: async (name, data) => {
+          await store.syncWriteConflictCopy(name, data);
+          copied.hash = store.contentHash(data);
+        },
         log: (code) => logLine(code),
       });
+      // The copy holds these bytes, so the editor saves on from their version. Null when the file
+      // has changed again since: that write is handled next, and a save must still meet it.
+      const copiedVersion = copied.hash === undefined ? null : await store.versionOfBytes(path, copied.hash);
+      logLine(`live_outside_copied:${fileId}:version=${copiedVersion !== null}`);
+      if (copiedVersion !== null) {
+        await mainWindow?.webContents.executeJavaScript(
+          `window.__gumplyLiveMap?.(${JSON.stringify({ mode: "copied", pageId: path, version: copiedVersion })})`,
+        ).catch(() => undefined);
+      }
+      return copyPath;
     },
     onBeforeBind: async ({ path, fileId }) =>
       snapshotDifferingJoiner({

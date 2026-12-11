@@ -151,11 +151,11 @@ export interface LiveExtensionOptions {
   /** Tests can observe the current session. */
   onState?: (state: { sessionId: string | null; joined: boolean }) => void;
   /**
-   * L-E3b: an outside edit is in the document now. `version` is the file's version for exactly
-   * those bytes, so the next save starts from it. Called in the same step as the edit: no save
-   * can go out between the two.
+   * L-E3b: an outside write is accounted for: mapped into the document, or kept in a conflict
+   * copy. `version` is the file's version for exactly those bytes, so the next save starts from
+   * it. For a mapped one it's called in the same step as the edit: no save can go out between.
    */
-  onOutsideMapped?: (version: string) => void;
+  onOutsideAccounted?: (version: string) => void;
 }
 
 export function createLiveExtension(options: LiveExtensionOptions): Extension {
@@ -188,9 +188,15 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       const yText = (target: Y.Doc) => mapOptions ? mapOptions.serializeYDoc(target) : "";
       type LiveMapFn = (request: unknown) => Promise<{ mapped: boolean }>;
       const liveMaps = ((window as unknown as { __gumplyLiveMaps?: Map<string, Set<LiveMapFn>> }).__gumplyLiveMaps ??= new Map());
-      const liveMap = async (request: { mode: "join" | "outside"; pageId?: string; serverState?: string; base?: string; text?: string; frontmatter?: string; version?: string | null }) => {
+      const liveMap = async (request: { mode: "join" | "outside" | "copied"; pageId?: string; serverState?: string; base?: string; text?: string; frontmatter?: string; version?: string | null }) => {
         // Main keys map requests by the vault-relative path (the same key as sync.live.*).
         if (request.pageId !== options.path) return { mapped: false };
+        if (request.mode === "copied") {
+          // Main has the outside bytes in a conflict copy: the page goes on with the session's text.
+          // Never "mapped", so every editor open on this path hears it.
+          if (doc && typeof request.version === "string") options.onOutsideAccounted?.(request.version);
+          return { mapped: false };
+        }
         if (!mapOptions) return { mapped: false };
         if (request.mode === "join" && typeof request.serverState === "string") {
           const server = new Y.Doc();
@@ -210,7 +216,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           const prefix = typeof request.frontmatter === "string" ? request.frontmatter : "";
           const current = prefix + mapOptions.serializeYDoc(doc);
           const result = mapLiveEdit(doc, request.base, current, request.text, mapOptions);
-          if (result.mapped && result.frontmatter === undefined && typeof request.version === "string") options.onOutsideMapped?.(request.version);
+          if (result.mapped && result.frontmatter === undefined && typeof request.version === "string") options.onOutsideAccounted?.(request.version);
           // A frontmatter-only change maps to no body edit; main takes the safe copy path.
           return result.mapped && result.frontmatter !== undefined
             ? { mapped: true, frontmatter: result.frontmatter }
