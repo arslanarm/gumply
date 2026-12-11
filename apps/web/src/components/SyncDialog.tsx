@@ -48,7 +48,19 @@ export function useDesktopSync(desktop: boolean): [SyncState | null, (state: Syn
     let live = true;
     const off = bridge.onState((next) => {
       // Link/vault/invite events share the channel; only account state is ours.
-      if (live && isAccountSyncState(next)) setState(next);
+      if (!live) return;
+      if (isAccountSyncState(next)) setState(next);
+      if (next.kind !== "vault") return;
+      // Turned off: the vault's id and name no longer count.
+      if (next.state === "off") refresh();
+      else if (next.vaultName !== undefined) {
+        const { vaultName } = next;
+        replace((before) => {
+          if (!before) return before;
+          const { vaultName: _old, ...rest } = before;
+          return vaultName === null ? rest : { ...rest, vaultName };
+        });
+      }
     });
     syncCommand<SyncState>("sync.state").then(
       (next) => {
@@ -60,7 +72,7 @@ export function useDesktopSync(desktop: boolean): [SyncState | null, (state: Syn
       live = false;
       off();
     };
-  }, [desktop, setState]);
+  }, [desktop, setState, refresh]);
   // The sign-in has no email in it; the open vault's member list does, and the desktop remembers it.
   const asked = useRef<string | null>(null);
   const { phase, accountId, vaultId, email } = state ?? {};

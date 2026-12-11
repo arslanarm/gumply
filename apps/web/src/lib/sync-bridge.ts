@@ -23,6 +23,8 @@ export interface SyncVaultState {
   notSynced?: string[];
   /** H2: the vault's role, for the read-only badge. */
   role?: "owner" | "edit" | "read";
+  /** #3ptkbr8z: the vault's name after a round; null when it has none, missing when nothing is new. */
+  vaultName?: string | null;
 }
 
 export type SyncEvent = SyncState | SyncVaultState;

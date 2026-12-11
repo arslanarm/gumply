@@ -38,6 +38,7 @@ test('U-4: two notes toast once, persist in Recent notes, none after reload', as
   await page.reload();
   await page.waitForFunction(() => Boolean((window as any).__emitStatus));
   await expect(page.getByTestId('sync-toast')).toHaveCount(0);
+  await page.getByTestId('sidebar-toggle').click();
   await page.getByTestId('sync-status').click();
   await expect(page.getByTestId('sync-recent-notes')).toContainText('A.md');
 });
@@ -63,9 +64,9 @@ test('U-7: status labels each state and opens the dialog', async ({ page }) => {
   await expect(page.getByTestId('vault-settings')).toBeVisible();
 });
 
-test('U-7: signed out, the vault says Sync off and the account offers Sign in', async ({ page }) => {
+test('U-7: signed out, the vault says Not syncing and the account offers Sign in', async ({ page }) => {
   await setup(page, true);
-  await expect(page.getByTestId('sync-status')).toHaveText('vault: Sync off');
+  await expect(page.getByTestId('sync-status')).toHaveText('vault: Not syncing');
   await expect(page.getByTestId('sync-avatar')).toHaveText('Sign in');
   await page.getByTestId('sync-avatar').click();
   await expect(page.getByTestId('sync-sign-in')).toBeVisible();

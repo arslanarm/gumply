@@ -296,14 +296,20 @@ describe("the vault's name", () => {
     expect([input().value, input().placeholder]).toEqual(["", "Home notes"]);
   });
 
-  it("comes from the vault list until sync.state has it, and never over an edit", async () => {
-    let answer!: (list: unknown) => void;
-    mocks.answers["sync.vault.list"] = new Promise((resolve) => { answer = resolve; });
-    await render(settings(synced()));
+  it("follows a rename made on another device, but never over an edit", async () => {
+    let rename!: (vaultName: string) => void;
+    const Host = () => {
+      const [vaultName, set] = useState("Home notes");
+      rename = set;
+      return settings(synced({ vaultName }));
+    };
+    await render(createElement(Host));
+    await act(async () => rename("Family"));
+    expect(input().value).toBe("Family");
     await type("vault-settings-name-input", "Mine");
-    answer([{ vaultId: "v2", name: "Other" }, { vaultId: "v1", name: "Synced name" }]);
-    await settle();
+    await act(async () => rename("Theirs"));
     expect(input().value).toBe("Mine");
+    expect(get("vault-settings-rename")).not.toBeNull();
   });
 
   it("a reader sees it and why it can't be changed", async () => {
@@ -391,6 +397,25 @@ describe("the account's email", () => {
     expect(state()).toEqual({ phase: "renew", accountId: "a", email: "ada@example.test", vaultName: "Home" });
     await emit({ phase: "signed-out" });
     expect(state()).toEqual({ phase: "signed-out" });
+  });
+});
+
+describe("the open vault's name in the app's state", () => {
+  it("follows the vault's events: a new one, none, and no news", async () => {
+    const Probe = () => createElement("i", { "data-testid": "probe" }, String(useDesktopSync(true)[0]?.vaultName));
+    const shown = () => get("probe")!.textContent;
+    synced({ vaultName: "Home" });
+    await render(createElement(Probe));
+    await emit({ kind: "vault", vaultId: "v1", state: "syncing" });
+    expect(shown()).toBe("Home");
+    await emit({ kind: "vault", vaultId: "v1", state: "idle", vaultName: "Family" });
+    expect(shown()).toBe("Family");
+    await emit({ kind: "vault", vaultId: "v1", state: "idle", vaultName: null });
+    expect(shown()).toBe("undefined");
+    await emit({ kind: "vault", vaultId: "v1", state: "idle", vaultName: "Family" });
+    mocks.answers["sync.state"] = READY;
+    await emit({ kind: "vault", vaultId: "v1", state: "off" });
+    expect(shown()).toBe("undefined");
   });
 });
 

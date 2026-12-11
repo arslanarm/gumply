@@ -2940,10 +2940,8 @@ export function App() {
   const syncVaultName = sync?.vaultName ?? vaultFolder;
   const showingPage = selectedId !== null && page !== null && page.id === selectedId;
   // D43 + plan/sync §13.3 U6: copies (orphans too), attachment copies and backups for the sidebar count.
-  const conflictCount = useMemo(
-    () => pages.filter((item) => item.conflictOf !== undefined).length + otherConflicts,
-    [pages, otherConflicts],
-  );
+  const pageCopies = useMemo(() => pages.filter((item) => item.conflictOf !== undefined).length, [pages]);
+  const conflictCount = pageCopies + otherConflicts;
   const selectedMeta = useMemo(() => (selectedId ? (pages.find((item) => item.id === selectedId) ?? null) : null), [pages, selectedId]);
 
   useEffect(() => {
@@ -3938,7 +3936,7 @@ export function App() {
           name={syncVaultName}
           folder={vaultFolder}
           path={vaultPath ?? ""}
-          conflicts={conflictCount}
+          conflicts={pageCopies}
           onConflicts={() => {
             setVaultSettingsOpen(false);
             navigateConflicts();

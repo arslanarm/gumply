@@ -12,6 +12,7 @@ export function SyncNeedsLook({ conflicts = 0, onConflicts }: { conflicts?: numb
   const [tooLarge, setTooLarge] = useState<string[]>([]);
   const [recent, setRecent] = useState<StoredNote[]>([]);
   const [showTooLarge, setShowTooLarge] = useState(false);
+  const [showRecent, setShowRecent] = useState(false);
   const [error, setError] = useState(false);
 
   useEffect(() => {
@@ -70,12 +71,15 @@ export function SyncNeedsLook({ conflicts = 0, onConflicts }: { conflicts?: numb
               ))}
             </ul>
           ) : null}
-          {error ? <p className="mcp-error" role="alert" data-testid="sync-reveal-error">{t("settings.sync.error")}</p> : null}
+          {error ? <p className="mcp-error" role="alert" data-testid="sync-vault-error">{t("settings.sync.error")}</p> : null}
         </div>
       ) : null}
       {recent.length ? (
-        <details data-testid="sync-recent-notes">
-          <summary className="sync-row">{t("settings.sync.notes.recent")}</summary>
+        <details data-testid="sync-recent-notes" onToggle={(event) => setShowRecent(event.currentTarget.open)}>
+          <summary className="sync-row">
+            <span>{t("settings.sync.notes.recent")}</span>
+            <span className="button-secondary">{t(showRecent ? "settings.sync.vaultSettings.hide" : "settings.sync.vaultSettings.show")}</span>
+          </summary>
           <ul className="sync-files">{recent.map((note) => <li key={note.key}>{note.path} · {note.device}</li>)}</ul>
         </details>
       ) : null}

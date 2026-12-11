@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { syncBridge, syncCommand } from "../lib/sync-bridge.js";
 import { startupVaultPath } from "../lib/ui-state.js";
 import { useT } from "../i18n/index.js";
-import { canChoose, createVaultFlow, vaultRow, waitForVault, type VaultPreview } from "../lib/sync-vault-flow.js";
+import { canChoose, createVaultFlow, linkSummary, vaultRow, waitForVault, type VaultPreview } from "../lib/sync-vault-flow.js";
 
 interface Detection { tool: string; level: "block" | "warn"; at?: string }
 interface VaultFact { vaultId: string; readable: boolean; name?: string; deviceName?: string; createdAt?: string; fileCount?: number }
@@ -277,7 +277,7 @@ export function SyncVaultSetup({ focusVaultId, linked = false, name }: { focusVa
             </div>
           ) : (
             // The summary counts uploads, which a reader doesn't make.
-            <p className="mcp-note">{preview.summary}</p>
+            <p className="mcp-note">{linkSummary(preview.summary, t)}</p>
           )}
           {previewFiles.length ? (
             <button type="button" className="button-secondary" data-testid="sync-vault-toggle-files" onClick={() => setShowFiles((value) => !value)}>

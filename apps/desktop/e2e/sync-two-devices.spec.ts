@@ -159,6 +159,14 @@ async function openSync(window: Page): Promise<void> {
   await expect(window.getByTestId("sync-dialog")).toBeVisible();
 }
 
+/** Vault settings for the open vault; Account, if it is open, is closed first. */
+async function openVault(window: Page): Promise<void> {
+  if (await window.getByTestId("vault-settings").isVisible().catch(() => false)) return;
+  if (await window.getByTestId("sync-dialog").isVisible().catch(() => false)) await window.locator(".sync-dialog .icon-button").click();
+  await window.getByTestId("sync-status").click();
+  await expect(window.getByTestId("vault-settings")).toBeVisible();
+}
+
 async function setupFirstDevice(window: Page): Promise<void> {
   await window.getByTestId("sync-setup").click();
   await expect(window.getByTestId("sync-recovery")).toBeVisible();
@@ -183,12 +191,14 @@ async function resetVault(window: Page): Promise<void> {
 }
 
 async function turnOn(window: Page): Promise<void> {
+  await openVault(window);
   await window.getByTestId("sync-vault-start").click();
   await window.getByTestId("sync-vault-new").click();
   await expect(window.getByTestId("sync-vault-progress")).toHaveCount(0, { timeout: 30_000 });
 }
 
 async function linkFolder(window: Page): Promise<void> {
+  await openVault(window);
   await window.getByTestId("sync-vault-start").click();
   await window.getByTestId("sync-vault-link").click();
   const row = window.getByTestId(/^sync-vault-[0-9a-f-]{36}$/).first();
@@ -228,7 +238,7 @@ async function titles(window: Page, path: string): Promise<string[]> {
 }
 
 
-/** A syncs its vault; B is added to the same account and has the Sync dialog open. */
+/** A syncs its vault; B is added to the same account and has Vault settings open. */
 async function twoDevices(): Promise<{ a: Awaited<ReturnType<typeof launch>>; b: Awaited<ReturnType<typeof launch>> }> {
   const a = await launch("a");
   await signIn(a.app);
@@ -256,7 +266,7 @@ async function twoDevices(): Promise<{ a: Awaited<ReturnType<typeof launch>>; b:
   await expect(a.window.getByTestId("sync-status")).toContainText("Synced");
   await expect(b.window.getByTestId("sync-status")).toContainText("Sync off");
   await b.window.getByTestId("device-link-dialog").getByRole("button", { name: /close/i }).click();
-  await openSync(b.window);
+  await openVault(b.window);
   return { a, b };
 }
 
@@ -403,7 +413,7 @@ test("#abdpia7m: another folder at the vault's path uploads nothing and can be l
   expect(server!.headSeq(vaultId)).toBe(before);
   expect(await shared(a.window)).toBe(3);
   expect(await shared(again.window)).toBe(0);
-  await openSync(again.window);
+  await openVault(again.window);
   await expect(again.window.getByTestId("sync-folder-replaced")).toBeVisible();
 
   await again.window.getByTestId("sync-folder-link-again").click();
@@ -428,12 +438,16 @@ test("#qbasczih: a vault is listed by its name, also after a rename on the other
   // Named after A's folder when A turned sync on.
   expect(await listed()).toMatch(/^vault( · \d+ files)?$/);
 
-  // No rename button on the desktop yet: this is the command it will send.
-  const renamed = await a.window.evaluate(() =>
-    (window as unknown as { gumplySync: { command(name: string, args: unknown): Promise<unknown> } }).gumplySync.command("sync.vault.rename", { name: "Home notes" }));
-  expect(renamed).toMatchObject({ ok: true });
+  // A renames it in Vault settings (#m9tgvbeg).
+  await a.window.getByTestId("device-link-dialog").getByRole("button", { name: /close/i }).click();
+  await openVault(a.window);
+  await expect(a.window.getByTestId("vault-settings-name-input")).toHaveValue("vault", { timeout: 20_000 });
+  await a.window.getByTestId("vault-settings-name-input").fill("Home notes");
+  await a.window.getByTestId("vault-settings-rename").click();
+  await expect(a.window.getByTestId("vault-settings-rename")).toHaveCount(0, { timeout: 30_000 });
+  await expect(a.window.getByTestId("vault-settings-name-error")).toHaveCount(0);
   await b.window.locator(".sync-dialog .icon-button").click();
-  await openSync(b.window);
+  await openVault(b.window);
   await b.window.getByTestId("sync-vault-start").click();
   expect(await listed()).toMatch(/^Home notes( · \d+ files)?$/);
 

@@ -1263,10 +1263,12 @@
         "showFiles": "Show files",
         "hideFiles": "Hide files",
         "progress": "Uploading {{done}} of {{total}} files",
-        "none": "You have no synced vaults yet."
+        "none": "You have no synced vaults yet.",
+        "linkSummary": "{{same}} the same, {{download}} will download, {{upload}} will upload, {{differ}} differ (kept as copies)"
       },
       "brake": {
-        "title": "Gumply Sync wants to change pages in {{name}}: {{count}}",
+        "title_one": "Gumply Sync wants to change {{count}} page in {{name}}",
+        "title_other": "Gumply Sync wants to change {{count}} pages in {{name}}",
         "review": "Review",
         "continue": "Continue",
         "stop": "Stop",

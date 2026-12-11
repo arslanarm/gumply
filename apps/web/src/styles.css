@@ -9015,7 +9015,8 @@ div.history-error > p {
 /* Account and Vault settings. */
 .sync-dialog .sync-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0.55rem 0; border-top: 1px solid var(--border); font-size: 0.88rem; }
 .sync-dialog .sync-row > span { min-width: 0; overflow-wrap: anywhere; }
-.sync-dialog .sync-row > button { flex: none; }
+.sync-dialog .sync-row > button,
+.sync-dialog .sync-row > .button-secondary { flex: none; }
 .sync-row-note { display: block; color: var(--muted); font-size: 0.8rem; }
 .sync-rows-end { margin-top: 0.6rem; }
 .sync-dialog .sync-identity { display: flex; align-items: center; gap: 10px; font-size: 0.9rem; }
@@ -9029,6 +9030,7 @@ div.history-error > p {
 .sync-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 0.6rem; }
 .sync-dialog .sync-vault-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 0.6rem; }
 .sync-dialog .sync-field { display: flex; align-items: flex-end; gap: 8px; }
+.sync-rows + .sync-field { margin-top: 0.9rem; }
 .sync-dialog .sync-field label { flex: 1; min-width: 0; font-size: 0.88rem; }
 .sync-dialog .sync-field input { flex: 1; width: 100%; min-width: 0; box-sizing: border-box; margin-top: 0.25rem; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; font-size: 0.88rem; }
 .sync-dialog .sync-field input:disabled { background: var(--hover); color: var(--muted); }
@@ -9039,13 +9041,15 @@ div.history-error > p {
 .sync-files li > button { margin-left: 8px; }
 .sync-dialog details > summary { cursor: pointer; }
 .sync-share-code { padding: 0.4rem 0 0.2rem; }
-.sync-share-words { margin: 0.4rem 0; color: var(--text); font-size: 1.02rem; font-weight: 600; }
+.sync-dialog .sync-share-words { margin: 0.4rem 0; color: var(--text); font-size: 1.02rem; font-weight: 600; }
 .sync-share-check { display: flex; align-items: center; gap: 8px; margin: 0.5rem 0; font-size: 0.88rem; }
 /* The last step before files go into someone else's vault. */
 .sync-share-warning { margin-top: 0.6rem; padding: 0.7rem 0.9rem 0.9rem; border: 1px solid var(--border); border-top: 4px solid var(--warning); border-radius: 8px; }
 
 .sync-toasts { position: fixed; right: 12px; bottom: 48px; z-index: 50; display: flex; flex-direction: column; gap: 8px; max-width: 360px; }
-.sync-toasts > div { display: flex; gap: 8px; align-items: center; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+.sync-toasts > div { display: flex; gap: 8px; align-items: center; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); font-size: 0.85rem; }
+.sync-toasts button { flex: none; padding: 0.3rem 0.65rem; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+.sync-toasts button:hover { background: var(--hover); }
 
 
 /* Browser vault switcher (plan/web-app §2/§8 B3). */

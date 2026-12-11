@@ -9,14 +9,12 @@ const ERROR_KEY: Record<string, string> = {
 };
 
 export function SyncVaultName({
-  vaultId,
   name,
   folder,
   readOnly,
   onRenamed,
 }: {
-  vaultId: string;
-  /** The name `sync.state` knows; missing when the vault has none, or it isn't known yet. */
+  /** Missing when the vault has no name yet; its folder's is then only a hint. */
   name?: string;
   folder: string;
   readOnly: boolean;
@@ -29,22 +27,11 @@ export function SyncVaultName({
   const [error, setError] = useState<string | null>(null);
 
   // A name from another device, or one that arrives after the dialog opened; never over an edit.
-  const adopt = (next: string) => {
+  useEffect(() => {
+    const next = name ?? "";
     setValue((current) => (current === saved ? next : current));
     setSaved(next);
-  };
-  useEffect(() => {
-    if (name !== undefined) {
-      adopt(name);
-      return;
-    }
-    let live = true;
-    void syncCommand<Array<{ vaultId: string; name?: string }>>("sync.vault.list").then((list) => {
-      const known = Array.isArray(list) ? list.find((row) => row.vaultId === vaultId)?.name : undefined;
-      if (live && known) adopt(known);
-    }, () => undefined);
-    return () => { live = false; };
-  }, [vaultId, name]);
+  }, [name]);
 
   const next = value.trim();
   const rename = async () => {

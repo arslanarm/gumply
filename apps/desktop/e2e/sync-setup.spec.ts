@@ -201,7 +201,7 @@ test("sets up the first device, shows the words once, lists and revokes a device
   await first.window.getByTestId("sync-confirm").click();
   await expect(first.window.getByTestId("sync-recovery")).toHaveCount(0);
   await expect(first.window.locator('[data-testid^="sync-device-"]')).toHaveCount(1);
-  await expect(first.window.locator('[data-testid^="sync-device-"]')).toContainText("This device");
+  await expect(first.window.locator('[data-testid^="sync-device-"]')).toContainText("this device");
 
   // Nothing wrote the words; the key envelope must decrypt with safeStorage.
   const keysFile = join(userData, "sync-keys.json");
@@ -232,7 +232,7 @@ test("sets up the first device, shows the words once, lists and revokes a device
   await first.window.locator(".sync-dialog .icon-button").click();
   await openSync(first.window);
   await expect(first.window.locator('[data-testid^="sync-device-"]')).toHaveCount(2);
-  const second = first.window.locator('[data-testid^="sync-device-"]').filter({ hasNotText: "This device" });
+  const second = first.window.locator('[data-testid^="sync-device-"]').filter({ hasNotText: "this device" });
   await second.locator("button").click();
   await expect(first.window.locator('[data-testid^="sync-device-"]')).toHaveCount(1);
   await first.window.locator(".sync-dialog .icon-button").click();
@@ -246,6 +246,6 @@ test("sets up the first device, shows the words once, lists and revokes a device
     .toMatchObject({ signedIn: true });
   await openSync(restarted.window);
   await expect(restarted.window.locator('[data-testid^="sync-device-"]')).toHaveCount(1);
-  await expect(restarted.window.locator('[data-testid^="sync-device-"]')).toContainText("This device");
+  await expect(restarted.window.locator('[data-testid^="sync-device-"]')).toContainText("this device");
   expect(accountId).toBeTruthy();
 });

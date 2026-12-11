@@ -16,6 +16,7 @@ export interface VaultDetails {
   name: string;
   folder: string;
   path: string;
+  /** Pages with a second version. */
   conflicts: number;
   onConflicts: () => void;
   onOpenAccount: () => void;
@@ -31,6 +32,8 @@ export function SyncVaultPane({ state, open, details, onTurnedOff }: { state: Sy
   const ready = state.phase === "ready";
   const status = { ...vault, state: vault?.state ?? "pending", phase: state.phase };
   const linked = Boolean(boundVaultId) && !openingShared;
+  /** A rename is kept and sent later without a connection, but not without an account. */
+  const canRename = linked && (ready || state.phase === "unreachable") && !noAccess && vault?.error !== FOLDER_REPLACED;
 
   const turnOff = async () => {
     setConfirming(false);
@@ -137,8 +140,8 @@ export function SyncVaultPane({ state, open, details, onTurnedOff }: { state: Sy
         </>
       ) : null}
 
-      {details && linked && !noAccess && vault?.error !== FOLDER_REPLACED && boundVaultId ? (
-        <SyncVaultName vaultId={boundVaultId} name={state.vaultName} folder={details.folder} readOnly={vault?.role === "read"} onRenamed={details.onRenamed} />
+      {details && canRename ? (
+        <SyncVaultName name={state.vaultName} folder={details.folder} readOnly={vault?.role === "read"} onRenamed={details.onRenamed} />
       ) : null}
       {details && linked && !noAccess && details.path && vaultRailBridge() ? (
         <section className="mcp-section sync-rows">
