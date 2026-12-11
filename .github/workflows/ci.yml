@@ -176,7 +176,8 @@ jobs:
   browser-engine:
     name: browser engine (B1, ${{ matrix.project }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The tests take ~7 min; the system-deps install (with its apt retries) has taken 13.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
