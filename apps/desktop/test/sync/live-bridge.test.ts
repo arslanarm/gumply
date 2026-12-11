@@ -416,4 +416,43 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(aloneEnds).toHaveLength(0);
   });
+
+  it("an unmapped outside write emits diverged and the session continues (L-E3b)", async () => {
+    const socket = new FakeSocket();
+    const events: LiveBridgeEvent[] = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "A" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: (event) => events.push(event),
+      onOutsideWrite: () => "Note (conflict).md",
+    });
+    await bridge.open({ path: "Note.md", fileId: "f-out", readOnly: false });
+    bridge.outsideWrite("Note.md", new Uint8Array([9]));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(events).toContainEqual({ kind: "live", path: "Note.md", sessionId: "s1", event: "diverged", copyPath: "Note (conflict).md" });
+    bridge.update("Note.md", b64(new Uint8Array([1])));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(socket.sent).toContain(LIVE_UPDATE);
+  });
+
+  it("a mapped outside write emits no diverged (L-E3b)", async () => {
+    const socket = new FakeSocket();
+    const events: LiveBridgeEvent[] = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "A" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: (event) => events.push(event),
+      onOutsideWrite: () => null,
+    });
+    await bridge.open({ path: "Note.md", fileId: "f-out2", readOnly: false });
+    bridge.outsideWrite("Note.md", new Uint8Array([9]));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(events.some((event) => event.event === "diverged")).toBe(false);
+  });
 });
