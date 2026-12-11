@@ -1030,7 +1030,8 @@ async function runSyncHostForOpenVault(): Promise<void> {
 }
 
 /** L-W1: build the live bridge for the now-open bound vault (one socket, keys from the store). */
-/** The page's current frontmatter prefix (through the closing fence), from the last Gumply base. */
+/** The page's current frontmatter prefix (through the closing fence), taken from the last
+ * Gumply base (the manifest version), not the current file. */
 function liveFrontmatterPrefix(text: string): string {
   const close = text.indexOf("\n---\n", 4);
   return close < 0 ? "" : text.slice(0, close + 5);

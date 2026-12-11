@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { prosemirrorToYDoc } from "y-prosemirror";
+import { prosemirrorToYDoc, yDocToProsemirrorJSON } from "y-prosemirror";
 import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
 import { ShortcutHistory } from "../src/editor/shortcut-history.js";
 import { createLiveExtension, liveUndo, type LiveBridge, type LiveEvent } from "../src/editor/live/live-extension.js";
@@ -816,9 +816,10 @@ describe("L-E3b renderer mapping seam", () => {
 
   it("maps a two-line local edit against a peer-changed server state (Must 1)", async () => {
     let listener: ((event: LiveEvent) => void) | null = null;
+    const updates: string[] = [];
     const bridge: LiveBridge = {
       open: async () => ({ sessionId: "s", role: "bind" }),
-      update: () => undefined,
+      update: (_path, update) => { updates.push(update); },
       awareness: () => undefined,
       close: () => undefined,
       subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
@@ -838,6 +839,12 @@ describe("L-E3b renderer mapping seam", () => {
       const text = readMarkdown(editor);
       expect(text).toContain("Alpha local");
       expect(text).toContain("Beta peer");
+      // Must A: on `joined` the mapped update is sent and a peer converges on it.
+      listener!({ event: "joined" });
+      await settle();
+      expect(updates.length).toBeGreaterThan(0);
+      for (const update of updates) Y.applyUpdate(session, unb64(update));
+      expect(JSON.stringify(yDocToProsemirrorJSON(session, "prosemirror"))).toContain("Alpha local");
     } finally {
       editor.destroy();
       session.destroy();
@@ -875,7 +882,7 @@ describe("L-E3b renderer mapping seam", () => {
     }
   });
 
-  it("an outside frontmatter-only change maps with no body change (Should 1)", async () => {
+  it("an outside frontmatter-only change is unmapped until main writes it (Should 1)", async () => {
     const hub = new Hub();
     const editor = liveEditor("Alpha", hub, "Laptop A").editor;
     try {
@@ -888,7 +895,7 @@ describe("L-E3b renderer mapping seam", () => {
         text: "---\ntitle: Y\n---\n\nAlpha",
         frontmatter: "---\ntitle: X\n---\n\n",
       });
-      expect(result.mapped).toBe(true);
+      expect(result.mapped).toBe(false);
       await settle();
       expect(readMarkdown(editor)).toBe("Alpha");
     } finally {

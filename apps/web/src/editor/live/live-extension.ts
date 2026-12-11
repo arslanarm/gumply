@@ -180,7 +180,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         return restoreSliceEscapes(normalizeEditorMarkdown(storage.markdown.serializer.serialize(editor.state.doc)));
       };
       const yText = (target: Y.Doc) => mapOptions ? mapOptions.serializeYDoc(target) : "";
-      const liveMaps = ((window as unknown as { __gumplyLiveMaps?: Map<string, (request: unknown) => Promise<{ mapped: boolean }>> }).__gumplyLiveMaps ??= new Map());
+      type LiveMapFn = (request: unknown) => Promise<{ mapped: boolean }>;
+      const liveMaps = ((window as unknown as { __gumplyLiveMaps?: Map<string, Set<LiveMapFn>> }).__gumplyLiveMaps ??= new Map());
       const liveMap = async (request: { mode: "join" | "outside"; pageId?: string; serverState?: string; base?: string; text?: string; frontmatter?: string }) => {
         // Main keys map requests by the vault-relative path (the same key as sync.live.*).
         if (request.pageId !== options.path) return { mapped: false };
@@ -203,13 +204,27 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           const prefix = typeof request.frontmatter === "string" ? request.frontmatter : "";
           const current = prefix + mapOptions.serializeYDoc(doc);
           const result = mapLiveEdit(doc, request.base, current, request.text, mapOptions);
+          // A frontmatter-only change (mapped with `frontmatter`) is not written by main yet;
+          // treat it as unmapped so the file gets a copy + `diverged` rather than losing it.
+          if (result.mapped && result.frontmatter !== undefined) return { mapped: false };
           return { mapped: result.mapped };
         }
         return { mapped: false };
       };
-      liveMaps.set(options.path, liveMap);
-      (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap = async (request) =>
-        (await liveMaps.get((request as { pageId?: string }).pageId ?? options.path)?.(request)) ?? { mapped: false };
+      let instances = liveMaps.get(options.path);
+      if (!instances) { instances = new Set(); liveMaps.set(options.path, instances); }
+      instances.add(liveMap);
+      // Two editors on one path (a split view) each keep their own mapper; the global asks
+      // every instance for the path and takes the first that maps.
+      (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap = async (request) => {
+        const candidates = liveMaps.get((request as { pageId?: string }).pageId ?? options.path);
+        if (!candidates) return { mapped: false };
+        for (const candidate of candidates) {
+          const result = await candidate(request);
+          if (result.mapped) return result;
+        }
+        return { mapped: false };
+      };
       let doc: Y.Doc | null = null;
       let awareness: Awareness | null = null;
       let sessionId: string | null = null;
@@ -522,7 +537,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
 
       const cleanup = () => {
         disposed = true;
-        liveMaps.delete(options.path);
+        const instances = liveMaps.get(options.path);
+        instances?.delete(liveMap);
+        if (instances && instances.size === 0) liveMaps.delete(options.path);
         if (liveMaps.size === 0) delete (window as unknown as { __gumplyLiveMap?: unknown }).__gumplyLiveMap;
         if (bindTimer) clearTimeout(bindTimer);
         bindTimer = null;
