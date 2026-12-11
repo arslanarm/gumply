@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SyncEngineHost } from "../../src/sync/engine-host.js";
 import { saveBindings } from "../../src/sync/engine/onboarding.js";
+import { turnedOffVault } from "../../src/sync/turned-off.js";
 import { findBindingFor } from "../../src/sync/binding-match.js";
 
 let dir: string;
@@ -41,10 +42,46 @@ describe("L-E3b: robust binding matching (owner bug)", () => {
     expect(await findBindingFor(bindings, other)).toBeUndefined();
   });
 
-  it("folds case on Windows and macOS only", async () => {
+  // Linux tells case apart; `stat` stands in for a disk that doesn't.
+  const oneFolder = { realpath: async (path: string) => path, stat: async () => ({ dev: 1n, ino: 7n }) };
+
+  it("takes another case for the same folder on Windows and macOS only", async () => {
     const bindings = [{ localFolder: "/Users/A/Vault", vaultId: "v1" }];
-    expect((await findBindingFor(bindings, "/users/a/vault", { platform: "win32", realpath: async () => { throw new Error("no"); } }))?.vaultId).toBe("v1");
-    expect((await findBindingFor(bindings, "/users/a/vault", { platform: "darwin", realpath: async () => { throw new Error("no"); } }))?.vaultId).toBe("v1");
-    expect(await findBindingFor(bindings, "/users/a/vault", { platform: "linux", realpath: async () => { throw new Error("no"); } })).toBeUndefined();
+    expect((await findBindingFor(bindings, "/users/a/vault", { ...oneFolder, platform: "win32" }))?.vaultId).toBe("v1");
+    expect((await findBindingFor(bindings, "/users/a/vault", { ...oneFolder, platform: "darwin" }))?.vaultId).toBe("v1");
+    expect(await findBindingFor(bindings, "/users/a/vault", { ...oneFolder, platform: "linux" })).toBeUndefined();
+  });
+
+  it("never takes two folders that differ only in case for one", async () => {
+    await mkdir(join(dir, "Case"));
+    await mkdir(join(dir, "case"));
+    const bindings = [{ localFolder: join(dir, "Case"), vaultId: "v1" }];
+    for (const platform of ["darwin", "win32", "linux"] as const) {
+      expect(await findBindingFor(bindings, join(dir, "case"), { platform })).toBeUndefined();
+      expect((await findBindingFor(bindings, join(dir, "Case"), { platform }))?.vaultId).toBe("v1");
+      // Each has its own link: the right one wins, whatever the order.
+      const both = [...bindings, { localFolder: join(dir, "case"), vaultId: "v2" }];
+      expect((await findBindingFor(both, `${join(dir, "case")}/`, { platform }))?.vaultId).toBe("v2");
+    }
+  });
+
+  it("doesn't guess when the folder is gone or the drive has no folder ids", async () => {
+    const bindings = [{ localFolder: "/Users/A/Vault", vaultId: "v1" }];
+    expect(await findBindingFor(bindings, "/users/a/vault", { platform: "darwin" })).toBeUndefined();
+    expect(await findBindingFor(bindings, "/users/a/vault", { ...oneFolder, stat: async () => ({ dev: 1n, ino: 0n }), platform: "win32" })).toBeUndefined();
+  });
+
+  it("turning off through a symlink is remembered for the folder itself", async () => {
+    const vault = join(dir, "Off");
+    const link = join(dir, "off-link");
+    const syncDir = join(dir, "sync-off");
+    await mkdir(vault);
+    await symlink(vault, link);
+    await saveBindings(syncDir, [{ localFolder: vault, vaultId: "v1", accountId: "a", bindingId: "b" }]);
+    const host = new SyncEngineHost({ syncDir, accountId: "a" } as never);
+    await host.turnOff((await host.bindingFor(link))!);
+    expect(await host.bindingFor(vault)).toBeUndefined();
+    expect(await turnedOffVault(syncDir, vault)).toBe("v1");
+    expect(await turnedOffVault(syncDir, link)).toBe("v1");
   });
 });

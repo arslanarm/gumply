@@ -1229,6 +1229,7 @@
       },
       "vault": {
         "title": "This vault",
+        "alreadyLinked": "This folder is still connected to another synced vault. Press “Turn off” above first, then link it here.",
         "syncThisVault": "Sync this vault",
         "uploading": "Uploading…",
         "blocked": "This folder is already synced by {{tool}}. Turn that off for this folder first, or keep using it instead of Gumply Sync.",

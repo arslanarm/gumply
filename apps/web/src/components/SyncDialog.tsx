@@ -472,8 +472,9 @@ export function SyncDialog({
             ) : (
               <>
                 {notConnected ? <p className="mcp-note" data-testid="sync-shared-not-connected">{t("settings.sync.share.notConnected")}</p> : null}
-                {/* Removed or left: the folder may be linked again, so the setup is offered as for an unlinked vault. */}
-                <SyncVaultSetup focusVaultId={focusVaultId} linked={Boolean(boundVaultId) && !noAccess && !focusVaultId} />
+                {/* Also after access is lost: the folder stays bound until Turn off, so Upload or another vault
+                    would be refused. Link again (focusVaultId) opens the preview here. */}
+                <SyncVaultSetup focusVaultId={focusVaultId} linked={Boolean(boundVaultId) && !focusVaultId} />
               </>
             )}
             <SyncShare vaultId={state.vaultId} accountId={state.accountId} focusInviteId={focusInviteId} />

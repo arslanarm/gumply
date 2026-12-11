@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   state: { current: {} as Record<string, unknown> },
   members: [] as Array<Record<string, unknown>>,
   vaults: [] as Array<Record<string, unknown>>,
+  linkError: null as string | null,
   brake: null as Record<string, unknown> | null,
   listeners: new Set<(event: unknown) => void>(),
 }));
@@ -33,6 +34,7 @@ vi.mock("../src/lib/sync-bridge.js", () => ({
     if (name === "sync.members.list") return mocks.members;
     if (name === "sync.listDevices" || name === "sync.invites.list" || name === "sync.notes.list") return [];
     if (name === "sync.vault.list") return mocks.vaults;
+    if (name === "sync.vault.previewLink" && mocks.linkError) throw Object.assign(new Error(mocks.linkError), { code: mocks.linkError });
     if (name === "sync.vault.previewLink") return { previewId: "p1", summary: "2 the same" };
     if (name === "sync.brake.review") return mocks.brake;
     return {};
@@ -55,6 +57,7 @@ afterEach(async () => {
   document.body.replaceChildren();
   mocks.vaults = [];
   mocks.brake = null;
+  mocks.linkError = null;
   mocks.listeners.clear();
   await setLanguage("en");
 });
@@ -188,16 +191,32 @@ describe("a linked vault keeps its lists, and a lost one can be linked again", (
       mocks.vaults = [{ vaultId: "v1", readable: true, deviceName: "Laptop" }];
       const { container, root } = await render(dialog({ phase: "ready", accountId: "a" }));
       expect(get(container, "sync-removed")).not.toBeNull();
-      // One Turn off, in the banner; and the vault may be set up anew, as before.
+      // One Turn off, in the banner. Upload and other vaults are refused until it is pressed.
       expect(get(container, "sync-vault-turn-off")).toBeNull();
       expect(get(container, "sync-removed-turn-off")).not.toBeNull();
-      expect(get(container, "sync-vault-start")).not.toBeNull();
+      for (const id of ["sync-vault-start", "sync-vault-new", "sync-vault-link"]) expect(get(container, id)).toBeNull();
       await act(async () => { get(container, "sync-removed-link-again")!.click(); });
       await settle();
       expect(get(container, "sync-vault-preview")?.textContent).toContain("2 the same");
       await emit({ kind: "vault", vaultId: "v1", state: "idle", role: "edit" });
       expect(get(container, "sync-vault-preview")).toBeNull();
       expect(get(container, "sync-vault-state")?.textContent).toBe("Synced");
+      await act(async () => root.unmount());
+    });
+  }
+});
+
+describe("linking a folder that is still connected to another vault", () => {
+  for (const [language, words] of [["en", "Press “Turn off” above first"], ["ru", "Сначала нажмите «Отключить» выше"]] as const) {
+    it(`says what to do first (${language})`, async () => {
+      await setLanguage(language);
+      mocks.state.current = { phase: "ready", accountId: "a", vaultId: "v1", state: "removed", role: "edit" };
+      mocks.vaults = [{ vaultId: "v1", readable: true }];
+      mocks.linkError = "folder_already_linked";
+      const { container, root } = await render(dialog({ phase: "ready", accountId: "a" }));
+      await act(async () => { get(container, "sync-removed-link-again")!.click(); });
+      await settle();
+      expect(get(container, "sync-vault-error")?.textContent).toContain(words);
       await act(async () => root.unmount());
     });
   }

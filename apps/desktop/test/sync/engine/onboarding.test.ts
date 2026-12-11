@@ -6,7 +6,7 @@ import { decryptCommit, exportAccountPublicKey, generateAccountKeyPair, generate
 import { VaultStore } from "../../../../server/src/vault-store.js";
 import { startTestSyncServer, type TestSyncServer } from "../../../../../packages/sync-test-server/src/index.js";
 import { createHttpRemote } from "../../../src/sync/engine/remote.js";
-import { addBinding, previewLink, startFirstDevice } from "../../../src/sync/engine/onboarding.js";
+import { addBinding, previewLink, saveBindings, startFirstDevice } from "../../../src/sync/engine/onboarding.js";
 import { VaultSync } from "../../../src/sync/engine/loop.js";
 
 let server: TestSyncServer | null = null;
@@ -85,11 +85,11 @@ describe("E10b: first device and linking", () => {
     expect(bindings.bindings).toHaveLength(1);
   });
 
-  it("refuses to link a folder that already has a binding", async () => {
+  it("refuses to link a folder that already has a binding, until it is turned off", async () => {
     const b = await vault("B", {});
     const binding = { localFolder: b.root, vaultId: "11111111-1111-4111-8111-111111111111", accountId, bindingId: "b-binding" };
     await addBinding(join(dir, "B", "appdata"), binding);
-    await expect(previewLink({
+    const link = () => previewLink({
       env: {},
       syncDir: join(dir, "B", "appdata"),
       root: b.root,
@@ -102,7 +102,11 @@ describe("E10b: first device and linking", () => {
       keysByEpoch: new Map(),
       epoch: 1,
       author: { account: accountId, device: deviceId, deviceName: "B" },
-    })).rejects.toThrow(/folder_already_linked/);
+    });
+    await expect(link()).rejects.toThrow(/folder_already_linked/);
+    await saveBindings(join(dir, "B", "appdata"), []);
+    // Gets past the check; this vault just doesn't exist on the server.
+    await expect(link()).rejects.not.toThrow(/folder_already_linked/);
   });
 
   it("resumes a crashed first upload without a second commit", async () => {

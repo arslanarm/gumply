@@ -54,7 +54,7 @@ export function SyncVaultSetup({ focusVaultId, linked = false }: { focusVaultId?
 
   const fail = (failure: unknown) => {
     const code = (failure as { code?: string }).code;
-    setError(code === "offline" ? t("settings.sync.vault.offline") : code === "signed_out" ? t("settings.sync.signedOut") : t("settings.sync.error"));
+    setError(code === "offline" ? t("settings.sync.vault.offline") : code === "signed_out" ? t("settings.sync.signedOut") : code === "folder_already_linked" ? t("settings.sync.vault.alreadyLinked") : t("settings.sync.error"));
   };
 
   /** U5b: show a too-large file in the file manager (the desktop only; the browser gets `revealed:false`). */
