@@ -2,7 +2,9 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
-## Unreleased
+## 1.1.0-rc.9: separate account and vault settings, safer renames and sharing (2026-12-11)
+
+The ninth test version of Gumply 1.1.
 
 **New**
 - **Your account and each vault now have their own settings.** The Sync dialog mixed the two, so it was hard to tell what affects only the open vault. The bottom of the sidebar now has two lines:
@@ -22,6 +24,14 @@ What changed in each Gumply release, newest first. Installers and full release n
 - **An edit made just after sync updated a page is sent at once.** Within 5 seconds of a download, a change to the same page, in Gumply or in another app, used to wait for your next change or the check every 5 minutes.
 - The review of many changes no longer counts Obsidian's own settings files, which Gumply never uploads.
 - Adding many files to a vault you can only read no longer opens the review of many changes, which also held up other people's changes.
+
+**Updating**
+- Test versions are offered only to test-version installs. Your notes and settings don't change.
+- Update all your devices, including the people you share vaults with, so vault names and the new sharing questions work everywhere.
+- Live editing (typing together in the same page) is still off. The live-editing fixes above are in place for when it comes back.
+
+**Quality**
+- Typecheck clean; 4,747 unit tests and 91 desktop tests pass, including two-device, two-account and live-editing tests, and the end-to-end suite passes on Chromium and Firefox.
 
 ## 1.1.0-rc.8: vaults listed by name, safer sharing and fewer conflict copies (2026-12-11)
 
