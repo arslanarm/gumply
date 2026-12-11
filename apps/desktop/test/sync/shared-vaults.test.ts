@@ -13,6 +13,7 @@ import { SyncEngineHost } from "../../src/sync/engine-host.js";
 import type { SyncKeysStore } from "../../src/sync/keys-store.js";
 import { ShareController } from "../../src/sync/share.js";
 import { insideVault, safeFolderName, SharedVaults } from "../../src/sync/shared-vaults.js";
+import { turnedOffVault } from "../../src/sync/turned-off.js";
 
 const ADA = "account-ada";
 const BOB = "account-bob";
@@ -258,6 +259,86 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
     const empty = join(dir, BOB, "Empty");
     await mkdir(empty);
     expect(await link(empty)).not.toHaveProperty("sharing");
+  });
+
+  describe("Upload as new after Turn off (#c9v8wfkg)", () => {
+    type World = Awaited<ReturnType<typeof world>>;
+    const off = (w: World) => w.handlers["sync.vault.turnOff"]!({});
+    const uploadAsNew = async (w: World) => {
+      const { binding } = (await w.handlers["sync.vault.turnOn"]!({ root: w.app.open })) as { binding: { vaultId: string } };
+      return binding.vaultId;
+    };
+    const filesIn = async (w: World, vaultId: string) => {
+      const vaultKey = (await w.bob.keys.vaultKeysFor(vaultId)).get(1)!;
+      const { manifest } = await fetchRemoteManifest({ root: w.app.open, bindingDir: join(dir, "read"), vaultId, remote: w.bob.remote, store: w.app.store!, vaultKey, keysByEpoch: new Map([[1, vaultKey]]), epoch: 1, author: w.bob.author });
+      return [...manifest.files.values()].map((file) => file.path).sort();
+    };
+    const removeBob = (w: World) => w.ada.remote.removeMember!(w.vaultId, BOB);
+    const round = async (w: World) => w.host.run((await w.host.bindingFor(w.app.open))!);
+    const ways: Array<[string, (w: World) => Promise<unknown>]> = [
+      ["removed", async (w) => { await removeBob(w); await round(w); expect(w.host.state(w.vaultId)?.state).toBe("removed"); await off(w); }],
+      ["left", async (w) => { await w.handlers["sync.members.leave"]!({ vaultId: w.vaultId }); expect(w.host.state(w.vaultId)?.state).toBe("left"); await off(w); }],
+      ["turned off first, removed later", async (w) => { await off(w); await removeBob(w); }],
+    ];
+    for (const [name, lose] of ways) {
+      it(`${name}: makes a new vault with the folder's files`, async () => {
+        const w = await world();
+        await w.accept();
+        await writeFile(join(w.app.open, "Mine.md"), "mine\n");
+        await round(w);
+        await lose(w);
+        const before = w.test.commits(w.vaultId);
+
+        const created = await uploadAsNew(w);
+
+        expect(created).not.toBe(w.vaultId);
+        expect(w.test.vaultCount()).toBe(2);
+        expect(await filesIn(w, created)).toEqual(["Mine.md", "Plan.md"]);
+        expect(w.test.commits(w.vaultId)).toEqual(before);
+        expect((await loadBindings(w.bob.syncDir)).bindings).toMatchObject([{ localFolder: w.app.open, vaultId: created }]);
+        expect(await turnedOffVault(w.bob.syncDir, w.app.open)).toBeUndefined();
+        // Only a vault that is still there is reconnected: now that is the new one.
+        await off(w);
+        await expect(uploadAsNew(w)).rejects.toMatchObject({ code: "needs_linking", vaultId: created });
+      });
+    }
+
+    it("linking to another vault still works after that", async () => {
+      const w = await world();
+      await w.accept();
+      await removeBob(w);
+      await round(w);
+      await off(w);
+      const second = await w.shareSecond();
+      const invite = ((await w.handlers["sync.invites.list"]!({})) as Array<{ id: string; vaultId: string; code: { qr: string } }>).find((item) => item.vaultId === second)!;
+      await w.bob.share.accept(invite.id, { codeConfirmed: true, qr: invite.code.qr });
+      const { previewId } = (await w.handlers["sync.vault.previewLink"]!({ root: w.app.open, vaultId: second })) as { previewId: string };
+      await w.handlers["sync.vault.confirmLink"]!({ previewId });
+      expect((await loadBindings(w.bob.syncDir)).bindings).toMatchObject([{ localFolder: w.app.open, vaultId: second }]);
+      expect(await names(w.app.open)).toContain("Second.md");
+    });
+
+    it("with access still there, it goes back to the same vault", async () => {
+      const w = await world();
+      await w.accept();
+      await off(w);
+      await expect(uploadAsNew(w)).rejects.toMatchObject({ code: "needs_linking", vaultId: w.vaultId });
+      const { previewId } = (await w.handlers["sync.vault.previewLink"]!({ root: w.app.open, vaultId: w.vaultId })) as { previewId: string };
+      await w.handlers["sync.vault.confirmLink"]!({ previewId });
+      expect((await loadBindings(w.bob.syncDir)).bindings).toMatchObject([{ localFolder: w.app.open, vaultId: w.vaultId }]);
+      expect(w.test.vaultCount()).toBe(1);
+    });
+
+    it("offline, the vault isn't taken for lost", async () => {
+      const w = await world();
+      await w.accept();
+      await off(w);
+      w.app.online = false;
+      await expect(uploadAsNew(w)).rejects.toThrow("fetch failed");
+      w.app.online = true;
+      await expect(uploadAsNew(w)).rejects.toMatchObject({ code: "needs_linking", vaultId: w.vaultId });
+      expect(w.test.vaultCount()).toBe(1);
+    });
   });
 
   describe("the place for the new vault (#fkzkfwyi)", () => {

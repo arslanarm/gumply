@@ -15,6 +15,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 - **The Sync status says what is true for this vault.** It used to say "Synced" when you had lost access to a shared vault or had to sign in again. A vault that already syncs no longer offers "Sync this vault" while your sign-in needs renewing, and you can link a shared vault again after losing and regaining access.
 - **The Sync status stays in the sidebar when you add a device.** It used to disappear until you reopened the app. It now also appears on the new device right away.
 - If the folder of a shared vault you accepted can't be connected, Gumply now says so.
+- **After you lose access to a shared vault and turn sync off, "Upload this vault as a new synced vault" does that.** It used to try the old vault again and end in an error.
 - **A change made right after opening a synced vault, or a change from another device that arrived in that moment, is no longer left waiting** until the next edit. Gumply now syncs once more as soon as it connects.
 
 ## 1.1.0-rc.7: shared vaults always open as a new vault (2026-12-11)
