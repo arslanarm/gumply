@@ -211,6 +211,23 @@ describe("a change uploaded while another device's session holds the page", () =
     expect([isNew("P.md"), isNew("Q.md")]).toEqual([true, true]);
   }, 30000);
 
+  it("a page that goes live after the round merged it keeps the merge", async () => {
+    const { a, b } = await twoDevices({ "P.md": page("[]"), "Q.md": page("[]") }, []);
+    for (const name of ["P.md", "Q.md"]) {
+      await writeFile(join(a.root, name), page("[new]"));
+      await writeFile(join(b.root, name), page("[]", "Two, typed."));
+    }
+    await a.sync.run();
+    const isMerged = (name: string) => readFileSync(join(b.root, name), "utf8") === page("[new]", "Two, typed.");
+    // The first page written goes live while the round still has the other one to do.
+    const opening = new VaultSync({ ...paramsOf(b), excludePaths: () => new Set(["P.md", "Q.md"].filter(isMerged).slice(0, 1)) });
+    await opening.run();
+    expect(await deferredOf(b)).toEqual([]);
+    await b.sync.run();
+    await a.sync.run();
+    for (const device of [a, b]) for (const name of ["P.md", "Q.md"]) expect(await text(join(device.root, name))).toBe(page("[new]", "Two, typed."));
+  }, 30000);
+
   it("a held page that was deleted or renamed here isn't counted or sent, and a clash moves nothing", async () => {
     const gone = Array.from({ length: 12 }, (_, index) => `Gone${index}.md`);
     const { a, b } = await twoDevices(Object.fromEntries([...gone, "Moved.md"].map((name) => [name, `${name}\n`])), [...gone, "Moved.md", "Clash.md"]);

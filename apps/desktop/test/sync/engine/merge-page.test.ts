@@ -224,10 +224,10 @@ describe("`updated:` changed on both sides", () => {
   });
 
   it("the only side that changed it wins, even with an earlier date", () => {
-    expect(merged(note(t1, "One.\n\nTwo.\n\nThree."), note(t1, "One, B.\n\nTwo.\n\nThree."), note(t0, "One.\n\nTwo.\n\nThree, A.", "tags: [a]")))
-      .toBe(note(t0, "One, B.\n\nTwo.\n\nThree, A.", "tags: [a]"));
-    expect(merged(note(t1, "One.\n\nTwo.\n\nThree."), note(t0, "One, B.\n\nTwo.\n\nThree.", "tags: [b]"), note(t1, "One.\n\nTwo.\n\nThree, A.")))
-      .toBe(note(t0, "One, B.\n\nTwo.\n\nThree, A.", "tags: [b]"));
+    // Both sides changed the frontmatter, so neither block is simply taken whole.
+    const [base, tagged, earlier] = [note(t1, "x"), note(t1, "x", "tags: [b]"), note(t0, "x")];
+    expect(merged(base, tagged, earlier)).toBe(note(t0, "x", "tags: [b]"));
+    expect(merged(base, earlier, tagged)).toBe(note(t0, "x", "tags: [b]"));
   });
 
   it("takes a plain or quoted date, and only a whole, real one with a zone for its time", () => {
