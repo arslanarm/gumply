@@ -17,6 +17,7 @@ The ninth test version of Gumply 1.1.
 - **Live editing: tags and other properties changed in another app are now taken into the open page.** They used to go to a conflict copy. Other devices get them when the live session ends.
 - **Live editing: a page can no longer stay read-only after you come back to it.** It happened when another device still had the page open, or when both opened it at the same moment.
 - **Live editing: a change another app makes to a page while you're away from it is kept when you come back.** If another device still had the page open, its text used to replace the change. Now the change is merged into the page. If it can't be merged, it's kept in History and a conflict copy.
+- **Live editing: a change that was already synced is no longer lost when you open the page live for the first time.** If another device had the page open, its text replaced the change without a copy. Now the change is kept in History and a conflict copy, or merged if it was never synced.
 - Live editing: what you type after coming back to a page a second time reaches the other devices again.
 - **Renaming a page while someone else changes it keeps one page with both changes.** It used to leave two pages, and the device that renamed it kept the old text. If the new name was already taken on this computer, the page keeps a conflict copy name.
 - **Your new page is no longer overwritten when someone renames another page to the same name.** Both are kept: yours gets a conflict copy name. Sync could also stop with an error in that case.

@@ -7,7 +7,7 @@ import { deriveFrameKey, encodeLivePayload, encryptLiveFrame, generateVaultKeyBy
 import { startTestSyncServer, type TestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
 import { startDeviceSocket, type DeviceSocket } from "../../src/sync/device-socket.js";
 import { createLiveOutbox } from "../../src/sync/live-outbox.js";
-import { startLiveSession, type LivePage, type LiveSession } from "../../src/sync/live-sessions.js";
+import { startLiveSession, type LiveJoinCompare, type LivePage, type LiveSession } from "../../src/sync/live-sessions.js";
 import { encodeLiveMessage, LIVE_JOIN, LIVE_UPDATE } from "../../src/sync/live-wire.js";
 
 const accountId = "00000000-0000-4000-8000-000000000001";
@@ -155,10 +155,11 @@ async function peer(
     onPeer?: (info: { device: string; event: "joined" | "left" }) => void;
     retryMs?: number;
     onBeforeBind?: (serverState: Uint8Array) => Promise<string | null | void>;
-    mapBeforeReset?: (info: { sessionId: string; rejoin: boolean; serverState: Uint8Array }) => "mapped" | "unmapped" | undefined | Promise<"mapped" | "unmapped" | undefined>;
+    mapBeforeReset?: (info: LiveJoinCompare) => "mapped" | "unmapped" | undefined | Promise<"mapped" | "unmapped" | undefined>;
     onDiverged?: (copyPath: string) => void;
     endIdleMs?: number;
     readOnly?: boolean;
+    seedAllowed?: boolean;
     onIdleEnd?: () => void;
     doc?: {
       load(): Promise<{ state: Uint8Array; sessionId: string } | null>;
@@ -193,6 +194,7 @@ async function peer(
     ...(options.mapBeforeReset ? { mapBeforeReset: options.mapBeforeReset } : {}),
     ...(options.endIdleMs !== undefined ? { endIdleMs: options.endIdleMs } : {}),
     ...(options.readOnly ? { readOnly: true } : {}),
+    ...(options.seedAllowed === false ? { seedAllowed: false } : {}),
     ...(options.onIdleEnd ? { onIdleEnd: options.onIdleEnd } : {}),
     ...(options.doc ? { doc: options.doc } : {}),
     ...(options.flush ? { flush: options.flush } : {}),
@@ -441,25 +443,34 @@ describe("LiveSessions relay (L-W1)", () => {
     const a = await peer(aDevice, "A", "C", "page-snap");
     await a.session.start();
     await new Promise((resolve) => setTimeout(resolve, 250));
-    // B reconnects slowly (800 ms) so the snapshot lands before it rejoins.
-    const b = await peer(bDevice, "B", "C", "page-snap", { retryMs: 800 });
+    // B reconnects slowly (2 s) so the snapshot lands before it rejoins.
+    const b = await peer(bDevice, "B", "C", "page-snap", { retryMs: 2_000 });
     await b.session.start();
     expect(b.page.value()).toBe("C");
+    // What a joiner is given now, read as a member who only reads.
+    const asJoiner = async (): Promise<{ text: string; history: number | null }> => {
+      let history: Uint8Array[] | null = [];
+      const reader = await peer(aDevice, "R", "", "page-snap", { readOnly: true, mapBeforeReset: (info) => { history = info.history; return "mapped"; } });
+      await reader.session.start();
+      reader.session.stop();
+      reader.socket.stop();
+      return { text: reader.page.value(), history: history && history.length };
+    };
 
     a.page.text.insert(a.page.text.length, "1");
     await waitFor(() => b.page.value() === "C1");
-    // B goes offline and stays away long enough for A to edit twice and compact the room.
+    // B goes offline and stays away long enough for A to edit and compact the room.
     b.socket.drop();
     a.page.text.insert(a.page.text.length, "2");
-    await waitFor(() => a.page.value() === "C12");
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await expect.poll(asJoiner).toEqual({ text: "C12", history: 3 });
     // seed(0) + edit(1) + edit(2) => next index 3; the snapshot covers everything below it.
     await a.session.snapshot(3);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    // A joiner isn't told what the room started with any more: that update is gone (#4mftbax5).
+    await expect.poll(asJoiner).toEqual({ text: "C12", history: null });
+    expect(b.page.value()).toBe("C1");
 
     // B rejoins with baseIndex 3 > its lastApplied 1: it applies the snapshot then no updates.
     await waitFor(() => b.page.value() === "C12", 6000);
-    expect(b.page.value()).toBe("C12");
 
     a.session.stop();
     b.session.stop();
@@ -612,6 +623,95 @@ describe("LiveSessions relay (L-W1)", () => {
     b.socket.stop();
   }, 15000);
 
+  const textOf = (...updates: Uint8Array[]): string => {
+    const doc = new Y.Doc();
+    for (const update of updates) Y.applyUpdate(doc, update);
+    return doc.getText("t").toString();
+  };
+
+  it("a joiner is given the room's updates from the text it started with (#4mftbax5)", async () => {
+    const b = await peer(bDevice, "B", "Start", "page-history");
+    await b.session.start();
+    b.page.text.insert(5, " more");
+    const reader = await peer(aDevice, "R", "", "page-history", { readOnly: true });
+    await reader.session.start();
+    await waitFor(() => reader.page.value() === "Start more");
+    reader.session.stop(); reader.socket.stop();
+
+    const seen: string[][] = [];
+    const a = await peer(aDevice, "A", "file", "page-history", {
+      mapBeforeReset: ({ history, serverState }) => { seen.push([...history!.map((update, i) => textOf(...history!.slice(0, i), update)), textOf(serverState)]); return "mapped"; },
+    });
+    await a.session.start();
+    expect(seen).toEqual([["Start", "Start more", "Start more"]]);
+    a.session.stop(); b.session.stop(); a.socket.stop(); b.socket.stop();
+  }, 30000);
+
+  it("the device that starts the room isn't compared with it (#4mftbax5)", async () => {
+    let asked = 0;
+    const a = await peer(aDevice, "A", "file", "page-starts", { mapBeforeReset: () => { asked += 1; return "unmapped"; }, onBeforeBind: async () => { asked += 1; } });
+    await a.session.start();
+    expect(asked).toBe(0);
+    expect(a.page.value()).toBe("file");
+    a.session.stop(); a.socket.stop();
+  }, 15000);
+
+  it("a joiner that is there before the room's first text is compared when it comes, and its text replaces the file's (#4mftbax5)", async () => {
+    // B opens the room without seeding it, as a device whose first text is still on its way.
+    const b = await peer(bDevice, "B", "", "page-late-text", { seedAllowed: false });
+    await b.session.start();
+    const seen: string[][] = [];
+    const diverged: string[] = [];
+    let before = "";
+    const a = await peer(aDevice, "A", "file", "page-late-text", {
+      mapBeforeReset: ({ rejoin, history, serverState }) => { seen.push([String(rejoin), textOf(...history!), textOf(serverState)]); return "unmapped"; },
+      onBeforeBind: async () => { before = a.page.value(); return "copy.md"; },
+      onDiverged: (path) => diverged.push(path),
+    });
+    await a.session.start();
+    expect(seen).toEqual([]);
+    b.page.text.insert(0, "Start");
+    await waitFor(() => a.page.value() === "Start");
+    expect(seen).toEqual([["false", "Start", "Start"]]);
+    expect(before).toBe("file");
+    expect(diverged).toEqual(["copy.md"]);
+    b.page.text.insert(5, " more");
+    await waitFor(() => a.page.value() === "Start more");
+    expect(seen).toHaveLength(1);
+    a.session.stop(); b.session.stop(); a.socket.stop(); b.socket.stop();
+  }, 30000);
+
+  it("the room's first text is compared too when it came while the joiner's connection was down (#4mftbax5)", async () => {
+    const b = await peer(bDevice, "B", "", "page-late-drop", { seedAllowed: false });
+    await b.session.start();
+    const seen: string[] = [];
+    let copies = 0;
+    const a = await peer(aDevice, "A", "file", "page-late-drop", {
+      mapBeforeReset: ({ rejoin, history }) => {
+        if (rejoin) return undefined;
+        seen.push(textOf(...history!));
+        return "mapped";
+      },
+      onBeforeBind: async () => { copies += 1; },
+    });
+    await a.session.start();
+    a.socket.drop();
+    b.page.text.insert(0, "Start");
+    await waitFor(() => a.page.value() === "Start");
+    expect(seen).toEqual(["Start"]);
+    b.page.text.insert(5, " more");
+    await waitFor(() => a.page.value() === "Start more");
+    expect(seen).toEqual(["Start"]);
+    // From here on a reconnect is a plain one: what's on the page stays.
+    a.socket.drop();
+    a.page.text.insert(10, "!");
+    await waitFor(() => b.page.value() === "Start more!");
+    expect(a.page.value()).toBe("Start more!");
+    expect(seen).toEqual(["Start"]);
+    expect(copies).toBe(0);
+    a.session.stop(); b.session.stop(); a.socket.stop(); b.socket.stop();
+  }, 30000);
+
   it("a page opened again in a room it left is compared with its file, unsent edits included once (#fedvuk46)", async () => {
     const b = await peer(bDevice, "B", "Base", "page-again");
     await b.session.start();
@@ -679,8 +779,14 @@ describe("LiveSessions relay (L-W1)", () => {
     a.page.text.insert(0, "unsent");
     await expect.poll(async () => (await outbox("A", "page-empty-room").load()).entries.length, { timeout: 6_000 }).toBe(1);
     a.session.stop();
-    const again = await peer(aDevice, "A", "file", "page-empty-room");
+    // The file was changed by another program meanwhile, so it's kept first.
+    let kept = "";
+    const again = await peer(aDevice, "A", "file", "page-empty-room", {
+      mapBeforeReset: ({ history }) => { expect(history).toEqual([]); return "unmapped"; },
+      onBeforeBind: async (state) => { kept = `${again.page.value()}, for ${textOf(state)}`; },
+    });
     await again.session.start();
+    expect(kept).toBe("file, for unsent");
     expect(again.page.value()).toBe("unsent");
     await waitFor(() => b.page.value() === "unsent");
     again.session.stop(); b.session.stop();

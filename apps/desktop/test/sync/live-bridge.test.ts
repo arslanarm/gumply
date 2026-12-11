@@ -16,6 +16,7 @@ class FakeSocket implements DeviceSocket {
   readonly headers: Array<Record<string, unknown>> = [];
   rejectJoin = false;
   seedRole = true;
+  updates: string[] = [];
   private binary = new Set<(data: Uint8Array) => void>();
   sendBinary(data: Uint8Array): boolean {
     const message = decodeLiveMessage(data);
@@ -29,7 +30,7 @@ class FakeSocket implements DeviceSocket {
           for (const listener of this.binary) listener(error);
           return;
         }
-        const joined = encodeLiveMessage(LIVE_JOINED, { vault: "v", fileId, sessionId: "s1", seed: this.seedRole, baseIndex: 0, updates: [], snapshot: null });
+        const joined = encodeLiveMessage(LIVE_JOINED, { vault: "v", fileId, sessionId: "s1", seed: this.seedRole, baseIndex: 0, updates: this.updates, snapshot: null });
         for (const listener of this.binary) listener(joined);
       });
     }
@@ -362,8 +363,22 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     }, 10000);
   }
 
-  it("opening a page again waits for the note before the file is compared", async () => {
+  // A room with a text in it, so a joiner's file is compared with it.
+  const joinedWithText = async (): Promise<FakeSocket> => {
     const socket = new FakeSocket();
+    socket.seedRole = false;
+    const doc = new Y.Doc();
+    doc.getText("t").insert(0, "room");
+    const frame = await encryptLiveFrame({
+      frameKey: key, epoch: 1, sender: { account: "acct-b", device: "dev-b" }, counter: 0, vaultId: "v", fileId: "f", sessionId: "s1",
+      kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("B", Y.encodeStateAsUpdate(doc)),
+    });
+    socket.updates = [b64(frame)];
+    return socket;
+  };
+
+  it("opening a page again waits for the note before the file is compared", async () => {
+    const socket = await joinedWithText();
     const order: string[] = [];
     let noted = (): void => undefined;
     const bridge = createLiveBridge({
@@ -385,6 +400,34 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     await again;
     expect(order).toEqual(["compare", "noted", "compare"]);
   }, 10000);
+
+  // The note says "the room has all this file has". A file that was never compared may have more.
+  for (const [how, answer, notes] of [["compared", "mapped", 1], ["closed before it was compared", "gone", 0], ["still waiting for the room's text", null, 0], ["started here", "seed", 1]] as const) {
+    it(`leaving a page notes the file only once it was compared (${how}) (#4mftbax5)`, async () => {
+      const socket = answer === null || answer === "seed" ? new FakeSocket() : await joinedWithText();
+      socket.seedRole = answer === "seed";
+      let noted = 0;
+      let copies = 0;
+      const released = vi.fn();
+      const bridge = createLiveBridge({
+        socket,
+        identity: { account: "a", device: "d", deviceName: "A" },
+        vaultId: "v",
+        frameKey: async () => ({ epoch: 1, key }),
+        outboxFor: () => createLiveOutbox({ dir, vaultId: "v", fileId: "left-compared", keyForEpoch: async () => key }),
+        emit: () => undefined,
+        onLeft: () => { noted += 1; },
+        onReleased: released,
+        mapBeforeReset: async () => (answer === "seed" ? undefined : answer ?? undefined),
+        onBeforeBind: async () => { copies += 1; },
+      });
+      await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+      bridge.close("Note.md");
+      await vi.waitFor(() => expect(released).toHaveBeenCalled());
+      expect(noted).toBe(notes);
+      expect(copies).toBe(0);
+    }, 10000);
+  }
 
   it("a window that never answers doesn't keep the page out of sync", async () => {
     const socket = new FakeSocket();

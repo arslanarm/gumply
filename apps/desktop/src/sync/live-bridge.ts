@@ -7,7 +7,7 @@
  * `LiveSessions` (join/seed/replay/replay-refusal/outbox) with a `LivePage` backed by the
  * renderer: local updates arrive as commands, remote updates and resets leave as events.
  */
-import { startLiveSession, type LiveKey, type LivePage, type LivePeer, type LiveSession } from "./live-sessions.js";
+import { startLiveSession, type LiveJoinCompare, type LiveKey, type LivePage, type LivePeer, type LiveSession } from "./live-sessions.js";
 import type { DeviceSocket } from "./device-socket.js";
 import type { LiveOutbox } from "./live-outbox.js";
 
@@ -61,12 +61,16 @@ export interface LiveBridgeDeps {
   onLeft?: (info: { path: string; fileId: string; sessionId: string }) => Promise<void> | void;
   /** §3.2.3: end a session after this long with no local edit (default 30 s). */
   endIdleMs?: number;
-  /** L-E3b seam: before a reset, L-E3's mapper can claim it as "mapped" (skips the copy). */
-  mapBeforeReset?: (info: { sessionId: string; rejoin: boolean; serverState: Uint8Array; path: string; fileId: string }) =>
+  /**
+   * L-E3b seam: before a reset, L-E3's mapper can claim it as "mapped" (skips the copy). "gone":
+   * the page was closed meanwhile, so nothing was compared, and nothing will replace the file.
+   */
+  mapBeforeReset?: (info: LiveJoinCompare & { path: string; fileId: string }) =>
     | "mapped"
     | "unmapped"
+    | "gone"
     | undefined
-    | Promise<"mapped" | "unmapped" | undefined>;
+    | Promise<"mapped" | "unmapped" | "gone" | undefined>;
   /** L-E3b seam: forwards an outside edit from main's watcher to the session's mapper. */
   onOutsideWrite?: (info: { sessionId: string; bytes: Uint8Array; path: string; fileId: string }) => Promise<string | null | void> | string | null | void;
   /** L-W2: the crash-safe `.ydoc` store for a page key (the session's merged state). */
@@ -140,6 +144,8 @@ interface Entry {
   path: string;
   fileId: string;
   readOnly: boolean;
+  /** False while the file hasn't been compared with the room: it may hold changes of its own. */
+  compared: () => boolean;
 }
 
 export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
@@ -151,7 +157,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
   /** Before the page is released: a round may then bring in changes the room doesn't have. */
   const left = (entry: Entry, saved?: Promise<unknown>): Promise<void> => {
     const sessionId = entry.session.sessionId();
-    if (!deps.onLeft || !sessionId) return Promise.resolve();
+    if (!deps.onLeft || !sessionId || !entry.compared()) return Promise.resolve();
     const note = async (): Promise<void> => deps.onLeft!({ path: entry.path, fileId: entry.fileId, sessionId });
     const done: Promise<void> = (saved ? saved.then(note) : note())
       .catch((error) => deps.log?.(`live_left_failed:${String((error as Error)?.message ?? error)}`))
@@ -233,6 +239,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
       let sid = "";
       let seeded = false;
       let role: "seed" | "bind" = "bind";
+      let compared = !deps.mapBeforeReset;
       const page = new BridgePage(deps.emit, () => sid, path);
       const session = startLiveSession({
         socket: deps.socket,
@@ -243,9 +250,12 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         outbox: deps.outboxFor(fileId),
         ...(deps.docFor ? { doc: deps.docFor(fileId) } : {}),
         ...(deps.mapBeforeReset
-          ? { mapBeforeReset: async (info: { sessionId: string; rejoin: boolean; serverState: Uint8Array }) => {
+          ? { mapBeforeReset: async (info: LiveJoinCompare) => {
               await leaving.get(path);
-              return deps.mapBeforeReset!({ ...info, path, fileId });
+              const result = await deps.mapBeforeReset!({ ...info, path, fileId });
+              if (result === "gone") return "mapped" as const;
+              compared = true;
+              return result;
             } }
           : {}),
         ...(deps.onOutsideWrite
@@ -301,7 +311,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         throw Object.assign(new Error("no_session"), { code: "no_session" });
       }
       sid = session.sessionId() ?? sid;
-      const entry: Entry = { session, page, path, fileId, readOnly };
+      const entry: Entry = { session, page, path, fileId, readOnly, compared: () => compared || seeded };
       sessions.set(path, entry);
       // Only a started session excludes the page from sync rounds; a failed/refused open must
       // leave the page syncing normally.
@@ -349,6 +359,9 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
       const noted: Array<Promise<void>> = [];
       for (const entry of sessions.values()) {
         entry.session.stop();
+        // No flush first: the window may be closing, and waiting for it could keep the app from
+        // quitting. A save after the note makes the file look changed on coming back, but what was
+        // typed is in the room or the outbox, so it's found there. At worst that's a needless copy.
         noted.push(left(entry));
         deps.onPageClose?.(entry.path);
         deps.emit({ kind: "live", path: entry.path, sessionId: entry.session.sessionId() ?? "", event: "closed" });

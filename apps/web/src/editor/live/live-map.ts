@@ -95,6 +95,81 @@ export function mapLiveEdit(doc: Y.Doc, base: string, current: string, other: st
   return { mapped: true, merged: expected };
 }
 
+export interface LiveJoin {
+  /** The joiner's file. */
+  text: string;
+  /** The file as it was when this device left the room, if it was here before. */
+  base?: string;
+  /** The room's updates, from the one it started with. */
+  history?: readonly Uint8Array[];
+  /**
+   * The version this device last synced. Only when it is the text the room started from is that
+   * text known to be older than the file: the file's changes are then its own, on top of it.
+   */
+  synced?: string;
+}
+
+/** Long rooms: how long to look for an earlier state of the room that equals the file. */
+const EARLIER_STATE_MS = 1_000;
+
+/**
+ * #4mftbax5: what a joiner's file has that the room doesn't. `doc` is the room, and gets the file's
+ * own changes when they merge ("merged"). "same": the file has none. "differs": it has some that
+ * can't be merged, or nothing tells which side is newer, so the caller keeps a copy.
+ *
+ * Page texts are compared as the editor writes them, as the room's is. The properties aren't in the
+ * room: the file keeps them.
+ */
+export function mapJoin(doc: Y.Doc, join: LiveJoin, options: LiveMapOptions): "same" | "merged" | "differs" {
+  const written = (text: string) => options.serialize(options.parse(parseFrontmatter(text).content)).trimEnd();
+  let own: string;
+  let base: string | null = null;
+  try {
+    own = written(join.text);
+    if (join.base !== undefined) base = written(join.base);
+  } catch {
+    return "differs";
+  }
+  const room = options.serializeYDoc(doc);
+  if (own === room.trimEnd()) return "same";
+
+  // Another device that left the room synced the text of that moment, and this file got it. It may
+  // hold text since deleted in the room, which a merge would bring back.
+  let start: string | null = null;
+  if (join.history) {
+    const past = new Y.Doc();
+    const giveUpAt = Date.now() + EARLIER_STATE_MS;
+    try {
+      for (const [index, update] of join.history.entries()) {
+        Y.applyUpdate(past, update);
+        const text = options.serializeYDoc(past).trimEnd();
+        if (index === 0) start = text;
+        if (text === own) return "same";
+        if (Date.now() >= giveUpAt) break;
+      }
+    } finally {
+      past.destroy();
+    }
+  }
+  if (base === null) {
+    // The room may have started from a text newer than this file (the starting device hadn't synced
+    // it), and a merge would then take it back. Only a file synced at the room's start is merged.
+    let synced: string;
+    try {
+      if (start === null || join.synced === undefined) return "differs";
+      synced = written(join.synced);
+    } catch {
+      return "differs";
+    }
+    if (synced !== start) return "differs";
+    base = start;
+  }
+  if (own === base) return "same";
+  // All three get the same properties, so a text that starts with `---` isn't read as having some.
+  const page = (text: string) => `---\nlive: true\n---\n${text}`;
+  return mapLiveEdit(doc, page(base), page(room), page(own), options).mapped ? "merged" : "differs";
+}
+
 /** Build the options from an editor-like schema + serializer (used by tests and the renderer). */
 export function liveMapOptions(schema: { nodeFromJSON(json: unknown): PMNode }, parser: { parse(markdown: string): PMNode } | ((markdown: string) => PMNode), serialize: (doc: PMNode) => string): LiveMapOptions {
   const parse = typeof parser === "function" ? parser : (markdown: string) => parser.parse(markdown);

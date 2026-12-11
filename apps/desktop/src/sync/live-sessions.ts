@@ -50,6 +50,15 @@ export interface LiveKey {
   key: CryptoKey;
 }
 
+/** What a joiner's file is compared with before the room's text replaces it. */
+export interface LiveJoinCompare {
+  sessionId: string;
+  rejoin: boolean;
+  serverState: Uint8Array;
+  /** The room's updates from its first one, the text it started from; null if compacted away. */
+  history: Uint8Array[] | null;
+}
+
 export interface LiveSessionsDeps {
   socket: DeviceSocket;
   identity: LiveIdentity;
@@ -72,7 +81,7 @@ export interface LiveSessionsDeps {
    * diff3 mapping already carried the local file in, so L-W1's History+copy path is skipped;
    * `"unmapped"`/undefined keeps L-W1's safe start.
    */
-  mapBeforeReset?: (info: { sessionId: string; rejoin: boolean; serverState: Uint8Array }) =>
+  mapBeforeReset?: (info: LiveJoinCompare) =>
     | "mapped"
     | "unmapped"
     | undefined
@@ -159,6 +168,8 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   let counter = 0;
   let applied = -1;
   let hasJoined = false;
+  /** Joined a room whose first text hasn't reached the server yet: compare when it comes. */
+  let awaitingFirst = false;
   const seen = new Map<string, number>();
   let sendChain: Promise<void> = Promise.resolve();
   let recvChain: Promise<void> = Promise.resolve();
@@ -304,6 +315,16 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     if (state) sendLocalUpdate(state);
   };
 
+  const keepCopy = async (state: Uint8Array): Promise<void> => {
+    const copyPath = await deps.onBeforeBind?.(state);
+    if (typeof copyPath === "string") deps.onDiverged?.(copyPath);
+  };
+  /** Before the room's text replaces the file's: map the file's own changes into it, or keep a copy. */
+  const compareFile = async (info: LiveJoinCompare): Promise<void> => {
+    const mapping = await deps.mapBeforeReset?.(info);
+    if (mapping !== "mapped" && !info.rejoin) await keepCopy(info.serverState);
+  };
+
   /** Apply the server's snapshot + updates, then prune and resend the outbox. */
   const applyServerState = async (header: JoinedHeader): Promise<void> => {
     const loaded = await outbox.load();
@@ -314,7 +335,9 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     // Resume only counts as a rejoin into the same room; a new/other session discards it.
     const sessionMatches = resumed && resumeState !== null && header.sessionId === resumeSessionId && header.seed === false;
     const staleResume = resumed && !sessionMatches;
-    const rejoin = hasJoined || sessionMatches;
+    // Nor is the first text of a room that was still empty when this device joined.
+    const rejoin = (hasJoined && !awaitingFirst) || sessionMatches;
+    awaitingFirst = false;
     const snapshot = header.snapshot ? b64(header.snapshot) : null;
     const updateFrames = header.updates.map(b64);
     const updateBodies: Uint8Array[] = [];
@@ -352,14 +375,17 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       }
     }
 
-    const mapping = staleResume ? undefined : await deps.mapBeforeReset?.({ sessionId: header.sessionId, rejoin, serverState: roomState });
-    if (mapping !== "mapped" && !rejoin) {
+    const empty = !snapshotBody && updateBodies.length === 0 && unsent.length === 0;
+    if (staleResume) {
       // A stale resume's unsent bytes are what must be preserved; a fresh joiner's file is.
-      const preserve = staleResume ? resumeState : roomState;
-      if (preserve && preserve.length > 0) {
-        const copyPath = await deps.onBeforeBind?.(preserve);
-        if (typeof copyPath === "string") deps.onDiverged?.(copyPath);
-      }
+      if (resumeState && resumeState.length > 0) await keepCopy(resumeState);
+    } else if (header.seed) {
+      // The room starts from this device's text: nothing replaces it.
+    } else if (empty && !rejoin) {
+      awaitingFirst = true;
+    } else {
+      const whole = !snapshotBody && header.baseIndex === 0;
+      await compareFile({ sessionId: header.sessionId, rejoin, serverState: roomState, history: whole ? updateBodies : null });
     }
     if (sessionMatches && resumeState) {
       // True rejoin: merge the resumed local state, then replay the server's updates on top.
@@ -470,7 +496,13 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         const last = seen.get(key) ?? -1;
         if (header.counter <= last) return; // replayed
         seen.set(key, header.counter);
-        page.applyUpdate(body);
+        if (awaitingFirst) {
+          awaitingFirst = false;
+          await compareFile({ sessionId: session!, rejoin: false, serverState: body, history: [body] });
+          page.resetTo(body);
+        } else {
+          page.applyUpdate(body);
+        }
         try {
           Y.applyUpdate(sessionDoc, body, "remote");
         } catch (error) {
