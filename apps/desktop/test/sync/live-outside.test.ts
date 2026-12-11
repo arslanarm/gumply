@@ -76,11 +76,12 @@ describe("L-E3b: what counts as an outside write of a live page", () => {
 
   it("a file caught half-written is delivered once, whole", async () => {
     const whole = `${await onDisk()}Outside.\n`;
-    await writeFile(file, "");
-    outside.changed("Note.md");
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    await writeFile(file, whole);
-    outside.changed("Note.md");
+    // Written in steps that together take longer than one settle wait.
+    for (const part of ["", whole.slice(0, 20), whole.slice(0, 40), whole.slice(0, 60), whole]) {
+      await writeFile(file, part);
+      outside.changed("Note.md");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
     await idle();
     expect(delivered).toEqual([whole]);
   });
