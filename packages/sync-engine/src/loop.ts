@@ -1087,17 +1087,31 @@ export class VaultSync {
     }
     // A round that fails after a rename must still know the file: its bytes may be new to the index.
     let found = await loadIndex(indexFile(params.bindingDir));
-    const renameHere = async (id: string, to: string): Promise<void> => {
+    /**
+     * Renames a file here and returns where it went. Something sync doesn't know may sit at the name
+     * (a live page or a file made since the scan): it stays, and this file takes a copy name (#be38en24).
+     */
+    const renameHere = async (id: string, wanted: string): Promise<string> => {
       const entry = localById.get(id)!;
       const from = entry.file.path;
-      await port.move(from, to, from.slice(0, from.lastIndexOf("/") + 1) === to.slice(0, to.lastIndexOf("/") + 1) ? "rename" : "move");
+      let to = wanted;
+      for (;;) {
+        try {
+          await port.move(from, to, from.slice(0, from.lastIndexOf("/") + 1) === to.slice(0, to.lastIndexOf("/") + 1) ? "rename" : "move");
+          break;
+        } catch (error) {
+          if ((error as { code?: string }).code !== "EEXIST") throw error;
+          to = await freeCopyPath(wanted);
+        }
+      }
       entry.file = { ...entry.file, path: to };
       const row = rowById.get(id);
-      if (!row) return;
+      if (!row) return to;
       rowById.set(id, { ...row, localPath: to });
       index = upsertRow(index, { ...index.rows.find((item) => item.fileId === id)!, localPath: to });
       found = upsertRow(found, { ...found.rows.find((item) => item.fileId === id)!, localPath: to });
       await saveIndex(indexFile(params.bindingDir), found);
+      return to;
     };
     // §8: nothing of a tripped round is applied, so the local renames happen
     // only now, after the brake check and before any write.
@@ -1107,8 +1121,8 @@ export class VaultSync {
     for (const move of clashMoves) {
       if (held.has(move.localId)) continue;
       const from = move.localEntry.file.path;
-      await renameHere(move.localId, move.copyPath);
-      for (const file of heldBack.files) if (heldBack.ids.has(move.localId) && file.path === from) file.path = move.copyPath;
+      const to = await renameHere(move.localId, move.copyPath);
+      for (const file of heldBack.files) if (heldBack.ids.has(move.localId) && file.path === from) file.path = to;
     }
 
     const baseCache = new BaseCache(join(params.bindingDir, "base"));

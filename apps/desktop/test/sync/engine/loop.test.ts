@@ -2310,6 +2310,35 @@ describe("a rename on one device and a change on the other (#be38en24)", { timeo
     expect(await pages(a.root)).toEqual({ "Moved.md": mine });
   });
 
+  for (const live of [false, true]) {
+    it(`a file made at the new name after the scan stays, and the page takes a copy name${live ? " (a live page)" : ""}`, async () => {
+      const a = await device("A", { "Plan.md": page });
+      const b = await device("B", { "Plan.md": page });
+      await a.sync.run();
+      await b.sync.run();
+      await move("Plan.md", "Moved.md")(a.root);
+      await a.sync.run();
+      await writeFile(join(a.root, "Moved.md"), theirs);
+      await a.sync.run();
+      await writeFile(join(b.root, "Plan.md"), mine);
+      const sessions: string[] = [];
+      const round = b.restart({ excludePaths: () => sessions });
+      const original = b.store.syncMove.bind(b.store);
+      vi.spyOn(b.store, "syncMove").mockImplementationOnce(async (from, to, event) => {
+        await writeFile(join(b.root, "Moved.md"), "made here\n");
+        if (live) sessions.push("Moved.md");
+        return original(from, to, event);
+      });
+      await round.run();
+      expect(await pages(b.root)).toEqual({ "Moved.md": "made here\n", [`Moved ${COPY}`]: merged });
+      for (let at = 0; at < 2; at += 1) { await b.restart().run(); await a.sync.run(); }
+      // The rename to the copy name goes out, and the file at the name stays B's own.
+      expect((await pages(a.root))[`Moved ${COPY}`]).toBe(merged);
+      expect((await pages(b.root))["Moved.md"]).toBe("made here\n");
+      expect(await pages(b.root)).toEqual(await pages(a.root));
+    });
+  }
+
   it("the old folder goes away when its only page was moved by A and edited by B", async () => {
     const a = await device("A", { "Work/Plan.md": page });
     const b = await device("B", { "Work/Plan.md": page });
