@@ -487,6 +487,11 @@ test("L-E3b C: an outside frontmatter change survives a live session and autosav
   await expect.poll(() => copies().length, { timeout: 60_000 }).toBeGreaterThan(0);
   expect(copies().some((name) => readFileSync(join(a.vault, name), "utf8").includes("- new"))).toBe(true);
 
+  // Only the tags differ, so the file already has the page's text: it isn't written again.
+  // Pacing only: time for a wrong write.
+  await a.window.waitForTimeout(1500);
+  expect(readFileSync(pageFile, "utf8")).toBe(outside);
+
   // The session goes on: the editor still accepts typing after the copy + banner.
   await typeInto(a.window, "edited");
   await expect.poll(async () => (await a.window.getByTestId("editor").locator(".ProseMirror").innerText()).includes("edited"), { timeout: 30_000 }).toBe(true);
@@ -627,5 +632,30 @@ test("L-E3b: an outside edit right where you type keeps a copy and the typed tex
   for (const path of [file, join(b.vault, "Touching 0.md")]) {
     await expect.poll(() => readFileSync(path, "utf8"), { timeout: 120_000 }).toContain("Second line. typed more");
   }
+  expect(readFileSync(join(a.vault, copies[0]!), "utf8")).toBe(outside);
+});
+
+test("L-E3b: with nobody typing after a conflict copy, the file goes back to the live page's text", async () => {
+  test.setTimeout(420_000);
+  const { a, b, file } = await openLivePage("Quiet");
+  const body = (text: string) => text.replace(/^---\n[\s\S]*?\n---\n/, "").trim();
+  const page = body(readFileSync(file, "utf8"));
+  expect(page).toBe("First line.\n\nSecond line.");
+  // Tags and text together can't be mapped, so this write goes to a copy.
+  const outside = readFileSync(file, "utf8").replace(/tags: .*\n/, "tags:\n  - new\n").replace("First line.", "Rewritten.");
+  const expectNoPrompt = await watchForPrompt(a.window);
+  writeFileSync(file, outside);
+  await expect(a.window.getByTestId("live-outside")).toBeVisible({ timeout: 30_000 });
+
+  await expect.poll(() => body(readFileSync(file, "utf8")), { timeout: 30_000 }).toBe(page);
+  await expectNoPrompt();
+  // Still live, on both devices, with one copy that holds the outside bytes.
+  for (const device of [a, b]) {
+    await expect(device.window.getByTestId("live-with")).toBeVisible();
+    await expect(device.window.getByTestId("editor").locator(".ProseMirror")).toContainText("First line.");
+  }
+  expect(body(readFileSync(file, "utf8"))).toBe(page);
+  const copies = conflictCopies(a.vault);
+  expect(copies).toHaveLength(1);
   expect(readFileSync(join(a.vault, copies[0]!), "utf8")).toBe(outside);
 });
