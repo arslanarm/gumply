@@ -1534,7 +1534,9 @@ export class VaultSync {
         })
       : { seq: pulled.head?.seq ?? 0, prev: pulled.head?.frameHash ?? null, commits: 0, uploadedBlobs: 0, tooLarge: [] as string[], renamed: [], plaintextBytes: 0, committedChanges: [] as Change[], changed: [] as string[] };
 
-    if (result.drained) return this.execute();
+    // The saved part went first; the rest is decided again. A Continue given for this
+    // round still covers what it showed: only changes it didn't show ask (#xxvjiekp).
+    if (result.drained) return this.execute(pending);
 
     // The base is recorded only after the server acknowledged the commit.
     const committedIds = new Set(result.committedChanges.map((change) => "fileId" in change ? change.fileId : undefined).filter((id): id is string => Boolean(id)));

@@ -292,6 +292,8 @@ export interface LinkParams {
   role?: Binding["role"];
   /** Environment for OS sync-root detection (the desktop passes its environment). */
   env: Record<string, string | undefined>;
+  /** Tests: a smaller commit cap, so a link takes several commits. */
+  maxCommitBytes?: number;
 }
 
 const summaryOf = (summary: LinkPlan["summary"]) =>
@@ -476,6 +478,7 @@ async function executeLink(
     },
     existingPaths,
     now,
+    ...(params.maxCommitBytes ? { maxCommitBytes: params.maxCommitBytes } : {}),
   });
   let result: Awaited<ReturnType<typeof upload>> | null = null;
   try {
@@ -532,6 +535,7 @@ async function finishLink(params: LinkParams, linkUploads: ReadonlyMap<string, s
     author: params.author,
     linkUploads,
     ...(params.now ? { now: params.now } : {}),
+    ...(params.maxCommitBytes ? { maxCommitBytes: params.maxCommitBytes } : {}),
   });
   for (let attempt = 0; attempt < LINK_RETRIES; attempt += 1) {
     try {

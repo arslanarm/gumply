@@ -1189,7 +1189,8 @@ describe("a device's own mass change next to a first upload (#x2vtjxhc)", () => 
     for (const name of names) await writeFile(join(b.root, name), `new ${name}\n`);
     expect(paths(await b.sync.run())).toEqual(names.map((name) => `replace ${name}`).sort());
     // What goes up after Continue isn't this link any more: A is asked too.
-    while ((await b.sync.continuePending()).pending);
+    // One Continue covers the rest of the cut-off link too (#xxvjiekp).
+    expect(paths(await b.sync.continuePending())).toBeUndefined();
     expect(paths(await a.sync.run())).toEqual(names.map((name) => `replace ${name}`).sort());
   });
 });
