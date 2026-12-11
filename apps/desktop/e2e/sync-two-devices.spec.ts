@@ -381,6 +381,8 @@ test("#abdpia7m: another folder at the vault's path uploads nothing and can be l
   test.setTimeout(240_000);
   const { a, b } = await twoDevices();
   await createPages(a.window, 3, "Shared page");
+  // Without the starter pages: too few deletes for the many-changes review, so nothing else would stop them.
+  await resetVault(b.window);
   await linkFolder(b.window);
   const shared = async (window: Page) => new Set((await titles(window, "/api/pages")).filter((title) => title.startsWith("Shared page"))).size;
   await expect.poll(() => shared(b.window), { timeout: 60_000 }).toBe(3);
@@ -393,12 +395,12 @@ test("#abdpia7m: another folder at the vault's path uploads nothing and can be l
   const before = server!.headSeq(vaultId);
 
   const again = await launch("b");
-  await openSync(again.window);
   // Long enough for several rounds: startup, the watcher and the poll.
   await again.window.waitForTimeout(10_000);
   expect(server!.headSeq(vaultId)).toBe(before);
   expect(await shared(a.window)).toBe(3);
   expect(await shared(again.window)).toBe(0);
+  await openSync(again.window);
   await expect(again.window.getByTestId("sync-folder-replaced")).toBeVisible();
 
   await again.window.getByTestId("sync-folder-link-again").click();
