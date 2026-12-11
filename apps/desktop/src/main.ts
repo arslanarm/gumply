@@ -64,6 +64,7 @@ import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
 import { createLiveBridge, type LiveBridge } from "./sync/live-bridge.js";
 import { manifestBaseFor } from "./sync/live-map-base.js";
+import { createLiveLeft } from "./sync/live-left.js";
 import { createLiveOutside } from "./sync/live-outside.js";
 import { findBindingFor, type FoundBinding } from "./sync/binding-match.js";
 import { FOLDER_REPLACED } from "./sync/engine/folder-id.js";
@@ -1109,7 +1110,7 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
   if (!liveEditingEnabled) return;
   for (const off of liveOutsideWatchOff) off();
   liveOutsideWatchOff = [];
-  liveBridge?.closeAll();
+  void liveBridge?.closeAll();
   liveBridge = null;
   // Another folder is at the bound path: its pages are not the ones other devices edit.
   if (binding.folderReplaced || host.state(binding.vaultId)?.error === FOLDER_REPLACED) return;
@@ -1139,6 +1140,25 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
     deliver: async (path, bytes) => { await liveBridge?.outsideWrite(path, bytes); },
     log: (code) => logLine(code),
   });
+  const left = createLiveLeft({
+    dir: liveDir,
+    read: (path) => store.readWithOwnHash(path),
+    accounted: (path) => outside.base(path),
+  });
+  /** Pages joined again with a file that changed since this device left the room. */
+  const changedAway = new Set<string>();
+  /** The index with this page marked as differing, so the shared snapshot path keeps its bytes. */
+  const loadIndexDiffering = async (file: string, path: string, fileId: string) => {
+    const index = await loadIndex(file).catch(() => null);
+    if (!index) return null;
+    return {
+      rows: index.rows.map((entry) =>
+        entry.fileId === fileId || entry.localPath === path || entry.path === path
+          ? { ...entry, scanHash: `outside:${Date.now()}` }
+          : entry,
+      ),
+    };
+  };
   liveOutsideWatchOff.push(store.onFileActivity((changed) =>
     outside.changed(relative(resolve(binding.localFolder), resolve(changed)).split(sep).join("/"))));
   liveBridge = createLiveBridge({
@@ -1185,12 +1205,19 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
     onReleased: () => host.run(binding),
     onPageOpen: (path) => { outside.open(path); host.addLivePage(binding.vaultId, path); },
     onPageClose: (path) => { outside.close(path); host.removeLivePage(binding.vaultId, path); },
-    mapBeforeReset: async ({ path, fileId, serverState, rejoin }) => {
-      if (rejoin || !mainWindow) return undefined;
+    onLeft: (info) => left.save(info),
+    mapBeforeReset: async ({ path, fileId, sessionId, serverState, rejoin }) => {
+      changedAway.delete(path);
+      if (rejoin) return undefined;
+      const since = await left.compare({ path, fileId, sessionId });
+      // The room has all that the file has: it only goes on from there.
+      if (since && !since.changed) return "mapped" as const;
+      if (since) changedAway.add(path);
+      if (!mainWindow) return undefined;
       const target = mainWindow.webContents;
       const index = await loadIndex(join(app.getPath("userData"), "sync", binding.bindingId, "index.json")).catch(() => null);
       const row = index?.rows.find((entry) => entry.fileId === fileId || entry.localPath === path || entry.path === path);
-      const baseBytes = await manifestBaseFor(join(app.getPath("userData"), "sync", binding.bindingId), row);
+      const baseBytes = since?.base ?? await manifestBaseFor(join(app.getPath("userData"), "sync", binding.bindingId), row);
       if (!baseBytes) return "unmapped" as const;
       const base = Buffer.from(baseBytes).toString("utf8");
       const result = await target.executeJavaScript(
@@ -1223,17 +1250,7 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
         deviceName: material.deviceName,
         // The outside write has not reached the index's scan hash yet; mark this row as differing
         // so the shared snapshot path writes History + a uniquely named copy (not a hand-rolled one).
-        loadIndexFile: async (file) => {
-          const index = await loadIndex(file).catch(() => null);
-          if (!index) return null;
-          return {
-            rows: index.rows.map((entry) =>
-              entry.fileId === fileId || entry.localPath === path || entry.path === path
-                ? { ...entry, scanHash: `outside:${Date.now()}` }
-                : entry,
-            ),
-          };
-        },
+        loadIndexFile: (file) => loadIndexDiffering(file, path, fileId),
         readBytes: async (absolute) => {
           try { return new Uint8Array(await readFile(absolute)); } catch { return null; }
         },
@@ -1266,7 +1283,8 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
         path,
         fileId,
         deviceName: material.deviceName,
-        loadIndexFile: (file) => loadIndex(file).catch(() => null),
+        // A change made while this device was away may be synced already, but the room hasn't got it.
+        loadIndexFile: (file) => (changedAway.has(path) ? loadIndexDiffering(file, path, fileId) : loadIndex(file).catch(() => null)),
         readBytes: async (absolute) => {
           try {
             return new Uint8Array(await readFile(absolute));
@@ -1290,7 +1308,7 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
 }
 
 async function closeSyncHost(): Promise<void> {
-  liveBridge?.closeAll();
+  await liveBridge?.closeAll();
   liveBridge = null;
   syncTriggers?.stop();
   syncTriggers = null;

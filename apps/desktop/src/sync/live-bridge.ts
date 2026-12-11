@@ -54,6 +54,11 @@ export interface LiveBridgeDeps {
   /** L-W1-6: mark/clear the page a live session holds so rounds leave it alone. */
   onPageOpen?: (path: string) => void;
   onPageClose?: (path: string) => void;
+  /**
+   * This device left a room that may go on without it, with its last save written: note what the
+   * file holds. Coming back, only a file that differs from that has changes of its own.
+   */
+  onLeft?: (info: { path: string; fileId: string; sessionId: string }) => Promise<void> | void;
   /** §3.2.3: end a session after this long with no local edit (default 30 s). */
   endIdleMs?: number;
   /** L-E3b seam: before a reset, L-E3's mapper can claim it as "mapped" (skips the copy). */
@@ -97,7 +102,8 @@ export interface LiveBridge {
   outsideWrite(path: string, bytes: Uint8Array): Promise<void>;
   /** The last editor settles: flush, one engine round, then `live.end`. */
   end(path: string): Promise<void>;
-  closeAll(): void;
+  /** Resolves once every page it left is noted (`onLeft`). */
+  closeAll(): Promise<void>;
 }
 
 const RELEASE_FLUSH_MS = 5_000;
@@ -139,6 +145,20 @@ interface Entry {
 export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
   const sessions = new Map<string, Entry>();
   let ending: (path: string) => Promise<void>; // key: path
+  /** Pages being left: opening one again waits for its `onLeft` before comparing the file. */
+  const leaving = new Map<string, Promise<void>>();
+
+  /** Before the page is released: a round may then bring in changes the room doesn't have. */
+  const left = (entry: Entry, saved?: Promise<unknown>): Promise<void> => {
+    const sessionId = entry.session.sessionId();
+    if (!deps.onLeft || !sessionId) return Promise.resolve();
+    const note = async (): Promise<void> => deps.onLeft!({ path: entry.path, fileId: entry.fileId, sessionId });
+    const done: Promise<void> = (saved ? saved.then(note) : note())
+      .catch((error) => deps.log?.(`live_left_failed:${String((error as Error)?.message ?? error)}`))
+      .then(() => { if (leaving.get(entry.path) === done) leaving.delete(entry.path); });
+    leaving.set(entry.path, done);
+    return done;
+  };
 
   /** #8f59xcxa: record the session in History once this device is done with it (never throws). */
   const concluded = (entry: Entry): void => {
@@ -154,7 +174,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
    * Give a left page back to sync rounds. The editor's last save goes first: a round that read
    * the file before it would merge with a half-saved page.
    */
-  const release = (entry: Entry): void => {
+  const release = (entry: Entry, roomEnded = false): void => {
     const free = (): void => {
       // Opened again meanwhile: the new session holds the page.
       if (!sessions.has(entry.path)) deps.onPageClose?.(entry.path);
@@ -162,14 +182,16 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         .then(() => deps.onReleased?.())
         .catch((error) => deps.log?.(`live_release_round_failed:${String((error as Error)?.message ?? error)}`));
     };
-    if (!deps.flush) return free();
+    if (!deps.flush) {
+      if (roomEnded || !deps.onLeft) return free();
+      void left(entry).then(free);
+      return;
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     // A window that never answers must not keep the page out of sync for good.
     const waited = new Promise<void>((resolve) => { timer = setTimeout(resolve, RELEASE_FLUSH_MS); });
-    void Promise.race([deps.flush().catch(() => undefined), waited]).then(() => {
-      clearTimeout(timer);
-      free();
-    });
+    const saved = Promise.race([deps.flush().catch(() => undefined), waited]).then(() => clearTimeout(timer));
+    void (roomEnded ? saved : left(entry, saved).then(() => saved)).then(free);
   };
 
   deps.socket.onDown(() => {
@@ -187,8 +209,6 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
   ending = async (path: string): Promise<void> => {
     const entry = sessions.get(path);
     if (!entry) return;
-    // §3.2.3: the end commit must include the live page, so release the exclusion first.
-    deps.onPageClose?.(path);
     try {
       await entry.session.finish();
     } catch (error) {
@@ -223,7 +243,10 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         outbox: deps.outboxFor(fileId),
         ...(deps.docFor ? { doc: deps.docFor(fileId) } : {}),
         ...(deps.mapBeforeReset
-          ? { mapBeforeReset: (info: { sessionId: string; rejoin: boolean; serverState: Uint8Array }) => deps.mapBeforeReset!({ ...info, path, fileId }) }
+          ? { mapBeforeReset: async (info: { sessionId: string; rejoin: boolean; serverState: Uint8Array }) => {
+              await leaving.get(path);
+              return deps.mapBeforeReset!({ ...info, path, fileId });
+            } }
           : {}),
         ...(deps.onOutsideWrite
           ? { onOutsideWrite: async (info: { sessionId: string; bytes: Uint8Array }) => {
@@ -256,11 +279,18 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
           entry.session.stop();
           sessions.delete(path);
           deps.emit({ kind: "live", path, sessionId: sid, event: "closed" });
-          release(entry);
+          release(entry, true);
           concluded(entry);
         },
         ...(deps.prepare ? { prepare: deps.prepare } : {}),
-        ...(deps.flush ? { flush: deps.flush } : {}),
+        flush: async () => {
+          await deps.flush?.();
+          const entry = sessions.get(path);
+          // The server may refuse the end (another device committed last): the room goes on then.
+          if (entry?.session === session) await left(entry);
+          // §3.2.3: the end commit must include the live page, so release the exclusion first.
+          deps.onPageClose?.(path);
+        },
         ...(deps.commit ? { commit: deps.commit } : {}),
         ...(deps.onBeforeBind ? { onBeforeBind: (serverState: Uint8Array) => deps.onBeforeBind!({ path, fileId, serverState }) } : {}),
         onDiverged: (copyPath) => deps.emit({ kind: "live", path, sessionId: sid, event: "diverged", copyPath }),
@@ -315,13 +345,16 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
     async end(path) {
       await ending(path);
     },
-    closeAll() {
+    async closeAll() {
+      const noted: Array<Promise<void>> = [];
       for (const entry of sessions.values()) {
         entry.session.stop();
+        noted.push(left(entry));
         deps.onPageClose?.(entry.path);
         deps.emit({ kind: "live", path: entry.path, sessionId: entry.session.sessionId() ?? "", event: "closed" });
       }
       sessions.clear();
+      await Promise.all(noted);
     },
   };
 }

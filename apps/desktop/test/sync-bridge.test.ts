@@ -340,7 +340,7 @@ describe("L-W1 live bridge commands", () => {
       end: async (path: string) => {
         calls.push(`end:${path}`);
       },
-      closeAll: () => undefined,
+      closeAll: async () => undefined,
     };
     const handlers = createC3Handlers({
       setup: { state: async () => ({}) } as never,
@@ -373,7 +373,7 @@ describe("L-W1 live bridge commands", () => {
         close: () => undefined,
         outsideWrite: async () => undefined,
         end: async () => undefined,
-        closeAll: () => undefined,
+        closeAll: async () => undefined,
       }),
       liveFileId: async () => null,
       liveReadOnly: () => false,
@@ -398,7 +398,7 @@ describe("L-W1 live bridge commands", () => {
         close: () => undefined,
         outsideWrite: async () => undefined,
         end: async () => undefined,
-        closeAll: () => undefined,
+        closeAll: async () => undefined,
       }),
       liveFileId: async () => "f",
       liveReadOnly: () => true,
@@ -423,7 +423,7 @@ describe("L-W1 live bridge commands", () => {
         close: () => undefined,
         outsideWrite: async () => undefined,
         end: async () => undefined,
-        closeAll: () => undefined,
+        closeAll: async () => undefined,
       }),
       liveFileId: async () => "f",
       liveReadOnly: () => {
@@ -462,7 +462,7 @@ describe("L-W1 liveEditing safety gate", () => {
         close: () => undefined,
         outsideWrite: async () => undefined,
         end: async () => undefined,
-        closeAll: () => undefined,
+        closeAll: async () => undefined,
       }),
       liveFileId: async () => "f",
       liveReadOnly: () => false,
