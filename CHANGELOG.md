@@ -6,6 +6,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 **Fixed**
 - Editing a page no longer changes the spacing after list markers elsewhere on the page.
+- Editing a page no longer turns indented code inside a list or quote into a fenced block, or changes the spacing after a quote's `>`.
 
 ## 1.1.0-rc.5: easier first setup, names in shared History, safer vault switching (2026-12-10)
 

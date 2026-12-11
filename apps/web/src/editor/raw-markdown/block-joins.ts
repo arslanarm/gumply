@@ -76,6 +76,14 @@ const startsBlock = (token: any) => token.block && token.nesting >= 0 && token.m
 export const INDENT_ATTR = "data-md-indent";
 /** #ftx3awn7: a nested quote whose `>` sits right after the outer one (`>>`). */
 export const QUOTE_TIGHT_ATTR = "data-md-quote-tight";
+/** #smcensum: the spaces after a quote's own `>` (0, 2, 3 or 4; one space is the default). */
+export const QUOTE_GAP_ATTR = "data-md-quote-gap";
+
+/** A recorded quote gap: 0, 2, 3 or 4 spaces (1 is the default and isn't recorded). */
+export function quoteGap(value: unknown): number | null {
+  const gap = typeof value === "number" ? value : typeof value === "string" && /^[0234]$/.test(value) ? Number(value) : NaN;
+  return gap === 0 || gap === 2 || gap === 3 || gap === 4 ? gap : null;
+}
 
 /** Positions of the `>` markers at the start of a line (`> >` and `>>` alike). */
 function quoteMarkers(line: string): number[] {
@@ -94,10 +102,28 @@ export function blockJoinRule(state: any): void {
   // The previous sibling's kind at each nesting level ("" = none yet).
   const previous: string[] = [];
   let quoteDepth = 0;
-  for (const token of state.tokens as any[]) {
+  const tokens = state.tokens as any[];
+  tokens.forEach((token, at) => {
     if (token.type === "blockquote_close" || token.type === "gumply_callout_close") quoteDepth -= 1;
     if (token.type === "blockquote_open" || token.type === "gumply_callout_open") {
       quoteDepth += 1;
+      // #smcensum: the spaces after this quote's own `>` on its first line, as written (0 to 4;
+      // indented code would need 5 or more, so its spaces are never taken for a gap). A first
+      // paragraph or heading carries its extra spaces in its own source, so for those only
+      // "no space" (`>text`) is recorded.
+      const next = tokens[at + 1]?.type;
+      if (token.type === "blockquote_open" && token.map) {
+        const line = lines[token.map[0] as number] ?? "";
+        const own = quoteMarkers(line)[quoteDepth - 1];
+        if (own !== undefined) {
+          const spaces = /^ */.exec(line.slice(own + 1))![0].length;
+          const rest = line.slice(own + 1 + spaces);
+          const textFirst = next === "paragraph_open" || next === "heading_open";
+          if (rest.length > 0 && rest[0] !== "\t" && quoteGap(String(spaces)) !== null && (!textFirst || spaces === 0)) {
+            token.attrSet(QUOTE_GAP_ATTR, String(spaces));
+          }
+        }
+      }
       // `>>`: this quote's marker right after the outer one, no space between.
       if (quoteDepth > 1 && token.type === "blockquote_open" && token.map) {
         const markers = quoteMarkers(lines[token.map[0] as number] ?? "");
@@ -112,7 +138,7 @@ export function blockJoinRule(state: any): void {
       if (indent) token.attrSet(INDENT_ATTR, indent[1]);
     }
     if (token.nesting === 1) previous[token.level + 1] = "";
-    if (!startsBlock(token)) continue;
+    if (!startsBlock(token)) return;
     const level = token.level as number;
     const kind = tokenKind(token) ?? "?";
     const before = previous[level];
@@ -122,7 +148,7 @@ export function blockJoinRule(state: any): void {
     }
     previous[level] = kind;
     if (token.nesting === 1) previous[level + 1] = "";
-  }
+  });
 }
 
 const JOIN_TYPES = [
@@ -222,6 +248,12 @@ export const MarkdownBlockJoins = Extension.create({
             parseHTML: (element: HTMLElement) => element.getAttribute(QUOTE_TIGHT_ATTR) === "true",
             renderHTML: () => ({}),
           },
+          markdownQuoteGap: {
+            default: null,
+            keepOnSplit: false,
+            parseHTML: (element: HTMLElement) => quoteGap(element.getAttribute(QUOTE_GAP_ATTR)),
+            renderHTML: () => ({}),
+          },
         },
       },
     ];
@@ -245,8 +277,11 @@ export const MarkdownBlockquote = Blockquote.extend({
       ...this.parent?.(),
       markdown: {
         serialize(state: QuoteState, node: PMNode) {
+          // #smcensum: the spaces after `>` as read (one by default).
+          const gap = quoteGap(node.attrs.markdownQuoteGap);
+          const prefix = `>${" ".repeat(gap ?? 1)}`;
           if (!node.attrs.markdownTight || !/>\s*$/.test(state.delim)) {
-            state.wrapBlock("> ", null, node, () => state.renderContent(node));
+            state.wrapBlock(prefix, null, node, () => state.renderContent(node));
             return;
           }
           const outer = state.delim;
@@ -256,7 +291,7 @@ export const MarkdownBlockquote = Blockquote.extend({
           const lineStart = state.out.lastIndexOf("\n") + 1;
           if (state.out.slice(lineStart) === outer) state.out = state.out.slice(0, lineStart) + tight;
           state.delim = tight;
-          state.wrapBlock("> ", null, node, () => state.renderContent(node));
+          state.wrapBlock(prefix, null, node, () => state.renderContent(node));
           state.delim = outer;
         },
       },

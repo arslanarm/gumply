@@ -27,6 +27,11 @@ export const FENCE_ATTR = "data-md-fence";
 export const INFO_ATTR = "data-md-info";
 
 interface CodeSerializerState {
+  /** Set by the list renderer: blocks inside the current list item are not separated by a blank line. */
+  inTightList?: boolean;
+  /** The container prefix written at the start of each line (`  `, `> `). */
+  delim?: string;
+  out?: string;
   write(content?: string): void;
   text(text: string, escape?: boolean): void;
   ensureNewLine(): void;
@@ -62,18 +67,25 @@ export function fenceInfo(language: string, originalInfo: string | null | undefi
 }
 
 /** Markdown for a code block, keeping its fence style where possible. */
-export function serializeCodeBlock(state: CodeSerializerState, node: PMNode, parent?: PMNode): void {
+export function serializeCodeBlock(state: CodeSerializerState, node: PMNode, parent?: PMNode, index = 0): void {
   const content = node.textContent;
   const language = String(node.attrs.language ?? "");
   const fence = node.attrs.markdownFence as string | null;
 
-  // Indented code: only without a language, with content, at the top level.
+  // Indented code: only without a language and with content. At the top level as before; inside
+  // a list item or quote too (#smcensum), where the container's prefix puts it at the right
+  // column. Kept as a fence right under another block in a tight list, where with no blank line
+  // between it would read back as part of that block. (A list item always starts with a
+  // paragraph, so code is never on an item's marker line.)
+  const nested = !!parent && parent.type.name !== "doc";
+  const safeNested = !(index > 0 && state.inTightList);
   const canIndent =
     fence === "indent" &&
     language.length === 0 &&
     content.trim().length > 0 &&
-    (!parent || parent.type.name === "doc");
+    (!nested || safeNested);
   if (canIndent) {
+    const start = state.out?.length ?? 0;
     state.text(
       content
         .split("\n")
@@ -81,6 +93,14 @@ export function serializeCodeBlock(state: CodeSerializerState, node: PMNode, par
         .join("\n"),
       false,
     );
+    // A blank line inside nested code is written as the bare container prefix (`>`, or nothing
+    // in a list), as it was read, not with the prefix's trailing spaces.
+    const delim = state.delim ?? "";
+    if (nested && delim && typeof state.out === "string") {
+      const bare = delim.replace(/[ \t]+$/, "");
+      const written = state.out.slice(start).split("\n").map((line, i) => (i > 0 && line === delim ? bare : line));
+      state.out = state.out.slice(0, start) + written.join("\n");
+    }
     state.closeBlock(node);
     return;
   }
