@@ -122,11 +122,20 @@ describe("list marker spacing survives re-serialisation (#kwiis9tp)", () => {
     expect(gaps).toEqual([4, null]);
   });
 
+  it("a new item split off a spaced one keeps its spacing (Enter at the end, then type)", () => {
+    const editor = makeEditor("-  item\n\nPara.");
+    editor.commands.setTextSelection(positionAfter(editor.state.doc, "item"));
+    expect(editor.commands.splitListItem("listItem")).toBe(true);
+    editor.commands.insertContent("new");
+    expect(readMarkdown(editor)).toBe("-  item\n-  new\n\nPara.");
+  });
+
   it("canonical lists serialise byte-for-byte as before (one space; 2- and 3-space nesting)", () => {
     const pages = [
       "- plain item\n  - nested\n\nPara.",
       "* star item\n  * nested star\n\nPara.",
       "1. one\n   1. nested one\n2. two\n\nPara.",
+      "1. one\n   - nested\n\nPara.",
       "- [ ] task\n  - [x] nested done\n\nPara.",
       "- loose one\n\n- loose two\n\nPara.",
     ];
