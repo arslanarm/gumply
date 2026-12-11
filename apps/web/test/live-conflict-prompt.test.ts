@@ -1,0 +1,113 @@
+/**
+ * L-E3b: what the real editor component reports while the file of a live page holds an outside
+ * write. Only the server API and the desktop bridge are stubbed; the stubbed server refuses a save
+ * that doesn't start from the file's version, like the real one.
+ */
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Page } from "@gumply/core";
+import type { Editor as TipTapEditor } from "@tiptap/core";
+import { setupDom } from "./support/editor.js";
+
+const disk = vi.hoisted(() => ({ version: "", content: "", refused: 0 }));
+
+vi.mock("../src/api/client.js", async (original) => {
+  const actual = await original<typeof import("../src/api/client.js")>();
+  const known: Record<string, (...args: never[]) => Promise<unknown>> = {
+    updatePage: async (id: string, input: { content: string; expectedUpdated: string }) => {
+      if (input.expectedUpdated !== disk.version) {
+        disk.refused += 1;
+        throw new actual.ApiRequestError(409, "The page changed on disk");
+      }
+      disk.content = input.content;
+      disk.version = `${disk.version}+`;
+      return { id, title: id, content: input.content, updated: disk.version };
+    },
+  };
+  const api = new Proxy({}, { get: (_target, name: string) => known[name] ?? (async () => []) });
+  return { ...actual, api };
+});
+
+vi.mock("../src/components/PageInk.js", () => ({ PageInk: () => null }));
+
+let root: ReturnType<typeof createRoot>;
+let states: string[];
+let typing: TipTapEditor;
+
+const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const type = (text: string) => act(async () => { typing.commands.insertContentAt(typing.state.doc.content.size - 1, text); });
+/** What main sends once the outside bytes are in a conflict copy. */
+const copied = (version: string) => act(async () => {
+  await (window as unknown as { __gumplyLiveMap: (request: unknown) => Promise<unknown> }).__gumplyLiveMap({ mode: "copied", pageId: "Note.md", version });
+});
+
+beforeEach(async () => {
+  setupDom();
+  const view = window as unknown as Record<string, unknown>;
+  const shared = globalThis as unknown as Record<string, unknown>;
+  shared.IS_REACT_ACT_ENVIRONMENT = true;
+  class Observer { observe() {} unobserve() {} disconnect() {} }
+  view.ResizeObserver = shared.ResizeObserver = Observer;
+  view.IntersectionObserver = shared.IntersectionObserver = Observer;
+  view.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+  view.requestAnimationFrame = shared.requestAnimationFrame = (run: () => void) => setTimeout(run, 0);
+  view.cancelAnimationFrame = shared.cancelAnimationFrame = (id: number) => clearTimeout(id);
+  shared.getComputedStyle = window.getComputedStyle.bind(window);
+  shared.localStorage = window.localStorage;
+  shared.sessionStorage = window.sessionStorage;
+  view.gumplySync = {
+    command: async (name: string) => ({ ok: true, result: name === "sync.live.open" ? { sessionId: "s1", role: "seed" } : { vaultId: "v1" } }),
+    onState: () => () => undefined,
+  };
+  vi.useFakeTimers();
+
+  Object.assign(disk, { version: "2026-01-01T00:01", content: "Base", refused: 0 });
+  states = [];
+  const { Editor } = await import("../src/components/Editor.js");
+  const { rememberedLivePageState } = await import("../src/editor/live/live-presence-core.js");
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const page = { id: "Note", title: "Note", icon: null, parentId: null, tags: [], created: disk.version, updated: disk.version, content: "Base" } as unknown as Page;
+  await act(async () => root.render(createElement(Editor, {
+    page, pages: [], onSaveState: (state) => states.push(state), onOpenLink: () => undefined, onCreateLink: () => undefined,
+  })));
+  await pass(1000);
+  typing = (container.querySelector(".ProseMirror") as unknown as { editor: TipTapEditor }).editor;
+  expect(rememberedLivePageState("Note").active).toBe(true);
+  states.length = 0;
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.useRealTimers();
+});
+
+it("a save refused while the outside write is being copied asks nothing, and goes through after the copy", async () => {
+  disk.version = "2026-01-01T00:02";
+  await type(" typed");
+  await pass(2500);
+  expect(disk.refused).toBe(1);
+  expect(disk.content).toBe("Base");
+  await copied("2026-01-01T00:02");
+  await pass(10_000);
+  expect(disk.content).toBe("Base typed");
+  expect(states).not.toContain("conflict");
+  expect(states.at(-1)).toBe("saved");
+});
+
+it("a conflict that stays is asked about, and the file is left alone", async () => {
+  disk.version = "2026-01-01T00:02";
+  await type(" typed");
+  await pass(1000);
+  // The file changed again: the version of the copied bytes is no longer the file's.
+  disk.version = "2026-01-01T00:03";
+  await copied("2026-01-01T00:02");
+  await pass(1000);
+  expect(states).not.toContain("conflict");
+  await pass(10_000);
+  expect(disk.refused).toBeGreaterThan(1);
+  expect(states.at(-1)).toBe("conflict");
+  expect(disk.content).toBe("Base");
+});

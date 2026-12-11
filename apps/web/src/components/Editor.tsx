@@ -18,6 +18,7 @@ import { SlashMenu } from "./SlashMenu.js";
 import { TableControls } from "./TableControls.js";
 import { Autosave, type SaveState } from "../editor/autosave.js";
 import { newWriterId, registerSaver } from "../lib/pending-saves.js";
+import { syncBridge } from "../lib/sync-bridge.js";
 import {
   findUploadNode,
   finishUpload,
@@ -77,6 +78,8 @@ import { lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.j
 import { MarkdownBlockSource, registerBlockSources, restoreSliceEscapes, stripBlockSourceMarkers } from "../editor/raw-markdown/block-source.js";
 import { carrySourcesOnLoad, MarkdownSourceCarry } from "../editor/raw-markdown/source-carry.js";
 import { createLiveExtension } from "../editor/live/live-extension.js";
+import { rememberedLivePageState } from "../editor/live/live-presence-core.js";
+import { liveSaveState } from "../lib/live-save-state.js";
 import { applyMergedRenameLinks, type RenameMergeIo } from "../editor/rename-merge-apply.js";
 import { mergeRenameLinks } from "@gumply/core";
 import {
@@ -379,6 +382,12 @@ export function Editor({
   // #z9hufufn: writes sent and not yet answered (a held save isn't one).
   const sendingRef = useRef(0);
 
+  const saveState = useMemo(
+    () => liveSaveState((state) => onSaveStateRef.current(state), () => rememberedLivePageState(pageIdRef.current).active),
+    [],
+  );
+  useEffect(() => () => saveState.cancel(), [saveState]);
+
   const autosave = useMemo(() => {
     const instance = new Autosave({
       save: async (content) => {
@@ -469,7 +478,7 @@ export function Editor({
       },
       isConflict: (error) => error instanceof ApiRequestError && error.status === 409,
       onError: (error) => onSaveErrorRef.current?.(error),
-      onState: (state) => onSaveStateRef.current(state),
+      onState: saveState.onState,
     });
     instance.reset(page.content);
     return instance;
@@ -953,6 +962,14 @@ export function Editor({
         path: `${page.id}.md`,
         kind: page.kind ?? "page",
         enabled: !readOnly,
+        onOutsideAccounted: (version) => {
+          if (versionRef.current && version <= versionRef.current) return;
+          versionRef.current = version;
+          // The outside edit is in the text, or in a conflict copy. Save from its version, which
+          // also settles a save that met the file before that.
+          const instance = editorRef.current;
+          if (instance) void autosave.retryWith(() => readMarkdown(instance));
+        },
       }),
       Callout,
       CalloutTitle,

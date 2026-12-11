@@ -71,13 +71,13 @@ export interface LiveSessionsDeps {
    * diff3 mapping already carried the local file in, so L-W1's History+copy path is skipped;
    * `"unmapped"`/undefined keeps L-W1's safe start.
    */
-  mapBeforeReset?: (info: { sessionId: string; rejoin: boolean }) =>
+  mapBeforeReset?: (info: { sessionId: string; rejoin: boolean; serverState: Uint8Array }) =>
     | "mapped"
     | "unmapped"
     | undefined
     | Promise<"mapped" | "unmapped" | undefined>;
   /** L-E3b seam: main's watcher reports an outside edit during a session (bytes to map). */
-  onOutsideWrite?: (info: { sessionId: string; bytes: Uint8Array }) => void;
+  onOutsideWrite?: (info: { sessionId: string; bytes: Uint8Array }) => Promise<void> | void;
   /** L-W2: the session's `.ydoc` (crash-safe merged state; never the outbox). */
   doc?: {
     load(): Promise<{ state: Uint8Array; sessionId: string } | null>;
@@ -120,7 +120,7 @@ export interface LiveSession {
   /** L-W2 "last close": did this device make the session's most recent edit? */
   madeLastEdit(): boolean;
   /** L-E3b: an outside edit from main's watcher, for the mapper (L-W2 leaves the seam). */
-  outsideWrite(bytes: Uint8Array): void;
+  outsideWrite(bytes: Uint8Array): Promise<void> | void;
   /** Compact the room up to `upTo` (absolute index) with a snapshot of the current state. */
   snapshot(upTo: number, state?: Uint8Array): Promise<void>;
   sessionId(): string | undefined;
@@ -328,7 +328,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     }
 
     const serverState = serverStateUpdate(snapshotBody, updateBodies);
-    const mapping = await deps.mapBeforeReset?.({ sessionId: header.sessionId, rejoin });
+    const mapping = staleResume ? undefined : await deps.mapBeforeReset?.({ sessionId: header.sessionId, rejoin, serverState });
     if (mapping !== "mapped" && !rejoin) {
       // A stale resume's unsent bytes are what must be preserved; a fresh joiner's file is.
       const preserve = staleResume ? resumeState : serverState;
@@ -572,7 +572,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     },
     outsideWrite(bytes: Uint8Array) {
       if (!session || stopped) return;
-      deps.onOutsideWrite?.({ sessionId: session, bytes });
+      return deps.onOutsideWrite?.({ sessionId: session, bytes });
     },
     async snapshot(upTo: number, state?: Uint8Array) {
       if (stopped || !session || deps.readOnly) return;
