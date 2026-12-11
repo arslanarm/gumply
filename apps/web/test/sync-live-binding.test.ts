@@ -2,9 +2,10 @@
  * L-E2: the renderer live binding over a bridge double. No socket and no key
  * in this process: only base64 Yjs/awareness bytes cross the double.
  */
+import type { Editor } from "@tiptap/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { prosemirrorToYDoc } from "y-prosemirror";
+import { prosemirrorToYDoc, yDocToProsemirrorJSON } from "y-prosemirror";
 import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
 import { ShortcutHistory } from "../src/editor/shortcut-history.js";
 import { createLiveExtension, liveUndo, type LiveBridge, type LiveEvent } from "../src/editor/live/live-extension.js";
@@ -99,7 +100,7 @@ class Hub {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 40));
 
-function liveEditor(content: string, hub: Hub, name = "Laptop", options: { kind?: string; enabled?: boolean; announceName?: string } = {}) {
+function liveEditor(content: string, hub: Hub, name = "Laptop", options: { kind?: string; enabled?: boolean; announceName?: string; onOutsideAccounted?: (version: string) => void } = {}) {
   const states: Array<{ sessionId: string | null; joined: boolean }> = [];
   const editor = makeEditor(content, [
     createLiveExtension({
@@ -110,6 +111,7 @@ function liveEditor(content: string, hub: Hub, name = "Laptop", options: { kind?
       bridge: hub.client(options.announceName ?? name),
       ...(options.announceName === undefined ? { user: { name } } : {}),
       onState: (state) => states.push(state),
+      ...(options.onOutsideAccounted ? { onOutsideAccounted: options.onOutsideAccounted } : {}),
     }),
     ShortcutHistory,
   ]);
@@ -778,6 +780,233 @@ describe("L-W1 session filtering after open", () => {
     } finally {
       editor.destroy();
       delete (window as unknown as { gumplySync?: unknown }).gumplySync;
+    }
+  });
+});
+
+describe("L-E3b renderer mapping seam", () => {
+  it("maps a differing joiner at reset and applies the mapped state", async () => {
+    let listener: ((event: LiveEvent) => void) | null = null;
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const editor = makeEditor("Base line, changed.", [
+      createLiveExtension({ pageId: "page", path: "page.md", kind: "page", bridge }),
+    ]);
+    const baseEditor = makeEditor("Base line.");
+    const session = prosemirrorToYDoc(baseEditor.state.doc, "prosemirror");
+    baseEditor.destroy();
+    try {
+      await settle();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
+      expect(map).toBeTypeOf("function");
+      await expect(map!({ mode: "join", pageId: "page.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Base line." })).resolves.toEqual({ mapped: true });
+      // Must 6: a request for another page (main keys by "<id>.md") never maps into this editor.
+      await expect(map!({ mode: "join", pageId: "other.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Base line." })).resolves.toEqual({ mapped: false });
+      listener!({ event: "reset", update: b64(Y.encodeStateAsUpdate(session)) });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(readMarkdown(editor)).toBe("Base line, changed.");
+    } finally {
+      editor.destroy();
+      session.destroy();
+    }
+  });
+
+  it("maps a two-line local edit against a peer-changed server state (Must 1)", async () => {
+    let listener: ((event: LiveEvent) => void) | null = null;
+    const updates: string[] = [];
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: (_path, update) => { updates.push(update); },
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const editor = makeEditor("Alpha local\n\nBeta", [
+      createLiveExtension({ pageId: "p2", path: "p2.md", kind: "page", bridge }),
+    ]);
+    const current = makeEditor("Alpha\n\nBeta peer");
+    const session = prosemirrorToYDoc(current.state.doc, "prosemirror");
+    current.destroy();
+    try {
+      await settle();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
+      await expect(map!({ mode: "join", pageId: "p2.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Alpha\n\nBeta" })).resolves.toEqual({ mapped: true });
+      listener!({ event: "reset", update: b64(Y.encodeStateAsUpdate(session)) });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const text = readMarkdown(editor);
+      expect(text).toContain("Alpha local");
+      expect(text).toContain("Beta peer");
+      // Must A: on `joined` the mapped update is sent and a peer converges on it.
+      listener!({ event: "joined" });
+      await settle();
+      expect(updates.length).toBeGreaterThan(0);
+      for (const update of updates) Y.applyUpdate(session, unb64(update));
+      expect(JSON.stringify(yDocToProsemirrorJSON(session, "prosemirror"))).toContain("Alpha local");
+    } finally {
+      editor.destroy();
+      session.destroy();
+    }
+  });
+
+  it("maps a joiner whose file has frontmatter (the current page carries it)", async () => {
+    let listener: ((event: LiveEvent) => void) | null = null;
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const editor = makeEditor("Base line, changed.", [
+      createLiveExtension({ pageId: "p4", path: "p4.md", kind: "page", bridge }),
+    ]);
+    const current = makeEditor("Base line.");
+    const session = prosemirrorToYDoc(current.state.doc, "prosemirror");
+    current.destroy();
+    try {
+      await settle();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
+      await expect(map!({
+        mode: "join",
+        pageId: "p4.md",
+        serverState: b64(Y.encodeStateAsUpdate(session)),
+        base: "---\ntitle: X\n---\n\nBase line.",
+        frontmatter: "---\ntitle: X\n---\n\n",
+      })).resolves.toEqual({ mapped: true });
+    } finally {
+      editor.destroy();
+      session.destroy();
+    }
+  });
+
+  it("an outside frontmatter-only change maps and returns the frontmatter for main (Should 1)", async () => {
+    const hub = new Hub();
+    const editor = liveEditor("Alpha", hub, "Laptop A").editor;
+    try {
+      await settle();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean; frontmatter?: unknown }> }).__gumplyLiveMap;
+      const result = await map!({
+        mode: "outside",
+        pageId: "page.md",
+        base: "---\ntitle: X\n---\n\nAlpha",
+        text: "---\ntitle: Y\n---\n\nAlpha",
+        frontmatter: "---\ntitle: X\n---\n\n",
+      });
+      expect(result.mapped).toBe(true);
+      expect(result.frontmatter).toEqual({ title: "Y" });
+      await settle();
+      expect(readMarkdown(editor)).toBe("Alpha");
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("keeps an earlier editor's mapper when a second editor on the path goes away (split view)", async () => {
+    const mkBridge = (): LiveBridge => ({
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: () => () => undefined,
+    });
+    const first = makeEditor("Alpha", [createLiveExtension({ pageId: "p5", path: "p5.md", kind: "page", bridge: mkBridge() })]);
+    const second = makeEditor("Alpha", [createLiveExtension({ pageId: "p5", path: "p5.md", kind: "page", bridge: mkBridge() })]);
+    const session = prosemirrorToYDoc(first.state.doc, "prosemirror");
+    try {
+      await settle();
+      second.destroy();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
+      await expect(map!({ mode: "join", pageId: "p5.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Alpha" })).resolves.toEqual({ mapped: true });
+    } finally {
+      first.destroy();
+      session.destroy();
+    }
+  });
+
+  it("does not map a conflicting local edit (Must 1)", async () => {
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: () => () => undefined,
+    };
+    const editor = makeEditor("The quick blue fox", [
+      createLiveExtension({ pageId: "p3", path: "p3.md", kind: "page", bridge }),
+    ]);
+    const current = makeEditor("The quick red fox");
+    const session = prosemirrorToYDoc(current.state.doc, "prosemirror");
+    current.destroy();
+    try {
+      await settle();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
+      await expect(map!({ mode: "join", pageId: "p3.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "The quick brown fox" })).resolves.toEqual({ mapped: false });
+    } finally {
+      editor.destroy();
+      session.destroy();
+    }
+  });
+
+  it("an outside write merges against the older base and keeps peer edits (Must 2)", async () => {
+    const hub = new Hub();
+    const editor = liveEditor("Alpha\n\nBeta peer", hub, "Laptop A").editor;
+    const peer = liveEditor("Alpha\n\nBeta peer", hub, "Laptop B").editor;
+    try {
+      await settle();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
+      await expect(map!({ mode: "outside", pageId: "page.md", base: "Alpha\n\nBeta", text: "Alpha outside\n\nBeta" })).resolves.toEqual({ mapped: true });
+      await settle();
+      const text = readMarkdown(editor);
+      expect(text).toContain("Alpha outside");
+      expect(text).toContain("Beta peer");
+      // The mapped outside edit is relayed to the other device live.
+      await settle();
+      expect(readMarkdown(peer)).toContain("Alpha outside");
+    } finally {
+      editor.destroy();
+      peer.destroy();
+    }
+  });
+
+  it("maps an outside write against the live doc and applies it", async () => {
+    const hub = new Hub();
+    const editor = liveEditor("Base line.", hub, "Laptop A").editor;
+    try {
+      await settle();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
+      await expect(map!({ mode: "outside", pageId: "page.md", base: "Base line.", text: "Base line, outside." })).resolves.toEqual({ mapped: true });
+      await settle();
+      expect(readMarkdown(editor)).toBe("Base line, outside.");
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("hands on the version of exactly the outside bytes it mapped, after the edit is in, or main copied, and none otherwise", async () => {
+    const hub = new Hub();
+    const seen: Array<[string, string]> = [];
+    const editor: Editor = liveEditor("Alpha\n\nBeta typed", hub, "Laptop A", { onOutsideAccounted: (version) => seen.push([version, readMarkdown(editor)]) }).editor;
+    try {
+      await settle();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap!;
+      const outside = { mode: "outside", pageId: "page.md", base: "Alpha\n\nBeta" };
+      await expect(map({ ...outside, text: "Alpha outside\n\nBeta", version: "v2" })).resolves.toEqual({ mapped: true });
+      expect(seen).toEqual([["v2", "Alpha outside\n\nBeta typed"]]);
+      // It conflicts with the typing: not mapped, so the next save must still meet it.
+      await expect(map({ ...outside, text: "Alpha\n\nBeta outside", version: "v3" })).resolves.toEqual({ mapped: false });
+      expect(seen).toHaveLength(1);
+      // Once main has put those bytes in a copy, it does, and the text stays the session's.
+      await map({ mode: "copied", pageId: "other.md", version: "v3" });
+      expect(seen).toHaveLength(1);
+      await map({ mode: "copied", pageId: "page.md", version: "v3" });
+      expect(seen[1]).toEqual(["v3", "Alpha outside\n\nBeta typed"]);
+    } finally {
+      editor.destroy();
     }
   });
 });

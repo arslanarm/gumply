@@ -4,6 +4,10 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 ## Unreleased
 
+**New**
+- **Live editing.** When the same synced page is open on two of your devices, or by two people sharing a vault, you both type in it at once and see each other's cursor with the device name. "Live with …" shows who is there, and History records "Live with <device>" after the session. Changes made to the page by another app during a session are merged in, or kept as a conflict copy if they can't be.
+- History shows which device a synced version came from ("From Laptop").
+
 **Fixed**
 - **Accepting an invitation to a shared vault now always opens it as a new vault in its own folder.** Before, it was linked to the vault you had open, which could share that vault's notes with everyone in the shared vault.
 - Editing a page no longer changes the spacing after list markers elsewhere on the page.

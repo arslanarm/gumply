@@ -1693,9 +1693,11 @@ export class VaultStore {
     if (!this.isSyncWrite(join(dir, name))) {
       for (const listener of this.externalListeners) listener(join(dir, name));
     }
+    for (const listener of this.fileListeners) listener(join(dir, name));
   }
 
   private readonly externalListeners = new Set<(path: string) => void>();
+  private readonly fileListeners = new Set<(path: string) => void>();
   private readonly syncOwnPaths = new Map<string, number>();
 
   /** W2: watcher events for these exact paths are this device's sync writes. */
@@ -1717,6 +1719,15 @@ export class VaultStore {
   onExternalActivity(listener: (path: string) => void): () => void {
     this.externalListeners.add(listener);
     return () => this.externalListeners.delete(listener);
+  }
+
+  /**
+   * L-E3b: every watcher event, this store's own writes included. `readWithOwnHash` tells by
+   * content whether the file holds our bytes, so no time window can hide a real outside write.
+   */
+  onFileActivity(listener: (path: string) => void): () => void {
+    this.fileListeners.add(listener);
+    return () => this.fileListeners.delete(listener);
   }
 
   /** #im3em6tq: note paths this store is about to write or move (see `ownPaths`). */
@@ -8096,6 +8107,36 @@ export class VaultStore {
   /** E8/E7: the hash of the bytes Gumply last wrote at this path, if any. */
   ownBytesHash(relPath: string): string | undefined {
     return this.ownBytes.get(resolve(this.root, relPath));
+  }
+
+  /**
+   * L-E3b: a file's bytes now, with the hash of our own last write to it. Queued behind the writes
+   * in progress: between a write's rename and its note, our own bytes would look like someone else's.
+   */
+  readWithOwnHash(relPath: string): Promise<{ bytes: Uint8Array; hash: string; ownHash: string | undefined } | null> {
+    return this.enqueue(
+      async () => {
+        const bytes = await readFile(resolve(this.root, relPath)).catch(() => null);
+        return bytes && { bytes, hash: bytesHash(bytes), ownHash: this.ownBytesHash(relPath) };
+      },
+      { rescan: true },
+    );
+  }
+
+  /**
+   * L-E3b: the page version that stands for exactly these bytes; null when the file holds others by
+   * now. An editor that has taken the bytes in may save from this version, and from no later one.
+   */
+  versionOfBytes(relPath: string, hash: string): Promise<string | null> {
+    return this.enqueue(
+      async () => {
+        const filePath = resolve(this.root, relPath);
+        await this.refreshFromDisk({ kind: "paths", paths: new Set([filePath]) });
+        const record = this.syncRecordAt(filePath);
+        return record && this.standsFor(record) === hash ? record.updated : null;
+      },
+      { rescan: true },
+    );
   }
 
   /** The store's content hash, so E7 hashes the same bytes it puts in the commit. */
