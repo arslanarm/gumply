@@ -64,7 +64,6 @@ import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
 import { createLiveBridge, type LiveBridge } from "./sync/live-bridge.js";
 import { manifestBaseFor } from "./sync/live-map-base.js";
-import { conflictCopyName } from "@gumply/sync-engine";
 import { createLiveOutbox } from "./sync/live-outbox.js";
 import { snapshotDifferingJoiner } from "./sync/live-bind-snapshot.js";
 import { LiveDocStore } from "./sync/live-doc.js";
@@ -1146,25 +1145,29 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
       const result = await mainWindow.webContents.executeJavaScript(
         `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({ mode: "outside", pageId: path, base: Buffer.from(baseBytes).toString("utf8"), text, frontmatter: liveFrontmatterPrefix(Buffer.from(baseBytes).toString("utf8")) })}) : Promise.resolve({mapped:false})`,
       ).catch(() => ({ mapped: false }));
-      if (result && result.mapped === true) {
-        if (result.frontmatter !== undefined) {
-          // A frontmatter-only outside change during a live session takes the safe copy path:
-          // the outside bytes go to a real conflict copy and the bridge emits `diverged`.
-          const folder = dirname(join(binding.localFolder, path));
-          const taken = readdirSync(folder).map((name) => name.replace(/\.md$/i, ""));
-          const copyPath = conflictCopyName(path, material.deviceName, new Date(), taken);
-          await store.syncWriteConflictCopy(copyPath, bytes);
-          return copyPath;
-        }
-        return null;
-      }
+      // A frontmatter-only outside result (mapped with `frontmatter`) falls through to the same
+      // snapshot path as an unmapped one: it writes History `before-sync`, lists names with their
+      // extension (no same-second overwrite) and returns the copy path so `diverged` fires.
+      if (result && result.mapped === true && result.frontmatter === undefined) return null;
       return snapshotDifferingJoiner({
         bindingDir: join(app.getPath("userData"), "sync", binding.bindingId),
         root: binding.localFolder,
         path,
         fileId,
         deviceName: material.deviceName,
-        loadIndexFile: (file) => loadIndex(file).catch(() => null),
+        // The outside write has not reached the index's scan hash yet; mark this row as differing
+        // so the shared snapshot path writes History + a uniquely named copy (not a hand-rolled one).
+        loadIndexFile: async (file) => {
+          const index = await loadIndex(file).catch(() => null);
+          if (!index) return null;
+          return {
+            rows: index.rows.map((entry) =>
+              entry.fileId === fileId || entry.localPath === path || entry.path === path
+                ? { ...entry, scanHash: `outside:${Date.now()}` }
+                : entry,
+            ),
+          };
+        },
         readBytes: async (absolute) => {
           try { return new Uint8Array(await readFile(absolute)); } catch { return null; }
         },

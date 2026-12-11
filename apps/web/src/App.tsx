@@ -1160,9 +1160,6 @@ export function App() {
 
     const currentId = selectedRef.current;
     if (!currentId) return;
-    // A live page's outside changes go only through the live map (main); the ordinary
-    // disk refresh must not reload it under the session.
-    if (!pageReloadAllowed(currentId, (id) => rememberedLivePageState(id).active)) return;
     const meta = list.find((item) => item.id === currentId);
     const loaded = pageRef.current;
 

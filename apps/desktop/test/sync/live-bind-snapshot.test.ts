@@ -100,3 +100,21 @@ describe("L-E3b: the joiner's History and copy through the real store", () => {
     }
   }, 20000);
 });
+
+describe("L-E3b: two outside copies in the same second do not collide", () => {
+  it("picks a distinct name because taken carries the extension", async () => {
+    const taken: string[] = [];
+    const paths: string[] = [];
+    const call = () => snapshotDifferingJoiner(deps({
+      now: () => new Date("2026-12-10T17:00:00Z"),
+      listTaken: async () => [...taken],
+      writeHistory: async () => undefined,
+      writeCopy: async (path) => { paths.push(path); taken.push(path); },
+    }));
+    await call();
+    await call();
+    expect(paths).toHaveLength(2);
+    expect(paths[0]).not.toBe(paths[1]);
+    expect(taken[0]).toMatch(/\.md$/);
+  });
+});
