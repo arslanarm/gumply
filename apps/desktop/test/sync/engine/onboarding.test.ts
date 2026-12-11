@@ -458,6 +458,16 @@ describe("E10b: first device and linking", () => {
       expect(await tree(w.a.root)).toEqual(b);
     });
 
+    it("a plain link of a large folder asks nobody, also where the files differ (#x2vtjxhc)", async () => {
+      const files = (text: string, count: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => [`p${index}.md`, `${text} ${index}\n`]));
+      const w = await previewed(files("theirs", 30), files("mine", 80));
+      await w.execute();
+      expect(await pending()).toEqual([false]);
+      for (const who of ["A", "B", "A"] as const) expect((await w.sync(who).run()).pending).toBeUndefined();
+      expect(await tree(w.a.root)).toEqual(await tree(w.b.root));
+      expect(await readFile(join(w.a.root, "p0.md"), "utf8")).toBe("mine 0\n");
+    });
+
     it("doesn't ask either side to review the files the person just chose to upload", async () => {
       const files = (text: string) => Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`p${index}.md`, `${text} ${index}\n`]));
       const w = await previewed({ ...files("theirs"), "edited.md": "v1\n" }, files("mine"));
@@ -582,6 +592,30 @@ describe("E10b: first device and linking", () => {
       const review = (await w.sync("B").run()).pending as unknown as { items: Array<{ path: string }> };
       expect(review.items.map((item) => item.path).sort()).toEqual(Object.keys(numbered("p", "")).sort());
       expect(await tree(w.b.root)).toMatchObject(numbered("p", "v1"));
+    }, 30_000);
+
+    it("a review right after linking finishes", async () => {
+      const racing = racingMidUpload();
+      const w = await previewed(numbered("p", "v1"), { ...numbered("mine", "mine"), ...big }, undefined, racing.remote);
+      racing.race.between = async () => {
+        await w.sync("A").run();
+        for (const [name, text] of Object.entries(numbered("p", "replaced"))) await writeFile(join(w.a.root, name), text);
+        await w.sync("A").run();
+        await w.sync("A").continuePending();
+      };
+      await w.execute();
+
+      const seen: number[] = [];
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const review = (await w.sync("B").continuePending()).pending as unknown as { items: unknown[] } | undefined;
+        seen.push(review?.items.length ?? 0);
+        if (!review) break;
+      }
+      expect(seen.at(-1)).toBe(0);
+      expect(await pending()).toEqual([false]);
+      await w.sync("A").run();
+      expect(Object.keys(await tree(w.a.root)).sort()).toEqual(Object.keys(await tree(w.b.root)).sort());
+      expect(await tree(w.b.root)).toMatchObject(numbered("p", "replaced"));
     }, 30_000);
 
     it("a delete in the retried round still counts for the other device's brake", async () => {

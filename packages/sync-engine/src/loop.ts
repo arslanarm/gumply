@@ -223,7 +223,7 @@ function isOwnLinkUpload(params: LoopParams, author: CommitPlaintext["author"], 
  * files and new folders. A delete, a move or another replaced file makes it an edit.
  */
 function staysInitial(params: LoopParams, changes: readonly Change[]): boolean {
-  return changes.every((change) => change.op === "dir" || (change.op === "put" && (change.base === null || params.linkUploads!.has(linkPathKey(change.path)))));
+  return changes.every((change) => change.op === "dir" || (change.op === "put" && (change.base === null || params.linkUploads?.has(linkPathKey(change.path)))));
 }
 
 async function isGumplyLocal(params: LoopParams, file: ScannedFile, action: "replace" | "move"): Promise<boolean> {
@@ -391,12 +391,6 @@ export async function streamBlobToTemp(
   }
 }
 
-function intentOf(commits: readonly CommitPlaintext[]): CommitIntent {
-  if (commits.length > 0 && commits.every((commit) => commit.intent.kind === "initial")) return { kind: "initial" };
-  if (commits.length > 0 && commits.every((commit) => commit.intent.kind === "rotate")) return { kind: "rotate" };
-  return { kind: "edit" };
-}
-
 /**
  * §8.1 rule 1: the open part group at the tail of a pull. A group is open only
  * when it starts at part 1 within this pull and ends before part n; a run that
@@ -440,7 +434,7 @@ function groupCountedItems(
   pathOf: (fileId: string) => string | undefined,
 ): number {
   const round: BrakeRound = {
-    intent: intentOf(group.commits).kind,
+    intent: "edit",
     commits: group.commits.map((commit) => ({ intent: commit.intent.kind, author: { deviceName: commit.author.deviceName }, changes: commit.changes })),
     localFileIds,
     outgoing: [],
@@ -765,7 +759,11 @@ export class VaultSync {
       }
     }
 
-    const roundIntent: CommitIntent = index.rows.length === 0 && pulled.head === null && pulled.commits.length === 0 ? { kind: "initial" } : intentOf(pulled.commits);
+    // §8: this device's side of the round. What other devices sent never changes it.
+    const firstUpload = index.rows.length === 0 && pulled.head === null && pulled.commits.length === 0;
+    // A device pulls its own `initial` commit only when its first upload or link
+    // was cut off part way. The new files still to send belong to that upload.
+    const resumesUpload = pulled.commits.some((commit) => commit.intent.kind === "initial" && commit.author.account === params.author.account && commit.author.device === params.author.device);
     // The brake runs before anything is applied or uploaded (§8).
     {
       const brakeOutgoing: OutgoingChange[] = [];
@@ -777,7 +775,7 @@ export class VaultSync {
               fileId: id,
               path: local?.path ?? action.path ?? "",
               action: "replace",
-              byGumply: local ? await isGumplyLocal(params, local, "replace") : false,
+              byGumply: (resumesUpload && !rowById.has(id) && !manifest.files.has(id)) || (local ? await isGumplyLocal(params, local, "replace") : false),
               device: params.author.deviceName,
             });
           } else if (action.action === "upload-move") {
@@ -792,7 +790,7 @@ export class VaultSync {
         }
       }
       const brakeRound: BrakeRound = {
-        intent: roundIntent.kind,
+        intent: firstUpload ? "initial" : "edit",
         commits: pulled.commits.map((commit) => ({
           intent: commit.intent.kind,
           author: { deviceName: formatDevice(commit.author.account, commit.author.deviceName) },
@@ -1169,7 +1167,7 @@ export class VaultSync {
     const named = resolveNameClashes([...folderChanges, ...outgoing.map((item) => item.change)], existingPaths, params.author.deviceName, now());
     if (!readOnly) for (const rename of named.renamed) await port.move(rename.from, rename.to, "rename");
 
-    const uploadIntent: CommitIntent = !params.linkUploads ? roundIntent : staysInitial(params, named.changes) ? { kind: "initial" } : { kind: "edit" };
+    const uploadIntent: CommitIntent = { kind: firstUpload || ((params.linkUploads || resumesUpload) && staysInitial(params, named.changes)) ? "initial" : "edit" };
     let result = !readOnly && named.changes.length
       ? await uploadRound({
           remote: params.remote,

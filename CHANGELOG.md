@@ -8,6 +8,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 - **Choose where a shared vault goes.** When you accept an invitation, Gumply suggests the place you chose last time. It also tells you if it can't write to the folder you pick, or if that folder is gone.
 
 **Fixed**
+- **The review before a large sync no longer gets skipped when another device has just joined.** If many of your files were replaced or deleted at that moment, the changes could go out without asking. Gumply now asks on both devices.
 - **The Sync status says what is true for this vault.** It used to say "Synced" when you had lost access to a shared vault or had to sign in again. A vault that already syncs no longer offers "Sync this vault" while your sign-in needs renewing, and you can link a shared vault again after losing and regaining access.
 - If the folder of a shared vault you accepted can't be connected, Gumply now says so.
 
