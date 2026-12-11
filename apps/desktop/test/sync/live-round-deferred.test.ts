@@ -168,6 +168,20 @@ describe("a change uploaded while another device's session holds the page", () =
     expect(await text(join(b.root, "Live.md"))).toBe(page("[new]"));
   }, 30000);
 
+  it("a device that linked the vault merges too: the base comes from the server", async () => {
+    const { a, b } = await twoDevices({ "Live.md": page("[]") }, ["Live.md"]);
+    // Linking records each file's base hash, not its bytes.
+    await rm(join(b.binding, "base"), { recursive: true, force: true });
+    await writeFile(join(a.root, "Live.md"), page("[new]"));
+    await a.sync.run();
+    await b.sync.run();
+    await writeFile(join(b.root, "Live.md"), page("[]", "Two, typed."));
+    live.clear();
+    await b.sync.run();
+    expect(await text(join(b.root, "Live.md"))).toBe(page("[new]", "Two, typed."));
+    expect(await visible(b.root)).toEqual(["Live.md"]);
+  }, 30000);
+
   it("a snapshot written during the session holds the server's version", async () => {
     const { a, b } = await twoDevices({ "Live.md": page("[]"), "Other.md": "other\n" }, ["Live.md"]);
     await writeFile(join(a.root, "Live.md"), page("[new]"));

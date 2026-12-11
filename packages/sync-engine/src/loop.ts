@@ -985,7 +985,10 @@ export class VaultSync {
             : undefined;
         if (action.action === "merge" && remote && local && row?.base && !streamThis) {
           const localNow = await bytesNow();
-          const baseBytes = await baseCache.get(row.base);
+          // A device that linked the vault has the base's hash but never cached its bytes. After an
+          // unsent merge `blobId` isn't the base's any more, hence the check.
+          const recovered = await recoverBytes(row);
+          const baseBytes = recovered && sha(recovered) === row.base ? recovered : null;
           if (baseBytes) {
             const result = mergeByKind(remote.kind, remote.path, baseBytes, localNow!, remoteBytes!);
             if (result.ok) {
