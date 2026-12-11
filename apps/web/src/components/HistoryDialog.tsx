@@ -13,6 +13,7 @@ import { LineDiffView } from "./LineDiffView.js";
 import { hideManagedKeyChanges } from "../lib/history-diff.js";
 import { historyReasonNote, historySourceLabel } from "../lib/history-source-label.js";
 import { useModal } from "../lib/modal.js";
+import { useEscape } from "../lib/use-escape.js";
 
 /**
  * D41 / spec/version-history §6.2: a page's or board's versions beside a
@@ -131,16 +132,8 @@ export function HistoryDialog({ target, pages, onClose, onRestored, reconnectKey
     listRef.current?.focus();
   }, [list !== null]);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [busy, onClose]);
+  // #be89aezf: from the first paint (a Cmd+K command opens dialogs inside a requestAnimationFrame).
+  useEscape(onClose, { enabled: !busy });
 
   // The selected version's text, and its changes against now.
   useEffect(() => {

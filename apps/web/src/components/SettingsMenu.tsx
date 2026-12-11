@@ -31,6 +31,7 @@ import { apiTransportFetch, workerTransportEnabled } from "../api/worker-transpo
 import { ExportError, exportVault } from "../lib/export-vault.js";
 import { ImportError, importVaultFromFiles, importVaultFromZip } from "../lib/import-vault.js";
 import { persistMessageKey, storageEstimate, storedPersistResult, type StorageEstimate } from "../lib/browser-start.js";
+import { useEscape } from "../lib/use-escape.js";
 
 const THEMES: readonly ThemePreference[] = ["system", "light", "dark"];
 
@@ -107,19 +108,13 @@ export function SettingsMenu({
     const onPointerDown = (event: PointerEvent) => {
       if (!ref.current?.contains(event.target as Node)) onOpenChange(false);
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        onOpenChange(false);
-      }
-    };
     window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [open, onOpenChange]);
+  // #be89aezf: Escape from the first paint (Settings opens from a Cmd+K command too).
+  useEscape(() => onOpenChange(false), { enabled: open, target: "window", capture: true, preventDefault: false, stopPropagation: true });
 
   const pickTheme = (next: ThemePreference) => {
     chooseTheme(next);

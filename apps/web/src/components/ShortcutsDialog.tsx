@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { currentModifierLabel, shortcutGroups } from "../lib/shortcuts.js";
 import { useT } from "../i18n/index.js";
 import { useModal } from "../lib/modal.js";
+import { useEscape } from "../lib/use-escape.js";
 
 export interface ShortcutsDialogProps {
   onClose: () => void;
@@ -20,17 +21,8 @@ export function ShortcutsDialog({ onClose }: ShortcutsDialogProps) {
     closeRef.current?.focus();
   }, []);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    };
-
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  // #be89aezf: from the first paint (a Cmd+K command opens dialogs inside a requestAnimationFrame).
+  useEscape(onClose);
 
   return (
     <div

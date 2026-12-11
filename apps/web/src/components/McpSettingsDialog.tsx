@@ -12,6 +12,7 @@ import { claudeCodeSnippet, claudeDesktopConfigPath, claudeDesktopSnippet } from
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
+import { useEscape } from "../lib/use-escape.js";
 
 const RANK: Record<McpAccess, number> = { read: 0, append: 1, edit: 2 };
 
@@ -118,18 +119,9 @@ export function McpSettingsDialog({ onClose, onOpenPage, onRestored }: McpSettin
     api.mcpSettings().then(setSettings, (caught: unknown) => setError(t("settings.mcp.loadFailed", { error: errorMessage(caught) })));
   }, [t]);
 
-  useEffect(() => {
-    // While the confirmation is open, Escape is its Cancel, not this dialog's close.
-    if (raising) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [onClose, raising]);
+  // While the confirmation is open, Escape is its Cancel, not this dialog's close.
+  // #be89aezf: from the first paint (a Cmd+K command opens dialogs inside a requestAnimationFrame).
+  useEscape(onClose, { enabled: !raising });
 
   const pickLevel = (level: McpAccess) => {
     if (!settings || level === settings.access) return;

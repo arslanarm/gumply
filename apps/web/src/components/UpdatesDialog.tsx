@@ -10,6 +10,7 @@ import { api } from "../api/client.js";
 import { relativeTime, useT, type MessageKey } from "../i18n/index.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
+import { useEscape } from "../lib/use-escape.js";
 
 /** The desktop app's update state: null in the browser and in development (no route). */
 export function useDesktopUpdates(desktop: boolean): [DesktopUpdatesState | null, (next: DesktopUpdatesState) => void] {
@@ -92,15 +93,9 @@ export function UpdatesDialog({ state, onChange, onClose }: UpdatesDialogProps) 
 
   useEffect(() => {
     closeRef.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
+  // #be89aezf: from the first paint (a Cmd+K command opens dialogs inside a requestAnimationFrame).
+  useEscape(onClose);
 
   const pick = (mode: UpdateMode) => {
     if (mode === state.mode) return;

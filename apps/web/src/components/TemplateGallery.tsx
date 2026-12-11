@@ -6,7 +6,7 @@
  */
 import type { CanvasBoard, CanvasNode } from "@gumply/core";
 import { canvasBounds, gumplyNodeData, isPresetColor } from "@gumply/core";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BOARD_TEMPLATES, type BoardTemplateId } from "../board/templates.js";
 // The board palette (--board-c1…) lives with the board styles.
 import "../board/board.css";
@@ -112,7 +112,9 @@ export function TemplateGallery({ onCancel, onSelect }: TemplateGalleryProps) {
   // editor can take focus back while the gallery's code loads).
   const latest = useRef({ onCancel, onSelect, index, choices });
   latest.current = { onCancel, onSelect, index, choices };
-  useEffect(() => {
+  // #be89aezf: in the commit, so keys (Escape included) work from the first paint; a Cmd+K command
+  // opens the gallery inside a requestAnimationFrame.
+  useLayoutEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const { onCancel: cancel, onSelect: select, index: current, choices: all } = latest.current;
       const step = ({ ArrowRight: 1, ArrowLeft: -1, ArrowDown: COLUMNS, ArrowUp: -COLUMNS } as Record<string, number>)[event.key];

@@ -4,6 +4,7 @@ import { currentLanguage, useT } from "../i18n/index.js";
 import { errorMessage } from "../lib/errors.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
+import { useEscape } from "../lib/use-escape.js";
 
 /**
  * Settings → Version history (spec/version-history §2.5, §5; D41): how much
@@ -50,16 +51,8 @@ export function HistorySettingsDialog({ onClose }: { onClose: () => void }) {
     api.historyUsage().then(setUsage, (error: unknown) => setStatus(errorMessage(error)));
   }, []);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [busy, onClose]);
+  // #be89aezf: from the first paint (a Cmd+K command opens dialogs inside a requestAnimationFrame).
+  useEscape(onClose, { enabled: !busy });
 
   const clear = async () => {
     setBusy(true);
