@@ -26,6 +26,7 @@ import { SyncDialog } from "../src/components/SyncDialog.js";
 import { TagRenameDialog } from "../src/components/TagRenameDialog.js";
 import { TemplateGallery } from "../src/components/TemplateGallery.js";
 import { UpdatesDialog } from "../src/components/UpdatesDialog.js";
+import { DialogLoadError } from "../src/lazy-parts.js";
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -124,7 +125,17 @@ describe("Escape from the first paint (#be89aezf)", () => {
     }
   });
 
+  it("DialogLoadError leaves the Escape's default alone, as it always did", async () => {
+    let closed = 0;
+    await escapeOnFirstPaint(createElement(DialogLoadError, { onClose: () => { closed += 1; }, failure: { updated: false, retry: () => undefined } }));
+    const event = new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    document.body.dispatchEvent(event);
+    expect(closed).toBe(2);
+    expect(event.defaultPrevented).toBe(false);
+  });
+
   const cases: Array<[string, (close: () => void) => ReactElement]> = [
+    ["DialogLoadError", (close) => createElement(DialogLoadError, { onClose: close, failure: { updated: false, retry: () => undefined } })],
     ["ConfirmDialog", (close) => createElement(ConfirmDialog, { heading: "Delete?", body: "Sure?", confirmLabel: "Delete", testId: "confirm", onCancel: close, onConfirm: () => undefined })],
     ["ExportDialog", (close) => createElement(ExportDialog, { title: "Trip plan", onExport: async () => undefined, onClose: close })],
     ["HistoryDialog", (close) => createElement(HistoryDialog, { target: page, pages: [page], onClose: close, onRestored: () => undefined })],
