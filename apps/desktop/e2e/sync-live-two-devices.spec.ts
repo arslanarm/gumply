@@ -655,6 +655,8 @@ test("L-E3b: with nobody typing after a conflict copy, the file goes back to the
     await expect(device.window.getByTestId("editor").locator(".ProseMirror")).toContainText("First line.");
   }
   expect(body(readFileSync(file, "utf8"))).toBe(page);
+  // Only the text is the session's: the outside tags stay in the file.
+  expect(readFileSync(file, "utf8")).toMatch(/^tags:(\n  - new| \[new\])$/m);
   const copies = conflictCopies(a.vault);
   expect(copies).toHaveLength(1);
   expect(readFileSync(join(a.vault, copies[0]!), "utf8")).toBe(outside);

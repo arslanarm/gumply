@@ -195,7 +195,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         if (request.mode === "copied") {
           // Main has the outside bytes in a conflict copy: the page goes on with the session's text.
           // Never "mapped", so every editor open on this path hears it.
-          if (doc && typeof request.version === "string") options.onOutsideAccounted?.(request.version, request.text);
+          if (doc && typeof request.version === "string") options.onOutsideAccounted?.(request.version, typeof request.text === "string" ? request.text : undefined);
           return { mapped: false };
         }
         if (!mapOptions) return { mapped: false };
