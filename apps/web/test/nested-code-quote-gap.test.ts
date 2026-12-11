@@ -11,6 +11,7 @@ import * as Y from "yjs";
 import { prosemirrorToYDoc, yDocToProsemirrorJSON } from "y-prosemirror";
 import type { Editor } from "@tiptap/core";
 import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
+import { nodeFingerprint } from "../src/editor/raw-markdown/block-source.js";
 
 beforeAll(() => setupDom());
 
@@ -67,6 +68,82 @@ describe("the spaces after a quote's `>` (#smcensum)", () => {
     keepsBytes(">  -  x\n>\n>  para after\n\nPara."));
   it("no space on the first line only: a canonical later line keeps its space", () => keepsBytes(">text\n> more\n\nPara."));
   it("a list keeps the gap on every one of its lines", () => keepsBytes(">  - a\n>  - b\n\nPara."));
+});
+
+describe("the spaces after `>` line by line, on an untouched quote (#smcensum review)", () => {
+  // @opus-reviewer's rows at d4ba207e: a quote's first-line gap must never be put on other lines.
+  it("`>text` then indented code: bytes kept, and it still reads back as code", () => {
+    const page = ">text\n>\n>     code\n\nPara.";
+    keepsBytes(page);
+    const editor = makeEditor(page);
+    editElsewhere(editor);
+    const reread = makeEditor(readMarkdown(editor)).state.doc;
+    const types: string[] = [];
+    reread.firstChild!.forEach((child) => types.push(child.type.name));
+    expect(types).toEqual(["paragraph", "codeBlock"]);
+  });
+  it("`>text` then a canonical list", () => keepsBytes(">text\n>\n> - x\n\nPara."));
+  it("a gapped list item then a canonical one", () => keepsBytes(">  - a\n> - b\n\nPara."));
+  it("a list item's lazy continuation line", () => keepsBytes(">  - a\n>    cont\n\nPara."));
+
+  // Rows @opus-reviewer found stable at d4ba207e: they must stay that way.
+  for (const page of [
+    ">  text\n>\n>     code\n\nPara.",
+    ">   text\n>\n> - x\n\nPara.",
+    ">  - a\n>\n>  para\n>\n>  - b\n\nPara.",
+    ">  > inner\n>  > more\n\nPara.",
+    ">  # head\n>  text\n\nPara.",
+    ">  1. a\n>  2. b\n\nPara.",
+    ">  ```\n>  fenced\n>  ```\n\nPara.",
+    ">text\n>\n>```\n>fenced\n>```\n\nPara.",
+    "- item\n\n  >  quoted\n  >   more\n\nPara.",
+  ]) it(JSON.stringify(page), () => keepsBytes(page));
+
+  it("a lazy line (no `>`) inside a spaced quote is left as written", () => keepsBytes(">  text\nlazy line\n>  more\n\nPara."));
+  it("a nested quote's own spacing, after the outer quote's marker on the same line", () => keepsBytes("> >  inner\n> >  more\n\nPara."));
+  it("a nested quote's spaced list, which starts after the outer marker on its line", () =>
+    keepsBytes("> >  - x\n> >  - y\n\nPara."));
+  it("a `>>` quote's spaced list", () => keepsBytes(">>  - x\n>>  - y\n\nPara."));
+  it("a tab after `>` isn't recorded: the quote is written canonically, as before", () => {
+    const editor = makeEditor(">\ttab quote\n\nPara.");
+    editElsewhere(editor);
+    expect(readMarkdown(editor)).toBe("> tab quote\n\nPara. X");
+  });
+  it("a canonical quote records nothing", () => {
+    const doc = makeEditor("> text\n> more\n>\n> - x\n\nPara.").state.doc;
+    const recorded: unknown[] = [];
+    doc.descendants((node) => {
+      if (node.type.name === "blockquote") recorded.push(node.attrs.markdownQuoteLines, node.attrs.markdownQuoteHash);
+      return true;
+    });
+    expect(recorded).toEqual([null, null]);
+  });
+
+  it("an edited quote is written canonically (its recorded spacing no longer applies)", () => {
+    const editor = makeEditor(">  - a\n>  - b\n\nPara.");
+    let at = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (node.isText && node.text === "b") at = pos + 1;
+      return true;
+    });
+    editor.view.dispatch(editor.state.tr.insertText("!", at));
+    expect(readMarkdown(editor)).toBe("> - a\n> - b!\n\nPara.");
+  });
+
+  it("spacing for a different number of lines than the quote writes is never applied", () => {
+    const editor = makeEditor("> one line\n\nPara.");
+    let quotePos = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (quotePos < 0 && node.type.name === "blockquote") quotePos = pos;
+      return true;
+    });
+    // Three recorded lines for a one-line quote, with a matching fingerprint.
+    let tr = editor.state.tr.setNodeMarkup(quotePos, undefined, { ...editor.state.doc.nodeAt(quotePos)!.attrs, markdownQuoteLines: "3,3,3" });
+    const quote = tr.doc.nodeAt(quotePos)!;
+    tr = tr.setNodeMarkup(quotePos, undefined, { ...quote.attrs, markdownQuoteHash: nodeFingerprint(quote) });
+    editor.view.dispatch(tr);
+    expect(readMarkdown(editor)).toBe("> one line\n\nPara.");
+  });
 });
 
 describe("canonical pages serialise exactly as before (#smcensum)", () => {

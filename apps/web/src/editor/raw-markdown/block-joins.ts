@@ -27,7 +27,8 @@ import { Extension } from "@tiptap/core";
 import Blockquote from "@tiptap/extension-blockquote";
 import { MarkdownSerializerState } from "@tiptap/pm/markdown";
 import type { Node as PMNode } from "@tiptap/pm/model";
-import { keptBlockSource, protectSliceEscapes } from "./block-source.js";
+import { keptBlockSource, nodeFingerprint, protectSliceEscapes } from "./block-source.js";
+import type { Transaction } from "@tiptap/pm/state";
 
 export const JOIN_ATTR = "data-md-join";
 
@@ -76,13 +77,16 @@ const startsBlock = (token: any) => token.block && token.nesting >= 0 && token.m
 export const INDENT_ATTR = "data-md-indent";
 /** #ftx3awn7: a nested quote whose `>` sits right after the outer one (`>>`). */
 export const QUOTE_TIGHT_ATTR = "data-md-quote-tight";
-/** #smcensum: the spaces after a quote's own `>` (0, 2, 3 or 4; one space is the default). */
-export const QUOTE_GAP_ATTR = "data-md-quote-gap";
+/**
+ * #smcensum: the spaces after a quote's own `>` on each of its source lines, as read: a
+ * comma-separated count per line, `-` for a lazy line with no `>`. Recorded only when some line
+ * differs from the default (one space before text, none on a blank line).
+ */
+export const QUOTE_LINES_ATTR = "data-md-quote-lines";
 
-/** A recorded quote gap: 0, 2, 3 or 4 spaces (1 is the default and isn't recorded). */
-export function quoteGap(value: unknown): number | null {
-  const gap = typeof value === "number" ? value : typeof value === "string" && /^[0234]$/.test(value) ? Number(value) : NaN;
-  return gap === 0 || gap === 2 || gap === 3 || gap === 4 ? gap : null;
+/** A recorded per-line spacing list, or null when it isn't one. */
+export function quoteLines(value: unknown): string | null {
+  return typeof value === "string" && /^(?:-|\d{1,2})(?:,(?:-|\d{1,2}))*$/.test(value) ? value : null;
 }
 
 /** Positions of the `>` markers at the start of a line (`> >` and `>>` alike). */
@@ -107,22 +111,29 @@ export function blockJoinRule(state: any): void {
     if (token.type === "blockquote_close" || token.type === "gumply_callout_close") quoteDepth -= 1;
     if (token.type === "blockquote_open" || token.type === "gumply_callout_open") {
       quoteDepth += 1;
-      // #smcensum: the spaces after this quote's own `>` on its first line, as written (0 to 4;
-      // indented code would need 5 or more, so its spaces are never taken for a gap). A first
-      // paragraph or heading carries its extra spaces in its own source, so for those only
-      // "no space" (`>text`) is recorded.
-      const next = tokens[at + 1]?.type;
+      // #smcensum: the spaces after this quote's own `>` on every one of its lines, as read.
+      // A tab after the marker isn't recorded at all (the quote is then written canonically).
       if (token.type === "blockquote_open" && token.map) {
-        const line = lines[token.map[0] as number] ?? "";
-        const own = quoteMarkers(line)[quoteDepth - 1];
-        if (own !== undefined) {
+        const counts: string[] = [];
+        let differs = false;
+        let usable = true;
+        for (let at = token.map[0] as number; at < (token.map[1] as number); at += 1) {
+          const line = lines[at] ?? "";
+          const own = quoteMarkers(line)[quoteDepth - 1];
+          if (own === undefined) {
+            counts.push("-");
+            continue;
+          }
           const spaces = /^ */.exec(line.slice(own + 1))![0].length;
           const rest = line.slice(own + 1 + spaces);
-          const textFirst = next === "paragraph_open" || next === "heading_open";
-          if (rest.length > 0 && rest[0] !== "\t" && quoteGap(String(spaces)) !== null && (!textFirst || spaces === 0)) {
-            token.attrSet(QUOTE_GAP_ATTR, String(spaces));
+          if (rest.startsWith("\t")) {
+            usable = false;
+            break;
           }
+          if (rest.length > 0 ? spaces !== 1 : spaces !== 0) differs = true;
+          counts.push(String(spaces));
         }
+        if (usable && differs) token.attrSet(QUOTE_LINES_ATTR, counts.join(","));
       }
       // `>>`: this quote's marker right after the outer one, no space between.
       if (quoteDepth > 1 && token.type === "blockquote_open" && token.map) {
@@ -248,10 +259,17 @@ export const MarkdownBlockJoins = Extension.create({
             parseHTML: (element: HTMLElement) => element.getAttribute(QUOTE_TIGHT_ATTR) === "true",
             renderHTML: () => ({}),
           },
-          markdownQuoteGap: {
+          markdownQuoteLines: {
             default: null,
             keepOnSplit: false,
-            parseHTML: (element: HTMLElement) => quoteGap(element.getAttribute(QUOTE_GAP_ATTR)),
+            parseHTML: (element: HTMLElement) => quoteLines(element.getAttribute(QUOTE_LINES_ATTR)),
+            renderHTML: () => ({}),
+          },
+          /** Fingerprint of the quote when its lines were read: they're used only while it matches. */
+          markdownQuoteHash: {
+            default: null,
+            keepOnSplit: false,
+            parseHTML: () => null,
             renderHTML: () => ({}),
           },
         },
@@ -265,36 +283,60 @@ interface QuoteState {
   out: string;
   wrapBlock(delim: string, firstDelim: string | null, node: PMNode, f: () => void): void;
   renderContent(node: PMNode): void;
-  render(node: PMNode, parent: PMNode, index: number): void;
 }
 
-/** Blocks that carry their own source, extra leading spaces included (a quote's gap is theirs). */
-const TEXT_BLOCKS = new Set(["paragraph", "heading"]);
+/**
+ * #smcensum: stamp each quote that has recorded line spacing with a fingerprint of itself, once,
+ * right after the page is read (like `stampBlockSources`). The spacing is then used only while the
+ * quote still matches it: an edited quote is written canonically.
+ */
+export function stampQuoteLines(tr: Transaction): boolean {
+  const stamp: Array<[number, PMNode]> = [];
+  tr.doc.descendants((node, pos) => {
+    if (node.type.name === "blockquote" && quoteLines(node.attrs.markdownQuoteLines) && typeof node.attrs.markdownQuoteHash !== "string") {
+      stamp.push([pos, node]);
+    }
+    return true;
+  });
+  for (const [pos, node] of stamp) tr.setNodeMarkup(pos, undefined, { ...node.attrs, markdownQuoteHash: nodeFingerprint(node) });
+  return stamp.length > 0;
+}
+
+/** The quote's per-line spacing while it is untouched, else null. */
+function keptQuoteLines(node: PMNode): string[] | null {
+  const recorded = quoteLines(node.attrs.markdownQuoteLines);
+  const hash = node.attrs.markdownQuoteHash;
+  if (!recorded || typeof hash !== "string" || hash !== nodeFingerprint(node)) return null;
+  return recorded.split(",");
+}
 
 /**
- * #smcensum: a quote's content with its recorded gap after `>` (`gapPrefix`, e.g. `>  `) only
- * where the source had it: the quote's first line (wrapBlock's first prefix) and the lines of its
- * other blocks (lists, code, nested quotes). A paragraph's or heading's lines keep the canonical
- * `> ` because their own source already holds any extra spaces; adding the gap there would double
- * them, or strip a canonical space for a gap of 0.
+ * #smcensum: rewrite the spaces after this quote's `>` on each line it wrote (from `begin` in the
+ * output) to the counts read from its source. Applied only to an untouched quote whose output has
+ * exactly as many lines as its source, so every line maps to the line it came from; anything else
+ * leaves the canonical `> ` output alone. `outer` is the container prefix in front of the quote's
+ * `>` on every line but the first (which may start mid-line, after a list marker).
  */
-function renderQuoteContent(state: QuoteState, node: PMNode, gapPrefix: string | null): void {
-  if (gapPrefix === null) {
-    state.renderContent(node);
-    return;
+function applyQuoteLines(state: QuoteState, begin: number, outer: string, counts: string[]): void {
+  const written = state.out.slice(begin);
+  const lead = /^\n*/.exec(written)![0];
+  const segments = written.slice(lead.length).split("\n");
+  if (segments.length !== counts.length) return;
+  const firstAtLineStart = begin + lead.length === 0 || state.out[begin + lead.length - 1] === "\n";
+  const rewritten: string[] = [];
+  for (let at = 0; at < segments.length; at += 1) {
+    const segment = segments[at]!;
+    const count = counts[at]!;
+    const prefix = at === 0 && !firstAtLineStart ? "" : outer;
+    if (count === "-") {
+      rewritten.push(segment);
+      continue;
+    }
+    if (!segment.startsWith(`${prefix}>`)) return;
+    const after = segment.slice(prefix.length + 1).replace(/^ +/, "");
+    rewritten.push(`${prefix}>${" ".repeat(Number(count))}${after}`);
   }
-  const inner = state.delim;
-  const gapped = `${inner.slice(0, inner.length - "> ".length)}${gapPrefix}`;
-  node.forEach((child, _offset, index) => {
-    const start = state.out.length;
-    state.render(child, node, index);
-    if (TEXT_BLOCKS.has(child.type.name)) return;
-    // Only whole lines this block started: the text before the first newline continues a line
-    // whose prefix was written earlier (the quote's first line already has the gap).
-    const written = state.out.slice(start).split("\n");
-    const fixed = written.map((line, i) => (i > 0 && line.startsWith(inner) ? gapped + line.slice(inner.length) : line));
-    state.out = state.out.slice(0, start) + fixed.join("\n");
-  });
+  state.out = state.out.slice(0, begin) + lead + rewritten.join("\n");
 }
 
 /**
@@ -307,11 +349,13 @@ export const MarkdownBlockquote = Blockquote.extend({
       ...this.parent?.(),
       markdown: {
         serialize(state: QuoteState, node: PMNode) {
-          // #smcensum: the spaces after `>` as read, on the lines that had them (one by default).
-          const gap = quoteGap(node.attrs.markdownQuoteGap);
-          const gapPrefix = gap === null ? null : `>${" ".repeat(gap)}`;
+          // #smcensum: an untouched quote gets back the spaces after `>` that each line had.
+          const counts = keptQuoteLines(node);
+          const begin = state.out.length;
           if (!node.attrs.markdownTight || !/>\s*$/.test(state.delim)) {
-            state.wrapBlock("> ", gapPrefix, node, () => renderQuoteContent(state, node, gapPrefix));
+            const outer = state.delim;
+            state.wrapBlock("> ", null, node, () => state.renderContent(node));
+            if (counts) applyQuoteLines(state, begin, outer, counts);
             return;
           }
           const outer = state.delim;
@@ -321,8 +365,10 @@ export const MarkdownBlockquote = Blockquote.extend({
           const lineStart = state.out.lastIndexOf("\n") + 1;
           if (state.out.slice(lineStart) === outer) state.out = state.out.slice(0, lineStart) + tight;
           state.delim = tight;
-          state.wrapBlock("> ", gapPrefix, node, () => renderQuoteContent(state, node, gapPrefix));
+          const tightBegin = Math.min(begin, state.out.length);
+          state.wrapBlock("> ", null, node, () => state.renderContent(node));
           state.delim = outer;
+          if (counts) applyQuoteLines(state, tightBegin, tight, counts);
         },
       },
     };

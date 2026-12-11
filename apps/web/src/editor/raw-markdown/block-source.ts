@@ -25,7 +25,8 @@ import { sha256_128Hex } from "./sha256.js";
 const blockSources = new WeakMap<PMNode, string>();
 
 /** The node's own carry attrs, never part of its content fingerprint. */
-const OWN_SOURCE_KEYS = new Set(["blockSource", "blockSourceHash", "blockSourceId", "source", "sourceHash"]);
+// #smcensum: a quote's recorded line spacing and its stamp are carry attrs too.
+const OWN_SOURCE_KEYS = new Set(["blockSource", "blockSourceHash", "blockSourceId", "source", "sourceHash", "markdownQuoteLines", "markdownQuoteHash"]);
 
 /**
  * A short, deterministic fingerprint of a node's content and attrs.
@@ -35,7 +36,7 @@ const OWN_SOURCE_KEYS = new Set(["blockSource", "blockSourceHash", "blockSourceI
  * content in an attribute named `source`, so filtering by key at every depth would miss an edit
  * inside them and let a stale block source overwrite it.
  */
-const CARRY_TYPES = new Set(["paragraph", "heading", "listItem", "taskItem", "table"]);
+const CARRY_TYPES = new Set(["paragraph", "heading", "listItem", "taskItem", "table", "blockquote"]);
 
 /**
  * Strip carry attrs from block nodes, at any depth, while leaving inline nodes and marks alone.
