@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { deriveFrameKey, generateVaultKeyBytes } from "@gumply/sync-crypto";
+import { deriveFrameKey, encodeLivePayload, encryptLiveFrame, generateVaultKeyBytes, LIVE_KIND_Y_UPDATE } from "@gumply/sync-crypto";
 import { startTestSyncServer, type TestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
 import { startDeviceSocket, type DeviceSocket } from "../../src/sync/device-socket.js";
 import { createLiveOutbox } from "../../src/sync/live-outbox.js";
@@ -627,9 +627,27 @@ describe("LiveSessions relay (L-W1)", () => {
     await expect.poll(entries, { timeout: 6_000 }).toBe(2);
     a.session.stop();
 
+    // One from an older room, still in the outbox, has no place in this one.
+    const older = new Y.Doc();
+    older.getText("t").insert(0, "Older room. ");
+    await outbox("A", "page-again").append(await encryptLiveFrame({
+      frameKey, epoch: 1, sender: { account: accountId, device: aDevice.deviceId }, counter: 0, vaultId, fileId: "page-again",
+      sessionId: "older-room", kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("A", Y.encodeStateAsUpdate(older)),
+    }), "older-room");
+
     const seen: Array<{ rejoin: boolean; text: string }> = [];
     let copied = 0;
+    let saved = "";
     const again = await peer(aDevice, "A", "file", "page-again", {
+      doc: {
+        load: async () => null,
+        write: async (state) => {
+          const doc = new Y.Doc();
+          Y.applyUpdate(doc, state);
+          saved = doc.getText("t").toString();
+        },
+        delete: async () => undefined,
+      },
       mapBeforeReset: ({ rejoin, serverState }) => {
         const doc = new Y.Doc();
         Y.applyUpdate(doc, serverState);
@@ -645,6 +663,8 @@ describe("LiveSessions relay (L-W1)", () => {
     await waitFor(() => b.page.value() === "Base sent unsent");
     again.page.text.insert(0, "More. ");
     await waitFor(() => b.page.value() === "More. Base sent unsent");
+    // The crash-safe state has them as well.
+    await expect.poll(() => saved, { timeout: 6_000 }).toBe("More. Base sent unsent");
     again.session.stop(); b.session.stop();
     again.socket.stop(); b.socket.stop();
   }, 30000);

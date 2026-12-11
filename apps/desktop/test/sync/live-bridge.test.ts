@@ -332,7 +332,10 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
           await new Promise((resolve) => setTimeout(resolve, 20));
           order.push("noted");
         },
-        flush: async () => { order.push("flush"); },
+        flush: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          order.push("flush");
+        },
         commit: async () => { order.push("commit"); return { seq: 5 }; },
         onReleased: () => { order.push("round"); },
       });
