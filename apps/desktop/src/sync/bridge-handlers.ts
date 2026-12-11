@@ -171,6 +171,7 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
         ...(current?.state ? { state: current.state } : {}),
         ...(current?.role ?? fallback?.role ? { role: current?.role ?? fallback!.role } : {}),
         ...(current?.notSynced ? { notSynced: current.notSynced } : {}),
+        ...(current?.state ? {} : { state: "offline" }),
       };
     },
     "sync.retry": async () => {

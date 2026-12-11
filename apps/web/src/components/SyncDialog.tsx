@@ -86,6 +86,7 @@ export function SyncDialog({
   const [confirmWords, setConfirmWords] = useState<string[]>(["", ""]);
   const [devices, setDevices] = useState<SyncDevice[] | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
+  const boundVaultId = vault?.vaultId ?? (typeof (state as { vaultId?: unknown }).vaultId === "string" ? (state as { vaultId: string }).vaultId : undefined);
   const actions = syncDialogActions(state.phase);
 
   useEffect(() => {
@@ -387,6 +388,15 @@ export function SyncDialog({
           </section>
         ) : null}
 
+        {boundVaultId ? (
+          <section className="mcp-section" data-testid="sync-vault-linked">
+            <p className="mcp-note">{t("settings.sync.status.synced")}</p>
+            <button type="button" className="button-secondary" data-testid="sync-vault-turn-off" onClick={() => void turnOff()}>
+              {t("settings.sync.removed.turnOff")}
+            </button>
+          </section>
+        ) : null}
+
         {state.phase === "ready" ? (
           <>
             {vault && (vault.state === "removed" || vault.state === "left") ? (
@@ -413,7 +423,7 @@ export function SyncDialog({
                 ) : null}
               </section>
             ) : null}
-            <SyncVaultSetup focusVaultId={focusVaultId} />
+            {!boundVaultId ? <SyncVaultSetup focusVaultId={focusVaultId} /> : null}
             <SyncShare vaultId={state.vaultId} accountId={state.accountId} focusInviteId={focusInviteId} onAccepted={(vaultId) => setFocusVaultId(vaultId)} />
             <section className="mcp-section">
               <div className="sync-devices-head">
