@@ -25,6 +25,7 @@ import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
 import { SyncVaultSetup } from "./SyncVaultSetup.js";
 import { SyncShare } from "./SyncShare.js";
+import { useEscape } from "../lib/use-escape.js";
 
 /** null in the browser and in non-dev desktop runs (no bridge). */
 export function useDesktopSync(desktop: boolean): [SyncState | null, (state: SyncState) => void, () => void] {
@@ -89,15 +90,9 @@ export function SyncDialog({
 
   useEffect(() => {
     closeRef.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
+  // #be89aezf: from the first paint (a Cmd+K command opens dialogs inside a requestAnimationFrame).
+  useEscape(onClose);
 
   const loadDevices = useCallback(() => {
     syncCommand<SyncDevice[]>("sync.listDevices").then(

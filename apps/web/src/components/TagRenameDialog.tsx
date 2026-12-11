@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useT } from "../i18n/index.js";
 import type { TagRenameRequest } from "./TagsPane.js";
 import { useModal } from "../lib/modal.js";
+import { useEscape } from "../lib/use-escape.js";
 
 export interface TagRenameDialogProps extends TagRenameRequest {
   onCancel: () => void;
@@ -32,16 +33,8 @@ export function TagRenameDialog({ tag, pages, count, exists, onCancel, onRename 
     inputRef.current?.select();
   }, []);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onCancel();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [onCancel]);
+  // #be89aezf: from the first paint (a Cmd+K command opens dialogs inside a requestAnimationFrame).
+  useEscape(onCancel);
 
   const submit = () => {
     if (valid && changed) onRename(name);

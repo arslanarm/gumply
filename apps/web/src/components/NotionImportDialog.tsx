@@ -23,6 +23,7 @@ import {
 } from "../lib/notion-import.js";
 import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
+import { useEscape } from "../lib/use-escape.js";
 
 /** How often the job is asked about while it runs. */
 const POLL_MS = 400;
@@ -75,17 +76,9 @@ export function NotionImportDialog({ target, onClose, onOpenFolder, onImported }
   const inputRef = useRef<HTMLInputElement | null>(null);
   const running = phase.kind === "running";
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      // A running import can't be cancelled (it's all or nothing); the dialog stays until it ends.
-      if (event.key === "Escape" && !running) {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [onClose, running]);
+  // A running import can't be cancelled (it's all or nothing); the dialog stays until it ends.
+  // #be89aezf: from the first paint (a Cmd+K command opens dialogs inside a requestAnimationFrame).
+  useEscape(onClose, { enabled: !running });
 
   // Follow the job until it's done or failed.
   const jobId = phase.kind === "running" ? phase.job.id : null;
