@@ -460,7 +460,7 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
 
         expect(created).not.toBe(w.vaultId);
         expect(w.test.vaultCount()).toBe(2);
-        expect(await filesIn(w, created)).toEqual(["Mine.md", "Plan.md"]);
+        expect(await filesIn(w, created)).toEqual([".gumply/vault.json", "Mine.md", "Plan.md"]);
         expect(w.test.commits(w.vaultId)).toEqual(before);
         expect((await loadBindings(w.bob.syncDir)).bindings).toMatchObject([{ localFolder: w.app.open, vaultId: created }]);
         expect(await turnedOffVault(w.bob.syncDir, w.app.open)).toBeUndefined();

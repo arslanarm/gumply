@@ -6,7 +6,7 @@ import { useT } from "../i18n/index.js";
 import { canChoose, createVaultFlow, vaultRow, waitForVault, type VaultPreview } from "../lib/sync-vault-flow.js";
 
 interface Detection { tool: string; level: "block" | "warn"; at?: string }
-interface VaultFact { vaultId: string; readable: boolean; deviceName?: string; createdAt?: string; fileCount?: number }
+interface VaultFact { vaultId: string; readable: boolean; name?: string; deviceName?: string; createdAt?: string; fileCount?: number }
 
 /**
  * `linked`: the vault already syncs, so only its errors and progress show, never Upload or Link.

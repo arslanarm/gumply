@@ -1,5 +1,6 @@
 /** W3b/W-11: decrypt what the link chooser shows, with the existing server routes only. */
 import { decryptCommit, decryptSnapshot, exportAccountPublicKey, frameEpoch, unwrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
+import { readVaultName } from "./engine/vault-name.js";
 import type { Remote } from "./engine/remote.js";
 import { decodeSnapshot } from "./engine/manifest.js";
 import type { CommitPlaintext } from "./engine/types.js";
@@ -7,6 +8,8 @@ import type { CommitPlaintext } from "./engine/types.js";
 export interface VaultListItem {
   vaultId: string;
   readable: boolean;
+  /** From the vault's `.gumply/vault.json`; none until it has that file. */
+  name?: string;
   deviceName?: string;
   createdAt?: string;
   fileCount?: number;
@@ -23,6 +26,21 @@ export async function listVaultFacts(deps: {
   const items: VaultListItem[] = [];
   for (const vaultId of ids) {
     const local = await deps.keys.vaultKeysFor(vaultId);
+    const keyFor = async (epoch: number): Promise<Uint8Array | null> => {
+      const known = local.get(epoch);
+      if (known) return known;
+      const wrapped = deps.remote.getWrapping ? await deps.remote.getWrapping(vaultId, epoch) : null;
+      if (!wrapped || !deps.account) return null;
+      const key = await unwrapVaultKey({
+        wrapped,
+        recipient: deps.account,
+        trustedSenderPublicKey: await exportAccountPublicKey(deps.account),
+        vaultId,
+        epoch,
+      });
+      local.set(epoch, key);
+      return key;
+    };
     const info = deps.remote.getVaultInfo ? await deps.remote.getVaultInfo(vaultId) : null;
     const epoch = info?.keyEpoch ?? (local.size > 0 ? Math.max(...local.keys()) : undefined);
     if (epoch === undefined) {
@@ -91,9 +109,12 @@ export async function listVaultFacts(deps: {
         continue;
       }
     }
+    // Only a label: without it the row shows the device and date.
+    const name = await readVaultName({ remote: deps.remote, vaultId, keyFor }).catch(() => null);
     items.push({
       vaultId,
       readable: true,
+      ...(name ? { name } : {}),
       ...(deviceName ? { deviceName } : {}),
       ...(createdAt ? { createdAt } : {}),
       ...(fileCount !== undefined ? { fileCount } : {}),

@@ -416,3 +416,32 @@ test("#abdpia7m: another folder at the vault's path uploads nothing and can be l
     .toEqual(["Stranger 1", "Stranger 2"]);
   expect(await shared(a.window)).toBe(3);
 });
+
+test("#qbasczih: a vault is listed by its name, also after a rename on the other device", async () => {
+  test.setTimeout(180_000);
+  const { a, b } = await twoDevices();
+  const listed = async () => {
+    await b.window.getByTestId("sync-vault-link").click();
+    return (await b.window.getByTestId(/^sync-vault-[0-9a-f-]{36}$/).first().textContent({ timeout: 20_000 })) ?? "";
+  };
+  await b.window.getByTestId("sync-vault-start").click();
+  // Named after A's folder when A turned sync on.
+  expect(await listed()).toMatch(/^vault( · \d+ files)?$/);
+
+  // No rename button on the desktop yet: this is the command it will send.
+  const renamed = await a.window.evaluate(() =>
+    (window as unknown as { gumplySync: { command(name: string, args: unknown): Promise<unknown> } }).gumplySync.command("sync.vault.rename", { name: "Home notes" }));
+  expect(renamed).toMatchObject({ ok: true });
+  await b.window.locator(".sync-dialog .icon-button").click();
+  await openSync(b.window);
+  await b.window.getByTestId("sync-vault-start").click();
+  expect(await listed()).toMatch(/^Home notes( · \d+ files)?$/);
+
+  // B links under another folder name; the vault keeps its own.
+  await b.window.getByTestId(/^sync-vault-[0-9a-f-]{36}$/).first().click();
+  await expect(b.window.getByTestId("sync-vault-preview")).toBeVisible();
+  await b.window.getByTestId("sync-vault-continue").click();
+  await expect(b.window.getByTestId("sync-vault-preview")).toHaveCount(0, { timeout: 30_000 });
+  const nameIn = (vault: string) => (JSON.parse(readFileSync(join(vault, ".gumply", "vault.json"), "utf8")) as { name: string }).name;
+  expect([nameIn(a.vault), nameIn(b.vault)]).toEqual(["Home notes", "Home notes"]);
+});

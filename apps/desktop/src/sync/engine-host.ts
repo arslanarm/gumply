@@ -4,12 +4,14 @@
  * the keys store and the open VaultStore. No UI.
  */
 import { rm } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { exportAccountPublicKey, unwrapVaultKey, wrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
 import type { Binding } from "./engine/onboarding.js";
 import { loadBindings, previewLink, saveBindings, setBindingRole, startFirstDevice, type FirstDeviceParams, type FirstDeviceResult, type LinkParams } from "./engine/onboarding.js";
 import { findBindingFor, type FoundBinding } from "./binding-match.js";
 import { detectFolderSync } from "./engine/folder-sync.js";
+import { FOLDER_REPLACED } from "./engine/folder-id.js";
+import { writeVaultName } from "./engine/vault-name.js";
 import { clearTurnedOff, markTurnedOff, turnedOffVault } from "./turned-off.js";
 import { clearPendingForVault, recordPendingSelfWrap } from "./share.js";
 import { VaultSync, type LoopParams, type RoundOutcome } from "./engine/loop.js";
@@ -502,8 +504,17 @@ export class SyncEngineHost {
       account,
       author: this.deps.author,
       confirmNotSynced,
+      name: basename(resolve(root)),
       env: process.env,
     });
+  }
+
+  /** Rename the vault for every device (#qbasczih); the folder keeps its name. */
+  async renameVault(binding: FoundBinding<Binding>, name: string): Promise<void> {
+    const refuse = (code: string) => Object.assign(new Error(code), { code });
+    if (binding.folderReplaced) throw refuse(FOLDER_REPLACED);
+    if (binding.role === "read") throw refuse("read_only");
+    if (await writeVaultName(binding.localFolder, name, this.deps.now?.() ?? new Date())) await this.run(binding);
   }
 
   /** W3c: read-only link preview for a chosen server vault. */

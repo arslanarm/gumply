@@ -19,6 +19,7 @@ export type SyncCommandName =
   | "sync.revokeDevice"
   | "sync.vault.list"
   | "sync.vault.turnOff"
+  | "sync.vault.rename"
   | "sync.brake.review"
   | "sync.brake.continue"
   | "sync.brake.stop"
@@ -67,6 +68,7 @@ export type SyncCommandArgs =
   | { vaultId: string }
   | { vaultId: string; inviteId: string }
   | { vaultId: string; accountId: string }
+  | { name: string }
   | { path: string }
   | { path: string; bytes: string };
 
@@ -110,7 +112,7 @@ export function validateSyncCommand(name: unknown, args: unknown): { command: Sy
   if (typeof name !== "string") throw bad("command name must be a string");
   const SHARING: readonly string[] = ["sync.share.lookup", "sync.share.invite", "sync.invites.accept", "sync.invites.decline", "sync.shared.folder", "sync.shared.choose", "sync.members.list", "sync.members.revoke", "sync.members.setRole", "sync.members.remove", "sync.members.leave", "sync.vault.place", "sync.vault.choosePlace", "sync.vault.download", "sync.vault.openLocal"];
   const LIVE: readonly string[] = ["sync.live.open", "sync.live.update", "sync.live.awareness", "sync.live.close", "sync.live.end"];
-  if (name !== "link.typeCode" && name !== "sync.confirmWords" && name !== "sync.revokeDevice" && name !== "sync.vault.detect" && name !== "sync.vault.turnOn" && name !== "sync.vault.previewLink" && name !== "sync.vault.confirmLink" && !SHARING.includes(name) && !LIVE.includes(name) && !NO_ARGS.has(name as SyncCommandName)) {
+  if (name !== "link.typeCode" && name !== "sync.confirmWords" && name !== "sync.revokeDevice" && name !== "sync.vault.detect" && name !== "sync.vault.turnOn" && name !== "sync.vault.previewLink" && name !== "sync.vault.confirmLink" && name !== "sync.vault.rename" && !SHARING.includes(name) && !LIVE.includes(name) && !NO_ARGS.has(name as SyncCommandName)) {
     throw bad(`unknown command ${name}`);
   }
   const command = name as SyncCommandName;
@@ -174,6 +176,12 @@ export function validateSyncCommand(name: unknown, args: unknown): { command: Sy
     if (typeof vaultId !== "string" || !UUID.test(vaultId)) throw bad("vaultId must be a uuid");
     if (Object.keys(record as object).some((key) => key !== "root" && key !== "vaultId" && key !== "confirmNotSynced")) throw bad("previewLink takes root, vaultId and confirmNotSynced");
     return { command, args: { root, vaultId, ...(confirm !== undefined ? { confirmNotSynced: confirm } : {}) } };
+  }
+  if (command === "sync.vault.rename") {
+    const vaultName = (record as { name?: unknown }).name;
+    if (typeof vaultName !== "string" || vaultName.trim().length === 0 || vaultName.length > 200) throw bad("name must be 1 to 200 characters");
+    if (Object.keys(record as object).some((key) => key !== "name")) throw bad("rename takes only name");
+    return { command, args: { name: vaultName } };
   }
   if (command === "sync.vault.confirmLink") {
     const previewId = (record as { previewId?: unknown }).previewId;

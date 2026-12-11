@@ -3,6 +3,7 @@
  * Pure: hashes and paths only; no vault writes, no network.
  */
 import { conflictCopyName } from "./conflict-copy.js";
+import { VAULT_NAME_PATH } from "./vault-name.js";
 import { manifestPath, type Manifest, type ManifestEntry } from "./types.js";
 
 export type LinkAction =
@@ -10,6 +11,8 @@ export type LinkAction =
   | { action: "download"; path: string; remote: ManifestEntry }
   | { action: "upload"; path: string; localPath: string; localHash: string }
   | { action: "conflict-copy"; path: string; localPath: string; remote: ManifestEntry; copyPath: string }
+  /** The folder's own old vault name; linking names nothing, so it is set aside. */
+  | { action: "drop-name"; path: string; localPath: string }
   | { action: "upload-dir"; path: string }
   | { action: "download-dir"; path: string };
 
@@ -73,6 +76,16 @@ export function planLink(input: {
         actions.push({ action: "download", path, remote: entry });
         summary.download += 1;
       });
+      continue;
+    }
+    if (key === VAULT_NAME_PATH && locals[0]!.hash !== remotes[0]?.hash) {
+      // The vault keeps its own name, or none: never the folder's.
+      const localPath = locals[0]!.path;
+      actions.push({ action: "drop-name", path: localPath, localPath });
+      if (remotes[0]) {
+        actions.push({ action: "download", path: remotes[0].path, remote: remotes[0] });
+        summary.download += 1;
+      }
       continue;
     }
     if (remotes.length === 0) {

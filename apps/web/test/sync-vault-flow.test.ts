@@ -16,6 +16,16 @@ describe("U-1: detection gates turning on", () => {
   });
 });
 
+describe("the name of a vault in the list (#qbasczih)", () => {
+  const t = (key: string, args?: Record<string, string | number>) => `${key.split(".").pop()} ${JSON.stringify(args ?? {})}`;
+  it("shows the name, or the device and date without one", () => {
+    const vault = { vaultId: "a", readable: true, deviceName: "Laptop", createdAt: "2026-12-03T10:00:00Z", fileCount: 3 };
+    expect(vaultRow({ ...vault, name: "Home notes" }, t)).toBe('rowNamed {"name":"Home notes","files":3}');
+    expect(vaultRow({ ...vault, name: "Home notes", fileCount: undefined }, t)).toBe("Home notes");
+    expect(vaultRow(vault, t, "en")).toMatch(/^row \{"device":"Laptop"/);
+  });
+});
+
 describe("U-2: link preview and confirm", () => {
   it("continue confirms once, cancel leaves no binding", async () => {
     const calls: string[] = [];

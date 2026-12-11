@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { activeVaultId, createVault, DEFAULT_VAULT_ID, forgetVault, listVaults, newVaultId, renameVault, setActiveVault, switcherVaults } from "../src/lib/vaults.js";
+import { activeVaultId, createVault, DEFAULT_VAULT_ID, forgetVault, listVaults, newVaultId, renameVault, sendVaultName, setActiveVault, switcherVaults } from "../src/lib/vaults.js";
 import { vaultNameFromPaths } from "../src/lib/import-vault.js";
 
 class MemoryStorage implements Storage {
@@ -48,6 +48,34 @@ describe("B6: browser vault registry", () => {
   });
 });
 
+
+describe("a renamed vault tells its synced vault (#qbasczih)", () => {
+  it("once, when it is the open one, and again later after a failure", async () => {
+    const sent: string[] = [];
+    const send = async (command: string, args: { name: string }) => { sent.push(`${command} ${args.name}`); return { synced: true }; };
+    createVault("A", { id: "vault-a", now: 1 });
+    await sendVaultName(send);
+    renameVault("vault-a", "Work");
+    await sendVaultName(send);
+    expect(sent).toEqual([]);
+    setActiveVault("vault-a");
+    await sendVaultName(async () => { throw new Error("no_worker"); });
+    await sendVaultName(send);
+    await sendVaultName(send);
+    expect(sent).toEqual(["sync.vault.rename Work"]);
+    expect(listVaults()).toEqual([{ id: "vault-a", name: "Work", createdAt: 1 }]);
+  });
+
+  it("keeps a second rename made while the first was being sent", async () => {
+    createVault("A", { id: "vault-a", now: 1 });
+    setActiveVault("vault-a");
+    renameVault("vault-a", "One");
+    await sendVaultName(async () => renameVault("vault-a", "Two"));
+    const sent: string[] = [];
+    await sendVaultName(async (_, args) => { sent.push(args.name); });
+    expect(sent).toEqual(["Two"]);
+  });
+});
 
 describe("B6-7: the vault is named after the chosen folder", () => {
   it("takes the first path segment", () => {

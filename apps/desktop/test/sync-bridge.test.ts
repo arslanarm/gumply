@@ -24,6 +24,7 @@ describe("sync bridge command allowlist", () => {
     const vaultId = "22222222-2222-4222-8222-222222222222";
     expect(validateSyncCommand("sync.vault.previewLink", { root: "/vault", vaultId })).toEqual({ command: "sync.vault.previewLink", args: { root: "/vault", vaultId } });
     expect(validateSyncCommand("sync.vault.confirmLink", { previewId: "abc_DEF-123" })).toEqual({ command: "sync.vault.confirmLink", args: { previewId: "abc_DEF-123" } });
+    expect(validateSyncCommand("sync.vault.rename", { name: "Work" })).toEqual({ command: "sync.vault.rename", args: { name: "Work" } });
     const deviceId = "11111111-1111-4111-8111-111111111111";
     expect(validateSyncCommand("sync.revokeDevice", { deviceId })).toEqual({
       command: "sync.revokeDevice",
@@ -46,6 +47,7 @@ describe("sync bridge command allowlist", () => {
     expect(() => validateSyncCommand("sync.revokeDevice", {})).toThrow();
     expect(() => validateSyncCommand("sync.listDevices", { x: 1 })).toThrow();
     expect(() => validateSyncCommand("sync.vault.detect", {})).toThrow();
+    for (const args of [{}, { name: " " }, { name: 1 }, { name: "a".repeat(201) }, { name: "a", root: "/v" }]) expect(() => validateSyncCommand("sync.vault.rename", args)).toThrow();
     expect(() => validateSyncCommand("sync.vault.previewLink", { root: "/v", vaultId: "nope" })).toThrow();
     expect(() => validateSyncCommand("sync.vault.confirmLink", { previewId: "../x" })).toThrow();
   });
@@ -123,6 +125,19 @@ describe("U8: sync.state carries the open vault id", () => {
     expect(await said({ vaultId: "vault-1" }, { state: "error", error: "folder_replaced" })).toEqual(expected);
     expect(await said({}, undefined, replaced)).toEqual(expected);
     expect(await said(replaced, { state: "removed", error: "removed" })).toMatchObject({ state: "removed" });
+  });
+
+  it("renames the open vault, and only a synced one (#qbasczih)", async () => {
+    const renames: unknown[] = [];
+    const rename = (binding: object | undefined) => createC3Handlers({
+      setup,
+      publish: () => undefined,
+      host: () => ({ bindingFor: async () => binding, renameVault: async (...args: unknown[]) => { renames.push(args); } }) as never,
+      currentRoot: () => "/vault",
+    })["sync.vault.rename"]!({ name: "Work" });
+    expect(await rename({ vaultId: "vault-1" })).toEqual({ ok: true });
+    expect(renames).toEqual([[{ vaultId: "vault-1" }, "Work"]]);
+    await expect(rename(undefined)).rejects.toMatchObject({ code: "not_ready" });
   });
 
   it("omits it when no vault is open or bindingFor rejects", async () => {
