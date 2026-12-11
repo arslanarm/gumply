@@ -182,4 +182,47 @@ describe("L-W1 ⇄ L-E2 cross-seam ordering", () => {
       delete (window as unknown as { gumplySync?: unknown }).gumplySync;
     }
   }, 15000);
+
+  it("a device that comes back to a room it left can edit the page", async () => {
+    const socket = new FakeSocket(frameKey, vaultId, "f", { account: "a", device: "d" }, serverState);
+    socket.seedRole = true;
+    socket.sendUpdates = false;
+    let emitSink: ((state: unknown) => void) | null = null;
+    const outbox = createLiveOutbox({ dir: join(dir, "back"), vaultId, fileId: "f", keyForEpoch: async () => frameKey });
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "Server" },
+      vaultId,
+      frameKey: async () => ({ epoch: 1, key: frameKey }),
+      outboxFor: () => outbox,
+      emit: (event: LiveBridgeEvent) => emitSink?.(event),
+    });
+    (window as unknown as { gumplySync: unknown }).gumplySync = {
+      onState: (callback: (state: unknown) => void) => { emitSink = callback; return () => { emitSink = null; }; },
+      command: async (name: string, args: Record<string, unknown>) => {
+        if (name === "sync.state") return { ok: true, result: { phase: "ready", vaultId, role: "edit", deviceName: "Laptop" } };
+        if (name === "sync.live.open") return { ok: true, result: await bridge.open({ path: String(args.path), fileId: "f", readOnly: false }) };
+        if (name === "sync.live.update") { bridge.update(String(args.path), String(args.bytes)); return { ok: true, result: null }; }
+        if (name === "sync.live.awareness") { bridge.awareness(String(args.path), String(args.bytes)); return { ok: true, result: null }; }
+        if (name === "sync.live.close") { bridge.close(String(args.path)); return { ok: true, result: null }; }
+        return { ok: false, error: "unknown" };
+      },
+    };
+    const open = () => makeEditor("local", [createLiveExtension({ pageId: "back", path: "back.md", kind: "page" })]);
+    let editor = open();
+    try {
+      // The first visit seeds the room, and leaves its frames in the outbox.
+      await expect.poll(async () => (await outbox.load()).entries.length, { timeout: 5_000 }).toBeGreaterThan(0);
+      editor.destroy();
+      // Another device keeps the room, so this one joins it again and is sent its state.
+      socket.seedRole = false;
+      socket.sendUpdates = true;
+      editor = open();
+      await expect.poll(() => editor.getText().trim(), { timeout: 5_000 }).toBe("server");
+      expect(editor.isEditable).toBe(true);
+    } finally {
+      editor.destroy();
+      delete (window as unknown as { gumplySync?: unknown }).gumplySync;
+    }
+  }, 15000);
 });

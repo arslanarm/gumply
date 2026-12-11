@@ -14,6 +14,7 @@
  */
 import { Extension, type Editor } from "@tiptap/core";
 import * as Y from "yjs";
+import { parseFrontmatter } from "@gumply/core";
 import { defaultCursorBuilder, prosemirrorToYDoc, yCursorPlugin, ySyncPlugin, yUndoPlugin, ySyncPluginKey, yCursorPluginKey, yUndoPluginKey } from "y-prosemirror";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import { DOMParser as PMDOMParser } from "@tiptap/pm/model";
@@ -154,7 +155,8 @@ export interface LiveExtensionOptions {
    * L-E3b: an outside write is accounted for: mapped into the document, or kept in a conflict
    * copy. `version` is the file's version for exactly those bytes, so the next save starts from
    * it. For a mapped one it's called in the same step as the edit: no save can go out between.
-   * `fileText` (a copied one): the page text the file holds now, which the session's replaces.
+   * `fileText` (a copied one, or one that changed only the properties): the page text the file
+   * holds now, which the session's replaces if it differs.
    */
   onOutsideAccounted?: (version: string, fileText?: string) => void;
 }
@@ -217,11 +219,13 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           const prefix = typeof request.frontmatter === "string" ? request.frontmatter : "";
           const current = prefix + mapOptions.serializeYDoc(doc);
           const result = mapLiveEdit(doc, request.base, current, request.text, mapOptions);
-          if (result.mapped && result.frontmatter === undefined && typeof request.version === "string") options.onOutsideAccounted?.(request.version);
-          // A frontmatter-only change maps to no body edit; main takes the safe copy path.
-          return result.mapped && result.frontmatter !== undefined
-            ? { mapped: true, frontmatter: result.frontmatter }
-            : { mapped: result.mapped };
+          if (result.mapped && typeof request.version === "string") {
+            // Only the properties changed: they are in the file already, and the session holds none,
+            // so there is nothing to write unless the page's text is newer than the file's.
+            if (result.frontmatter !== undefined) options.onOutsideAccounted?.(request.version, parseFrontmatter(request.text).content);
+            else options.onOutsideAccounted?.(request.version);
+          }
+          return { mapped: result.mapped };
         }
         return { mapped: false };
       };
@@ -376,8 +380,13 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         }
         if (event.event === "update" && event.update) {
           const bytes = base64Bytes(event.update);
-          if (!doc) bind(bytes);
-          else Y.applyUpdate(doc, bytes, REMOTE);
+          if (doc) Y.applyUpdate(doc, bytes, REMOTE);
+          else {
+            // The page's first state, as in `reset`: main replays a room this device comes back
+            // to as updates, and a joiner can be there before the seeding device's first one.
+            bind(bytes);
+            if (!readOnly && wasEditable) editor.setEditable(true);
+          }
           // Do not markSent here: only what this device sent may advance the
           // vector, or the joined delta would skip our unsent local structs.
           return;
