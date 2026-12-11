@@ -1215,6 +1215,9 @@ export function App() {
       // Only a newer version on disk is an outside change (with the epoch
       // check above, our own saves never trigger a reload).
       meta.updated > loaded.updated &&
+      // L-E3b: while the page is live, the live map owns its outside changes; a reload would
+      // replace the document under the session. A rename or delete is still followed (above).
+      pageReloadAllowed(currentId, (id) => rememberedLivePageState(id).active) &&
       !documentControls()?.isDirty()
     ) {
       const active = document.activeElement;
