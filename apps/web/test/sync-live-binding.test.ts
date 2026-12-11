@@ -6,6 +6,7 @@ import type { Editor } from "@tiptap/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { prosemirrorToYDoc, yDocToProsemirrorJSON } from "y-prosemirror";
+import { parseFrontmatter } from "@gumply/core";
 import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
 import { ShortcutHistory } from "../src/editor/shortcut-history.js";
 import { createLiveExtension, liveUndo, type LiveBridge, type LiveEvent } from "../src/editor/live/live-extension.js";
@@ -100,7 +101,7 @@ class Hub {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 40));
 
-function liveEditor(content: string, hub: Hub, name = "Laptop", options: { kind?: string; enabled?: boolean; announceName?: string; onOutsideAccounted?: (version: string) => void } = {}) {
+function liveEditor(content: string, hub: Hub, name = "Laptop", options: { kind?: string; enabled?: boolean; announceName?: string; onOutsideAccounted?: (version: string, fileText?: string) => void } = {}) {
   const states: Array<{ sessionId: string | null; joined: boolean }> = [];
   const editor = makeEditor(content, [
     createLiveExtension({
@@ -329,6 +330,71 @@ describe("L-E2 review probes", () => {
     } finally {
       editor.destroy();
       base.destroy();
+    }
+  });
+
+  // The server's state comes as `update`, with no `reset`: after `joined` when the seeding device
+  // has not sent its first state yet, before it when this device comes back to the room.
+  for (const order of [["joined", "update"], ["update", "joined"]] as const) {
+    it(`a page whose first state is an update can be edited (${order.join(", then ")})`, async () => {
+      const other = makeEditor("server");
+      const state = prosemirrorToYDoc(other.state.doc, "prosemirror");
+      other.destroy();
+      let listener: ((event: LiveEvent) => void) | null = null;
+      const sent: string[] = [];
+      const bridge: LiveBridge = {
+        open: async () => ({ sessionId: "s", role: "bind" }),
+        update: (_path, update) => { sent.push(update); },
+        awareness: () => undefined,
+        close: () => undefined,
+        subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+      };
+      const editor = makeEditor("local", [createLiveExtension({ pageId: "p", path: "p.md", kind: "page", bridge })]);
+      try {
+        await settle();
+        expect(editor.isEditable).toBe(false);
+        for (const event of order) {
+          listener!(event === "joined" ? { event } : { event, update: b64(Y.encodeStateAsUpdate(state)) });
+        }
+        expect(editor.isEditable).toBe(true);
+        expect(editor.getText().trim()).toBe("server");
+        editor.commands.insertContent("X");
+        expect(sent.length).toBeGreaterThan(0);
+      } finally {
+        editor.destroy();
+        state.destroy();
+      }
+    });
+  }
+
+  it("a read member stays read-only when the first state is an update", async () => {
+    const other = makeEditor("server");
+    const state = prosemirrorToYDoc(other.state.doc, "prosemirror");
+    other.destroy();
+    let listener: ((event: LiveEvent) => void) | null = null;
+    (window as unknown as { gumplySync: unknown }).gumplySync = {
+      onState: () => () => undefined,
+      command: async () => ({ ok: true, result: { phase: "ready", vaultId: "v", role: "read" } }),
+    };
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const editor = makeEditor("local", [createLiveExtension({ pageId: "p", path: "p.md", kind: "page", bridge })]);
+    try {
+      await settle();
+      listener!({ event: "update", update: b64(Y.encodeStateAsUpdate(state)) });
+      listener!({ event: "joined" });
+      expect(editor.getText().trim()).toBe("server");
+      expect(editor.options.editable).toBe(false);
+      expect(editor.isEditable).toBe(false);
+    } finally {
+      editor.destroy();
+      state.destroy();
+      delete (window as unknown as { gumplySync?: unknown }).gumplySync;
     }
   });
 
@@ -884,23 +950,21 @@ describe("L-E3b renderer mapping seam", () => {
     }
   });
 
-  it("an outside frontmatter-only change maps and returns the frontmatter for main (Should 1)", async () => {
+  it("an outside change of only the properties is taken as it is: the text stays, the version and the file's text are handed on", async () => {
     const hub = new Hub();
-    const editor = liveEditor("Alpha", hub, "Laptop A").editor;
+    const seen: unknown[][] = [];
+    const editor = liveEditor("Alpha typed", hub, "Laptop A", { onOutsideAccounted: (...args) => seen.push(args) }).editor;
     try {
       await settle();
-      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean; frontmatter?: unknown }> }).__gumplyLiveMap;
-      const result = await map!({
-        mode: "outside",
-        pageId: "page.md",
-        base: "---\ntitle: X\n---\n\nAlpha",
-        text: "---\ntitle: Y\n---\n\nAlpha",
-        frontmatter: "---\ntitle: X\n---\n\n",
-      });
-      expect(result.mapped).toBe(true);
-      expect(result.frontmatter).toEqual({ title: "Y" });
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap!;
+      const request = { mode: "outside", pageId: "page.md", base: "---\ntags: []\n---\n\nAlpha\n", frontmatter: "---\ntags: []\n---\n" };
+      await expect(map({ ...request, text: "---\ntags:\n  - new\n---\n\nAlpha\n", version: "v2" })).resolves.toEqual({ mapped: true });
+      expect(seen).toEqual([["v2", parseFrontmatter("---\ntags:\n  - new\n---\n\nAlpha\n").content]]);
       await settle();
-      expect(readMarkdown(editor)).toBe("Alpha");
+      expect(readMarkdown(editor)).toBe("Alpha typed");
+      // Properties and text together still go to a copy.
+      await expect(map({ ...request, text: "---\ntags:\n  - new\n---\n\nAlpha, rewritten\n", version: "v3" })).resolves.toEqual({ mapped: false });
+      expect(seen).toHaveLength(1);
     } finally {
       editor.destroy();
     }
