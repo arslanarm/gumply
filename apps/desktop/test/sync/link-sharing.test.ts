@@ -1,7 +1,7 @@
 /** #fzp6zb3i: when linking a folder has to warn that others will see its files. */
 import { describe, expect, it, vi } from "vitest";
 import type { LinkAction } from "../../src/sync/engine/link-plan.js";
-import { linkSharing } from "../../src/sync/link-sharing.js";
+import { linkReadOnly, linkSharing } from "../../src/sync/link-sharing.js";
 
 const remote = {} as Extract<LinkAction, { action: "download" }>["remote"];
 const upload = (localPath: string): LinkAction => ({ action: "upload", path: localPath, localPath, localHash: "h" });
@@ -16,9 +16,12 @@ describe("linking a folder with files to someone else's vault", () => {
       { action: "download", path: "Theirs.md", remote },
       { action: "upload-dir", path: "Empty" },
     ];
-    for (const role of ["edit", "read"] as const) {
-      expect(await linkSharing(role, [...MINE, changed, ...rest], members)).toEqual({ owner: "ada@example.test", files: ["Diary.md", "Journal/Day.md", "Plan.md"] });
-    }
+    expect(await linkSharing("edit", [...MINE, changed, ...rest], members)).toEqual({ owner: "ada@example.test", files: ["Diary.md", "Journal/Day.md", "Plan.md"] });
+    // A reader uploads nothing: the same files stay here (#crqrgwiu).
+    expect(await linkSharing("read", [...MINE, changed, ...rest], members)).toBeUndefined();
+    expect(linkReadOnly("read", [...MINE, changed, ...rest, upload(".gumply/graph.json")])).toEqual({ files: ["Diary.md", "Journal/Day.md", "Plan.md"] });
+    expect(linkReadOnly("read", rest)).toEqual({ files: [] });
+    for (const role of ["owner", "edit", undefined] as const) expect(linkReadOnly(role, MINE)).toBeUndefined();
   });
 
   it("doesn't warn for your own vault, and doesn't ask who is in it", async () => {

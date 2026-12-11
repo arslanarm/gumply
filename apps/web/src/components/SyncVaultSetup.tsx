@@ -181,8 +181,9 @@ export function SyncVaultSetup({ focusVaultId, linked = false }: { focusVaultId?
   const blocked = detection && detection !== "none" && detection.level === "block";
   const warned = detection && detection !== "none" && detection.level === "warn";
 
-  // With the warning, the list is what others will see, not what comes down too.
-  const previewFiles = sharing?.files ?? preview?.files ?? [];
+  const readOnly = preview?.readOnly ?? null;
+  // The list is the files the text above it is about, not what comes down too.
+  const previewFiles = readOnly?.files ?? sharing?.files ?? preview?.files ?? [];
   const working = pending || vaultState === "pending" || vaultState === "syncing";
   if (linked && !working && !error && !tooLarge.length && !recent.length) return null;
 
@@ -276,7 +277,21 @@ export function SyncVaultSetup({ focusVaultId, linked = false }: { focusVaultId?
               <p className="mcp-note">{t("settings.sync.vault.shareHint")}</p>
             </div>
           ) : null}
-          <p className="mcp-note">{preview.summary}</p>
+          {readOnly ? (
+            <div data-testid="sync-vault-read-only">
+              <h4>{t("settings.sync.vault.readOnlyTitle")}</h4>
+              <p>{t("settings.sync.vault.readOnlyDownload")}</p>
+              {readOnly.files.length ? (
+                <>
+                  <p>{t("settings.sync.vault.readOnlyStay", { count: readOnly.files.length })}</p>
+                  <p className="mcp-note">{t("settings.sync.vault.readOnlyLater")}</p>
+                </>
+              ) : null}
+            </div>
+          ) : (
+            // The summary counts uploads, which a reader doesn't make.
+            <p className="mcp-note">{preview.summary}</p>
+          )}
           {previewFiles.length ? (
             <button type="button" className="button-secondary" data-testid="sync-vault-toggle-files" onClick={() => setShowFiles((value) => !value)}>
               {t(showFiles ? "settings.sync.vault.hideFiles" : "settings.sync.vault.showFiles")}

@@ -15,7 +15,7 @@ import { clearPendingForVault, recordPendingSelfWrap } from "./share.js";
 import { VaultSync, type LoopParams, type RoundOutcome } from "./engine/loop.js";
 import { loadIndex } from "./engine/local-index.js";
 import { createHttpRemote, type Remote } from "./engine/remote.js";
-import { linkSharing, type LinkSharing } from "./link-sharing.js";
+import { ignoreRefusedUpload, linkReadOnly, linkSharing, withoutUploads, type LinkReadOnly, type LinkSharing } from "./link-sharing.js";
 import { listVaultFacts, type VaultListItem } from "./vault-list.js";
 import { appendNotes, listNotes, type StoredSyncNote } from "./notes-store.js";
 import type { CommitPlaintext } from "./engine/types.js";
@@ -507,7 +507,7 @@ export class SyncEngineHost {
   }
 
   /** W3c: read-only link preview for a chosen server vault. */
-  async previewLinkFolder(input: { root: string; vaultId: string; bindingId: string; confirmNotSynced?: boolean }): Promise<{ summary: string; files: string[]; sharing?: LinkSharing; execute(): Promise<void> }> {
+  async previewLinkFolder(input: { root: string; vaultId: string; bindingId: string; confirmNotSynced?: boolean }): Promise<{ summary: string; files: string[]; sharing?: LinkSharing; readOnly?: LinkReadOnly; execute(): Promise<void> }> {
     const remote = this.deps.remote();
     const keys = await this.deps.keys.vaultKeysFor(input.vaultId);
     const info = remote.getVaultInfo ? await remote.getVaultInfo(input.vaultId) : null;
@@ -525,7 +525,7 @@ export class SyncEngineHost {
       syncDir: this.deps.syncDir,
       root: input.root,
       bindingId: input.bindingId,
-      remote,
+      remote: info?.role === "read" ? withoutUploads(remote) : remote,
       store: await this.deps.storeFor(input.root),
       vaultId: input.vaultId,
       accountId: this.deps.accountId,
@@ -539,15 +539,17 @@ export class SyncEngineHost {
     };
     const preview = await previewLink(params);
     const sharing = await linkSharing(info?.role, preview.preview.plan.actions, async () => (await remote.listMembers?.(input.vaultId)) ?? []);
+    const readOnly = linkReadOnly(info?.role, preview.preview.plan.actions);
     return {
       ...(sharing ? { sharing } : {}),
+      ...(readOnly ? { readOnly } : {}),
       summary: preview.preview.summary,
       files: preview.preview.plan.actions
         .filter((action) => action.action === "download" || action.action === "upload" || action.action === "conflict-copy")
         .map((action) => action.path)
         .sort(),
       execute: async () => {
-        await preview.execute();
+        await preview.execute().catch(ignoreRefusedUpload);
         await this.deps.keys.setVaultKey(input.vaultId, epoch, vaultKey);
         await clearTurnedOff(this.deps.syncDir, input.root);
       },
