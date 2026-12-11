@@ -1030,6 +1030,12 @@ async function runSyncHostForOpenVault(): Promise<void> {
 }
 
 /** L-W1: build the live bridge for the now-open bound vault (one socket, keys from the store). */
+/** The page's current frontmatter prefix (through the closing fence), from the last Gumply base. */
+function liveFrontmatterPrefix(text: string): string {
+  const close = text.indexOf("\n---\n", 4);
+  return close < 0 ? "" : text.slice(0, close + 5);
+}
+
 async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: SyncEngineHost, store: VaultStore): Promise<void> {
   if (!liveEditingEnabled) return;
   for (const off of liveOutsideWatchOff) off();
@@ -1114,7 +1120,7 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
       if (!baseBytes) return "unmapped" as const;
       const base = Buffer.from(baseBytes).toString("utf8");
       const result = await target.executeJavaScript(
-        `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({ mode: "join", pageId: path, serverState: Buffer.from(serverState).toString("base64"), base })}) : Promise.resolve({mapped:false})`,
+        `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({ mode: "join", pageId: path, serverState: Buffer.from(serverState).toString("base64"), base, frontmatter: liveFrontmatterPrefix(base) })}) : Promise.resolve({mapped:false})`,
       ).catch(() => ({ mapped: false }));
       return result && result.mapped === true ? "mapped" as const : "unmapped" as const;
     },
@@ -1126,7 +1132,7 @@ async function startLiveBridgeFor(binding: Binding, setup: SyncSetup, host: Sync
       if (!baseBytes) return null;
       const text = Buffer.from(bytes).toString("utf8");
       const result = await mainWindow.webContents.executeJavaScript(
-        `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({ mode: "outside", pageId: path, base: Buffer.from(baseBytes).toString("utf8"), text })}) : Promise.resolve({mapped:false})`,
+        `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({ mode: "outside", pageId: path, base: Buffer.from(baseBytes).toString("utf8"), text, frontmatter: liveFrontmatterPrefix(Buffer.from(baseBytes).toString("utf8")) })}) : Promise.resolve({mapped:false})`,
       ).catch(() => ({ mapped: false }));
       if (result && result.mapped === true) return null;
       return snapshotDifferingJoiner({

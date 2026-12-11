@@ -844,6 +844,58 @@ describe("L-E3b renderer mapping seam", () => {
     }
   });
 
+  it("maps a joiner whose file has frontmatter (the current page carries it)", async () => {
+    let listener: ((event: LiveEvent) => void) | null = null;
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const editor = makeEditor("Base line, changed.", [
+      createLiveExtension({ pageId: "p4", path: "p4.md", kind: "page", bridge }),
+    ]);
+    const current = makeEditor("Base line.");
+    const session = prosemirrorToYDoc(current.state.doc, "prosemirror");
+    current.destroy();
+    try {
+      await settle();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
+      await expect(map!({
+        mode: "join",
+        pageId: "p4.md",
+        serverState: b64(Y.encodeStateAsUpdate(session)),
+        base: "---\ntitle: X\n---\n\nBase line.",
+        frontmatter: "---\ntitle: X\n---\n\n",
+      })).resolves.toEqual({ mapped: true });
+    } finally {
+      editor.destroy();
+      session.destroy();
+    }
+  });
+
+  it("an outside frontmatter-only change maps with no body change (Should 1)", async () => {
+    const hub = new Hub();
+    const editor = liveEditor("Alpha", hub, "Laptop A").editor;
+    try {
+      await settle();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean; frontmatter?: unknown }> }).__gumplyLiveMap;
+      const result = await map!({
+        mode: "outside",
+        pageId: "page.md",
+        base: "---\ntitle: X\n---\n\nAlpha",
+        text: "---\ntitle: Y\n---\n\nAlpha",
+        frontmatter: "---\ntitle: X\n---\n\n",
+      });
+      expect(result.mapped).toBe(true);
+      await settle();
+      expect(readMarkdown(editor)).toBe("Alpha");
+    } finally {
+      editor.destroy();
+    }
+  });
+
   it("does not map a conflicting local edit (Must 1)", async () => {
     const bridge: LiveBridge = {
       open: async () => ({ sessionId: "s", role: "bind" }),
