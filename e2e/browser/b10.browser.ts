@@ -161,8 +161,24 @@ async function createDesktopA(browser: { deviceId: string; session: string }, wo
   };
 }
 
+/**
+ * #8td66vfk: close the account dialog the way a user would, and make sure it's gone.
+ *
+ * "Ready" shows before the dialog's device and vault lists have loaded; when they arrive, the
+ * centred dialog grows and its header moves. A click aimed at Close just before that can land on
+ * the title instead (seen on Firefox in CI: the dialog stayed open, the page behind it inert, and
+ * the next Settings click timed out). So: click Close until the dialog is hidden.
+ */
+async function closeAccountDialog(page: Page): Promise<void> {
+  const dialog = page.getByTestId("browser-account");
+  await expect(async () => {
+    if (await dialog.isVisible()) await page.getByTestId("browser-account-close").click({ timeout: 2_000 });
+    await expect(dialog).toBeHidden({ timeout: 1_000 });
+  }).toPass({ timeout: 20_000 });
+}
+
 async function openServerVault(page: Page, vaultId: string): Promise<void> {
-  await page.getByTestId("browser-account-close").click();
+  await closeAccountDialog(page);
   // The Worker may still be restarting its sync service; wait until it lists
   // the vault, then reopen the dialog so the UI renders it.
   const deadline = Date.now() + 20_000;
@@ -653,7 +669,7 @@ test.describe("B10a: synced vaults in the browser", () => {
     let desktop: Awaited<ReturnType<typeof linkDesktopA>> | null = null;
     try {
       const words = await signInAndSetUp(page);
-      await page.getByTestId("browser-account-close").click();
+      await closeAccountDialog(page);
       await expect(page.getByTestId("sync-status")).toHaveCount(0);
       await createLocalPage(page, "Turn On Note", "# Turn On Note\n\nbyte-identical\n");
       const facts = await browserMaterial(page);
