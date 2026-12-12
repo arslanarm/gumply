@@ -1,9 +1,8 @@
 /** One pending commit persisted before its POST (`spec/sync-manifest` §9). */
 import { randomBytes } from "./platform-crypto.js";
-import { mkdir, open, readFile, unlink } from "./platform-fs.js";
-import { renameWithRetry, syncDirectory } from "./fs-retry.js";
-import { dirname } from "./platform-path.js";
-import { bytesToBase64Url, bytesToHex } from "./encoding.js";
+import { readFile, unlink } from "./platform-fs.js";
+import { atomicWrite } from "./fs-retry.js";
+import { bytesToBase64Url } from "./encoding.js";
 
 export interface OutboxEntry {
   seq: number;
@@ -51,22 +50,7 @@ export async function loadOutbox(file: string, log?: (event: string) => void): P
 }
 
 export async function saveOutbox(file: string, entry: OutboxEntry): Promise<void> {
-  await mkdir(dirname(file), { recursive: true });
-  const temp = `${file}.${bytesToHex(randomBytes(8))}.tmp`;
-  try {
-    const handle = await open(temp, "wx", 0o600);
-    try {
-      await handle.writeFile(JSON.stringify(entry));
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    await renameWithRetry(temp, file);
-    await syncDirectory(dirname(file));
-  } catch (error) {
-    await unlink(temp).catch(() => undefined);
-    throw error;
-  }
+  await atomicWrite(file, JSON.stringify(entry));
 }
 
 export async function clearOutbox(file: string): Promise<void> {

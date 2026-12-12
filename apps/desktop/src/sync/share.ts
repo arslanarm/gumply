@@ -4,9 +4,10 @@
  * invite. Invitee: confirm the code, unwrap with the inviter's verified key,
  * re-wrap every epoch to itself, then accept. No UI here; U8 is later.
  */
+import { atomicWrite } from "@gumply/sync-engine/fs-retry";
 import { generateVaultKeyBytes, memberFingerprint, wrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
 import type { InviteView, MemberView, Remote, VaultRole } from "@gumply/sync-engine";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { SyncKeysStore } from "./keys-store.js";
 import { loadMembers, recordMember, type VerifiedMember } from "./members-store.js";
@@ -287,12 +288,7 @@ export class ShareController {
   }
 
   private async writeRotations(rows: Array<{ vaultId: string; rotateFrom: number }>): Promise<void> {
-    await mkdir(this.deps.syncDir, { recursive: true });
-    const path = this.rotationFile();
-    const temp = `${path}.${process.pid}.tmp`;
-    await writeFile(temp, JSON.stringify(rows), { mode: 0o600 });
-    const { rename } = await import("node:fs/promises");
-    await rename(temp, path);
+    await atomicWrite(this.rotationFile(), JSON.stringify(rows));
   }
 
   private async recordRotation(vaultId: string, rotateFrom: number): Promise<void> {
@@ -382,8 +378,7 @@ export class ShareController {
   }
 
   private async writePending(rows: Array<{ vaultId: string; epochs: number[] }>): Promise<void> {
-    await mkdir(this.deps.syncDir, { recursive: true });
-    await writeFile(this.pendingFile(), JSON.stringify(rows), { mode: 0o600 });
+    await atomicWrite(this.pendingFile(), JSON.stringify(rows));
   }
 
   private async recordPending(vaultId: string, epochs: number[]): Promise<void> {
@@ -468,8 +463,7 @@ export async function recordPendingSelfWrap(syncDir: string, vaultId: string, ep
   } else {
     rows.push({ vaultId, epochs: [epoch] });
   }
-  await mkdir(syncDir, { recursive: true });
-  await writeFile(path, JSON.stringify(rows), { mode: 0o600 });
+  await atomicWrite(path, JSON.stringify(rows));
 }
 
 /** H2: drop a vault's pending self-wrapping row (after removal/leave). */
@@ -478,7 +472,7 @@ export async function clearPendingForVault(syncDir: string, vaultId: string): Pr
   try {
     const data = JSON.parse(await readFile(path, "utf8")) as Array<{ vaultId?: unknown }>;
     if (!Array.isArray(data)) return;
-    await writeFile(path, JSON.stringify(data.filter((row) => row?.vaultId !== vaultId)), { mode: 0o600 });
+    await atomicWrite(path, JSON.stringify(data.filter((row) => row?.vaultId !== vaultId)));
   } catch {
     // No pending file: nothing to clear.
   }

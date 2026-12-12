@@ -13,10 +13,11 @@
  *
  * No Electron import, so this is unit-tested directly.
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { kindOf } from "@gumply/sync-engine/scan";
 import { constants, existsSync, realpathSync, statSync } from "node:fs";
-import { access, mkdir, mkdtemp, readdir, readFile, rmdir, stat, writeFile } from "node:fs/promises";
-import { renameWithRetry } from "@gumply/sync-engine/fs-retry";
+import { access, mkdir, mkdtemp, readdir, readFile, rmdir, stat } from "node:fs/promises";
+import { atomicWrite } from "@gumply/sync-engine/fs-retry";
 import { basename, dirname, join, relative, isAbsolute, resolve } from "node:path";
 import { findBindingFor } from "./binding-match.js";
 import { loadBindings, updateBindings } from "./engine/onboarding.js";
@@ -71,8 +72,11 @@ const NOT_WRITABLE = new Set(["EACCES", "EPERM", "EROFS", "EBUSY"]);
 export const LINK_RETRY_WAITS_MS: readonly number[] = [1_000, 3_000];
 
 /**
- * #4agaezh5: `shared-vault: <code> <step>[:<syscall>] <path>` for the log. The path is relative to the
- * vault or the sync folder, never absolute (the person's user name is in it); `-` when it is neither.
+ * #4agaezh5: `shared-vault: <code> <step>[:<syscall>] <where>` for the log. Never an absolute path
+ * (the person's user name is in it): `sync:<path>` for Gumply's own files in the sync folder, and in
+ * the vault `vault:<path>` only for Gumply's own (`.gumply/<file>`); a note, a folder or a page's ink
+ * (named after the page) is `vault:<kind>#<hash>` (#tyvz9xxz, docs/engineering.md §1.3). `-` when the
+ * path is in neither.
  */
 export function stepLine(step: string, error: unknown, roots: { vault: string; syncDir: string }): string {
   const { syscall, path } = (error ?? {}) as { syscall?: unknown; path?: unknown };
@@ -81,12 +85,20 @@ export function stepLine(step: string, error: unknown, roots: { vault: string; s
     for (const [label, root] of [["vault", roots.vault], ["sync", roots.syncDir]] as const) {
       const rest = relative(root, path);
       if (!rest.startsWith("..") && !isAbsolute(rest)) {
-        where = `${label}:${(rest || ".").split("\\").join("/")}`;
+        const inside = (rest || ".").split("\\").join("/");
+        where = label === "vault" ? vaultPlace(inside) : `sync:${inside}`;
         break;
       }
     }
   }
   return `shared-vault: ${codeOf(error)} ${step}${typeof syscall === "string" ? `:${syscall}` : ""} ${where}`;
+}
+
+/** Where in the vault, for a log line: Gumply's own files by name; anything of the person's as its kind and a short hash. */
+function vaultPlace(path: string): string {
+  const parts = path.split("/");
+  if (path === "." || path === ".gumply" || (parts.length === 2 && parts[0] === ".gumply")) return `vault:${path}`;
+  return `vault:${kindOf(path)}#${createHash("sha256").update(path).digest("hex").slice(0, 8)}`;
 }
 
 /**
@@ -209,10 +221,7 @@ export class SharedVaults {
   }
 
   private async save(rows: SharedRow[]): Promise<void> {
-    await mkdir(this.deps.syncDir, { recursive: true });
-    const temp = `${this.file()}.${randomBytes(6).toString("hex")}.tmp`;
-    await writeFile(temp, JSON.stringify(rows), { mode: 0o600 });
-    await renameWithRetry(temp, this.file());
+    await atomicWrite(this.file(), JSON.stringify(rows));
   }
 
   private async forget(folder: string): Promise<void> {
@@ -254,10 +263,7 @@ export class SharedVaults {
 
   private async remember(parent: string): Promise<void> {
     try {
-      await mkdir(this.deps.syncDir, { recursive: true });
-      const temp = `${this.placeFile()}.${randomBytes(6).toString("hex")}.tmp`;
-      await writeFile(temp, JSON.stringify({ parent }), { mode: 0o600 });
-      await renameWithRetry(temp, this.placeFile());
+      await atomicWrite(this.placeFile(), JSON.stringify({ parent }));
     } catch (error) {
       // Only the next suggestion is lost.
       this.deps.log(`shared-vault: ${codeOf(error)}`);

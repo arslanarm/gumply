@@ -34,7 +34,7 @@ describe("L-W2 crash-safe .ydoc", () => {
     const loaded = await store.load();
     expect(loaded?.sessionId).toBe("s1");
     expect(Array.from(loaded?.state ?? [])).toEqual(Array.from(STATE));
-    expect((await readdir(dir)).filter((name) => name.startsWith("page-2.ydoc."))).toEqual([]);
+    expect((await readdir(dir)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
   });
 
   it("discards a .ydoc older than 24 h (L-W2-3)", async () => {
