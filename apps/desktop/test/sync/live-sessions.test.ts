@@ -8,7 +8,7 @@ import { startTestSyncServer, type TestSyncServer } from "../../../../packages/s
 import { startDeviceSocket, type DeviceSocket } from "../../src/sync/device-socket.js";
 import { createLiveOutbox } from "../../src/sync/live-outbox.js";
 import { startLiveSession, type LiveJoinCompare, type LivePage, type LiveSession } from "../../src/sync/live-sessions.js";
-import { encodeLiveMessage, LIVE_JOIN, LIVE_UPDATE } from "../../src/sync/live-wire.js";
+import { decodeLiveMessage, encodeLiveMessage, LIVE_JOIN, LIVE_JOINED, LIVE_UPDATE, LIVE_UPDATE_OUT } from "../../src/sync/live-wire.js";
 
 const accountId = "00000000-0000-4000-8000-000000000001";
 const token = "token";
@@ -98,6 +98,40 @@ async function waitFor(check: () => boolean, ms = 6000): Promise<void> {
     if (Date.now() - start > ms) throw new Error("timed out");
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
+}
+
+/**
+ * #7iad9fh7: the room on the server has `text`, so the device that started it got its first text
+ * there. A device joining sooner finds an empty room and takes another path (no fixed wait for it).
+ * Asked as a reader: it sends nothing and leaves at once.
+ */
+/** The text a stored `.ydoc` state holds. */
+const savedText = (state: Uint8Array): string => {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, state);
+  return doc.getText("t").toString();
+};
+
+/** How many frames a device's outbox holds for a page. */
+const outboxEntries = async (name: string, fileId: string): Promise<number> => {
+  try {
+    return (JSON.parse(await readFile(join(dir, name, `${fileId}.outbox`), "utf8")) as { entries: unknown[] }).entries.length;
+  } catch {
+    return 0;
+  }
+};
+
+async function roomHas(fileId: string, text: string): Promise<void> {
+  await expect.poll(async () => {
+    const reader = await peer(aDevice, "R", "", fileId, { readOnly: true, mapBeforeReset: () => "mapped" });
+    try {
+      await reader.session.start();
+      return reader.page.value();
+    } finally {
+      reader.session.stop();
+      reader.socket.stop();
+    }
+  }, { timeout: 10_000, interval: 50 }).toBe(text);
 }
 
 function open(socket: DeviceSocket): Promise<void> {
@@ -214,13 +248,14 @@ describe("LiveSessions relay (L-W1)", () => {
     };
     const a = await peer(aDevice, "A", base, fileId);
     await a.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await roomHas(fileId, base);
     const b = await peer(bDevice, "B", "", fileId, { doc, retryMs: 60_000 });
     await b.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    // B's `.ydoc` holds the room: it has joined it.
+    await waitFor(() => writes.some((write) => savedText(write.state) === base));
     b.socket.drop();
     b.page.text.insert(b.page.text.length, unsent);
-    await new Promise((resolve) => setTimeout(resolve, 450));
+    await waitFor(() => writes.some((write) => savedText(write.state).includes(unsent)));
     const expected = writes[writes.length - 1];
     if (!expected) throw new Error("the joining peer wrote no .ydoc");
     return { a, b, fixture: expected };
@@ -229,7 +264,7 @@ describe("LiveSessions relay (L-W1)", () => {
   it("A seeds; B joins the same session and gets the seed (L-W1-1)", async () => {
     const a = await peer(aDevice, "A", "Hello", "page-1");
     await a.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await roomHas("page-1", "Hello");
 
     const b = await peer(bDevice, "B", "Hello", "page-1");
     await b.session.start();
@@ -245,7 +280,7 @@ describe("LiveSessions relay (L-W1)", () => {
   it("a local edit on A reaches B", async () => {
     const a = await peer(aDevice, "A", "One", "page-2");
     await a.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await roomHas("page-2", "One");
     const b = await peer(bDevice, "B", "One", "page-2");
     await b.session.start();
     expect(b.page.value()).toBe("One");
@@ -263,16 +298,17 @@ describe("LiveSessions relay (L-W1)", () => {
   it("resends an edit made while disconnected, and B converges (L-W1-8)", async () => {
     const a = await peer(aDevice, "A", "Base", "page-8");
     await a.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await roomHas("page-8", "Base");
     const b = await peer(bDevice, "B", "Base", "page-8");
     await b.session.start();
     expect(b.page.value()).toBe("Base");
 
     // A's socket drops; the session is still open, so the local edit is written to the outbox
     // before the (failed) send.
+    const stored = await outboxEntries("A", "page-8");
     a.socket.stop();
     a.page.text.insert(a.page.text.length, "!");
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await expect.poll(() => outboxEntries("A", "page-8"), { timeout: 6_000, interval: 25 }).toBeGreaterThan(stored);
     a.session.stop();
 
     // Reconnect with a fresh socket + session over the same page and outbox.
@@ -330,7 +366,7 @@ describe("LiveSessions relay (L-W1)", () => {
   it("drops a replayed frame by (session, device, counter) (L-W1-7)", async () => {
     const a = await peer(aDevice, "A", "R", "page-replay");
     await a.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await roomHas("page-replay", "R");
     const b = await peer(bDevice, "B", "R", "page-replay");
     await b.session.start();
     expect(b.page.value()).toBe("R");
@@ -353,12 +389,18 @@ describe("LiveSessions relay (L-W1)", () => {
       log: () => undefined,
     });
     await open(raw);
+    let rawJoined = false;
+    raw.onBinary((data) => { if (decodeLiveMessage(data).type === LIVE_JOINED) rawJoined = true; });
+    let relayed = 0;
+    b.socket.onBinary((data) => { if (decodeLiveMessage(data).type === LIVE_UPDATE_OUT) relayed += 1; });
     const sessionId = a.session.sessionId()!;
     raw.sendBinary(encodeLiveMessage(LIVE_JOIN, { vault: vaultId, fileId: "page-replay", sessionId, id: "raw" }));
+    await waitFor(() => rawJoined);
+    raw.sendBinary(encodeLiveMessage(LIVE_UPDATE, { vault: vaultId, sessionId, id: "raw" }, frame));
+    raw.sendBinary(encodeLiveMessage(LIVE_UPDATE, { vault: vaultId, sessionId, id: "raw" }, frame));
+    // Both replays reached B; give it a moment to (wrongly) apply them.
+    await waitFor(() => relayed >= 2);
     await new Promise((resolve) => setTimeout(resolve, 100));
-    raw.sendBinary(encodeLiveMessage(LIVE_UPDATE, { vault: vaultId, sessionId, id: "raw" }, frame));
-    raw.sendBinary(encodeLiveMessage(LIVE_UPDATE, { vault: vaultId, sessionId, id: "raw" }, frame));
-    await new Promise((resolve) => setTimeout(resolve, 300));
 
     // B already applied that counter, so neither duplicate advances its applied index or text.
     expect(b.session.lastApplied()).toBe(before);
@@ -375,7 +417,7 @@ describe("LiveSessions relay (L-W1)", () => {
     const peers: Array<{ device: string; event: string }> = [];
     const a = await peer(aDevice, "A", "S", "page-leave", { onPeer: (info) => peers.push(info) });
     await a.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await roomHas("page-leave", "S");
     const b = await peer(bDevice, "B", "S", "page-leave");
     await b.session.start();
     await waitFor(() => peers.some((p) => p.device === bDevice.deviceId && p.event === "joined"));
@@ -392,7 +434,7 @@ describe("LiveSessions relay (L-W1)", () => {
   it("a dropped socket reconnects and replays what it missed (L-W1-5)", async () => {
     const a = await peer(aDevice, "A", "RC", "page-reconnect");
     await a.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await roomHas("page-reconnect", "RC");
     const b = await peer(bDevice, "B", "RC", "page-reconnect");
     await b.session.start();
     expect(a.page.value()).toBe("RC");
@@ -415,7 +457,7 @@ describe("LiveSessions relay (L-W1)", () => {
   it("both devices edit while offline, both rejoin, and converge (L-W1-11/12)", async () => {
     const a = await peer(aDevice, "A", "B", "page-both");
     await a.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await roomHas("page-both", "B");
     const b = await peer(bDevice, "B", "B", "page-both");
     await b.session.start();
     expect(a.page.value()).toBe("B");
@@ -442,7 +484,7 @@ describe("LiveSessions relay (L-W1)", () => {
   it("applies a snapshot when the room was compacted past its lastApplied (L-W1-9)", async () => {
     const a = await peer(aDevice, "A", "C", "page-snap");
     await a.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await roomHas("page-snap", "C");
     // B reconnects slowly (2 s) so the snapshot lands before it rejoins.
     const b = await peer(bDevice, "B", "C", "page-snap", { retryMs: 2_000 });
     await b.session.start();
@@ -481,7 +523,7 @@ describe("LiveSessions relay (L-W1)", () => {
   it("a joiner with a different file snapshots it before binding (L-W1 start rule)", async () => {
     const a = await peer(aDevice, "A", "REMOTE", "page-bind");
     await a.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await roomHas("page-bind", "REMOTE");
 
     const history: string[] = [];
     const copies: string[] = [];
@@ -517,15 +559,15 @@ describe("LiveSessions relay (L-W1)", () => {
     const bEnds: number[] = [];
     const a = await peer(aDevice, "A", "Z", "page-idle", { endIdleMs: 150, onIdleEnd: () => aEnds.push(1) });
     await a.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await roomHas("page-idle", "Z");
     const b = await peer(bDevice, "B", "Z", "page-idle", { endIdleMs: 150, onIdleEnd: () => bEnds.push(1) });
     await b.session.start();
 
     a.page.text.insert(a.page.text.length, "A");
     await waitFor(() => b.page.value() === "ZA");
-    // Wait past the idle window: A edited last, so only A asks to end.
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    expect(aEnds.length).toBeGreaterThan(0);
+    // A edited last, so only A asks to end; B's own window (it started when B got the edit) passes too.
+    await waitFor(() => aEnds.length > 0);
+    await new Promise((resolve) => setTimeout(resolve, 300));
     expect(bEnds).toHaveLength(0);
 
     a.session.stop();
@@ -538,7 +580,7 @@ describe("LiveSessions relay (L-W1)", () => {
     const readEnds: number[] = [];
     const a = await peer(aDevice, "A", "R", "page-read-idle");
     await a.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await roomHas("page-read-idle", "R");
     const b = await peer(bDevice, "B", "R", "page-read-idle", {
       readOnly: true,
       endIdleMs: 100,
@@ -585,13 +627,11 @@ describe("LiveSessions relay (L-W1)", () => {
     const a = await peer(aDevice, "A", "D", "page-ydoc", { doc });
     await a.session.start();
     a.page.text.insert(a.page.text.length, "!");
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    expect(written.length).toBeGreaterThan(0);
+    await waitFor(() => written.some((write) => savedText(write.state) === "D!"));
     expect(written[written.length - 1]!.state.length).toBeGreaterThan(0);
     expect(written[written.length - 1]!.sessionId).toBe(a.session.sessionId());
     a.session.stop();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(deleted).toBe(true);
+    await waitFor(() => deleted);
     a.socket.stop();
   }, 15000);
 
@@ -604,13 +644,11 @@ describe("LiveSessions relay (L-W1)", () => {
     };
     const a = await peer(aDevice, "A", "BASE TEXT", "page-full");
     await a.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await roomHas("page-full", "BASE TEXT");
     const b = await peer(bDevice, "B", "", "page-full", { doc });
     await b.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 250));
     b.page.text.insert(b.page.text.length, "by-B");
-    await new Promise((resolve) => setTimeout(resolve, 450));
-    expect(writes.length).toBeGreaterThan(0);
+    await waitFor(() => writes.some((write) => savedText(write.state).includes("by-B")));
     const last = writes[writes.length - 1]!;
     expect(last.sessionId).toBe(b.session.sessionId());
     const saved = new YTextPage();
@@ -826,7 +864,7 @@ describe("LiveSessions relay (L-W1)", () => {
     };
     const c = await peer(aDevice, "C", "", "page-real-resume", { doc });
     await c.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await waitFor(() => c.page.value().includes("BASE") && c.page.value().includes("UNSENT"));
     expect(c.page.value()).toContain("BASE");
     expect(c.page.value()).toContain("UNSENT");
     a.session.stop(); b.session.stop(); c.session.stop();
@@ -849,7 +887,7 @@ describe("LiveSessions relay (L-W1)", () => {
       onDiverged: (copyPath) => diverged.push(copyPath),
     });
     await c.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await waitFor(() => diverged.length > 0);
     expect(c.page.value()).toBe("B-COMMITTED");
     expect(c.session.sessionId()).not.toBe(fixture.sessionId);
     expect(diverged).toEqual(["conflict.md"]);
@@ -858,7 +896,7 @@ describe("LiveSessions relay (L-W1)", () => {
     expect(saved.value()).toContain("UNSENT");
     // The stale state must never leak into what this session writes as its own `.ydoc`.
     c.page.text.insert(c.page.text.length, "NEW");
-    await new Promise((resolve) => setTimeout(resolve, 450));
+    await waitFor(() => writes.some((write) => savedText(write.state).includes("NEW")));
     const last = writes[writes.length - 1]!;
     const decoded = new YTextPage();
     Y.applyUpdate(decoded.doc, last.state, REMOTE);
@@ -878,9 +916,8 @@ describe("LiveSessions relay (L-W1)", () => {
     };
     const c = await peer(aDevice, "C", "B-COMMITTED", "page-leak-dst", { doc });
     await c.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 200));
     c.page.text.insert(c.page.text.length, "NEW");
-    await new Promise((resolve) => setTimeout(resolve, 450));
+    await waitFor(() => writes.some((write) => savedText(write.state).includes("NEW")));
     const last = writes[writes.length - 1]!;
     const decoded = new YTextPage();
     Y.applyUpdate(decoded.doc, last.state, REMOTE);
@@ -905,7 +942,7 @@ describe("LiveSessions relay (L-W1)", () => {
       onBeforeBind: async (bytes) => { preserved = bytes; return "copy.md"; },
     });
     await c.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await waitFor(() => preserved !== null);
     expect(mappedCalls).toBe(0);
     expect(preserved).not.toBeNull();
     const saved = new YTextPage();

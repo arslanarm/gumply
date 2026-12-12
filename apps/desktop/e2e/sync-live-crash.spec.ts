@@ -1,4 +1,4 @@
-import { removeScratch } from './support/teardown';
+import { removeScratch, saveFailureState } from './support/teardown';
 /**
  * U-E2E: two real desktop instances sync one vault, edit, and brake, against
  * the open test server and the issuer double. Run via `npm run desktop:test`.
@@ -37,13 +37,14 @@ test.beforeEach(async () => {
   syncApiUrl = server.baseUrl;
 });
 
-test.afterEach(async () => {
+test.afterEach(async ({}, testInfo) => {
   while (apps.length > 0) await apps.pop()!.close().catch(() => undefined);
+  saveFailureState(scratch, testInfo);
   await server?.close().catch(() => undefined);
   server = null;
   await issuer?.close().catch(() => undefined);
   issuer = null;
-  removeScratch(scratch);
+  removeScratch(scratch, testInfo);
 });
 
 function isolatedEnv(name: string): Record<string, string> {
@@ -261,6 +262,25 @@ async function openPage(window: Page, title: string): Promise<void> {
   await expect(body).toHaveAttribute("contenteditable", "true", { timeout: 30_000 });
 }
 
+/**
+ * Opens a page that goes live, and waits until its live start is over: the page is in the room, so
+ * what is typed next reaches the other device at once.
+ */
+async function openLive(window: Page, title: string): Promise<void> {
+  await window.evaluate((id) => {
+    const seen = window as unknown as { __liveActive?: Set<string> };
+    const ready = (seen.__liveActive ??= new Set());
+    ready.delete(id);
+    window.addEventListener("gumply:live-page-state", (event) => {
+      const detail = (event as CustomEvent<{ pageId?: string; active?: boolean }>).detail;
+      if (detail?.pageId === id && detail.active) ready.add(id);
+    });
+  }, title);
+  await openPage(window, title);
+  await expect.poll(() => window.evaluate((id) => (window as unknown as { __liveActive: Set<string> }).__liveActive.has(id), title), { timeout: 30_000 }).toBe(true);
+  await expect(window.getByTestId("editor").locator(".ProseMirror")).toHaveAttribute("contenteditable", "true", { timeout: 30_000 });
+}
+
 async function typeInto(window: Page, text: string): Promise<void> {
   const body = window.getByTestId("editor").locator(".ProseMirror");
   await body.click();
@@ -307,6 +327,7 @@ test("L-W2-4: A edits while B is dead; B rejoins and gets the edit", async () =>
   await turnOn(a.window);
   await a.window.locator(".sync-dialog .icon-button").click();
 
+  const PAGE = "Live page 0";
   const [pageId] = await createPages(a.window, 1, "Live page");
   await a.window.evaluate(async (id) => {
     await fetch(`/api/pages/${encodeURIComponent(id)}`, {
@@ -314,17 +335,17 @@ test("L-W2-4: A edits while B is dead; B rejoins and gets the edit", async () =>
       body: JSON.stringify({ content: "base\n" }),
     });
   }, pageId);
-  await a.window.waitForTimeout(1500);
+  await expect.poll(() => noteByPrefix(a.vault, PAGE) ?? "", { timeout: 30_000 }).toContain("base");
 
   const b = await openSecondDevice(a, "b", "");
-  await openPage(a.window, "Live page");
-  await openPage(b.window, "Live page");
-  await a.window.waitForTimeout(2000);
+  await expect.poll(() => noteByPrefix(b.vault, PAGE) ?? "", { timeout: 120_000 }).toContain("base");
+  await openLive(a.window, PAGE);
+  await openLive(b.window, PAGE);
 
-  // B dies (app process exits); A keeps editing.
+  // B dies (app process exits); A keeps editing, and saves it.
   await b.app.close().catch(() => undefined);
   await typeInto(a.window, "edited-by-A");
-  await a.window.waitForTimeout(1000);
+  await expect.poll(() => noteByPrefix(a.vault, PAGE) ?? "", { timeout: 30_000 }).toContain("edited-by-A");
 
   // B relaunches with its existing session/vault and rejoins.
   const b2 = await launch("b");
@@ -348,6 +369,7 @@ test("L-W2-1: an unsaved live edit survives a SIGKILL and reaches both files", a
   await turnOn(a.window);
   await a.window.locator(".sync-dialog .icon-button").click();
 
+  const PAGE = "Crash page 0";
   const [pageId] = await createPages(a.window, 1, "Crash page");
   await a.window.evaluate(async (id) => {
     await fetch(`/api/pages/${encodeURIComponent(id)}`, {
@@ -355,12 +377,12 @@ test("L-W2-1: an unsaved live edit survives a SIGKILL and reaches both files", a
       body: JSON.stringify({ content: "base\n" }),
     });
   }, pageId);
-  await a.window.waitForTimeout(1500);
+  await expect.poll(() => noteByPrefix(a.vault, PAGE) ?? "", { timeout: 30_000 }).toContain("base");
 
   const b = await openSecondDevice(a, "b", "");
-  await openPage(a.window, "Crash page");
-  await openPage(b.window, "Crash page");
-  await a.window.waitForTimeout(2000);
+  await expect.poll(() => noteByPrefix(b.vault, PAGE) ?? "", { timeout: 120_000 }).toContain("base");
+  await openLive(a.window, PAGE);
+  await openLive(b.window, PAGE);
 
   // Take A offline so the edit stays in the outbox/`.ydoc` and never reaches the server.
   // The main-side seam is dev-gated; fail loudly if it is missing rather than silently no-op.
@@ -394,6 +416,7 @@ test("Should 4: a close-end commit contains an edit typed just before leaving", 
   await turnOn(a.window);
   await a.window.locator(".sync-dialog .icon-button").click();
 
+  const PAGE = "Close page 1";
   const pageIds = await createPages(a.window, 2, "Close page");
   const pageId = pageIds[1]!;
   await a.window.evaluate(async (id) => {
@@ -402,10 +425,9 @@ test("Should 4: a close-end commit contains an edit typed just before leaving", 
       body: JSON.stringify({ content: "base\n" }),
     });
   }, pageId);
-  await a.window.waitForTimeout(1500);
+  await expect.poll(() => noteByPrefix(a.vault, PAGE) ?? "", { timeout: 30_000 }).toContain("base");
   const b = await openSecondDevice(a, "b", "");
-  await openPage(a.window, "Close page 1");
-  await a.window.waitForTimeout(1000);
+  await openLive(a.window, PAGE);
 
   // Type and leave at once. B never opened the page, so this checks that the end commit's
   // text reaches B's file; it does not prove the main-side flush ordering (the unit test does).

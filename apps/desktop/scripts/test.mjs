@@ -7,6 +7,10 @@
 //   in the user's session;
 // - the spec gives every Electron launch a scratch HOME and XDG_* dirs.
 // Usage: npm run desktop:test   (builds first)
+// A failed sync test saves each device's logs, sync index and vault file hashes
+// under test-results/desktop/<test>/<device>/. With KEEP_USERDATA_ON_FAILURE=1
+// (or --keep-userdata-on-failure) its whole scratch tree is kept too, and its
+// path printed; remove it by hand when done.
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +20,9 @@ import { fileURLToPath } from "node:url";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const env = { ...process.env };
+const keepFlag = "--keep-userdata-on-failure";
+const args = process.argv.slice(2).filter((arg) => arg !== keepFlag);
+if (args.length !== process.argv.length - 2) env.KEEP_USERDATA_ON_FAILURE = "1";
 delete env.WAYLAND_DISPLAY;
 delete env.DBUS_SESSION_BUS_ADDRESS;
 
@@ -62,7 +69,7 @@ try {
   if (hasBus) env.GUMPLY_TEST_DBUS = await startPrivateBus();
   // The spec refuses to open windows on Linux unless both are in place.
   if (hasXvfb && hasBus) env.GUMPLY_DESKTOP_HEADLESS = "1";
-  const playwright = ["npx", "playwright", "test", "--config", "apps/desktop/e2e/playwright.config.ts", ...process.argv.slice(2)];
+  const playwright = ["npx", "playwright", "test", "--config", "apps/desktop/e2e/playwright.config.ts", ...args];
   const command = hasXvfb ? ["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24", ...playwright] : playwright;
   status = spawnSync(command[0], command.slice(1), { cwd: repo, env, stdio: "inherit" }).status ?? 1;
 } finally {

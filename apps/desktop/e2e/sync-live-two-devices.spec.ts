@@ -1,4 +1,4 @@
-import { removeScratch } from './support/teardown';
+import { removeScratch, saveFailureState } from './support/teardown';
 /**
  * U-E2E: two real desktop instances sync one vault, edit, and brake, against
  * the open test server and the issuer double. Run via `npm run desktop:test`.
@@ -38,13 +38,14 @@ test.beforeEach(async () => {
   syncApiUrl = server.baseUrl;
 });
 
-test.afterEach(async () => {
+test.afterEach(async ({}, testInfo) => {
   while (apps.length > 0) await apps.pop()!.close().catch(() => undefined);
+  saveFailureState(scratch, testInfo);
   await server?.close().catch(() => undefined);
   server = null;
   await issuer?.close().catch(() => undefined);
   issuer = null;
-  removeScratch(scratch);
+  removeScratch(scratch, testInfo);
 });
 
 function isolatedEnv(name: string): Record<string, string> {
@@ -338,15 +339,15 @@ test("L-E2E: two desktop instances edit one live page at once", async () => {
       body: JSON.stringify({ content: "Alpha paragraph.\n\nMiddle paragraph stays.\n\nGamma paragraph.\n\nAn untouched block.\n" }),
     });
   }, liveId);
-  await a.window.waitForTimeout(1500);
   // Write the page file directly (not through the page API) so a non-canonical list gap survives
   // on disk, then let the engine commit it before linking.
   const pageFile = join(a.vault, "Live page 0.md");
+  await expect.poll(() => noteByPrefix(a.vault, "Live page 0") ?? "", { timeout: 30_000 }).toContain("An untouched block.");
   const seeded = readFileSync(pageFile, "utf8");
   const fmEnd = seeded.indexOf("\n---\n", 4);
   const frontmatter = seeded.slice(0, fmEnd + 5);
   writeFileSync(pageFile, `${frontmatter}Alpha paragraph.\n\nMiddle paragraph stays.\n\nGamma paragraph.\n\n*    sentinel list item\n`);
-  await a.window.waitForTimeout(2500);
+  await expect.poll(() => syncedVersion(a.userData, "Live page 0.md") === hashOf(pageFile), { timeout: 60_000 }).toBe(true);
   const before = noteByPrefix(a.vault, "Live page 0");
   expect(before).not.toBeNull();
   expect(before!).toContain("*    sentinel list item");
@@ -355,10 +356,8 @@ test("L-E2E: two desktop instances edit one live page at once", async () => {
   // Wait for the page to exist in both local vaults before opening it live.
   await expect.poll(() => noteByPrefix(a.vault, "Live page 0") !== null, { timeout: 60_000 }).toBe(true);
   await expect.poll(() => noteByPrefix(b.vault, "Live page 0") !== null, { timeout: 120_000 }).toBe(true);
-  await openPage(a.window, "Live page 0");
-  await a.window.waitForTimeout(1500);
-  await openPage(b.window, "Live page 0");
-  await a.window.waitForTimeout(4000);
+  await openLive(a.window, "Live page 0");
+  await openLive(b.window, "Live page 0");
   // Move the caret in each editor so both publish awareness (a late joiner only learns
   // an already-idle peer from a fresh awareness update).
   await a.window.getByTestId("editor").locator(".ProseMirror").getByText("Middle paragraph stays.", { exact: false }).click();
@@ -445,8 +444,7 @@ test("L-E2E: two desktop instances edit one live page at once", async () => {
 
   // Step 6: each device's History names the other device.
   for (const [window, other] of [[a.window, "Desktop"], [b.window, "Laptop"]] as const) {
-    await openPage(window, "Live page 0");
-    await window.waitForTimeout(1500);
+    await openLive(window, "Live page 0");
     await window.keyboard.press("Control+k");
     const input = window.getByTestId("quick-switcher-input");
     await input.fill("Show page history");
@@ -502,10 +500,9 @@ async function syncedPages(prefix: string) {
 /** Two devices with `<prefix> 0` open and live on both. */
 async function openLivePage(prefix: string) {
   const { a, b, file } = await syncedPages(prefix);
-  await openPage(a.window, `${prefix} 0`);
-  await a.window.waitForTimeout(1500);
-  await openPage(b.window, `${prefix} 0`);
-  await a.window.waitForTimeout(4000);
+  // A starts the room; B joins it once A is in, so both are live with the synced text.
+  await openLive(a.window, `${prefix} 0`);
+  await openLive(b.window, `${prefix} 0`);
   // Focus both editors: a late joiner learns its peers from a fresh awareness update.
   await a.window.getByTestId("editor").locator(".ProseMirror").click();
   await b.window.getByTestId("editor").locator(".ProseMirror").click();
@@ -599,6 +596,19 @@ async function changeWhileAway(a: { userData: string }, file: string, path: stri
     return now !== null && now !== before;
   }, { timeout: 60_000 }).toBe(true);
   return outside;
+}
+
+/** This device's sync state ("idle" once it has nothing left to do). */
+const syncStateOf = (window: Page) => window.evaluate(async () => {
+  const bridge = (window as unknown as { gumplySync: { command(name: string): Promise<{ ok: boolean; result?: { state?: string }; error?: string }> } }).gumplySync;
+  const response = await bridge.command("sync.state");
+  return response.ok ? response.result?.state ?? "none" : `error:${response.error}`;
+});
+
+/** No live session on either device, and both have synced what they had. */
+async function idleOnBoth(devices: Array<{ window: Page }>): Promise<void> {
+  for (const { window } of devices) await expect(window.getByTestId("live-with")).toHaveCount(0, { timeout: 60_000 });
+  for (const { window } of devices) await expect.poll(() => syncStateOf(window), { timeout: 60_000 }).toBe("idle");
 }
 
 /** Pauses or resumes this device's sync, as Stop and Resume in the many-changes review do. */
@@ -782,9 +792,13 @@ test("#4mftbax5: a room started from text not synced yet keeps it when a synced 
   await setSync(b.window, true);
   await openPage(b.window, "Older 1");
   await openPage(a.window, "Older 1");
+  // The session is over and both devices have nothing left to sync: only then must the index match
+  // the file. "Synced" over a file that isn't is a bug, not a slow round (b135); on failure the
+  // afterEach keeps both logs, index rows and file hashes.
+  await idleOnBoth([a, b]);
   for (const { userData, vault } of [a, b]) {
     const page = join(vault, "Older 0.md");
-    await expect.poll(() => syncedVersion(userData, "Older 0.md") === hashOf(page), { timeout: 60_000 }).toBe(true);
+    await expect.poll(() => syncedVersion(userData, "Older 0.md") === hashOf(page), { timeout: 60_000, message: `${vault}: index row matches the file` }).toBe(true);
     expect(readFileSync(page, "utf8")).toContain("Second line, edited by B. again");
   }
 });
