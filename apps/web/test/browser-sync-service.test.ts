@@ -674,3 +674,88 @@ describe("B10 browser sync service", () => {
     expect(order).toEqual(["page:start", "page:end", "worker:start", "worker:end"]);
   });
 });
+
+describe("live editing in the browser sync service (#rhvuk939)", () => {
+  const liveStore = {
+    readWithOwnHash: async () => null,
+    versionOfBytes: async () => null,
+    contentHash: () => "h",
+    saveLiveVersion: async () => false,
+    syncWrite: async () => undefined,
+    syncWriteConflictCopy: async () => undefined,
+  };
+  type Internals = { binding: Binding | null; remote: Remote | null; runRound: () => Promise<void>; roundNow: () => Promise<void>; activateBinding: () => Promise<void> };
+
+  it("has no live editing with the kill switch off: the page stays a normal page", async () => {
+    const parts = await fixture();
+    const on = service(parts, { trigger: undefined, liveStore, liveEnabled: () => true, currentBinding: async () => parts.binding, runRound: rounds().runRound });
+    const off = service(parts, { trigger: undefined, liveStore, liveEnabled: () => false, currentBinding: async () => parts.binding, runRound: rounds().runRound });
+    for (const sync of [on, off]) {
+      (sync as unknown as Internals).binding = parts.binding;
+      (sync as unknown as Internals).remote = parts.remote;
+      await (sync as unknown as Internals).activateBinding();
+    }
+    await expect(on.command("sync.live.close", { path: "Page.md" })).resolves.toEqual({ ok: true });
+    await expect(off.command("sync.live.close", { path: "Page.md" })).rejects.toMatchObject({ code: "not_live" });
+    await expect(off.command("sync.live.open", { path: "Page.md" })).rejects.toMatchObject({ code: "not_live" });
+  });
+
+  it("has no live editing without the Worker's store", async () => {
+    const parts = await fixture();
+    const sync = service(parts, { trigger: undefined, liveEnabled: () => true, currentBinding: async () => parts.binding, runRound: rounds().runRound });
+    (sync as unknown as Internals).binding = parts.binding;
+    (sync as unknown as Internals).remote = parts.remote;
+    await (sync as unknown as Internals).activateBinding();
+    await expect(sync.command("sync.live.close", { path: "Page.md" })).rejects.toMatchObject({ code: "not_live" });
+  });
+
+  it("has a round leave alone a page live in another tab", async () => {
+    const parts = await fixture();
+    let excluded: string[] = [];
+    const sync = service(parts, {
+      trigger: undefined,
+      liveStore,
+      liveEnabled: () => true,
+      currentBinding: async () => parts.binding,
+      locks: {
+        request: (name, options, run) => locks.manager.request(name, options, run),
+        query: async () => ({ held: [{ name: "gumply:live:A:Notes/Plan.md" }, { name: "gumply:live:B:Other.md" }, { name: "gumply:sync:binding-1" }] }),
+      },
+      runRound: async (params) => {
+        excluded = [...(params.excludePaths?.() ?? [])];
+        return OUTCOME;
+      },
+    });
+    (sync as unknown as Internals).binding = parts.binding;
+    (sync as unknown as Internals).remote = parts.remote;
+    await (sync as unknown as Internals).activateBinding();
+    await (sync as unknown as Internals).runRound();
+    expect(excluded).toEqual(["Notes/Plan.md"]);
+  });
+
+  it("waits for another tab's round before the round a join needs, instead of skipping it", async () => {
+    const parts = await fixture();
+    const counter = rounds();
+    const sync = service(parts, { currentBinding: async () => parts.binding, runRound: counter.runRound });
+    (sync as unknown as Internals).binding = parts.binding;
+    (sync as unknown as Internals).remote = parts.remote;
+    let release!: () => void;
+    let holding!: () => void;
+    const held = new Promise<void>((resolve) => (holding = resolve));
+    const other = locks.manager.request("gumply:sync:binding-1", {}, () => {
+      holding();
+      return new Promise<void>((resolve) => (release = resolve));
+    });
+    await held;
+    let done = false;
+    const join = (sync as unknown as Internals).roundNow().then(() => { done = true; });
+    for (let index = 0; index < 10; index += 1) await Promise.resolve();
+    expect(done).toBe(false);
+    expect(counter.count).toBe(0);
+    release();
+    await other;
+    await join;
+    expect(counter.count).toBe(1);
+  });
+});
+

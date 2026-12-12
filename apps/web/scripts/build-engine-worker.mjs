@@ -59,6 +59,8 @@ const smoke = process.argv.includes("--smoke");
 // Shipped builds (`prebuild`, the desktop app) carry no source map and no
 // `sourceMappingURL`: the installer inspection refuses them. Dev keeps maps.
 const devMaps = process.env.npm_lifecycle_event === "predev";
+// #rhvuk939: the kill switch for live editing in the browser, as on the desktop.
+const liveEditing = JSON.stringify(process.env.GUMPLY_LIVE_EDITING !== "0");
 const outfile = smoke ? resolve(repoRoot, "node_modules", ".cache", "gumply-engine-smoke.cjs") : resolve(webRoot, "public", "engine-worker.js");
 
 await build({
@@ -72,7 +74,7 @@ await build({
   logLevel: "info",
   inject: [resolve(engine, "shims", smoke ? "inject-buffer.js" : "inject-globals.js")],
   plugins: [nodeShimPlugin],
-  define: { "process.env.NODE_ENV": '"production"' },
+  define: { "process.env.NODE_ENV": '"production"', __GUMPLY_LIVE_EDITING__: liveEditing },
 });
 // A map left over from an earlier dev build must not be copied into a shipped dist.
 if (!smoke && !devMaps) rmSync(`${outfile}.map`, { force: true });
@@ -92,7 +94,7 @@ if (!smoke && process.env.GUMPLY_BUILD_SYNC_WORKER === "1") {
     logLevel: "info",
     inject: [resolve(engine, "shims", "inject-globals.js")],
     plugins: [nodeShimPlugin],
-    define: { "process.env.NODE_ENV": '"production"' },
+    define: { "process.env.NODE_ENV": '"production"', __GUMPLY_LIVE_EDITING__: liveEditing },
   });
 } else if (!smoke) {
   // A previous e2e run may have left it in public/; never let that reach a

@@ -12,7 +12,6 @@
  */
 import "@gumply/sync-engine";
 import { appendFileSync, createReadStream, createWriteStream, existsSync, fstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { homedir, hostname, tmpdir } from "node:os";
 import { randomBytes, X509Certificate } from "node:crypto";
@@ -62,26 +61,18 @@ import { openVaultStore } from "./sync/open-vault-store.js";
 import { closeOpenBinding, runOpenVaultRound } from "./sync/host-start.js";
 import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
-import { createLiveBridge, type LiveBridge } from "@gumply/sync-engine/live/live-bridge";
-import { manifestBaseFor } from "@gumply/sync-engine/live/live-map-base";
-import { createLiveLeft } from "@gumply/sync-engine/live/live-left";
-import { createLiveOutside } from "@gumply/sync-engine/live/live-outside";
+import type { LiveBridge } from "@gumply/sync-engine/live/live-bridge";
+import { startVaultLive, type LiveMapRequest } from "@gumply/sync-engine/live/vault-live";
 import { createLiveFolderGuard } from "./sync/live-folder-guard.js";
 import { findBindingFor, type FoundBinding } from "./sync/binding-match.js";
 import { FOLDER_REPLACED } from "./sync/engine/folder-id.js";
 import { loadBindings } from "./sync/engine/onboarding.js";
-import { createLiveOutbox } from "@gumply/sync-engine/live/live-outbox";
-import { snapshotDifferingJoiner } from "@gumply/sync-engine/live/live-bind-snapshot";
-import { LiveDocStore } from "@gumply/sync-engine/live/live-doc";
-import { recordLiveSession } from "@gumply/sync-engine/live/live-history";
 import type { VaultStore } from "../../server/src/vault-store.js";
 import type { Binding } from "./sync/engine/onboarding.js";
 import { loadIndex } from "./sync/engine/local-index.js";
-import { deriveFrameKey } from "@gumply/sync-crypto";
 import { ShareController } from "./sync/share.js";
 import { accountEmail } from "./sync/member-names.js";
 import { SharedVaults } from "./sync/shared-vaults.js";
-import { parseFrontmatter } from "@gumply/core";
 import { createHttpRemote } from "@gumply/sync-engine";
 import { linuxPasswordStoreSwitch } from "./sync/password-store.js";
 import { dbusCall, shouldWakeSecretService, wakeSecretService } from "./sync/keyring-wake.js";
@@ -1114,11 +1105,6 @@ async function runSyncHostForOpenVault(): Promise<void> {
 
 /** The page's current frontmatter prefix (through the closing fence), taken from the last
  * Gumply base (the manifest version), not the current file. */
-function liveFrontmatterPrefix(text: string): string {
-  const close = text.indexOf("\n---\n", 4);
-  return close < 0 ? "" : text.slice(0, close + 5);
-}
-
 /** L-W1: build the live bridge for the now-open bound vault (one socket, keys from the store). */
 async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSetup, host: SyncEngineHost, store: VaultStore): Promise<void> {
   if (!liveEditingEnabled) return;
@@ -1150,193 +1136,48 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
       ),
     );
   };
-  const outside = createLiveOutside({
-    read: (path) => store.readWithOwnHash(path),
-    deliver: async (path, bytes) => { await liveBridge?.outsideWrite(path, bytes); },
-    log: (code) => logLine(code),
-  });
-  const left = createLiveLeft({
-    dir: liveDir,
-    read: (path) => store.readWithOwnHash(path),
-    accounted: (path) => outside.base(path),
-  });
-  /** Pages joined with a file that has changes the room doesn't, and that couldn't be mapped. */
-  const ownChanges = new Set<string>();
-  /** The index with this page marked as differing, so the shared snapshot path keeps its bytes. */
-  const loadIndexDiffering = async (file: string, path: string, fileId: string) => {
-    const index = await loadIndex(file).catch(() => null);
-    if (!index) return null;
-    return {
-      rows: index.rows.map((entry) =>
-        entry.fileId === fileId || entry.localPath === path || entry.path === path
-          ? { ...entry, scanHash: `outside:${Date.now()}` }
-          : entry,
-      ),
-    };
+  // Without the editor's mapper a join is "gone" (nothing compared), anything else unmapped.
+  const askEditor = async (request: LiveMapRequest): Promise<{ mapped?: boolean; gone?: boolean } | undefined> => {
+    const win = mainWindow;
+    if (!win) return undefined;
+    const missing = request.mode === "join" ? "{mapped:false,gone:true}" : "{mapped:false}";
+    return win.webContents.executeJavaScript(
+      `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify(request)}) : Promise.resolve(${missing})`,
+    ) as Promise<{ mapped?: boolean; gone?: boolean } | undefined>;
   };
-  liveOutsideWatchOff.push(store.onFileActivity((changed) =>
-    outside.changed(relative(resolve(binding.localFolder), resolve(changed)).split(sep).join("/"))));
-  liveBridge = createLiveBridge({
+  const live = startVaultLive({
     socket,
     identity: { account: material.accountId, device: material.deviceId, deviceName: material.deviceName },
     vaultId: binding.vaultId,
-    frameKey: async () => ({ epoch, key: await deriveFrameKey(vaultKey, binding.vaultId) }),
-    outboxFor: (fileId) =>
-      createLiveOutbox({
-        dir: liveDir,
-        vaultId: binding.vaultId,
-        fileId,
-        keyForEpoch: async (value) => {
-          const key = vaultKeys.get(value);
-          return key ? deriveFrameKey(key, binding.vaultId) : null;
-        },
-      }),
-    docFor: (pageKey) => new LiveDocStore({ dir: liveDir, pageKey }),
+    bindingDir: join(app.getPath("userData"), "sync", binding.bindingId),
+    root: binding.localFolder,
+    liveDir,
+    vaultKeys,
+    epoch,
+    store,
+    round: {
+      run: () => host.run(binding),
+      appliedSeq: () => host.appliedSeq(binding),
+      hold: (path) => host.addLivePage(binding.vaultId, path),
+      release: (path) => host.removeLivePage(binding.vaultId, path),
+      personNameFor: (account) => host.personNameFor(binding.vaultId, account),
+    },
+    page: {
+      available: () => mainWindow !== null,
+      flush: flushRenderers,
+      map: askEditor,
+    },
     emit: (event) => publishLive?.(event),
     log: (code) => logLine(code),
-    prepare: async () => {
-      await host.run(binding);
-      // #4qkzg8zp e2e seam: a join as slow as under load, so typing lands while the page waits.
+    // #4qkzg8zp e2e seam: a join as slow as under load, so typing lands while the page waits.
+    afterPrepare: async () => {
       const slow = (globalThis as { __gumplyLiveJoinDelayMs?: number }).__gumplyLiveJoinDelayMs;
       if (process.env.GUMPLY_SYNC_DEV === "1" && typeof slow === "number" && slow > 0) await new Promise((done) => setTimeout(done, slow));
     },
-    // The idle and L-W2 last-close ends run after the renderer flushes its autosave, so the
-    // commit sees the typed text (window.__gumplyFlush waits for the pending PUTs).
-    flush: flushRenderers,
-    commit: async () => {
-      await host.run(binding);
-      return { seq: await host.appliedSeq(binding) };
-    },
-    // #8f59xcxa: when this device is done with a session, History gets a "Live with <devices>"
-    // version of the page's final bytes (after the renderer's autosave has landed them).
-    onSessionEnd: async ({ path, peers }) => {
-      const saved = await recordLiveSession({
-        path,
-        peers,
-        ownAccount: material.accountId,
-        personNameFor: (account) => host.personNameFor(binding.vaultId, account),
-        flush: flushRenderers,
-        save: (input) => store.saveLiveVersion(input),
-      });
-      if (saved) logLine("live_history_saved");
-    },
-    onReleased: () => host.run(binding),
-    onPageOpen: (path) => { outside.open(path); host.addLivePage(binding.vaultId, path); },
-    onPageClose: (path) => { outside.close(path); host.removeLivePage(binding.vaultId, path); },
-    onLeft: (info) => left.save(info),
-    mapBeforeReset: async ({ path, fileId, sessionId, serverState, history, rejoin }) => {
-      ownChanges.delete(path);
-      if (rejoin) return undefined;
-      const since = await left.compare({ path, fileId, sessionId });
-      // The room has all that the file has: it only goes on from there.
-      if (since && !since.changed) return "mapped" as const;
-      const file = await store.readWithOwnHash(path);
-      if (!file) return "mapped" as const;
-      if (!mainWindow) return undefined;
-      // Compared with the file as it was when this device left the room, else with the text the
-      // room started from, if that is the version this device synced. Never with the synced
-      // version alone: a round may have committed the file's own changes already, and then it
-      // looks clean.
-      const index = await loadIndex(join(app.getPath("userData"), "sync", binding.bindingId, "index.json")).catch(() => null);
-      const row = index?.rows.find((entry) => entry.fileId === fileId || entry.localPath === path || entry.path === path);
-      const synced = since ? null : await manifestBaseFor(join(app.getPath("userData"), "sync", binding.bindingId), row);
-      const result = await mainWindow.webContents.executeJavaScript(
-        `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({
-          mode: "join",
-          pageId: path,
-          serverState: Buffer.from(serverState).toString("base64"),
-          ...(history ? { history: history.map((update) => Buffer.from(update).toString("base64")) } : {}),
-          ...(since ? { base: Buffer.from(since.base).toString("utf8") } : {}),
-          text: Buffer.from(file.bytes).toString("utf8"),
-          ...(synced ? { synced: Buffer.from(synced).toString("utf8") } : {}),
-        })}) : Promise.resolve({mapped:false,gone:true})`,
-      ).catch(() => ({ mapped: false })) as { mapped?: boolean; gone?: boolean } | undefined;
-      logLine(`live_join_map:${fileId}:mapped=${result?.mapped === true}:gone=${result?.gone === true}`);
-      if (result?.mapped === true) return "mapped" as const;
-      if (result?.gone === true) return "gone" as const;
-      ownChanges.add(path);
-      return "unmapped" as const;
-    },
-    onOutsideWrite: async ({ path, fileId, bytes }) => {
-      const index = await loadIndex(join(app.getPath("userData"), "sync", binding.bindingId, "index.json")).catch(() => null);
-      const row = index?.rows.find((entry) => entry.fileId === fileId || entry.localPath === path || entry.path === path);
-      const baseBytes = outside.base(path) ?? await manifestBaseFor(join(app.getPath("userData"), "sync", binding.bindingId), row);
-      const base = baseBytes && Buffer.from(baseBytes).toString("utf8");
-      const text = Buffer.from(bytes).toString("utf8");
-      const hash = store.contentHash(bytes);
-      const version = await store.versionOfBytes(path, hash);
-      const result = base === null || !mainWindow ? { mapped: false } : await mainWindow.webContents.executeJavaScript(
-        `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify({ mode: "outside", pageId: path, base, text, version, frontmatter: liveFrontmatterPrefix(base) })}) : Promise.resolve({mapped:false})`,
-      ).catch(() => ({ mapped: false }));
-      // Mapped: the text change is in the session, or only the properties changed and the file has
-      // them already. Anything else goes to History and a conflict copy.
-      logLine(`live_outside_map:${fileId}:mapped=${result?.mapped === true}:version=${version !== null}`);
-      if (result?.mapped === true) return null;
-      logLine(`live_outside_copy:${fileId}:bytes=${bytes.length}:sha256=${hash}`);
-      const copied: { hash?: string; text?: string } = {};
-      const copyPath = await snapshotDifferingJoiner({
-        bindingDir: join(app.getPath("userData"), "sync", binding.bindingId),
-        root: binding.localFolder,
-        path,
-        fileId,
-        deviceName: material.deviceName,
-        // The outside write has not reached the index's scan hash yet; mark this row as differing
-        // so the shared snapshot path writes History + a uniquely named copy (not a hand-rolled one).
-        loadIndexFile: (file) => loadIndexDiffering(file, path, fileId),
-        readBytes: async (absolute) => {
-          try { return new Uint8Array(await readFile(absolute)); } catch { return null; }
-        },
-        listTaken: async (folder) => {
-          try { return readdirSync(folder ? join(binding.localFolder, folder) : binding.localFolder); } catch { return []; }
-        },
-        writeHistory: (data) => store.syncWrite({ path, bytes: data, kind: "page", history: "sync-before", client: material.deviceName }),
-        writeCopy: async (name, data) => {
-          await store.syncWriteConflictCopy(name, data);
-          copied.hash = store.contentHash(data);
-          copied.text = parseFrontmatter(Buffer.from(data).toString("utf8")).content;
-        },
-        log: (code) => logLine(code),
-      });
-      // The copy holds these bytes, so the editor saves on from their version. Null when the file
-      // has changed again since: that write is handled next, and a save must still meet it.
-      const copiedVersion = copied.hash === undefined ? null : await store.versionOfBytes(path, copied.hash);
-      logLine(`live_outside_copied:${fileId}:version=${copiedVersion !== null}`);
-      if (copiedVersion !== null) {
-        await mainWindow?.webContents.executeJavaScript(
-          `window.__gumplyLiveMap?.(${JSON.stringify({ mode: "copied", pageId: path, version: copiedVersion, text: copied.text })})`,
-        ).catch(() => undefined);
-      }
-      return copyPath;
-    },
-    onBeforeBind: async ({ path, fileId }) =>
-      snapshotDifferingJoiner({
-        bindingDir: join(app.getPath("userData"), "sync", binding.bindingId),
-        root: binding.localFolder,
-        path,
-        fileId,
-        deviceName: material.deviceName,
-        // The file's own changes may be synced already, but the room hasn't got them.
-        loadIndexFile: (file) => (ownChanges.has(path) ? loadIndexDiffering(file, path, fileId) : loadIndex(file).catch(() => null)),
-        readBytes: async (absolute) => {
-          try {
-            return new Uint8Array(await readFile(absolute));
-          } catch {
-            return null;
-          }
-        },
-        listTaken: async (folder) => {
-          try {
-            return readdirSync(folder ? join(binding.localFolder, folder) : binding.localFolder);
-          } catch {
-            return [];
-          }
-        },
-        writeHistory: (bytes) =>
-          store.syncWrite({ path, bytes, kind: "page", history: "sync-before", client: material.deviceName }),
-        writeCopy: (copyPath, bytes) => store.syncWriteConflictCopy(copyPath, bytes),
-        log: (code) => logLine(code),
-      }),
   });
+  liveOutsideWatchOff.push(store.onFileActivity((changed) =>
+    live.fileChanged(relative(resolve(binding.localFolder), resolve(changed)).split(sep).join("/"))));
+  liveBridge = live.bridge;
   liveFolderGuard.opened(binding.vaultId);
 }
 
