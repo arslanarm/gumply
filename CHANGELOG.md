@@ -10,6 +10,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 **Fixed**
 - **Live editing: a page opened with no connection can be edited at once.** It used to stay read-only, even after the connection came back. Now it's a normal page that saves and syncs as usual, and goes live the next time you open it.
 - **Live editing: what you type right after opening a live page is kept.** Keys pressed while the page was joining the other devices went nowhere. Now the page can be typed in at once, and what you type is added to the shared page when it arrives. If it can't be added, the page stays a normal page with your text.
+- **Sync no longer makes a second conflict copy with the same text.** When two devices kept the same change in a conflict copy of a page at about the same time (for example, both left a live page right after one joined it), you got two identical copies. Now a copy whose text another copy of that page already holds isn't made, and the two devices keep one.
 
 ## 1.1.0-rc.9: separate account and vault settings, safer renames and sharing (2026-12-11)
 

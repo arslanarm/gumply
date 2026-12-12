@@ -89,6 +89,11 @@ export interface ApplyInput {
   /** The author device's name, used for History, copies and the came-back note. */
   remoteDeviceName: string;
   now?: Date;
+  /**
+   * A conflict copy of this page that already holds R's bytes (here, on the server, or written earlier
+   * this round). A copy that would hold them too is not written (#md2pi5xe).
+   */
+  sameCopy?: string;
 }
 
 export interface SyncNote {
@@ -104,6 +109,8 @@ export interface ApplyResult {
   wrote?: string;
   trash?: string;
   conflictCopy?: string;
+  /** The copy was not written: this existing copy already holds the same bytes. */
+  sameCopy?: string;
   backup?: string;
   note?: SyncNote;
 }
@@ -220,12 +227,14 @@ export async function applyDecision(
         const written = await writeIncoming(vault, ownFile(decision.remote.path), bytesOf(input.remoteBytes), decision.remote.kind, "none", device);
         return backup ? { ...written, backup } : written;
       }
+      if (input.sameCopy) return { recordBase: true, sameCopy: input.sameCopy };
       return conflictCopy(vault, input.local?.path ?? decision.remote.path, input.remoteBytes, device, now, input.remoteFilePath);
     }
 
     case "conflict-copy": {
       const local = input.local;
       if (!local) throw new Error("sync_apply_missing_local");
+      if (input.sameCopy) return { recordBase: true, sameCopy: input.sameCopy };
       return conflictCopy(vault, local.path, input.remoteBytes, device, now, input.remoteFilePath);
     }
 

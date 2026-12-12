@@ -929,6 +929,239 @@ describe("E7 two-device outcomes", () => {
     expect(await copies()).toHaveLength(1);
   });
 
+  describe("a copy of the same bytes is kept once (#md2pi5xe)", () => {
+    const copiesIn = async (root: string) => (await readdir(root)).filter((name) => name.includes("Gumply sync conflict")).sort();
+    /** A copy of Plan.md another device made, as a live join keeps one. */
+    const COPY = "Plan (Gumply sync conflict 2026-12-08 043000 Laptop).md";
+
+    it("no second copy when the server has one with the same bytes", async () => {
+      const logs: string[] = [];
+      const a = await device("A", { "Plan.md": "same\n" });
+      const b = await device("B", { "Plan.md": "same\n" }, undefined, { log: (line: string) => logs.push(line) });
+      await a.sync.run();
+      await b.sync.run();
+      await writeFile(join(a.root, "Plan.md"), "from A\n");
+      await writeFile(join(a.root, COPY), "from A\n");
+      await writeFile(join(b.root, "Plan.md"), "from B\n");
+      await a.sync.run();
+      const outcome = await b.sync.run();
+      expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("from B\n");
+      expect(await copiesIn(b.root)).toEqual([COPY]);
+      expect(await readFile(join(b.root, COPY), "utf8")).toBe("from A\n");
+      expect(outcome.conflictCopies).toEqual([]);
+      expect(logs.some((line) => line.startsWith("conflict_copy_skipped:") && line.endsWith(COPY))).toBe(true);
+      await a.sync.run();
+      expect(await copiesIn(a.root)).toEqual([COPY]);
+      expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe("from B\n");
+    });
+
+    it("no second copy when this device has one with the same bytes", async () => {
+      const a = await device("A", { "Plan.md": "same\n" });
+      const b = await device("B", { "Plan.md": "same\n" });
+      await a.sync.run();
+      await b.sync.run();
+      await writeFile(join(a.root, "Plan.md"), "from A\n");
+      await writeFile(join(b.root, "Plan.md"), "from B\n");
+      await writeFile(join(b.root, COPY), "from A\n");
+      await a.sync.run();
+      expect((await b.sync.run()).conflictCopies).toEqual([]);
+      expect(await copiesIn(b.root)).toEqual([COPY]);
+      await a.sync.run();
+      expect(await copiesIn(a.root)).toEqual([COPY]);
+    });
+
+    it("a copy with other bytes is kept beside it, as before", async () => {
+      const a = await device("A", { "Plan.md": "same\n" });
+      const b = await device("B", { "Plan.md": "same\n" });
+      await a.sync.run();
+      await b.sync.run();
+      await writeFile(join(a.root, "Plan.md"), "from A\n");
+      await writeFile(join(a.root, COPY), "older\n");
+      await writeFile(join(b.root, "Plan.md"), "from B\n");
+      await a.sync.run();
+      const outcome = await b.sync.run();
+      expect(outcome.conflictCopies).toHaveLength(1);
+      // And both stay, on both devices, once B's copy is sent.
+      await b.sync.run();
+      await a.sync.run();
+      for (const root of [a.root, b.root]) {
+        const copies = await copiesIn(root);
+        expect(copies).toHaveLength(2);
+        expect((await Promise.all(copies.map((name) => readFile(join(root, name), "utf8")))).sort()).toEqual(["from A\n", "older\n"]);
+      }
+    });
+
+    it("a copy of another page with the same bytes doesn't count", async () => {
+      const a = await device("A", { "Plan.md": "same\n" });
+      const b = await device("B", { "Plan.md": "same\n" });
+      await a.sync.run();
+      await b.sync.run();
+      await writeFile(join(a.root, "Plan.md"), "from A\n");
+      await writeFile(join(a.root, "Other (Gumply sync conflict 2026-12-08 043000 Laptop).md"), "from A\n");
+      await writeFile(join(b.root, "Plan.md"), "from B\n");
+      await a.sync.run();
+      expect((await b.sync.run()).conflictCopies).toHaveLength(1);
+      await b.sync.run();
+      await a.sync.run();
+      expect(await copiesIn(b.root)).toHaveLength(2);
+      expect(await copiesIn(a.root)).toHaveLength(2);
+    });
+
+    it("two copies with the same bytes that were both sent already both stay", async () => {
+      const second = "Plan (Gumply sync conflict 2026-12-08 043001 Desktop).md";
+      const a = await device("A", { "Plan.md": "same\n", [COPY]: "kept\n", [second]: "kept\n" });
+      const b = await device("B");
+      await a.sync.run();
+      await a.sync.run();
+      await b.sync.run();
+      await b.sync.run();
+      await a.sync.run();
+      expect(await copiesIn(a.root)).toEqual([COPY, second]);
+      expect(await copiesIn(b.root)).toEqual([COPY, second]);
+    });
+
+    it("a copy deleted here doesn't count: the same bytes get a new copy", async () => {
+      const a = await device("A", { "Plan.md": "same\n" });
+      const b = await device("B", { "Plan.md": "same\n" });
+      await writeFile(join(a.root, COPY), "from A\n");
+      await a.sync.run();
+      await b.sync.run();
+      expect(await copiesIn(b.root)).toEqual([COPY]);
+      await rm(join(b.root, COPY));
+      await writeFile(join(a.root, "Plan.md"), "from A\n");
+      await writeFile(join(b.root, "Plan.md"), "from B\n");
+      await a.sync.run();
+      expect((await b.sync.run()).conflictCopies).toHaveLength(1);
+      const copies = await copiesIn(b.root);
+      expect(copies).toHaveLength(1);
+      expect(copies[0]).not.toBe(COPY);
+      expect(await readFile(join(b.root, copies[0]!), "utf8")).toBe("from A\n");
+    });
+
+    it("a copy deleted here doesn't make a new one with its bytes go", async () => {
+      const a = await device("A", { "Plan.md": "same\n" });
+      const b = await device("B", { "Plan.md": "same\n" });
+      await writeFile(join(a.root, COPY), "from A\n");
+      await a.sync.run();
+      await b.sync.run();
+      // B deletes the copy and, at once, keeps the same bytes in another (as a live join can).
+      const fresh = "Plan (Gumply sync conflict 2026-12-08 043009 Desktop).md";
+      await rm(join(b.root, COPY));
+      await writeFile(join(b.root, fresh), "from A\n");
+      await b.sync.run();
+      await a.sync.run();
+      expect(await copiesIn(b.root)).toEqual([fresh]);
+      expect(await copiesIn(a.root)).toEqual([fresh]);
+    });
+
+    it("both devices kept the same copy before either sent it: the second to send takes the first's", async () => {
+      let fail = false;
+      const logs: string[] = [];
+      const a = await device("A", { "Plan.md": "same\n" });
+      const b = await device("B", { "Plan.md": "same\n" }, (base) => ({
+        ...base,
+        postCommit: async (...args) => {
+          if (fail) throw new Error("offline");
+          return base.postCommit(...args);
+        },
+      }), { log: (line: string) => logs.push(line) });
+      await a.sync.run();
+      await b.sync.run();
+      await writeFile(join(a.root, "Plan.md"), "from A\n");
+      await writeFile(join(b.root, "Plan.md"), "from B\n");
+      await a.sync.run();
+      // B keeps its copy of A's text, but can't send it.
+      fail = true;
+      await expect(b.sync.run()).rejects.toThrow("offline");
+      const own = await copiesIn(b.root);
+      expect(own).toHaveLength(1);
+      expect(own[0]).not.toBe(COPY);
+      // Meanwhile A kept the same bytes in a copy of its own, and sent it.
+      await writeFile(join(a.root, COPY), "from A\n");
+      await a.sync.run();
+      fail = false;
+      await b.sync.run();
+      expect(await copiesIn(b.root)).toEqual([COPY]);
+      expect(await readFile(join(b.root, COPY), "utf8")).toBe("from A\n");
+      // B's own went to Trash, where it can be got back.
+      const dropped = logs.find((line) => line.startsWith(`conflict_copy_dropped:${own[0]}:${COPY}:.trash/`));
+      expect(dropped).toBeDefined();
+      const trashed = dropped!.slice(`conflict_copy_dropped:${own[0]}:${COPY}:`.length);
+      expect(trashed.endsWith(`/${own[0]}`)).toBe(true);
+      expect(await readFile(join(b.root, trashed), "utf8")).toBe("from A\n");
+      await a.sync.run();
+      expect(await copiesIn(a.root)).toEqual([COPY]);
+      expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe(await readFile(join(b.root, "Plan.md"), "utf8"));
+    });
+
+    it("a copy edited after the scan is kept and sent, not dropped", async () => {
+      let fail = false;
+      let editOwnCopy = false;
+      const a = await device("A", { "Plan.md": "same\n" });
+      const b = await device("B", { "Plan.md": "same\n" }, (base) => ({
+        ...base,
+        postCommit: async (...args) => {
+          if (fail) throw new Error("offline");
+          return base.postCommit(...args);
+        },
+      }), {
+        // The scan reads B's copy as it was; right after, the copy is edited.
+        readFile: async (path: string) => {
+          const bytes = new Uint8Array(await readFile(path));
+          if (editOwnCopy && path.includes("Gumply sync conflict") && !path.endsWith(COPY)) {
+            editOwnCopy = false;
+            await writeFile(path, "from A, edited\n");
+          }
+          return bytes;
+        },
+      });
+      await a.sync.run();
+      await b.sync.run();
+      await writeFile(join(a.root, "Plan.md"), "from A\n");
+      await writeFile(join(b.root, "Plan.md"), "from B\n");
+      await a.sync.run();
+      fail = true;
+      await expect(b.sync.run()).rejects.toThrow("offline");
+      const [own] = await copiesIn(b.root);
+      await writeFile(join(a.root, COPY), "from A\n");
+      await a.sync.run();
+      fail = false;
+      editOwnCopy = true;
+      await b.sync.run();
+      expect(editOwnCopy).toBe(false);
+      await b.sync.run();
+      await a.sync.run();
+      for (const root of [a.root, b.root]) {
+        expect(await copiesIn(root)).toEqual([COPY, own!].sort());
+        expect(await readFile(join(root, own!), "utf8")).toBe("from A, edited\n");
+      }
+      expect(await readdir(join(b.root, ".trash")).catch(() => [])).toEqual([]);
+    });
+
+    it("a copy already sent stays, and a new one with its bytes goes", async () => {
+      const a = await device("A", { "Plan.md": "same\n" });
+      const b = await device("B", { "Plan.md": "same\n" });
+      await a.sync.run();
+      await b.sync.run();
+      await writeFile(join(a.root, "Plan.md"), "from A\n");
+      await writeFile(join(b.root, "Plan.md"), "from B\n");
+      await a.sync.run();
+      await b.sync.run();
+      // A copy is new to the round after the one that wrote it: that one sends it.
+      await b.sync.run();
+      const sent = await copiesIn(b.root);
+      expect(sent).toHaveLength(1);
+      // A gets B's copy. A later copy on B with the same bytes is the one that goes.
+      await a.sync.run();
+      expect(await copiesIn(a.root)).toEqual(sent);
+      await writeFile(join(b.root, COPY), "from A\n");
+      await b.sync.run();
+      expect(await copiesIn(b.root)).toEqual(sent);
+      await a.sync.run();
+      expect(await copiesIn(a.root)).toEqual(sent);
+    });
+  });
+
   it("at the snapshot threshold, the snapshot seq is the head and holds the new file", async () => {
     const a = await device("A", { "Plan.md": "one\n" }, undefined, { snapshotEveryCommits: 1, snapshotEveryBytes: 0 });
     await a.sync.run();
