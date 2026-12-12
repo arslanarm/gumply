@@ -4,6 +4,7 @@
  * in the binding directory; no sync state goes into the vault.
  */
 import { formatDevice as formatDeviceLabel } from "./device-label.js";
+import { withBindings } from "./bindings-lock.js";
 import type { VaultKey } from "@gumply/sync-crypto";
 import { createHash, randomBytes } from "./platform-crypto.js";
 import { createReadStream, mkdir, open, readdir, readFile, rename, rm, stat, unlink, writeFile } from "./platform-fs.js";
@@ -215,17 +216,24 @@ async function checkFolder(params: LoopParams): Promise<boolean> {
 
 /** The folder first, then the binding: a crash in between leaves an id the next round takes. */
 async function adoptFolder(params: LoopParams): Promise<void> {
-  const data = await readBindings(params);
-  if (!data) return;
-  const others = data.bindings.filter((item) => item.bindingId !== params.bindingId);
-  const folderId = await ensureFolderId(params.root, new Set(others.flatMap((item) => (item.folderId ? [item.folderId] : []))));
-  const bindings = data.bindings.map((item) => (item.bindingId === params.bindingId ? { ...item, folderId } : item));
-  await fsyncWrite(join(params.syncDir!, "vaults.json"), JSON.stringify({ v: 1, bindings }));
+  if (!params.syncDir) return;
+  // Mid-round, while the app may add or change another binding: behind the same lock (#a5zrq658).
+  await withBindings(params.syncDir, async () => {
+    const data = await readBindings(params);
+    if (!data) return;
+    const others = data.bindings.filter((item) => item.bindingId !== params.bindingId);
+    const folderId = await ensureFolderId(params.root, new Set(others.flatMap((item) => (item.folderId ? [item.folderId] : []))));
+    const bindings = data.bindings.map((item) => (item.bindingId === params.bindingId ? { ...item, folderId } : item));
+    await fsyncWrite(join(params.syncDir!, "vaults.json"), JSON.stringify({ v: 1, bindings }));
+  });
 }
 
 async function clearBindingPending(params: LoopParams): Promise<void> {
   if (!params.syncDir || !params.bindingId) return;
-  const file = join(params.syncDir, "vaults.json");
+  await withBindings(params.syncDir, () => clearPendingNow(params, join(params.syncDir!, "vaults.json")));
+}
+
+async function clearPendingNow(params: LoopParams, file: string): Promise<void> {
   try {
     const data = JSON.parse(await readFile(file, "utf8")) as { v?: unknown; bindings?: Array<Record<string, unknown>> };
     if (data.v !== 1 || !Array.isArray(data.bindings)) return;

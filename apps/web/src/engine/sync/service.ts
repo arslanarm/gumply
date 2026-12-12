@@ -18,7 +18,7 @@ import { createHttpRemote, type Remote } from "@gumply/sync-engine/remote";
 import {
   loadBindings,
   previewLink,
-  saveBindings,
+  updateBindings,
   setBindingRole,
   startFirstDevice,
   type Binding,
@@ -622,8 +622,7 @@ export class BrowserSyncService {
 
   /** B10b: really unbind; the local files stay and no round runs after reload. */
   async turnOff(): Promise<{ ok: true }> {
-    const { bindings } = await loadBindings(SYNC_DIR);
-    await saveBindings(SYNC_DIR, bindings.filter((binding) => binding.localFolder !== ROOT));
+    await updateBindings(SYNC_DIR, (bindings) => bindings.filter((binding) => binding.localFolder !== ROOT));
     this.stop();
     this.binding = null;
     this.lastState = "off";

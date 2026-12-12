@@ -7,7 +7,7 @@ import { rm } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { exportAccountPublicKey, unwrapVaultKey, wrapVaultKey, type AccountKeyPair } from "@gumply/sync-crypto";
 import type { Binding } from "./engine/onboarding.js";
-import { loadBindings, previewLink, saveBindings, setBindingRole, startFirstDevice, type FirstDeviceParams, type FirstDeviceResult, type LinkParams } from "./engine/onboarding.js";
+import { loadBindings, previewLink, setBindingRole, startFirstDevice, updateBindings, type FirstDeviceParams, type FirstDeviceResult, type LinkParams } from "./engine/onboarding.js";
 import { findBindingFor, type FoundBinding } from "./binding-match.js";
 import { detectFolderSync } from "./engine/folder-sync.js";
 import { FOLDER_REPLACED } from "./engine/folder-id.js";
@@ -438,8 +438,7 @@ export class SyncEngineHost {
     this.clearWait(binding);
     this.lock(binding.vaultId).stopped = "closed";
     await this.locks.get(binding.vaultId)?.running?.catch(() => undefined);
-    const { bindings } = await loadBindings(this.deps.syncDir);
-    await saveBindings(this.deps.syncDir, bindings.filter((item) => item.bindingId !== binding.bindingId));
+    await updateBindings(this.deps.syncDir, (bindings) => bindings.filter((item) => item.bindingId !== binding.bindingId));
     await rm(join(this.deps.syncDir, binding.bindingId), { recursive: true, force: true });
     await markTurnedOff(this.deps.syncDir, binding.localFolder, binding.vaultId);
     this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "off" });
