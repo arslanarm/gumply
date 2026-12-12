@@ -3,7 +3,9 @@ import { existsSync } from "node:fs";
 import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { platform } from "@gumply/sync-engine/platform";
+import { setFsRetryWait } from "@gumply/sync-engine/fs-retry";
 import { exportAccountPublicKey, generateAccountKeyPair, generateVaultKeyBytes } from "@gumply/sync-crypto";
 import { addBinding, createHttpRemote, fetchRemoteManifest, loadBindings, saveBindings, VaultSync, type Remote } from "@gumply/sync-engine";
 import { startTestSyncServer, type TestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
@@ -1203,6 +1205,31 @@ describe("a shared vault Windows doesn't let Gumply write to (#4agaezh5)", { tim
     expect(stepLine("preview", held("/elsewhere/file"), roots)).toBe("shared-vault: EPERM preview:rename -");
     expect(stepLine("pending", Object.assign(new Error("x"), { code: "EACCES" }), roots)).toBe("shared-vault: EACCES pending -");
     expect(stepLine("discard", new Error("plain"), roots)).toBe("shared-vault: failed discard -");
+  });
+
+  it("the list of shared vaults is saved though Windows held it for a moment (#giyx72gk)", async () => {
+    setFsRetryWait(async () => undefined);
+    const real = platform().fs.rename;
+    const held: string[] = [];
+    const spy = vi.spyOn(platform().fs, "rename").mockImplementation(async (from, to) => {
+      if (String(to).endsWith("shared-vaults.json") && held.length === 0) {
+        held.push(String(to));
+        throw Object.assign(new Error("EBUSY"), { code: "EBUSY", syscall: "rename" });
+      }
+      return real(from, to);
+    });
+    try {
+      const w = await world();
+      const folder = await acceptedFolder(w);
+      const file = join(w.bob.syncDir, "shared-vaults.json");
+      expect(held).toEqual([file]);
+      expect(spy.mock.calls.filter(([, to]) => to === file).length).toBeGreaterThanOrEqual(2);
+      expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject([{ folder, vaultId: w.vaultId }]);
+      expect((await readdir(w.bob.syncDir)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+      setFsRetryWait(null);
+    }
   });
 
   it("a file held for a moment: the link is tried again and finishes", async () => {
