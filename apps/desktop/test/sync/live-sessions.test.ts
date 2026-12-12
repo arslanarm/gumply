@@ -1058,10 +1058,12 @@ describe("LiveSessions relay (L-W1)", () => {
     const a = await peer(aDevice, "A", "Keep", "page-keep", { flush: async () => undefined });
     await a.session.start();
     await roomHas("page-keep", "Keep");
-    a.page.text.insert(a.page.text.length, " typed");
+    // The room's first text (A's seed) is saved first; then the key typed.
     await expect.poll(() => outboxEntries("A", "page-keep"), { timeout: 3_000 }).toBe(1);
+    a.page.text.insert(a.page.text.length, " typed");
+    await expect.poll(() => outboxEntries("A", "page-keep"), { timeout: 3_000 }).toBe(2);
     await a.session.finish();
-    expect(await outboxEntries("A", "page-keep")).toBe(1);
+    expect(await outboxEntries("A", "page-keep")).toBe(2);
     a.session.stop();
     a.socket.stop();
   }, 20000);
@@ -1096,12 +1098,14 @@ describe("LiveSessions relay (L-W1)", () => {
     const sessions = async () => (await outbox("A", "page-drop").load()).entries.map((entry) => entry.sessionId);
     expect(await sessions()).not.toContain("an-old-room");
 
-    a.page.text.insert(a.page.text.length, " typed");
+    // The room's first text (A's seed) is saved first; then the key typed.
     await expect.poll(sessions, { timeout: 3_000 }).toHaveLength(1);
+    a.page.text.insert(a.page.text.length, " typed");
+    await expect.poll(sessions, { timeout: 3_000 }).toHaveLength(2);
     // The end commit fails: what was typed stays in the outbox.
     await expect(a.session.finish()).rejects.toThrow("offline");
     expect(commits).toBe(1);
-    expect(await sessions()).toHaveLength(1);
+    expect(await sessions()).toHaveLength(2);
     // It is stored: the entries go.
     failCommit = false;
     await a.session.finish();
