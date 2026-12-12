@@ -795,9 +795,15 @@ test("#4mftbax5: a room started from text not synced yet keeps it when a synced 
   const copies = conflictCopies(a.vault);
   expect(copies.length).toBeLessThanOrEqual(1);
   for (const name of copies) expect(readFileSync(join(a.vault, name), "utf8")).toBe(before);
+  // Both are in the room together, and each shows it.
+  for (const { window } of [a, b]) await expect(window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
   await setSync(b.window, true);
+  // #7d9z4jjh: then each goes to a page of its own. (Two devices on one open page are in a room
+  // together for as long as both stay: "Live with" there is right, and the room doesn't end.)
+  const [elsewhere] = await createPages(a.window, 1, "Elsewhere");
+  expect(elsewhere).toBeTruthy();
   await openPage(b.window, "Older 1");
-  await openPage(a.window, "Older 1");
+  await openPage(a.window, "Elsewhere 0");
   // The session is over and both devices have nothing left to sync: only then must the index match
   // the file. "Synced" over a file that isn't is a bug, not a slow round (b135); on failure the
   // afterEach keeps both logs, index rows and file hashes.

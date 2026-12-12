@@ -8,6 +8,7 @@ import { startTestSyncServer, type TestSyncServer } from "../../../../packages/s
 import { startDeviceSocket, type DeviceSocket } from "../../src/sync/device-socket.js";
 import { createLiveOutbox, type LiveOutbox } from "@gumply/sync-engine/live/live-outbox";
 import { inOutboxTurn, startLiveSession, type LiveJoinCompare, type LivePage, type LiveSession } from "@gumply/sync-engine/live/live-sessions";
+import type { LiveClock } from "@gumply/sync-engine/live/live-lag";
 import { decodeLiveMessage, encodeLiveMessage, LIVE_JOIN, LIVE_JOINED, LIVE_UPDATE, LIVE_UPDATE_OUT } from "@gumply/sync-engine/live/live-wire";
 
 const accountId = "00000000-0000-4000-8000-000000000001";
@@ -200,7 +201,12 @@ async function peer(
     outboxWrap?: (inner: LiveOutbox) => LiveOutbox;
     /** Makes each frame's sealing take this long (a slow send step). */
     frameKeyDelayMs?: number;
+    /** Told when a frame starts being sealed. */
+    onFrameKey?: () => void;
     log?: (code: string) => void;
+    /** Time for presence and the idle end (a fake clock the test moves). */
+    clock?: LiveClock;
+    onAwareness?: (info: { device: string }) => void;
     readOnly?: boolean;
     seedAllowed?: boolean;
     onIdleEnd?: () => void;
@@ -231,6 +237,7 @@ async function peer(
     page,
     outbox: options.outboxWrap ? options.outboxWrap(outbox(name, fileId)) : outbox(name, fileId),
     frameKey: async () => {
+      options.onFrameKey?.();
       if (options.frameKeyDelayMs) await new Promise((resolve) => setTimeout(resolve, options.frameKeyDelayMs));
       return { epoch: 1, key: frameKey };
     },
@@ -244,6 +251,8 @@ async function peer(
     ...(options.quietCapMs !== undefined ? { quietCapMs: options.quietCapMs } : {}),
     ...(options.outboxCompactAt !== undefined ? { outboxCompactAt: options.outboxCompactAt } : {}),
     ...(options.log ? { log: options.log } : {}),
+    ...(options.clock ? { clock: options.clock } : {}),
+    ...(options.onAwareness ? { onAwareness: options.onAwareness } : {}),
     ...(options.readOnly ? { readOnly: true } : {}),
     ...(options.seedAllowed === false ? { seedAllowed: false } : {}),
     ...(options.onIdleEnd ? { onIdleEnd: options.onIdleEnd } : {}),
@@ -252,6 +261,32 @@ async function peer(
     ...(options.commit ? { commit: options.commit } : {}),
   });
   return { socket, page, session };
+}
+
+/**
+ * #7d9z4jjh: presence and the idle end on a clock the test moves, in 1 s steps; the room itself
+ * (server, sockets, crypto) runs in real time between the steps.
+ */
+function presenceClock() {
+  let time = 0;
+  let timers: Array<{ at: number; run: () => void; handle: number }> = [];
+  let handles = 0;
+  const clock: LiveClock = {
+    now: () => time,
+    setTimeout: (run, ms) => { handles += 1; timers.push({ at: time + ms, run, handle: handles }); return handles; },
+    clearTimeout: (handle) => { timers = timers.filter((timer) => timer.handle !== handle); },
+  };
+  const advance = async (ms: number) => {
+    for (const end = time + ms; time < end;) {
+      time = Math.min(end, time + 1_000);
+      for (let due = timers.find((t) => t.at <= time); due; due = timers.find((t) => t.at <= time)) {
+        timers = timers.filter((t) => t !== due);
+        due.run();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+  };
+  return { clock, advance, now: () => time };
 }
 
 describe("LiveSessions relay (L-W1)", () => {
@@ -393,7 +428,9 @@ describe("LiveSessions relay (L-W1)", () => {
     const before = b.session.lastApplied();
 
     // Read A's latest frame from its persisted outbox and replay it through a second socket
-    // authenticated as the same device.
+    // authenticated as the same device. (#juc9yxuj: saves trail sends; wait for the key's own
+    // entry, after the seed's.)
+    await expect.poll(() => outboxEntries("A", "page-replay"), { timeout: 10_000 }).toBe(2);
     const stored = JSON.parse(await readFile(join(dir, "A", "page-replay.outbox"), "utf8")) as {
       entries: Array<{ frame: string }>;
     };
@@ -793,6 +830,99 @@ describe("LiveSessions relay (L-W1)", () => {
     b.socket.stop();
   }, 20000);
 
+  it("#7d9z4jjh (fake clock, default times): an open page's awareness renewal keeps its device present; once it leaves, the room ends at idle", async () => {
+    const { clock, advance, now } = presenceClock();
+    const aEnds: number[] = [];
+    const peerEvents: string[] = [];
+    let heardAwareness = 0;
+    const logs: string[] = [];
+    const a = await peer(aDevice, "A", "Open", "page-open", {
+      clock,
+      log: (code) => logs.push(code),
+      onIdleEnd: () => aEnds.push(now()),
+      // (Only B's: the reader `roomHas` uses joins and leaves too.)
+      onPeer: (info) => { if (info.device === bDevice.deviceId) peerEvents.push(info.event); },
+      onAwareness: () => { heardAwareness += 1; },
+    });
+    await a.session.start();
+    await roomHas("page-open", "Open");
+    const b = await peer(bDevice, "B", "Open", "page-open");
+    await b.session.start();
+    await waitFor(() => peerEvents.includes("joined"));
+    // A typed last: A is the device that ends the room.
+    a.page.text.insert(a.page.text.length, " a");
+    await waitFor(() => b.page.value() === "Open a");
+
+    // B's page stays open: its awareness is renewed every 15 s (y-protocols). Five minutes on, far
+    // past the idle time and the 90 s a device counts as here, A still keeps the room.
+    for (let beat = 0; beat < 20; beat += 1) {
+      const before = heardAwareness;
+      b.session.awareness(new Uint8Array([1]));
+      await waitFor(() => heardAwareness > before);
+      await advance(15_000);
+    }
+    expect(aEnds).toEqual([]);
+
+    // B leaves the page: A holds the room through the grace for a lost connection (120 s), then
+    // ends it at the next idle look.
+    b.session.stop();
+    await waitFor(() => peerEvents.includes("left"));
+    const leftAt = now();
+    await advance(119_000);
+    expect(aEnds).toEqual([]);
+    await advance(40_000);
+    expect(aEnds).toHaveLength(1);
+    expect(aEnds[0]! - leftAt).toBeLessThanOrEqual(120_000 + 30_000);
+    // What the log said, in codes and counts only (§1.3): no device, page or person.
+    const presence = logs.filter((code) => code.startsWith("live_presence:"));
+    for (const code of presence) expect(code).toMatch(/^live_presence:[a-z_]+:present=\d+:away=\d+$/);
+    expect(presence).toContain("live_presence:idle_wait_present:present=1:away=0");
+    expect(presence).toContain("live_presence:peer_left:present=0:away=1");
+    expect(presence.at(-1)).toBe("live_presence:idle_end:present=0:away=1");
+    expect(logs.join("\n")).not.toContain(bDevice.deviceId);
+    expect(logs.join("\n")).not.toContain("page-open");
+
+    a.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 30000);
+
+  it("#7d9z4jjh (fake clock, default times): a device still in the room but silent stops counting 90 s after it was last heard", async () => {
+    const { clock, advance, now } = presenceClock();
+    const aEnds: number[] = [];
+    const peerEvents: string[] = [];
+    let heardAwareness = 0;
+    const a = await peer(aDevice, "A", "Quiet", "page-quiet", {
+      clock,
+      onIdleEnd: () => aEnds.push(now()),
+      onPeer: (info) => { if (info.device === bDevice.deviceId) peerEvents.push(info.event); },
+      onAwareness: () => { heardAwareness += 1; },
+    });
+    await a.session.start();
+    await roomHas("page-quiet", "Quiet");
+    const b = await peer(bDevice, "B", "Quiet", "page-quiet");
+    await b.session.start();
+    await waitFor(() => peerEvents.includes("joined"));
+    a.page.text.insert(a.page.text.length, " a");
+    await waitFor(() => b.page.value() === "Quiet a");
+    await advance(60_000);
+    b.session.awareness(new Uint8Array([1]));
+    await waitFor(() => heardAwareness > 0);
+    const lastHeard = now();
+    // No word from B after this, and no leave: B counts as here for 90 s, then A ends the room.
+    await advance(89_000);
+    expect(aEnds).toEqual([]);
+    await advance(40_000);
+    expect(aEnds).toHaveLength(1);
+    expect(aEnds[0]! - lastHeard).toBeGreaterThanOrEqual(90_000);
+    expect(peerEvents).not.toContain("left");
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 30000);
+
   it("a room with no update for the cap ends even with another device in it, its heartbeat going on", async () => {
     const aEnds: number[] = [];
     const a = await peer(aDevice, "A", "Night", "page-night", { endIdleMs: 150, presentMs: 60_000, quietCapMs: 900, onIdleEnd: () => aEnds.push(Date.now()) });
@@ -945,25 +1075,32 @@ describe("LiveSessions relay (L-W1)", () => {
       },
     });
     const failures: string[] = [];
-    const a = await peer(aDevice, "A", "Burst", "page-burst", { outboxWrap: counting, frameKeyDelayMs: 100, log: (code) => { if (code.includes("failed")) failures.push(code); } });
+    let sealing = 0;
+    const a = await peer(aDevice, "A", "Burst", "page-burst", { outboxWrap: counting, frameKeyDelayMs: 100, onFrameKey: () => { sealing += 1; }, log: (code) => { if (code.includes("failed")) failures.push(code); } });
     await a.session.start();
     await roomHas("page-burst", "Burst");
     const b = await peer(bDevice, "B", "Burst", "page-burst");
     await b.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    // #juc9yxuj: wait on state, not on time: the seed's frame is saved (saves trail sends), and
+    // nothing else of A's is waiting to be.
+    await expect.poll(async () => frames >= 1 && (await outbox("A", "page-burst").load()).entries.length === frames, { timeout: 10_000 }).toBe(true);
     const before = frames;
+    const sealedBefore = sealing;
     // One key; once its frame is being sealed (100 ms), 29 more.
     a.page.text.insert(a.page.text.length, "0");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await waitFor(() => sealing > sealedBefore);
     let typed = "0";
     for (let i = 1; i < 30; i += 1) {
       a.page.text.insert(a.page.text.length, String(i % 10));
       typed += String(i % 10);
     }
+    // B gets every key, in order.
     await waitFor(() => b.page.value() === `Burst${typed}`, 10_000);
-    // Room for any later step to seal and save (each seal takes 100 ms).
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    // Two frames: the first key's, then the 29 together.
+    // Two frames saved (saves trail sends): the first key's, then the 29 together...
+    await expect.poll(() => frames - before, { timeout: 10_000 }).toBe(2);
+    expect(sealing - sealedBefore).toBe(2);
+    // ...and no third one after them.
+    await new Promise((resolve) => setTimeout(resolve, 300));
     expect(frames - before).toBe(2);
     // And no step failed on finding its keys already sent.
     expect(failures).toEqual([]);
