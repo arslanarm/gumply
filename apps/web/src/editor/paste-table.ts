@@ -296,6 +296,75 @@ interface DocsParagraph {
   size: string | null;
 }
 
+/**
+ * #h5s68fvz: Google Docs lists, nested as they are in the document.
+ *
+ * Docs writes every item of a list in one flat `<ul>`/`<ol>` (or lists side by side)
+ * with its depth in `aria-level`, and wraps each item's text in a `<p>`. Pasted as is,
+ * every item landed at the top level, and the `<p>`s made the list loose (a blank line
+ * between items). The items are put back under the item above them at their level,
+ * each keeping its own list type, and the `<p>` is unwrapped.
+ */
+export function googleDocsListsNested(html: string): string {
+  if (!/docs-internal-guid/i.test(html) || !/aria-level/i.test(html)) return html;
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const outermost = Array.from(doc.querySelectorAll("ul, ol")).filter((list) => !list.parentElement?.closest("ul, ol"));
+  // Lists right after one another are one run: Docs starts a new list where the type changes.
+  const runs: Element[][] = [];
+  for (const list of outermost) {
+    const run = runs[runs.length - 1];
+    if (run && run[run.length - 1]!.nextElementSibling === list) run.push(list);
+    else runs.push([list]);
+  }
+  for (const run of runs) {
+    const outer = run[0]!;
+    const items = run.flatMap((list) => Array.from(list.querySelectorAll("li")));
+    if (!items.some((item) => item.hasAttribute("aria-level"))) continue;
+    const entries = items.map((item) => {
+      const level = Number(item.getAttribute("aria-level"));
+      const tag = (item.parentElement?.tagName.toLowerCase() === "ol" ? "ol" : "ul") as "ul" | "ol";
+      return { item, tag, level: Number.isInteger(level) && level > 0 ? level : 1 };
+    });
+    const root = doc.createElement(entries[0]!.tag);
+    if (outer.tagName.toLowerCase() === root.tagName.toLowerCase() && outer.hasAttribute("start")) root.setAttribute("start", outer.getAttribute("start")!);
+    outer.replaceWith(root);
+    for (const list of run.slice(1)) list.remove();
+    const stack: Array<{ level: number; list: HTMLElement; last: HTMLElement | null }> = [{ level: 1, list: root, last: null }];
+    for (const { item, tag, level } of entries) {
+      while (stack.length > 1 && stack[stack.length - 1]!.level > level) stack.pop();
+      while (stack[stack.length - 1]!.level < level) {
+        const top = stack[stack.length - 1]!;
+        if (!top.last) {
+          top.last = doc.createElement("li");
+          top.list.append(top.last);
+        }
+        const list = doc.createElement(tag);
+        top.last.append(list);
+        stack.push({ level: top.level + 1, list, last: null });
+      }
+      const top = stack[stack.length - 1]!;
+      if (top.list.tagName.toLowerCase() !== tag) {
+        // Another list type at the same level is another list.
+        const list = doc.createElement(tag);
+        top.list.after(list);
+        top.list = list;
+        top.last = null;
+      }
+      const copy = doc.createElement("li");
+      for (const attribute of ["style", "dir"]) if (item.hasAttribute(attribute)) copy.setAttribute(attribute, item.getAttribute(attribute)!);
+      // Only the item's own text: its nested lists are items of their own above.
+      for (const child of Array.from(item.childNodes)) {
+        if (child.nodeType === Node.ELEMENT_NODE && /^(ul|ol)$/i.test((child as Element).tagName)) continue;
+        if (child.nodeType === Node.ELEMENT_NODE && (child as Element).tagName.toLowerCase() === "p") copy.append(...Array.from(child.childNodes));
+        else copy.append(child);
+      }
+      top.list.append(copy);
+      top.last = copy;
+    }
+  }
+  return doc.body.innerHTML;
+}
+
 export function googleDocsHtmlToBlocks(html: string): string {
   // Only Docs' own HTML: its paste marker, or the Title style (26pt) it alone writes.
   const docs = /docs-internal-guid/i.test(html) || /font-size:\s*26pt/i.test(html);
@@ -383,6 +452,7 @@ export function pastedTablesToMarkdown(html: string, renderMarkdown?: (markdown:
   // without a table or image in the paste).
   html = wordHtmlToBlocks(html);
   html = googleDocsHtmlToBlocks(html);
+  html = googleDocsListsNested(html);
   const hasTable = /<table[\s>]/i.test(html);
   const hasImage = /<img[\s>]/i.test(html);
   if (!hasTable && !hasImage) return html;

@@ -5,7 +5,8 @@
  */
 import { Extension } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
-import type { Node as PMNode } from "@tiptap/pm/model";
+import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
+import type { EditorState, Transaction } from "@tiptap/pm/state";
 import type { Editor } from "@tiptap/react";
 import {
   blockAt,
@@ -96,6 +97,81 @@ export function insertBlockBelow(editor: Editor, block: BlockRef): boolean {
   return true;
 }
 
+const LIST_KINDS = { bullet: ["bulletList", "listItem"], ordered: ["orderedList", "listItem"], todo: ["taskList", "taskItem"] } as const;
+
+/**
+ * #h5s68fvz: "Turn into" on one list item changes that item only, with its sub-items.
+ *
+ * To another list type, the item moves into a list of that type, splitting its list
+ * around it, and joins a neighbouring list of the same type. To text, the item is
+ * replaced by what it holds: its text, then its sub-items as a list. The generic path
+ * (clear the block, then toggle) couldn't lift an item that has sub-items, so it did
+ * nothing, or turned the whole list.
+ */
+export function turnListItemInto(state: EditorState, block: BlockRef, kind: TurnIntoKind): Transaction | null {
+  const name = block.node.type.name;
+  if (name !== "listItem" && name !== "taskItem") return null;
+  if (kind !== "text" && !(kind in LIST_KINDS)) return null;
+  const $item = state.doc.resolve(block.from);
+  const list = $item.parent;
+  const index = $item.index();
+  const listFrom = $item.before();
+  const before = list.content.cut(0, $item.posAtIndex(index) - $item.start());
+  const after = list.content.cut($item.posAtIndex(index + 1) - $item.start());
+  const keep = (content: Fragment) => (content.size > 0 ? [list.type.create(list.attrs, content)] : []);
+  let middle: PMNode[];
+  if (kind === "text") {
+    middle = [];
+    block.node.content.forEach((child) => middle.push(child));
+  } else {
+    const [listName, itemName] = LIST_KINDS[kind as keyof typeof LIST_KINDS];
+    const listType = state.schema.nodes[listName];
+    const itemType = state.schema.nodes[itemName];
+    if (!listType || !itemType) return null;
+    if (list.type === listType) return null;
+    const item = itemType.createChecked(itemName === "taskItem" ? { checked: false } : null, block.node.content);
+    middle = [listType.create(null, item)];
+  }
+  const nodes = [...keep(before), ...middle, ...keep(after)];
+  // Lists of one type side by side are one list.
+  const joined: PMNode[] = [];
+  for (const node of nodes) {
+    const last = joined[joined.length - 1];
+    if (last && last.type === node.type && LIST_TYPES.has(node.type.name)) {
+      joined[joined.length - 1] = last.type.create(last.attrs, last.content.append(node.content));
+    } else joined.push(node);
+  }
+  const $list = state.doc.resolve(listFrom);
+  const parent = $list.parent;
+  const at = $list.index();
+  // A neighbour of the parent list with the new type joins it too.
+  let from = listFrom;
+  let to = listFrom + list.nodeSize;
+  const previous = at > 0 ? parent.child(at - 1) : null;
+  const next = at + 1 < parent.childCount ? parent.child(at + 1) : null;
+  if (previous && joined[0]!.type === previous.type && LIST_TYPES.has(previous.type.name)) {
+    joined[0] = previous.type.create(previous.attrs, previous.content.append(joined[0]!.content));
+    from -= previous.nodeSize;
+  }
+  const lastIndex = joined.length - 1;
+  if (next && joined[lastIndex]!.type === next.type && LIST_TYPES.has(next.type.name)) {
+    joined[lastIndex] = joined[lastIndex]!.type.create(joined[lastIndex]!.attrs, joined[lastIndex]!.content.append(next.content));
+    to += next.nodeSize;
+  }
+  const tr = state.tr.replaceWith(from, to, Fragment.fromArray(joined));
+  // The caret stays in the item's text: its paragraph node is the same one in the new document.
+  const text = block.node.firstChild;
+  let caret = from;
+  tr.doc.nodesBetween(from, Math.min(tr.doc.content.size, from + Fragment.fromArray(joined).size), (node, pos) => {
+    if (node === text) caret = pos + 1;
+    return caret === from;
+  });
+  tr.setSelection(TextSelection.near(tr.doc.resolve(caret)));
+  return tr;
+}
+
+const LIST_TYPES = new Set(["bulletList", "orderedList", "taskList"]);
+
 /** Notion’s “Turn into”: normalise out of lists/quotes, then apply the type. */
 export function turnInto(editor: Editor, block: BlockRef, kind: TurnIntoKind): boolean {
   // spec/columns: the selected top-level blocks (or this one and an empty column) side by side.
@@ -126,6 +202,13 @@ export function turnInto(editor: Editor, block: BlockRef, kind: TurnIntoKind): b
       .deleteRange({ from: block.from, to: block.to })
       .insertContentAt(block.from, { type: "webEmbed", attrs: { src: address.href, height: 400, source: null } })
       .run();
+    return true;
+  }
+
+  const listTr = turnListItemInto(editor.state, block, kind);
+  if (listTr) {
+    editor.view.dispatch(listTr);
+    editor.view.focus();
     return true;
   }
 
