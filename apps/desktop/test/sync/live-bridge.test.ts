@@ -525,6 +525,52 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     expect(order).toEqual(["hold", "hold", "round"]);
   }, 10000);
 
+  // #rhvuk939: the last editor's close ends the session (save, end commit, live.end). Opened again
+  // before that is done, the new session holds the page: the old one's end must leave it alone.
+  for (const slow of ["save", "end commit", "failing end commit"] as const) {
+    it(`a page opened again while its ${slow} is still running stays live`, async () => {
+      const socket = new FakeSocket();
+      const order: string[] = [];
+      const events: LiveBridgeEvent[] = [];
+      let done = (): void => undefined;
+      const wait = () => new Promise<void>((resolve) => { done = resolve; });
+      const bridge = createLiveBridge({
+        socket,
+        identity: { account: "a", device: "d", deviceName: "A" },
+        vaultId: "v",
+        frameKey: async () => ({ epoch: 1, key }),
+        outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+        emit: (event) => events.push(event),
+        onPageOpen: () => order.push("hold"),
+        onPageClose: () => order.push("release"),
+        flush: slow === "save" ? wait : async () => undefined,
+        commit: async () => {
+          order.push("commit");
+          if (slow !== "save") await wait();
+          if (slow === "failing end commit") throw new Error("offline");
+          return { seq: 5 };
+        },
+      });
+      await bridge.open({ path: "Note.md", fileId: "f-reopen", readOnly: false });
+      bridge.update("Note.md", b64(new Uint8Array([1])));
+      await until(() => expect(socket.sent).toContain(LIVE_UPDATE));
+      bridge.close("Note.md");
+      if (slow !== "save") await until(() => expect(order).toContain("commit"));
+      await bridge.open({ path: "Note.md", fileId: "f-reopen", readOnly: false });
+      const reopened = order.length;
+      done();
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      // Nothing of the old session's end reaches the page or the rounds.
+      expect(events.filter((event) => event.event === "closed")).toEqual([]);
+      expect(order.slice(reopened)).toEqual([]);
+      expect(socket.sent).not.toContain(LIVE_END);
+      // The page is still live: what is typed now goes to the room.
+      const before = socket.sent.filter((type) => type === LIVE_UPDATE).length;
+      bridge.update("Note.md", b64(new Uint8Array([2])));
+      await until(() => expect(socket.sent.filter((type) => type === LIVE_UPDATE).length).toBe(before + 1));
+    });
+  }
+
   // #8f59xcxa: when this device is done with a session, main learns which other devices took
   // part, by the names their decrypted frames carried, and saves a "Live with" History version.
   const peerUpdate = async (frameKey: CryptoKey, counter: number, name: string, sender = { account: "acct-b", device: "dev-b" }) => {

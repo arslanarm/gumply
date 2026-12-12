@@ -12,6 +12,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 **Fixed**
 - **↑ in the "/" or "[[" menu on a page's first line moves in the menu.** It used to jump to the page's title, leaving the menu open.
+- **Live editing: a page you leave and open again right away stays live.** If it was opened again while it was still saving your last edits for the other devices, finishing that save ended the page's new live session too. Your typing then reached no one, until you opened the page once more.
 - **Sync: a folder replaced while one of its pages is open live stops getting live edits.** Live editing used to check the folder only when the page opened, so other devices' typing could go on reaching the new folder's page with the same name. Now the round that finds the folder replaced also closes live editing. A vault turned on, turned off or changed to read-only while another one was syncing is no longer sometimes undone.
 - **Sync: a large attachment downloads without holding it in memory.** Every download was read whole a second time, so a 90 MB file took about 180 MB of memory for a moment, more for larger files. Now it goes straight to disk as it arrives.
 

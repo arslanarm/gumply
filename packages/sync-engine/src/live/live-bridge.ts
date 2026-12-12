@@ -222,11 +222,14 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
       await entry.session.finish();
     } catch (error) {
       // The session is still live; keep the page excluded and retry on the next idle/close.
-      deps.onPageOpen?.(path);
+      if (sessions.get(path) === entry) deps.onPageOpen?.(path);
       throw error;
     }
-    sessions.delete(path);
-    deps.emit({ kind: "live", path, sessionId: entry.session.sessionId() ?? "", event: "closed" });
+    // Opened again meanwhile: the page is the new session's, and the room goes on in it.
+    if (sessions.get(path) === entry) {
+      sessions.delete(path);
+      deps.emit({ kind: "live", path, sessionId: entry.session.sessionId() ?? "", event: "closed" });
+    }
     concluded(entry);
   };
 
@@ -305,7 +308,9 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
           // The server may refuse the end (another device committed last): the room goes on then.
           if (entry?.session === session) await left(entry);
           // §3.2.3: the end commit must include the live page, so release the exclusion first.
-          deps.onPageClose?.(path);
+          // Unless the page was opened again meanwhile: the new session holds it (and whatever
+          // took this session out of the map released the page then).
+          if (entry?.session === session) deps.onPageClose?.(path);
         },
         ...(deps.commit ? { commit: deps.commit } : {}),
         ...(deps.onBeforeBind ? { onBeforeBind: (serverState: Uint8Array) => deps.onBeforeBind!({ path, fileId, serverState }) } : {}),
@@ -355,13 +360,13 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         // If the end commit fails, fall back to a plain close so the page is not left excluded.
         void ending(path).catch(() => {
           deps.log?.("live_close_end_failed");
-          const failed = sessions.get(path);
-          if (!failed) return;
-          failed.session.stop();
+          // Opened again meanwhile: the new session is not this one to close.
+          if (sessions.get(path) !== entry) return;
+          entry.session.stop();
           sessions.delete(path);
-          deps.emit({ kind: "live", path, sessionId: failed.session.sessionId() ?? "", event: "closed" });
-          release(failed);
-          concluded(failed);
+          deps.emit({ kind: "live", path, sessionId: entry.session.sessionId() ?? "", event: "closed" });
+          release(entry);
+          concluded(entry);
         });
         return;
       }

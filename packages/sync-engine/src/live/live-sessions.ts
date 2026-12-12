@@ -637,6 +637,8 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       clearIdle();
       clearDocTimer();
       await deps.flush?.();
+      // Stopped while saving (the page was opened again): no end commit, the room goes on.
+      if (stopped) return;
       const seq = (await deps.commit?.())?.seq ?? 0;
       this.end(seq);
     },
