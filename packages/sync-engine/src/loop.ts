@@ -888,7 +888,7 @@ export class VaultSync {
     }
     const port = createVaultStoreSyncPort(params.store);
     /** Every conflict copy here or on the server, and the bytes it holds (#md2pi5xe). One deleted here doesn't count. */
-    const knownCopies: Array<{ path: string; hash: string }> = [
+    const knownCopies: ReadonlyArray<{ path: string; hash: string }> = [
       ...scanned,
       ...[...manifest.files.values()].filter((entry) => {
         const row = rowById.get(entry.fileId);
@@ -1275,8 +1275,7 @@ export class VaultSync {
       }
       for (const action of actions) {
         let mergedBytes: Uint8Array | undefined;
-        // #md2pi5xe: a copy of this page that already holds R's bytes, here, on the server, or
-        // written earlier in this round. Not a held page's copy: it is only shown until the page is
+        // #md2pi5xe: a copy of this page that already holds R's bytes, here or on the server. Not a held page's copy: it is only shown until the page is
         // sent, and then removed, as this round's copy is the one for everyone (#v6nns3e8).
         const copyOf = local?.file.path ?? remote?.path;
         const sameCopy = remote && copyOf && (action.action === "merge" || action.action === "conflict-copy")
@@ -1368,7 +1367,6 @@ export class VaultSync {
         if (result.sameCopy) params.log?.(`conflict_copy_skipped:${id}:${result.sameCopy}`);
         if (result.conflictCopy) {
           conflictCopies.push(result.conflictCopy);
-          if (remote) knownCopies.push({ path: result.conflictCopy, hash: remote.hash });
           if (heldBack.ids.has(id) && remote) {
             const older = heldBack.files.filter((file) => file.of === id);
             heldBack.files.push({ path: result.conflictCopy, hash: remote.hash, action: "upload", ask: false, copy: true, of: id });

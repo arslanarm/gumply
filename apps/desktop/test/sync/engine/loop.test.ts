@@ -970,6 +970,22 @@ describe("E7 two-device outcomes", () => {
       expect(await copiesIn(a.root)).toEqual([COPY]);
     });
 
+    it("a read member makes no second copy either", async () => {
+      const a = await device("A", { "Plan.md": "same\n" });
+      const b = await device("B", { "Plan.md": "same\n" }, undefined, { role: "read" });
+      await a.sync.run();
+      await b.sync.run();
+      await writeFile(join(b.root, "Plan.md"), "local edit\n");
+      await b.sync.run();
+      await writeFile(join(a.root, "Plan.md"), "from A\n");
+      await writeFile(join(a.root, COPY), "from A\n");
+      await a.sync.run();
+      expect((await b.sync.run()).conflictCopies).toEqual([]);
+      await b.sync.run();
+      expect(await copiesIn(b.root)).toEqual([COPY]);
+      expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("local edit\n");
+    });
+
     it("a copy with other bytes is kept beside it, as before", async () => {
       const a = await device("A", { "Plan.md": "same\n" });
       const b = await device("B", { "Plan.md": "same\n" });
