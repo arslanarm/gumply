@@ -31,7 +31,7 @@ import { verifyCommit, verifyHead, verifySnapshot } from "./log.js";
 import { BaseCache, emptyIndex, loadIndex, removeRow, saveIndex, setDeferred, setHead, upsertRow, type DeferredChange, type IndexRow, type LocalIndexData } from "./local-index.js";
 import { uploadRound, maybeWriteSnapshot, STREAM_BLOB_BYTES } from "./outgoing.js";
 import { resolveNameClashes } from "./names.js";
-import { conflictCopyName } from "./conflict-copy.js";
+import { conflictCopyName, gumplyConflictCopyOf } from "./conflict-copy.js";
 import { assertFolder, ensureFolderId, indexFitsFolder } from "./folder-id.js";
 import { answerHeld, holdBack, ownHeldFiles, type HeldAction, type HeldFile, type HoldCandidate } from "./held-back.js";
 import { clearOutbox } from "./outbox.js";
@@ -325,6 +325,51 @@ export async function readScannedBytes(
   }
   file.bytes = bytes;
   return bytes;
+}
+
+/**
+ * #md2pi5xe: two devices kept the same bytes in a copy of the same page at about the same time. The
+ * one that sends second finds the other's copy on the server while its own was never sent: it
+ * doesn't send it, and takes the server's, which holds the same bytes. Returns the scan without it.
+ */
+async function dropSentCopies(params: LoopParams, files: ScannedFile[], rows: readonly IndexRow[], manifest: Manifest): Promise<ScannedFile[]> {
+  const remoteCopies = [...manifest.files.values()].filter((entry) => copiedPage(entry.path) !== null);
+  if (remoteCopies.length === 0) return files;
+  const paths = new Set(files.map((file) => file.path));
+  const synced = new Set(rows.flatMap((row) => [row.localPath, row.path]));
+  const rowById = new Map(rows.map((row) => [row.fileId, row]));
+  /** A server copy that stays: not deleted here, so it comes down or is here already. */
+  const stays = (entry: ManifestEntry): boolean => {
+    const row = rowById.get(entry.fileId);
+    return !row || paths.has(row.localPath) || paths.has(row.path);
+  };
+  const kept: ScannedFile[] = [];
+  for (const file of files) {
+    const page = synced.has(file.path) ? null : copiedPage(file.path);
+    const same = page === null ? undefined : remoteCopies.find((entry) => entry.path !== file.path && entry.hash === file.hash && stays(entry) && copiedPage(entry.path) === page);
+    if (!same) {
+      kept.push(file);
+      continue;
+    }
+    // Only if it still holds those bytes: one edited since the scan is a copy of its own, and goes
+    // up. Into Trash, so it can be got back like any other removal.
+    const now = await readFile(join(params.root, file.path)).catch(() => null);
+    if (!now || sha(now) !== same.hash) {
+      kept.push(file);
+      continue;
+    }
+    const to = `.trash/${bytesToHex(randomBytes(16))}/${file.path}`;
+    await params.store.syncTrash({ from: file.path, to, fileId: newFileId(), client: params.author.deviceName, source: "sync" });
+    params.log?.(`conflict_copy_dropped:${file.path}:${same.path}:${to}`);
+  }
+  return kept;
+}
+
+/** The page a conflict copy at `path` was made of (its folder and file name), or null for any other file. */
+function copiedPage(path: string): string | null {
+  const slash = path.lastIndexOf("/");
+  const copy = gumplyConflictCopyOf(path.slice(slash + 1));
+  return copy ? `${path.slice(0, slash + 1)}${copy.originalName}`.normalize("NFC") : null;
 }
 
 async function bytesOf(params: LoopParams, file: ScannedFile): Promise<Uint8Array | null> {
@@ -750,7 +795,7 @@ export class VaultSync {
       }
     }
     const scan = await scanVault(params.root, cache, Date.now(), params.readFile);
-    const scanned = scan.files;
+    const scanned = await dropSentCopies(params, scan.files, index.rows, manifest);
     if (adopts) {
       if (!indexFitsFolder(index.rows, scanned)) await assertFolder(params.root, null);
       // A folder we can't write to syncs as before and takes its id another time.
@@ -850,6 +895,14 @@ export class VaultSync {
       accountById.set(change.fileId, commit.author.account);
     }
     const port = createVaultStoreSyncPort(params.store);
+    /** Every conflict copy here or on the server, and the bytes it holds (#md2pi5xe). One deleted here doesn't count. */
+    const knownCopies: ReadonlyArray<{ path: string; hash: string }> = [
+      ...scanned,
+      ...[...manifest.files.values()].filter((entry) => {
+        const row = rowById.get(entry.fileId);
+        return !row || scannedByPath.has(row.localPath) || scannedByPath.has(row.path);
+      }),
+    ].filter((file) => copiedPage(file.path) !== null).map((file) => ({ path: file.path, hash: file.hash }));
     const freeCopyPath = async (path: string): Promise<string> => {
       const taken: string[] = [];
       let copyPath = conflictCopyName(path, params.author.deviceName, now(), taken);
@@ -1230,6 +1283,14 @@ export class VaultSync {
       }
       for (const action of actions) {
         let mergedBytes: Uint8Array | undefined;
+        // #md2pi5xe: a copy of this page that already holds R's bytes, here or on the server. Not a held page's copy: it is only shown until the page is
+        // sent, and then removed, as this round's copy is the one for everyone (#v6nns3e8).
+        const copyOf = local?.file.path ?? remote?.path;
+        const sameCopy = remote && copyOf && (action.action === "merge" || action.action === "conflict-copy")
+          ? knownCopies.find((copy) =>
+              copy.hash === remote.hash && copy.path !== copyOf && copiedPage(copy.path) === copyOf.normalize("NFC") &&
+              !heldBack.files.some((held) => held.copy && held.path === copy.path))?.path
+          : undefined;
         // A large attachment is never merged (both versions are kept), so any
         // action that consumes the remote bytes streams them to the temp file.
         const streamThis =
@@ -1290,6 +1351,7 @@ export class VaultSync {
             localBytes: !streamThis && ["merge", "conflict-copy", "remote-wins-keep-local"].includes(action.action) ? await bytesNow() : undefined,
             remoteDeviceName: formatDevice(accountById.get(id) ?? params.author.account, deviceById.get(id) ?? "remote"),
             now: now(),
+            ...(sameCopy ? { sameCopy } : {}),
           });
         } catch (error) {
           if (remoteFilePath) await rm(remoteFilePath, { force: true }).catch(() => undefined);
@@ -1310,6 +1372,7 @@ export class VaultSync {
             }
           }
         }
+        if (result.sameCopy) params.log?.(`conflict_copy_skipped:${id}:${result.sameCopy}`);
         if (result.conflictCopy) {
           conflictCopies.push(result.conflictCopy);
           if (heldBack.ids.has(id) && remote) {

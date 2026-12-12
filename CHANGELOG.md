@@ -20,6 +20,7 @@ The tenth test version of Gumply 1.1.
 **Fixed**
 - **Live editing: a page opened with no connection can be edited at once.** It used to stay read-only, even after the connection came back. Now it's a normal page that saves and syncs as usual, and goes live the next time you open it.
 - **Live editing: what you type right after opening a live page is kept.** Keys pressed while the page was joining the other devices went nowhere. Now the page can be typed in at once, and what you type is added to the shared page when it arrives. If it can't be added, the page stays a normal page with your text.
+- **Sync no longer makes a second conflict copy with the same text.** When two devices kept the same change in a conflict copy of a page at about the same time (for example, both left a live page right after one joined it), you got two identical copies. Now a copy whose text another copy of that page already holds isn't made, and the two devices keep one.
 
 **Updating**
 - Test versions are offered only to test-version installs. Your notes and settings don't change.

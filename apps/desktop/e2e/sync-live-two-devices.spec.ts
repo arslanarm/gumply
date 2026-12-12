@@ -750,7 +750,8 @@ test("#4mftbax5: a change a first-time joiner synced before that can't be merged
   }
 
   // The end of the session meets the version A synced before: the page's text wins. If B leaves
-  // before A's text is synced, B's round keeps that version again (a known limit, #md2pi5xe).
+  // before A's text is synced, B's round meets that version again, and finds A's copy of it: still
+  // one copy (#md2pi5xe).
   await openPage(b.window, "Joins 1");
   await openPage(a.window, "Joins 1");
   for (const { userData, vault } of [a, b]) {
@@ -761,8 +762,7 @@ test("#4mftbax5: a change a first-time joiner synced before that can't be merged
   expect(hashOf(join(b.vault, "Joins 0.md"))).toBe(hashOf(file));
   await expect.poll(() => conflictCopies(a.vault).join() === conflictCopies(b.vault).join(), { timeout: 60_000 }).toBe(true);
   const kept = conflictCopies(a.vault);
-  expect(kept.length === 1 || kept.length === 2, kept.join()).toBe(true);
-  expect(kept).toContain(copies[0]);
+  expect(kept).toEqual(copies);
   for (const { vault } of [a, b]) for (const name of kept) expect(readFileSync(join(vault, name), "utf8")).toBe(outside);
 });
 
