@@ -456,13 +456,15 @@ test.describe("#rhvuk939: live editing in the browser", () => {
       await expect(a.page.getByTestId("live-offline")).toBeVisible({ timeout: 10_000 });
       peer.type("desktop-while-offline");
       await typeAtEnd(a.page, " browser-while-offline");
-      await a.page.waitForTimeout(3_000);
+      // Long enough for the reconnect's backoff to grow (tries at about 1, 3, 7, 15, 31, 63 s): back
+      // online at about 45 s, only the page's `online` brings it back within the checks below.
+      await a.page.waitForTimeout(45_000);
       expect(peer.text()).not.toContain("browser-while-offline");
 
       // It comes back: live again within seconds, and what both typed is on both.
       await context.setOffline(false);
       const back = Date.now();
-      await expect(a.page.getByTestId("live-offline")).toBeHidden({ timeout: 15_000 });
+      await expect(a.page.getByTestId("live-offline")).toBeHidden({ timeout: 6_000 });
       await expect(body).toContainText("desktop-while-offline", { timeout: 15_000 });
       await expect.poll(() => peer.text(), { timeout: 15_000 }).toContain("browser-while-offline");
       peer.type("desktop-after");
