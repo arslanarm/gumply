@@ -61,6 +61,8 @@ export interface SyncSetupOptions {
   log?: (code: string) => void;
   /** Test seam; production builds the real client from the auth deps. */
   clientFactory?: (deps: SyncApiDeps) => SyncApiClient;
+  /** #pqr5yrq9: the HTTP the sync uses (requests that can be given up when the network is gone). */
+  fetch?: typeof fetch;
 }
 
 interface PendingRecovery {
@@ -130,6 +132,7 @@ export class SyncSetup {
       baseUrl: options.baseUrl,
       getAccessToken: () => options.auth.getAccessToken(),
       getDeviceSession: (force) => this.getDeviceSession(force),
+      ...(options.fetch ? { fetch: options.fetch } : {}),
     });
   }
 
@@ -616,11 +619,12 @@ export class SyncSetup {
   }
 
   /** C5: transport details for the relay event subscription. */
-  linkConnection(): { baseUrl: () => string; getAccessToken: () => Promise<string | null>; getDeviceSession: (force?: boolean) => Promise<string> } {
+  linkConnection(): { baseUrl: () => string; getAccessToken: () => Promise<string | null>; getDeviceSession: (force?: boolean) => Promise<string>; fetch?: typeof fetch } {
     return {
       baseUrl: () => this.options.baseUrl(),
       getAccessToken: () => this.options.auth.getAccessToken(),
       getDeviceSession: (force = false) => this.getDeviceSession(force),
+      ...(this.options.fetch ? { fetch: this.options.fetch } : {}),
     };
   }
 

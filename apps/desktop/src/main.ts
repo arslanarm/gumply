@@ -17,7 +17,7 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { randomBytes, X509Certificate } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { app, BrowserWindow, dialog, Menu, nativeTheme, net, safeStorage, screen, session, shell, webFrameMain, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, dialog, Menu, nativeTheme, net, powerMonitor, safeStorage, screen, session, shell, webFrameMain, type MenuItemConstructorOptions } from "electron";
 import { startGumplyServer, type RunningServer } from "../../server/src/start.js";
 import { instanceIdIn } from "../../server/src/instance-id.js";
 import { logUnhandledRejections } from "../../server/src/last-resort.js";
@@ -50,6 +50,7 @@ import { VaultSwitcher } from "./vault-switch.js";
 import { SafeStorageTokenStore } from "./sync-token-store.js";
 import { SyncKeysStore } from "./sync/keys-store.js";
 import { SyncSetup } from "./sync/setup.js";
+import { createNetworkFetch } from "./sync/network-fetch.js";
 import { createEngineHost, type SyncEngineHost } from "./sync/engine-host.js";
 import { closeAfterSettle } from "./sync/quit.js";
 import { createC3Handlers } from "./sync/bridge-handlers.js";
@@ -271,6 +272,9 @@ let restartAfterQuit = false;
  * (titles, ids, URLs, error messages) never does. The vault, app-data and home
  * paths are redacted as a second line of defence.
  */
+/** #pqr5yrq9: every sync HTTP request, so the ones sent into a lost network can be given up. */
+const syncNetwork = createNetworkFetch();
+
 function logLine(message: string): void {
   logFile?.write(redactForLog(message, { vault: vaultPath, userData: appUserData, home: homedir() }));
 }
@@ -953,6 +957,7 @@ function setUpSyncAuth(): void {
       keys,
       deviceName,
       baseUrl: () => apiUrl,
+      fetch: syncNetwork.fetch,
       log: (code) => logLine(`sync-setup: ${code}`),
     });
   } else {
@@ -1093,12 +1098,19 @@ async function runSyncHostForOpenVault(): Promise<void> {
     getAccessToken: () => setup.linkConnection().getAccessToken(),
     getDeviceSession: () => setup.linkConnection().getDeviceSession(),
     log: (code) => logLine(code),
+    // #pqr5yrq9: requests sent into a network that was gone are given up, so the next round can go.
+    onNetworkLost: () => {
+      const given = syncNetwork.abortWaiting();
+      if (given > 0) logLine(`sync_http_given_up:${given}`);
+    },
   });
   if (process.env.GUMPLY_SYNC_DEV === "1") {
     // E2E/dev seam: simulate the network dropping so an edit stays outbox/`.ydoc`-only.
     (globalThis as Record<string, unknown>).__gumplyDropLiveSocket = () => syncTriggers?.socket.drop();
     // #4qkzg8zp: no connection for as long as a test needs (a drop reconnects within a second).
     (globalThis as Record<string, unknown>).__gumplyHoldLiveSocket = (on: boolean) => syncTriggers?.socket.holdDown?.(on);
+    // #pqr5yrq9: what powerMonitor's resume does, for a test that can't sleep the machine.
+    (globalThis as Record<string, unknown>).__gumplyWakeLiveSocket = () => syncTriggers?.socket.wake();
   }
   await startLiveBridgeFor(binding, setup, host, store);
 }
@@ -2404,6 +2416,14 @@ if (mcpMode) {
 
   app.whenReady().then(async () => {
     launchPhase("app-ready");
+    // #pqr5yrq9: after sleep the live socket may be half-open (its far side gone): ask it at once
+    // instead of waiting for the next heartbeat, and reconnect now if it's down.
+    const woke = (event: string) => () => {
+      logLine(`sync_triggers_power_${event}`);
+      syncTriggers?.socket.wake();
+    };
+    powerMonitor.on("resume", woke("resume"));
+    powerMonitor.on("unlock-screen", woke("unlock"));
     // spec/web-embeds §2.4.4: the app's main frame keeps clipboard writes
     // (Copy buttons) and may read the clipboard for the editor's context-menu
     // Paste (#vwvxk35x); an embed frame gets only fullscreen, and only when its
