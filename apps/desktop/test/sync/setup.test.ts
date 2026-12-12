@@ -819,6 +819,58 @@ describe("#4zy8whbt: adding this device with the recovery key", () => {
     }
   });
 
+  it("#k4vix5fn: a confirmed new key is forgotten, so a second confirm puts nothing", { timeout: 30_000 }, async () => {
+    const h = await harness();
+    try {
+      await firstDevice(h);
+      const fresh = await h.setup.newRecovery();
+      const typed = fresh.confirmIndices.map((index) => fresh.words[index - 1]!);
+      await expect(h.setup.confirmNewRecovery(typed)).resolves.toMatchObject({ phase: "ready" });
+      await expect(h.setup.confirmNewRecovery(typed)).rejects.toMatchObject({ code: "recovery_not_pending" });
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("#k4vix5fn: new words made for one account are never put for another", { timeout: 30_000 }, async () => {
+    const h = await harness();
+    try {
+      await firstDevice(h);
+      // The server answers for another account between showing the words and the check.
+      let meAs: string | null = null;
+      const puts: string[] = [];
+      const setup = new SyncSetup({
+        auth: { signIn: async () => ({ signedIn: true, accountId: h.accountId }), signOut: async () => undefined, status: async () => ({ signedIn: true, accountId: h.accountId }), getAccessToken: async () => h.token, retry: () => undefined },
+        keys: h.store,
+        deviceName: "Test laptop",
+        baseUrl: () => h.baseUrl,
+        clientFactory: (deps) => {
+          const real = new SyncApiClient(deps);
+          return new Proxy(real, {
+            get(target, prop, receiver) {
+              if (prop === "me" && meAs) return async () => ({ accountId: meAs });
+              if (prop === "putRecovery") return async (wrapped: string) => { puts.push(wrapped); return target.putRecovery(wrapped); };
+              const value = Reflect.get(target, prop, receiver);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          });
+        },
+      });
+      const before = Buffer.from(h.server.accountKeys(h.accountId).find((row) => row.kind === "recovery")!.wrappedKey!).toString("base64");
+      const fresh = await setup.newRecovery();
+      const typed = fresh.confirmIndices.map((index) => fresh.words[index - 1]!);
+      meAs = "00000000-0000-4000-8000-0000000000bb";
+      await expect(setup.confirmNewRecovery(typed)).rejects.toMatchObject({ code: "recovery_not_pending" });
+      // Back on the first account, the words are gone too: nothing was or will be put.
+      meAs = null;
+      await expect(setup.confirmNewRecovery(typed)).rejects.toMatchObject({ code: "recovery_not_pending" });
+      expect(puts).toEqual([]);
+      expect(Buffer.from(h.server.accountKeys(h.accountId).find((row) => row.kind === "recovery")!.wrappedKey!).toString("base64")).toBe(before);
+    } finally {
+      await h.close();
+    }
+  });
+
   it("a new recovery key needs this device to hold the account key, and sign-out forgets the shown words", { timeout: 30_000 }, async () => {
     const h = await harness();
     try {
