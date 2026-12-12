@@ -7,6 +7,10 @@ What changed in each Gumply release, newest first. Installers and full release n
 **Improved**
 - **The graph settles about twice as fast on big vaults.** Arranging the global graph of a 10,000-page vault now takes about half as long, with the same picture: the layout itself is about 4× faster, and the rest of the wait is loading and drawing the graph.
 
+**Fixed**
+- **Live editing: holding a key in Firefox no longer reaches the other device one character at a time.** Each key waited for the previous one to be saved to disk before it was sent, and in Firefox each save takes a few hundred milliseconds. Keys are now sent at once and saved afterwards, several at a time. Live editing also no longer keeps every edit ever typed on disk: what was sent is cleared once the page is saved. Both ends now log how long edits wait (in the browser console as `[gumply live]`).
+- **Live editing: a key typed while a page reconnects reaches the other device.** A key typed in the moment a page was getting back into its live session could go out ahead of the edits it was resending, and the other device then dropped those edits; what you typed next could then stop showing up there. Edits typed while the connection is down are now also always resent, however slow the disk is.
+
 ## 1.1.0-rc.12: live editing in the browser and fixes for sleep, offline and Windows (2026-12-12)
 
 The twelfth test version of Gumply 1.1.

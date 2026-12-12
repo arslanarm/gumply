@@ -6,8 +6,8 @@ import * as Y from "yjs";
 import { deriveFrameKey, encodeLivePayload, encryptLiveFrame, generateVaultKeyBytes, LIVE_KIND_Y_UPDATE } from "@gumply/sync-crypto";
 import { startTestSyncServer, type TestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
 import { startDeviceSocket, type DeviceSocket } from "../../src/sync/device-socket.js";
-import { createLiveOutbox } from "@gumply/sync-engine/live/live-outbox";
-import { startLiveSession, type LiveJoinCompare, type LivePage, type LiveSession } from "@gumply/sync-engine/live/live-sessions";
+import { createLiveOutbox, type LiveOutbox } from "@gumply/sync-engine/live/live-outbox";
+import { inOutboxTurn, startLiveSession, type LiveJoinCompare, type LivePage, type LiveSession } from "@gumply/sync-engine/live/live-sessions";
 import { decodeLiveMessage, encodeLiveMessage, LIVE_JOIN, LIVE_JOINED, LIVE_UPDATE, LIVE_UPDATE_OUT } from "@gumply/sync-engine/live/live-wire";
 
 const accountId = "00000000-0000-4000-8000-000000000001";
@@ -195,6 +195,12 @@ async function peer(
     awayGraceMs?: number;
     presentMs?: number;
     quietCapMs?: number;
+    outboxCompactAt?: number;
+    /** Wraps the page's outbox (to slow or count its writes). */
+    outboxWrap?: (inner: LiveOutbox) => LiveOutbox;
+    /** Makes each frame's sealing take this long (a slow send step). */
+    frameKeyDelayMs?: number;
+    log?: (code: string) => void;
     readOnly?: boolean;
     seedAllowed?: boolean;
     onIdleEnd?: () => void;
@@ -223,8 +229,11 @@ async function peer(
     vaultId,
     fileId,
     page,
-    outbox: outbox(name, fileId),
-    frameKey: async () => ({ epoch: 1, key: frameKey }),
+    outbox: options.outboxWrap ? options.outboxWrap(outbox(name, fileId)) : outbox(name, fileId),
+    frameKey: async () => {
+      if (options.frameKeyDelayMs) await new Promise((resolve) => setTimeout(resolve, options.frameKeyDelayMs));
+      return { epoch: 1, key: frameKey };
+    },
     onPeer: options.onPeer,
     onBeforeBind: options.onBeforeBind,
     onDiverged: options.onDiverged,
@@ -233,6 +242,8 @@ async function peer(
     ...(options.awayGraceMs !== undefined ? { awayGraceMs: options.awayGraceMs } : {}),
     ...(options.presentMs !== undefined ? { presentMs: options.presentMs } : {}),
     ...(options.quietCapMs !== undefined ? { quietCapMs: options.quietCapMs } : {}),
+    ...(options.outboxCompactAt !== undefined ? { outboxCompactAt: options.outboxCompactAt } : {}),
+    ...(options.log ? { log: options.log } : {}),
     ...(options.readOnly ? { readOnly: true } : {}),
     ...(options.seedAllowed === false ? { seedAllowed: false } : {}),
     ...(options.onIdleEnd ? { onIdleEnd: options.onIdleEnd } : {}),
@@ -876,6 +887,490 @@ describe("LiveSessions relay (L-W1)", () => {
     b.socket.stop();
   }, 20000);
 
+  // #ew4nn2je: in Firefox an outbox write takes hundreds of ms; keys must not wait for it.
+  it("keys go out without waiting for the outbox, and the frames sent during one write are saved in the next", async () => {
+    const writes: number[] = [];
+    // While closed, every outbox write waits: what reaches B meanwhile was sent before being saved.
+    let open: () => void = () => undefined;
+    let gate: Promise<void> | null = null;
+    const gated = (inner: LiveOutbox): LiveOutbox => ({
+      ...inner,
+      async appendAll(frames) {
+        writes.push(frames.length);
+        if (gate) await gate;
+        return inner.appendAll(frames);
+      },
+    });
+    const failures: string[] = [];
+    const a = await peer(aDevice, "A", "Hold", "page-hold", { outboxWrap: gated, log: (code) => { if (code.includes("failed")) failures.push(code); } });
+    await a.session.start();
+    await roomHas("page-hold", "Hold");
+    const b = await peer(bDevice, "B", "Hold", "page-hold");
+    await b.session.start();
+    // The seed's frame is saved first.
+    await expect.poll(() => outboxEntries("A", "page-hold"), { timeout: 5_000 }).toBeGreaterThan(0);
+    const before = writes.length;
+    const saved = await outboxEntries("A", "page-hold");
+    gate = new Promise<void>((resolve) => { open = resolve; });
+    // Ten keys 20 ms apart: each is a frame of its own (the send step is quick here).
+    let typed = "";
+    for (let i = 0; i < 10; i += 1) {
+      a.page.text.insert(a.page.text.length, String(i));
+      typed += String(i);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    // All of them reach B with no write done.
+    await waitFor(() => b.page.value() === `Hold${typed}`, 10_000);
+    expect(await outboxEntries("A", "page-hold")).toBe(saved);
+    // Then all ten are saved, in two writes: the first frame's, then the rest together.
+    open();
+    await expect.poll(() => outboxEntries("A", "page-hold"), { timeout: 5_000 }).toBe(saved + 10);
+    expect(writes.slice(before)).toEqual([1, 9]);
+    expect(failures).toEqual([]);
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 30000);
+
+  // #ew4nn2je: what is typed while a frame is being sealed leaves as one frame.
+  it("keys typed while a send is in flight go out together, and the other device gets them all", async () => {
+    let frames = 0;
+    const counting = (inner: LiveOutbox): LiveOutbox => ({
+      ...inner,
+      async appendAll(sent) {
+        frames += sent.length;
+        return inner.appendAll(sent);
+      },
+    });
+    const failures: string[] = [];
+    const a = await peer(aDevice, "A", "Burst", "page-burst", { outboxWrap: counting, frameKeyDelayMs: 100, log: (code) => { if (code.includes("failed")) failures.push(code); } });
+    await a.session.start();
+    await roomHas("page-burst", "Burst");
+    const b = await peer(bDevice, "B", "Burst", "page-burst");
+    await b.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const before = frames;
+    // One key; once its frame is being sealed (100 ms), 29 more.
+    a.page.text.insert(a.page.text.length, "0");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    let typed = "0";
+    for (let i = 1; i < 30; i += 1) {
+      a.page.text.insert(a.page.text.length, String(i % 10));
+      typed += String(i % 10);
+    }
+    await waitFor(() => b.page.value() === `Burst${typed}`, 10_000);
+    // Room for any later step to seal and save (each seal takes 100 ms).
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    // Two frames: the first key's, then the 29 together.
+    expect(frames - before).toBe(2);
+    // And no step failed on finding its keys already sent.
+    expect(failures).toEqual([]);
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
+
+  it("the sender logs how long its keys waited to be sent, and the receiver how long frames waited to be applied", async () => {
+    const logsA: string[] = [];
+    const logsB: string[] = [];
+    const a = await peer(aDevice, "A", "Lag", "page-lag", { frameKeyDelayMs: 150, log: (code) => logsA.push(code) });
+    await a.session.start();
+    await roomHas("page-lag", "Lag");
+    const b = await peer(bDevice, "B", "Lag", "page-lag", { log: (code) => logsB.push(code) });
+    await b.session.start();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    // One key, then nine more 10 ms apart while its 150 ms send step runs: those go out together after it.
+    a.page.text.insert(a.page.text.length, "x");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    for (let i = 0; i < 9; i += 1) {
+      a.page.text.insert(a.page.text.length, "x");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await waitFor(() => b.page.value() === "Lag" + "x".repeat(10), 10_000);
+    // Stopping logs the window so far (a running session logs every 10 s).
+    a.session.stop();
+    b.session.stop();
+    const parse = (logs: string[], prefix: string) =>
+      logs.filter((code) => code.startsWith(prefix)).map((code) => code.slice(prefix.length).split(":").map(Number));
+    const sent = parse(logsA, "live_send_lag_ms:");
+    expect(sent).toHaveLength(1);
+    const [p50, max, count] = sent[0]!;
+    // The second key waited from when it was typed (~30 ms in) through the first step (to ~150 ms)
+    // and its own (150 ms): ~270 ms. Timed from the batch's last key or the step's start it'd be ~150.
+    expect(max).toBeGreaterThanOrEqual(230);
+    expect(p50).toBeLessThanOrEqual(max!);
+    expect(count).toBeGreaterThanOrEqual(2);
+    const received = parse(logsB, "live_recv_lag_ms:");
+    expect(received).toHaveLength(1);
+    expect(received[0]![2]).toBeGreaterThanOrEqual(1);
+    // B typed nothing and A received nothing: neither logs the other side's figure.
+    expect(parse(logsB, "live_send_lag_ms:")).toEqual([]);
+    expect(parse(logsA, "live_recv_lag_ms:")).toEqual([]);
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
+
+  it("a long session's outbox is merged into one entry past the limit, and a rejoin still delivers it", async () => {
+    const compactions: string[] = [];
+    const a = await peer(aDevice, "A", "Long", "page-long", { outboxCompactAt: 4, retryMs: 60_000, log: (code) => { if (code.startsWith("live_outbox_compacted")) compactions.push(code); } });
+    await a.session.start();
+    await roomHas("page-long", "Long");
+    const b = await peer(bDevice, "B", "Long", "page-long");
+    await b.session.start();
+    for (let i = 0; i < 12; i += 1) {
+      a.page.text.insert(a.page.text.length, `-${i}`);
+      await waitFor(() => b.page.value().endsWith(`-${i}`));
+    }
+    await expect.poll(() => outboxEntries("A", "page-long"), { timeout: 3_000 }).toBeLessThanOrEqual(5);
+    // What the merged entry holds is all of A's typing.
+    const { entries } = await outbox("A", "page-long").load();
+    const merged = new Y.Doc();
+    Y.applyUpdate(merged, Y.mergeUpdates(entries.map((entry) => entry.update)));
+    for (let i = 0; i < 12; i += 1) expect(merged.getText("t").toString()).toContain(`-${i}`);
+    // Merged once past the limit, not again on every send after it.
+    expect(compactions.length).toBeLessThanOrEqual(3);
+
+    // A is cut off and types on, past the limit again: the merge then holds frames the server
+    // never got. Back in the room, B gets every one of them.
+    a.socket.holdDown?.(true);
+    a.socket.drop();
+    const merges = compactions.length;
+    for (let i = 0; i < 8; i += 1) {
+      a.page.text.insert(a.page.text.length, ` off${i}`);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    await waitFor(() => compactions.length > merges);
+    a.socket.holdDown?.(false);
+    await waitFor(() => b.page.value().endsWith(" off7"), 10_000);
+    expect(b.page.value()).toBe(a.page.value());
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
+
+  it("an end with nothing committed keeps the outbox", async () => {
+    const a = await peer(aDevice, "A", "Keep", "page-keep", { flush: async () => undefined });
+    await a.session.start();
+    await roomHas("page-keep", "Keep");
+    // The room's first text (A's seed) is saved first; then the key typed.
+    await expect.poll(() => outboxEntries("A", "page-keep"), { timeout: 3_000 }).toBe(1);
+    a.page.text.insert(a.page.text.length, " typed");
+    await expect.poll(() => outboxEntries("A", "page-keep"), { timeout: 3_000 }).toBe(2);
+    await a.session.finish();
+    expect(await outboxEntries("A", "page-keep")).toBe(2);
+    a.session.stop();
+    a.socket.stop();
+  }, 20000);
+
+  it("a join drops another session's entries, and the end commit drops the session's own; a failed end keeps them", async () => {
+    // An entry left from an earlier room on this page.
+    const old = await encryptLiveFrame({
+      frameKey,
+      epoch: 1,
+      sender: { account: accountId, device: aDevice.deviceId },
+      counter: 0,
+      vaultId,
+      fileId: "page-drop",
+      sessionId: "an-old-room",
+      kind: LIVE_KIND_Y_UPDATE,
+      // Text the server never got (an empty update would count as stored anyway).
+      payload: encodeLivePayload("A", (() => { const doc = new Y.Doc(); doc.getText("t").insert(0, "old room text"); return Y.encodeStateAsUpdate(doc); })()),
+    });
+    await outbox("A", "page-drop").append(old, "an-old-room");
+    let commits = 0;
+    let failCommit = true;
+    const a = await peer(aDevice, "A", "Drop", "page-drop", {
+      flush: async () => undefined,
+      commit: async () => {
+        commits += 1;
+        if (failCommit) throw new Error("offline");
+        return { seq: 1 };
+      },
+    });
+    await a.session.start();
+    await roomHas("page-drop", "Drop");
+    const sessions = async () => (await outbox("A", "page-drop").load()).entries.map((entry) => entry.sessionId);
+    expect(await sessions()).not.toContain("an-old-room");
+
+    // The room's first text (A's seed) is saved first; then the key typed.
+    await expect.poll(sessions, { timeout: 3_000 }).toHaveLength(1);
+    a.page.text.insert(a.page.text.length, " typed");
+    await expect.poll(sessions, { timeout: 3_000 }).toHaveLength(2);
+    // The end commit fails: what was typed stays in the outbox.
+    await expect(a.session.finish()).rejects.toThrow("offline");
+    expect(commits).toBe(1);
+    expect(await sessions()).toHaveLength(2);
+    // It is stored: the entries go.
+    failCommit = false;
+    await a.session.finish();
+    expect(await sessions()).toEqual([]);
+
+    a.session.stop();
+    a.socket.stop();
+  }, 20000);
+
+  it("the end commit waits for pending saves: a save landing after the removal can't bring the session's entries back", async () => {
+    let open: () => void = () => undefined;
+    let gate: Promise<void> | null = null;
+    let writes = 0;
+    const gated = (inner: LiveOutbox): LiveOutbox => ({
+      ...inner,
+      async appendAll(frames) {
+        writes += 1;
+        if (gate) await gate;
+        return inner.appendAll(frames);
+      },
+    });
+    const a = await peer(aDevice, "A", "Wait", "page-wait", { outboxWrap: gated, flush: async () => undefined, commit: async () => ({ seq: 1 }) });
+    await a.session.start();
+    await roomHas("page-wait", "Wait");
+    await expect.poll(() => outboxEntries("A", "page-wait"), { timeout: 3_000 }).toBeGreaterThan(0);
+    gate = new Promise<void>((resolve) => { open = resolve; });
+    const before = writes;
+    a.page.text.insert(a.page.text.length, " typed");
+    // Its frame is sent, and its save is held when the page ends.
+    await waitFor(() => writes > before, 3_000);
+    setTimeout(() => open(), 200);
+    await a.session.finish();
+    // Past the held save: had the removal not waited for it, it would have brought an entry back.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(await outboxEntries("A", "page-wait")).toBe(0);
+    a.session.stop();
+    a.socket.stop();
+  }, 20000);
+
+  it("the end commit also waits for a frame still being sealed, which is saved only after it's sent", async () => {
+    const a = await peer(aDevice, "A", "Seal", "page-seal", { frameKeyDelayMs: 300, flush: async () => undefined, commit: async () => ({ seq: 1 }) });
+    await a.session.start();
+    await roomHas("page-seal", "Seal");
+    await expect.poll(() => outboxEntries("A", "page-seal"), { timeout: 3_000 }).toBeGreaterThan(0);
+    a.page.text.insert(a.page.text.length, " typed");
+    // The page ends while the key's frame is being sealed (300 ms).
+    await a.session.finish();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(await outboxEntries("A", "page-seal")).toBe(0);
+    a.session.stop();
+    a.socket.stop();
+  }, 20000);
+
+  it("a save that fails after its frame was sent is logged by the error's name, later saves go on, and it isn't saved again", async () => {
+    const writes: number[] = [];
+    let failNext = false;
+    const failing = (inner: LiveOutbox): LiveOutbox => ({
+      ...inner,
+      async appendAll(frames) {
+        writes.push(frames.length);
+        if (failNext) {
+          failNext = false;
+          throw Object.assign(new Error("cannot write /private/place/page.outbox"), { name: "QuotaExceededError" });
+        }
+        return inner.appendAll(frames);
+      },
+    });
+    const logs: string[] = [];
+    const a = await peer(aDevice, "A", "Fail", "page-fail", { outboxWrap: failing, log: (code) => logs.push(code) });
+    await a.session.start();
+    await roomHas("page-fail", "Fail");
+    const b = await peer(bDevice, "B", "Fail", "page-fail");
+    await b.session.start();
+    await expect.poll(() => outboxEntries("A", "page-fail"), { timeout: 3_000 }).toBeGreaterThan(0);
+    const saved = await outboxEntries("A", "page-fail");
+    const before = writes.length;
+    failNext = true;
+    a.page.text.insert(a.page.text.length, "x");
+    // Sent before the save was tried: B has it, and the failure is logged as a code and a name.
+    await waitFor(() => b.page.value() === "Failx", 5_000);
+    await waitFor(() => logs.includes("live_outbox_write_failed:QuotaExceededError"), 3_000);
+    // Never the message: it can hold a path.
+    expect(logs.join("\n")).not.toContain("private");
+    a.page.text.insert(a.page.text.length, "y");
+    await waitFor(() => b.page.value() === "Failxy", 5_000);
+    // The next save holds only the next frame: the failed one isn't saved again.
+    await expect.poll(() => outboxEntries("A", "page-fail"), { timeout: 3_000 }).toBe(saved + 1);
+    expect(writes.slice(before)).toEqual([1, 1]);
+    expect(logs.filter((code) => code.startsWith("live_outbox_write_failed"))).toHaveLength(1);
+    expect(logs.filter((code) => code.startsWith("live_send_failed"))).toEqual([]);
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
+
+  // #ew4nn2je review Must: with send-first, a key typed while the socket is down is saved after the
+  // fact. A rejoin that read the outbox before that save had landed never resent it, and every
+  // later key built on it stayed pending on the other device.
+  it("a key typed while the socket is down reaches the other device although its save is slow (review probe)", async () => {
+    const slow = (inner: LiveOutbox): LiveOutbox => ({
+      ...inner,
+      async appendAll(frames) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return inner.appendAll(frames);
+      },
+    });
+    const a = await peer(aDevice, "A", "P", "page-probe", { outboxWrap: slow });
+    await a.session.start();
+    await roomHas("page-probe", "P");
+    const b = await peer(bDevice, "B", "P", "page-probe");
+    await b.session.start();
+    a.socket.drop();
+    a.page.text.insert(a.page.text.length, "X");
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    a.page.text.insert(a.page.text.length, "Y");
+    await waitFor(() => b.page.value() === "PXY", 6_000);
+    a.session.stop(); b.session.stop();
+    a.socket.stop(); b.socket.stop();
+  }, 20000);
+
+  it("a rejoin waits for a save in progress (fake clock): the key typed offline is resent once, and live editing goes on", async () => {
+    // Saves take 100 ms on a clock the test moves.
+    let time = 0;
+    let timers: Array<{ at: number; run: () => void }> = [];
+    const sleep = (ms: number) => new Promise<void>((resolve) => { timers.push({ at: time + ms, run: resolve }); });
+    const advance = async (ms: number) => {
+      for (let step = 0; step < ms; step += 10) {
+        time += 10;
+        for (const timer of timers.filter((t) => t.at <= time)) {
+          timers = timers.filter((t) => t !== timer);
+          timer.run();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    };
+    // Every read and write of the file is counted: never two at once (guidelines §4).
+    let typeOnLoad = false;
+    let inFlight = 0;
+    let most = 0;
+    const counted = <T>(run: () => Promise<T>) => async () => {
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      try {
+        return await run();
+      } finally {
+        inFlight -= 1;
+      }
+    };
+    const slow = (inner: LiveOutbox): LiveOutbox => ({
+      ...inner,
+      appendAll: (frames) => counted(async () => { await sleep(100); return inner.appendAll(frames); })(),
+      load: async () => {
+        const loaded = await counted(() => inner.load())();
+        // Typed right after the rejoin read the file: its save runs while the join goes on.
+        if (typeOnLoad) {
+          typeOnLoad = false;
+          a.page.text.insert(a.page.text.length, "Z");
+        }
+        return loaded;
+      },
+      remove: (ids) => counted(() => inner.remove(ids))(),
+      replace: (ids, frame, sessionId) => counted(() => inner.replace(ids, frame, sessionId))(),
+    });
+    const logs: string[] = [];
+    const a = await peer(aDevice, "A", "P", "page-held", { outboxWrap: slow, log: (code) => logs.push(code) });
+    await a.session.start();
+    await roomHas("page-held", "P");
+    await advance(200);
+    const b = await peer(bDevice, "B", "P", "page-held");
+    await b.session.start();
+    // A key whose save is under way when the socket drops; then one typed with it down.
+    a.page.text.insert(a.page.text.length, "K");
+    await waitFor(() => b.page.value() === "PK", 5_000);
+    await advance(50);
+    typeOnLoad = true;
+    a.socket.drop();
+    a.page.text.insert(a.page.text.length, "X");
+    // The socket is back (100 ms) and the rejoin is waiting on the saves; then they land.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(b.page.value()).toBe("PK");
+    // The saves land (and Z's, asked for during the join, after them).
+    for (let i = 0; i < 60 && b.page.value() !== "PKXZ"; i += 1) await advance(50);
+    expect(b.page.value()).toBe("PKXZ");
+    // Resent once: only X (K reached the room before the drop).
+    expect(logs.filter((code) => code.startsWith("live_outbox_resend:"))).toEqual([expect.stringMatching(/^live_outbox_resend:1:/)]);
+    // And only by that resend. A rejoin in the same session never pushes the whole state (that's
+    // only a start that loaded a saved .ydoc), so nothing else would have carried X: no whole-state
+    // frame was sent or saved.
+    expect((await outbox("A", "page-held").load()).entries.some((entry) => entry.full)).toBe(false);
+    // And what A types next arrives too.
+    a.page.text.insert(a.page.text.length, "Y");
+    for (let i = 0; i < 60 && b.page.value() !== "PKXZY"; i += 1) await advance(50);
+    expect(b.page.value()).toBe("PKXZY");
+    expect(most).toBe(1);
+    a.session.stop(); b.session.stop();
+    a.socket.stop(); b.socket.stop();
+  }, 30000);
+
+  it("a page opened again while the last visit's save is still running resends the key typed offline", async () => {
+    let open: () => void = () => undefined;
+    let gate: Promise<void> | null = null;
+    const gated = (inner: LiveOutbox): LiveOutbox => ({
+      ...inner,
+      async appendAll(frames) {
+        if (gate) await gate;
+        return inner.appendAll(frames);
+      },
+    });
+    const a = await peer(aDevice, "A", "P", "page-reopen", { outboxWrap: gated, retryMs: 60_000 });
+    await a.session.start();
+    await roomHas("page-reopen", "P");
+    const b = await peer(bDevice, "B", "P", "page-reopen");
+    await b.session.start();
+    await expect.poll(() => outboxEntries("A", "page-reopen"), { timeout: 3_000 }).toBeGreaterThan(0);
+    // The socket is gone; X goes nowhere and its save is held. The page is closed.
+    gate = new Promise<void>((resolve) => { open = resolve; });
+    a.socket.drop();
+    a.page.text.insert(a.page.text.length, "X");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    a.session.stop();
+    a.socket.stop();
+    // Opened again: its join takes its turn after the old save, which lands a moment later.
+    setTimeout(() => open(), 300);
+    const again = await peer(aDevice, "A", "P", "page-reopen");
+    await again.session.start();
+    await waitFor(() => b.page.value() === "PX", 5_000);
+    again.session.stop(); b.session.stop();
+    again.socket.stop(); b.socket.stop();
+  }, 20000);
+
+  it("one page's outbox turns run one at a time, in order, also after one ends while others wait", async () => {
+    const order: string[] = [];
+    let running = 0;
+    let most = 0;
+    const releases: Array<() => void> = [];
+    const turn = (name: string) => inOutboxTurn("page-x.outbox", async () => {
+      running += 1;
+      most = Math.max(most, running);
+      order.push(`start ${name}`);
+      await new Promise<void>((resolve) => releases.push(resolve));
+      order.push(`end ${name}`);
+      running -= 1;
+    });
+    const first = turn("1");
+    const second = turn("2");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    releases.shift()!();
+    await first;
+    // The first is over and the second runs: a third still waits for it.
+    const third = turn("3");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(order).toEqual(["start 1", "end 1", "start 2"]);
+    releases.shift()!();
+    await second;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    releases.shift()!();
+    await third;
+    expect(order).toEqual(["start 1", "end 1", "start 2", "end 2", "start 3", "end 3"]);
+    expect(most).toBe(1);
+    // A failed turn doesn't stop the next.
+    await expect(inOutboxTurn("page-x.outbox", async () => { throw new Error("disk"); })).rejects.toThrow("disk");
+    expect(await inOutboxTurn("page-x.outbox", async () => "next")).toBe("next");
+  });
+
   it("a read member never ends a session", async () => {
     const readEnds: number[] = [];
     const a = await peer(aDevice, "A", "R", "page-read-idle");
@@ -1170,6 +1665,69 @@ describe("LiveSessions relay (L-W1)", () => {
     a.session.stop(); b.session.stop(); c.session.stop();
     a.socket.stop(); b.socket.stop(); c.socket.stop();
   }, 15000);
+
+  it("a resume's whole-state entry is never merged by compaction; the edits after it are (#ew4nn2je, #qbhjkdc5)", async () => {
+    const { a, b, fixture } = await offlineJoiner("page-resume-compact", "BASE", "UNSENT");
+    const doc = {
+      load: async () => ({ state: fixture.state, sessionId: fixture.sessionId }),
+      write: async () => undefined,
+      delete: async () => undefined,
+    };
+    // An edit of this device's from before the resume, which the room never got (a counter past the
+    // ones the room has from this device, so the join keeps it).
+    const earlier = new Y.Doc();
+    earlier.getText("t").insert(0, "EARLIER ");
+    await outbox("C", "page-resume-compact").append(await encryptLiveFrame({
+      frameKey, epoch: 1, sender: { account: accountId, device: aDevice.deviceId }, counter: 1000, vaultId, fileId: "page-resume-compact",
+      sessionId: fixture.sessionId, kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("C", Y.encodeStateAsUpdate(earlier)),
+    }), fixture.sessionId);
+    // And a whole state from an earlier resume in the same session, after it.
+    const olderFull = new Y.Doc();
+    olderFull.getText("t").insert(0, "OLDER RESUME ");
+    await outbox("C", "page-resume-compact").appendAll([{ frame: await encryptLiveFrame({
+      frameKey, epoch: 1, sender: { account: accountId, device: aDevice.deviceId }, counter: 1001, vaultId, fileId: "page-resume-compact",
+      sessionId: fixture.sessionId, kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("C", Y.encodeStateAsUpdate(olderFull)),
+    }), sessionId: fixture.sessionId, full: true }]);
+    const [before, older] = (await outbox("C", "page-resume-compact").load()).entries;
+    const compactions: string[] = [];
+    const c = await peer(aDevice, "C", "", "page-resume-compact", {
+      doc,
+      outboxCompactAt: 3,
+      log: (code) => { if (code.startsWith("live_outbox_compacted")) compactions.push(code); },
+    });
+    await c.session.start();
+    await waitFor(() => c.page.value().includes("UNSENT"));
+    const load = async () => (await outbox("C", "page-resume-compact").load()).entries.filter((entry) => entry.sessionId === fixture.sessionId);
+    await expect.poll(async () => (await load()).filter((entry) => entry.full).length, { timeout: 3_000 }).toBe(2);
+    const full = (await load()).filter((entry) => entry.full)[1]!;
+    for (let i = 0; i < 6; i += 1) {
+      c.page.text.insert(c.page.text.length, `-${i}`);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    await waitFor(() => compactions.length > 0, 5_000);
+    // (The earlier entry is a separate document: its text may land on either side.)
+    await waitFor(() => a.page.value().includes("-5"), 5_000);
+    // Wait for the last saves and merges to settle.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const entries = await load();
+    // This resume's entry is still there, unchanged, before everything typed after it.
+    const at = entries.findIndex((entry) => entry.id === full.id);
+    // And what was there before it stays as it was, in order (resent in that order).
+    expect(entries.slice(0, at).map((entry) => entry.id)).toEqual([before!.id, older!.id]);
+    expect(entries.filter((entry) => entry.full).map((entry) => entry.id)).toEqual([older!.id, full.id]);
+    expect(Array.from(entries[at]!.update)).toEqual(Array.from(full.update));
+    // What came after it was merged, and still holds every key.
+    const after = entries.slice(at + 1);
+    expect(after.length).toBeLessThan(6);
+    const merged = new Y.Doc();
+    for (const entry of after) Y.applyUpdate(merged, entry.update);
+    const text = new Y.Doc();
+    Y.applyUpdate(text, full.update);
+    Y.applyUpdate(text, Y.encodeStateAsUpdate(merged));
+    for (let i = 0; i < 6; i += 1) expect(text.getText("t").toString()).toContain(`-${i}`);
+    a.session.stop(); b.session.stop(); c.session.stop();
+    a.socket.stop(); b.socket.stop(); c.socket.stop();
+  }, 20000);
 
   it("back after a restart, a device's offline edits reach the room one by one before its whole state (#qbhjkdc5)", async () => {
     // A whole state carries every delete the sender knows, also of what reached it only after it had

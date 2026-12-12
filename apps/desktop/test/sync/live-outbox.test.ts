@@ -230,3 +230,54 @@ describe("rejoin pruning (L-W1, §15.7 item 10)", () => {
     probe.destroy();
   });
 });
+
+describe("#ew4nn2je: a bounded outbox", () => {
+  it("drops one session's entries and keeps the others; with none left, the file goes", async () => {
+    const path = join(dir, "sessions.outbox");
+    const outbox = createLiveOutbox(deps({ path }));
+    await outbox.append(await frame({ counter: 0, sessionId: "sess-old" }), "sess-old");
+    await outbox.append(await frame({ counter: 1, sessionId: "sess-new" }), "sess-new");
+    await outbox.append(await frame({ counter: 2, sessionId: "sess-old" }), "sess-old");
+    await outbox.removeSession("sess-old");
+    expect((await outbox.load()).entries.map((entry) => entry.sessionId)).toEqual(["sess-new"]);
+    expect(await outbox.size()).toBe(1);
+    await outbox.removeSession("sess-new");
+    await expect(stat(path)).rejects.toThrow();
+    expect(await outbox.size()).toBe(0);
+  });
+
+  it("puts one frame in place of several, keeping the rest", async () => {
+    const outbox = createLiveOutbox(deps({ path: join(dir, "replace.outbox") }));
+    const a = await outbox.append(await frame({ counter: 0 }), "sess-1");
+    const b = await outbox.append(await frame({ counter: 1 }), "sess-1");
+    const other = await outbox.append(await frame({ counter: 0, sessionId: "sess-2" }), "sess-2");
+    const merged = await outbox.replace([a.id, b.id], await frame({ counter: 1, body: new Uint8Array([9, 9]) }), "sess-1");
+    expect(merged.counter).toBe(1);
+    const { entries } = await outbox.load();
+    expect(entries.map((entry) => entry.id).sort()).toEqual([merged.id, other.id].sort());
+    expect(Array.from(entries.find((entry) => entry.id === merged.id)!.update)).toEqual([9, 9]);
+    await outbox.clear();
+  });
+
+  it("saves several sent frames in one write, after what is there, in order; nothing to save writes nothing", async () => {
+    const path = join(dir, "many.outbox");
+    const outbox = createLiveOutbox(deps({ path }));
+    expect(await outbox.appendAll([])).toEqual([]);
+    await expect(stat(path)).rejects.toThrow();
+    const first = await outbox.append(await frame({ counter: 0 }), "sess-1");
+    const added = await outbox.appendAll([
+      { frame: await frame({ counter: 1, body: new Uint8Array([1]) }), sessionId: "sess-1" },
+      { frame: await frame({ counter: 2, body: new Uint8Array([2]) }), sessionId: "sess-1" },
+    ]);
+    expect(added.map((entry) => entry.counter)).toEqual([1, 2]);
+    const { entries } = await outbox.load();
+    expect(entries.map((entry) => entry.id)).toEqual([first.id, ...added.map((entry) => entry.id)]);
+    expect(entries.slice(1).map((entry) => Array.from(entry.update))).toEqual([[1], [2]]);
+    // A whole-state frame keeps its mark; the others have none.
+    const [mark] = await outbox.appendAll([{ frame: await frame({ counter: 3 }), sessionId: "sess-1", full: true }]);
+    expect(mark!.full).toBe(true);
+    expect((await outbox.load()).entries.map((entry) => entry.full === true)).toEqual([false, false, false, true]);
+    await outbox.clear();
+  });
+});
+

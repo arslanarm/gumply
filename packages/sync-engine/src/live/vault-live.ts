@@ -89,6 +89,21 @@ function frontmatterPrefix(text: string): string {
   return close < 0 ? "" : text.slice(0, close + 5);
 }
 
+/** #ew4nn2je: each epoch's frame key is derived once, not for every frame sent or read. */
+export function frameKeyCache(derive: (key: VaultKey) => Promise<CryptoKey>): (epoch: number, key: VaultKey) => Promise<CryptoKey> {
+  const keys = new Map<number, Promise<CryptoKey>>();
+  return (epoch, key) => {
+    let derived = keys.get(epoch);
+    if (!derived) {
+      derived = derive(key);
+      // A failed derivation is tried again next time.
+      derived.catch(() => keys.delete(epoch));
+      keys.set(epoch, derived);
+    }
+    return derived;
+  };
+}
+
 export function startVaultLive(deps: VaultLiveDeps): VaultLive {
   const { store, vaultId, bindingDir, root, liveDir, identity } = deps;
   const vaultKey = deps.vaultKeys.get(deps.epoch);
@@ -139,11 +154,12 @@ export function startVaultLive(deps: VaultLiveDeps): VaultLive {
       return [];
     }
   };
+  const keyFor = frameKeyCache((key) => frameKeyFor(key, vaultId));
   bridge = createLiveBridge({
     socket: deps.socket,
     identity,
     vaultId,
-    frameKey: async () => ({ epoch: deps.epoch, key: await frameKeyFor(vaultKey, vaultId) }),
+    frameKey: async () => ({ epoch: deps.epoch, key: await keyFor(deps.epoch, vaultKey) }),
     outboxFor: (fileId) =>
       createLiveOutbox({
         dir: liveDir,
@@ -151,7 +167,7 @@ export function startVaultLive(deps: VaultLiveDeps): VaultLive {
         fileId,
         keyForEpoch: async (value) => {
           const key = deps.vaultKeys.get(value);
-          return key ? frameKeyFor(key, vaultId) : null;
+          return key ? keyFor(value, key) : null;
         },
       }),
     docFor: (pageKey) => new LiveDocStore({ dir: liveDir, pageKey }),

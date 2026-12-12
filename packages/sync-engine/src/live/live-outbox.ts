@@ -6,8 +6,9 @@
  * was sent, so the frame (not a plaintext copy) is what sits encrypted at rest.
  * The cleartext header's `(sender, counter)` gives the rejoin pruning rule; the
  * decrypted Y update is available on load for the shadow-doc state-vector check.
- * An entry is written **before** its frame is sent and removed only when it is
- * acknowledged (rejoin counter rule or state-vector rule). A file that cannot be
+ * An entry is written right after its frame is sent (#ew4nn2je: a disk write must not delay
+ * the keys) and removed only when it is acknowledged (rejoin counter rule or state-vector
+ * rule), or once the session's end commit is stored. A file that cannot be
  * decrypted (rotated key, corruption) is kept; the caller logs it and takes the
  * page's normal conflict path — never a silent drop.
  *
@@ -31,6 +32,15 @@ export interface LiveOutboxEntry {
   sessionId: string;
   counter: number;
   epoch: number;
+  /** #ew4nn2je: a resume's whole session state, not this device's own edits; never merged by compaction. */
+  full?: true;
+}
+
+/** One sent frame to save. */
+export interface LiveOutboxSent {
+  frame: Uint8Array;
+  sessionId: string;
+  full?: boolean;
 }
 
 export interface LiveOutboxLoaded extends LiveOutboxEntry {
@@ -59,10 +69,18 @@ export interface LiveOutboxLoad {
 
 export interface LiveOutbox {
   load(): Promise<LiveOutboxLoad>;
-  /** Persist the frame before it is sent. */
+  /** Save one frame (a session saves the frames it sent with `appendAll`). */
   append(frame: Uint8Array, sessionId: string): Promise<LiveOutboxEntry>;
+  /** #ew4nn2je: save several sent frames in one write, in order. */
+  appendAll(frames: readonly LiveOutboxSent[]): Promise<LiveOutboxEntry[]>;
   /** Remove acknowledged entries by id. */
   remove(ids: readonly string[]): Promise<void>;
+  /** #ew4nn2je: drop every entry of a session (its text is stored). */
+  removeSession(sessionId: string): Promise<void>;
+  /** #ew4nn2je: put one frame in place of the entries `ids` (compaction), in one write. */
+  replace(ids: readonly string[], frame: Uint8Array, sessionId: string): Promise<LiveOutboxEntry>;
+  /** How many entries the outbox holds. */
+  size(): Promise<number>;
   /** Drop the whole outbox (session ended). */
   clear(): Promise<void>;
   path(): string;
@@ -72,6 +90,8 @@ interface StoredEntry {
   id: string;
   sessionId: string;
   frame: string; // base64 of one L-C1 live frame
+  /** Optional, so a file stays readable both ways across versions. */
+  full?: true;
 }
 
 interface StoredFile {
@@ -151,7 +171,7 @@ export function createLiveOutbox(deps: LiveOutboxDeps): LiveOutbox {
           kind: LIVE_KIND_Y_UPDATE,
         });
         const { body } = decodeLivePayload(payload);
-        entries.push({ id: stored.id, sessionId: stored.sessionId, counter, epoch, frame, update: body });
+        entries.push({ id: stored.id, sessionId: stored.sessionId, counter, epoch, frame, update: body, ...(stored.full === true ? { full: true as const } : {}) });
       } catch {
         undecryptable += 1;
       }
@@ -172,6 +192,23 @@ export function createLiveOutbox(deps: LiveOutboxDeps): LiveOutbox {
       await writeAtomic(file);
       return { id, sessionId, counter, epoch };
     },
+    async appendAll(frames: readonly LiveOutboxSent[]) {
+      const added: LiveOutboxEntry[] = [];
+      for (const { frame, sessionId, full } of frames) {
+        if (!(frame instanceof Uint8Array)) throw new Error("outbox frame must be a Uint8Array");
+        if (typeof sessionId !== "string" || sessionId.length === 0) throw new Error("outbox session id is required");
+        const { epoch, counter } = liveFrameHeader(frame);
+        added.push({ id: newId(), sessionId, counter, epoch, ...(full ? { full: true as const } : {}) });
+      }
+      if (added.length === 0) return added;
+      const file = await readStored(path);
+      frames.forEach(({ frame }, i) => {
+        const entry = added[i]!;
+        file.entries.push({ id: entry.id, sessionId: entry.sessionId, frame: bytesToBase64(frame), ...(entry.full ? { full: true as const } : {}) });
+      });
+      await writeAtomic(file);
+      return added;
+    },
     async remove(ids: readonly string[]) {
       if (ids.length === 0) return;
       const drop = new Set(ids);
@@ -182,6 +219,28 @@ export function createLiveOutbox(deps: LiveOutboxDeps): LiveOutbox {
         return;
       }
       await writeAtomic(file);
+    },
+    async removeSession(sessionId: string) {
+      const file = await readStored(path);
+      const kept = file.entries.filter((entry) => entry.sessionId !== sessionId);
+      if (kept.length === file.entries.length) return;
+      if (kept.length === 0) {
+        await unlink(path).catch(() => undefined);
+        return;
+      }
+      await writeAtomic({ ...file, entries: kept });
+    },
+    async replace(ids: readonly string[], frame: Uint8Array, sessionId: string) {
+      const { epoch, counter } = liveFrameHeader(frame);
+      const drop = new Set(ids);
+      const file = await readStored(path);
+      const id = newId();
+      file.entries = [...file.entries.filter((entry) => !drop.has(entry.id)), { id, sessionId, frame: bytesToBase64(frame) }];
+      await writeAtomic(file);
+      return { id, sessionId, counter, epoch };
+    },
+    async size() {
+      return (await readStored(path)).entries.length;
     },
     async clear() {
       await unlink(path).catch(() => undefined);

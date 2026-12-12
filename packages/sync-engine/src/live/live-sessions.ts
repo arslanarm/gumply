@@ -22,9 +22,31 @@ import {
 } from "@gumply/sync-crypto";
 import { decodeLiveMessage, encodeLiveMessage, LIVE_AWARENESS, LIVE_AWARENESS_OUT, LIVE_END, LIVE_SNAPSHOT, LIVE_ENDED, LIVE_ERROR, LIVE_JOIN, LIVE_JOINED, LIVE_LEAVE, LIVE_PEER, LIVE_UPDATE, LIVE_UPDATE_OUT } from "./live-wire.js";
 import type { DeviceSocket } from "./device-socket.js";
-import { pruneByCounter, type LiveOutbox } from "./live-outbox.js";
+import { pruneByCounter, type LiveOutbox, type LiveOutboxSent } from "./live-outbox.js";
+
+/**
+ * #ew4nn2je: every read and write of one page's outbox file, in the order asked, across all the
+ * sessions this process opens on the page (a page opened again gets a new session while the old
+ * one's saves may still be running). Each is a read-modify-write of the whole file: two at once
+ * would lose one's entries, and a join reading it ahead of a save would miss a frame to resend.
+ */
+const outboxTurns = new Map<string, Promise<unknown>>();
+export function inOutboxTurn<T>(path: string, run: () => Promise<T>): Promise<T> {
+  const before = outboxTurns.get(path) ?? Promise.resolve();
+  const turn = before.then(run, run);
+  const tail = turn.catch(() => undefined);
+  outboxTurns.set(path, tail);
+  void tail.then(() => {
+    if (outboxTurns.get(path) === tail) outboxTurns.delete(path);
+  });
+  return turn;
+}
+
+/** An error's name (`QuotaExceededError`, `NotFoundError`, …) for a log code; never its message. */
+export const errorName = (error: unknown): string => (error instanceof Error && /^[A-Za-z]{1,40}$/.test(error.name) ? error.name : "Error");
 import { pruneByStateVector, serverStateUpdate } from "./live-outbox-prune.js";
 import { base64ToBytes } from "../encoding.js";
+import { liveLagStats, systemClock, type LiveClock } from "./live-lag.js";
 
 export interface LivePage {
   /**
@@ -88,6 +110,10 @@ export interface LiveSessionsDeps {
    * on two devices is stored after at most this much quiet (default 10 min). Awareness doesn't count.
    */
   quietCapMs?: number;
+  /** #ew4nn2je: past this many outbox entries, this session's are merged into one (default 64). */
+  outboxCompactAt?: number;
+  /** Time for the lag log (guidelines §2); the system clock when not given. */
+  clock?: LiveClock;
   /**
    * #k45ep9f4: no idle end this long after another device left the room. Its connection may only
    * have dropped: it comes back with what it typed meanwhile, and the room must still be there to
@@ -194,6 +220,12 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   let sendChain: Promise<void> = Promise.resolve();
   let recvChain: Promise<void> = Promise.resolve();
   let joining = false;
+  /**
+   * #ew4nn2je: settles when the current join has resent the outbox. Keys typed meanwhile wait for
+   * it: sent first, they'd carry newer counters than the resent frames, and the other devices drop
+   * a frame whose counter they have already passed.
+   */
+  let joinDone: Promise<void> = Promise.resolve();
   let lastEditBy: string | null = null;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   const idleMs = deps.endIdleMs ?? 30_000;
@@ -223,7 +255,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   let resumeSessionId: string | null = null;
   let resendFrames = 0;
   let resendBytes = 0;
-  const queuedRecv: Array<{ kind: LiveFrameKind; frame: Uint8Array; index?: number }> = [];
+  const queuedRecv: Array<{ kind: LiveFrameKind; frame: Uint8Array; index?: number; arrivedAt?: number }> = [];
   const unsubscribers: Array<() => void> = [];
   let resolveStart: (() => void) | null = null;
   let rejectStart: ((error: Error) => void) | null = null;
@@ -334,8 +366,69 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
 
   const sendBinary = (data: Uint8Array): boolean => socket.sendBinary(data);
 
-  /** Persist a local update before sending it; frames leave in counter order. */
-  const sendLocalUpdate = (update: Uint8Array): void => {
+  /**
+   * #ew4nn2je: local updates made while a send is in flight. The next step sends them as one
+   * frame: one encryption, one outbox write and one message, however fast the keys come.
+   */
+  let pendingUpdates: Array<{ update: Uint8Array; full: boolean }> = [];
+  /** When the oldest of `pendingUpdates` was made. */
+  let pendingSince = 0;
+  /** #ew4nn2je: per-end lags on this device's clock, logged every 10 s while frames flow. */
+  const clock = deps.clock ?? systemClock;
+  const lag = liveLagStats({ log: (code) => deps.log?.(code), clock });
+  /** How many entries the outbox holds, as this session last knew. */
+  let outboxEntries = 0;
+  const compactAt = deps.outboxCompactAt ?? 64;
+  /**
+   * #ew4nn2je: the outbox is only pruned on a rejoin (the server never acknowledges an update), so
+   * a long session's entries are merged into one. It is sealed afresh (a new nonce) under the
+   * newest counter: a rejoin resends it, or drops it once the server has that counter.
+   * Only this device's own edits after the session's last resume entry are merged: a resume entry
+   * is the whole session state, and merged with an edit the room hasn't got it would name, in one
+   * update, deletions this device only learned from the others (#qbhjkdc5).
+   */
+  const compact = async (): Promise<void> => {
+    const loaded = await outbox.load();
+    const sessionEntries = loaded.entries.filter((entry) => entry.sessionId === session);
+    const lastFull = sessionEntries.map((entry) => entry.full === true).lastIndexOf(true);
+    const own = sessionEntries.slice(lastFull + 1);
+    outboxEntries = loaded.entries.length + loaded.undecryptable;
+    if (own.length < 2) return;
+    const merged = Y.mergeUpdates(own.map((entry) => entry.update));
+    const frame = await buildFrame(LIVE_KIND_Y_UPDATE, Math.max(...own.map((entry) => entry.counter)), merged);
+    await outbox.replace(own.map((entry) => entry.id), frame, session!);
+    outboxEntries -= own.length - 1;
+    deps.log?.(`live_outbox_compacted:${own.length}`);
+  };
+
+  /**
+   * #ew4nn2je: frames are saved to the outbox after they are sent, all those sent during one write
+   * in the next. A write costs a disk round trip (hundreds of ms in Firefox's storage): the keys
+   * mustn't wait for it. Until saved, a frame is in memory only, as a key not yet sent was before.
+   */
+  let unsaved: LiveOutboxSent[] = [];
+  const inTurn = <T>(run: () => Promise<T>): Promise<T> => inOutboxTurn(outbox.path(), run);
+  const persist = (frame: Uint8Array, sessionId: string, full: boolean): void => {
+    unsaved.push({ frame, sessionId, ...(full ? { full: true } : {}) });
+    // Its turn is taken now, so a join asked for later reads the file after this frame is in it.
+    void inTurn(async () => {
+      // Everything sent until this write starts goes in it; a later one may find nothing left.
+      const frames = unsaved;
+      unsaved = [];
+      if (frames.length === 0) return;
+      await outbox.appendAll(frames);
+      outboxEntries += frames.length;
+      if (outboxEntries > compactAt) await compact();
+    })
+      // A code and the error's name only: a storage error's message can hold a path (§1.3).
+      .catch((error) => deps.log?.(`live_outbox_write_failed:${errorName(error)}`));
+  };
+
+  /**
+   * Send a local update, then save it in the outbox; frames leave in counter order. `full` marks a
+   * resume's whole session state (see `compact`).
+   */
+  const sendLocalUpdate = (update: Uint8Array, full = false): void => {
     if (stopped || !session || deps.readOnly) return;
     noteEdit(identity.device);
     try {
@@ -344,12 +437,23 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       deps.log?.(`live_ydoc_apply_failed:${String((error as Error).message ?? error)}`);
     }
     scheduleDocWrite();
+    if (pendingUpdates.length === 0) pendingSince = clock.now();
+    pendingUpdates.push({ update, full });
     sendChain = sendChain
       .then(async () => {
-        if (stopped || !session) return;
-        const frame = await buildFrame(LIVE_KIND_Y_UPDATE, nextCounter(), update);
-        await outbox.append(frame, session!);
+        await joinDone;
+        // Everything typed until this step starts goes in it; a later step may find nothing left.
+        const batch = pendingUpdates;
+        const typedAt = pendingSince;
+        pendingUpdates = [];
+        if (stopped || !session || batch.length === 0) return;
+        // A frame with a whole state in it is saved as one: compaction never merges it.
+        const isFull = batch.some((item) => item.full);
+        const body = batch.length === 1 ? batch[0]!.update : Y.mergeUpdates(batch.map((item) => item.update));
+        const frame = await buildFrame(LIVE_KIND_Y_UPDATE, nextCounter(), body);
         sendBinary(encodeLiveMessage(LIVE_UPDATE, { vault: vaultId, sessionId: session!, id: joinId }, frame));
+        lag.sent(clock.now() - typedAt);
+        persist(frame, session!, isFull);
       })
       .catch((error) => deps.log?.(`live_send_failed:${String((error as Error).message ?? error)}`));
   };
@@ -384,7 +488,8 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
 
   /** Apply the server's snapshot + updates, then prune and resend the outbox. */
   const applyServerState = async (header: JoinedHeader): Promise<void> => {
-    const loaded = await outbox.load();
+    // After every save asked for before it: a key sent into a dead socket is in the file by then.
+    const loaded = await inTurn(() => outbox.load());
     deps.log?.(`live_outbox_size:${loaded.entries.length}:${loaded.entries.reduce((n, entry) => n + entry.frame.length, 0)}`);
     // A rejoin keeps the local Y document (it already has the server state from the first
     // join) and merges new updates; a fresh join replaces its own file-derived copy. A page left
@@ -489,8 +594,12 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     );
     if (maxOwn + 1 > counter) counter = maxOwn + 1;
 
-    const drop = [...byCounter, ...byState];
-    if (drop.length > 0) await outbox.remove(drop);
+    // #ew4nn2je: another session's entries are never resent. Their text is in the file, which the
+    // join's `prepare` synced first (stored), so they go too: the outbox doesn't grow for good.
+    const otherSessions = loaded.entries.filter((entry) => entry.sessionId !== header.sessionId).map((entry) => entry.id);
+    const drop = [...new Set([...byCounter, ...byState, ...otherSessions])];
+    if (drop.length > 0) await inTurn(() => outbox.remove(drop));
+    outboxEntries = loaded.entries.length + loaded.undecryptable - drop.length;
 
     // Resend what is still not on the server (idempotent Y updates). A read member sends nothing.
     // One edit at a time, and before the resumed whole state below (which goes through the send
@@ -509,7 +618,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     if (sessionMatches && !deps.readOnly) {
       // Push the resumed merged state so peers that never saw the unsaved edits converge.
       const full = Y.encodeStateAsUpdate(sessionDoc);
-      if (full.length > 0) sendLocalUpdate(full);
+      if (full.length > 0) sendLocalUpdate(full, true);
     }
     resumed = false;
     resumeState = null;
@@ -529,12 +638,15 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     }
     deps.onSession?.(header.sessionId);
     joining = true;
+    let settleJoin: () => void = () => undefined;
+    joinDone = new Promise<void>((resolve) => { settleJoin = resolve; });
     // Apply the server state (a joiner's `reset`) before telling the renderer it has joined, so
     // the bridge never starts sending local updates over a document it is about to replace.
     void applyServerState(header)
+      .finally(() => settleJoin())
       .then(() => {
         joining = false;
-        for (const item of queuedRecv.splice(0)) applyFrame(item.kind, item.frame, item.index);
+        for (const item of queuedRecv.splice(0)) applyFrame(item.kind, item.frame, item.index, item.arrivedAt);
         deps.onJoined?.({ sessionId: header.sessionId, seed: header.seed });
         if (header.seed) seed();
         startSettled = true;
@@ -552,7 +664,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       });
   };
 
-  const applyFrame = (kind: LiveFrameKind, frame: Uint8Array, index?: number): void => {
+  const applyFrame = (kind: LiveFrameKind, frame: Uint8Array, index?: number, arrivedAt = clock.now()): void => {
     recvChain = recvChain
       .then(async () => {
         const { header, body, deviceName } = await decrypt(frame, kind);
@@ -572,6 +684,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         } else {
           page.applyUpdate(body);
         }
+        lag.received(clock.now() - arrivedAt, arrivedAt);
         try {
           Y.applyUpdate(sessionDoc, body, "remote");
         } catch (error) {
@@ -606,8 +719,9 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         if (!frame) return;
         const index = Number((message.header as { index?: unknown }).index);
         const at = Number.isInteger(index) ? index : undefined;
-        if (joining) queuedRecv.push({ kind: LIVE_KIND_Y_UPDATE, frame, ...(at !== undefined ? { index: at } : {}) });
-        else applyFrame(LIVE_KIND_Y_UPDATE, frame, at);
+        const arrivedAt = clock.now();
+        if (joining) queuedRecv.push({ kind: LIVE_KIND_Y_UPDATE, frame, arrivedAt, ...(at !== undefined ? { index: at } : {}) });
+        else applyFrame(LIVE_KIND_Y_UPDATE, frame, at, arrivedAt);
         return;
       }
       case LIVE_AWARENESS_OUT: {
@@ -721,6 +835,15 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       // Stopped while saving (the page was opened again): no end commit, the room goes on.
       if (stopped) return;
       const seq = (await deps.commit?.())?.seq ?? 0;
+      // #ew4nn2je: the end commit is stored, with this device's text: its entries are no longer needed.
+      // (Only after the commit: an end that fails keeps them.)
+      if (deps.commit && session) {
+        // Every frame sent is saved first (the removal takes its turn after their saves): a save
+        // landing after it would bring them back.
+        await sendChain;
+        const ending = session;
+        await inTurn(() => outbox.removeSession(ending)).catch((error) => deps.log?.(`live_outbox_prune_failed:${errorName(error)}`));
+      }
       this.end(seq);
     },
     awareness(update: Uint8Array) {
@@ -742,6 +865,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     },
     stop() {
       stopped = true;
+      lag.stop();
       // An open still waiting for the room ends with it.
       rejectStart?.(Object.assign(new Error("stopped"), { code: "stopped" }));
       clearIdle();
