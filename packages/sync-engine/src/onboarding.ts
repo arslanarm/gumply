@@ -5,7 +5,8 @@
 import type { VaultKey } from "@gumply/sync-crypto";
 import { withBindings } from "./bindings-lock.js";
 import { createHash, randomBytes } from "./platform-crypto.js";
-import { mkdir, open, readFile, rename, unlink, writeFile } from "./platform-fs.js";
+import { mkdir, open, readFile, unlink, writeFile } from "./platform-fs.js";
+import { renameWithRetry, syncDirectory } from "./fs-retry.js";
 import { dirname, join, resolve } from "./platform-path.js";
 import {
   exportAccountPublicKey,
@@ -99,13 +100,8 @@ async function fsyncWrite(file: string, text: string): Promise<void> {
   } finally {
     await handle.close();
   }
-  await rename(temp, file);
-  const dir = await open(dirname(file), "r");
-  try {
-    await dir.sync();
-  } finally {
-    await dir.close();
-  }
+  await renameWithRetry(temp, file);
+  await syncDirectory(dirname(file));
 }
 
 /** `<userData>/sync/vaults.json`, read leniently (missing = no bindings). */

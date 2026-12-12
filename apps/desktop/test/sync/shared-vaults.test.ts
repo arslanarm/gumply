@@ -12,7 +12,7 @@ import { createC3Handlers } from "../../src/sync/bridge-handlers.js";
 import { SyncEngineHost } from "../../src/sync/engine-host.js";
 import type { SyncKeysStore } from "../../src/sync/keys-store.js";
 import { ShareController } from "../../src/sync/share.js";
-import { insideVault, safeFolderName, SharedVaults } from "../../src/sync/shared-vaults.js";
+import { insideVault, LINK_RETRY_WAITS_MS, safeFolderName, SharedVaults, stepLine } from "../../src/sync/shared-vaults.js";
 import { turnedOffVault } from "../../src/sync/turned-off.js";
 
 const ADA = "account-ada";
@@ -121,7 +121,9 @@ async function world(role: "edit" | "read" = "edit") {
     accountId: BOB,
     account: bob.account,
   });
-  const events: Array<{ state: string }> = [];
+  const events: Array<{ state: string; error?: string; folder?: string }> = [];
+  const logs: string[] = [];
+  const waits: number[] = [];
   const shared: SharedVaults = new SharedVaults({
     syncDir: bob.syncDir,
     parents: () => [join(documents, "Gumply"), documents],
@@ -139,8 +141,10 @@ async function world(role: "edit" | "read" = "edit") {
     openRoot: () => app.open,
     host: () => host,
     publish: (state) => void events.push(state),
-    log: () => undefined,
+    log: (line) => void logs.push(line),
   });
+  // A link that failed on a held file waits before it is tried again: here, only noted.
+  shared.sleep = async (ms) => void waits.push(ms);
   /** Another vault of Ada's, with its own page, shared with Bob too. */
   const shareSecond = async (): Promise<string> => {
     const second = test.createVault(ADA);
@@ -162,7 +166,7 @@ async function world(role: "edit" | "read" = "edit") {
   const accept = async (qr = invites[0]!.code.qr, inviteId = invites[0]!.id) =>
     (await handlers["sync.invites.accept"]!({ inviteId, codeConfirmed: true, qr })) as { vaultId: string; opened: boolean };
   const remoteFiles = async () => [...(await fetchRemoteManifest(adaParams)).manifest.files.values()].map((file) => file.path).sort();
-  return { test, ada, bob, vaultId, documents, openVault, app, host, shared, handlers, shareSecond, inviteId: invites[0]!.id, accept, remoteFiles, events };
+  return { test, ada, bob, vaultId, documents, openVault, app, host, shared, handlers, shareSecond, inviteId: invites[0]!.id, accept, remoteFiles, events, logs, waits };
 }
 
 const names = async (folder: string) => (await readdir(folder)).sort();
@@ -238,9 +242,9 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
     const own = join(dir, BOB, "Work");
     await mkdir(own);
     w.app.picked = own;
-    expect(await choose()).toEqual({ folder: join(own, "Shared by ada@example.test") });
+    expect(await choose()).toEqual({ folder: join(own, "Shared by ada@example.test"), picked: true });
     w.app.picked = null;
-    expect(await choose()).toEqual({ folder: join(own, "Shared by ada@example.test") });
+    expect(await choose()).toEqual({ folder: join(own, "Shared by ada@example.test"), picked: false });
     await w.accept();
     expect(w.app.open).toBe(join(own, "Shared by ada@example.test"));
   });
@@ -509,7 +513,7 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
       await mkdir(place);
       w.app.picked = place;
       const folder = join(place, "Synced vault");
-      expect(await w.handlers["sync.vault.choosePlace"]!({ vaultId: binding.vaultId })).toEqual({ folder });
+      expect(await w.handlers["sync.vault.choosePlace"]!({ vaultId: binding.vaultId })).toEqual({ folder, picked: true });
       expect(await names(place)).toEqual([]);
       await download(w, binding.vaultId);
       expect(w.app.open).toBe(folder);
@@ -791,7 +795,7 @@ describe("accepting a shared vault (#tcue7arx)", { timeout: 60_000 }, () => {
       const { w, choose, shown, restarted, invite } = await chosen();
       w.app.picked = null;
       const suggested = join(w.documents, "Gumply", NAME);
-      expect(await choose()).toEqual({ folder: suggested });
+      expect(await choose()).toEqual({ folder: suggested, picked: false });
       expect(await shown()).toBe(suggested);
       expect(await restarted().location(invite)).toEqual({ folder: suggested });
       await nothingHappened(w);
@@ -1175,5 +1179,95 @@ describe("shared vault folders", () => {
     expect(insideVault(join(dir, "Notes 2"), [join(dir, "Notes")])).toBe(false);
     expect(insideVault(join(dir, "Known", "x"), [join(dir, "Known")])).toBe(true);
     expect(insideVault(dir, [join(dir, "Notes")])).toBe(false);
+  });
+});
+
+describe("a shared vault Windows doesn't let Gumply write to (#4agaezh5)", { timeout: 60_000 }, () => {
+  /** Accepted, but the switch was cancelled: the folder is made and waits to be linked. */
+  const acceptedFolder = async (w: Awaited<ReturnType<typeof world>>) => {
+    w.app.switchTo = false;
+    await w.accept();
+    const folder = join(w.documents, "Gumply", "Shared by ada@example.test");
+    w.app.open = folder;
+    w.app.store = new VaultStore(folder);
+    await w.app.store.init();
+    w.events.length = 0;
+    return folder;
+  };
+
+  it("logs the step, the call and the path inside the vault or the sync folder, never an absolute one", () => {
+    const roots = { vault: "/home/someone/Documents/Shared", syncDir: "/home/someone/.config/Gumply/sync" };
+    const held = (path?: string) => Object.assign(new Error("EPERM"), { code: "EPERM", syscall: "rename", ...(path ? { path } : {}) });
+    expect(stepLine("execute", held("/home/someone/Documents/Shared/.gumply/x.tmp"), roots)).toBe("shared-vault: EPERM execute:rename vault:.gumply/x.tmp");
+    expect(stepLine("execute", held("/home/someone/.config/Gumply/sync/b1/index.json"), roots)).toBe("shared-vault: EPERM execute:rename sync:b1/index.json");
+    expect(stepLine("preview", held("/elsewhere/file"), roots)).toBe("shared-vault: EPERM preview:rename -");
+    expect(stepLine("pending", Object.assign(new Error("x"), { code: "EACCES" }), roots)).toBe("shared-vault: EACCES pending -");
+    expect(stepLine("discard", new Error("plain"), roots)).toBe("shared-vault: failed discard -");
+  });
+
+  it("a file held for a moment: the link is tried again and finishes", async () => {
+    const w = await world();
+    const folder = await acceptedFolder(w);
+    const preview = w.host.previewLinkFolder.bind(w.host);
+    let held = 1;
+    w.host.previewLinkFolder = async (input) => {
+      const result = await preview(input);
+      return {
+        ...result,
+        execute: async () => {
+          if (held-- > 0) throw Object.assign(new Error("EPERM"), { code: "EPERM", syscall: "rename", path: join(w.bob.syncDir, "b1", "index.json") });
+          return result.execute();
+        },
+      };
+    };
+    expect(await w.shared.finish(folder)).toBe(true);
+    expect(await names(folder)).toContain("Plan.md");
+    expect(w.logs).toContain("shared-vault: EPERM execute:rename sync:b1/index.json");
+    expect(w.waits).toEqual([LINK_RETRY_WAITS_MS[0]]);
+    expect(w.events.map((event) => event.state)).not.toContain("error");
+  });
+
+  it.skipIf(process.getuid?.() === 0)("a folder that can't be written to: tried again, then the person is told which folder, and it links once it can", async () => {
+    const w = await world();
+    const folder = await acceptedFolder(w);
+    await chmod(folder, 0o555);
+    try {
+      expect(await w.shared.finish(folder)).toBe(false);
+      expect(w.waits).toEqual([...LINK_RETRY_WAITS_MS]);
+      const lines = w.logs.filter((line) => line.startsWith("shared-vault: EACCES"));
+      expect(lines).toHaveLength(LINK_RETRY_WAITS_MS.length + 1);
+      // Which step, which call, and where in the vault; no absolute path.
+      expect(lines[0]).toMatch(/^shared-vault: EACCES execute:(open|mkdir|rename|unlink) vault:\S+$/);
+      expect(w.logs.join("\n")).not.toContain(dir);
+      expect(w.events.at(-1)).toEqual({ kind: "vault", vaultId: w.vaultId, state: "error", error: "folder_not_writable", folder });
+    } finally {
+      await chmod(folder, 0o755);
+    }
+    expect(await w.shared.finish(folder)).toBe(true);
+    expect(await names(folder)).toContain("Plan.md");
+  });
+
+  it.skipIf(process.getuid?.() === 0)("\"Choose another folder…\" makes a new folder in the place picked, and links it there", async () => {
+    const w = await world();
+    const folder = await acceptedFolder(w);
+    await chmod(folder, 0o555);
+    try {
+      expect(await w.shared.finish(folder)).toBe(false);
+    } finally {
+      await chmod(folder, 0o755);
+    }
+    const other = join(dir, BOB, "Elsewhere");
+    await mkdir(other, { recursive: true });
+    w.app.switchTo = true;
+    // Cancelled: nothing is picked, so the window downloads nothing.
+    w.app.picked = null;
+    expect(await w.handlers["sync.vault.choosePlace"]!({ vaultId: w.vaultId })).toMatchObject({ picked: false });
+    w.app.picked = other;
+    expect(await w.handlers["sync.vault.choosePlace"]!({ vaultId: w.vaultId })).toMatchObject({ picked: true });
+    await w.handlers["sync.vault.download"]!({ vaultId: w.vaultId });
+    expect(w.app.open.startsWith(other)).toBe(true);
+    expect(await names(w.app.open)).toContain("Plan.md");
+    // The folder that couldn't be written to is no longer waiting to be linked.
+    expect(await w.shared.pendingFor(folder)).toBeUndefined();
   });
 });

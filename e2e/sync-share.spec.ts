@@ -34,6 +34,7 @@ async function setup(page: import('@playwright/test').Page, scenario: Record<str
         if (command === 'sync.shared.folder') return { ok: true, result: { folder: s.folder ?? null } };
         if (command === 'sync.shared.choose') return s.chooseError ? { error: s.chooseError } : { ok: true, result: { folder: s.chosen ?? null } };
         if (command === 'sync.shared.resume') return { ok: true, result: { ok: true } };
+        if (command === 'sync.vault.choosePlace') return { ok: true, result: { folder: '/picked/Shared', picked: s.placePicked === true } };
         if (command === 'sync.invites.decline') return { ok: true, result: { ok: true } };
         if (command === 'sync.members.list') return { ok: true, result: s.members ?? [] };
         if (command === 'sync.vault.list') return { ok: true, result: s.vaults ?? [] };
@@ -233,6 +234,24 @@ test('U8-6e: a shared vault that is not linked yet offers Try again, not "Sync t
   await page.getByTestId('sync-opening-retry').click();
   await expect(page.getByTestId('sync-opening-shared')).toHaveCount(0);
   expect((await callsOf(page)).filter((call) => call.command === 'sync.shared.resume')).toHaveLength(1);
+});
+
+test('#4agaezh5: a shared vault whose folder Windows protects says which folder, and offers another', async ({ page }) => {
+  await setup(page, { vaultState: { state: 'pending', openingShared: true } });
+  await page.goto('/');
+  await openVault(page);
+  await page.evaluate((vaultId) => (window as any).__shareEmit({ kind: 'vault', vaultId, state: 'error', error: 'folder_not_writable', folder: 'C:\\Users\\Pat\\Documents\\Shared' }), VAULT);
+  await expect(page.getByTestId('sync-opening-not-writable')).toContainText("Windows didn't let Gumply write to C:\\Users\\Pat\\Documents\\Shared");
+  await expect(page.getByTestId('sync-opening-not-writable')).toContainText('Controlled Folder Access or OneDrive');
+  await expect(page.getByTestId('sync-opening-retry')).toBeVisible();
+  // The picker is cancelled: nothing is downloaded.
+  await page.getByTestId('sync-opening-choose-folder').click();
+  await expect.poll(async () => (await callsOf(page)).filter((call) => call.command === 'sync.vault.choosePlace')).toHaveLength(1);
+  expect((await callsOf(page)).filter((call) => call.command === 'sync.vault.download')).toHaveLength(0);
+  // A place is picked: a new folder there, for this vault.
+  await page.evaluate(() => { (window as any).__shareScenario.placePicked = true; });
+  await page.getByTestId('sync-opening-choose-folder').click();
+  await expect.poll(async () => (await callsOf(page)).filter((call) => call.command === 'sync.vault.download').map((call) => call.args)).toEqual([{ vaultId: VAULT }]);
 });
 
 test('U8: the members list shows an edit member read-only', async ({ page }) => {

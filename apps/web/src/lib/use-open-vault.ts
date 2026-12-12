@@ -19,6 +19,8 @@ export interface OpenVault {
   busy: boolean;
   linkAgain: () => void;
   resumeShared: () => Promise<void>;
+  /** #4agaezh5: a shared vault whose folder can't be written to goes to a new folder in another place. */
+  chooseSharedFolder: () => Promise<void>;
   resume: () => Promise<void>;
   turnOff: () => Promise<void>;
 }
@@ -102,6 +104,15 @@ export function useOpenVault(state: SyncState): OpenVault {
     resumeShared: () => run(async () => {
       await syncCommand("sync.shared.resume");
       setOpeningShared(false);
+    }),
+    chooseSharedFolder: () => run(async () => {
+      const vaultId = vault?.vaultId;
+      if (!vaultId) return;
+      // The folder picker (#fkzkfwyi); cancelled, nothing changes.
+      const place = await syncCommand<{ picked?: boolean } | null>("sync.vault.choosePlace", { vaultId });
+      if (place?.picked !== true) return;
+      // A new folder there, linked and opened; the one that can't be written to is left as it is.
+      await syncCommand("sync.vault.download", { vaultId });
     }),
     resume: () => run(() => syncCommand("sync.resume")),
     turnOff: async () => {
