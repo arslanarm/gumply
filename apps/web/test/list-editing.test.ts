@@ -126,10 +126,48 @@ describe("Tab in a list stays in the editor", () => {
     expect(editor.state.selection.$from.parent.textContent).toBe("b");
   });
 
-  it("outside a list, Tab is left to the rest of the editor", () => {
-    const editor = makeEditor("para\n");
-    caret(editor, "para");
-    expect(press(editor, "Tab")).toBe(false);
+});
+
+describe("#x6p477n2: Tab and Shift+Tab never leave the page body", () => {
+  // `press` is true when the editor took the key: the browser then doesn't move focus to the
+  // page header, where typing made properties and two spaces deleted the page.
+  it("in a plain paragraph both are the editor's, and change nothing", () => {
+    const editor = makeEditor("para\n\nnext\n");
+    caret(editor, "para", 4);
+    expect(press(editor, "Tab")).toBe(true);
+    expect(press(editor, "Tab", true)).toBe(true);
+    expect(press(editor, "Tab", true)).toBe(true);
+    type(editor, " typed");
+    expect(saved(editor)).toBe("para typed\n\nnext\n");
+  });
+
+  it("in a heading, a quote and a callout too", () => {
+    const editor = makeEditor("# Title\n\n> quoted\n\n> [!note]\n> inside\n");
+    for (const text of ["Title", "quoted", "inside"]) {
+      caret(editor, text);
+      expect(press(editor, "Tab"), `Tab in "${text}"`).toBe(true);
+      expect(press(editor, "Tab", true), `Shift+Tab in "${text}"`).toBe(true);
+    }
+    expect(saved(editor)).toBe("# Title\n\n> quoted\n\n> [!note]\n> inside\n");
+  });
+
+  it("Shift+Tab in a table's first cell stays in the table", () => {
+    const editor = makeEditor("| a | b |\n| - | - |\n| 1 | 2 |\n");
+    caret(editor, "a");
+    expect(press(editor, "Tab", true)).toBe(true);
+    expect(editor.state.selection.$from.parent.textContent).toBe("a");
+  });
+
+  it("lists, code and tables keep their own Tab", () => {
+    const editor = makeEditor("- one\n- two\n\n```\ncode\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n");
+    caret(editor, "two");
+    expect(press(editor, "Tab")).toBe(true);
+    caret(editor, "a");
+    expect(press(editor, "Tab")).toBe(true);
+    expect(editor.state.selection.$from.parent.textContent).toBe("b");
+    caret(editor, "code");
+    expect(press(editor, "Tab")).toBe(true);
+    expect(saved(editor)).toMatch(/^- one\n  - two\n\n```\n\s+code\n```\n/);
   });
 });
 

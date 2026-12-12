@@ -66,3 +66,23 @@ export const ListTabKeys = Extension.create({
     };
   },
 });
+
+/**
+ * #x6p477n2: Tab and Shift+Tab never take focus out of the page body. Lists, code blocks and
+ * tables bind them first; whatever they leave (a plain paragraph, a heading, a table's first
+ * cell) ends here and does nothing, as in Notion and Google Docs. Falling through to the
+ * browser moved focus to the page header ("Add property", then More), so the text typed next
+ * made properties, and two spaces opened More and deleted the page.
+ */
+export const KeepTabInPage = Extension.create({
+  name: "keepTabInPage",
+  // Last of all the editor's bindings.
+  priority: 1,
+
+  addKeyboardShortcuts() {
+    return {
+      Tab: () => true,
+      "Shift-Tab": () => true,
+    };
+  },
+});
