@@ -242,10 +242,13 @@ export function PageHeader({
   }, [moreOpen]);
 
   // Focus the first item once the list is placed: while it's still
-  // visibility:hidden, .focus() is a no-op (#zm263czx review).
+  // visibility:hidden, .focus() is a no-op (#zm263czx review). #x6p477n2 (@lead): never Delete,
+  // so a key pressed right after opening can't trash the page; with nothing else in the menu the
+  // list itself takes focus, and ↓ reaches Delete.
   useEffect(() => {
     if (!moreOpen || !morePlacement) return;
-    moreListRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    const list = moreListRef.current;
+    (list?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(.menu-danger)') ?? list)?.focus();
   }, [moreOpen, morePlacement]);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const iconControlRef = useRef<HTMLDivElement | null>(null);
@@ -770,6 +773,7 @@ export function PageHeader({
           ref={moreListRef}
           className={`page-menu-list${morePlacement?.above ? " is-above" : ""}`}
           role="menu"
+          tabIndex={-1}
           aria-label={t("sidebar.actionsFor", { title: page.title })}
           aria-hidden={moreOpen ? undefined : true}
           data-testid="page-more-menu"
@@ -781,18 +785,6 @@ export function PageHeader({
               : { display: "none" }
           }
         >
-          <button
-            type="button"
-            role="menuitem"
-            className="menu-danger"
-            data-testid="delete-page-button-page"
-            onClick={() => {
-              setMoreOpen(false);
-              onDelete();
-            }}
-          >
-            {t("page.deletePage")}
-          </button>
           {website === false && onShowWebsite ? (
             <button
               type="button"
@@ -819,6 +811,20 @@ export function PageHeader({
               {t("webPage.showNormal")}
             </button>
           ) : null}
+          {/* #x6p477n2 (@lead): Delete is last, after a separator, and never the item focused on open. */}
+          {(website === false && onShowWebsite) || (website && onShowNormal) ? <div className="page-menu-separator" role="separator" /> : null}
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-danger"
+            data-testid="delete-page-button-page"
+            onClick={() => {
+              setMoreOpen(false);
+              onDelete();
+            }}
+          >
+            {t("page.deletePage")}
+          </button>
         </div>,
         document.body,
       )}

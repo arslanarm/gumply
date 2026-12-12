@@ -66,3 +66,34 @@ export const ListTabKeys = Extension.create({
     };
   },
 });
+
+/**
+ * #x6p477n2: Tab and Shift+Tab never take focus out of the page body. Lists, code blocks and
+ * tables bind them first; whatever they leave (a plain paragraph, a heading, a table's first
+ * cell) ends here and does nothing, as in Notion and Google Docs. Falling through to the
+ * browser moved focus to the page header ("Add property", then More), so the text typed next
+ * made properties, and two spaces opened More and deleted the page.
+ *
+ * Esc is the keyboard's way out (@lead): when nothing else takes it (the "/", "[[" and emoji
+ * menus, a code block, a raw-markdown source), it leaves the editor, and Tab then moves through
+ * the rest of the app as before.
+ */
+export const KeepTabInPage = Extension.create({
+  name: "keepTabInPage",
+  // Last of all the editor's bindings.
+  priority: 1,
+
+  addKeyboardShortcuts() {
+    return {
+      Tab: () => true,
+      "Shift-Tab": () => true,
+      Escape: () => {
+        const dom = this.editor.view.dom as HTMLElement;
+        // Pen, eraser or shape mode: Escape leaves that mode (PageInk), not the page.
+        if (dom.closest(".editor-host")?.querySelector(".page-ink-layer.is-active")) return false;
+        dom.blur();
+        return true;
+      },
+    };
+  },
+});

@@ -367,7 +367,7 @@ test('#zm263czx: the header keeps Delete in its "…" menu, not beside Rename; D
   await expect(page.getByTestId(`page-item-${note.id}`)).toBeVisible();
 });
 
-test('#zm263czx: the header "…" menu puts focus on Delete and closes on Tab or scrolling', async ({ page, vault }) => {
+test('#zm263czx: the header "…" menu opens with focus inside it, never on Delete (#x6p477n2), and closes on Tab or scrolling', async ({ page, vault }) => {
   const body = Array.from({ length: 80 }, (_, index) => `Line ${index + 1}.`).join('\n\n');
   const [note] = await vault.seed([{ title: 'MenuKeys', content: `${body}\n` }]);
   await page.goto(`/#/${note.id}`);
@@ -376,10 +376,15 @@ test('#zm263czx: the header "…" menu puts focus on Delete and closes on Tab or
   const menu = page.getByTestId('page-more-menu');
   const remove = page.getByTestId('delete-page-button-page');
 
-  // Enter on "…" opens it with focus on Delete, once the menu is placed.
+  // Enter on "…" opens it with focus in the menu, once it is placed, but not on Delete: a key
+  // pressed right after must not trash the page (#x6p477n2). Delete is last; End reaches it.
   await more.focus();
   await page.keyboard.press('Enter');
   await expect(menu).toBeVisible();
+  await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[data-testid="page-more-menu"]'))).toBe(true);
+  await expect(remove).not.toBeFocused();
+  await expect(menu.getByRole('menuitem').last()).toHaveAttribute('data-testid', 'delete-page-button-page');
+  await page.keyboard.press('End');
   await expect(remove).toBeFocused();
 
   // Tab closes it instead of leaving a fixed menu behind.
@@ -389,7 +394,7 @@ test('#zm263czx: the header "…" menu puts focus on Delete and closes on Tab or
   // A fixed menu must not float over the text when the page scrolls.
   await more.focus();
   await page.keyboard.press('Enter');
-  await expect(remove).toBeFocused();
+  await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[data-testid="page-more-menu"]'))).toBe(true);
   await page.evaluate(() => {
     document.querySelector<HTMLElement>('main.content')!.scrollTop = 400;
   });

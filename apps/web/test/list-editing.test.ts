@@ -126,10 +126,82 @@ describe("Tab in a list stays in the editor", () => {
     expect(editor.state.selection.$from.parent.textContent).toBe("b");
   });
 
-  it("outside a list, Tab is left to the rest of the editor", () => {
+});
+
+describe("#x6p477n2: Tab and Shift+Tab never leave the page body", () => {
+  // `press` is true when the editor took the key: the browser then doesn't move focus to the
+  // page header, where typing made properties and two spaces deleted the page.
+  it("in a plain paragraph both are the editor's, and change nothing", () => {
+    const editor = makeEditor("para\n\nnext\n");
+    caret(editor, "para", 4);
+    expect(press(editor, "Tab")).toBe(true);
+    expect(press(editor, "Tab", true)).toBe(true);
+    expect(press(editor, "Tab", true)).toBe(true);
+    type(editor, " typed");
+    expect(saved(editor)).toBe("para typed\n\nnext\n");
+  });
+
+  it("in a heading, a quote and a callout too", () => {
+    const editor = makeEditor("# Title\n\n> quoted\n\n> [!note]\n> inside\n");
+    for (const text of ["Title", "quoted", "inside"]) {
+      caret(editor, text);
+      expect(press(editor, "Tab"), `Tab in "${text}"`).toBe(true);
+      expect(press(editor, "Tab", true), `Shift+Tab in "${text}"`).toBe(true);
+    }
+    expect(saved(editor)).toBe("# Title\n\n> quoted\n\n> [!note]\n> inside\n");
+  });
+
+  it("Shift+Tab in a table's first cell stays in the table", () => {
+    const editor = makeEditor("| a | b |\n| - | - |\n| 1 | 2 |\n");
+    caret(editor, "a");
+    expect(press(editor, "Tab", true)).toBe(true);
+    expect(editor.state.selection.$from.parent.textContent).toBe("a");
+  });
+
+  it("lists, code and tables keep their own Tab", () => {
+    const editor = makeEditor("- one\n- two\n\n```\ncode\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n");
+    caret(editor, "two");
+    expect(press(editor, "Tab")).toBe(true);
+    caret(editor, "a");
+    expect(press(editor, "Tab")).toBe(true);
+    expect(editor.state.selection.$from.parent.textContent).toBe("b");
+    caret(editor, "code");
+    expect(press(editor, "Tab")).toBe(true);
+    expect(saved(editor)).toMatch(/^- one\n  - two\n\n```\n\s+code\n```\n/);
+  });
+
+  /** Counts blurs of the editor's own element. */
+  function blurs(editor: Editor): { count: number } {
+    const seen = { count: 0 };
+    (editor.view.dom as HTMLElement).blur = () => {
+      seen.count += 1;
+    };
+    return seen;
+  }
+
+  it("Esc leaves the editor when nothing else takes it, and changes nothing", () => {
     const editor = makeEditor("para\n");
-    caret(editor, "para");
-    expect(press(editor, "Tab")).toBe(false);
+    caret(editor, "para", 2);
+    const seen = blurs(editor);
+    expect(press(editor, "Escape")).toBe(true);
+    expect(seen.count).toBe(1);
+    expect(saved(editor)).toBe("para\n");
+  });
+
+  it("Esc in pen mode is left to the ink layer, which leaves pen mode", () => {
+    const editor = makeEditor("para\n");
+    const host = document.createElement("div");
+    host.className = "editor-host";
+    const layer = document.createElement("div");
+    layer.className = "page-ink-layer is-active";
+    host.append(editor.view.dom, layer);
+    caret(editor, "para", 2);
+    const seen = blurs(editor);
+    expect(press(editor, "Escape")).toBe(false);
+    expect(seen.count).toBe(0);
+    layer.className = "page-ink-layer";
+    expect(press(editor, "Escape")).toBe(true);
+    expect(seen.count).toBe(1);
   });
 });
 

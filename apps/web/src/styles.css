@@ -3305,6 +3305,11 @@ input {
   flex-direction: column;
 }
 
+/* #x6p477n2: the list takes focus when nothing harmless comes before Delete; the open menu shows where focus is. */
+.page-menu-list:focus {
+  outline: none;
+}
+
 .page-menu-list button {
   flex: none;
   border: 0;
