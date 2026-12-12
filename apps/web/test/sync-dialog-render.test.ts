@@ -24,6 +24,8 @@ const mocks = vi.hoisted(() => ({
   brake: null as Record<string, unknown> | null,
   listeners: new Set<(event: unknown) => void>(),
   recovered: [] as unknown[],
+  renewCalls: [] as unknown[],
+  renewError: null as string | null,
   recoverError: null as string | null,
 }));
 
@@ -47,6 +49,13 @@ vi.mock("../src/lib/sync-bridge.js", async (original) => ({
     if (name === "sync.vault.previewLink" && mocks.linkError) throw Object.assign(new Error(mocks.linkError), { code: mocks.linkError });
     if (name === "sync.vault.previewLink") return { previewId: "p1", summary: "2 the same, 2 will upload", files: ["Mine.md", "Theirs.md"], ...(mocks.sharing ? { sharing: mocks.sharing } : {}), ...(mocks.readOnly ? { readOnly: mocks.readOnly } : {}) };
     if (name === "sync.brake.review") return mocks.brake;
+    if (name === "sync.recovery.new") { mocks.renewCalls.push("new"); return { words: ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima"], confirmIndices: [3, 9] }; }
+    if (name === "sync.recovery.cancel") { mocks.renewCalls.push("cancel"); return { ok: true }; }
+    if (name === "sync.recovery.confirm") {
+      mocks.renewCalls.push(args);
+      if (mocks.renewError) throw Object.assign(new Error(mocks.renewError), { code: mocks.renewError });
+      return { phase: "ready", accountId: "a" };
+    }
     if (name === "sync.recover") {
       mocks.recovered.push(args);
       if (mocks.recoverError) throw Object.assign(new Error(mocks.recoverError), { code: mocks.recoverError });
@@ -77,6 +86,8 @@ afterEach(async () => {
   mocks.readOnly = null;
   mocks.answers = [];
   mocks.recovered = [];
+  mocks.renewCalls = [];
+  mocks.renewError = null;
   mocks.recoverError = null;
   mocks.listeners.clear();
   await setLanguage("en");
@@ -565,6 +576,76 @@ describe("#4zy8whbt: Account adds this computer with the recovery key", () => {
     const { container, root } = await render(createElement(SyncDialog, { state: { phase: "needs-recovery", accountId: "a" } as never, onChange: () => undefined, onClose: () => undefined, onAddDevice: () => undefined }));
     expect(get(container, "sync-recover-input")).not.toBeNull();
     expect(get(container, "sync-add-device-approve")).not.toBeNull();
+    await act(async () => root.unmount());
+  });
+});
+
+describe("#4zy8whbt: Account makes a new recovery key", () => {
+  const typeInto = async (element: HTMLInputElement, value: string) => {
+    const props = Object.entries(element).find(([key]) => key.startsWith("__reactProps$"))![1] as { onChange(event: unknown): void };
+    await act(async () => props.onChange({ currentTarget: { value }, target: { value } }));
+  };
+  const ready = (withVault = false) =>
+    createElement(SyncDialog, { state: { phase: "ready", accountId: "a" } as never, onChange: () => undefined, onClose: () => undefined, withVault });
+
+  for (const language of ["en", "ru"] as const) {
+    it(`asks first, shows the words, and replaces the key only after the check (${language})`, async () => {
+      await setLanguage(language);
+      const { container, root } = await render(ready());
+      const section = get(container, "sync-new-recovery")!;
+      expect(get(container, "sync-word-0")).toBeNull();
+      await act(async () => (get(container, "sync-new-recovery-start") as HTMLButtonElement).click());
+      // The question names the risk, and Cancel has the focus.
+      const ask = document.querySelector('[data-testid="sync-new-recovery-ask"]')!;
+      expect(ask.textContent).toContain(language === "en" ? "Anyone who sees the new words can read all your vaults" : "Кто увидит новые слова, сможет прочитать все ваши хранилища");
+      expect(document.activeElement?.getAttribute("data-testid")).toBe("sync-new-recovery-ask-cancel");
+      await act(async () => (document.querySelector('[data-testid="sync-new-recovery-ask-cancel"]') as HTMLButtonElement).click());
+      expect(mocks.renewCalls).toEqual([]);
+
+      await act(async () => (get(container, "sync-new-recovery-start") as HTMLButtonElement).click());
+      await act(async () => (document.querySelector('[data-testid="sync-new-recovery-ask-confirm"]') as HTMLButtonElement).click());
+      await settle();
+      expect(mocks.renewCalls).toEqual(["new"]);
+      expect(get(container, "sync-word-11")!.textContent).toContain("lima");
+      await typeInto(get(container, "sync-confirm-0") as HTMLInputElement, "charlie");
+      await typeInto(get(container, "sync-confirm-1") as HTMLInputElement, "india");
+      mocks.renewError = "recovery_mismatch";
+      await act(async () => (get(container, "sync-confirm") as HTMLButtonElement).click());
+      await settle();
+      expect(get(container, "sync-error")!.textContent).not.toBe("");
+      expect(get(container, "sync-word-0")).not.toBeNull();
+      mocks.renewError = null;
+      await act(async () => (get(container, "sync-confirm") as HTMLButtonElement).click());
+      await settle();
+      expect(mocks.renewCalls.at(-1)).toEqual({ words: ["charlie", "india"] });
+      expect(get(container, "sync-word-0")).toBeNull();
+      expect(get(container, "sync-new-recovery-done")).not.toBeNull();
+      expect(section.isConnected).toBe(true);
+      await act(async () => root.unmount());
+      expect(mocks.renewCalls.filter((call) => call === "cancel")).toEqual([]);
+    });
+  }
+
+  it("Cancel, or closing Account, forgets the new words", async () => {
+    const { container, root } = await render(ready());
+    for (const leave of ["cancel", "close"] as const) {
+      await act(async () => (get(container, "sync-new-recovery-start") as HTMLButtonElement).click());
+      await act(async () => (document.querySelector('[data-testid="sync-new-recovery-ask-confirm"]') as HTMLButtonElement).click());
+      await settle();
+      expect(get(container, "sync-word-0")).not.toBeNull();
+      if (leave === "cancel") {
+        await act(async () => (get(container, "sync-new-recovery-cancel") as HTMLButtonElement).click());
+        expect(get(container, "sync-word-0")).toBeNull();
+      } else {
+        await act(async () => root.unmount());
+      }
+    }
+    expect(mocks.renewCalls).toEqual(["new", "cancel", "new", "cancel"]);
+  });
+
+  it("isn't offered in the browser app's dialog", async () => {
+    const { container, root } = await render(ready(true));
+    expect(get(container, "sync-new-recovery")).toBeNull();
     await act(async () => root.unmount());
   });
 });

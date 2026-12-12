@@ -757,6 +757,84 @@ describe("#4zy8whbt: adding this device with the recovery key", () => {
     }
   });
 
+  it("a new recovery key: cancelled at the check, the old words still unlock", { timeout: 30_000 }, async () => {
+    const h = await harness();
+    try {
+      const old = await firstDevice(h);
+      const blob = () => Buffer.from(h.server.accountKeys(h.accountId).find((row) => row.kind === "recovery")!.wrappedKey!).toString("base64");
+      const before = blob();
+      const fresh = await h.setup.newRecovery();
+      expect(fresh.words).toHaveLength(12);
+      expect(fresh.words.join(" ")).not.toBe(old.join(" "));
+      expect(blob()).toBe(before);
+      // A wrong check changes nothing either; then the person cancels.
+      await expect(h.setup.confirmNewRecovery(["wrong", "words"])).rejects.toMatchObject({ code: "recovery_mismatch" });
+      h.setup.cancelNewRecovery();
+      await expect(h.setup.confirmNewRecovery(fresh.confirmIndices.map((index) => fresh.words[index - 1]!))).rejects.toMatchObject({ code: "recovery_not_pending" });
+      expect(blob()).toBe(before);
+      const other = device(h, "Second laptop");
+      await expect(other.setup.recoverWithWords(fresh.words)).rejects.toMatchObject({ code: "recovery_mismatch" });
+      await expect(other.setup.recoverWithWords(old)).resolves.toMatchObject({ phase: "ready" });
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("a new recovery key: once checked, only the new words unlock", { timeout: 30_000 }, async () => {
+    const h = await harness();
+    try {
+      const logs: string[] = [];
+      const old = await firstDevice(h);
+      const ready = new SyncSetup({ auth: { signIn: async () => ({ signedIn: true, accountId: h.accountId }), signOut: async () => undefined, status: async () => ({ signedIn: true, accountId: h.accountId }), getAccessToken: async () => h.token, retry: () => undefined }, keys: h.store, deviceName: "Test laptop", baseUrl: () => h.baseUrl, log: (code) => logs.push(code) });
+      const fresh = await ready.newRecovery();
+      await expect(ready.confirmNewRecovery(fresh.confirmIndices.map((index) => ` ${fresh.words[index - 1]!.toUpperCase()} `))).resolves.toMatchObject({ phase: "ready" });
+      expect(logs).toContain("recovery_replaced");
+      for (const line of logs) for (const word of [...old, ...fresh.words]) expect(line).not.toContain(word);
+      // The account key itself is unchanged; only its recovery wrapping is new.
+      const material = (await h.store.load())!;
+      const recovered = await unwrapAccountPrivateKey(
+        await deriveRecoveryAesKey(await recoveryWordsToEntropy(fresh.words), { accountId: h.accountId, accountPublicKey: fromBase64(material.accountPublicKey!) }),
+        new Uint8Array(h.server.accountKeys(h.accountId).find((row) => row.kind === "recovery")!.wrappedKey!),
+        { accountId: h.accountId, accountPublicKey: fromBase64(material.accountPublicKey!) },
+      );
+      expect(Buffer.from(recovered).toString("base64")).toBe(material.accountPrivatePkcs8);
+      const other = device(h, "Second laptop");
+      await expect(other.setup.recoverWithWords(old)).rejects.toMatchObject({ code: "recovery_mismatch" });
+      await expect(other.setup.recoverWithWords(fresh.words)).resolves.toMatchObject({ phase: "ready" });
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("a new recovery key needs this device to hold the account key, and sign-out forgets the shown words", { timeout: 30_000 }, async () => {
+    const h = await harness();
+    try {
+      // Not set up at all, or only half way (words not yet confirmed): refused.
+      await expect(h.setup.newRecovery()).rejects.toMatchObject({ code: "needs_setup" });
+      await h.setup.setup();
+      await expect(h.setup.newRecovery()).rejects.toMatchObject({ code: "needs_setup" });
+      const first = await h.setup.setup();
+      await h.setup.confirmRecovery(first.recovery!.confirmIndices.map((index) => first.recovery!.words[index - 1]!));
+      // A device registered for a device code holds no account key: refused too.
+      const other = device(h, "Second laptop");
+      await other.setup.ensureDeviceForAccount();
+      await expect(other.setup.newRecovery()).rejects.toMatchObject({ code: "needs_setup" });
+
+      // The server now names another account key: this device's key would make words for nothing.
+      const real = new Uint8Array(fromBase64((await h.store.load())!.accountPublicKey!));
+      h.server.putAccountPublic(h.accountId, new Uint8Array(32).fill(3));
+      await expect(h.setup.newRecovery()).rejects.toMatchObject({ code: "account_key_mismatch" });
+      h.server.putAccountPublic(h.accountId, real);
+
+      const fresh = await h.setup.newRecovery();
+      await h.setup.signOut();
+      await expect(h.setup.confirmNewRecovery(fresh.confirmIndices.map((index) => fresh.words[index - 1]!))).rejects.toMatchObject({ code: "recovery_not_pending" });
+      await expect(other.setup.recoverWithWords(first.recovery!.words)).resolves.toMatchObject({ phase: "ready" });
+    } finally {
+      await h.close();
+    }
+  });
+
   it("an account without a recovery key, or without any key yet, is refused and nothing is saved", { timeout: 30_000 }, async () => {
     const h = await harness();
     try {

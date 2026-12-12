@@ -118,6 +118,8 @@ export class SyncSetup {
   private readonly now: () => number;
   private readonly log: (code: string) => void;
   private pending: PendingRecovery | null = null;
+  /** #4zy8whbt: new words shown on a ready device, until they are checked (then PUT) or cancelled. */
+  private replacing: PendingRecovery | null = null;
   private sessionInFlight: Promise<string> | null = null;
 
   constructor(private readonly options: SyncSetupOptions) {
@@ -286,6 +288,7 @@ export class SyncSetup {
         // A different account: its keys do not apply here.
         await this.options.keys.clear();
         this.pending = null;
+        this.replacing = null;
       }
     }
     return this.state();
@@ -294,6 +297,7 @@ export class SyncSetup {
   async signOut(): Promise<SyncState> {
     await this.options.auth.signOut();
     this.pending = null;
+    this.replacing = null;
     return { phase: "signed-out" };
   }
 
@@ -478,6 +482,64 @@ export class SyncSetup {
     this.pending = null;
     this.log("recovery_confirmed");
     return this.stateOf(next, pending.accountId, true);
+  }
+
+  /**
+   * #4zy8whbt: new recovery words, replacing the old ones once two of them are typed back. Only a
+   * device that holds the account key and finished setup may do this (the unlock gate). Nothing
+   * changes on the server until `confirmNewRecovery`, so cancelling keeps the old words working.
+   * The words are returned once, for the screen, and never stored.
+   */
+  async newRecovery(): Promise<SyncRecovery> {
+    const { accountId } = await this.signedIn();
+    const material = await this.materialFor(accountId);
+    if (!material?.setupConfirmed || !material.accountPublicKey || !material.accountPrivatePkcs8) {
+      throw new SyncRequestError(409, "needs_setup");
+    }
+    const serverKey = await this.client.getAccountPublic();
+    if (serverKey.publicKey !== material.accountPublicKey) throw new SyncRequestError(409, "account_key_mismatch");
+    const binding: AccountBinding = { accountId, accountPublicKey: fromBase64(material.accountPublicKey) };
+    const recoveryKey = await generateRecoveryKey(binding);
+    const privatePkcs8 = fromBase64(material.accountPrivatePkcs8);
+    let wrapped: Uint8Array;
+    try {
+      wrapped = await wrapAccountPrivateKey(recoveryKey.aesKey, privatePkcs8, binding);
+    } finally {
+      privatePkcs8.fill(0);
+      recoveryKey.entropy.fill(0);
+    }
+    const indices = pickConfirmIndices();
+    this.replacing = { accountId, words: recoveryKey.words, indices, wrapped: toBase64(wrapped) };
+    return { words: recoveryKey.words, confirmIndices: indices };
+  }
+
+  /** Two of the new words typed back: only then the server's recovery wrapping is replaced. */
+  async confirmNewRecovery(words: string[]): Promise<SyncState> {
+    const replacing = this.replacing;
+    if (!replacing) throw new SyncRequestError(409, "recovery_not_pending");
+    if (words.length !== 2) throw new SyncRequestError(400, "bad_request");
+    const [a, b] = replacing.indices;
+    if (
+      normalizeWord(words[0]!) !== normalizeWord(replacing.words[a! - 1]!) ||
+      normalizeWord(words[1]!) !== normalizeWord(replacing.words[b! - 1]!)
+    ) {
+      throw new SyncRequestError(400, "recovery_mismatch");
+    }
+    const { accountId } = await this.signedIn();
+    if (accountId !== replacing.accountId) {
+      this.replacing = null;
+      throw new SyncRequestError(409, "recovery_not_pending");
+    }
+    await this.getDeviceSession(true);
+    await this.client.putRecovery(replacing.wrapped);
+    this.replacing = null;
+    this.log("recovery_replaced");
+    return this.state();
+  }
+
+  /** Forget the new words: the old ones stay as they were. */
+  cancelNewRecovery(): void {
+    this.replacing = null;
   }
 
   async accountKeyPair(): Promise<{ publicKey: CryptoKey; privateKey: CryptoKey }> {

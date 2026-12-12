@@ -9,7 +9,7 @@ import { isSharedComputer } from "./browser-auth-session.js";
 
 const ROOT = "/vault";
 
-const UNSUPPORTED = new Set(["sync.setup", "sync.confirmWords", "sync.signIn", "sync.signOut", "sync.listDevices", "sync.ensureDevice", "sync.revokeDevice"]);
+const UNSUPPORTED = new Set(["sync.setup", "sync.confirmWords", "sync.recover", "sync.recovery.new", "sync.recovery.confirm", "sync.recovery.cancel", "sync.signIn", "sync.signOut", "sync.listDevices", "sync.ensureDevice", "sync.revokeDevice"]);
 
 function rewriteRoot(name: string, args: unknown): unknown {
   if (!name.startsWith("sync.vault.")) return args;

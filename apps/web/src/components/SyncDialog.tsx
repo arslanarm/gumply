@@ -23,6 +23,7 @@ import { Icon } from "./Icon.js";
 import { useModal } from "../lib/modal.js";
 import { SyncAvatar } from "./SyncAccountButton.js";
 import { RemoveDeviceDialog } from "./RemoveDeviceDialog.js";
+import { ConfirmDialog } from "./ConfirmDialog.js";
 import { SyncYourVaults } from "./SyncYourVaults.js";
 import { SyncInvites } from "./SyncInvites.js";
 import { SyncVaultPane } from "./SyncVaultPane.js";
@@ -138,13 +139,23 @@ export function SyncDialog({
 
   /** The device that "Remove…" asks about. */
   const [asking, setAsking] = useState<SyncDevice | null>(null);
+  /** #4zy8whbt: "New recovery key…" asks first, then shows the new words until they are checked. */
+  const [askingNewKey, setAskingNewKey] = useState(false);
+  const [renewing, setRenewing] = useState(false);
+  const [renewed, setRenewed] = useState(false);
+  const renewingRef = useRef(false);
+  renewingRef.current = renewing;
+  // Closing Account while new words are on screen forgets them; the old key stays.
+  useEffect(() => () => {
+    if (renewingRef.current) void syncCommand("sync.recovery.cancel").catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     closeRef.current?.focus();
   }, [onClose]);
   // #be89aezf: from the first paint (a Cmd+K command opens dialogs inside a requestAnimationFrame).
   // While "Remove this device?" is open, Escape answers that question only.
-  useEscape(onClose, { enabled: !asking });
+  useEscape(onClose, { enabled: !asking && !askingNewKey });
 
   const loadDevices = useCallback(() => {
     syncCommand<SyncDevice[]>("sync.listDevices").then(
@@ -255,6 +266,47 @@ export function SyncDialog({
     }
   };
 
+  const showNewKey = async () => {
+    setAskingNewKey(false);
+    setBusy(true);
+    setError(null);
+    setRenewed(false);
+    try {
+      setRecovery(await syncCommand<SyncRecovery>("sync.recovery.new"));
+      setConfirmWords(["", ""]);
+      setRenewing(true);
+    } catch (failure) {
+      const code = (failure as { code?: string }).code;
+      setError({ code, text: t(syncErrorKey(code, { linux: isLinuxRuntime() })) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmNewKey = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await syncCommand<SyncState>("sync.recovery.confirm", { words: confirmWords });
+      setRecovery(null);
+      setRenewing(false);
+      setRenewed(true);
+      onChange(next);
+    } catch (failure) {
+      const code = (failure as { code?: string }).code;
+      setError({ code, text: t(code === "recovery_mismatch" ? "settings.sync.recovery.mismatch" : syncErrorKey(code, { linux: isLinuxRuntime() })) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancelNewKey = () => {
+    setRecovery(null);
+    setRenewing(false);
+    setError(null);
+    void syncCommand("sync.recovery.cancel").catch(() => undefined);
+  };
+
   const revoke = async (deviceId: string) => {
     setAsking(null);
     setRevoking(deviceId);
@@ -268,6 +320,46 @@ export function SyncDialog({
       setRevoking(null);
     }
   };
+
+  /** The 12 words, their QR code and the two-word check: for first setup and for a new key. */
+  const wordsBlock = (instruction: string, onConfirm: () => void) => recovery ? (
+    <>
+      <h3>{t("settings.sync.recovery.title")}</h3>
+      <p className="mcp-note sync-recovery-warning">{t("settings.sync.recovery.warning")}</p>
+      <p className="mcp-note">{instruction}</p>
+      <ol className="sync-words">
+        {recovery.words.map((word, index) => (
+          <li key={index} data-testid={`sync-word-${index}`}>
+            <span className="sync-word-index">{index + 1}</span>
+            {word}
+          </li>
+        ))}
+      </ol>
+      {qr ? <img className="sync-qr" src={qr} alt={t("settings.sync.recovery.qrAlt")} data-testid="sync-qr" /> : null}
+      <p className="mcp-note">{t("settings.sync.recovery.confirmHint", { a: first, b: second })}</p>
+      <div className="sync-confirm-row">
+        <label>
+          #{first}
+          <input
+            value={confirmWords[0]}
+            data-testid="sync-confirm-0"
+            onChange={(event) => setConfirmWords([event.currentTarget.value, confirmWords[1] ?? ""])}
+          />
+        </label>
+        <label>
+          #{second}
+          <input
+            value={confirmWords[1]}
+            data-testid="sync-confirm-1"
+            onChange={(event) => setConfirmWords([confirmWords[0] ?? "", event.currentTarget.value])}
+          />
+        </label>
+      </div>
+      <button type="button" className="button-primary" data-testid="sync-confirm" disabled={busy} onClick={onConfirm}>
+        {t("settings.sync.recovery.confirm")}
+      </button>
+    </>
+  ) : null;
 
   const first = recovery?.confirmIndices[0] ?? 1;
   const second = recovery?.confirmIndices[1] ?? 2;
@@ -432,40 +524,7 @@ export function SyncDialog({
           <section className="mcp-section sync-recovery" data-testid="sync-recovery">
             {recovery ? (
               <>
-                <h3>{t("settings.sync.recovery.title")}</h3>
-                <p className="mcp-note sync-recovery-warning">{t("settings.sync.recovery.warning")}</p>
-                <p className="mcp-note">{t("settings.sync.recovery.instruction")}</p>
-                <ol className="sync-words">
-                  {recovery.words.map((word, index) => (
-                    <li key={index} data-testid={`sync-word-${index}`}>
-                      <span className="sync-word-index">{index + 1}</span>
-                      {word}
-                    </li>
-                  ))}
-                </ol>
-                {qr ? <img className="sync-qr" src={qr} alt={t("settings.sync.recovery.qrAlt")} data-testid="sync-qr" /> : null}
-                <p className="mcp-note">{t("settings.sync.recovery.confirmHint", { a: first, b: second })}</p>
-                <div className="sync-confirm-row">
-                  <label>
-                    #{first}
-                    <input
-                      value={confirmWords[0]}
-                      data-testid="sync-confirm-0"
-                      onChange={(event) => setConfirmWords([event.currentTarget.value, confirmWords[1] ?? ""])}
-                    />
-                  </label>
-                  <label>
-                    #{second}
-                    <input
-                      value={confirmWords[1]}
-                      data-testid="sync-confirm-1"
-                      onChange={(event) => setConfirmWords([confirmWords[0] ?? "", event.currentTarget.value])}
-                    />
-                  </label>
-                </div>
-                <button type="button" className="button-primary" data-testid="sync-confirm" disabled={busy} onClick={() => void confirm()}>
-                  {t("settings.sync.recovery.confirm")}
-                </button>
+                {wordsBlock(t("settings.sync.recovery.instruction"), () => void confirm())}
               </>
             ) : (
               <button type="button" className="button-primary" data-testid="sync-show-words" disabled={busy} onClick={() => void startSetup()}>
@@ -516,11 +575,45 @@ export function SyncDialog({
                 </button>
               ) : null}
             </section>
+            {withVault ? null : (
+              <section className="mcp-section sync-recovery" data-testid="sync-new-recovery">
+                {renewing ? (
+                  <>
+                    {wordsBlock(t("settings.sync.newRecovery.instruction"), () => void confirmNewKey())}
+                    <button type="button" className="button-secondary" data-testid="sync-new-recovery-cancel" disabled={busy} onClick={cancelNewKey}>
+                      {t("settings.sync.newRecovery.cancel")}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <h3>{t("settings.sync.newRecovery.title")}</h3>
+                    {renewed ? (
+                      <p className="mcp-note" role="status" data-testid="sync-new-recovery-done">{t("settings.sync.newRecovery.done")}</p>
+                    ) : (
+                      <p className="mcp-note">{t("settings.sync.newRecovery.note")}</p>
+                    )}
+                    <button type="button" className="button-secondary" data-testid="sync-new-recovery-start" disabled={busy} onClick={() => setAskingNewKey(true)}>
+                      {t("settings.sync.newRecovery.button")}
+                    </button>
+                  </>
+                )}
+              </section>
+            )}
           </>
         ) : null}
       </div>
       {asking ? (
         <RemoveDeviceDialog name={asking.name} onCancel={() => setAsking(null)} onConfirm={() => void revoke(asking.id)} />
+      ) : null}
+      {askingNewKey ? (
+        <ConfirmDialog
+          heading={t("settings.sync.newRecovery.askTitle")}
+          body={t("settings.sync.newRecovery.askText")}
+          confirmLabel={t("settings.sync.newRecovery.askConfirm")}
+          testId="sync-new-recovery-ask"
+          onCancel={() => setAskingNewKey(false)}
+          onConfirm={() => void showNewKey()}
+        />
       ) : null}
     </div>
   );

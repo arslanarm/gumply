@@ -73,6 +73,31 @@ describe("sync bridge command allowlist", () => {
     expect(syncCommandFailureLog("sync.recover", Object.assign(new Error("recovery_mismatch"), { code: "recovery_mismatch", status: 400 }))).toBe("sync_command_failed:sync.recover:recovery_mismatch:400");
   });
 
+  it("#4zy8whbt: new recovery key commands take only what they need", async () => {
+    expect(validateSyncCommand("sync.recovery.new", undefined)).toEqual({ command: "sync.recovery.new", args: {} });
+    expect(validateSyncCommand("sync.recovery.cancel", {})).toEqual({ command: "sync.recovery.cancel", args: {} });
+    expect(validateSyncCommand("sync.recovery.confirm", { words: [" abandon", "ability "] })).toEqual({ command: "sync.recovery.confirm", args: { words: ["abandon", "ability"] } });
+    for (const args of [{}, { words: ["one"] }, { words: ["a", ""] }, { words: ["a", "b"], phrase: "x" }]) expect(() => validateSyncCommand("sync.recovery.confirm", args)).toThrow();
+    expect(() => validateSyncCommand("sync.recovery.new", { words: ["a"] })).toThrow();
+    const calls: unknown[] = [];
+    const published: unknown[] = [];
+    const handlers = createC3Handlers({
+      setup: {
+        newRecovery: async () => { calls.push("new"); return { words: ["w"], confirmIndices: [1, 2] }; },
+        confirmNewRecovery: async (words: string[]) => { calls.push(words); return { phase: "ready", accountId: "a" }; },
+        cancelNewRecovery: () => { calls.push("cancel"); },
+      } as never,
+      publish: (state) => published.push(state),
+    });
+    // The new words go back to the screen only; nothing is published until they are checked.
+    await expect(handlers["sync.recovery.new"]!({})).resolves.toEqual({ words: ["w"], confirmIndices: [1, 2] });
+    expect(published).toEqual([]);
+    await handlers["sync.recovery.confirm"]!({ words: ["x", "y"] });
+    await handlers["sync.recovery.cancel"]!({});
+    expect(calls).toEqual(["new", ["x", "y"], "cancel"]);
+    expect(published).toEqual([{ phase: "ready", accountId: "a" }]);
+  });
+
   it("#4zy8whbt: sync.recover hands the words to setup, then publishes and starts sync once ready", async () => {
     const given: unknown[] = [];
     const published: unknown[] = [];
