@@ -4,6 +4,9 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 ## Unreleased
 
+**New**
+- **Live editing in the browser.** A synced page open in the browser app is live too: you and your other devices, desktop or browser, type in it at once and see each other's cursor. The browser is one more device of your account, and the vault keys stay in the browser's engine, as before. A page is live in one tab at a time; in another tab it opens as a normal page. To turn it off in a browser, clear "Live editing in this browser" in Settings > Account.
+
 **Changed**
 - **The "/" menu is in sections:** Basic blocks, Lists, Media, Embeds, Boards and databases, and Advanced. Each block shows an icon, a line about what it does, and the markdown that makes it, such as `##` or `-`. Typing still searches every block, in English and in your language. Only the sections with a match stay, and the best match is picked. Near the bottom of the window the menu opens above the line. There is also a new **Text** block, to turn a block back into plain text.
 
