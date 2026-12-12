@@ -1203,7 +1203,27 @@
       "needsSetup": "This device isn't set up for sync yet.",
       "setUp": "Set up this device",
       "settingUp": "Setting up…",
-      "needsRecovery": "This account is already set up on another device. Add this device with the recovery key.",
+      "needsRecovery": "This account is already set up on another device. Add this computer with your recovery key, or with a code from a device that is set up.",
+      "newRecovery": {
+        "title": "Recovery key",
+        "note": "Your recovery key was shown once, when this account was set up. If you lost it, make a new one.",
+        "button": "New recovery key…",
+        "askTitle": "Make a new recovery key?",
+        "askText": "Anyone who sees the new words can read all your vaults. Your old recovery key stops working once you confirm the new one.",
+        "askConfirm": "Show new words",
+        "instruction": "Write these 12 words down or keep them in your password manager. Your old recovery key works until you confirm these.",
+        "cancel": "Cancel",
+        "done": "New recovery key saved. The old one no longer works."
+      },
+      "recover": {
+        "label": "Recovery key",
+        "hint": "Type the 12 words in order, separated by spaces.",
+        "use": "Use recovery key",
+        "checking": "Checking…",
+        "count": "Type all 12 words of the recovery key.",
+        "invalid": "Some of these aren't recovery key words, or one is misspelled. Check them and try again.",
+        "noKey": "This account has no recovery key yet. Add this computer with a code from a device that is set up."
+      },
       "account": "Account",
       "signOut": "Sign out",
       "error": "Something went wrong. Try again.",

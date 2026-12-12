@@ -56,6 +56,63 @@ describe("sync bridge command allowlist", () => {
     expect(() => validateSyncCommand("sync.vault.previewLink", { root: "/v", vaultId: "nope" })).toThrow();
     expect(() => validateSyncCommand("sync.vault.confirmLink", { previewId: "../x" })).toThrow();
   });
+
+  it("#4zy8whbt: sync.recover takes the typed recovery key as it is, and a refusal never repeats it", () => {
+    const phrase = " Abandon ability able about above absent absorb abstract absurd abuse access accident ";
+    expect(validateSyncCommand("sync.recover", { phrase })).toEqual({ command: "sync.recover", args: { phrase } });
+    for (const args of [{}, { phrase: "" }, { phrase: "  \n " }, { phrase: 12 }, { phrase: ["a"] }, { phrase: "a".repeat(1025) }, { phrase: "secret words", words: ["x"] }]) {
+      let refusal: unknown = null;
+      try {
+        validateSyncCommand("sync.recover", args);
+      } catch (error) {
+        refusal = error;
+      }
+      expect(refusal).toMatchObject({ error: "bad_arguments" });
+      expect(JSON.stringify(refusal) + String((refusal as Error).message)).not.toContain("secret");
+    }
+    expect(syncCommandFailureLog("sync.recover", Object.assign(new Error("recovery_mismatch"), { code: "recovery_mismatch", status: 400 }))).toBe("sync_command_failed:sync.recover:recovery_mismatch:400");
+  });
+
+  it("#4zy8whbt: new recovery key commands take only what they need", async () => {
+    expect(validateSyncCommand("sync.recovery.new", undefined)).toEqual({ command: "sync.recovery.new", args: {} });
+    expect(validateSyncCommand("sync.recovery.cancel", {})).toEqual({ command: "sync.recovery.cancel", args: {} });
+    expect(validateSyncCommand("sync.recovery.confirm", { words: [" abandon", "ability "] })).toEqual({ command: "sync.recovery.confirm", args: { words: ["abandon", "ability"] } });
+    for (const args of [{}, { words: ["one"] }, { words: ["a", ""] }, { words: ["a", "b"], phrase: "x" }]) expect(() => validateSyncCommand("sync.recovery.confirm", args)).toThrow();
+    expect(() => validateSyncCommand("sync.recovery.new", { words: ["a"] })).toThrow();
+    const calls: unknown[] = [];
+    const published: unknown[] = [];
+    const handlers = createC3Handlers({
+      setup: {
+        newRecovery: async () => { calls.push("new"); return { words: ["w"], confirmIndices: [1, 2] }; },
+        confirmNewRecovery: async (words: string[]) => { calls.push(words); return { phase: "ready", accountId: "a" }; },
+        cancelNewRecovery: () => { calls.push("cancel"); },
+      } as never,
+      publish: (state) => published.push(state),
+    });
+    // The new words go back to the screen only; nothing is published until they are checked.
+    await expect(handlers["sync.recovery.new"]!({})).resolves.toEqual({ words: ["w"], confirmIndices: [1, 2] });
+    expect(published).toEqual([]);
+    await handlers["sync.recovery.confirm"]!({ words: ["x", "y"] });
+    await handlers["sync.recovery.cancel"]!({});
+    expect(calls).toEqual(["new", ["x", "y"], "cancel"]);
+    expect(published).toEqual([{ phase: "ready", accountId: "a" }]);
+  });
+
+  it("#4zy8whbt: sync.recover hands the words to setup, then publishes and starts sync once ready", async () => {
+    const given: unknown[] = [];
+    const published: unknown[] = [];
+    let started = 0;
+    const handlers = (phase: string) => createC3Handlers({
+      setup: { recoverWithWords: async (input: unknown) => { given.push(input); return { phase, accountId: "account-a" }; } } as never,
+      publish: (state) => published.push(state),
+      ensureHost: () => { started += 1; },
+    });
+    await expect(handlers("ready")["sync.recover"]!({ phrase: "twelve words" })).resolves.toEqual({ phase: "ready", accountId: "account-a" });
+    await handlers("needs-recovery")["sync.recover"]!({ phrase: "more words" });
+    expect(given).toEqual(["twelve words", "more words"]);
+    expect(published).toEqual([{ phase: "ready", accountId: "account-a" }, { phase: "needs-recovery", accountId: "account-a" }]);
+    expect(started).toBe(1);
+  });
 });
 
 describe("U8: sync.state carries the open vault id", () => {

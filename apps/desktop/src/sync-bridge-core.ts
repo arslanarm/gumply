@@ -14,6 +14,10 @@ export type SyncCommandName =
   | "sync.signOut"
   | "sync.setup"
   | "sync.confirmWords"
+  | "sync.recover"
+  | "sync.recovery.new"
+  | "sync.recovery.confirm"
+  | "sync.recovery.cancel"
   | "sync.listDevices"
   | "sync.ensureDevice"
   | "sync.revokeDevice"
@@ -57,6 +61,7 @@ export type SyncCommandArgs =
   | Record<string, never>
   | { code: string }
   | { words: [string, string] }
+  | { phrase: string }
   | { deviceId: string }
   | { root: string }
   | { root: string; confirmNotSynced?: boolean }
@@ -89,6 +94,8 @@ const NO_ARGS = new Set<SyncCommandName>([
   "sync.signIn",
   "sync.signOut",
   "sync.setup",
+  "sync.recovery.new",
+  "sync.recovery.cancel",
   "sync.listDevices",
   "sync.ensureDevice",
   "sync.vault.list",
@@ -114,7 +121,7 @@ export function validateSyncCommand(name: unknown, args: unknown): { command: Sy
   if (typeof name !== "string") throw bad("command name must be a string");
   const SHARING: readonly string[] = ["sync.share.lookup", "sync.share.invite", "sync.invites.accept", "sync.invites.decline", "sync.shared.folder", "sync.shared.choose", "sync.members.list", "sync.members.revoke", "sync.members.setRole", "sync.members.remove", "sync.members.leave", "sync.vault.place", "sync.vault.choosePlace", "sync.vault.download", "sync.vault.openLocal"];
   const LIVE: readonly string[] = ["sync.live.open", "sync.live.update", "sync.live.awareness", "sync.live.close", "sync.live.end"];
-  if (name !== "link.typeCode" && name !== "sync.confirmWords" && name !== "sync.revokeDevice" && name !== "sync.vault.detect" && name !== "sync.vault.turnOn" && name !== "sync.vault.previewLink" && name !== "sync.vault.confirmLink" && name !== "sync.vault.rename" && name !== "sync.heldBack.answer" && !SHARING.includes(name) && !LIVE.includes(name) && !NO_ARGS.has(name as SyncCommandName)) {
+  if (name !== "link.typeCode" && name !== "sync.confirmWords" && name !== "sync.recovery.confirm" && name !== "sync.recover" && name !== "sync.revokeDevice" && name !== "sync.vault.detect" && name !== "sync.vault.turnOn" && name !== "sync.vault.previewLink" && name !== "sync.vault.confirmLink" && name !== "sync.vault.rename" && name !== "sync.heldBack.answer" && !SHARING.includes(name) && !LIVE.includes(name) && !NO_ARGS.has(name as SyncCommandName)) {
     throw bad(`unknown command ${name}`);
   }
   const command = name as SyncCommandName;
@@ -150,14 +157,21 @@ export function validateSyncCommand(name: unknown, args: unknown): { command: Sy
     if (Object.keys(record as object).some((key) => key !== "code")) throw bad("typeCode takes only code");
     return { command, args: { code: digits } };
   }
-  if (command === "sync.confirmWords") {
+  if (command === "sync.confirmWords" || command === "sync.recovery.confirm") {
     const words = (record as { words?: unknown }).words;
     if (!Array.isArray(words) || words.length !== 2) throw bad("words must be two values");
     if (!words.every((word) => typeof word === "string" && word.trim().length > 0 && word.length <= 64)) {
       throw bad("words must be two non-empty strings");
     }
-    if (Object.keys(record as object).some((key) => key !== "words")) throw bad("confirmWords takes only words");
+    if (Object.keys(record as object).some((key) => key !== "words")) throw bad(`${command} takes only words`);
     return { command, args: { words: [words[0].trim(), words[1].trim()] } };
+  }
+  if (command === "sync.recover") {
+    // #4zy8whbt: the 12 recovery words as typed. Checked in main; never echoed in an error.
+    const phrase = (record as { phrase?: unknown }).phrase;
+    if (typeof phrase !== "string" || phrase.trim().length === 0 || phrase.length > 1024) throw bad("phrase must be a non-empty string");
+    if (Object.keys(record as object).some((key) => key !== "phrase")) throw bad("recover takes only phrase");
+    return { command, args: { phrase } };
   }
   if (command === "sync.vault.detect") {
     const root = (record as { root?: unknown }).root;

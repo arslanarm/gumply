@@ -34,6 +34,7 @@ let scratch: string;
 let vault: string;
 let userData: string;
 let app: ElectronApplication | null = null;
+const others: ElectronApplication[] = [];
 let issuer: TestIssuer | null = null;
 let server: TestSyncServer | null = null;
 let token = "";
@@ -56,6 +57,7 @@ test.beforeEach(async () => {
 test.afterEach(async () => {
   await app?.close().catch(() => undefined);
   app = null;
+  while (others.length > 0) await others.pop()!.close().catch(() => undefined);
   await server?.close().catch(() => undefined);
   server = null;
   await issuer?.close().catch(() => undefined);
@@ -63,32 +65,35 @@ test.afterEach(async () => {
   removeScratch(scratch);
 });
 
-function isolatedEnv(): Record<string, string> {
+function isolatedEnv(name = ""): Record<string, string> {
   const base: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined && !key.startsWith("XDG_") && !SESSION_VARS.has(key)) base[key] = value;
   }
-  const home = join(scratch, "home");
+  const home = join(scratch, name, "home");
   const dirs = {
     HOME: home,
     XDG_CONFIG_HOME: join(home, ".config"),
     XDG_DATA_HOME: join(home, ".local", "share"),
     XDG_CACHE_HOME: join(home, ".cache"),
     XDG_STATE_HOME: join(home, ".local", "state"),
-    XDG_RUNTIME_DIR: join(scratch, "runtime"),
+    XDG_RUNTIME_DIR: join(scratch, name, "runtime"),
   };
   for (const dir of Object.values(dirs)) mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (process.env.GUMPLY_TEST_DBUS) base.DBUS_SESSION_BUS_ADDRESS = process.env.GUMPLY_TEST_DBUS;
   return { ...base, ...dirs };
 }
 
-async function launch(): Promise<{ app: ElectronApplication; window: Page }> {
+/** `name` launches another device, with its own home, app data and vault under the scratch folder. */
+async function launch(name = ""): Promise<{ app: ElectronApplication; window: Page }> {
+  const own = name ? { userData: join(scratch, name, "user-data"), vault: join(scratch, name, "vault") } : { userData, vault };
+  if (name) mkdirSync(own.userData, { recursive: true });
   const launched = await electron.launch({
     args: ["--ozone-platform=x11", appDir],
     env: {
-      ...isolatedEnv(),
-      GUMPLY_DESKTOP_USER_DATA: userData,
-      GUMPLY_DESKTOP_VAULT: vault,
+      ...isolatedEnv(name),
+      GUMPLY_DESKTOP_USER_DATA: own.userData,
+      GUMPLY_DESKTOP_VAULT: own.vault,
       GUMPLY_SPELLCHECK_DICTIONARY_URL: "http://127.0.0.1:9/",
       GUMPLY_SYNC_DEV: "1",
       GUMPLY_SYNC_ISSUER: issuer!.issuer,
@@ -98,7 +103,8 @@ async function launch(): Promise<{ app: ElectronApplication; window: Page }> {
       GUMPLY_SYNC_PASSWORD_STORE: "basic",
     },
   });
-  app = launched;
+  if (name) others.push(launched);
+  else app = launched;
   const window = await launched.firstWindow({ timeout: 60_000 });
   await window.waitForLoadState("domcontentloaded");
   return { app: launched, window };
@@ -252,4 +258,84 @@ test("sets up the first device, shows the words once, lists and revokes a device
   await expect(restarted.window.locator('[data-testid^="sync-device-"]')).toHaveCount(1);
   await expect(restarted.window.locator('[data-testid^="sync-device-"]')).toContainText("this device");
   expect(accountId).toBeTruthy();
+});
+
+/** The 12 words on screen, and the two numbers the check asks for. */
+async function shownWords(window: Page, section: string): Promise<{ words: string[]; numbers: number[] }> {
+  const words: string[] = [];
+  for (let index = 0; index < 12; index += 1) words.push(((await window.getByTestId(`sync-word-${index}`).textContent()) ?? "").replace(/^\d+/, "").trim());
+  const hint = await window.getByTestId(section).locator(".mcp-note").filter({ hasText: "Type word" }).innerText();
+  return { words, numbers: [...hint.matchAll(/#(\d+)/g)].map((match) => Number(match[1])) };
+}
+
+async function check(window: Page, { words, numbers }: { words: string[]; numbers: number[] }): Promise<void> {
+  await window.getByTestId("sync-confirm-0").fill(words[numbers[0]! - 1]!);
+  await window.getByTestId("sync-confirm-1").fill(words[numbers[1]! - 1]!);
+  await window.getByTestId("sync-confirm").click();
+}
+
+test("#4zy8whbt: a second computer is added with the recovery key, and a new key replaces it after the check", async () => {
+  test.setTimeout(180_000);
+  const first = await launch();
+  await signIn(first.app);
+  await openSync(first.window);
+  await first.window.getByTestId("sync-setup").click();
+  const shown = await shownWords(first.window, "sync-recovery");
+  await check(first.window, shown);
+  await expect(first.window.locator('[data-testid^="sync-device-"]')).toHaveCount(1);
+  await first.app.close();
+  app = null;
+  const recoveryBlob = () => Buffer.from(server!.accountKeys(accountId).find((row) => row.kind === "recovery")!.wrappedKey!).toString("base64");
+  const firstBlob = recoveryBlob();
+
+  // The second computer is told to use the key: no Set up button that would only be refused.
+  const second = await launch("second");
+  await signIn(second.app);
+  await openSync(second.window);
+  await expect(second.window.getByTestId("sync-recover")).toBeVisible();
+  await expect(second.window.getByTestId("sync-setup")).toHaveCount(0);
+
+  // Wrong words: a plain error, and nothing registered or saved.
+  const input = second.window.getByTestId("sync-recover-input");
+  await input.fill([...shown.words.slice(0, 11), "notaword"].join(" "));
+  await second.window.getByTestId("sync-recover-use").click();
+  await expect(second.window.getByTestId("sync-error")).toContainText("aren't recovery key words");
+  await input.fill(shown.words.slice(0, 11).join(" "));
+  await second.window.getByTestId("sync-recover-use").click();
+  await expect(second.window.getByTestId("sync-error")).toContainText("all 12 words");
+  expect(server!.devices(accountId)).toHaveLength(1);
+  expect(existsSync(join(scratch, "second", "user-data", "sync-keys.json"))).toBe(false);
+
+  // The right words, typed loosely: this computer is set up with the account's key.
+  await input.fill(`  ${shown.words.slice(0, 6).join(" ").toUpperCase()}\n${shown.words.slice(6).join("  ")} `);
+  await second.window.getByTestId("sync-recover-use").click();
+  await expect(second.window.getByTestId("sync-recover")).toHaveCount(0);
+  await expect(second.window.locator('[data-testid^="sync-device-"]')).toHaveCount(2);
+  await expect(second.window.locator('[data-testid^="sync-device-"]').filter({ hasText: "this device" })).toHaveCount(1);
+  expect(server!.devices(accountId).every((row) => row.establishedAt !== null)).toBe(true);
+
+  // A new key: it asks first, and the old one works until the check passes.
+  await second.window.getByTestId("sync-new-recovery-start").click();
+  await expect(second.window.getByTestId("sync-new-recovery-ask")).toContainText("Anyone who sees the new words can read all your vaults");
+  await second.window.getByTestId("sync-new-recovery-ask-confirm").click();
+  const fresh = await shownWords(second.window, "sync-new-recovery");
+  expect(fresh.words.join(" ")).not.toBe(shown.words.join(" "));
+  await second.window.getByTestId("sync-new-recovery-cancel").click();
+  expect(recoveryBlob()).toBe(firstBlob);
+  await second.window.getByTestId("sync-new-recovery-start").click();
+  await second.window.getByTestId("sync-new-recovery-ask-confirm").click();
+  const replacing = await shownWords(second.window, "sync-new-recovery");
+  await check(second.window, replacing);
+  await expect(second.window.getByTestId("sync-new-recovery-done")).toBeVisible();
+  expect(recoveryBlob()).not.toBe(firstBlob);
+
+  // No word was written anywhere on disk: not in the keys file, not in the log.
+  await second.app.close();
+  for (const file of [join(scratch, "second", "user-data", "sync-keys.json"), join(scratch, "second", "user-data", "logs", "main.log")]) {
+    const text = readFileSync(file, "utf8").toLowerCase();
+    // Single words can be ordinary log words ("window", "server"); two in a row from a key can't.
+    for (const words of [shown.words, fresh.words, replacing.words]) {
+      for (let index = 0; index < 11; index += 1) expect(text).not.toContain(`${words[index]} ${words[index + 1]}`);
+    }
+  }
 });

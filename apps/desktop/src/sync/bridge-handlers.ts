@@ -272,6 +272,25 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       if (next.phase === "ready") deps.ensureHost?.();
       return next;
     },
+    "sync.recover": async (args) => {
+      const { phrase } = args as { phrase: string };
+      const next = await deps.setup.recoverWithWords(phrase);
+      deps.publish(next);
+      if (next.phase === "ready") deps.ensureHost?.();
+      return next;
+    },
+    // #4zy8whbt: new recovery words on a ready device. Returned once, for the screen; never published.
+    "sync.recovery.new": () => deps.setup.newRecovery(),
+    "sync.recovery.confirm": async (args) => {
+      const { words } = args as { words: [string, string] };
+      const next = await deps.setup.confirmNewRecovery(words);
+      deps.publish(next);
+      return next;
+    },
+    "sync.recovery.cancel": async () => {
+      deps.setup.cancelNewRecovery();
+      return { ok: true };
+    },
     "sync.listDevices": () => deps.setup.devices(),
     "sync.ensureDevice": async () => {
       const next = await deps.setup.ensureDeviceForAccount();

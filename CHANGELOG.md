@@ -13,6 +13,8 @@ The tenth test version of Gumply 1.1.
 
 **New**
 - **Live editing is on.** When the same synced page is open on two of your devices, or by two people sharing a vault, you both type in it at once and see each other's cursor. It was turned off in rc.7 to rc.9 while problems found in testing were fixed; those fixes are in rc.9 and this version. Starting Gumply with `GUMPLY_LIVE_EDITING=0` turns it off.
+- **Add a computer with your recovery key.** When your account is already set up on another device, Account now has a field for the 12 words, next to "Add a device…". Before, the desktop app only told you to use the recovery key and had no place to type it.
+- **New recovery key.** If you lost your recovery key, make a new one in Account on a device that is set up. Gumply asks first, shows the 12 new words, and checks two of them. Only then does the old key stop working. The words can't be shown again later, because Gumply never stores them.
 
 **Fixed**
 - **Live editing: a page opened with no connection can be edited at once.** It used to stay read-only, even after the connection came back. Now it's a normal page that saves and syncs as usual, and goes live the next time you open it.
