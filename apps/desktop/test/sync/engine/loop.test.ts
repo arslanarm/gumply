@@ -645,11 +645,13 @@ describe("E7 two-device outcomes", () => {
     // V8 frees ArrayBuffer memory on a background thread after a GC, so one gc() can leave
     // garbage in `arrayBuffers`: a baseline full of it hid a whole buffered download, and a late
     // sweep counted every chunk ever received. A second GC first finishes the previous sweep.
+    // `external`, not `arrayBuffers` (#7azjdm6g): decrypted frames are counted only in
+    // `external`, so a mutant holding the whole 90 MB of plaintext passed with a 13 MB peak.
     const settled = () => {
       gc();
       gc();
       const usage = process.memoryUsage();
-      return usage.heapUsed + usage.arrayBuffers;
+      return usage.heapUsed + usage.external;
     };
     const measure = async (run: () => Promise<unknown>): Promise<number> => {
       const baseline = settled();
@@ -657,7 +659,11 @@ describe("E7 two-device outcomes", () => {
       const sample = () => {
         peak = Math.max(peak, settled() - baseline);
       };
-      const timer = setInterval(sample, 2);
+      // Every 20 ms, not 2 (#7azjdm6g): each sample is two full GCs (~13 ms with this heap), so
+      // at 2 ms the sampler took ~95% of the time and the test ~100 s locally, past 180 s on CI.
+      // At 20 ms a 90 MB download still gets ~160 samples, and the peaks are the same: ~13 MB
+      // streamed, ~188 MB for the buffered control below. The test takes ~21 s.
+      const timer = setInterval(sample, 20);
       try {
         await run();
       } finally {
