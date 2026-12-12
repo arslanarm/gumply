@@ -13,7 +13,7 @@
  *
  * No Electron import, so this is unit-tested directly.
  */
-import { createHash, randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { kindOf } from "@gumply/sync-engine/scan";
 import { constants, existsSync, realpathSync, statSync } from "node:fs";
 import { access, mkdir, mkdtemp, readdir, readFile, rmdir, stat } from "node:fs/promises";
@@ -75,10 +75,11 @@ export const LINK_RETRY_WAITS_MS: readonly number[] = [1_000, 3_000];
  * #4agaezh5: `shared-vault: <code> <step>[:<syscall>] <where>` for the log. Never an absolute path
  * (the person's user name is in it): `sync:<path>` for Gumply's own files in the sync folder, and in
  * the vault `vault:<path>` only for Gumply's own (`.gumply/<file>`); a note, a folder or a page's ink
- * (named after the page) is `vault:<kind>#<hash>` (#tyvz9xxz, docs/engineering.md §1.3). `-` when the
- * path is in neither.
+ * (named after the page) is `vault:<kind>#<hash>` (#tyvz9xxz, docs/engineering.md §1.3), the hash keyed
+ * with `logKey` so a short name can't be guessed from the log by trying names. `-` when the path is in
+ * neither.
  */
-export function stepLine(step: string, error: unknown, roots: { vault: string; syncDir: string }): string {
+export function stepLine(step: string, error: unknown, roots: { vault: string; syncDir: string; logKey: Uint8Array }): string {
   const { syscall, path } = (error ?? {}) as { syscall?: unknown; path?: unknown };
   let where = "-";
   if (typeof path === "string") {
@@ -86,7 +87,7 @@ export function stepLine(step: string, error: unknown, roots: { vault: string; s
       const rest = relative(root, path);
       if (!rest.startsWith("..") && !isAbsolute(rest)) {
         const inside = (rest || ".").split("\\").join("/");
-        where = label === "vault" ? vaultPlace(inside) : `sync:${inside}`;
+        where = label === "vault" ? vaultPlace(inside, roots.logKey) : `sync:${inside}`;
         break;
       }
     }
@@ -95,10 +96,10 @@ export function stepLine(step: string, error: unknown, roots: { vault: string; s
 }
 
 /** Where in the vault, for a log line: Gumply's own files by name; anything of the person's as its kind and a short hash. */
-function vaultPlace(path: string): string {
+function vaultPlace(path: string, key: Uint8Array): string {
   const parts = path.split("/");
   if (path === "." || path === ".gumply" || (parts.length === 2 && parts[0] === ".gumply")) return `vault:${path}`;
-  return `vault:${kindOf(path)}#${createHash("sha256").update(path).digest("hex").slice(0, 8)}`;
+  return `vault:${kindOf(path)}#${createHmac("sha256", key).update(path).digest("hex").slice(0, 8)}`;
 }
 
 /**
@@ -195,6 +196,8 @@ export class SharedVaults {
   private offered: string | null = null;
   private readonly finishing = new Map<string, Promise<boolean>>();
   private busy = false;
+  /** #tyvz9xxz: keys the hashes that stand for note paths in the log; new each run, never stored. */
+  private readonly logKey = randomBytes(32);
 
   constructor(private readonly deps: SharedVaultDeps) {}
 
@@ -476,7 +479,7 @@ export class SharedVaults {
   }
 
   private async link(folder: string): Promise<boolean> {
-    const roots = { vault: folder, syncDir: this.deps.syncDir };
+    const roots = { vault: folder, syncDir: this.deps.syncDir, logKey: this.logKey };
     // The step a failure came from, for the log (#4agaezh5).
     let step = "discard";
     let vaultId: string | undefined;
