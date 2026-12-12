@@ -8,10 +8,11 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import * as Y from "yjs";
 import { generateVaultKeyBytes, importVaultKeyBase } from "@gumply/sync-crypto";
 import { saveIndex } from "@gumply/sync-engine/local-index";
 import type { DeviceSocket } from "@gumply/sync-engine/live/device-socket";
-import { decodeLiveMessage, encodeLiveMessage, LIVE_JOIN, LIVE_JOINED } from "@gumply/sync-engine/live/live-wire";
+import { decodeLiveMessage, encodeLiveMessage, LIVE_END, LIVE_JOIN, LIVE_JOINED } from "@gumply/sync-engine/live/live-wire";
 import type { LiveVaultStore } from "@gumply/sync-engine/live/vault-live";
 import { BrowserLive, livePageLockName, type LiveLocks } from "../src/engine/sync/live.js";
 
@@ -101,7 +102,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-function tab(options: { socket?: FakeSocket; locks?: LiveLocks | null; readOnly?: () => boolean; posted?: unknown[]; answer?: boolean } = {}) {
+function tab(options: { socket?: FakeSocket; locks?: LiveLocks | null; readOnly?: () => boolean; posted?: unknown[]; answer?: boolean; runRound?: () => Promise<void> } = {}) {
   const socket = options.socket ?? new FakeSocket();
   const posted = options.posted ?? [];
   let rounds = 0;
@@ -116,7 +117,7 @@ function tab(options: { socket?: FakeSocket; locks?: LiveLocks | null; readOnly?
     epoch: 1,
     readOnly: options.readOnly ?? (() => false),
     store,
-    runRound: async () => { rounds += 1; },
+    runRound: async () => { rounds += 1; await options.runRound?.(); },
     post: (message) => posted.push(message),
     locks: options.locks === undefined ? new FakeLocks() : options.locks,
   });
@@ -225,6 +226,21 @@ describe("live editing in the browser Worker (#rhvuk939)", () => {
     await other.done();
   });
 
+  it("lets go of the page when a reopen fails", async () => {
+    const locks = new FakeLocks();
+    let reader = false;
+    const one = tab({ locks, readOnly: () => reader });
+    await one.live.command("sync.live.open", { path: PAGE });
+    // Now only a reader: the room asks this device to seed, so the reopen is refused, and the
+    // session it replaced is gone too.
+    reader = true;
+    await expect(one.live.command("sync.live.open", { path: PAGE })).rejects.toMatchObject({ code: "no_session" });
+    await flush();
+    expect(locks.held.has(livePageLockName(VAULT, PAGE))).toBe(false);
+    expect([...one.live.heldPaths()]).toEqual([]);
+    await one.done();
+  });
+
   it("works without Web Locks (one tab)", async () => {
     const one = tab({ locks: null });
     await expect(one.live.command("sync.live.open", { path: PAGE })).resolves.toMatchObject({ sessionId: "s1" });
@@ -263,6 +279,51 @@ describe("live editing in the browser Worker (#rhvuk939)", () => {
     expect(locks.held.has(livePageLockName(VAULT, PAGE))).toBe(false);
     expect([...one.live.heldPaths()]).toEqual([]);
     await one.done();
+  });
+
+  it("keeps the page from other tabs until the last editor's end commit is done", async () => {
+    const locks = new FakeLocks();
+    let unblock: () => void = () => undefined;
+    let blocked = false;
+    const first = tab({
+      locks,
+      // The first round (before the join) runs; the end commit's round waits.
+      runRound: async () => {
+        if (!blocked) return;
+        await new Promise<void>((resolve) => { unblock = resolve; });
+      },
+    });
+    const second = tab({ locks });
+    await first.live.command("sync.live.open", { path: PAGE });
+    // An edit here makes this tab the last editor: closing ends the room with a commit.
+    const doc = new Y.Doc();
+    doc.getText("t").insert(0, "typed");
+    await first.live.command("sync.live.update", { path: PAGE, bytes: Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64") });
+    await flush();
+    blocked = true;
+    await first.live.command("sync.live.close", { path: PAGE });
+    await flush();
+    // Let go of the rounds, so the end commit takes the page, but still in the room.
+    expect([...first.live.heldPaths()]).toEqual([]);
+    expect([...(await first.live.excludedPaths())]).toEqual([]);
+    await expect(second.live.command("sync.live.open", { path: PAGE })).rejects.toMatchObject({ code: "live_elsewhere" });
+    expect(second.socket.sent).toEqual([]);
+    // To the other tab, the page is still live here: its rounds leave it alone.
+    expect([...(await second.live.excludedPaths())]).toEqual([PAGE]);
+    unblock();
+    await flush();
+    expect(first.socket.sent).toContain(LIVE_END);
+    expect(locks.held.has(livePageLockName(VAULT, PAGE))).toBe(false);
+    await expect(second.live.command("sync.live.open", { path: PAGE })).resolves.toMatchObject({ sessionId: "s1" });
+    await first.done();
+    await second.done();
+  });
+
+  it("settles a pending ask when the Worker's sync stops", async () => {
+    const one = tab({ answer: false });
+    const pending = (one.live as unknown as { ask: (kind: string, request?: unknown) => Promise<unknown> }).ask("map", { mode: "join", pageId: PAGE });
+    await one.done();
+    await expect(pending).resolves.toBeUndefined();
   });
 
   it("never posts a key to the page", async () => {

@@ -700,6 +700,41 @@ describe("live editing in the browser sync service (#rhvuk939)", () => {
     await expect(off.command("sync.live.open", { path: "Page.md" })).rejects.toMatchObject({ code: "not_live" });
   });
 
+  /** A service with live editing on, bound to `binding`, and its live part's dependencies. */
+  async function liveService(parts: Awaited<ReturnType<typeof fixture>>, binding: Binding) {
+    const sync = service(parts, { trigger: undefined, liveStore, liveEnabled: () => true, currentBinding: async () => binding, runRound: rounds().runRound });
+    (sync as unknown as Internals).binding = binding;
+    (sync as unknown as Internals).remote = parts.remote;
+    await (sync as unknown as Internals).activateBinding();
+    const live = (sync as unknown as { live: { deps: { readOnly: () => boolean }; close: () => Promise<void> } | null }).live;
+    if (!live) throw new Error("no live part");
+    return { sync, live };
+  }
+
+  it("lets only an owner or an editor seed: a reader or an unknown role joins read-only", async () => {
+    const parts = await fixture();
+    const readOnly = async (role: Binding["role"] | undefined) => {
+      const binding = { ...parts.binding, ...(role ? { role } : {}) } as Binding;
+      if (!role) delete (binding as { role?: unknown }).role;
+      return (await liveService(parts, binding)).live.deps.readOnly();
+    };
+    expect(await readOnly("owner")).toBe(false);
+    expect(await readOnly("edit")).toBe(false);
+    expect(await readOnly("read")).toBe(true);
+    expect(await readOnly(undefined)).toBe(true);
+    expect(await readOnly("view" as Binding["role"])).toBe(true);
+  });
+
+  it("closes live editing when sync stops: no session or page lock is left behind", async () => {
+    const parts = await fixture();
+    // Turning sync off and switching vaults both stop the service.
+    const { sync, live } = await liveService(parts, parts.binding);
+    const close = vi.spyOn(live, "close");
+    sync.stop();
+    expect(close).toHaveBeenCalled();
+    await expect(sync.command("sync.live.close", { path: "Page.md" })).rejects.toMatchObject({ code: "not_live" });
+  });
+
   it("has no live editing without the Worker's store", async () => {
     const parts = await fixture();
     const sync = service(parts, { trigger: undefined, liveEnabled: () => true, currentBinding: async () => parts.binding, runRound: rounds().runRound });

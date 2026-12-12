@@ -61,8 +61,8 @@ export class BrowserLive {
   private readonly held = new Set<string>();
   /** The release of each page's Web Lock. */
   private readonly pageLocks = new Map<string, () => void>();
-  /** Pages being opened: a reopen releases and holds the page again within it. */
-  private readonly opening = new Set<string>();
+  /** Pages with a session in the bridge: still in the room, until `closed`. */
+  private readonly inRoom = new Set<string>();
   private readonly asks = new Map<number, (answer: unknown) => void>();
   private nextAsk = 1;
   private closed = false;
@@ -82,10 +82,11 @@ export class BrowserLive {
         run: () => deps.runRound(),
         appliedSeq: async () => (await loadIndex(`${deps.bindingDir}/index.json`).catch(() => null))?.head?.seq ?? 0,
         hold: (path) => { this.held.add(path); },
-        // The page is the rounds' again (its last save landed): other tabs may have it live now.
+        // The page is the rounds' again (its last save landed, or the end commit is about to take
+        // it). The page stays this tab's until its session has left the room too.
         release: (path) => {
           this.held.delete(path);
-          if (!this.opening.has(path)) this.unlockPage(path);
+          this.settle(path);
         },
         // Names come from the members' list on the desktop; here the device label stands.
         personNameFor: () => undefined,
@@ -101,13 +102,20 @@ export class BrowserLive {
     this.bridge = live.bridge;
   }
 
-  /** The paths rounds must leave alone: this tab's live pages and every other tab's. */
+  /**
+   * The paths rounds must leave alone: this tab's live pages and every other tab's. A page this
+   * tab has let go of but is still ending (its lock kept until the session leaves) is not left
+   * alone: its end commit must include it.
+   */
   async excludedPaths(): Promise<Set<string>> {
     const paths = new Set(this.held);
     const prefix = `${LOCK_PREFIX}${this.deps.vaultId}:`;
     const state = await this.deps.locks?.query?.().catch(() => null);
     for (const lock of state?.held ?? []) {
-      if (typeof lock.name === "string" && lock.name.startsWith(prefix)) paths.add(lock.name.slice(prefix.length));
+      if (typeof lock.name !== "string" || !lock.name.startsWith(prefix)) continue;
+      const path = lock.name.slice(prefix.length);
+      if (this.pageLocks.has(path) && !this.held.has(path)) continue;
+      paths.add(path);
     }
     return paths;
   }
@@ -157,6 +165,7 @@ export class BrowserLive {
     for (const release of this.pageLocks.values()) release();
     this.pageLocks.clear();
     this.held.clear();
+    this.inRoom.clear();
   }
 
   private async open(path: string): Promise<unknown> {
@@ -170,16 +179,28 @@ export class BrowserLive {
     const fileId = await this.fileIdFor(path, readOnly);
     if (!fileId) throw coded("not_live");
     if (!this.pageLocks.has(path) && !(await this.lockPage(path))) throw coded("live_elsewhere");
-    this.opening.add(path);
     try {
-      return await this.bridge.open({ path, fileId, readOnly });
+      const opened = await this.bridge.open({ path, fileId, readOnly });
+      this.inRoom.add(path);
+      return opened;
     } catch (error) {
-      // Refused or offline: never held, so nothing else releases it.
-      if (!this.held.has(path)) this.unlockPage(path);
+      // Refused or offline. A session it replaced was stopped without a `closed`: none is left.
+      this.inRoom.delete(path);
       throw error;
     } finally {
-      this.opening.delete(path);
+      this.settle(path);
     }
+  }
+
+  /**
+   * Another tab may have the page live once this one is done with it: let go of the rounds and
+   * out of the room (the last editor's end commit runs between the two). A reopen keeps it: the
+   * page is in the room until the new session replaces the old. One device id in a room twice
+   * would share counters.
+   */
+  private settle(path: string): void {
+    if (this.held.has(path) || this.inRoom.has(path)) return;
+    this.unlockPage(path);
   }
 
   /** As on the desktop: a page that sync knows, and not held back from a reader's time. */
@@ -217,6 +238,10 @@ export class BrowserLive {
   }
 
   private emit(event: LiveBridgeEvent): void {
+    if (event.event === "closed") {
+      this.inRoom.delete(event.path);
+      this.settle(event.path);
+    }
     this.deps.post({ type: "sync-state", state: event });
   }
 
