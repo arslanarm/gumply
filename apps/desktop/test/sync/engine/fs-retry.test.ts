@@ -1,0 +1,106 @@
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "@gumply/sync-engine";
+import { platform } from "@gumply/sync-engine/platform";
+import { FS_RETRY_WAITS_MS, renameWithRetry, setFsRetryLog, setFsRetryWait, withFsRetry } from "@gumply/sync-engine/fs-retry";
+import { emptyIndex, loadIndex, saveIndex } from "@gumply/sync-engine/local-index";
+
+const locked = (code: string, syscall = "rename") => Object.assign(new Error(`${code}: operation not permitted, ${syscall}`), { code, syscall });
+
+describe("a step on a file Windows holds for a moment is tried again (#4agaezh5)", () => {
+  const logs: string[] = [];
+  const waits: number[] = [];
+  beforeEach(() => {
+    logs.length = 0;
+    waits.length = 0;
+    setFsRetryLog((line) => logs.push(line));
+    setFsRetryWait(async (ms) => { waits.push(ms); });
+  });
+  afterEach(() => {
+    setFsRetryLog(null);
+    setFsRetryWait(null);
+    vi.restoreAllMocks();
+  });
+
+  it("EPERM twice, then it works: done, with one log line per retry", async () => {
+    let calls = 0;
+    const result = await withFsRetry("rename", async () => {
+      calls += 1;
+      if (calls <= 2) throw locked("EPERM");
+      return "done";
+    });
+    expect(result).toBe("done");
+    expect(calls).toBe(3);
+    expect(logs).toEqual(["fs_retry:rename:EPERM:1", "fs_retry:rename:EPERM:2"]);
+    expect(waits).toEqual([100, 200]);
+  });
+
+  it("EPERM on all 5 tries: the original error, after waits of 100–500 ms", async () => {
+    const errors = Array.from({ length: 5 }, () => locked("EPERM"));
+    let calls = 0;
+    const failing = withFsRetry("unlink", async () => {
+      throw errors[calls++];
+    });
+    await expect(failing).rejects.toBe(errors[4]);
+    expect(calls).toBe(5);
+    expect(waits).toEqual([...FS_RETRY_WAITS_MS]);
+    expect(Math.min(...waits)).toBeGreaterThanOrEqual(100);
+    expect(Math.max(...waits)).toBeLessThanOrEqual(500);
+    expect(logs).toEqual(["fs_retry:unlink:EPERM:1", "fs_retry:unlink:EPERM:2", "fs_retry:unlink:EPERM:3", "fs_retry:unlink:EPERM:4"]);
+  });
+
+  it("EBUSY and EACCES are retried; anything else fails at once", async () => {
+    for (const code of ["EBUSY", "EACCES"]) {
+      let calls = 0;
+      await withFsRetry("rename", async () => { if (calls++ === 0) throw locked(code); });
+      expect(calls).toBe(2);
+    }
+    let calls = 0;
+    const gone = locked("ENOENT");
+    await expect(withFsRetry("rename", async () => { calls += 1; throw gone; })).rejects.toBe(gone);
+    expect(calls).toBe(1);
+    expect(logs).toEqual(["fs_retry:rename:EBUSY:1", "fs_retry:rename:EACCES:1"]);
+  });
+
+  it("renameWithRetry goes through the engine's file system", async () => {
+    const real = platform().fs.rename;
+    let calls = 0;
+    const spy = vi.spyOn(platform().fs, "rename").mockImplementation(async (from, to) => {
+      calls += 1;
+      if (calls === 1) throw locked("EBUSY");
+      return real(from, to);
+    });
+    const dir = await mkdtemp(join(tmpdir(), "gumply-fs-retry-"));
+    try {
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(join(dir, "a"), "x");
+      await renameWithRetry(join(dir, "a"), join(dir, "b"));
+      expect(await readFile(join(dir, "b"), "utf8")).toBe("x");
+      expect(spy).toHaveBeenCalledTimes(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("the sync index is saved although Windows held the file for a moment, and no temp file is left", async () => {
+    const real = platform().fs.rename;
+    let calls = 0;
+    vi.spyOn(platform().fs, "rename").mockImplementation(async (from, to) => {
+      calls += 1;
+      if (calls <= 2) throw locked("EPERM");
+      return real(from, to);
+    });
+    const dir = await mkdtemp(join(tmpdir(), "gumply-fs-retry-"));
+    try {
+      const file = join(dir, "index.json");
+      await saveIndex(file, emptyIndex());
+      expect(await loadIndex(file)).toEqual(emptyIndex());
+      expect(await readdir(dir)).toEqual(["index.json"]);
+      expect(logs).toEqual(["fs_retry:rename:EPERM:1", "fs_retry:rename:EPERM:2"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

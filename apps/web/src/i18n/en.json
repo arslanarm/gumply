@@ -1387,6 +1387,8 @@
         "opening": "Opening the shared vault…",
         "notConnected": "This vault isn't connected to the vault that was shared with you. Its folder was replaced after you accepted, or it is on a drive where Gumply can't recognize folders. To connect it, choose “Sync this vault” below, then “Link to an existing synced vault”. Pages in this folder will then be added to the shared vault.",
         "openingFailed": "The shared vault hasn't finished opening. Gumply keeps trying while it is open.",
+        "openingNotWritable": "Windows didn't let Gumply write to {{folder}}. If Controlled Folder Access or OneDrive protects this folder, choose another folder or allow Gumply.",
+        "chooseAnotherFolder": "Choose another folder…",
         "folderInVault": "That folder is inside another vault. Choose a different folder.",
         "folderSynced": "That folder is already synced by another app. Choose a different folder.",
         "folderGone": "That folder isn't there any more. Choose a different one, or connect its drive and choose it again.",

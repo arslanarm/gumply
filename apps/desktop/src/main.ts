@@ -51,6 +51,7 @@ import { SafeStorageTokenStore } from "./sync-token-store.js";
 import { SyncKeysStore } from "./sync/keys-store.js";
 import { SyncSetup } from "./sync/setup.js";
 import { createNetworkFetch } from "./sync/network-fetch.js";
+import { setFsRetryLog } from "@gumply/sync-engine/fs-retry";
 import { createEngineHost, type SyncEngineHost } from "./sync/engine-host.js";
 import { closeAfterSettle } from "./sync/quit.js";
 import { createC3Handlers } from "./sync/bridge-handlers.js";
@@ -278,6 +279,8 @@ const syncNetwork = createNetworkFetch();
 function logLine(message: string): void {
   logFile?.write(redactForLog(message, { vault: vaultPath, userData: appUserData, home: homedir() }));
 }
+// #4agaezh5: a rename/unlink Windows held for a moment, tried again by the sync engine.
+setFsRetryLog(logLine);
 
 /**
  * L1: packaged builds resolve the production endpoints; dev keeps the env

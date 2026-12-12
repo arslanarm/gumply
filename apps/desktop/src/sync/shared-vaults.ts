@@ -15,7 +15,8 @@
  */
 import { randomBytes } from "node:crypto";
 import { constants, existsSync, realpathSync, statSync } from "node:fs";
-import { access, mkdir, mkdtemp, readdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rmdir, stat, writeFile } from "node:fs/promises";
+import { renameWithRetry } from "@gumply/sync-engine/fs-retry";
 import { basename, dirname, join, relative, isAbsolute, resolve } from "node:path";
 import { findBindingFor } from "./binding-match.js";
 import { loadBindings, updateBindings } from "./engine/onboarding.js";
@@ -53,7 +54,8 @@ export interface SharedVaultDeps {
   open: (folder: string) => Promise<void>;
   openRoot: () => string | null;
   host: () => Pick<SyncEngineHost, "detect" | "previewLinkFolder"> | null;
-  publish?: (state: { kind: "vault"; vaultId: string; state: "pending" | "error"; error?: string }) => void;
+  /** `folder`: with `folder_not_writable`, the folder Windows (or the system) didn't let Gumply write to. */
+  publish?: (state: { kind: "vault"; vaultId: string; state: "pending" | "error"; error?: string; folder?: string }) => void;
   log: (code: string) => void;
 }
 
@@ -62,6 +64,30 @@ const codeOf = (error: unknown): string => {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === "string" ? code : "failed";
 };
+
+/** Codes of a write the system refused, or of a file held by another program for longer than its retries. */
+const NOT_WRITABLE = new Set(["EACCES", "EPERM", "EROFS", "EBUSY"]);
+/** A link that failed this way is tried again after these waits (the engine already retried each rename). */
+export const LINK_RETRY_WAITS_MS: readonly number[] = [1_000, 3_000];
+
+/**
+ * #4agaezh5: `shared-vault: <code> <step>[:<syscall>] <path>` for the log. The path is relative to the
+ * vault or the sync folder, never absolute (the person's user name is in it); `-` when it is neither.
+ */
+export function stepLine(step: string, error: unknown, roots: { vault: string; syncDir: string }): string {
+  const { syscall, path } = (error ?? {}) as { syscall?: unknown; path?: unknown };
+  let where = "-";
+  if (typeof path === "string") {
+    for (const [label, root] of [["vault", roots.vault], ["sync", roots.syncDir]] as const) {
+      const rest = relative(root, path);
+      if (!rest.startsWith("..") && !isAbsolute(rest)) {
+        where = `${label}:${(rest || ".").split("\\").join("/")}`;
+        break;
+      }
+    }
+  }
+  return `shared-vault: ${codeOf(error)} ${step}${typeof syscall === "string" ? `:${syscall}` : ""} ${where}`;
+}
 
 /**
  * Which folder this is, whatever its path. Both parts are needed: a new folder often gets the
@@ -186,7 +212,7 @@ export class SharedVaults {
     await mkdir(this.deps.syncDir, { recursive: true });
     const temp = `${this.file()}.${randomBytes(6).toString("hex")}.tmp`;
     await writeFile(temp, JSON.stringify(rows), { mode: 0o600 });
-    await rename(temp, this.file());
+    await renameWithRetry(temp, this.file());
   }
 
   private async forget(folder: string): Promise<void> {
@@ -231,7 +257,7 @@ export class SharedVaults {
       await mkdir(this.deps.syncDir, { recursive: true });
       const temp = `${this.placeFile()}.${randomBytes(6).toString("hex")}.tmp`;
       await writeFile(temp, JSON.stringify({ parent }), { mode: 0o600 });
-      await rename(temp, this.placeFile());
+      await renameWithRetry(temp, this.placeFile());
     } catch (error) {
       // Only the next suggestion is lost.
       this.deps.log(`shared-vault: ${codeOf(error)}`);
@@ -263,7 +289,7 @@ export class SharedVaults {
   }
 
   /** "Choose folder…": where the new vault's folder goes. Cancel keeps the old place. */
-  async choose(invite: NewVault): Promise<{ folder: string | null }> {
+  async choose(invite: NewVault): Promise<{ folder: string | null; picked: boolean }> {
     const picked = await this.deps.pickParent(await this.parent());
     if (picked) {
       await this.check(picked);
@@ -272,7 +298,7 @@ export class SharedVaults {
       this.chosenParent = picked;
       await this.remember(picked);
     }
-    return this.location(invite);
+    return { ...(await this.location(invite)), picked: picked !== null };
   }
 
   private async check(parent: string): Promise<void> {
@@ -444,32 +470,56 @@ export class SharedVaults {
   }
 
   private async link(folder: string): Promise<boolean> {
+    const roots = { vault: folder, syncDir: this.deps.syncDir };
+    // The step a failure came from, for the log (#4agaezh5).
+    let step = "discard";
     let vaultId: string | undefined;
     try {
       await this.discardReplaced(folder);
+      step = "pending";
       vaultId = await this.pendingFor(folder);
     } catch (error) {
       // An unreadable record must not stop an ordinary vault from syncing.
-      this.deps.log(`shared-vault: ${codeOf(error)}`);
+      this.deps.log(stepLine(step, error, roots));
       return true;
     }
     if (!vaultId) return true;
-    try {
-      const binding = (await loadBindings(this.deps.syncDir)).bindings.find((item) => item.localFolder === folder);
-      // Once the link saved its index, an ordinary round does the rest (spec/sync-manifest §9).
-      if (!binding || !existsSync(join(this.deps.syncDir, binding.bindingId, "index.json"))) {
-        const host = this.deps.host();
-        if (!host) return false;
-        this.deps.publish?.({ kind: "vault", vaultId, state: "pending" });
-        const { execute } = await host.previewLinkFolder({ root: folder, vaultId, bindingId: binding?.bindingId ?? randomBytes(16).toString("base64url") });
-        await execute();
+    for (let attempt = 0; ; attempt += 1) {
+      step = "preview";
+      try {
+        const binding = (await loadBindings(this.deps.syncDir)).bindings.find((item) => item.localFolder === folder);
+        // Once the link saved its index, an ordinary round does the rest (spec/sync-manifest §9).
+        if (!binding || !existsSync(join(this.deps.syncDir, binding.bindingId, "index.json"))) {
+          const host = this.deps.host();
+          if (!host) return false;
+          this.deps.publish?.({ kind: "vault", vaultId, state: "pending" });
+          // A new preview each time: a link that stopped halfway is planned again from what is there.
+          const { execute } = await host.previewLinkFolder({ root: folder, vaultId, bindingId: binding?.bindingId ?? randomBytes(16).toString("base64url") });
+          step = "execute";
+          await execute();
+        }
+        step = "forget";
+        await this.forget(folder);
+        return true;
+      } catch (error) {
+        this.deps.log(stepLine(step, error, roots));
+        const code = codeOf(error);
+        // A file Windows held (Defender, an indexer, OneDrive) for longer than the engine's own retries.
+        const wait = NOT_WRITABLE.has(code) ? LINK_RETRY_WAITS_MS[attempt] : undefined;
+        if (wait !== undefined) {
+          await this.sleep(wait);
+          continue;
+        }
+        if (NOT_WRITABLE.has(code)) {
+          this.deps.publish?.({ kind: "vault", vaultId, state: "error", error: "folder_not_writable", folder });
+        } else {
+          this.deps.publish?.({ kind: "vault", vaultId, state: "error", error: code });
+        }
+        return false;
       }
-      await this.forget(folder);
-      return true;
-    } catch (error) {
-      this.deps.log(`shared-vault: ${codeOf(error)}`);
-      this.deps.publish?.({ kind: "vault", vaultId, state: "error", error: codeOf(error) });
-      return false;
     }
   }
+
+  /** Test seam: how a retry of the link waits. */
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 }
