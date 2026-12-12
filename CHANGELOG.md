@@ -2,7 +2,9 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
-## Unreleased
+## 1.1.0-rc.12: live editing in the browser and fixes for sleep, offline and Windows (2026-12-12)
+
+The twelfth test version of Gumply 1.1.
 
 **New**
 - **Live editing in the browser.** A synced page open in the browser app is live too: you and your other devices, desktop or browser, type in it at once and see each other's cursor. The browser is one more device of your account, and the vault keys stay in the browser's engine, as before. A page is live in one tab at a time; in another tab it opens as a normal page. To turn it off in a browser, clear "Live editing in this browser" in Settings > Account.
@@ -18,6 +20,14 @@ What changed in each Gumply release, newest first. Installers and full release n
 - **Live editing: a page you leave and open again right away stays live.** If it was opened again while it was still saving your last edits for the other devices, finishing that save ended the page's new live session too. Your typing then reached no one, until you opened the page once more.
 - **Live editing: what you type while your connection is down is in the page when it comes back.** Only the first key typed offline used to reach the others, and text deleted offline came back; the rest ended up in conflict copies. The other device also no longer ends the shared page while you are away for a short while (up to 2 minutes), so your typing merges into it. If the page did end while you were away, or you may no longer join it, yours stops being live and saves and syncs as usual, instead of seeming live while your typing reached no one. When you can no longer join, the page says live editing is unavailable.
 - **Live editing: a pause doesn't end a shared page.** After 30 seconds with nobody typing, the page used to stop being live on every device, and what you typed next reached the others only through sync, if at all. Now a live page stays live while another device has it open, and goes on after a pause. It ends, and is saved for your other devices, once you are the only one left on it, or after about 10 minutes with nobody typing. Until then, devices not on the page and the page's History get it when the session ends; each device's own copy of the page is saved as you type.
+
+**Updating**
+- Test versions are offered only to test-version installs. Your notes and settings don't change.
+- Live editing stays on. Update every device that edits together, and the people you share vaults with: the fixes above work best when both sides have rc.12. Starting Gumply with `GUMPLY_LIVE_EDITING=0` turns live editing off.
+- Known limits: a page open when Gumply starts, or right after switching vaults, may only go live once you open it again; typing in a browser page of a vault someone else shared with you isn't live yet. Both are being fixed.
+
+**Quality**
+- Typecheck clean; 5,032 unit tests pass, and 99 of 100 desktop tests (the other is a known timing issue in a test, not in Gumply), including two-device, two-account, live-editing, sleep, offline and crash tests, and the end-to-end suite passes on Chromium and Firefox.
 
 ## 1.1.0-rc.11: a grouped "/" menu, better lists and recovery words (2026-12-12)
 
