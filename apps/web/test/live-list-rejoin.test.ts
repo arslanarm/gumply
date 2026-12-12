@@ -2,7 +2,7 @@
  * #qbhjkdc5: what the rejoin fuzz (support/list-fuzz.ts, mode `rejoin`) found, as fixed cases.
  * Each device's edits reach the other one transaction at a time, as in a live room.
  */
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { Extension, type Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
@@ -126,5 +126,33 @@ describe.each(["A lower", "B lower"] as const)("#qbhjkdc5: list edits on top of 
     exchange();
     expect(readMarkdown(b)).toBe(readMarkdown(a));
     for (const text of ["one", "two", "three", "four"]) expect(items(a).filter((item) => item === text), `${text} in:\n${readMarkdown(a)}`).toHaveLength(1);
+  });
+
+  it("the rescue logs codes and counts, never the person's text; keeping both copies says so", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const list = `Before.\n\n${Array.from({ length: 8 }, (_, i) => `${i + 1}. secret ${i + 1}`).join("\n")}\n\nAfter.\n`;
+      const { a, b, exchange } = pair(list);
+      // Both move "secret 5" while each also moves its neighbour: both copies of it are lost.
+      caret(a, "secret 3");
+      press(a, "Tab");
+      caret(a, "secret 5");
+      press(a, "Tab");
+      caret(b, "secret 4");
+      press(b, "Tab");
+      caret(b, "secret 5");
+      press(b, "Tab");
+      exchange();
+      expect(items(a).filter((text) => text === "secret 5")).toHaveLength(2);
+      const lines = warn.mock.calls.map((call) => call.map(String).join(" "));
+      expect(lines.length).toBeGreaterThan(0);
+      for (const line of lines) {
+        expect(line).toMatch(/^\[live\] (live_rescue:(kept|repaired):(copy|place|end|lost)|live_dedupe_skipped:last_copy):\d+$/);
+        expect(line).not.toContain("secret");
+      }
+      expect(lines).toContain("[live] live_dedupe_skipped:last_copy:1");
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

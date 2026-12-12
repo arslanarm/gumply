@@ -194,10 +194,10 @@ function seeds(): number[] {
  * it had deleted the element around it: they must come after its own edits, or the other device
  * takes those as deleted on purpose.
  */
-export function defineListFuzz(unique: boolean, mode: "live" | "rejoin" = "live"): void {
+export function defineListFuzz(unique: boolean, mode: "live" | "rejoin" = "live", fixed?: number[]): void {
   beforeAll(() => setupDom());
 
-  const title = mode === "live" ? "#7igefiqq: random concurrent list edits lose nothing" : "#qbhjkdc5: a device back after a dropped connection loses nothing";
+  const title = `${mode === "live" ? "#7igefiqq: random concurrent list edits lose nothing" : "#qbhjkdc5: a device back after a dropped connection loses nothing"}${fixed ? ` (seeds ${fixed.join(", ")})` : ""}`;
   describe.each(["A lower", "B lower"] as const)(`${title} (${unique ? "unique" : "repeated"} texts, %s)`, (which) => {
     beforeAll(() => {
       order = which;
@@ -205,7 +205,7 @@ export function defineListFuzz(unique: boolean, mode: "live" | "rejoin" = "live"
 
     it("Tab, Shift+Tab and typing on both devices", async () => {
       const failures: string[] = [];
-      for (const seed of seeds()) {
+      for (const seed of fixed ?? seeds()) {
         // Let the test runner's worker answer now and then (a minute of work in one go times it out).
         if (seed % 20 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
         const r = rng(seed * (which === "A lower" ? 7 : 13) + (mode === "rejoin" ? 5 : 0));

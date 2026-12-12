@@ -237,7 +237,7 @@ export function watchOwnDeletes(doc: Y.Doc): void {
  * a rescue). */
 interface Window {
   named: Map<string, string>;
-  copies: Array<{ id: Y.ID; text: string; fresh: boolean; rescue: boolean }>;
+  copies: Array<{ id: Y.ID; text: string; fresh: boolean }>;
 }
 
 const emptyWindow = (): Window => ({ named: new Map(), copies: [] });
@@ -250,20 +250,21 @@ const emptyWindow = (): Window => ({ named: new Map(), copies: [] });
 function noteUpdate(window: Window, doc: Y.Doc, update: Uint8Array, explicit: Map<number, DeleteRange[]>, gone: Set<Y.Item>, had: Map<number, number>): void {
   // How many blocks of each text this update deleted on purpose: as many of the blocks it made with
   // that text are copies (a move, or y-prosemirror re-creating a neighbour); the rest are fresh.
-  // `replaced` counts only what was alive here: an update may carry deletes this device made itself
-  // (a full delete set), which tell nothing about whether its new blocks are a rescue.
   const moved = new Map<string, number>();
-  const replaced = new Map<string, number>();
   const move = (text: string) => moved.set(text, (moved.get(text) ?? 0) + 1);
   for (const { item, text } of goneBlocks(gone)) {
     if (!named(explicit, item.id)) continue;
     window.named.set(idKey(item.id), text);
     move(text);
-    replaced.set(text, (replaced.get(text) ?? 0) + 1);
   }
-  // Originals this device had already deleted itself (its own move of the same item).
+  // Originals this device had already deleted itself (its own move of the same item). Only from an
+  // edit that made something new here: a whole state or a catch-up after a rejoin names every
+  // delete its sender knows, also the ones it only learned from this device, which say nothing
+  // about a move of its own (#qbhjkdc5).
+  const structs = Y.decodeUpdate(update).structs as unknown as Array<{ id: Y.ID; length: number }>;
+  const makesNew = structs.some((struct) => struct.id.client !== doc.clientID && struct.id.clock + struct.length > (had.get(struct.id.client) ?? 0));
   const memory = ownMemory.get(doc);
-  if (memory) {
+  if (memory && makesNew) {
     for (const [client, ranges] of explicit) {
       for (const range of ranges) {
         for (let clock = range.clock; clock < range.clock + Math.min(range.len, 10_000); clock += 1) {
@@ -276,7 +277,6 @@ function noteUpdate(window: Window, doc: Y.Doc, update: Uint8Array, explicit: Ma
       }
     }
   }
-  const structs = Y.decodeUpdate(update).structs as unknown as Array<{ id: Y.ID; length: number }>;
   for (const struct of structs) {
     if (struct.id.client === doc.clientID) continue;
     const from = Math.max(struct.id.clock, had.get(struct.id.client) ?? 0);
@@ -290,9 +290,7 @@ function noteUpdate(window: Window, doc: Y.Doc, update: Uint8Array, explicit: Ma
       if (!text) continue;
       const left = moved.get(text) ?? 0;
       if (left > 0) moved.set(text, left - 1);
-      const kept = replaced.get(text) ?? 0;
-      if (kept > 0) replaced.set(text, kept - 1);
-      window.copies.push({ id: item.id, text, fresh: left === 0, rescue: kept === 0 });
+      window.copies.push({ id: item.id, text, fresh: left === 0 });
     }
   }
 }
@@ -320,12 +318,12 @@ type Keep = (text: string, id?: Y.ID) => boolean;
  * (by Yjs id, see OwnMemory) that the other device deleted on purpose in this window, its text is
  * the original's, and the other device's alive copies of that text are at least as many as the
  * originals of that text it deleted: its copy is the item now. Anything less certain comes back (a
- * visible duplicate beats a loss). When both copies were lost, both devices bring the item back;
- * `contested` counts those per text, and `contest` removes one of the two afterwards. (A lost
- * remote copy can't be read here: it landed in an element this device had deleted, and Yjs keeps
- * only a stub of it.)
+ * visible duplicate beats a loss). When both copies were lost, both devices bring the item back and
+ * both stay: nothing shows by identity that the other's put-back is the same item. `twice` counts
+ * those per text, for the log. (A lost remote copy can't be read here: it landed in an element this
+ * device had deleted, and Yjs keeps only a stub of it.)
  */
-function keeper(window: Window, doc: Y.Doc, contested: Map<string, number>): Keep {
+function keeper(window: Window, doc: Y.Doc, twice: Map<string, number>): Keep {
   const origins = ownMemory.get(doc)?.origins;
   return (text, id) => {
     if (!text || !id) return true;
@@ -335,7 +333,7 @@ function keeper(window: Window, doc: Y.Doc, contested: Map<string, number>): Kee
     const originals = [...window.named.values()].filter((other) => other === text).length;
     const theirs = window.copies.filter((copy) => !copy.fresh && copy.text === text && alive(doc, copy)).length;
     if (theirs >= originals) return false;
-    if (theirs === 0) contested.set(text, (contested.get(text) ?? 0) + 1);
+    if (theirs === 0) twice.set(text, (twice.get(text) ?? 0) + 1);
     return true;
   };
 }
@@ -660,11 +658,8 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
   let timer: ReturnType<typeof setTimeout> | null = null;
   let firstLoss = 0;
   let disposed = false;
-  /** Blocks this device brought back whose other copy was lost too: if the other device brings its
-   * own back as well, the device with the higher client id removes its one (only ever its own). */
-  let contested: Array<{ id: Y.ID; text: string; until: number }> = [];
-
-  const log = (message: string) => console.warn(`[live] #7igefiqq: ${message}`);
+  // Codes and counts only: never the person's text (docs/engineering.md §1.3).
+  const log = (code: string) => console.warn(`[live] ${code}`);
 
   const flush = (): RescueReport[] => {
     if (timer) clearTimeout(timer);
@@ -676,45 +671,20 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
     window = emptyWindow();
     const target = disposed ? null : view();
     if (waiting.length === 0 || !target) return [];
-    const from = Y.getState(doc.store, doc.clientID);
     const reports = placeLost(target, waiting, keep);
+    const counts = new Map<string, number>();
     for (const report of reports) {
-      const why = report.rescue.kind === "block" && report.rescue.repair ? "this editor couldn't show after a concurrent edit" : "another device's edit deleted";
-      log(`kept ${JSON.stringify(report.rescue.text)} that ${why} (${report.placed})`);
+      const what = report.rescue.kind === "block" && report.rescue.repair ? "repaired" : "kept";
+      const key = `live_rescue:${what}:${report.placed}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
     }
-    const until = Date.now() + 15_000;
-    for (let clock = from; clock < Y.getState(doc.store, doc.clientID); clock += 1) {
-      const item = itemAt(doc, Y.createID(doc.clientID, clock));
-      if (!item || item.id.clock !== clock || item.deleted || !(item.content instanceof Y.ContentType) || !(item.content.type instanceof Y.XmlElement)) continue;
-      const text = blockText(item.content.type, new Set());
-      const left = text ? both.get(text) ?? 0 : 0;
-      if (!text || left === 0) continue;
-      both.set(text, left - 1);
-      contested.push({ id: item.id, text, until });
-    }
+    for (const [key, n] of counts) log(`${key}:${n}`);
+    // Items both devices moved and both lost: the other device may bring its copy back too. Which
+    // of the two is "the same item" can't be shown by identity (its put-back is a new block), so
+    // both stay: a duplicate, never a loss (docs/engineering.md §1.1, #qbhjkdc5).
+    const twice = [...both.values()].reduce((sum, n) => sum + n, 0);
+    if (twice > 0) log(`live_dedupe_skipped:last_copy:${twice}`);
     return reports;
-  };
-
-  /** The other device brought back its copy of a block this device brought back too. */
-  const contest = (arrived: Window["copies"]) => {
-    const now = Date.now();
-    contested = contested.filter((entry) => entry.until > now && !itemAt(doc, entry.id)?.deleted);
-    const target = disposed ? null : view();
-    if (!target || contested.length === 0) return;
-    // Their rescue is a new block that replaced nothing alive here; each one answers one of ours.
-    const theirs = arrived.filter((copy) => copy.rescue && copy.id.client < doc.clientID);
-    for (const entry of [...contested]) {
-      const match = theirs.findIndex((copy) => copy.text === entry.text);
-      if (match < 0) continue;
-      // Used up: one of theirs never removes two of ours. A limiting guard: in every case we could
-      // build, both devices bring back the same number, so no test fails without it; it is kept so
-      // that removing stays on the safe side if they ever don't.
-      theirs.splice(match, 1);
-      contested = contested.filter((other) => other !== entry);
-      const item = itemAt(doc, entry.id);
-      if (!item || item.deleted || !(item.content instanceof Y.ContentType)) continue;
-      if (removeBlock(target, item.content.type as Y.XmlElement)) log(`removed ${JSON.stringify(entry.text)} again: the other device brought back the same item`);
-    }
   };
 
   const schedule = () => {
@@ -731,7 +701,6 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
 
   return {
     apply(update) {
-      const before = window.copies.length;
       const had = Y.decodeStateVector(Y.encodeStateVector(doc));
       const listener = (tr: Y.Transaction) => {
         // This editor's binding, while showing the update, removed what it couldn't build.
@@ -747,7 +716,7 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
           if (found.length > 0 && lost.length === 0) firstLoss = Date.now();
           lost = lost.concat(found);
         } catch (error) {
-          console.warn("[live] #7igefiqq: could not read what the update deleted", error);
+          log(`live_rescue:read_failed:${(error as Error)?.name ?? "Error"}`);
         }
       };
       doc.on("afterTransaction", listener);
@@ -756,7 +725,6 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
       } finally {
         doc.off("afterTransaction", listener);
       }
-      if (contested.length > 0) contest(window.copies.slice(before));
       schedule();
     },
     flush,
@@ -765,29 +733,6 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
       if (timer) clearTimeout(timer);
       timer = null;
       lost = [];
-      contested = [];
     },
   };
-}
-
-/** Remove the editor's node for `type`: its list item when it is the item's only block. */
-function removeBlock(view: EditorView, type: Y.XmlElement): boolean {
-  const binding = ySyncPluginKey.getState(view.state)?.binding as { mapping: Map<unknown, PMNode> } | undefined;
-  const target = binding?.mapping.get(type);
-  if (!target) return false;
-  let at = -1;
-  view.state.doc.descendants((node, pos) => {
-    if (at >= 0) return false;
-    if (node === target) at = pos;
-    return at < 0;
-  });
-  if (at < 0) return false;
-  const $at = view.state.doc.resolve(at);
-  const whole = $at.parent.type.name === "listItem" && $at.parent.childCount === 1 && $at.depth > 0;
-  const from = whole ? $at.before() : at;
-  const to = whole ? $at.after() : at + target.nodeSize;
-  return dispatch(view, (tr) => {
-    tr.deleteRange(from, to);
-    return true;
-  });
 }
