@@ -602,6 +602,10 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     outboxEntries = loaded.entries.length + loaded.undecryptable - drop.length;
 
     // Resend what is still not on the server (idempotent Y updates). A read member sends nothing.
+    // One edit at a time, and before the resumed whole state below (which goes through the send
+    // chain, so after these): a whole state names every delete this device knows, also of another
+    // device's typing that reached it only after it had deleted the element around it. Seen first,
+    // that would read as deleted on purpose and not be put back there (#qbhjkdc5, #7igefiqq).
     if (!deps.readOnly) {
       for (const entry of remaining) {
         if (entry.sessionId !== header.sessionId) continue;
