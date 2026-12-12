@@ -1,0 +1,454 @@
+/**
+ * #7igefiqq: two devices live on one page, each changing list structure (Tab, Shift+Tab,
+ * Backspace join) or typing at the same moment. y-prosemirror turns a structural change into
+ * "delete the old element, insert a copy": what the other device put inside the deleted element
+ * at the same moment went with it. No word may be lost or doubled on either device.
+ */
+import { beforeAll, describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import { Extension, type Editor } from "@tiptap/core";
+import { TextSelection } from "@tiptap/pm/state";
+import { prosemirrorToYDoc, ySyncPlugin } from "y-prosemirror";
+import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
+import { createRescuer, placeLost, type RescueReport, type Rescuer } from "../src/editor/live/live-rescue.js";
+
+beforeAll(() => setupDom());
+
+function bound(doc: Y.Doc, content: string): Editor {
+  const fragment = doc.getXmlFragment("prosemirror");
+  const sync = Extension.create({
+    name: "testLiveSync",
+    addProseMirrorPlugins: () => [ySyncPlugin(fragment)],
+  });
+  return makeEditor(content, [sync]);
+}
+
+/** Two devices on the same Y state, not yet exchanging updates. */
+let order: "A lower" | "B lower" = "A lower";
+
+function pair(content: string): { a: Editor; b: Editor; docA: Y.Doc; docB: Y.Doc; rescueB: Rescuer; exchange(): RescueReport[] } {
+  const seed = makeEditor(content);
+  const base = Y.encodeStateAsUpdate(prosemirrorToYDoc(seed.state.doc, "prosemirror"));
+  const docA = new Y.Doc();
+  const docB = new Y.Doc();
+  // Which device has the lower client id decides who keeps a twice-moved item: try both.
+  docA.clientID = order === "A lower" ? 1001 : 2002;
+  docB.clientID = order === "A lower" ? 2002 : 1001;
+  Y.applyUpdate(docA, base);
+  Y.applyUpdate(docB, base);
+  const rescueA = createRescuer(docA, () => a.view, { origin: "remote", quietMs: null });
+  const rescueB = createRescuer(docB, () => b.view, { origin: "remote", quietMs: null });
+  const a = bound(docA, content);
+  const b = bound(docB, content);
+  return {
+    a,
+    b,
+    docA,
+    docB,
+    rescueB,
+    exchange() {
+      const toB = Y.encodeStateAsUpdate(docA, Y.encodeStateVector(docB));
+      const toA = Y.encodeStateAsUpdate(docB, Y.encodeStateVector(docA));
+      rescueB.apply(toB);
+      rescueA.apply(toA);
+      // Once quiet, each puts back what it lost; that reaches the other, as in a live room. A few
+      // rounds (a delete doesn't move the state vector, so it can't tell when it's done).
+      const reports = [...rescueB.flush(), ...rescueA.flush()];
+      for (let round = 0; round < 3; round += 1) {
+        const nextA = Y.encodeStateAsUpdate(docB, Y.encodeStateVector(docA));
+        const nextB = Y.encodeStateAsUpdate(docA, Y.encodeStateVector(docB));
+        rescueA.apply(nextA);
+        rescueB.apply(nextB);
+        reports.push(...rescueA.flush(), ...rescueB.flush());
+      }
+      return reports;
+    },
+  };
+}
+
+function caret(editor: Editor, text: string, offset?: number): void {
+  let at = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (at < 0 && node.isTextblock && node.textContent === text) at = pos + 1 + (offset ?? node.content.size);
+    return at < 0;
+  });
+  if (at < 0) throw new Error(`no block "${text}"`);
+  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, at)));
+}
+
+function press(editor: Editor, key: string, shift = false): boolean {
+  const view = editor.view;
+  const event = new KeyboardEvent("keydown", { key, shiftKey: shift, bubbles: true, cancelable: true });
+  return view.someProp("handleKeyDown", (handler) => handler(view, event)) ?? false;
+}
+
+function type(editor: Editor, text: string): void {
+  const { from, to } = editor.state.selection;
+  editor.view.dispatch(editor.state.tr.insertText(text, from, to));
+}
+
+const list = (n: number) => `Before.\n\n${Array.from({ length: n }, (_, i) => `${i + 1}. item ${i + 1}`).join("\n")}\n\nAfter.\n`;
+
+const dupList = (texts: string[]) => `Before.\n\n${texts.map((t, i) => `${i + 1}. ${t}`).join("\n")}\n\nAfter.\n`;
+
+/** The caret at the end of the `nth` (from 0) block whose text is `text`. */
+function caretNth(editor: Editor, text: string, nth: number): void {
+  let at = -1;
+  let seen = 0;
+  editor.state.doc.descendants((node, pos) => {
+    if (at < 0 && node.isTextblock && node.textContent === text) {
+      if (seen === nth) at = pos + 1 + node.content.size;
+      seen += 1;
+    }
+    return at < 0;
+  });
+  if (at < 0) throw new Error(`no block "${text}" #${nth}`);
+  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, at)));
+}
+
+const dups = (editor: Editor) => readMarkdown(editor).split("\n").filter((line) => line.replace(/^\s*(\d+\.|-)\s+/, "") === "dup").length;
+
+/** Both editors the same, and each item text exactly as often as given (as whole list items). */
+function expectCounts(a: Editor, b: Editor, counts: Record<string, number>): void {
+  const text = readMarkdown(a);
+  expect(readMarkdown(b), "both devices converge").toBe(text);
+  for (const [word, n] of Object.entries(counts)) {
+    const found = text.split("\n").filter((line) => line.replace(/^\s*(\d+\.|-)\s+/, "") === word).length;
+    expect(found, `"${word}" ${n} times in:\n${text}`).toBe(n);
+  }
+}
+
+/** Every word, once, in both editors, and both the same. */
+function expectWords(a: Editor, b: Editor, words: string[]): void {
+  const textA = readMarkdown(a);
+  const textB = readMarkdown(b);
+  expect(textB, "both devices converge").toBe(textA);
+  for (const word of words) {
+    const count = textA.split(word).length - 1;
+    expect(count, `"${word}" once in:\n${textA}`).toBe(1);
+  }
+}
+
+const items = (n: number) => Array.from({ length: n }, (_, i) => `item ${i + 1}\n`);
+
+describe.each(["A lower", "B lower"] as const)("#7igefiqq: concurrent list structure changes keep every word (%s)", (which) => {
+  beforeAll(() => {
+    order = which;
+  });
+
+  it("A Tabs item 3 while B Tabs item 4 (the hunt's case)", () => {
+    const { a, b, exchange } = pair(list(6));
+    caret(a, "item 3");
+    expect(press(a, "Tab")).toBe(true);
+    caret(b, "item 4");
+    expect(press(b, "Tab")).toBe(true);
+    const reports = exchange();
+    expectWords(a, b, items(6));
+    // B's copy of item 4 comes back at the moved item's place, as items of the outer list.
+    expect(reports.map((r) => [r.rescue.text, r.placed])).toEqual([["item 4", "place"]]);
+    expect(readMarkdown(a)).toMatch(/2\. item 2\n {3}1\. item 3\n3\. item 4\n4\. item 5\n/);
+  });
+
+  it("B types in item 3 while A Tabs it", () => {
+    const { a, b, exchange } = pair(list(5));
+    caret(a, "item 3");
+    expect(press(a, "Tab")).toBe(true);
+    caret(b, "item 3");
+    type(b, " typed by B");
+    const reports = exchange();
+    expectWords(a, b, [...items(5).filter((w) => w !== "item 3\n"), "item 3 typed by B"]);
+    // Into A's copy of item 3, where it was typed.
+    expect(reports.map((r) => [r.rescue.text, r.placed])).toEqual([[" typed by B", "copy"]]);
+  });
+
+  it("the hunt's whole case: A Tabs item 3 then item 5, B Tabs item 4 then item 5", () => {
+    const { a, b, exchange } = pair(list(8));
+    caret(a, "item 3");
+    press(a, "Tab");
+    caret(a, "item 5");
+    press(a, "Tab");
+    caret(b, "item 4");
+    press(b, "Tab");
+    caret(b, "item 5");
+    press(b, "Tab");
+    exchange();
+    expectWords(a, b, items(8));
+  });
+
+  it("both Tab item 5; B's copy survives, A's is lost: item 5 comes back once", () => {
+    const { a, b, exchange } = pair(list(6));
+    caret(a, "item 5");
+    press(a, "Tab");
+    caret(b, "item 4");
+    press(b, "Tab");
+    caret(b, "item 5");
+    press(b, "Tab");
+    exchange();
+    expectWords(a, b, items(6));
+  });
+
+  it("B types in a nested item while A Shift+Tabs it out", () => {
+    const { a, b, exchange } = pair("1. one\n2. two\n   1. inner\n   2. second\n3. three\n");
+    caret(a, "inner");
+    expect(press(a, "Tab", true)).toBe(true);
+    caret(b, "inner");
+    type(b, " typed by B");
+    exchange();
+    expectWords(a, b, ["one\n", "two\n", "inner typed by B", "second\n", "4. three"]);
+  });
+
+  it("B types in item 4 while A joins it into item 3 with Backspace", () => {
+    const { a, b, exchange } = pair(list(5));
+    caret(a, "item 4", 0);
+    expect(press(a, "Backspace")).toBe(true);
+    caret(b, "item 4");
+    type(b, " typed by B");
+    exchange();
+    const text = readMarkdown(a);
+    expect(readMarkdown(b)).toBe(text);
+    for (const word of ["item 1", "item 2", "item 3", "item 4", "item 5", "typed by B"]) expect(text.split(word).length - 1, `"${word}" once in:\n${text}`).toBe(1);
+  });
+
+  it("three levels deep: B types in a level-3 item while A Tabs it", () => {
+    const { a, b, exchange } = pair("- top\n  - mid\n    - deep one\n    - deep two\n");
+    caret(a, "deep two");
+    expect(press(a, "Tab")).toBe(true);
+    caret(b, "deep two");
+    type(b, " typed by B");
+    exchange();
+    expectWords(a, b, ["top\n", "mid\n", "deep one\n", "deep two typed by B"]);
+  });
+
+  it("both type in the item A Tabs: each one's words once", () => {
+    const { a, b, exchange } = pair(list(4));
+    caret(a, "item 3");
+    type(a, " by A");
+    press(a, "Tab");
+    caret(b, "item 3");
+    type(b, " by B");
+    exchange();
+    const text = readMarkdown(a);
+    expect(readMarkdown(b)).toBe(text);
+    for (const word of ["item 3", "by A", "by B", "item 4"]) expect(text.split(word).length - 1, `"${word}" once in:\n${text}`).toBe(1);
+  });
+
+  it("when the typed-in block can't be told apart, the words come back as an item at its place", () => {
+    const { a, b, exchange } = pair("- same\n- same\n- last\n");
+    caret(a, "same");
+    // The second "same": A Tabs it, B types in it.
+    const second = (editor: Editor) => {
+      let at = -1;
+      let seen = 0;
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isTextblock && node.textContent === "same" && ++seen === 2) at = pos + 1 + node.content.size;
+        return at < 0;
+      });
+      editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, at)));
+    };
+    second(a);
+    expect(press(a, "Tab")).toBe(true);
+    second(b);
+    type(b, " typed by B");
+    const reports = exchange();
+    const text = readMarkdown(a);
+    expect(readMarkdown(b)).toBe(text);
+    expect(text.split("same").length - 1, text).toBe(2);
+    expect(text.split("typed by B").length - 1, text).toBe(1);
+    expect(reports.map((r) => r.placed)).toEqual(["place"]);
+    // Wrapped as a list item, not a loose paragraph inside the list.
+    expect(text).toMatch(/^- same\n {2}- same\n- {1,2}typed by B\n- last/m);
+  });
+
+  it("with no place left for it, the words go to the end of the page", () => {
+    const editor = makeEditor("Some text.\n");
+    const detached = new Y.XmlElement("bulletList");
+    const reports = placeLost(editor.view, [
+      { kind: "block", json: { type: "paragraph", content: [{ type: "text", text: "kept anyway" }] }, text: "kept anyway", anchor: { parent: detached, child: Y.createID(0, 0) } },
+    ]);
+    expect(reports.map((r) => r.placed)).toEqual(["end"]);
+    // With a short note saying where the words came from, in the page's language.
+    expect(readMarkdown(editor)).toBe("Some text.\n\n(kept from a live edit) kept anyway");
+  });
+
+  it("the note at the end of the page is Russian on a Russian page", () => {
+    const editor = makeEditor("Немного текста.\n");
+    const detached = new Y.XmlElement("bulletList");
+    const reports = placeLost(editor.view, [
+      { kind: "block", json: { type: "paragraph", content: [{ type: "text", text: "kept anyway" }] }, text: "kept anyway", anchor: { parent: detached, child: Y.createID(0, 0) } },
+    ]);
+    expect(reports.map((r) => r.placed)).toEqual(["end"]);
+    expect(readMarkdown(editor)).toBe("Немного текста.\n\n(восстановлено при совместной правке) kept anyway");
+  });
+
+  it("a delete made after seeing the text stays deleted", () => {
+    const { a, b, exchange } = pair(list(4));
+    caret(b, "item 3");
+    type(b, " typed by B");
+    exchange();
+    // A saw B's words, then removes the whole item.
+    caret(a, "item 3 typed by B", 0);
+    const { $from } = a.state.selection;
+    const item = $from.before($from.depth - 1);
+    a.view.dispatch(a.state.tr.delete(item, item + a.state.doc.nodeAt(item)!.nodeSize));
+    exchange();
+    expect(readMarkdown(a)).not.toContain("typed by B");
+    expect(readMarkdown(b)).toBe(readMarkdown(a));
+  });
+
+  // Items are told apart by identity, not text: lists repeat texts ("TODO", "Yes").
+  it("A Tabs one item while B Tabs the next, both with the same text: both stay", () => {
+    const { a, b, exchange } = pair(dupList(["i1", "i2", "dup", "dup", "i5", "i6"]));
+    caretNth(a, "dup", 0);
+    expect(press(a, "Tab")).toBe(true);
+    caretNth(b, "dup", 1);
+    expect(press(b, "Tab")).toBe(true);
+    exchange();
+    expectCounts(a, b, { dup: 2, i1: 1, i2: 1, i5: 1, i6: 1 });
+  });
+
+  it("the hunt's whole case with two items of the same text: both stay", () => {
+    const { a, b, exchange } = pair(dupList(["i1", "i2", "i3", "dup", "dup", "i6", "i7", "i8"]));
+    caretNth(a, "i3", 0);
+    expect(press(a, "Tab")).toBe(true);
+    caretNth(a, "dup", 1);
+    expect(press(a, "Tab")).toBe(true);
+    caretNth(b, "dup", 0);
+    expect(press(b, "Tab")).toBe(true);
+    caretNth(b, "dup", 1);
+    expect(press(b, "Tab")).toBe(true);
+    exchange();
+    expectCounts(a, b, { dup: 2, i3: 1, i6: 1, i8: 1 });
+  });
+
+  it("both Tab the second of two same-text items, B Tabs the first too: both stay, once each", () => {
+    const { a, b, exchange } = pair(dupList(["i1", "i2", "i3", "dup", "dup", "i6"]));
+    caretNth(a, "dup", 1);
+    expect(press(a, "Tab")).toBe(true);
+    caretNth(b, "dup", 0);
+    expect(press(b, "Tab")).toBe(true);
+    caretNth(b, "dup", 1);
+    expect(press(b, "Tab")).toBe(true);
+    exchange();
+    expectCounts(a, b, { dup: 2, i3: 1, i6: 1 });
+  });
+
+  it("each device loses a different item with the same text: both come back", () => {
+    const { a, b, exchange } = pair(dupList(["i0", "i1", "dup", "i3", "dup", "i5"]));
+    caretNth(a, "i1", 0); expect(press(a, "Tab")).toBe(true);
+    caretNth(a, "dup", 1); expect(press(a, "Tab")).toBe(true);
+    caretNth(b, "dup", 0); expect(press(b, "Tab")).toBe(true);
+    caretNth(b, "i3", 0); expect(press(b, "Tab")).toBe(true);
+    exchange();
+    expectCounts(a, b, { dup: 2, i1: 1, i3: 1, i5: 1 });
+  });
+
+  it("the hunt's pattern on two items of the same text: each comes back once", () => {
+    const parts = pair(dupList(["i1", "i2", "a3", "b4", "dup", "c6", "d7", "dup", "i9"]));
+    const { a, b } = parts;
+    caretNth(a, "a3", 0); expect(press(a, "Tab")).toBe(true);
+    caretNth(a, "dup", 0); expect(press(a, "Tab")).toBe(true);
+    caretNth(a, "c6", 0); expect(press(a, "Tab")).toBe(true);
+    caretNth(a, "dup", 1); expect(press(a, "Tab")).toBe(true);
+    caretNth(b, "b4", 0); expect(press(b, "Tab")).toBe(true);
+    caretNth(b, "dup", 0); expect(press(b, "Tab")).toBe(true);
+    caretNth(b, "d7", 0); expect(press(b, "Tab")).toBe(true);
+    caretNth(b, "dup", 1); expect(press(b, "Tab")).toBe(true);
+    parts.exchange();
+    expectCounts(a, b, { dup: 2, a3: 1, b4: 1, c6: 1, d7: 1, i9: 1 });
+  });
+
+  it("B Tabs two same-text items in one go while A moves one of them: none lost (a duplicate can show)", () => {
+    const { a, b, exchange } = pair(dupList(["i1", "i2", "dup", "dup", "i5"]));
+    caretNth(a, "i2", 0);
+    expect(press(a, "Tab")).toBe(true);
+    caretNth(a, "dup", 0);
+    expect(press(a, "Tab")).toBe(true);
+    caretNth(b, "dup", 0);
+    const from = b.state.selection.from;
+    caretNth(b, "dup", 1);
+    b.view.dispatch(b.state.tr.setSelection(TextSelection.create(b.state.doc, from, b.state.selection.from)));
+    expect(press(b, "Tab")).toBe(true);
+    exchange();
+    // One edit made two copies of "dup": which original each stands for can't be told, so both
+    // come back rather than risk losing one.
+    expectCounts(a, b, { i1: 1, i2: 1, i5: 1 });
+    expect(dups(a), readMarkdown(a)).toBeGreaterThanOrEqual(2);
+  });
+
+  it("both Tab items among three with the same text: none lost (a duplicate can show)", () => {
+    const { a, b, exchange } = pair(dupList(["i1", "i2", "dup", "dup", "dup", "i6"]));
+    caretNth(a, "dup", 1); expect(press(a, "Tab")).toBe(true);
+    caretNth(a, "dup", 2); expect(press(a, "Tab")).toBe(true);
+    caretNth(b, "dup", 0); expect(press(b, "Tab")).toBe(true);
+    caretNth(b, "dup", 2); expect(press(b, "Tab")).toBe(true);
+    exchange();
+    expectCounts(a, b, { i2: 1, i6: 1 });
+    expect(dups(a), readMarkdown(a)).toBeGreaterThanOrEqual(3);
+  });
+
+  it("B types in its copy of an item both moved: the typed text stays", () => {
+    const { a, b, exchange } = pair(list(6));
+    caretNth(a, "item 3", 0); expect(press(a, "Tab")).toBe(true);
+    caretNth(a, "item 5", 0); expect(press(a, "Tab")).toBe(true);
+    caretNth(b, "item 4", 0); expect(press(b, "Tab")).toBe(true);
+    caretNth(b, "item 5", 0); expect(press(b, "Tab")).toBe(true);
+    type(b, " more");
+    exchange();
+    expectCounts(a, b, { "item 3": 1, "item 4": 1, "item 5 more": 1, "item 6": 1 });
+  });
+
+  it("a child carried along by its parent's Tab comes back as a valid item and stays (R3)", () => {
+    const { a, b, exchange } = pair(list(7));
+    caret(a, "item 5");
+    expect(press(a, "Tab")).toBe(true);
+    caret(a, "item 6");
+    expect(press(a, "Tab")).toBe(true);
+    // B: 7 under 6, then 6 (with 7) under 5. A deleted 5 and 6, so B's nested copy of 7 went too;
+    // what comes back is only 7 (A has 6), which must be a whole list item, not one without its
+    // paragraph: A can't build that from the Y doc and would delete it again.
+    caret(b, "item 7");
+    expect(press(b, "Tab")).toBe(true);
+    caret(b, "item 6");
+    expect(press(b, "Tab")).toBe(true);
+    const reports = exchange();
+    expect(reports.map((r) => [r.rescue.text, r.placed])).toEqual([["item 7", "place"]]);
+    expectCounts(a, b, { "item 4": 1, "item 5": 1, "item 6": 1, "item 7": 1 });
+  });
+
+  it("words in an element this editor can't build come back instead of being dropped", () => {
+    const { b, docB, rescueB } = pair(list(3));
+    // A third device's update leaves a list item without its paragraph (what a merge of two moves
+    // can produce). y-prosemirror can't build it and deletes it, with the words in it.
+    const other = new Y.Doc();
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(docB));
+    const before = Y.encodeStateVector(other);
+    const top = other.getXmlFragment("prosemirror");
+    const items = top.toArray().find((node) => node instanceof Y.XmlElement && node.nodeName === "orderedList") as Y.XmlElement;
+    const inner = new Y.XmlElement("listItem");
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText("deep words")]);
+    inner.insert(0, [paragraph]);
+    const nested = new Y.XmlElement("orderedList");
+    nested.insert(0, [inner]);
+    const broken = new Y.XmlElement("listItem");
+    broken.insert(0, [nested]);
+    items.insert(1, [broken]);
+    rescueB.apply(Y.encodeStateAsUpdate(other, before));
+    const reports = rescueB.flush();
+    expect(reports.map((r) => [r.rescue.text, r.placed])).toEqual([["deep words", "place"]]);
+    const text = readMarkdown(b);
+    expect(text.split("deep words").length - 1, text).toBe(1);
+    for (const word of ["item 1", "item 2", "item 3"]) expect(text).toContain(word);
+  });
+
+  it("B's Tab copy of item 4 stays where B put it when A's Tab didn't touch item 3", () => {
+    const { a, b, exchange } = pair(list(6));
+    caret(a, "item 6");
+    press(a, "Tab");
+    caret(b, "item 4");
+    press(b, "Tab");
+    exchange();
+    expectWords(a, b, items(6));
+    expect(readMarkdown(a)).toMatch(/3\. item 3\n {3}1\. item 4\n/);
+  });
+});
