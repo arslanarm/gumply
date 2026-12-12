@@ -4,7 +4,7 @@
  * short wait (5 tries in about 1.1 s); anything else, and the last failure, is thrown as it came.
  * Only `rename`/`unlink`: an `open` refused on a read-only folder fails at once.
  */
-import { rename, unlink } from "./platform-fs.js";
+import { open, rename, unlink } from "./platform-fs.js";
 
 const LOCK_CODES: ReadonlySet<string> = new Set(["EPERM", "EBUSY", "EACCES"]);
 /** Waits before the 2nd…5th try. */
@@ -49,4 +49,32 @@ export function renameWithRetry(from: string, to: string): Promise<void> {
 
 export function unlinkWithRetry(file: string): Promise<void> {
   return withFsRetry("unlink", () => unlink(file));
+}
+
+/** What a directory's open or fsync gives where it isn't supported: Windows opens a folder but can't flush it. */
+const NO_DIRECTORY_SYNC: ReadonlySet<string> = new Set(["EPERM", "EISDIR", "EINVAL", "EACCES", "ENOTSUP", "EBADF"]);
+const noDirectorySync = (error: unknown) => NO_DIRECTORY_SYNC.has(String((error as NodeJS.ErrnoException | null)?.code));
+
+/**
+ * #4agaezh5: makes a rename just done in `dir` durable, where the system can. On Windows the folder
+ * opens but its fsync fails with EPERM every time; the rename is already done (NTFS journals it), so
+ * that is no failure of the write. Without this, every `vaults.json` write on Windows threw EPERM
+ * after it had worked: link, turn off, download and opening a shared vault all failed.
+ * Only the folder's open and fsync are forgiven, never the rename before it.
+ */
+export async function syncDirectory(dir: string): Promise<void> {
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(dir, "r");
+  } catch (error) {
+    if (noDirectorySync(error)) return;
+    throw error;
+  }
+  try {
+    await handle.sync();
+  } catch (error) {
+    if (!noDirectorySync(error)) throw error;
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
 }

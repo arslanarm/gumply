@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@gumply/sync-engine";
 import { platform } from "@gumply/sync-engine/platform";
-import { FS_RETRY_WAITS_MS, renameWithRetry, setFsRetryLog, setFsRetryWait, withFsRetry } from "@gumply/sync-engine/fs-retry";
+import { FS_RETRY_WAITS_MS, renameWithRetry, setFsRetryLog, setFsRetryWait, syncDirectory, withFsRetry } from "@gumply/sync-engine/fs-retry";
 import { emptyIndex, loadIndex, saveIndex } from "@gumply/sync-engine/local-index";
+import { loadBindings, saveBindings } from "@gumply/sync-engine/onboarding";
+import { stat } from "node:fs/promises";
 
 const locked = (code: string, syscall = "rename") => Object.assign(new Error(`${code}: operation not permitted, ${syscall}`), { code, syscall });
 
@@ -102,5 +104,62 @@ describe("a step on a file Windows holds for a moment is tried again (#4agaezh5)
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("a folder's fsync where the system can't (Windows) (#4agaezh5)", () => {
+  afterEach(() => {
+    setFsRetryWait(null);
+    vi.restoreAllMocks();
+  });
+
+  /** Opening a folder works, its fsync fails with `code`: what Windows does (EPERM). */
+  const folderSyncFails = (code: string) => {
+    const real = platform().fs.open;
+    const synced: string[] = [];
+    vi.spyOn(platform().fs, "open").mockImplementation((async (path: string, flags?: string, mode?: number) => {
+      const handle = await real(path, flags as never, mode);
+      if ((await stat(path)).isDirectory()) {
+        synced.push(path);
+        handle.sync = async () => { throw Object.assign(new Error(`${code}: operation not permitted, fsync`), { code, syscall: "fsync" }); };
+      }
+      return handle;
+    }) as never);
+    return synced;
+  };
+
+  it("vaults.json is written, and nothing is thrown, though the folder's fsync fails with EPERM", async () => {
+    const synced = folderSyncFails("EPERM");
+    const dir = await mkdtemp(join(tmpdir(), "gumply-dir-sync-"));
+    try {
+      const binding = { localFolder: join(dir, "vault"), vaultId: "v1", accountId: "a1", bindingId: "b1" };
+      await saveBindings(dir, [binding]);
+      expect((await loadBindings(dir)).bindings).toEqual([binding]);
+      // The folder's fsync was tried (and refused), so this tests the Windows path.
+      expect(synced).toEqual([dir]);
+      expect((await readdir(dir)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("another fsync failure still throws; a rename that keeps failing still throws", async () => {
+    folderSyncFails("EIO");
+    const dir = await mkdtemp(join(tmpdir(), "gumply-dir-sync-"));
+    try {
+      await expect(syncDirectory(dir)).rejects.toMatchObject({ code: "EIO" });
+      vi.restoreAllMocks();
+      setFsRetryWait(async () => undefined);
+      const refused = Object.assign(new Error("EPERM: rename"), { code: "EPERM", syscall: "rename" });
+      vi.spyOn(platform().fs, "rename").mockRejectedValue(refused);
+      await expect(saveBindings(dir, [])).rejects.toBe(refused);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a folder that can't be opened for its fsync (EISDIR) is no failure either", async () => {
+    vi.spyOn(platform().fs, "open").mockRejectedValue(Object.assign(new Error("EISDIR"), { code: "EISDIR" }));
+    await expect(syncDirectory(tmpdir())).resolves.toBeUndefined();
   });
 });

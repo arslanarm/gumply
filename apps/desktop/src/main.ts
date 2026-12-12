@@ -972,7 +972,8 @@ function setUpSyncAuth(): void {
     signOut: () => auth.signOut(),
     status: () => auth.status(),
   };
-  logLine("sync-auth: dev sign-in enabled");
+  // Not a dev mode: only the test seam `__gumplySync` is there, in every build (#4agaezh5).
+  logLine("sync-auth: test hook installed");
 }
 
 /** W3: run the approved engine for the vault open in the window. */
