@@ -1483,9 +1483,14 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
           snapshot: string | null;
         };
       }
-      async function expectError(client: WsClient, status: number, error: string): Promise<void> {
+      /**
+       * The next live.error, with `status` and `error`. `echo`: what it must also carry from the
+       * refused request. A client tells a refused join from a refused update only by the echoed
+       * `type` and `id` (#k45ep9f4): a refused rejoin ends the page, anything else is only logged.
+       */
+      async function expectError(client: WsClient, status: number, error: string, echo?: { type: number; id: string; sessionId?: string }): Promise<void> {
         const payload = await client.waitBinary((bytes) => liveDecode(bytes).type === LIVE.error);
-        expect(liveDecode(payload).header).toMatchObject({ status, error });
+        expect(liveDecode(payload).header).toMatchObject({ status, error, ...echo });
       }
       async function newVault(session: string): Promise<string> {
         const created = await call(env.baseUrl, "/api/vaults", { method: "POST", token: env.token, session });
@@ -1568,8 +1573,8 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         const outsider = await openDeviceAs(env.baseUrl, env.secondAccount.token, env.secondAccount.accountId, "outsider");
         const co = await liveClient(env.secondAccount.token, outsider.session);
         try {
-          co.sendBinary(liveEncode(LIVE.join, { vault, fileId: "nope" }));
-          await expectError(co, 404, "vault_not_found");
+          co.sendBinary(liveEncode(LIVE.join, { vault, fileId: "nope", id: "join-outsider" }));
+          await expectError(co, 404, "vault_not_found", { type: LIVE.join, id: "join-outsider" });
         } finally {
           co.destroy();
         }
@@ -1595,8 +1600,8 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
           const jr = await joinLive(cr, readVault, "file-read");
           const key = await liveKey();
           const send = await makeFrame({ key, epoch: 1, account: env.secondAccount.accountId, device: reader.deviceId, vault: readVault, file: "file-read", session: jr.sessionId, counter: 0, kind: LIVE_KIND_Y_UPDATE });
-          cr.sendBinary(liveEncode(LIVE.update, { vault: readVault, sessionId: jr.sessionId }, send));
-          await expectError(cr, 403, "vault_role_required");
+          cr.sendBinary(liveEncode(LIVE.update, { vault: readVault, sessionId: jr.sessionId, id: "update-reader" }, send));
+          await expectError(cr, 403, "vault_role_required", { type: LIVE.update, id: "update-reader" });
           const presence = await makeFrame({ key, epoch: 1, account: env.secondAccount.accountId, device: reader.deviceId, vault: readVault, file: "file-read", session: jr.sessionId, counter: 1, kind: LIVE_KIND_AWARENESS });
           cr.sendBinary(liveEncode(LIVE.awareness, { vault: readVault, sessionId: jr.sessionId }, presence));
           await expectError(cr, 403, "vault_role_required");
@@ -1629,11 +1634,33 @@ export function runSyncContract(label: string, start: () => Promise<ContractEnv>
         try {
           const ja = await joinLive(ca, vault, file);
           const frame = await makeFrame({ key, epoch: 1, account: env.accountId, device: b.deviceId, vault, file, session: ja.sessionId, counter: 0, kind: LIVE_KIND_Y_UPDATE });
-          cb.sendBinary(liveEncode(LIVE.update, { vault, sessionId: ja.sessionId }, frame));
-          await expectError(cb, 403, "not_joined");
+          cb.sendBinary(liveEncode(LIVE.update, { vault, sessionId: ja.sessionId, id: "update-unjoined" }, frame));
+          await expectError(cb, 403, "not_joined", { type: LIVE.update, id: "update-unjoined" });
         } finally {
           ca.destroy();
           cb.destroy();
+        }
+      });
+
+      it("L-S1-3d a refused join echoes type live.join and the join's id, so a client can tell it from a refused update", async () => {
+        const a = await openDeviceAs(env.baseUrl, env.token, env.accountId, "refused-a");
+        const vault = await newVault(a.session);
+        const ca = await liveClient(env.token, a.session);
+        try {
+          // A rejoin to a room that is gone (ended or expired while this device was cut off).
+          ca.sendBinary(liveEncode(LIVE.join, { vault, fileId: "file-gone", sessionId: "no-such-session", id: "rejoin-gone" }));
+          await expectError(ca, 404, "session_not_found", { type: LIVE.join, id: "rejoin-gone", sessionId: "no-such-session" });
+
+          // A rejoin naming a room of another file.
+          const other = await joinLive(ca, vault, "file-other");
+          ca.sendBinary(liveEncode(LIVE.join, { vault, fileId: "file-mine", sessionId: other.sessionId, id: "rejoin-wrong-file" }));
+          await expectError(ca, 404, "session_not_found", { type: LIVE.join, id: "rejoin-wrong-file" });
+
+          // A vault this account isn't a member of (any more).
+          ca.sendBinary(liveEncode(LIVE.join, { vault: "no-such-vault", fileId: "file-x", id: "join-not-member" }));
+          await expectError(ca, 404, "vault_not_found", { type: LIVE.join, id: "join-not-member" });
+        } finally {
+          ca.destroy();
         }
       });
 
