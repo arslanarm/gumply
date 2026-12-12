@@ -1288,6 +1288,10 @@ describe("LiveSessions relay (L-W1)", () => {
     expect(b.page.value()).toBe("PKXZ");
     // Resent once: only X (K reached the room before the drop).
     expect(logs.filter((code) => code.startsWith("live_outbox_resend:"))).toEqual([expect.stringMatching(/^live_outbox_resend:1:/)]);
+    // And only by that resend. A rejoin in the same session never pushes the whole state (that's
+    // only a start that loaded a saved .ydoc), so nothing else would have carried X: no whole-state
+    // frame was sent or saved.
+    expect((await outbox("A", "page-held").load()).entries.some((entry) => entry.full)).toBe(false);
     // And what A types next arrives too.
     a.page.text.insert(a.page.text.length, "Y");
     for (let i = 0; i < 60 && b.page.value() !== "PKXZY"; i += 1) await advance(50);
