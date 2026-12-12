@@ -2,8 +2,9 @@
  * The member keys this device has verified by comparing the member code
  * (plan/sync-sharing §14.3). Kept in app data, never in the vault.
  */
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { atomicWrite } from "@gumply/sync-engine/fs-retry";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 
 export interface VerifiedMember {
   accountId: string;
@@ -37,8 +38,5 @@ export async function recordMember(syncDir: string, member: VerifiedMember): Pro
   const members = (await loadMembers(syncDir)).filter((row) => row.accountId !== member.accountId);
   members.push(member);
   const path = file(syncDir);
-  await mkdir(dirname(path), { recursive: true });
-  const temp = `${path}.${process.pid}.tmp`;
-  await writeFile(temp, JSON.stringify({ v: 1, members } satisfies MembersFile), { mode: 0o600 });
-  await rename(temp, path);
+  await atomicWrite(path, JSON.stringify({ v: 1, members } satisfies MembersFile));
 }

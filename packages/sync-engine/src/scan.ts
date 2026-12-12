@@ -37,7 +37,8 @@ export interface ScanCacheEntry {
 
 const GUMPLY_FILES = new Set(["graph.json", "types.json", "sync-dismissed.json", "rename-pending.json", "demo-seeded.json", "vault.json"]);
 
-function kindOf(path: string): FileKind {
+/** A vault path's kind (`.md` a page, `.gumply/ink/*.json` ink, …); also what logs say instead of a note's name. */
+export function kindOf(path: string): FileKind {
   if (path.startsWith(".gumply/ink/") && path.endsWith(".json")) return "ink";
   if (path.startsWith(".gumply/") && path.endsWith(".json")) return "settings";
   if (path.startsWith(".obsidian/")) return "obsidian";

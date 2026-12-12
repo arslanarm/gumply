@@ -5,9 +5,9 @@
 import type { VaultKey } from "@gumply/sync-crypto";
 import { withBindings } from "./bindings-lock.js";
 import { createHash, randomBytes } from "./platform-crypto.js";
-import { mkdir, open, readFile, unlink, writeFile } from "./platform-fs.js";
-import { renameWithRetry, syncDirectory } from "./fs-retry.js";
-import { dirname, join, resolve } from "./platform-path.js";
+import { mkdir, readFile, unlink } from "./platform-fs.js";
+import { atomicWrite } from "./fs-retry.js";
+import { join, resolve } from "./platform-path.js";
 import {
   exportAccountPublicKey,
   generateVaultKeyBytes,
@@ -29,7 +29,7 @@ import { uploadRound } from "./outgoing.js";
 import { createVaultStoreSyncPort, type EngineVaultStore } from "./vault-port.js";
 import { conflictCopyName } from "./conflict-copy.js";
 import type { Remote } from "./remote.js";
-import { bytesToBase64Url, bytesToHex } from "./encoding.js";
+import { bytesToBase64Url } from "./encoding.js";
 
 export interface Binding {
   localFolder: string;
@@ -75,7 +75,7 @@ async function writePendingVault(syncDir: string, localFolder: string, vaultId: 
     // none yet
   }
   vaults[resolve(localFolder)] = vaultId;
-  await fsyncWrite(pendingVaultPath(syncDir), JSON.stringify({ vaults }));
+  await atomicWrite(pendingVaultPath(syncDir), JSON.stringify({ vaults }));
 }
 
 async function clearPendingVault(syncDir: string, localFolder: string): Promise<void> {
@@ -84,24 +84,10 @@ async function clearPendingVault(syncDir: string, localFolder: string): Promise<
     if (!raw.vaults) return;
     delete raw.vaults[resolve(localFolder)];
     if (Object.keys(raw.vaults).length === 0) await unlink(pendingVaultPath(syncDir)).catch(() => undefined);
-    else await fsyncWrite(pendingVaultPath(syncDir), JSON.stringify(raw));
+    else await atomicWrite(pendingVaultPath(syncDir), JSON.stringify(raw));
   } catch {
     // none
   }
-}
-
-async function fsyncWrite(file: string, text: string): Promise<void> {
-  await mkdir(dirname(file), { recursive: true });
-  const temp = `${file}.${bytesToHex(randomBytes(8))}.tmp`;
-  const handle = await open(temp, "w", 0o600);
-  try {
-    await handle.writeFile(text, "utf8");
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  await renameWithRetry(temp, file);
-  await syncDirectory(dirname(file));
 }
 
 /** `<userData>/sync/vaults.json`, read leniently (missing = no bindings). */
@@ -117,7 +103,7 @@ export async function loadBindings(syncDir: string): Promise<BindingsFile> {
 }
 
 export async function saveBindings(syncDir: string, bindings: Binding[]): Promise<void> {
-  await fsyncWrite(bindingsPath(syncDir), JSON.stringify({ v: 1, bindings }));
+  await atomicWrite(bindingsPath(syncDir), JSON.stringify({ v: 1, bindings }));
 }
 
 function bindingIdFor(bindings: readonly Binding[]): string {

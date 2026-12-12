@@ -1,10 +1,9 @@
 /** The per-binding local index and base cache (`spec/sync-manifest` §9). */
-import { createHash, randomBytes } from "./platform-crypto.js";
-import { mkdir, readFile, readdir, rm, unlink, writeFile } from "./platform-fs.js";
-import { renameWithRetry } from "./fs-retry.js";
-import { dirname, join } from "./platform-path.js";
+import { createHash } from "./platform-crypto.js";
+import { readFile, readdir, rm } from "./platform-fs.js";
+import { atomicWrite } from "./fs-retry.js";
+import { join } from "./platform-path.js";
 import { EngineError, localPath, manifestPath, type FileKind, type ManifestEntry, type StoredHead } from "./types.js";
-import { bytesToHex } from "./encoding.js";
 
 export interface IndexRow {
   fileId: string;
@@ -164,17 +163,8 @@ export async function loadIndex(file: string): Promise<LocalIndexData> {
   }
 }
 
-/** Atomic write: temp in the same directory, then rename. */
 export async function saveIndex(file: string, data: LocalIndexData): Promise<void> {
-  await mkdir(dirname(file), { recursive: true });
-  const temp = `${file}.${bytesToHex(randomBytes(8))}.tmp`;
-  try {
-    await writeFile(temp, JSON.stringify(data), { mode: 0o600 });
-    await renameWithRetry(temp, file);
-  } catch (error) {
-    await unlink(temp).catch(() => undefined);
-    throw error;
-  }
+  await atomicWrite(file, JSON.stringify(data));
 }
 
 export function upsertRow(data: LocalIndexData, row: IndexRow): LocalIndexData {
@@ -224,16 +214,7 @@ export class BaseCache {
   async put(kind: FileKind, bytes: Uint8Array): Promise<string> {
     if (!TEXT_KINDS.has(kind)) throw new EngineError("base_not_text");
     const hash = createHash("sha256").update(bytes).digest("hex");
-    await mkdir(this.dir, { recursive: true });
-    const target = this.file(hash);
-    const temp = `${target}.${bytesToHex(randomBytes(8))}.tmp`;
-    try {
-      await writeFile(temp, bytes, { mode: 0o600 });
-      await renameWithRetry(temp, target);
-    } catch (error) {
-      await unlink(temp).catch(() => undefined);
-      throw error;
-    }
+    await atomicWrite(this.file(hash), bytes);
     return hash;
   }
 

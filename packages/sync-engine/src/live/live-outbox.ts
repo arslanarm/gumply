@@ -15,8 +15,8 @@
  * was sent in, and `frameForSend`-style re-encryption belongs to R1.
  */
 import { randomBytes } from "../platform-crypto.js";
-import { mkdir, readFile, rename, unlink, writeFile } from "../platform-fs.js";
-import { dirname } from "../platform-path.js";
+import { atomicWrite } from "../fs-retry.js";
+import { readFile, unlink } from "../platform-fs.js";
 import { base64ToBytes, bytesToBase64 } from "../encoding.js";
 import {
   LIVE_KIND_Y_UPDATE,
@@ -125,10 +125,7 @@ export function createLiveOutbox(deps: LiveOutboxDeps): LiveOutbox {
   const newId = deps.randomId ?? (() => randomBytes(9).toString("base64url"));
 
   const writeAtomic = async (file: StoredFile): Promise<void> => {
-    await mkdir(dirname(path), { recursive: true });
-    const tmp = `${path}.tmp-${randomBytes(4).toString("hex")}`;
-    await writeFile(tmp, JSON.stringify(file), { mode: 0o600 });
-    await rename(tmp, path);
+    await atomicWrite(path, JSON.stringify(file));
   };
 
   const load = async (): Promise<LiveOutboxLoad> => {

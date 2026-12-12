@@ -7,8 +7,9 @@
  * Writes are coalesced by the caller (≤1 per 250 ms) and serialised here; a delete waits for an
  * in-flight write and blocks later ones. It does **not** replace L-W1's outbox.
  */
-import { mkdir, open, readFile, rename, stat, unlink } from "../platform-fs.js";
-import { dirname, join } from "../platform-path.js";
+import { atomicWrite } from "../fs-retry.js";
+import { readFile, stat, unlink } from "../platform-fs.js";
+import { join } from "../platform-path.js";
 
 export const LIVE_DOC_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -90,25 +91,11 @@ export class LiveDocStore {
   }
 
   private async writeNow(state: Uint8Array, sessionId: string): Promise<void> {
-    await mkdir(dirname(this.path), { recursive: true });
     const header = encoder.encode(`${JSON.stringify({ v: 1, sessionId })}\n`);
     const body = new Uint8Array(header.length + state.length);
     body.set(header, 0);
     body.set(state, header.length);
-    const temp = `${this.path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-    const handle = await open(temp, "w", 0o600);
-    try {
-      await handle.writeFile(body);
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    try {
-      await this.deps.beforeRename?.(temp, this.path);
-      await rename(temp, this.path);
-    } catch (error) {
-      await unlink(temp).catch(() => undefined);
-      throw error;
-    }
+    // #tyvz9xxz: a plain rename used to fail on Windows while the file was held, and the folder wasn't flushed.
+    await atomicWrite(this.path, body, { beforeRename: this.deps.beforeRename });
   }
 }

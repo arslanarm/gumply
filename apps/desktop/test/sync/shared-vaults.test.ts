@@ -1,4 +1,5 @@
 /** #tcue7arx: accepting an invitation makes a new vault and never touches the open one. */
+import { createHash, createHmac } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1198,13 +1199,34 @@ describe("a shared vault Windows doesn't let Gumply write to (#4agaezh5)", { tim
   };
 
   it("logs the step, the call and the path inside the vault or the sync folder, never an absolute one", () => {
-    const roots = { vault: "/home/someone/Documents/Shared", syncDir: "/home/someone/.config/Gumply/sync" };
+    const roots = { vault: "/home/someone/Documents/Shared", syncDir: "/home/someone/.config/Gumply/sync", logKey: new Uint8Array(32) };
     const held = (path?: string) => Object.assign(new Error("EPERM"), { code: "EPERM", syscall: "rename", ...(path ? { path } : {}) });
     expect(stepLine("execute", held("/home/someone/Documents/Shared/.gumply/x.tmp"), roots)).toBe("shared-vault: EPERM execute:rename vault:.gumply/x.tmp");
     expect(stepLine("execute", held("/home/someone/.config/Gumply/sync/b1/index.json"), roots)).toBe("shared-vault: EPERM execute:rename sync:b1/index.json");
     expect(stepLine("preview", held("/elsewhere/file"), roots)).toBe("shared-vault: EPERM preview:rename -");
     expect(stepLine("pending", Object.assign(new Error("x"), { code: "EACCES" }), roots)).toBe("shared-vault: EACCES pending -");
     expect(stepLine("discard", new Error("plain"), roots)).toBe("shared-vault: failed discard -");
+  });
+
+  it("names Gumply's own files in the vault, never the person's: a note, a folder or a page's ink is its kind and a short hash (#tyvz9xxz)", () => {
+    const logKey = new Uint8Array(32).fill(7);
+    const roots = { vault: "/home/someone/Documents/Shared", syncDir: "/home/someone/.config/Gumply/sync", logKey };
+    const held = (path: string) => Object.assign(new Error("EPERM"), { code: "EPERM", syscall: "rename", path: `${roots.vault}/${path}` });
+    const hash = (path: string) => createHmac("sha256", logKey).update(path).digest("hex").slice(0, 8);
+    expect(stepLine("execute", held("Projects/Secret Plan.md"), roots)).toBe(`shared-vault: EPERM execute:rename vault:page#${hash("Projects/Secret Plan.md")}`);
+    expect(stepLine("execute", held("Projects"), roots)).toBe(`shared-vault: EPERM execute:rename vault:file#${hash("Projects")}`);
+    expect(stepLine("execute", held("Board.canvas"), roots)).toBe(`shared-vault: EPERM execute:rename vault:board#${hash("Board.canvas")}`);
+    // A page's ink is named after the page.
+    expect(stepLine("execute", held(".gumply/ink/Secret Plan.json"), roots)).toBe(`shared-vault: EPERM execute:rename vault:ink#${hash(".gumply/ink/Secret Plan.json")}`);
+    expect(stepLine("execute", held(".gumply/graph.json"), roots)).toBe("shared-vault: EPERM execute:rename vault:.gumply/graph.json");
+    expect(stepLine("execute", held(".gumply"), roots)).toBe("shared-vault: EPERM execute:rename vault:.gumply");
+    expect(stepLine("execute", Object.assign(held(""), { path: roots.vault }), roots)).toBe("shared-vault: EPERM execute:rename vault:.");
+    for (const path of ["Projects/Secret Plan.md", ".gumply/ink/Secret Plan.json"]) {
+      expect(stepLine("execute", held(path), roots)).not.toMatch(/Secret|Plan|Projects/);
+    }
+    // Keyed: a bare hash of a guessed name doesn't match, and another run's key gives another hash.
+    expect(stepLine("execute", held("Projects/Secret Plan.md"), roots)).not.toContain(createHash("sha256").update("Projects/Secret Plan.md").digest("hex").slice(0, 8));
+    expect(stepLine("execute", held("Projects/Secret Plan.md"), { ...roots, logKey: new Uint8Array(32).fill(8) })).not.toBe(stepLine("execute", held("Projects/Secret Plan.md"), roots));
   });
 
   it("the list of shared vaults is saved though Windows held it for a moment (#giyx72gk)", async () => {
@@ -1254,6 +1276,26 @@ describe("a shared vault Windows doesn't let Gumply write to (#4agaezh5)", { tim
     expect(w.events.map((event) => event.state)).not.toContain("error");
   });
 
+  it("a note Windows held while linking: the log says a page and a hash, never the note's name (#tyvz9xxz)", async () => {
+    const w = await world();
+    const folder = await acceptedFolder(w);
+    const preview = w.host.previewLinkFolder.bind(w.host);
+    let held = 1;
+    w.host.previewLinkFolder = async (input) => {
+      const result = await preview(input);
+      return {
+        ...result,
+        execute: async () => {
+          if (held-- > 0) throw Object.assign(new Error("EPERM"), { code: "EPERM", syscall: "rename", path: join(folder, "Plan.md") });
+          return result.execute();
+        },
+      };
+    };
+    expect(await w.shared.finish(folder)).toBe(true);
+    expect(w.logs.some((line) => /^shared-vault: EPERM execute:rename vault:page#[0-9a-f]{8}$/.test(line))).toBe(true);
+    expect(w.logs.join("\n")).not.toContain("Plan");
+  });
+
   it.skipIf(process.getuid?.() === 0)("a folder that can't be written to: tried again, then the person is told which folder, and it links once it can", async () => {
     const w = await world();
     const folder = await acceptedFolder(w);
@@ -1266,6 +1308,8 @@ describe("a shared vault Windows doesn't let Gumply write to (#4agaezh5)", { tim
       // Which step, which call, and where in the vault; no absolute path.
       expect(lines[0]).toMatch(/^shared-vault: EACCES execute:(open|mkdir|rename|unlink) vault:\S+$/);
       expect(w.logs.join("\n")).not.toContain(dir);
+      // #tyvz9xxz: nor the note's name.
+      expect(w.logs.join("\n")).not.toContain("Plan");
       expect(w.events.at(-1)).toEqual({ kind: "vault", vaultId: w.vaultId, state: "error", error: "folder_not_writable", folder });
     } finally {
       await chmod(folder, 0o755);

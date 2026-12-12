@@ -1,5 +1,6 @@
 /** W-9: a folder turned off remembers its vault so turn-on goes to linking. */
-import { readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { atomicWrite } from "@gumply/sync-engine/fs-retry";
+import { readFile, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 const file = (syncDir: string) => join(syncDir, "turned-off.json");
@@ -13,9 +14,7 @@ export async function markTurnedOff(syncDir: string, root: string, vaultId: stri
     map = {};
   }
   map[await keyOf(root)] = vaultId;
-  const path = file(syncDir);
-  await writeFile(`${path}.tmp`, JSON.stringify(map));
-  await rename(`${path}.tmp`, path);
+  await atomicWrite(file(syncDir), JSON.stringify(map));
 }
 
 export async function turnedOffVault(syncDir: string, root: string): Promise<string | undefined> {
@@ -31,9 +30,7 @@ export async function clearTurnedOff(syncDir: string, root: string): Promise<voi
   try {
     const map = JSON.parse(await readFile(file(syncDir), "utf8")) as Record<string, string>;
     delete map[await keyOf(root)];
-    const path = file(syncDir);
-    await writeFile(`${path}.tmp`, JSON.stringify(map));
-    await rename(`${path}.tmp`, path);
+    await atomicWrite(file(syncDir), JSON.stringify(map));
   } catch {
     // no record: nothing to clear
   }
