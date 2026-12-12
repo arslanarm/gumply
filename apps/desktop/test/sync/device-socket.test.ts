@@ -2,9 +2,10 @@
  * L-W1: one device socket (`plan/sync-live` §15.2.1) routes JSON text to the
  * triggers and binary frames to the live relay, and reconnects after a close.
  */
-import { describe, expect, it } from "vitest";
+import { createServer, type Socket } from "node:net";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
-import { startDeviceSocket } from "../../src/sync/device-socket.js";
+import { startDeviceSocket, WAKE_PROBE_MS, type DeviceSocket } from "../../src/sync/device-socket.js";
 
 async function server(): Promise<{ wss: WebSocketServer; port: number; close(): Promise<void> }> {
   const wss = new WebSocketServer({ port: 0 });
@@ -228,5 +229,245 @@ describe("device socket", () => {
       socket.stop();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
     }
+  });
+
+  /**
+   * #pqr5yrq9: after sleep, or on a network that drops packets, the far side is gone but nothing
+   * closes the connection here for minutes. A ping that isn't answered drops it, so the page goes
+   * offline and the reconnect follows within seconds.
+   */
+  describe("a silent connection (#pqr5yrq9)", () => {
+    /** Server sides made silent; a paused one never reads its EOF, so the test ends them itself. */
+    const silenced: WebSocket[] = [];
+    /** The server stops reading this connection: no pong, as with a far side that's gone. */
+    const silence = (ws: WebSocket) => {
+      silenced.push(ws);
+      (ws as unknown as { _socket: Socket })._socket.pause();
+    };
+    afterEach(() => {
+      for (const ws of silenced.splice(0)) ws.terminate();
+    });
+    const start = (port: number, more: Partial<Parameters<typeof startDeviceSocket>[0]> = {}) => {
+      const logs: string[] = [];
+      const socket = startDeviceSocket({
+        baseUrl: () => `http://127.0.0.1:${port}`,
+        getAccessToken: async () => "token",
+        getDeviceSession: async () => "session",
+        onText: () => undefined,
+        log: (code) => logs.push(code),
+        retryMs: 10,
+        heartbeatMs: 100,
+        ...more,
+      });
+      return { socket, logs };
+    };
+    const next = (socket: DeviceSocket, event: "open" | "down") =>
+      new Promise<number>((resolve) => {
+        const at = Date.now();
+        const off = event === "open" ? socket.onOpen(() => { off(); resolve(Date.now() - at); }) : socket.onDown(() => { off(); resolve(Date.now() - at); });
+      });
+
+    it("an unanswered ping drops it within two heartbeats, and it reconnects", async () => {
+      const { wss, port, close } = await server();
+      let connections = 0;
+      wss.on("connection", (ws: WebSocket) => {
+        connections += 1;
+        if (connections === 1) silence(ws);
+      });
+      const { socket, logs } = start(port);
+      try {
+        await next(socket, "open");
+        const reopened = new Promise<void>((resolve) => socket.onOpen((reconnected) => { if (reconnected) resolve(); }));
+        const tookMs = await next(socket, "down");
+        expect(tookMs).toBeLessThan(100 * 2 + 150);
+        expect(logs).toContain("sync_triggers_socket_silent");
+        await reopened;
+        expect(socket.isOpen()).toBe(true);
+      } finally {
+        socket.stop();
+        for (const ws of silenced.splice(0)) ws.terminate();
+        await close();
+      }
+    });
+
+    it("a quiet but live connection is kept: its pongs answer (no traffic for many heartbeats)", async () => {
+      const { wss, port, close } = await server();
+      let connections = 0;
+      wss.on("connection", () => { connections += 1; });
+      const { socket, logs } = start(port);
+      let downs = 0;
+      socket.onDown(() => { downs += 1; });
+      try {
+        await next(socket, "open");
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        expect([downs, connections, socket.isOpen()]).toEqual([0, 1, true]);
+        expect(logs).not.toContain("sync_triggers_socket_silent");
+      } finally {
+        socket.stop();
+        for (const ws of silenced.splice(0)) ws.terminate();
+        await close();
+      }
+    });
+
+    it("a handshake that is never answered gives up and tries again", async () => {
+      // Takes the TCP connection and then says nothing, like a network that drops everything.
+      const held: Socket[] = [];
+      const mute = createServer((client) => { held.push(client); client.on("error", () => undefined); });
+      await new Promise<void>((resolve) => mute.listen(0, "127.0.0.1", resolve));
+      const port = (mute.address() as { port: number }).port;
+      const { socket } = start(port);
+      try {
+        await vi.waitFor(() => expect(held.length).toBeGreaterThanOrEqual(2), { timeout: 3_000, interval: 20 });
+      } finally {
+        socket.stop();
+        for (const client of held) client.destroy();
+        await new Promise<void>((resolve) => mute.close(() => resolve()));
+      }
+    });
+
+    it("wake: a silent open socket is dropped within the wake probe, without waiting for the heartbeat", async () => {
+      const { wss, port, close } = await server();
+      let connections = 0;
+      wss.on("connection", (ws: WebSocket) => {
+        connections += 1;
+        if (connections === 1) silence(ws);
+      });
+      // A heartbeat far longer than the test: only the wake can find it.
+      const { socket } = start(port, { heartbeatMs: 60_000 });
+      try {
+        await next(socket, "open");
+        const reopened = new Promise<void>((resolve) => socket.onOpen((reconnected) => { if (reconnected) resolve(); }));
+        const down = next(socket, "down");
+        socket.wake();
+        expect(await down).toBeLessThan(WAKE_PROBE_MS + 300);
+        await reopened;
+      } finally {
+        socket.stop();
+        for (const ws of silenced.splice(0)) ws.terminate();
+        await close();
+      }
+    });
+
+    it("wake: a live socket is kept; a down one reconnects now, not after its backoff", async () => {
+      const { wss, port, close } = await server();
+      let connections = 0;
+      wss.on("connection", (ws: WebSocket) => {
+        connections += 1;
+        if (connections === 1) setTimeout(() => ws.close(4401, "revoked"), 20);
+      });
+      // The first retry would wait 30 s.
+      const { socket } = start(port, { heartbeatMs: 60_000, retryMs: 30_000 });
+      try {
+        await next(socket, "open");
+        await next(socket, "down");
+        const reopened = next(socket, "open");
+        socket.wake();
+        expect(await reopened).toBeLessThan(1_000);
+        socket.wake();
+        await new Promise((resolve) => setTimeout(resolve, WAKE_PROBE_MS + 300));
+        expect([connections, socket.isOpen()]).toEqual([2, true]);
+      } finally {
+        socket.stop();
+        for (const ws of silenced.splice(0)) ws.terminate();
+        await close();
+      }
+    });
+
+    it("wake: a handshake begun before the sleep is given up at once and tried again", async () => {
+      // Before the sleep: a server that takes the connection and never answers. After: the real one.
+      const { wss, port: livePort, close } = await server();
+      const held: Socket[] = [];
+      const mute = createServer((client) => { held.push(client); client.on("error", () => undefined); });
+      await new Promise<void>((resolve) => mute.listen(0, "127.0.0.1", resolve));
+      let port = (mute.address() as { port: number }).port;
+      // A handshake limit (2 × heartbeat) far longer than the test.
+      const { socket } = start(0, { heartbeatMs: 60_000, baseUrl: () => `http://127.0.0.1:${port}` });
+      try {
+        await vi.waitFor(() => expect(held).toHaveLength(1), { timeout: 2_000, interval: 10 });
+        port = livePort;
+        const opened = next(socket, "open");
+        socket.wake();
+        expect(await opened).toBeLessThan(2_000);
+        expect(wss.clients.size).toBe(1);
+      } finally {
+        socket.stop();
+        for (const client of held) client.destroy();
+        await new Promise<void>((resolve) => mute.close(() => resolve()));
+        await close();
+      }
+    });
+
+    it("the network counts as lost on a silent socket, a wake and a reconnect, not while it answers", async () => {
+      const { wss, port, close } = await server();
+      let connections = 0;
+      wss.on("connection", (ws: WebSocket) => {
+        connections += 1;
+        if (connections === 1) silence(ws);
+      });
+      const lost: string[] = [];
+      const { socket, logs } = start(port, { onNetworkLost: () => lost.push(logs.at(-1) ?? "") });
+      try {
+        await next(socket, "open");
+        expect(lost).toEqual([]);
+        const reopened = new Promise<void>((resolve) => socket.onOpen((reconnected) => { if (reconnected) resolve(); }));
+        await reopened;
+        expect(lost).toEqual(["sync_triggers_socket_silent", "sync_triggers_socket_reopened"]);
+        // Live and answering: many heartbeats, nothing more.
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(lost).toHaveLength(2);
+        socket.wake();
+        expect(lost).toHaveLength(3);
+      } finally {
+        socket.stop();
+        for (const ws of silenced.splice(0)) ws.terminate();
+        await close();
+      }
+    });
+
+    it("wake while a connect waits for its token starts no second connection", async () => {
+      const { wss, port, close } = await server();
+      let connections = 0;
+      wss.on("connection", () => { connections += 1; });
+      let release!: () => void;
+      const token = new Promise<string>((resolve) => { release = () => resolve("token"); });
+      const { socket } = start(port, { heartbeatMs: 60_000, getAccessToken: () => token });
+      try {
+        const opened = next(socket, "open");
+        socket.wake();
+        socket.wake();
+        release();
+        await opened;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(connections).toBe(1);
+      } finally {
+        socket.stop();
+        await close();
+      }
+    });
+
+    it("a jump of the wall clock (the machine slept) counts as a wake", async () => {
+      const { wss, port, close } = await server();
+      let connections = 0;
+      wss.on("connection", (ws: WebSocket) => {
+        connections += 1;
+        if (connections === 1) silence(ws);
+      });
+      // The heartbeat's own probe would take 3 s; the wake probe takes WAKE_PROBE_MS.
+      const { socket, logs } = start(port, { heartbeatMs: 3_000 });
+      try {
+        await next(socket, "open");
+        const real = Date.now.bind(Date);
+        vi.spyOn(Date, "now").mockImplementation(() => real() + 60 * 60_000);
+        const down = next(socket, "down");
+        // The first beat (3 s) sees the hour gone and probes as a wake would.
+        expect(await down).toBeLessThan(3_000 + WAKE_PROBE_MS + 500);
+        expect(logs).toContain("sync_triggers_socket_woke");
+      } finally {
+        vi.restoreAllMocks();
+        socket.stop();
+        for (const ws of silenced.splice(0)) ws.terminate();
+        await close();
+      }
+    }, 15_000);
   });
 });

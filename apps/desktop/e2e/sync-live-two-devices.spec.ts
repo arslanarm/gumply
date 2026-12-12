@@ -1109,3 +1109,68 @@ test("#k45ep9f4: a device cut off past the idle time comes back, and what both t
   expect(text).not.toMatch(/awayZ|awayY/);
   expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
 });
+
+test("#pqr5yrq9: after sleep (a frozen network, then dead connections) the page says so, and typing crosses again on wake", async () => {
+  test.setTimeout(600_000);
+  // B reaches the server only through its proxy, so its whole network can sleep (HTTP and live).
+  const proxy = await startNetProxy(new URL(syncApiUrl));
+  proxies.push(proxy);
+  apiUrlFor.set("b", proxy.url);
+  const { a, b, file } = await openLivePage("Sleep");
+  const fileB = join(b.vault, "Sleep 0.md");
+  const editorOf = (window: Page) => window.getByTestId("editor").locator(".ProseMirror");
+  await typeInto(a.window, " A-before-sleep");
+  await expect(editorOf(b.window)).toContainText("A-before-sleep", { timeout: 30_000 });
+  // B's page states from here on: it must come back live, not just stop saying it's offline.
+  const statesOfB = await b.window.evaluate(() => {
+    const seen = window as unknown as { __sleepStates: string[] };
+    seen.__sleepStates = [];
+    window.addEventListener("gumply:live-page-state", (event) => {
+      const detail = (event as CustomEvent<{ active?: boolean; offline?: boolean }>).detail;
+      seen.__sleepStates.push(`${detail.active ? "active" : "inactive"}${detail.offline ? "+offline" : ""}`);
+    });
+  }).then(() => () => b.window.evaluate(() => (window as unknown as { __sleepStates: string[] }).__sleepStates));
+
+  await test.step("sleep", async () => {
+    proxy.mode("freeze");
+    // The heartbeat finds the silent socket (5 s pings, so within about 10 s) and the page says so.
+    await expect(b.window.getByTestId("live-offline")).toBeVisible({ timeout: 20_000 });
+    await typeInto(a.window, " A-while-B-sleeps");
+    // Long enough for B's reconnects and sync requests to hang in the frozen network too.
+    await a.window.waitForTimeout(20_000);
+  });
+
+  const woke = Date.now();
+  await test.step("wake", async () => {
+    proxy.wakeHalfOpen();
+    // What powerMonitor's resume does: a handshake begun while asleep is given up, and B reconnects now.
+    await b.app.evaluate(() => (globalThis as { __gumplyWakeLiveSocket?: () => void }).__gumplyWakeLiveSocket?.());
+    await expect(b.window.getByTestId("live-offline")).toBeHidden({ timeout: 30_000 });
+    test.info().annotations.push({ type: "B page states", description: (await statesOfB()).join(" → ") });
+    expect((await statesOfB()).at(-1), "B is live again (not ended)").toBe("active");
+    await expect(b.window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
+    await expect(editorOf(b.window)).toContainText("A-while-B-sleeps", { timeout: 30_000 });
+  });
+
+  await test.step("typing crosses after wake", async () => {
+    await typeInto(b.window, " B-after-wake");
+    await typeInto(a.window, " A-after-wake");
+    await expect(editorOf(a.window)).toContainText("B-after-wake", { timeout: 30_000 });
+    await expect(editorOf(b.window)).toContainText("A-after-wake", { timeout: 30_000 });
+    test.info().annotations.push({ type: "crossed after wake", description: `${Math.round((Date.now() - woke) / 1000)} s` });
+  });
+
+  await test.step("both leave the page: one synced file, no copy", async () => {
+    await openPage(a.window, "Sleep 1");
+    await openPage(b.window, "Sleep 1");
+    const same = () => existsSync(fileB) && readFileSync(file, "utf8") === readFileSync(fileB, "utf8") && syncedVersion(a.userData, "Sleep 0.md") === hashOf(file);
+    await expect.poll(same, { timeout: 120_000 }).toBe(true).catch((error) => {
+      // What each device ended with, for the report.
+      writeFileSync(test.info().outputPath("files.txt"), `A: ${JSON.stringify(readFileSync(file, "utf8"))}\nB: ${JSON.stringify(existsSync(fileB) ? readFileSync(fileB, "utf8") : null)}\n`);
+      throw error;
+    });
+    const text = readFileSync(file, "utf8");
+    for (const word of ["A-before-sleep", "A-while-B-sleeps", "B-after-wake", "A-after-wake"]) expect(text).toContain(word);
+    expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
+  });
+});
