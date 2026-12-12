@@ -6,10 +6,29 @@
  * (socket receive → page apply; the gap is the longest wait between two received frames). One line
  * per kind per window, only when something was measured, so a quiet page logs nothing.
  */
+/** Time and timers for live code (guidelines §2): tests pass a fake, hosts the system one. */
+export interface LiveClock {
+  /** Milliseconds on a monotonic clock. */
+  now(): number;
+  setTimeout(run: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+/** The system clock; a timer doesn't keep a Node process alive. */
+export const systemClock: LiveClock = {
+  now: () => performance.now(),
+  setTimeout: (run, ms) => {
+    const handle = setTimeout(run, ms);
+    (handle as { unref?: () => void }).unref?.();
+    return handle;
+  },
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
 export interface LiveLagStats {
   /** One update handed to the socket, `ms` after it was typed. */
   sent(ms: number): void;
-  /** One update applied, `ms` after its frame arrived at `arrivedAt` (a `now()` value). */
+  /** One update applied, `ms` after its frame arrived at `arrivedAt` (a `clock.now()` value). */
   received(ms: number, arrivedAt: number): void;
   /** Log what is pending now and stop the timer. */
   stop(): void;
@@ -17,7 +36,7 @@ export interface LiveLagStats {
 
 export interface LiveLagDeps {
   log: (code: string) => void;
-  now?: () => number;
+  clock: LiveClock;
   windowMs?: number;
 }
 
@@ -29,13 +48,12 @@ const percentile50 = (values: number[]): number => {
 const whole = (ms: number): number => Math.max(0, Math.round(ms));
 
 export function liveLagStats(deps: LiveLagDeps): LiveLagStats {
-  const now = deps.now ?? (() => Date.now());
   const windowMs = deps.windowMs ?? 10_000;
   let sends: number[] = [];
   let recvs: number[] = [];
   let gapMax = 0;
   let lastArrival: number | null = null;
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  let timer: unknown = null;
 
   const flush = (): void => {
     timer = null;
@@ -46,9 +64,8 @@ export function liveLagStats(deps: LiveLagDeps): LiveLagStats {
     gapMax = 0;
   };
   const arm = (): void => {
-    if (timer) return;
-    timer = setTimeout(flush, windowMs);
-    (timer as { unref?: () => void }).unref?.();
+    if (timer !== null) return;
+    timer = deps.clock.setTimeout(flush, windowMs);
   };
 
   return {
@@ -64,7 +81,7 @@ export function liveLagStats(deps: LiveLagDeps): LiveLagStats {
       arm();
     },
     stop() {
-      if (timer) clearTimeout(timer);
+      if (timer !== null) deps.clock.clearTimeout(timer);
       flush();
     },
   };

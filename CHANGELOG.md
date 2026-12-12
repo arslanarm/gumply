@@ -7,6 +7,9 @@ What changed in each Gumply release, newest first. Installers and full release n
 **Improved**
 - **The graph settles about twice as fast on big vaults.** Arranging the global graph of a 10,000-page vault now takes about half as long, with the same picture: the layout itself is about 4× faster, and the rest of the wait is loading and drawing the graph.
 
+**Fixed**
+- **Live editing: holding a key in Firefox no longer reaches the other device one character at a time.** Each key waited for the previous one to be saved to disk before it was sent, and in Firefox each save takes a few hundred milliseconds. Keys are now sent at once and saved afterwards, several at a time. Live editing also no longer keeps every edit ever typed on disk: what was sent is cleared once the page is saved. Both ends now log how long edits wait (in the browser console as `[gumply live]`).
+
 ## 1.1.0-rc.12: live editing in the browser and fixes for sleep, offline and Windows (2026-12-12)
 
 The twelfth test version of Gumply 1.1.
@@ -26,7 +29,6 @@ The twelfth test version of Gumply 1.1.
 - **Sync: an edit made by another app just before a file arrives from sync starts a round at once.** It used to wait for the next change or the 5-minute check.
 - **Live editing: a page you leave and open again right away stays live.** If it was opened again while it was still saving your last edits for the other devices, finishing that save ended the page's new live session too. Your typing then reached no one, until you opened the page once more.
 - **Live editing: what you type while your connection is down is in the page when it comes back.** Only the first key typed offline used to reach the others, and text deleted offline came back; the rest ended up in conflict copies. The other device also no longer ends the shared page while you are away for a short while (up to 2 minutes), so your typing merges into it. If the page did end while you were away, or you may no longer join it, yours stops being live and saves and syncs as usual, instead of seeming live while your typing reached no one. When you can no longer join, the page says live editing is unavailable.
-- **Live editing: holding a key in Firefox no longer reaches the other device one character at a time.** Each key waited for the previous one to be saved to disk before it was sent, and in Firefox each save takes a few hundred milliseconds. Keys are now sent at once and saved afterwards, several at a time. Live editing also no longer keeps every edit ever typed on disk: what was sent is cleared once the page is saved. Both ends now log how long edits wait (in the browser console as `[gumply live]`).
 - **Live editing: a pause doesn't end a shared page.** After 30 seconds with nobody typing, the page used to stop being live on every device, and what you typed next reached the others only through sync, if at all. Now a live page stays live while another device has it open, and goes on after a pause. It ends, and is saved for your other devices, once you are the only one left on it, or after about 10 minutes with nobody typing. Until then, devices not on the page and the page's History get it when the session ends; each device's own copy of the page is saved as you type.
 
 **Updating**
