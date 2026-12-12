@@ -2,6 +2,8 @@
 
 How code is written in Gumply. Every change follows these rules, and reviewers check them. When a rule and a task disagree, ask in the task's thread before writing code.
 
+**New code follows every rule. Existing code that breaks a rule is not converted as a side effect of an unrelated change** (that would break §1.4): it gets its own task. Known, accepted exceptions are listed in §12.
+
 Gumply runs the same notes engine in three hosts: the **desktop app**, the **browser app** (gumply.plony.kz, the engine in a Worker) and, from 1.2 on, a **Tauri shell with Rust**. Most rules below exist so that one piece of logic runs unchanged in all three.
 
 ## 1. Non-negotiables
@@ -42,7 +44,7 @@ crates/                Rust (from 1.2): core logic ported for speed, Tauri host
 
 ## 4. TypeScript
 
-- `strict`, `noUncheckedIndexedAccess`, `verbatimModuleSyntax` (see `tsconfig.base.json`). **No `any`**; use `unknown` and narrow. No `as` casts except at a validated boundary, with a comment.
+- `strict`, `noUncheckedIndexedAccess`, `verbatimModuleSyntax` (see `tsconfig.base.json`). **No `any`**; use `unknown` and narrow. No `as` casts except at a validated boundary, or to reach a library's untyped internals (e.g. Yjs `item.content.type`), each with a comment saying why.
 - **Validate at the boundary, trust inside.** Data from disk, the network, another process or the user is parsed into a typed value once (with a schema/validator), at the edge. Inner code takes the typed value.
 - **Errors:** throw `Error` subclasses (or return a result union) that carry a **stable string code** (`folder_not_writable`, `session_not_found`). Callers branch on the code, never on the message. Messages shown to people come from i18n by code.
 - **Async:** every `await` that can hang has a timeout or an `AbortSignal`. Never fire-and-forget a promise without `.catch` that logs a code. Serialise writers to one resource (a lock/queue), don't rely on timing.
@@ -77,10 +79,11 @@ crates/                Rust (from 1.2): core logic ported for speed, Tauri host
 ## 8. Tests
 
 - **Every fix starts with a test that fails on the old code** (say so in the hand-in). Every new rule has a test that fails when the rule is removed (mutation check), and the hand-in lists the mutations tried.
+- **Mutations are per site:** the test that fails must be the one for that site, not one that breaks because the mutant also hurts another caller. Mutate the real wiring (the call site in the host or engine), not only a class that tests drive through fakes.
 - **Unit tests** cover pure logic through ports with fakes (in-memory fs, fixed clock, seeded random). No real network, no fixed ports, no sleeps on the real clock.
-- **Property / randomized tests** for merge, CRDT and conflict logic: fixed seeds checked in, both orders of peers, repeated and unique texts. Invariants: no word lost, peers converge.
+- **Property / randomized tests** for merge, CRDT and conflict logic: fixed seeds checked in, both orders of peers, repeated and unique texts. Invariants: no word lost, peers converge. Checked-in seeds aren't enough on their own: the hand-in says how many **further** seeds were run, and reviewers run a fresh range.
 - **Byte-for-byte file tests** for anything that writes user files.
-- **e2e** (Playwright, desktop under xvfb) for user flows; a flaky test is a bug with its own task, never "rerun until green".
+- **e2e** (Playwright, desktop under xvfb) for user flows; a flaky test is a bug with its own task, never "rerun until green". A fix for lost text or for live editing includes the two-device e2e (desktop and, where it applies, browser), or the hand-in says why not.
 - Run the tests for the modules you touched, plus typecheck, before hand-in. The full suite runs once per batch.
 
 ## 9. Performance
@@ -102,3 +105,10 @@ crates/                Rust (from 1.2): core logic ported for speed, Tauri host
 - Never commit secrets, personal data, local paths, real-desktop screenshots, `zz-owner/` or generated build output. Never hand-edit `package-lock.json` or `Cargo.lock`.
 - The hand-in states: the head sha, `git log main..HEAD`, what was tested (commands and counts), the mutations tried, and anything not done.
 - **Review checklist** (reviewers): the rules above, especially §1 (data loss, silent failure, privacy), §2 (no host calls in core), §6 (atomic writes, versioned formats), and that the tests fail without the change.
+
+## 12. Known exceptions (accepted, tracked)
+
+These break a rule today on purpose or for history; reviewers don't block on them, and they are fixed only in their own task.
+- **Resume sends merged state.** After an app restart, the live resume sends `encodeStateAsUpdate(sessionDoc)` (§6 asks for own updates). Accepted on #qbhjkdc5 because the outbox resend goes first; if compaction is ever enabled or that order changes, switch resume to own updates first (addendum #7igefiqq / #qbhjkdc5).
+- **`Date.now()` and real timers in `packages/sync-engine`** (e.g. `live-sessions.ts`) predate §2's clock port. New code takes a clock; converting the old calls is its own task.
+
