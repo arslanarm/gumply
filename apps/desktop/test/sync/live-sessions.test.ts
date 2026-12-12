@@ -1036,8 +1036,9 @@ describe("LiveSessions relay (L-W1)", () => {
     await expect.poll(stored, { timeout: 10_000 }).toContain("-11");
     const text = await stored();
     for (let i = 0; i < 12; i += 1) expect(text).toContain(`-${i}`);
-    // Past the limit, merged into few entries.
-    expect(await outboxEntries("A", "page-long")).toBeLessThanOrEqual(5);
+    // Past the limit, merged into few entries. (A save writes its frames first and merges after,
+    // in the same turn: wait for the merge too, now that an empty outbox can't pass for it.)
+    await expect.poll(() => outboxEntries("A", "page-long"), { timeout: 10_000 }).toBeLessThanOrEqual(5);
     // Merged once past the limit, not again on every send after it.
     expect(compactions.length).toBeLessThanOrEqual(3);
 

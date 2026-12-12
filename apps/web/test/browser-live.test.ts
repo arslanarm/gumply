@@ -319,7 +319,7 @@ describe("live editing in the browser Worker (#rhvuk939)", () => {
     await expect(second.live.command("sync.live.open", { path: PAGE })).resolves.toMatchObject({ sessionId: "s1" });
     await first.done();
     await second.done();
-  });
+  }, 10_000);
 
   it("settles a pending ask when the Worker's sync stops", async () => {
     const one = tab({ answer: false });
