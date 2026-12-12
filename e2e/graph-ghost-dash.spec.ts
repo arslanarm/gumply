@@ -22,6 +22,7 @@ const MISSING = 20;
 
 test.afterEach(async ({ request }) => {
   await fs.rm(path.join(E2E_VAULT, 'Dash'), { recursive: true, force: true });
+  await fs.rm(path.join(E2E_VAULT, '.gumply', 'graph.json'), { force: true });
   await expect
     .poll(async () => (await api.listPages(request)).some((meta) => meta.id.startsWith('Dash/')), { timeout: 60_000 })
     .toBe(false);
@@ -29,6 +30,10 @@ test.afterEach(async ({ request }) => {
 
 async function writeVault(request: APIRequestContext): Promise<void> {
   await fs.mkdir(path.join(E2E_VAULT, 'Dash'), { recursive: true });
+  // #xb4b54gr: no cluster areas: this guard reads ink as any alpha, and an area's tint under the link would read as
+  // ink all along it (the dashes are still drawn over the tint; graph-clusters covers the areas).
+  await fs.mkdir(path.join(E2E_VAULT, '.gumply'), { recursive: true });
+  await fs.writeFile(path.join(E2E_VAULT, '.gumply', 'graph.json'), JSON.stringify({ clusterBy: 'off' }));
   for (let i = 0; i < NOTES; i += 200) {
     await Promise.all(
       Array.from({ length: Math.min(200, NOTES - i) }, (_, j) => {
