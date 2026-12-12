@@ -6,6 +6,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 **Fixed**
 - **Sync: a folder replaced while one of its pages is open live stops getting live edits.** Live editing used to check the folder only when the page opened, so other devices' typing could go on reaching the new folder's page with the same name. Now the round that finds the folder replaced also closes live editing. A vault turned on, turned off or changed to read-only while another one was syncing is no longer sometimes undone.
+- **Sync: a large attachment downloads without holding it in memory.** Every download was read whole a second time, so a 90 MB file took about 180 MB of memory for a moment, more for larger files. Now it goes straight to disk as it arrives.
 
 ## 1.1.0-rc.10: live editing is back on (2026-12-12)
 

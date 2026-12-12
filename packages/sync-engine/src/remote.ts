@@ -103,8 +103,9 @@ export function createHttpRemote(deps: SyncApiDeps): Remote {
       body,
       ...(options.rawStream ? { duplex: "half" } : {}),
     } as RequestInit);
-    const code = (await response.clone().json().catch(() => null) as { error?: string } | null)?.error;
-    if (response.status === 403 && code === "device_session_required" && !retried) {
+    // Only a 403 is read here: reading a clone of any other body would hold all of it,
+    // a whole blob download included, before the caller streams it (#xid7fkwr).
+    if (response.status === 403 && !retried && (await response.clone().json().catch(() => null) as { error?: string } | null)?.error === "device_session_required") {
       await deps.getDeviceSession(true);
       return request(path, options, true);
     }
