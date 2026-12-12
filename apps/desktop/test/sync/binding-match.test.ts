@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -55,6 +55,20 @@ describe("L-E3b: robust binding matching (owner bug)", () => {
     expect(await replaced()).toBe(true);
     // A binding from before folder ids: a round decides.
     expect(await findBindingFor([{ localFolder: vault, vaultId: "v1" }], vault)).toEqual({ localFolder: vault, vaultId: "v1" });
+  });
+
+  it("a folder id it can't read (EACCES) is not another folder (#a5zrq658)", async () => {
+    const vault = join(dir, "Locked");
+    await mkdir(join(vault, ".gumply"), { recursive: true });
+    const file = join(vault, ".gumply", "sync-folder.json");
+    await writeFile(file, JSON.stringify({ v: 1, id: "one" }));
+    await chmod(file, 0o000);
+    try {
+      const bindings = [{ localFolder: vault, vaultId: "v1", folderId: "one" }];
+      expect(await findBindingFor(bindings, vault)).toEqual(bindings[0]);
+    } finally {
+      await chmod(file, 0o644);
+    }
   });
 
   it("never binds an unrelated folder", async () => {

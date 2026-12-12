@@ -18,7 +18,7 @@ import { constants, existsSync, realpathSync, statSync } from "node:fs";
 import { access, mkdir, mkdtemp, readdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, isAbsolute, resolve } from "node:path";
 import { findBindingFor } from "./binding-match.js";
-import { loadBindings, saveBindings } from "./engine/onboarding.js";
+import { loadBindings, updateBindings } from "./engine/onboarding.js";
 import type { SyncEngineHost } from "./engine-host.js";
 import type { InviteListItem, ShareController } from "./share.js";
 
@@ -335,10 +335,8 @@ export class SharedVaults {
       try {
         // A deleted vault may have left a binding at this path. Its index would make
         // the empty folder look like "everything was deleted here".
-        const { bindings } = await loadBindings(this.deps.syncDir);
-        if (bindings.some((binding) => binding.localFolder === folder)) {
-          await saveBindings(this.deps.syncDir, bindings.filter((binding) => binding.localFolder !== folder));
-        }
+        await updateBindings(this.deps.syncDir, (bindings) =>
+          bindings.some((binding) => binding.localFolder === folder) ? bindings.filter((binding) => binding.localFolder !== folder) : null);
         // Before the server hears about it, so a crash after accepting still knows the folder.
         // Older rows for this path or this vault go: one folder, one shared vault.
         const others = (await this.rows()).filter((row) => row.folder !== folder && row.vaultId !== invite.vaultId);
@@ -417,7 +415,7 @@ export class SharedVaults {
     // Not there at all (an unplugged drive): nothing to link, and the record may still be right.
     if (now === null) return;
     if (now !== row.folderId && binding?.vaultId === row.vaultId) {
-      await saveBindings(this.deps.syncDir, bindings.filter((item) => item !== binding));
+      await updateBindings(this.deps.syncDir, (current) => current.filter((item) => item.bindingId !== binding.bindingId));
     }
     this.deps.log("shared-vault: record_discarded");
     if (binding && binding.vaultId !== row.vaultId) return this.forget(folder);

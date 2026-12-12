@@ -3,6 +3,7 @@
  * upload and linking an existing folder. Engine-only; the UI calls these.
  */
 import type { VaultKey } from "@gumply/sync-crypto";
+import { withBindings } from "./bindings-lock.js";
 import { createHash, randomBytes } from "./platform-crypto.js";
 import { mkdir, open, readFile, rename, unlink, writeFile } from "./platform-fs.js";
 import { dirname, join, resolve } from "./platform-path.js";
@@ -136,9 +137,19 @@ async function folderIdFor(syncDir: string, root: string): Promise<string> {
   return ensureFolderId(root, new Set(bindings.flatMap((item) => (item.folderId && item.localFolder !== resolve(root) ? [item.folderId] : []))));
 }
 
+/**
+ * Read, change and write `vaults.json` behind the one lock every writer takes (#a5zrq658).
+ * `change` returns the new list, or null to leave the file as it is.
+ */
+export async function updateBindings(syncDir: string, change: (bindings: Binding[]) => Promise<Binding[] | null> | Binding[] | null): Promise<void> {
+  await withBindings(syncDir, async () => {
+    const next = await change((await loadBindings(syncDir)).bindings);
+    if (next) await saveBindings(syncDir, next);
+  });
+}
+
 export async function addBinding(syncDir: string, binding: Binding): Promise<void> {
-  const { bindings } = await loadBindings(syncDir);
-  await saveBindings(syncDir, [...bindings.filter((item) => item.localFolder !== binding.localFolder), binding]);
+  await updateBindings(syncDir, (bindings) => [...bindings.filter((item) => item.localFolder !== binding.localFolder), binding]);
 }
 
 /**
@@ -146,19 +157,21 @@ export async function addBinding(syncDir: string, binding: Binding): Promise<voi
  * being "read", the round is told first: what is local now was never sent.
  */
 export async function setBindingRole(syncDir: string, bindingId: string, role: "owner" | "edit" | "read"): Promise<void> {
-  const { bindings } = await loadBindings(syncDir);
-  const binding = bindings.find((item) => item.bindingId === bindingId);
-  if (!binding || binding.role === role) return;
-  if (binding.role === "read") await markReader(join(syncDir, bindingId));
-  await saveBindings(syncDir, bindings.map((item) => item.bindingId === bindingId ? { ...item, role } : item));
+  await updateBindings(syncDir, async (bindings) => {
+    const binding = bindings.find((item) => item.bindingId === bindingId);
+    if (!binding || binding.role === role) return null;
+    if (binding.role === "read") await markReader(join(syncDir, bindingId));
+    return bindings.map((item) => item.bindingId === bindingId ? { ...item, role } : item);
+  });
 }
 
 /** Clear a binding's pending flag after its first successful round. */
 export async function markBindingLinked(syncDir: string, bindingId: string): Promise<void> {
-  const { bindings } = await loadBindings(syncDir);
-  const binding = bindings.find((item) => item.bindingId === bindingId);
-  if (!binding || !binding.pending) return;
-  await saveBindings(syncDir, bindings.map((item) => item.bindingId === bindingId ? { ...item, pending: false } : item));
+  await updateBindings(syncDir, (bindings) => {
+    const binding = bindings.find((item) => item.bindingId === bindingId);
+    if (!binding || !binding.pending) return null;
+    return bindings.map((item) => item.bindingId === bindingId ? { ...item, pending: false } : item);
+  });
 }
 
 export function folderSyncRefusal(detection: FolderSyncDetection | null, confirmNotSynced: boolean): void {

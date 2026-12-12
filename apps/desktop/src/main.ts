@@ -66,6 +66,7 @@ import { createLiveBridge, type LiveBridge } from "./sync/live-bridge.js";
 import { manifestBaseFor } from "./sync/live-map-base.js";
 import { createLiveLeft } from "./sync/live-left.js";
 import { createLiveOutside } from "./sync/live-outside.js";
+import { createLiveFolderGuard } from "./sync/live-folder-guard.js";
 import { findBindingFor, type FoundBinding } from "./sync/binding-match.js";
 import { FOLDER_REPLACED } from "./sync/engine/folder-id.js";
 import { loadBindings } from "./sync/engine/onboarding.js";
@@ -902,6 +903,14 @@ let syncHostHasAccount = false;
 let syncTriggers: ReturnType<typeof startSyncTriggers> | null = null;
 let liveBridge: LiveBridge | null = null;
 let liveOutsideWatchOff: Array<() => void> = [];
+/** #a5zrq658: a round that finds the open vault's folder replaced closes the live bridge. */
+const liveFolderGuard = createLiveFolderGuard(() => {
+  logLine("live: folder_replaced");
+  for (const off of liveOutsideWatchOff) off();
+  liveOutsideWatchOff = [];
+  void liveBridge?.closeAll();
+  liveBridge = null;
+});
 let publishLive: ((event: SyncEvent) => void) | null = null;
 /**
  * Safety switch (§15.2.7/§15.7 item 14). On by default again since the live
@@ -997,7 +1006,10 @@ function startSyncHost(publish: (state: SyncEvent) => void): void {
       ...(account ? { account } : {}),
       syncDir: join(app.getPath("userData"), "sync"),
       isOpen: (folder) => folder === vaultPath,
-      onState: (state) => publish({ kind: "vault", ...state }),
+      onState: (state) => {
+        liveFolderGuard.onState(state);
+        publish({ kind: "vault", ...state });
+      },
       log: (code) => logLine(code),
     });
     syncHost = host;
@@ -1114,6 +1126,7 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
   liveOutsideWatchOff = [];
   void liveBridge?.closeAll();
   liveBridge = null;
+  liveFolderGuard.closed();
   // Another folder is at the bound path: its pages are not the ones other devices edit.
   if (binding.folderReplaced || host.state(binding.vaultId)?.error === FOLDER_REPLACED) return;
   const socket = syncTriggers?.socket;
@@ -1324,11 +1337,13 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
         log: (code) => logLine(code),
       }),
   });
+  liveFolderGuard.opened(binding.vaultId);
 }
 
 async function closeSyncHost(): Promise<void> {
   await liveBridge?.closeAll();
   liveBridge = null;
+  liveFolderGuard.closed();
   syncTriggers?.stop();
   syncTriggers = null;
   const host = syncHost;

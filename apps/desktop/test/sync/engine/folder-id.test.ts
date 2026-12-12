@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -6,7 +6,7 @@ import { generateAccountKeyPair } from "@gumply/sync-crypto";
 import { VaultStore } from "../../../../server/src/vault-store.js";
 import { startTestSyncServer, type TestSyncServer } from "../../../../../packages/sync-test-server/src/index.js";
 import { createHttpRemote } from "../../../src/sync/engine/remote.js";
-import { loadBindings, previewLink, saveBindings, startFirstDevice } from "../../../src/sync/engine/onboarding.js";
+import { addBinding, loadBindings, previewLink, saveBindings, startFirstDevice, updateBindings, type Binding } from "../../../src/sync/engine/onboarding.js";
 import { VaultSync } from "../../../src/sync/engine/loop.js";
 
 let server: TestSyncServer | null = null;
@@ -191,6 +191,38 @@ describe("bindings from before folder ids (#abdpia7m)", () => {
     await expect(sync.run()).rejects.toMatchObject({ code: "folder_missing" });
   });
 
+  it("take an id when every page was only renamed: their bytes are still there (#a5zrq658)", async () => {
+    const w = await synced();
+    await w.withoutId();
+    for (const name of Object.keys(pages("old"))) await rename(join(w.root, name), join(w.root, `moved-${name}`));
+    expect((await (await w.sync()).run()).uploaded).toBeGreaterThan(0);
+    expect((await w.bound()).folderId).toBe(await idIn(w.root));
+  });
+
+  it("take an id when every page was only edited: their names are still there (#a5zrq658)", async () => {
+    const w = await synced();
+    await w.withoutId();
+    for (const name of Object.keys(pages("old"))) await writeFile(join(w.root, name), `edited ${name}\n`);
+    expect((await (await w.sync()).run()).uploaded).toBeGreaterThan(0);
+    expect((await w.bound()).folderId).toBe(await idIn(w.root));
+  });
+
+  it("still sync when the id can't be written, and take it once it can (#a5zrq658)", async () => {
+    const w = await synced();
+    await w.withoutId();
+    const gumply = join(w.root, ".gumply");
+    await chmod(gumply, 0o555);
+    try {
+      await writeFile(join(w.root, "later.md"), "later\n");
+      expect((await (await w.sync()).run()).uploaded).toBe(1);
+      expect((await w.bound()).folderId).toBeUndefined();
+    } finally {
+      await chmod(gumply, 0o755);
+    }
+    await (await w.sync()).run();
+    expect((await w.bound()).folderId).toBe(await idIn(w.root));
+  });
+
   it("keep an id the folder already has", async () => {
     const w = await synced();
     const id = await idIn(w.root);
@@ -198,6 +230,60 @@ describe("bindings from before folder ids (#abdpia7m)", () => {
     await (await w.sync()).run();
     expect((await w.bound()).folderId).toBe(id);
     expect(await idIn(w.root)).toBe(id);
+  });
+});
+
+describe("one writer of vaults.json at a time (#a5zrq658)", () => {
+  const other = (binding: Binding, n: number): Binding => ({ ...binding, bindingId: `other-${n}`, localFolder: join(dir, `other-${n}`), folderId: undefined });
+
+  it("ten bindings added at once are all kept", async () => {
+    const w = await synced();
+    const mine = await w.bound();
+    await Promise.all(Array.from({ length: 10 }, (_, n) => addBinding(w.syncDir, other(mine, n))));
+    const ids = (await loadBindings(w.syncDir)).bindings.map((item) => item.bindingId).sort();
+    expect(ids).toEqual([mine.bindingId, ...Array.from({ length: 10 }, (_, n) => `other-${n}`)].sort());
+  });
+
+  it("a round taking its id waits for a binding being written, and both are kept", async () => {
+    const w = await synced();
+    await w.withoutId();
+    const sync = await w.sync();
+    let run: Promise<unknown> | undefined;
+    await updateBindings(w.syncDir, async (read) => {
+      // The round starts while this write holds what it read; it must not write in between.
+      run = sync.run();
+      // Unlocked, the round adopts and finishes well within this; locked, it waits for us.
+      await Promise.race([run, new Promise((resolve) => setTimeout(resolve, 1500))]);
+      return [...read, other(read[0]!, 0)];
+    });
+    await run;
+    const { bindings } = await loadBindings(w.syncDir);
+    expect(bindings.map((item) => item.bindingId)).toContain("other-0");
+    expect((await w.bound()).folderId).toBe(await idIn(w.root));
+  });
+});
+
+describe("indexFitsFolder counts only the folder's own synced pages (#a5zrq658)", () => {
+  const row = (path: string, base: string) => ({ fileId: path, path, localPath: path, kind: "page" as const, base, blobId: "b", epoch: 1 });
+  const file = (path: string, hash: string) => ({ path, kind: "page" as const, hash, size: 1, mtimeMs: 0, ctimeMs: 0, ino: 0, scanAt: 0 });
+  const here = [row("a.md", "h1"), row("b.md", "h2")];
+  const present = [file("a.md", "h1"), file("b.md", "h2")];
+
+  it("leaves out Trash rows", async () => {
+    const { indexFitsFolder } = await import("../../../src/sync/engine/folder-id.js");
+    const trash = [".trash/t1/x.md", ".trash/t2/y.md", ".trash/t3/z.md"].map((path, at) => row(path, `t${at}`));
+    expect(indexFitsFolder([...here, ...trash], present)).toBe(true);
+  });
+
+  it("leaves out .gumply/ rows", async () => {
+    const { indexFitsFolder } = await import("../../../src/sync/engine/folder-id.js");
+    const own = [".gumply/graph.json", ".gumply/types.json", ".gumply/vault.json"].map((path, at) => ({ ...row(path, `g${at}`), kind: "settings" as const }));
+    expect(indexFitsFolder([...here, ...own], present)).toBe(true);
+  });
+
+  it("still says no when most synced pages are gone", async () => {
+    const { indexFitsFolder } = await import("../../../src/sync/engine/folder-id.js");
+    expect(indexFitsFolder([...here, row("c.md", "h3"), row("d.md", "h4"), row("e.md", "h5")], present)).toBe(false);
   });
 });
 
