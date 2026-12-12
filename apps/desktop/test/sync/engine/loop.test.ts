@@ -642,15 +642,20 @@ describe("E7 two-device outcomes", () => {
     const vm = await import("node:vm");
     v8.setFlagsFromString("--expose_gc");
     const gc = vm.runInNewContext("gc") as () => void;
-    const measure = async (run: () => Promise<unknown>): Promise<number> => {
+    // V8 frees ArrayBuffer memory on a background thread after a GC, so one gc() can leave
+    // garbage in `arrayBuffers`: a baseline full of it hid a whole buffered download, and a late
+    // sweep counted every chunk ever received. A second GC first finishes the previous sweep.
+    const settled = () => {
       gc();
-      const base = process.memoryUsage();
-      const baseline = base.heapUsed + base.arrayBuffers;
+      gc();
+      const usage = process.memoryUsage();
+      return usage.heapUsed + usage.arrayBuffers;
+    };
+    const measure = async (run: () => Promise<unknown>): Promise<number> => {
+      const baseline = settled();
       let peak = 0;
       const sample = () => {
-        gc();
-        const usage = process.memoryUsage();
-        peak = Math.max(peak, usage.heapUsed + usage.arrayBuffers - baseline);
+        peak = Math.max(peak, settled() - baseline);
       };
       const timer = setInterval(sample, 2);
       try {
