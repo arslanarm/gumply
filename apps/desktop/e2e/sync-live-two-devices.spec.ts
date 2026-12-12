@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
 import { startTestSyncServer, type TestSyncServer } from "../../../packages/sync-test-server/src/index.js";
 import { DESKTOP_CLIENT_ID, startTestIssuer, type TestIssuer } from "./support/oidc-issuer";
+import { startNetProxy, type NetProxy } from "./support/net-proxy";
 
 const appDir = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SESSION_VARS = new Set([
@@ -29,6 +30,9 @@ let server: TestSyncServer | null = null;
 let syncApiUrl = "";
 let accountId = "";
 const apps: ElectronApplication[] = [];
+/** A device's own way to the sync server (its network proxy), by launch name. */
+const apiUrlFor = new Map<string, string>();
+const proxies: NetProxy[] = [];
 
 test.beforeEach(async () => {
   scratch = mkdtempSync(join(tmpdir(), "gumply-sync-two-devices-e2e-"));
@@ -40,6 +44,8 @@ test.beforeEach(async () => {
 
 test.afterEach(async ({}, testInfo) => {
   while (apps.length > 0) await apps.pop()!.close().catch(() => undefined);
+  while (proxies.length > 0) await proxies.pop()!.close().catch(() => undefined);
+  apiUrlFor.clear();
   saveFailureState(scratch, testInfo);
   await server?.close().catch(() => undefined);
   server = null;
@@ -84,7 +90,7 @@ async function launch(name: string): Promise<{ app: ElectronApplication; window:
       GUMPLY_DEVICE_NAME: name === "a" ? "Laptop" : "Desktop",
       GUMPLY_SYNC_ISSUER: issuer!.issuer,
       GUMPLY_SYNC_CLIENT_ID: DESKTOP_CLIENT_ID,
-      GUMPLY_SYNC_API_URL: syncApiUrl,
+      GUMPLY_SYNC_API_URL: apiUrlFor.get(name) ?? syncApiUrl,
       GUMPLY_SYNC_RESOURCE: "https://sync-api.test",
       GUMPLY_SYNC_PASSWORD_STORE: "basic",
     },
@@ -1054,5 +1060,52 @@ test("#4qkzg8zp: what is typed right after opening a live page is kept", async (
   const before = await a.window.evaluate(() => (window as unknown as { __keysBefore: number[] }).__keysBefore);
   expect(before.length).toBe(3);
   expect(before.every((keys) => keys > 0), `keys typed before each room came: ${before.join(", ")}`).toBe(true);
+  expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
+});
+
+test("#k45ep9f4: a device cut off past the idle time comes back, and what both typed is in the page, with no copy", async () => {
+  test.setTimeout(600_000);
+  // B reaches the server only through its proxy: its whole connection can be cut (HTTP and live).
+  const proxy = await startNetProxy(new URL(syncApiUrl));
+  proxies.push(proxy);
+  apiUrlFor.set("b", proxy.url);
+  const { a, b, file } = await openLivePage("Cut");
+  const fileB = join(b.vault, "Cut 0.md");
+  const body = (window: Page) => window.getByTestId("editor").locator(".ProseMirror");
+  // The page's text, without the other device's caret and its name label.
+  const pageText = (window: Page) => body(window).evaluate((element) => {
+    const copy = element.cloneNode(true) as HTMLElement;
+    for (const caret of copy.querySelectorAll(".ProseMirror-yjs-cursor")) caret.remove();
+    return copy.textContent ?? "";
+  });
+
+  proxy.mode("cut");
+  // Each also deletes a key while B is away (a delete is in no state vector): the deletes merge too.
+  await typeInto(a.window, " A-while-B-awayZ");
+  await a.window.keyboard.press("Backspace");
+  await typeInto(b.window, " B-while-awayY");
+  await b.window.keyboard.press("Backspace");
+  // Longer than a session's idle end (30 s): the room must still be there when B is back.
+  await a.window.waitForTimeout(45_000);
+  proxy.mode("pass");
+
+  // B rejoins (its reconnect backs off, so allow for that) and both editors get both texts.
+  for (const window of [a.window, b.window]) {
+    await expect(body(window)).toContainText("A-while-B-away", { timeout: 120_000 });
+    await expect(body(window)).toContainText("B-while-away", { timeout: 120_000 });
+    await expect.poll(() => pageText(window), { timeout: 30_000 }).not.toMatch(/awayZ|awayY/);
+  }
+  await typeInto(a.window, " A-after");
+  await typeInto(b.window, " B-after");
+  await expect.poll(async () => (await pageText(a.window)) === (await pageText(b.window)), { timeout: 30_000 }).toBe(true);
+  for (const word of ["A-after", "B-after"]) await expect(body(a.window)).toContainText(word);
+
+  // Both leave the page: one file on both, with everything, synced, and no copy anywhere.
+  await openPage(a.window, "Cut 1");
+  await openPage(b.window, "Cut 1");
+  await expect.poll(() => existsSync(fileB) && readFileSync(file, "utf8") === readFileSync(fileB, "utf8") && syncedVersion(a.userData, "Cut 0.md") === hashOf(file), { timeout: 120_000 }).toBe(true);
+  const text = readFileSync(file, "utf8");
+  for (const word of ["A-while-B-away", "B-while-away", "A-after", "B-after"]) expect(text).toContain(word);
+  expect(text).not.toMatch(/awayZ|awayY/);
   expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
 });

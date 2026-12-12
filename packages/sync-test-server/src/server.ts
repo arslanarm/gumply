@@ -2010,6 +2010,12 @@ export async function startTestSyncServer(options: TestServerOptions = {}): Prom
       // A peer that goes away mid-write must not raise an unhandled EPIPE.
       ws.on("error", forget);
       ws.on("close", forget);
+      // The HTTP server keeps half-open sockets: a client gone with a FIN would stay in its rooms
+      // until a write to it failed. A real WebSocket server closes then, as `ws` does.
+      ws.on("end", () => {
+        forget();
+        ws.destroy();
+      });
       // Binary frames are live messages; text is unused; answer close and ping.
       ws.on("data", (chunk: Buffer) => wsParseFrames(state, ws, chunk));
       state.socketExpiries.set(ws, entry?.expiresAt ?? null);

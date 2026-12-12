@@ -529,6 +529,10 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             peers.clear();
             emitPresence();
           }
+          // #k45ep9f4: the rejoin after a lost connection was refused: a normal page that says so.
+          if (event.reason === "refused") {
+            window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: options.pageId } }));
+          }
         }
       };
 

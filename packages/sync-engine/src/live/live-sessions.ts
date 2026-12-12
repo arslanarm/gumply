@@ -78,6 +78,12 @@ export interface LiveSessionsDeps {
   /** Called when this device made the last edit and the session has been idle. */
   onIdleEnd?: () => void;
   /**
+   * #k45ep9f4: no idle end this long after another device left the room. Its connection may only
+   * have dropped: it comes back with what it typed meanwhile, and the room must still be there to
+   * take it (default 2 min).
+   */
+  awayGraceMs?: number;
+  /**
    * L-E3b seam: consulted before a reset/merge replaces local state. `"mapped"` means L-E3's
    * diff3 mapping already carried the local file in, so L-W1's History+copy path is skipped;
    * `"unmapped"`/undefined keeps L-W1's safe start.
@@ -116,7 +122,8 @@ export interface LiveSessionsDeps {
   onPeer?: (info: { device: string; event: "joined" | "left" }) => void;
   onAwareness?: (info: { device: string; deviceName: string; update: Uint8Array }) => void;
   /** The room ended with a commit seq (another device, or after our own `end`). */
-  onEnded?: (seq: number) => void;
+  /** `refused`: a rejoin was refused for good; the page can't be live now (#k45ep9f4). */
+  onEnded?: (seq: number, reason?: "refused") => void;
 }
 
 export interface LiveSession {
@@ -179,6 +186,13 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   let lastEditBy: string | null = null;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   const idleMs = deps.endIdleMs ?? 30_000;
+  const awayGraceMs = deps.awayGraceMs ?? 120_000;
+  /** Other devices that left the room and haven't come back, with when they left. */
+  const awayPeers = new Map<string, number>();
+  /** The connection went since this device joined, and the room hasn't taken it back yet. */
+  let away = false;
+  /** The first join has answered (a later `live.error` for a join is a rejoin's). */
+  let startSettled = false;
   let sessionDoc = new Y.Doc();
   let docTimer: ReturnType<typeof setTimeout> | null = null;
   let docDirty = false;
@@ -217,12 +231,20 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   const scheduleIdle = (): void => {
     clearIdle();
     if (!deps.onIdleEnd || stopped) return;
+    armIdle(idleMs);
+  };
+  const armIdle = (ms: number): void => {
     idleTimer = setTimeout(() => {
       idleTimer = null;
       if (stopped || !session || deps.readOnly) return;
+      // #k45ep9f4: cut off, this device can't know what the others typed: the rejoin decides.
+      if (away) return;
+      // A device that left may only have lost its connection: keep its room until it can be back.
+      const wait = Math.max(0, ...awayPeers.values()) + awayGraceMs - Date.now();
+      if (awayPeers.size > 0 && wait > 0) return armIdle(wait);
       // §3.2.3: only the device that made the session's last edit commits and ends.
       if (lastEditBy === identity.device) deps.onIdleEnd?.();
-    }, idleMs);
+    }, ms);
     idleTimer.unref?.();
   };
   /** Any edit in the session (local or remote) resets the idle clock and records who made it. */
@@ -482,10 +504,17 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         for (const item of queuedRecv.splice(0)) applyFrame(item.kind, item.frame, item.index);
         deps.onJoined?.({ sessionId: header.sessionId, seed: header.seed });
         if (header.seed) seed();
+        startSettled = true;
         resolveStart?.();
+        // Back in the room with what everyone typed: the idle clock may run again.
+        if (away) {
+          away = false;
+          if (lastEditBy) scheduleIdle();
+        }
       })
       .catch((error) => {
         joining = false;
+        startSettled = true;
         rejectStart?.(error as Error);
       });
   };
@@ -556,6 +585,10 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       }
       case LIVE_PEER: {
         const header = message.header as { device?: string; event?: "joined" | "left" };
+        if (header.device && header.device !== identity.device) {
+          if (header.event === "left") awayPeers.set(header.device, Date.now());
+          else awayPeers.delete(header.device);
+        }
         if (header.device && header.event) deps.onPeer?.({ device: header.device, event: header.event });
         return;
       }
@@ -565,9 +598,17 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         return;
       }
       case LIVE_ERROR: {
-        const header = message.header as { id?: string; error?: string };
-        if (header.id === joinId && resolveStart) {
+        const header = message.header as { id?: string; error?: string; type?: unknown; status?: unknown };
+        // A join refused for good (4xx): the room is gone, or this device may no longer join it.
+        const refused = header.type === LIVE_JOIN && typeof header.status === "number" && header.status < 500;
+        if (header.id === joinId && !startSettled) {
           rejectStart?.(new Error(`live join failed: ${header.error ?? "unknown"}`));
+        } else if (header.id === joinId && refused) {
+          // #k45ep9f4: the room is gone (back from a cut, it had ended meanwhile), or this device may
+          // no longer join it. Staying "live" would send into nothing: end the page like any ended
+          // room, which saves what is in it and syncs it. A server error (5xx) leaves it to the next try.
+          deps.log?.(`live_rejoin_refused:${header.error ?? "unknown"}`);
+          deps.onEnded?.(0, "refused");
         } else {
           deps.log?.(`live_error:${header.error ?? "unknown"}`);
         }
@@ -600,6 +641,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   unsubscribers.push(
     socket.onDown(() => {
       if (!session && !stopped) rejectStart?.(offline());
+      if (session) away = true;
     }),
   );
   const offLocal = page.onLocalUpdate(sendLocalUpdate);

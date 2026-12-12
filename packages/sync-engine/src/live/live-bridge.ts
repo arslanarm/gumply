@@ -36,6 +36,8 @@ export type LiveBridgeEvent = {
   peerEvent?: "joined" | "left";
   seq?: number;
   copyPath?: string;
+  /** For `event:"ended"`: `refused` when this device's rejoin was refused, not a room that ended. */
+  reason?: "refused";
 };
 
 export interface LiveBridgeDeps {
@@ -290,8 +292,8 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         onAwareness: (info) =>
           deps.emit({ kind: "live", path, sessionId: sid, event: "awareness", device: info.device, deviceName: info.deviceName, awareness: encode(info.update) }),
         onPeer: (info) => deps.emit({ kind: "live", path, sessionId: sid, event: "peer", device: info.device, peerEvent: info.event }),
-        onEnded: (seq) => {
-          deps.emit({ kind: "live", path, sessionId: sid, event: "ended", seq });
+        onEnded: (seq, reason) => {
+          deps.emit({ kind: "live", path, sessionId: sid, event: "ended", seq, ...(reason ? { reason } : {}) });
           // The room ended (or changed): stop and release the live page so the next open is clean.
           const entry = sessions.get(path);
           if (!entry) return;
