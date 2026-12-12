@@ -1171,6 +1171,42 @@ describe("LiveSessions relay (L-W1)", () => {
     a.socket.stop(); b.socket.stop(); c.socket.stop();
   }, 15000);
 
+  it("back after a restart, a device's offline edits reach the room one by one before its whole state (#qbhjkdc5)", async () => {
+    // A whole state carries every delete the sender knows, also of what reached it only after it had
+    // deleted the element around it (another device's concurrent typing). Seen first, those read as
+    // deleted on purpose, and the other device's rescue (#7igefiqq) leaves them lost. Each edit on
+    // its own names only what this device deleted.
+    const { a, b, fixture } = await offlineJoiner("page-resume-order", "BASE", "UNSENT");
+    await expect.poll(() => outboxEntries("B", "page-resume-order"), { timeout: 6_000, interval: 25 }).toBeGreaterThan(0);
+    b.session.stop();
+    b.socket.stop();
+    const seen: Uint8Array[] = [];
+    const apply = a.page.applyUpdate.bind(a.page);
+    a.page.applyUpdate = (update: Uint8Array) => {
+      seen.push(update);
+      apply(update);
+    };
+    const doc = {
+      load: async () => ({ state: fixture.state, sessionId: fixture.sessionId }),
+      write: async () => undefined,
+      delete: async () => undefined,
+    };
+    const back = await peer(bDevice, "B", "", "page-resume-order", { doc });
+    await back.session.start();
+    await waitFor(() => a.page.value().includes("UNSENT"));
+    // A typed BASE, so A's own client holds it.
+    const seeder = a.page.doc.clientID;
+    const carries = (update: Uint8Array, client: number) => Y.decodeUpdate(update).structs.some((struct) => struct.id.client === client);
+    const first = seen.findIndex((update) => carries(update, b.page.doc.clientID));
+    expect(first).toBeGreaterThanOrEqual(0);
+    // The first to bring B's edit is that edit alone, not a state that also holds A's text.
+    expect(carries(seen[first]!, seeder)).toBe(false);
+    // The whole state came too (the resume), after it.
+    expect(seen.slice(first + 1).some((update) => carries(update, seeder))).toBe(true);
+    a.session.stop(); back.session.stop();
+    a.socket.stop(); back.socket.stop();
+  }, 15000);
+
   it("never reverts a stale .ydoc; the conflict copy keeps the unsent edit (M3)", async () => {
     const { a, b, fixture } = await offlineJoiner("page-real-src", "BASE", "UNSENT");
     let preserved: Uint8Array | null = null;

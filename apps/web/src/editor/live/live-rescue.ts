@@ -37,7 +37,7 @@ interface Anchor {
 
 export type Rescue =
   | { kind: "text"; text: string; known: string; offset: number; anchor: Anchor }
-  | { kind: "block"; json: Record<string, unknown>; text: string; anchor: Anchor; repair?: true };
+  | { kind: "block"; json: Record<string, unknown>; text: string; anchor: Anchor; repair?: true; within?: string[] };
 
 export interface RescueReport {
   rescue: Rescue;
@@ -128,6 +128,18 @@ function anchorOf(item: Y.Item): Anchor | null {
   }
   if (!(parent instanceof Y.XmlElement) && !(parent instanceof Y.XmlFragment)) return null;
   return { parent, child: child.id };
+}
+
+/**
+ * The node types of the deleted elements `item` was in, innermost first, up to its anchor's live
+ * parent: a list item whose list went with it goes back in a list of that kind (#qbhjkdc5).
+ */
+function deletedAround(item: Y.Item): string[] {
+  const out: string[] = [];
+  for (let parent = item.parent as Y.AbstractType<unknown>; parent._item && parent._item.deleted; parent = parent._item.parent as Y.AbstractType<unknown>) {
+    if (parent instanceof Y.XmlElement) out.push(parent.nodeName);
+  }
+  return out;
 }
 
 /** Where the anchor's child is now among its parent's live children (null: it isn't there). */
@@ -230,8 +242,12 @@ interface Window {
 
 const emptyWindow = (): Window => ({ named: new Map(), copies: [] });
 
-/** Note which text blocks `update` deleted on purpose and which it made. */
-function noteUpdate(window: Window, doc: Y.Doc, update: Uint8Array, explicit: Map<number, DeleteRange[]>, gone: Set<Y.Item>): void {
+/**
+ * Note which text blocks `update` deleted on purpose and which it made. `had`: this device's state
+ * vector before the update. Only what is new here was made by it: a whole state (a resume) carries
+ * every block, and taking the old ones for copies would count them as the other device's (#qbhjkdc5).
+ */
+function noteUpdate(window: Window, doc: Y.Doc, update: Uint8Array, explicit: Map<number, DeleteRange[]>, gone: Set<Y.Item>, had: Map<number, number>): void {
   // How many blocks of each text this update deleted on purpose: as many of the blocks it made with
   // that text are copies (a move, or y-prosemirror re-creating a neighbour); the rest are fresh.
   // `replaced` counts only what was alive here: an update may carry deletes this device made itself
@@ -263,7 +279,8 @@ function noteUpdate(window: Window, doc: Y.Doc, update: Uint8Array, explicit: Ma
   const structs = Y.decodeUpdate(update).structs as unknown as Array<{ id: Y.ID; length: number }>;
   for (const struct of structs) {
     if (struct.id.client === doc.clientID) continue;
-    for (let clock = struct.id.clock; clock < struct.id.clock + Math.min(struct.length, 10_000); clock += 1) {
+    const from = Math.max(struct.id.clock, had.get(struct.id.client) ?? 0);
+    for (let clock = from; clock < struct.id.clock + Math.min(struct.length, 10_000); clock += 1) {
       const item = itemAt(doc, Y.createID(struct.id.client, clock));
       if (!item || item.id.clock !== clock || !(item.content instanceof Y.ContentType) || !(item.content.type instanceof Y.XmlElement)) continue;
       // A copy that landed in what this device had already deleted is a GC stub: nothing to read,
@@ -334,14 +351,22 @@ function prune(json: Record<string, unknown>, keep: Keep): Record<string, unknow
 }
 
 /** What this device lost in transaction `tr` as a side effect of `update`; notes the update in `window`. */
-function collectLost(doc: Y.Doc, tr: Y.Transaction, update: Uint8Array, window: Window): Rescue[] {
+function collectLost(doc: Y.Doc, tr: Y.Transaction, update: Uint8Array, window: Window, had: Map<number, number>): Rescue[] {
   const explicit = explicitDeletes(update);
   const gone = new Set<Y.Item>();
   Y.iterateDeletedStructs(tr, tr.deleteSet, (struct) => {
     if (struct instanceof Y.Item) gone.add(struct);
   });
-  noteUpdate(window, doc, update, explicit, gone);
-  const collateral = (item: Y.Item) => item.id.client === doc.clientID && gone.has(item) && !named(explicit, item.id);
+  noteUpdate(window, doc, update, explicit, gone, had);
+  // Typing merges into one item per run, so the other device may have seen (and named) only the
+  // start of one: a run of characters is judged character by character (#qbhjkdc5).
+  const namedAt = (item: Y.Item, offset: number) => named(explicit, Y.createID(item.id.client, item.id.clock + offset));
+  const wholeNamed = (item: Y.Item) => {
+    for (let offset = 0; offset < item.length; offset += 1) if (!namedAt(item, offset)) return false;
+    return true;
+  };
+  const collateral = (item: Y.Item) =>
+    item.id.client === doc.clientID && gone.has(item) && (item.content instanceof Y.ContentString ? !wholeNamed(item) : !named(explicit, item.id));
   const rescues: Rescue[] = [];
   const texts = new Set<Y.XmlText>();
   for (const item of gone) {
@@ -355,7 +380,8 @@ function collectLost(doc: Y.Doc, tr: Y.Transaction, update: Uint8Array, window: 
       const anchor = anchorOf(item);
       if (!anchor) continue;
       const json = elementJson(item.content.type, gone);
-      rescues.push({ kind: "block", json, text: jsonText(json), anchor });
+      const within = deletedAround(item);
+      rescues.push({ kind: "block", json, text: jsonText(json), anchor, ...(within.length > 0 ? { within } : {}) });
     } else if (item.content instanceof Y.ContentType && item.content.type instanceof Y.XmlText) {
       const anchor = anchorOf(item);
       const text = textJson(item.content.type, gone).map((node) => (node as { text: string }).text).join("");
@@ -378,12 +404,15 @@ function collectLost(doc: Y.Doc, tr: Y.Transaction, update: Uint8Array, window: 
     for (let n = (text as unknown as { _start: Y.Item | null })._start; n; n = n.right) {
       if (!gone.has(n) || !(n.content instanceof Y.ContentString)) continue;
       const str = (n.content as unknown as { str: string }).str;
-      if (collateral(n)) {
-        if (!run) run = { text: "", offset: known.length, first: n };
-        run.text += str;
-      } else {
-        flush();
-        known += str;
+      const own = n.id.client === doc.clientID;
+      for (let offset = 0; offset < str.length; offset += 1) {
+        if (own && !namedAt(n, offset)) {
+          if (!run) run = { text: "", offset: known.length, first: n };
+          run.text += str[offset];
+        } else {
+          flush();
+          known += str[offset];
+        }
       }
     }
     flush();
@@ -462,9 +491,27 @@ function valid(content: Fragment): boolean {
   }
 }
 
-/** `node` as content that fits at `index` of `parent`: as is, unwrapped, or wrapped. */
-function fitting(parent: PMNode, index: number, node: PMNode): Fragment | null {
+/**
+ * `node` as content that fits at `index` of `parent`: as is, in the kinds of element it was in
+ * (`within`, innermost first: a list item in its list), unwrapped, or wrapped.
+ */
+function fitting(parent: PMNode, index: number, node: PMNode, within: string[] = []): Fragment | null {
   const at = Math.min(index, parent.childCount);
+  if (valid(Fragment.from(node)) && parent.canReplace(at, at, Fragment.from(node))) return Fragment.from(node);
+  let around: PMNode = node;
+  for (const name of within) {
+    const type = node.type.schema.nodes[name];
+    if (!type) break;
+    let made: PMNode;
+    try {
+      made = type.create(null, around);
+    } catch {
+      break;
+    }
+    around = made;
+    const fragment = Fragment.from(around);
+    if (valid(fragment) && parent.canReplace(at, at, fragment)) return fragment;
+  }
   let candidate: Fragment = Fragment.from(node);
   // Each list level is two nodes (list, item), and a lost block can be several levels deep.
   for (let depth = 0; depth < 8; depth += 1) {
@@ -565,7 +612,7 @@ export function placeLost(view: EditorView, rescues: Rescue[], keep: Keep = () =
     const text = rescue.text;
     const parent = located(view, rescue.anchor.parent);
     const index = parent ? indexOf(rescue.anchor) : null;
-    const content = node && parent && index !== null ? fitting(parent.node, index, node) : null;
+    const content = node && parent && index !== null ? fitting(parent.node, index, node, rescue.kind === "block" ? rescue.within : undefined) : null;
     if (parent && index !== null && content && dispatch(view, (tr) => {
       tr.insert(childPos(parent, index), content);
       return true;
@@ -685,6 +732,7 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
   return {
     apply(update) {
       const before = window.copies.length;
+      const had = Y.decodeStateVector(Y.encodeStateVector(doc));
       const listener = (tr: Y.Transaction) => {
         // This editor's binding, while showing the update, removed what it couldn't build.
         if (tr.local && tr.origin === ySyncPluginKey) {
@@ -695,7 +743,7 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
         }
         if (tr.origin !== options.origin || tr.local) return;
         try {
-          const found = collectLost(doc, tr, update, window);
+          const found = collectLost(doc, tr, update, window, had);
           if (found.length > 0 && lost.length === 0) firstLoss = Date.now();
           lost = lost.concat(found);
         } catch (error) {
