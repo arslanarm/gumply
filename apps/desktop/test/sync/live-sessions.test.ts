@@ -194,6 +194,7 @@ async function peer(
     endIdleMs?: number;
     awayGraceMs?: number;
     presentMs?: number;
+    quietCapMs?: number;
     readOnly?: boolean;
     seedAllowed?: boolean;
     onIdleEnd?: () => void;
@@ -231,6 +232,7 @@ async function peer(
     ...(options.endIdleMs !== undefined ? { endIdleMs: options.endIdleMs } : {}),
     ...(options.awayGraceMs !== undefined ? { awayGraceMs: options.awayGraceMs } : {}),
     ...(options.presentMs !== undefined ? { presentMs: options.presentMs } : {}),
+    ...(options.quietCapMs !== undefined ? { quietCapMs: options.quietCapMs } : {}),
     ...(options.readOnly ? { readOnly: true } : {}),
     ...(options.seedAllowed === false ? { seedAllowed: false } : {}),
     ...(options.onIdleEnd ? { onIdleEnd: options.onIdleEnd } : {}),
@@ -773,6 +775,55 @@ describe("LiveSessions relay (L-W1)", () => {
     a.page.text.insert(a.page.text.length, " a");
     await new Promise((resolve) => setTimeout(resolve, 1_200));
     expect(aEnds).toHaveLength(before);
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
+
+  it("a room with no update for the cap ends even with another device in it, its heartbeat going on", async () => {
+    const aEnds: number[] = [];
+    const a = await peer(aDevice, "A", "Night", "page-night", { endIdleMs: 150, presentMs: 60_000, quietCapMs: 900, onIdleEnd: () => aEnds.push(Date.now()) });
+    await a.session.start();
+    await roomHas("page-night", "Night");
+    const b = await peer(bDevice, "B", "Night", "page-night");
+    await b.session.start();
+    // Only awareness from B the whole time: it is in the room, but nobody types.
+    const stopBeat = heartbeat(b);
+    const before = aEnds.length;
+    a.page.text.insert(a.page.text.length, " a");
+    const typedAt = Date.now();
+    await waitFor(() => aEnds.length > before, 4_000);
+    const waited = aEnds[before]! - typedAt;
+    expect(waited).toBeGreaterThanOrEqual(800);
+    expect(waited).toBeLessThan(2_000);
+    stopBeat();
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
+
+  it("an update before the cap starts it again", async () => {
+    const aEnds: number[] = [];
+    const a = await peer(aDevice, "A", "Late", "page-late", { endIdleMs: 150, presentMs: 60_000, quietCapMs: 1_000, onIdleEnd: () => aEnds.push(Date.now()) });
+    await a.session.start();
+    await roomHas("page-late", "Late");
+    const b = await peer(bDevice, "B", "Late", "page-late");
+    await b.session.start();
+    const stopBeat = heartbeat(b);
+    const before = aEnds.length;
+    a.page.text.insert(a.page.text.length, " 1");
+    // At 9/10 of the cap, one more key: the quiet starts over.
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(aEnds).toHaveLength(before);
+    a.page.text.insert(a.page.text.length, " 2");
+    const againAt = Date.now();
+    await waitFor(() => aEnds.length > before, 4_000);
+    expect(aEnds[before]! - againAt).toBeGreaterThanOrEqual(900);
+    stopBeat();
 
     a.session.stop();
     b.session.stop();

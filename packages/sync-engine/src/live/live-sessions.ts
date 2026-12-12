@@ -84,6 +84,11 @@ export interface LiveSessionsDeps {
    */
   presentMs?: number;
   /**
+   * #tazsvybk: a room with no update this long ends even with others in it, so a page left open
+   * on two devices is stored after at most this much quiet (default 10 min). Awareness doesn't count.
+   */
+  quietCapMs?: number;
+  /**
    * #k45ep9f4: no idle end this long after another device left the room. Its connection may only
    * have dropped: it comes back with what it typed meanwhile, and the room must still be there to
    * take it (default 2 min).
@@ -196,6 +201,9 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   /** Other devices that left the room and haven't come back, with when they left. */
   const awayPeers = new Map<string, number>();
   const presentMs = deps.presentMs ?? 90_000;
+  const quietCapMs = deps.quietCapMs ?? 600_000;
+  /** When the session's last update (local or remote) was made. */
+  let lastEditAt = Date.now();
   /** When each other device was last heard from in the room, or announced in it (#tazsvybk). */
   const heard = new Map<string, number>();
   const othersPresent = (): boolean => {
@@ -260,8 +268,9 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       if (lastEditBy !== identity.device) return;
       // #tazsvybk: someone else is still here: the room goes on; look again after the next quiet.
       // (No commit meanwhile: the others' pages are held at their last agreed version, and a
-      // second commit of the same text from another base would end as a conflict copy.)
-      if (othersPresent()) return armIdle(idleMs);
+      // second commit of the same text from another base would end as a conflict copy.) Only up
+      // to the cap: after that much quiet the room ends and is stored, whoever is still here.
+      if (othersPresent() && Date.now() - lastEditAt < quietCapMs) return armIdle(idleMs);
       deps.onIdleEnd?.();
     }, ms);
     idleTimer.unref?.();
@@ -269,6 +278,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   /** Any edit in the session (local or remote) resets the idle clock and records who made it. */
   const noteEdit = (device: string): void => {
     lastEditBy = device;
+    lastEditAt = Date.now();
     scheduleIdle();
   };
 
