@@ -33,7 +33,24 @@ function bound(doc: Y.Doc, content: string): Editor {
  * update, delivered in order. (A full-state diff would also carry deletes the sender only saw,
  * which a live room never sends.)
  */
-function pair(content: string): { a: Editor; b: Editor; exchange(aFirst: boolean): void; destroy(): void } {
+interface Pair {
+  a: Editor;
+  b: Editor;
+  exchange(aFirst: boolean): void;
+  /** Deliver what `to`'s peer has queued for it, in order, each edit as its own update. */
+  deliver(to: "A" | "B"): void;
+  /** Hand `to` one update as it comes (a whole state, say). */
+  send(to: "A" | "B", update: Uint8Array): void;
+  /** Drop what is queued for `to`: it went by another way. */
+  drop(to: "A" | "B"): void;
+  doc(who: "A" | "B"): Y.Doc;
+  flush(): void;
+  /** A few more rounds, as in a live room, until both have each other's put-backs. */
+  settle(): void;
+  destroy(): void;
+}
+
+function pair(content: string): Pair {
   const seed = makeEditor(content);
   const base = Y.encodeStateAsUpdate(prosemirrorToYDoc(seed.state.doc, "prosemirror"));
   seed.destroy();
@@ -54,9 +71,33 @@ function pair(content: string): { a: Editor; b: Editor; exchange(aFirst: boolean
   const deliver = (queue: Uint8Array[], rescuer: typeof rescueA) => {
     while (queue.length > 0) rescuer.apply(queue.shift()!);
   };
+  const settle = () => {
+    for (let round = 0; round < 3; round += 1) {
+      deliver(toA, rescueA);
+      deliver(toB, rescueB);
+      rescueA.flush();
+      rescueB.flush();
+    }
+  };
   return {
     a,
     b,
+    deliver(to) {
+      if (to === "A") deliver(toA, rescueA);
+      else deliver(toB, rescueB);
+    },
+    send(to, update) {
+      (to === "A" ? rescueA : rescueB).apply(update);
+    },
+    drop(to) {
+      (to === "A" ? toA : toB).length = 0;
+    },
+    doc: (who) => (who === "A" ? docA : docB),
+    flush() {
+      rescueA.flush();
+      rescueB.flush();
+    },
+    settle,
     exchange(aFirst) {
       if (aFirst) {
         deliver(toB, rescueB);
@@ -67,12 +108,7 @@ function pair(content: string): { a: Editor; b: Editor; exchange(aFirst: boolean
       }
       rescueB.flush();
       rescueA.flush();
-      for (let round = 0; round < 3; round += 1) {
-        deliver(toA, rescueA);
-        deliver(toB, rescueB);
-        rescueA.flush();
-        rescueB.flush();
-      }
+      settle();
     },
     destroy() {
       rescueA.dispose();
@@ -147,21 +183,32 @@ function seeds(): number[] {
   return Array.from({ length: Number(process.env.FUZZ_N) - from + 1 }, (_, i) => from + i);
 }
 
-/** The fuzz, over lists with repeated texts or with every item's text its own. */
-export function defineListFuzz(unique: boolean): void {
+/**
+ * The fuzz, over lists with repeated texts or with every item's text its own.
+ *
+ * `rejoin` (#qbhjkdc5): one device's connection drops after k of its edits (k drawn per seed, 0 to
+ * all). The other device edits meanwhile, and so does it. Back, it is replayed the room's edits one
+ * by one; then the room gets, in the order the app sends them, its outbox one edit at a time, its
+ * whole state (the resume after a restart) and the renderer's catch-up since what it last sent.
+ * Both whole updates carry every delete the device knows, including of what reached it only after
+ * it had deleted the element around it: they must come after its own edits, or the other device
+ * takes those as deleted on purpose.
+ */
+export function defineListFuzz(unique: boolean, mode: "live" | "rejoin" = "live", fixed?: number[]): void {
   beforeAll(() => setupDom());
 
-  describe.each(["A lower", "B lower"] as const)(`#7igefiqq: random concurrent list edits lose nothing (${unique ? "unique" : "repeated"} texts, %s)`, (which) => {
+  const title = `${mode === "live" ? "#7igefiqq: random concurrent list edits lose nothing" : "#qbhjkdc5: a device back after a dropped connection loses nothing"}${fixed ? ` (seeds ${fixed.join(", ")})` : ""}`;
+  describe.each(["A lower", "B lower"] as const)(`${title} (${unique ? "unique" : "repeated"} texts, %s)`, (which) => {
     beforeAll(() => {
       order = which;
     });
 
     it("Tab, Shift+Tab and typing on both devices", async () => {
       const failures: string[] = [];
-      for (const seed of seeds()) {
+      for (const seed of fixed ?? seeds()) {
         // Let the test runner's worker answer now and then (a minute of work in one go times it out).
         if (seed % 20 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
-        const r = rng(seed * (which === "A lower" ? 7 : 13));
+        const r = rng(seed * (which === "A lower" ? 7 : 13) + (mode === "rejoin" ? 5 : 0));
         const pool = ["dup", "dup", "x", "y"];
         const drawn = Array.from({ length: 6 + Math.floor(r() * 3) }, () => pool[Math.floor(r() * pool.length)]!);
         const texts = unique ? drawn.map((t, i) => `${t}${i}`) : drawn;
@@ -172,8 +219,7 @@ export function defineListFuzz(unique: boolean): void {
         const typed: string[] = [];
         const ops: string[] = [];
         let token = 0;
-        for (const [editor, who] of [[a, "A"], [b, "B"]] as const) {
-          const n = 1 + Math.floor(r() * 3);
+        const edit = (editor: Editor, who: "A" | "B", n: number) => {
           for (let k = 0; k < n; k += 1) {
             const list = blocks(editor);
             if (list.length === 0) break;
@@ -190,10 +236,36 @@ export function defineListFuzz(unique: boolean): void {
               editor.view.dispatch(editor.state.tr.insertText(word, from, to));
             }
           }
-        }
+        };
         try {
-          // Which device's edits reach the other first.
-          devices.exchange(r() < 0.5);
+          if (mode === "live") {
+            for (const [editor, who] of [[a, "A"], [b, "B"]] as const) edit(editor, who, 1 + Math.floor(r() * 3));
+            // Which device's edits reach the other first.
+            devices.exchange(r() < 0.5);
+          } else {
+            const back = r() < 0.5 ? "A" : "B";
+            const other = back === "A" ? "B" : "A";
+            const editorOf = (who: "A" | "B") => (who === "A" ? a : b);
+            const total = 1 + Math.floor(r() * 3);
+            const online = Math.floor(r() * (total + 1));
+            ops.push(`${back} drops after ${online} of ${total}`);
+            // Online: these reach the other device as they happen.
+            edit(editorOf(back), back, online);
+            devices.deliver(other);
+            devices.flush();
+            // The connection is gone: both edit, nothing crosses.
+            edit(editorOf(other), other, 1 + Math.floor(r() * 3));
+            edit(editorOf(back), back, total - online);
+            // While joined, the renderer marks every local edit sent (main keeps it in the outbox).
+            const sentSv = Y.encodeStateVector(devices.doc(back));
+            // Back: the room's edits are replayed to it first, then its own go out.
+            devices.deliver(back);
+            devices.deliver(other);
+            devices.send(other, Y.encodeStateAsUpdate(devices.doc(back)));
+            devices.send(other, Y.encodeStateAsUpdate(devices.doc(back), sentSv));
+            devices.flush();
+            devices.settle();
+          }
           const md = readMarkdown(a);
           if (readMarkdown(b) !== md) {
             failures.push(`seed ${seed}: the devices differ (${ops.join("; ")})\n${md}\n---\n${readMarkdown(b)}`);

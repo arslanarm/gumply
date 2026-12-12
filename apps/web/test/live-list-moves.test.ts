@@ -161,7 +161,7 @@ describe.each(["A lower", "B lower"] as const)("#7igefiqq: concurrent list struc
     expect(reports.map((r) => [r.rescue.text, r.placed])).toEqual([[" typed by B", "copy"]]);
   });
 
-  it("the hunt's whole case: A Tabs item 3 then item 5, B Tabs item 4 then item 5", () => {
+  it("the hunt's whole case: A Tabs item 3 then item 5, B Tabs item 4 then item 5 (item 5 shows twice)", () => {
     const { a, b, exchange } = pair(list(8));
     caret(a, "item 3");
     press(a, "Tab");
@@ -172,7 +172,10 @@ describe.each(["A lower", "B lower"] as const)("#7igefiqq: concurrent list struc
     caret(b, "item 5");
     press(b, "Tab");
     exchange();
-    expectWords(a, b, items(8));
+    // Both devices moved the same item and both copies were lost: both come back. Nothing shows by
+    // identity that the two put-backs are one item, so neither is removed (a duplicate, never a
+    // loss; docs/engineering.md §1.1, #qbhjkdc5).
+    expectCounts(a, b, { "item 1": 1, "item 2": 1, "item 3": 1, "item 4": 1, "item 5": 2, "item 6": 1, "item 7": 1, "item 8": 1 });
   });
 
   it("both Tab item 5; B's copy survives, A's is lost: item 5 comes back once", () => {
@@ -306,7 +309,7 @@ describe.each(["A lower", "B lower"] as const)("#7igefiqq: concurrent list struc
     expectCounts(a, b, { dup: 2, i1: 1, i2: 1, i5: 1, i6: 1 });
   });
 
-  it("the hunt's whole case with two items of the same text: both stay", () => {
+  it("the hunt's whole case with two items of the same text: both stay (one twice)", () => {
     const { a, b, exchange } = pair(dupList(["i1", "i2", "i3", "dup", "dup", "i6", "i7", "i8"]));
     caretNth(a, "i3", 0);
     expect(press(a, "Tab")).toBe(true);
@@ -317,7 +320,10 @@ describe.each(["A lower", "B lower"] as const)("#7igefiqq: concurrent list struc
     caretNth(b, "dup", 1);
     expect(press(b, "Tab")).toBe(true);
     exchange();
-    expectCounts(a, b, { dup: 2, i3: 1, i6: 1, i8: 1 });
+    // Both devices moved the same item and both copies were lost: both come back. Nothing shows by
+    // identity that the two put-backs are one item, so neither is removed (a duplicate, never a
+    // loss; docs/engineering.md §1.1, #qbhjkdc5).
+    expectCounts(a, b, { dup: 3, i3: 1, i6: 1, i8: 1 });
   });
 
   it("both Tab the second of two same-text items, B Tabs the first too: both stay, once each", () => {
@@ -342,7 +348,7 @@ describe.each(["A lower", "B lower"] as const)("#7igefiqq: concurrent list struc
     expectCounts(a, b, { dup: 2, i1: 1, i3: 1, i5: 1 });
   });
 
-  it("the hunt's pattern on two items of the same text: each comes back once", () => {
+  it("the hunt's pattern on two items of the same text: each comes back (both twice)", () => {
     const parts = pair(dupList(["i1", "i2", "a3", "b4", "dup", "c6", "d7", "dup", "i9"]));
     const { a, b } = parts;
     caretNth(a, "a3", 0); expect(press(a, "Tab")).toBe(true);
@@ -354,7 +360,10 @@ describe.each(["A lower", "B lower"] as const)("#7igefiqq: concurrent list struc
     caretNth(b, "d7", 0); expect(press(b, "Tab")).toBe(true);
     caretNth(b, "dup", 1); expect(press(b, "Tab")).toBe(true);
     parts.exchange();
-    expectCounts(a, b, { dup: 2, a3: 1, b4: 1, c6: 1, d7: 1, i9: 1 });
+    // Both devices moved the same item and both copies were lost: both come back. Nothing shows by
+    // identity that the two put-backs are one item, so neither is removed (a duplicate, never a
+    // loss; docs/engineering.md §1.1, #qbhjkdc5).
+    expectCounts(a, b, { dup: 4, a3: 1, b4: 1, c6: 1, d7: 1, i9: 1 });
   });
 
   it("B Tabs two same-text items in one go while A moves one of them: none lost (a duplicate can show)", () => {
