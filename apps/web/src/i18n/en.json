@@ -1586,6 +1586,8 @@
       "synced": "Synced vault",
       "sharedFolderTitle": "Choose where to keep the new vault",
       "sharedFolderButton": "Choose folder",
+      "elevatedTitle": "Gumply is running as administrator",
+      "elevatedDetail": "Files it creates may then be unchangeable for your normal account. Quit Gumply and start it normally, not with “Run as administrator”.",
       "openFailed": "Couldn't open “{{vault}}”: {{reason}}",
       "reasonPermission": "Gumply isn't allowed to read that folder.",
       "reasonMissing": "That folder no longer exists.",
