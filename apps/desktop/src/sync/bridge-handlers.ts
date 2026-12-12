@@ -272,6 +272,13 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       if (next.phase === "ready") deps.ensureHost?.();
       return next;
     },
+    "sync.recover": async (args) => {
+      const { phrase } = args as { phrase: string };
+      const next = await deps.setup.recoverWithWords(phrase);
+      deps.publish(next);
+      if (next.phase === "ready") deps.ensureHost?.();
+      return next;
+    },
     "sync.listDevices": () => deps.setup.devices(),
     "sync.ensureDevice": async () => {
       const next = await deps.setup.ensureDeviceForAccount();

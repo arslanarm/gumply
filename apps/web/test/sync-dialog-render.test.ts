@@ -23,6 +23,8 @@ const mocks = vi.hoisted(() => ({
   answers: [] as unknown[],
   brake: null as Record<string, unknown> | null,
   listeners: new Set<(event: unknown) => void>(),
+  recovered: [] as unknown[],
+  recoverError: null as string | null,
 }));
 
 vi.mock("../src/lib/sync-bridge.js", async (original) => ({
@@ -45,6 +47,11 @@ vi.mock("../src/lib/sync-bridge.js", async (original) => ({
     if (name === "sync.vault.previewLink" && mocks.linkError) throw Object.assign(new Error(mocks.linkError), { code: mocks.linkError });
     if (name === "sync.vault.previewLink") return { previewId: "p1", summary: "2 the same, 2 will upload", files: ["Mine.md", "Theirs.md"], ...(mocks.sharing ? { sharing: mocks.sharing } : {}), ...(mocks.readOnly ? { readOnly: mocks.readOnly } : {}) };
     if (name === "sync.brake.review") return mocks.brake;
+    if (name === "sync.recover") {
+      mocks.recovered.push(args);
+      if (mocks.recoverError) throw Object.assign(new Error(mocks.recoverError), { code: mocks.recoverError });
+      return { phase: "ready", accountId: "a" };
+    }
     return {};
   },
 }));
@@ -69,6 +76,8 @@ afterEach(async () => {
   mocks.sharing = null;
   mocks.readOnly = null;
   mocks.answers = [];
+  mocks.recovered = [];
+  mocks.recoverError = null;
   mocks.listeners.clear();
   await setLanguage("en");
 });
@@ -499,6 +508,63 @@ describe("an accepted vault that ended up not connected", () => {
     expect(get(container, "sync-opening-shared")).toBeNull();
     expect(get(container, "sync-shared-not-connected")).not.toBeNull();
     expect(get(container, "sync-vault-linked")).toBeNull();
+    await act(async () => root.unmount());
+  });
+});
+
+describe("#4zy8whbt: Account adds this computer with the recovery key", () => {
+  const typeInto = async (element: HTMLTextAreaElement, value: string) => {
+    // React was loaded before the test's DOM, so it doesn't hear `input` events here: call its handler.
+    const props = Object.entries(element).find(([key]) => key.startsWith("__reactProps$"))![1] as { onChange(event: unknown): void };
+    await act(async () => props.onChange({ currentTarget: { value }, target: { value } }));
+  };
+  const account = (onChange: (state: unknown) => void = () => undefined) =>
+    createElement(SyncDialog, { state: { phase: "needs-recovery", accountId: "a" } as never, onChange, onClose: () => undefined });
+
+  for (const language of ["en", "ru"] as const) {
+    it(`sends the words as typed, says plainly what was wrong, and moves on when they fit (${language})`, async () => {
+      await setLanguage(language);
+      const states: unknown[] = [];
+      const { container, root } = await render(account((state) => states.push(state)));
+      const input = get(container, "sync-recover-input") as HTMLTextAreaElement;
+      const use = get(container, "sync-recover-use") as HTMLButtonElement;
+      expect(container.querySelector('[data-testid="sync-setup"]')).toBeNull();
+      expect(get(container, "sync-add-device-approve")).toBeNull();
+      expect(input.getAttribute("spellcheck")).toBe("false");
+      expect(input.getAttribute("autocomplete")).toBe("off");
+      expect(use.disabled).toBe(true);
+      await typeInto(input, "  ");
+      expect(use.disabled).toBe(true);
+
+      const texts: Record<string, string> = {};
+      for (const code of ["recovery_words_count", "recovery_words_invalid", "recovery_mismatch", "no_recovery_key"]) {
+        mocks.recoverError = code;
+        await typeInto(input, "secret words typed here");
+        expect(use.disabled).toBe(false);
+        await act(async () => use.click());
+        await settle();
+        texts[code] = get(container, "sync-error")!.textContent ?? "";
+        expect(texts[code]).not.toContain("secret");
+        expect(input.value).toBe("secret words typed here");
+      }
+      expect(new Set(Object.values(texts)).size).toBe(4);
+      if (language === "ru") for (const text of Object.values(texts)) expect(text).toMatch(/[а-я]/);
+
+      mocks.recoverError = null;
+      await act(async () => use.click());
+      await settle();
+      expect(mocks.recovered.at(-1)).toEqual({ phrase: "secret words typed here" });
+      expect(states.at(-1)).toEqual({ phase: "ready", accountId: "a" });
+      expect(input.value).toBe("");
+      expect(get(container, "sync-error")).toBeNull();
+      await act(async () => root.unmount());
+    });
+  }
+
+  it("keeps Add a device next to it when that is offered", async () => {
+    const { container, root } = await render(createElement(SyncDialog, { state: { phase: "needs-recovery", accountId: "a" } as never, onChange: () => undefined, onClose: () => undefined, onAddDevice: () => undefined }));
+    expect(get(container, "sync-recover-input")).not.toBeNull();
+    expect(get(container, "sync-add-device-approve")).not.toBeNull();
     await act(async () => root.unmount());
   });
 });

@@ -130,6 +130,8 @@ export function SyncDialog({
   const [recovery, setRecovery] = useState<SyncRecovery | null>(null);
   const [qr, setQr] = useState<string | null>(null);
   const [confirmWords, setConfirmWords] = useState<string[]>(["", ""]);
+  // #4zy8whbt: the recovery key as typed, only until it is used; main checks it and never sends it back.
+  const [phrase, setPhrase] = useState("");
   const [devices, setDevices] = useState<SyncDevice[] | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
   const actions = syncDialogActions(state.phase);
@@ -214,6 +216,23 @@ export function SyncDialog({
         setRecovery(result.recovery);
         setConfirmWords(["", ""]);
       }
+    } catch (failure) {
+      const code = (failure as { code?: string }).code;
+      setError({ code, text: t(syncErrorKey(code, { linux: isLinuxRuntime() })) });
+      // Another device set up the account meanwhile: show how to add this one instead.
+      if (code === "needs_recovery") syncCommand<SyncState>("sync.state").then(onChange, () => undefined);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const recover = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await syncCommand<SyncState>("sync.recover", { phrase });
+      setPhrase("");
+      onChange(next);
     } catch (failure) {
       const code = (failure as { code?: string }).code;
       setError({ code, text: t(syncErrorKey(code, { linux: isLinuxRuntime() })) });
@@ -376,8 +395,31 @@ export function SyncDialog({
         ) : null}
 
         {state.phase === "needs-recovery" ? (
-          <section className="mcp-section">
+          <section className="mcp-section" data-testid="sync-recover">
             <p className="mcp-note">{t("settings.sync.needsRecovery")}</p>
+            <label className="sync-recover-field">
+              <span>{t("settings.sync.recover.label")}</span>
+              <textarea
+                value={phrase}
+                rows={3}
+                autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                data-testid="sync-recover-input"
+                onChange={(event) => setPhrase(event.currentTarget.value)}
+              />
+            </label>
+            <p className="mcp-note">{t("settings.sync.recover.hint")}</p>
+            <button
+              type="button"
+              className="button-primary"
+              data-testid="sync-recover-use"
+              disabled={busy || phrase.trim() === ""}
+              onClick={() => void recover()}
+            >
+              {busy ? t("settings.sync.recover.checking") : t("settings.sync.recover.use")}
+            </button>
             {onAddDevice ? (
               <button type="button" className="button-secondary" data-testid="sync-add-device-approve" onClick={onAddDevice}>
                 {t("settings.sync.devices.add")}
