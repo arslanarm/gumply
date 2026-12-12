@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_GRAPH_FORCES, type GraphForces } from "@gumply/core";
-import { boundaryForce, createLayout, forcesToken, forceStrengths, layoutInputFor } from "../src/graph/layout-forces";
+import { boundaryForce, forcesToken, forceStrengths, layoutInputFor } from "../src/graph/layout-forces";
+import { createLayout } from "../src/graph/layout-sim";
 
 /**
  * #nadk3urm: the graph panel's Forces (multipliers on Gumply's own forces, 1 =

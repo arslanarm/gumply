@@ -1,11 +1,12 @@
 /// <reference lib="webworker" />
 /**
  * #g95wkd9y: the big graph's layout, off the main thread. Runs the shared
- * layout (layout-forces.ts) in slices and posts positions about every 100 ms
+ * layout (layout-sim.ts) in slices and posts positions about every 100 ms
  * (with reduced motion: once, when it has settled). A newer `start` or a
  * `stop` abandons the current run.
  */
-import { createLayout, postInterval, type LayoutInput } from "./layout-forces.js";
+import { postInterval, type LayoutInput } from "./layout-forces.js";
+import { createLayout } from "./layout-sim.js";
 
 export type LayoutRequest = { type: "start"; id: number; input: LayoutInput } | { type: "stop"; id: number };
 export type LayoutUpdate =

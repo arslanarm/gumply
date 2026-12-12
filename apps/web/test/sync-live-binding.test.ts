@@ -12,6 +12,7 @@ import { ShortcutHistory } from "../src/editor/shortcut-history.js";
 import { createLiveExtension, LIVE_WAIT_MS, liveUndo, type LiveBridge, type LiveEvent } from "../src/editor/live/live-extension.js";
 import { TextSelection } from "@tiptap/pm/state";
 import { deviceColor } from "../src/editor/live/live-presence-core.js";
+import { RESCUE_MAX_WAIT_MS } from "../src/editor/live/live-rescue.js";
 import { Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
@@ -1491,5 +1492,42 @@ describe("#4qkzg8zp: a read member", () => {
       first.destroy();
       delete (window as unknown as { gumplySync?: unknown }).gumplySync;
     }
+  });
+});
+
+describe("#7igefiqq: a concurrent list move doesn't lose the other device's items", () => {
+  const tabAtEnd = (editor: Editor, text: string) => {
+    let at = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (at < 0 && node.isTextblock && node.textContent === text) at = pos + 1 + node.content.size;
+      return at < 0;
+    });
+    editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, at)));
+    const event = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    expect(editor.view.someProp("handleKeyDown", (handler) => handler(editor.view, event))).toBe(true);
+  };
+
+  it("A Tabs items 3 and 5 while B Tabs items 4 and 5: every item once on both", async () => {
+    const page = `Before.\n\n${Array.from({ length: 8 }, (_, i) => `${i + 1}. item ${i + 1}`).join("\n")}\n\nAfter.\n`;
+    const hub = new Hub();
+    hub.hold = true;
+    const a = liveEditor(page, hub, "Laptop A");
+    await settle();
+    const b = liveEditor(page, hub, "Laptop B");
+    await settle();
+    tabAtEnd(a.editor, "item 3");
+    tabAtEnd(a.editor, "item 5");
+    tabAtEnd(b.editor, "item 4");
+    tabAtEnd(b.editor, "item 5");
+    hub.release();
+    // What a device lost comes back once the other's updates are quiet; the other's own rescue is
+    // an update too, so the second device's window can start again from it.
+    const done = () => readMarkdown(a.editor) === readMarkdown(b.editor) && readMarkdown(a.editor).includes("item 5\n");
+    for (let waited = 0; !done() && waited < RESCUE_MAX_WAIT_MS + 1000; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100));
+    await settle();
+
+    const left = readMarkdown(a.editor);
+    expect(readMarkdown(b.editor)).toBe(left);
+    for (let i = 1; i <= 8; i += 1) expect(left.split(`item ${i}\n`).length - 1, `item ${i} once in:\n${left}`).toBe(1);
   });
 });

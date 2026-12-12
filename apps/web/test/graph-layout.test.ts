@@ -3,13 +3,13 @@ import {
   LAYOUT_SETTINGS,
   LAYOUT_WORKER_THRESHOLD,
   STREAM_MAX_NODES,
-  createLayout,
   streamsPositions,
   engineTicks,
   layoutInputFor,
   postInterval,
   type LayoutInput,
 } from "../src/graph/layout-forces";
+import { createLayout } from "../src/graph/layout-sim";
 
 /**
  * #g95wkd9y: big graphs are laid out in a worker. Counted, never timed: the

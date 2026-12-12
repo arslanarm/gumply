@@ -1,6 +1,7 @@
 /** The per-binding local index and base cache (`spec/sync-manifest` §9). */
 import { createHash, randomBytes } from "./platform-crypto.js";
-import { mkdir, readFile, readdir, rename, rm, unlink, writeFile } from "./platform-fs.js";
+import { mkdir, readFile, readdir, rm, unlink, writeFile } from "./platform-fs.js";
+import { renameWithRetry } from "./fs-retry.js";
 import { dirname, join } from "./platform-path.js";
 import { EngineError, localPath, manifestPath, type FileKind, type ManifestEntry, type StoredHead } from "./types.js";
 import { bytesToHex } from "./encoding.js";
@@ -169,7 +170,7 @@ export async function saveIndex(file: string, data: LocalIndexData): Promise<voi
   const temp = `${file}.${bytesToHex(randomBytes(8))}.tmp`;
   try {
     await writeFile(temp, JSON.stringify(data), { mode: 0o600 });
-    await rename(temp, file);
+    await renameWithRetry(temp, file);
   } catch (error) {
     await unlink(temp).catch(() => undefined);
     throw error;
@@ -228,7 +229,7 @@ export class BaseCache {
     const temp = `${target}.${bytesToHex(randomBytes(8))}.tmp`;
     try {
       await writeFile(temp, bytes, { mode: 0o600 });
-      await rename(temp, target);
+      await renameWithRetry(temp, target);
     } catch (error) {
       await unlink(temp).catch(() => undefined);
       throw error;

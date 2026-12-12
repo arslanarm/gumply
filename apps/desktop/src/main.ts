@@ -51,6 +51,8 @@ import { SafeStorageTokenStore } from "./sync-token-store.js";
 import { SyncKeysStore } from "./sync/keys-store.js";
 import { SyncSetup } from "./sync/setup.js";
 import { createNetworkFetch } from "./sync/network-fetch.js";
+import { setFsRetryLog } from "@gumply/sync-engine/fs-retry";
+import { windowsElevated } from "./elevated.js";
 import { createEngineHost, type SyncEngineHost } from "./sync/engine-host.js";
 import { closeAfterSettle } from "./sync/quit.js";
 import { createC3Handlers } from "./sync/bridge-handlers.js";
@@ -278,6 +280,8 @@ const syncNetwork = createNetworkFetch();
 function logLine(message: string): void {
   logFile?.write(redactForLog(message, { vault: vaultPath, userData: appUserData, home: homedir() }));
 }
+// #4agaezh5: a rename/unlink Windows held for a moment, tried again by the sync engine.
+setFsRetryLog(logLine);
 
 /**
  * L1: packaged builds resolve the production endpoints; dev keeps the env
@@ -968,7 +972,8 @@ function setUpSyncAuth(): void {
     signOut: () => auth.signOut(),
     status: () => auth.status(),
   };
-  logLine("sync-auth: dev sign-in enabled");
+  // Not a dev mode: only the test seam `__gumplySync` is there, in every build (#4agaezh5).
+  logLine("sync-auth: test hook installed");
 }
 
 /** W3: run the approved engine for the vault open in the window. */
@@ -2424,6 +2429,13 @@ if (mcpMode) {
     };
     powerMonitor.on("resume", woke("resume"));
     powerMonitor.on("unlock-screen", woke("unlock"));
+    // #4agaezh5: run as administrator, what Gumply makes belongs to Administrators, and the
+    // normal account may later be refused (EPERM) changing it. Said once per such launch.
+    void windowsElevated().then((elevated) => {
+      if (elevated === null) return;
+      logLine(`elevated:${elevated}`);
+      if (elevated) void dialog.showMessageBox({ type: "warning", message: tr("vault.elevatedTitle"), detail: tr("vault.elevatedDetail") }).catch(() => undefined);
+    });
     // spec/web-embeds §2.4.4: the app's main frame keeps clipboard writes
     // (Copy buttons) and may read the clipboard for the editor's context-menu
     // Paste (#vwvxk35x); an embed frame gets only fullscreen, and only when its

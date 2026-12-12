@@ -135,10 +135,19 @@ export function SyncVaultPane({ state, open, details, onTurnedOff }: { state: Sy
 
       {ready && openingShared ? (
         <section className="mcp-section" data-testid="sync-opening-shared">
-          <p className="mcp-note">{t(vault?.state === "error" ? "settings.sync.share.openingFailed" : "settings.sync.share.opening")}</p>
+          {vault?.state === "error" && vault.error === "folder_not_writable" ? (
+            <p className="mcp-note" role="alert" data-testid="sync-opening-not-writable">{t("settings.sync.share.openingNotWritable", { folder: vault.folder ?? "" })}</p>
+          ) : (
+            <p className="mcp-note">{t(vault?.state === "error" ? "settings.sync.share.openingFailed" : "settings.sync.share.opening")}</p>
+          )}
           {vault?.state === "error" ? (
             <button type="button" className="button-primary" data-testid="sync-opening-retry" disabled={open.busy} onClick={() => void open.resumeShared()}>
               {t("settings.sync.retry")}
+            </button>
+          ) : null}
+          {vault?.state === "error" && vault.error === "folder_not_writable" ? (
+            <button type="button" className="button-secondary" data-testid="sync-opening-choose-folder" disabled={open.busy} onClick={() => void open.chooseSharedFolder()}>
+              {t("settings.sync.share.chooseAnotherFolder")}
             </button>
           ) : null}
         </section>

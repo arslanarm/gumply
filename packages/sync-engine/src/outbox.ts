@@ -1,6 +1,7 @@
 /** One pending commit persisted before its POST (`spec/sync-manifest` §9). */
 import { randomBytes } from "./platform-crypto.js";
-import { mkdir, open, readFile, rename, unlink } from "./platform-fs.js";
+import { mkdir, open, readFile, unlink } from "./platform-fs.js";
+import { renameWithRetry, syncDirectory } from "./fs-retry.js";
 import { dirname } from "./platform-path.js";
 import { bytesToBase64Url, bytesToHex } from "./encoding.js";
 
@@ -60,9 +61,8 @@ export async function saveOutbox(file: string, entry: OutboxEntry): Promise<void
     } finally {
       await handle.close();
     }
-    await rename(temp, file);
-    const directory = await open(dirname(file), "r").catch(() => undefined);
-    if (directory) await directory.sync().catch(() => undefined).finally(() => directory.close().catch(() => undefined));
+    await renameWithRetry(temp, file);
+    await syncDirectory(dirname(file));
   } catch (error) {
     await unlink(temp).catch(() => undefined);
     throw error;

@@ -1,6 +1,7 @@
 /** Gumply Sync's own small files in a vault's `.gumply/`, replaced in one step. */
 import { randomBytes } from "./platform-crypto.js";
-import { mkdir, open, rename } from "./platform-fs.js";
+import { mkdir, open } from "./platform-fs.js";
+import { renameWithRetry } from "./fs-retry.js";
 import { join } from "./platform-path.js";
 import { bytesToHex } from "./encoding.js";
 
@@ -15,5 +16,5 @@ export async function writeGumplyFile(root: string, name: string, text: string):
   } finally {
     await handle.close();
   }
-  await rename(temp, join(dir, name));
+  await renameWithRetry(temp, join(dir, name));
 }

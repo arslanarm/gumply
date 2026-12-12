@@ -7,7 +7,8 @@ import { formatDevice as formatDeviceLabel } from "./device-label.js";
 import { withBindings } from "./bindings-lock.js";
 import type { VaultKey } from "@gumply/sync-crypto";
 import { createHash, randomBytes } from "./platform-crypto.js";
-import { createReadStream, mkdir, open, readdir, readFile, rename, rm, stat, unlink, writeFile } from "./platform-fs.js";
+import { createReadStream, mkdir, open, readdir, readFile, rm, stat, unlink, writeFile } from "./platform-fs.js";
+import { renameWithRetry, syncDirectory } from "./fs-retry.js";
 import { dirname, join } from "./platform-path.js";
 import {
   CONTAINER_VERSION,
@@ -154,13 +155,8 @@ async function fsyncWrite(file: string, text: string): Promise<void> {
   } finally {
     await handle.close();
   }
-  await rename(temp, file);
-  const dir = await open(dirname(file), "r");
-  try {
-    await dir.sync();
-  } finally {
-    await dir.close();
-  }
+  await renameWithRetry(temp, file);
+  await syncDirectory(dirname(file));
 }
 
 export async function loadState(bindingDir: string): Promise<SyncState> {

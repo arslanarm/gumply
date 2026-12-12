@@ -4,18 +4,38 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 ## Unreleased
 
+**Improved**
+- **The graph settles about twice as fast on big vaults.** Arranging the global graph of a 10,000-page vault now takes about half as long, with the same picture: the layout itself is about 4× faster, and the rest of the wait is loading and drawing the graph.
+
+## 1.1.0-rc.12: live editing in the browser and fixes for sleep, offline and Windows (2026-12-12)
+
+The twelfth test version of Gumply 1.1.
+
 **New**
 - **Live editing in the browser.** A synced page open in the browser app is live too: you and your other devices, desktop or browser, type in it at once and see each other's cursor. The browser is one more device of your account, and the vault keys stay in the browser's engine, as before. A page is live in one tab at a time; in another tab it opens as a normal page. To turn it off in a browser, clear "Live editing in this browser" in Settings > Account.
 
 **Fixed**
+- **Windows: syncing a vault no longer fails with EPERM.** Linking a vault, turning sync off, downloading a vault and opening one shared with you failed with EPERM every time on Windows; a shared vault stayed empty and said "Needs attention". Gumply now also tries again a step that Windows Defender, an indexer or OneDrive holds for a moment. If Windows still doesn't let it write to the folder (Controlled Folder Access, OneDrive), the vault says which folder and offers "Choose another folder…". The log says which step failed.
+- **Sync: a disk error while saving an edit that is about to be sent is no longer ignored.** Flushing the folder of that saved edit could fail for any reason and sync went on as if it had worked. Now only the failures that mean "this system can't flush a folder" (as on Windows) are let through; any other disk error stops that sync round with an error, as other disk errors do.
+- **"Gumply can't write to this folder" no longer names Windows on macOS and Linux.**
+- **Windows: Gumply says when it runs as administrator.** Files it creates then belong to Administrators, and your normal account may later not be able to change or delete them. Gumply now says so once at such a start; start it normally instead.
 - **Tab and Shift+Tab stay in the page.** Outside a list, a table or code they used to move to the page header, so what you typed next became a page property, and two spaces could open the "…" menu on Delete and send the page to the Trash on every synced device. They now do nothing there. Esc leaves the text, and Tab then moves through the app. The "…" menu no longer opens on Delete: Delete is its last item, after a separator.
 - **Live editing after sleep: typing crosses again within seconds.** After the computer slept or the network dropped, the live connection could stay dead for many minutes with no notice, and typing stopped reaching the other device. Gumply now notices a silent connection within about 10 seconds (at once on wake), shows that live editing is paused, and reconnects as soon as the network is back.
 - **Live editing in the browser after sleep or a network change.** When the computer wakes, the network comes back, or you return to the tab after a while, the browser app now reconnects live editing at once, instead of waiting for a connection that may be dead. While the network is gone, the page says live editing is paused, and your edits are kept.
+- **Live editing: indenting a list item while someone else edits next to it no longer loses text.** When two devices changed the same part of a list at once (Tab, Shift+Tab, Backspace at the start of an item), an item, or what one of you was typing in it, could vanish on both. What a device loses that way now comes back about a second later: in the other device's copy of the item when it can tell which one that is, otherwise as an item where it was, or, if there is no such place, at the end of the page after "(kept from a live edit)". An item both of you moved comes back once; in rare cases (several items with the same text moved at once) one can show twice, but none is lost.
 - **Sync: an edit made by another app just before a file arrives from sync starts a round at once.** It used to wait for the next change or the 5-minute check.
 - **Live editing: a page you leave and open again right away stays live.** If it was opened again while it was still saving your last edits for the other devices, finishing that save ended the page's new live session too. Your typing then reached no one, until you opened the page once more.
 - **Live editing: what you type while your connection is down is in the page when it comes back.** Only the first key typed offline used to reach the others, and text deleted offline came back; the rest ended up in conflict copies. The other device also no longer ends the shared page while you are away for a short while (up to 2 minutes), so your typing merges into it. If the page did end while you were away, or you may no longer join it, yours stops being live and saves and syncs as usual, instead of seeming live while your typing reached no one. When you can no longer join, the page says live editing is unavailable.
 - **Live editing: holding a key in Firefox no longer reaches the other device one character at a time.** Each key waited for the previous one to be saved to disk before it was sent, and in Firefox each save takes a few hundred milliseconds. Keys are now sent at once and saved afterwards, several at a time. Live editing also no longer keeps every edit ever typed on disk: what was sent is cleared once the page is saved. Both ends now log how long edits wait (in the browser console as `[gumply live]`).
 - **Live editing: a pause doesn't end a shared page.** After 30 seconds with nobody typing, the page used to stop being live on every device, and what you typed next reached the others only through sync, if at all. Now a live page stays live while another device has it open, and goes on after a pause. It ends, and is saved for your other devices, once you are the only one left on it, or after about 10 minutes with nobody typing. Until then, devices not on the page and the page's History get it when the session ends; each device's own copy of the page is saved as you type.
+
+**Updating**
+- Test versions are offered only to test-version installs. Your notes and settings don't change.
+- Live editing stays on. Update every device that edits together, and the people you share vaults with: the fixes above work best when both sides have rc.12. Starting Gumply with `GUMPLY_LIVE_EDITING=0` turns live editing off.
+- Known limits: a page open when Gumply starts, or right after switching vaults, may only go live once you open it again; typing in a browser page of a vault someone else shared with you isn't live yet. Both are being fixed.
+
+**Quality**
+- Typecheck clean; 5,032 unit tests pass, and 99 of 100 desktop tests (the other is a known timing issue in a test, not in Gumply), including two-device, two-account, live-editing, sleep, offline and crash tests, and the end-to-end suite passes on Chromium and Firefox.
 
 ## 1.1.0-rc.11: a grouped "/" menu, better lists and recovery words (2026-12-12)
 

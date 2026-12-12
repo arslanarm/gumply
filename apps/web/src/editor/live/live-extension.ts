@@ -24,6 +24,7 @@ import { learnAwarenessPeers, rememberLivePageState, rememberPeers, type LivePee
 import { liveMapOptions, mapJoin, mapLiveEdit } from "./live-map.js";
 import { normalizeEditorMarkdown } from "../../lib/markdown.js";
 import { restoreSliceEscapes } from "../raw-markdown/block-source.js";
+import { createRescuer, type Rescuer } from "./live-rescue.js";
 
 const REMOTE = Symbol("live-remote");
 
@@ -262,6 +263,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         return { mapped: false };
       };
       let doc: Y.Doc | null = null;
+      let rescuer: Rescuer | null = null;
       let awareness: Awareness | null = null;
       let sessionId: string | null = null;
       let opened = false;
@@ -349,6 +351,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         setLivePlugins([]);
         awareness?.destroy();
         awareness = null;
+        rescuer?.dispose();
+        rescuer = null;
         doc?.destroy();
         doc = null;
         // peerNames/peerColors survive a reset: carets keep their label/colour.
@@ -357,6 +361,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       const bind = (seed: Uint8Array | null) => {
         if (doc) return;
         doc = new Y.Doc();
+        // #7igefiqq: puts back what of this device's own a remote structure change took.
+        rescuer = createRescuer(doc, () => (disposed ? null : editor.view), { origin: REMOTE });
         doc.on("update", (update: Uint8Array, origin: unknown) => {
           if (origin !== REMOTE && joined && sessionId) {
             send(update);
@@ -446,7 +452,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         }
         if (event.event === "update" && event.update) {
           const bytes = base64Bytes(event.update);
-          if (doc) Y.applyUpdate(doc, bytes, REMOTE);
+          if (doc && rescuer) rescuer.apply(bytes);
+          else if (doc) Y.applyUpdate(doc, bytes, REMOTE);
           else {
             // The page's first state, as in `reset`: main replays a room this device comes back
             // to as updates, and a joiner can be there before the seeding device's first one.

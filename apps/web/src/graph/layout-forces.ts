@@ -9,7 +9,6 @@
  * graph painted at all, and the 140 cool-down ticks then ran one per frame.
  */
 import { DEFAULT_GRAPH_FORCES, GRAPH_FORCE_KEYS, isDefaultGraphForces, type GraphForces } from "@gumply/core";
-import { forceLink, forceManyBody, forceSimulation, forceX, forceY } from "d3-force-3d";
 
 /** Above this many nodes the layout runs in a worker (and force-graph's engine is off). */
 export const LAYOUT_WORKER_THRESHOLD = 1500;
@@ -261,78 +260,6 @@ export interface Layout {
   progress(): number;
   /** Current positions, written into the given arrays (or new ones). */
   positions(x?: Float32Array, y?: Float32Array): { x: Float32Array; y: Float32Array };
-}
-
-export function createLayout(input: LayoutInput): Layout {
-  const count = input.x.length;
-  const nodes: SimNode[] = new Array(count);
-  for (let i = 0; i < count; i += 1) {
-    const node: SimNode = { index: i };
-    if (Number.isFinite(input.x[i]) && Number.isFinite(input.y[i])) {
-      node.x = input.x[i];
-      node.y = input.y[i];
-    }
-    nodes[i] = node;
-  }
-  if (input.fixed && input.fixed.length === count) {
-    for (let i = 0; i < count; i += 1) {
-      const node = nodes[i]!;
-      if (input.fixed[i] && node.x !== undefined && node.y !== undefined) {
-        node.fx = node.x;
-        node.fy = node.y;
-      }
-    }
-  }
-  if (input.pinned >= 0 && input.pinned < count) {
-    nodes[input.pinned]!.fx = 0;
-    nodes[input.pinned]!.fy = 0;
-  }
-  const links: Array<{ source: number; target: number }> = [];
-  for (let i = 0; i + 1 < input.links.length; i += 2) {
-    const source = input.links[i]!;
-    const target = input.links[i + 1]!;
-    if (source < count && target < count && source !== target) links.push({ source, target });
-  }
-  const s = LAYOUT_SETTINGS;
-  const simulation = forceSimulation(nodes, 2)
-    .stop()
-    .alphaMin(s.alphaMin)
-    .alphaDecay(input.reducedMotion ? s.alphaDecayReduced : s.alphaDecay)
-    .velocityDecay(s.velocityDecay)
-    .force("link", forceLink(links).id((node: SimNode) => node.index).distance(input.linkDistance).strength(input.linkStrength))
-    .force("charge", forceManyBody().strength(input.chargeStrength).distanceMax(input.chargeDistanceMax).theta(chargeTheta(count)));
-  // #5gui4ery: Weightless has no centre force at all (and no x/y force object);
-  // a soft boundary replaces it, and the drift keeps small graphs floating.
-  if (input.centerStrengthX !== 0) simulation.force("x", forceX(0).strength(input.centerStrengthX));
-  if (input.centerStrengthY !== 0) simulation.force("y", forceY(0).strength(input.centerStrengthY));
-  if (input.boundaryRadius > 0) simulation.force("boundary", boundaryForce(input.boundaryRadius, input.boundaryStrength) as never);
-  if (input.driftStrength > 0) simulation.force("drift", driftForce(input.driftStrength) as never);
-  const maxTicks = input.reducedMotion ? s.maxTicksReduced : s.maxTicks;
-  let ticks = 0;
-  return {
-    tick(): boolean {
-      if (ticks >= maxTicks || simulation.alpha() < s.alphaMin) return true;
-      simulation.tick();
-      ticks += 1;
-      return ticks >= maxTicks || simulation.alpha() < s.alphaMin;
-    },
-    get ticks() {
-      return ticks;
-    },
-    progress() {
-      if (ticks >= maxTicks || simulation.alpha() < s.alphaMin) return 1;
-      // Alpha decays geometrically to alphaMin; the tick cap may come first.
-      const byAlpha = Math.log(Math.max(simulation.alpha(), s.alphaMin)) / Math.log(s.alphaMin);
-      return Math.min(1, Math.max(ticks / maxTicks, byAlpha));
-    },
-    positions(x = new Float32Array(count), y = new Float32Array(count)) {
-      for (let i = 0; i < count; i += 1) {
-        x[i] = nodes[i]!.x ?? 0;
-        y[i] = nodes[i]!.y ?? 0;
-      }
-      return { x, y };
-    },
-  };
 }
 
 /**

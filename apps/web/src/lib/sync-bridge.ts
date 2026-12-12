@@ -18,6 +18,8 @@ export interface SyncVaultState {
   state: "off" | "pending" | "syncing" | "idle" | "paused" | "brake" | "offline" | "error" | "removed" | "left";
   lastSyncedAt?: string;
   error?: string;
+  /** #4agaezh5: with `folder_not_writable`, the folder the system didn't let Gumply write to. */
+  folder?: string;
   progress?: { done: number; total: number };
   notes?: Array<{ kind: string; key?: string; fileId: string; path: string; device: string }>;
   tooLarge?: string[];
