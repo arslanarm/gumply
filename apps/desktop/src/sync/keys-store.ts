@@ -4,9 +4,8 @@
  * key and both device private keys live only inside the sealed envelope.
  */
 
-import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFile, unlink } from "node:fs/promises";
+import { atomicWrite } from "@gumply/sync-engine/fs-retry";
 import type { SafeStorageLike } from "../sync-token-store.js";
 
 export interface DeviceSession {
@@ -144,15 +143,7 @@ export class SyncKeysStore {
       throw new Error(available ? "storage_unavailable: no OS keyring (safeStorage fell back to basic_text)" : "storage_unavailable: encryption is unavailable");
     }
     const data = this.safeStorage.encryptString(JSON.stringify(material)).toString("base64");
-    await mkdir(dirname(this.filePath), { recursive: true });
-    const temp = `${this.filePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-    try {
-      await writeFile(temp, JSON.stringify({ version: ENVELOPE_VERSION, data }), { mode: 0o600 });
-      await rename(temp, this.filePath);
-    } catch (error) {
-      await unlink(temp).catch(() => undefined);
-      throw error;
-    }
+    await atomicWrite(this.filePath, JSON.stringify({ version: ENVELOPE_VERSION, data }));
   }
 
   /** The stored vault key for one epoch, or null. */

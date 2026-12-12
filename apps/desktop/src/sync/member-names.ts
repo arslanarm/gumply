@@ -2,7 +2,8 @@
  * A1: per-vault display names for shared members (email until a name exists).
  * Cached under the sync app data; never keys or secrets.
  */
-import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { atomicWrite } from "@gumply/sync-engine/fs-retry";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { MemberView, Remote } from "@gumply/sync-engine";
 
@@ -45,10 +46,7 @@ export async function cacheMemberNames(syncDir: string, vaultId: string, members
     if (name) names.set(member.accountId, name);
   }
   const path = file(syncDir, vaultId);
-  await mkdir(join(syncDir, "member-names"), { recursive: true });
-  const temp = `${path}.${process.pid}.tmp`;
-  await writeFile(temp, JSON.stringify({ v: 1, names: Object.fromEntries(names) } satisfies NamesFile), { mode: 0o600 });
-  await rename(temp, path);
+  await atomicWrite(path, JSON.stringify({ v: 1, names: Object.fromEntries(names) } satisfies NamesFile));
   return names;
 }
 

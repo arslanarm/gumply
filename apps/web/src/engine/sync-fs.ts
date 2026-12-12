@@ -45,8 +45,17 @@ async function openHandle(path: string, flags?: string): Promise<unknown> {
   }
   let position = 0;
   let closed = false;
+  // Persistence writes are slow in the Worker (OPFS/IndexedDB), so only write
+  // when the buffer changed since the last flush. A write-open starts dirty, so
+  // opening and closing it still creates the (empty) file, as on Node.
+  let dirty = write;
   const flush = async () => {
-    await fsPromises.writeFile(path, buffer);
+    if (!dirty) return;
+    const bytes = buffer;
+    await fsPromises.writeFile(path, bytes);
+    // Every write replaces `buffer`, so this is clean only if nothing came in
+    // meanwhile; a failed write throws above and leaves the handle dirty.
+    if (buffer === bytes) dirty = false;
   };
   return {
     stat: () => fsPromises.stat(path),
@@ -66,11 +75,13 @@ async function openHandle(path: string, flags?: string): Promise<unknown> {
       next.set(addition, at);
       buffer = next;
       position = at + addition.length;
+      dirty = true;
       return { bytesWritten: addition.length };
     },
     writeFile: async (data: string | Uint8Array) => {
       buffer = toBytes(data);
       position = buffer.length;
+      dirty = true;
     },
     sync: flush,
     close: async () => {

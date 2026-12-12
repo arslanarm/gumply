@@ -4,9 +4,8 @@
  * atomically with mode 0600. No token or account text is written in clear.
  */
 
-import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFile, unlink } from "node:fs/promises";
+import { atomicWrite } from "@gumply/sync-engine/fs-retry";
 import type { StoredSession, TokenStore } from "./sync-auth.js";
 
 /** The slice of Electron's `safeStorage` this store uses (injected for tests). */
@@ -84,15 +83,7 @@ export class SafeStorageTokenStore implements TokenStore {
     }
     const plaintext = JSON.stringify(session);
     const data = this.safeStorage.encryptString(plaintext).toString("base64");
-    await mkdir(dirname(this.filePath), { recursive: true });
-    const temp = `${this.filePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-    try {
-      await writeFile(temp, JSON.stringify({ version: ENVELOPE_VERSION, data }), { mode: 0o600 });
-      await rename(temp, this.filePath);
-    } catch (error) {
-      await unlink(temp).catch(() => undefined);
-      throw error;
-    }
+    await atomicWrite(this.filePath, JSON.stringify({ version: ENVELOPE_VERSION, data }));
   }
 
   async clear(): Promise<void> {

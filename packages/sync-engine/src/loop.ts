@@ -7,9 +7,9 @@ import { formatDevice as formatDeviceLabel } from "./device-label.js";
 import { withBindings } from "./bindings-lock.js";
 import type { VaultKey } from "@gumply/sync-crypto";
 import { createHash, randomBytes } from "./platform-crypto.js";
-import { createReadStream, mkdir, open, readdir, readFile, rm, stat, unlink, writeFile } from "./platform-fs.js";
-import { renameWithRetry, syncDirectory } from "./fs-retry.js";
-import { dirname, join } from "./platform-path.js";
+import { createReadStream, mkdir, open, readdir, readFile, rm, stat } from "./platform-fs.js";
+import { atomicWrite } from "./fs-retry.js";
+import { join } from "./platform-path.js";
 import {
   CONTAINER_VERSION,
   computeBlobId,
@@ -145,20 +145,6 @@ function outboxFile(bindingDir: string): string {
   return join(bindingDir, "outbox", "pending.json");
 }
 
-async function fsyncWrite(file: string, text: string): Promise<void> {
-  await mkdir(dirname(file), { recursive: true });
-  const temp = `${file}.${bytesToHex(randomBytes(8))}.tmp`;
-  const handle = await open(temp, "w", 0o600);
-  try {
-    await handle.writeFile(text, "utf8");
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  await renameWithRetry(temp, file);
-  await syncDirectory(dirname(file));
-}
-
 export async function loadState(bindingDir: string): Promise<SyncState> {
   try {
     const raw = JSON.parse(await readFile(stateFile(bindingDir), "utf8")) as Partial<SyncState>;
@@ -220,7 +206,7 @@ async function adoptFolder(params: LoopParams): Promise<void> {
     const others = data.bindings.filter((item) => item.bindingId !== params.bindingId);
     const folderId = await ensureFolderId(params.root, new Set(others.flatMap((item) => (item.folderId ? [item.folderId] : []))));
     const bindings = data.bindings.map((item) => (item.bindingId === params.bindingId ? { ...item, folderId } : item));
-    await fsyncWrite(join(params.syncDir!, "vaults.json"), JSON.stringify({ v: 1, bindings }));
+    await atomicWrite(join(params.syncDir!, "vaults.json"), JSON.stringify({ v: 1, bindings }));
   });
 }
 
@@ -239,14 +225,14 @@ async function clearPendingNow(params: LoopParams, file: string): Promise<void> 
       changed = true;
       return { ...binding, pending: false };
     });
-    if (changed) await fsyncWrite(file, JSON.stringify({ v: 1, bindings }));
+    if (changed) await atomicWrite(file, JSON.stringify({ v: 1, bindings }));
   } catch {
     // no bindings file (unit tests) or unreadable: nothing to clear
   }
 }
 
 export async function saveState(bindingDir: string, state: SyncState): Promise<void> {
-  await fsyncWrite(stateFile(bindingDir), JSON.stringify(state));
+  await atomicWrite(stateFile(bindingDir), JSON.stringify(state));
 }
 
 /** The person could only read until now; kept on disk, so a crash or a failed round can't lose it. */

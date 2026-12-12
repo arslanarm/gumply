@@ -4,7 +4,10 @@
  * short wait (5 tries in about 1.1 s); anything else, and the last failure, is thrown as it came.
  * Only `rename`/`unlink`: an `open` refused on a read-only folder fails at once.
  */
-import { open, rename, unlink } from "./platform-fs.js";
+import { bytesToHex } from "./encoding.js";
+import { randomBytes } from "./platform-crypto.js";
+import { mkdir, open, rename, unlink } from "./platform-fs.js";
+import { dirname, join } from "./platform-path.js";
 
 const LOCK_CODES: ReadonlySet<string> = new Set(["EPERM", "EBUSY", "EACCES"]);
 /** Waits before the 2nd…5th try. */
@@ -77,4 +80,39 @@ export async function syncDirectory(dir: string): Promise<void> {
   } finally {
     await handle.close().catch(() => undefined);
   }
+}
+
+export interface AtomicWriteOptions {
+  /** The new file's permissions (default 0o600: app data is the person's alone). */
+  mode?: number;
+  /** Test seam: runs between the flushed temp file and its rename, as a crash there would. */
+  beforeRename?: (temp: string, file: string) => Promise<void>;
+}
+
+/**
+ * #tyvz9xxz, docs/engineering.md §6: the one way to replace a file. The bytes go to a new temp file
+ * beside it (`.~gumply-<hex>.tmp`, which the vault watcher and the sync scan never pick up) and are
+ * flushed; the temp is renamed over the file (again while Windows holds it, `renameWithRetry`); then
+ * the folder is flushed where the system can (`syncDirectory`). If any step before the rename fails,
+ * the temp is removed and the old file is left exactly as it was.
+ */
+export async function atomicWrite(file: string, data: Uint8Array | string, options: AtomicWriteOptions = {}): Promise<void> {
+  const dir = dirname(file);
+  await mkdir(dir, { recursive: true });
+  const temp = join(dir, `.~gumply-${bytesToHex(randomBytes(8))}.tmp`);
+  try {
+    const handle = await open(temp, "wx", options.mode ?? 0o600);
+    try {
+      await handle.writeFile(data);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await options.beforeRename?.(temp, file);
+    await renameWithRetry(temp, file);
+  } catch (error) {
+    await unlink(temp).catch(() => undefined);
+    throw error;
+  }
+  await syncDirectory(dir);
 }
