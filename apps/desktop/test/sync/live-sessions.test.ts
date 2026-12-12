@@ -1759,8 +1759,10 @@ describe("LiveSessions relay (L-W1)", () => {
     expect(first).toBeGreaterThanOrEqual(0);
     // The first to bring B's edit is that edit alone, not a state that also holds A's text.
     expect(carries(seen[first]!, seeder)).toBe(false);
-    // The whole state came too (the resume), after it.
-    expect(seen.slice(first + 1).some((update) => carries(update, seeder))).toBe(true);
+    // The whole state comes too (the resume), after it. It goes through the send chain (after the
+    // join settles and its frame is sealed), so it may land a while after the resend: wait for it,
+    // not for a moment (#66u35d8h).
+    await expect.poll(() => seen.slice(first + 1).some((update) => carries(update, seeder)), { timeout: 10_000, interval: 25 }).toBe(true);
     a.session.stop(); back.session.stop();
     a.socket.stop(); back.socket.stop();
   }, 15000);
