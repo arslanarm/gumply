@@ -236,13 +236,16 @@ test('U8-6e: a shared vault that is not linked yet offers Try again, not "Sync t
   expect((await callsOf(page)).filter((call) => call.command === 'sync.shared.resume')).toHaveLength(1);
 });
 
-test('#4agaezh5: a shared vault whose folder Windows protects says which folder, and offers another', async ({ page }) => {
+test('#4agaezh5: a shared vault whose folder the system protects says which folder, and offers another', async ({ page }) => {
   await setup(page, { vaultState: { state: 'pending', openingShared: true } });
   await page.goto('/');
   await openVault(page);
   await page.evaluate((vaultId) => (window as any).__shareEmit({ kind: 'vault', vaultId, state: 'error', error: 'folder_not_writable', folder: 'C:\\Users\\Pat\\Documents\\Shared' }), VAULT);
-  await expect(page.getByTestId('sync-opening-not-writable')).toContainText("Windows didn't let Gumply write to C:\\Users\\Pat\\Documents\\Shared");
-  await expect(page.getByTestId('sync-opening-not-writable')).toContainText('Controlled Folder Access or OneDrive');
+  await expect(page.getByTestId('sync-opening-not-writable')).toContainText("The system didn't let Gumply write to C:\\Users\\Pat\\Documents\\Shared");
+  await expect(page.getByTestId('sync-opening-not-writable')).toContainText('such as Controlled Folder Access');
+  await expect(page.getByTestId('sync-opening-not-writable')).toContainText('such as OneDrive');
+  // Shown on macOS and Linux too, so it names no system (#giyx72gk).
+  await expect(page.getByTestId('sync-opening-not-writable')).not.toContainText('Windows');
   await expect(page.getByTestId('sync-opening-retry')).toBeVisible();
   // The picker is cancelled: nothing is downloaded.
   await page.getByTestId('sync-opening-choose-folder').click();
