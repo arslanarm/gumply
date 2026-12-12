@@ -2,6 +2,11 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## Unreleased
+
+**Improved**
+- **The graph settles about 3× faster on big vaults.** Arranging the global graph of a 10,000-page vault took about 20 seconds on a typical laptop; the layout now does the same work in a fraction of the time, with the same picture.
+
 ## 1.1.0-rc.12: live editing in the browser and fixes for sleep, offline and Windows (2026-12-12)
 
 The twelfth test version of Gumply 1.1.
