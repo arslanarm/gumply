@@ -1,0 +1,20 @@
+[package]
+name = "gumply-tauri-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "#kfi4da3e: a throwaway Tauri shell around Gumply's browser build, for measurements only"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde_json = "1"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
+panic = "abort"
