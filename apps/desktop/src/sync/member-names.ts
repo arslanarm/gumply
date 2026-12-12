@@ -38,15 +38,25 @@ export async function accountEmail(syncDir: string, accountId: string): Promise<
   return undefined;
 }
 
-/** Store the member list's names (email, else account id). */
-export async function cacheMemberNames(syncDir: string, vaultId: string, members: readonly MemberView[]): Promise<Map<string, string>> {
+/** The member list's display names (email, else account id), without touching disk. */
+export function namesOf(members: readonly MemberView[]): Map<string, string> {
   const names = new Map<string, string>();
   for (const member of members) {
     const name = (member.email ?? member.accountId).trim();
     if (name) names.set(member.accountId, name);
   }
-  const path = file(syncDir, vaultId);
-  await atomicWrite(path, JSON.stringify({ v: 1, names: Object.fromEntries(names) } satisfies NamesFile));
+  return names;
+}
+
+/** Store names in the vault's cache file. */
+export async function writeMemberNames(syncDir: string, vaultId: string, names: ReadonlyMap<string, string>): Promise<void> {
+  await atomicWrite(file(syncDir, vaultId), JSON.stringify({ v: 1, names: Object.fromEntries(names) } satisfies NamesFile));
+}
+
+/** Store the member list's names (email, else account id). */
+export async function cacheMemberNames(syncDir: string, vaultId: string, members: readonly MemberView[]): Promise<Map<string, string>> {
+  const names = namesOf(members);
+  await writeMemberNames(syncDir, vaultId, names);
   return names;
 }
 
