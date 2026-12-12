@@ -92,6 +92,20 @@ describe("filterSlashItems", () => {
     // A key typed whole wins over a name that starts with it: "/code" → Code, "/todo" → To-do.
     const code = filterSlashItems(SLASH_ITEMS, "code");
     expect(code[bestSlashIndex(code, "code")]!.key).toBe("code");
+    // So does an alias typed whole, before a name that only starts with it.
+    const best = (query: string) => {
+      const found = filterSlashItems(SLASH_ITEMS, query);
+      return found[bestSlashIndex(found, query)]!.key;
+    };
+    expect(best("h2")).toBe("heading-2");
+    expect(best("hr")).toBe("divider");
+    expect(best("ul")).toBe("bullet-list");
+    // "callout" is a key; "note" a key too, though Callout has it as an alias.
+    expect(best("note")).toBe("note");
+    // Several exact aliases: the one whose name starts with the query.
+    expect(best("table")).toBe("table");
+    expect(best("database")).toBe("database");
+    expect(best("checkbox")).toBe("todo");
   });
 
   it("ranks the same way in Russian (#vcbjketm)", async () => {

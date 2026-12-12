@@ -691,16 +691,21 @@ export function groupSlashItems<T extends { group: SlashGroup }>(items: readonly
 }
 
 /**
- * The item to highlight for a query: the one it names exactly ("/whiteboard" → a new board), else
- * the first whose name starts with it ("/page" → "Page preview", #vcbjketm), else the first match.
- * The list itself stays in section order.
+ * The item to highlight for a query (#gdk8rv3n): the one whose key or an alias is the query
+ * ("/whiteboard" → a new board, "/h2" → Heading 2), else the first whose name starts with it
+ * ("/page" → "Page preview", #vcbjketm), else the first match. Among several exact aliases, one
+ * whose name also starts with the query wins ("/board" → Board from template). The list itself
+ * stays in section order.
  */
 export function bestSlashIndex(items: readonly SlashItem[], query: string): number {
   const needle = query.trim().toLowerCase();
   if (!needle) return 0;
-  const exact = items.findIndex((item) => item.key === needle);
-  if (exact !== -1) return exact;
-  const index = items.findIndex((item) => item.title.toLowerCase().startsWith(needle));
+  const exactKey = items.findIndex((item) => item.key === needle);
+  if (exactKey !== -1) return exactKey;
+  const named = (item: SlashItem) => item.title.toLowerCase().startsWith(needle);
+  const exact = items.flatMap((item, index) => (item.keywords.some((keyword) => keyword.toLowerCase() === needle) ? [index] : []));
+  if (exact.length > 0) return exact.find((index) => named(items[index]!)) ?? exact[0]!;
+  const index = items.findIndex(named);
   return index === -1 ? 0 : index;
 }
 
