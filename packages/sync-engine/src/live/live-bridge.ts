@@ -10,6 +10,7 @@
 import { startLiveSession, type LiveJoinCompare, type LiveKey, type LivePage, type LivePeer, type LiveSession } from "./live-sessions.js";
 import type { DeviceSocket } from "./device-socket.js";
 import type { LiveOutbox } from "./live-outbox.js";
+import { base64ToBytes, bytesToBase64 } from "../encoding.js";
 
 /** Every event carries `path` too: the renderer subscribes by path **before** it calls `open`. */
 export type LiveBridgeEvent = {
@@ -112,8 +113,8 @@ export interface LiveBridge {
 
 const RELEASE_FLUSH_MS = 5_000;
 
-const encode = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64");
-const decode = (value: string): Uint8Array => new Uint8Array(Buffer.from(value, "base64"));
+const encode = bytesToBase64;
+const decode = base64ToBytes;
 
 class BridgePage implements LivePage {
   private readonly listeners = new Set<(update: Uint8Array) => void>();
@@ -221,11 +222,14 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
       await entry.session.finish();
     } catch (error) {
       // The session is still live; keep the page excluded and retry on the next idle/close.
-      deps.onPageOpen?.(path);
+      if (sessions.get(path) === entry) deps.onPageOpen?.(path);
       throw error;
     }
-    sessions.delete(path);
-    deps.emit({ kind: "live", path, sessionId: entry.session.sessionId() ?? "", event: "closed" });
+    // Opened again meanwhile: the page is the new session's, and the room goes on in it.
+    if (sessions.get(path) === entry) {
+      sessions.delete(path);
+      deps.emit({ kind: "live", path, sessionId: entry.session.sessionId() ?? "", event: "closed" });
+    }
     concluded(entry);
   };
 
@@ -304,7 +308,9 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
           // The server may refuse the end (another device committed last): the room goes on then.
           if (entry?.session === session) await left(entry);
           // §3.2.3: the end commit must include the live page, so release the exclusion first.
-          deps.onPageClose?.(path);
+          // Unless the page was opened again meanwhile: the new session holds it (and whatever
+          // took this session out of the map released the page then).
+          if (entry?.session === session) deps.onPageClose?.(path);
         },
         ...(deps.commit ? { commit: deps.commit } : {}),
         ...(deps.onBeforeBind ? { onBeforeBind: (serverState: Uint8Array) => deps.onBeforeBind!({ path, fileId, serverState }) } : {}),
@@ -354,13 +360,13 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         // If the end commit fails, fall back to a plain close so the page is not left excluded.
         void ending(path).catch(() => {
           deps.log?.("live_close_end_failed");
-          const failed = sessions.get(path);
-          if (!failed) return;
-          failed.session.stop();
+          // Opened again meanwhile: the new session is not this one to close.
+          if (sessions.get(path) !== entry) return;
+          entry.session.stop();
           sessions.delete(path);
-          deps.emit({ kind: "live", path, sessionId: failed.session.sessionId() ?? "", event: "closed" });
-          release(failed);
-          concluded(failed);
+          deps.emit({ kind: "live", path, sessionId: entry.session.sessionId() ?? "", event: "closed" });
+          release(entry);
+          concluded(entry);
         });
         return;
       }

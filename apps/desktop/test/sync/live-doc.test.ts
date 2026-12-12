@@ -2,7 +2,7 @@ import { mkdtemp, readdir, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { LiveDocStore, LIVE_DOC_MAX_AGE_MS } from "../../src/sync/live-doc.js";
+import { LiveDocStore, LIVE_DOC_MAX_AGE_MS } from "@gumply/sync-engine/live/live-doc";
 
 let dir: string;
 beforeAll(async () => { dir = await mkdtemp(join(tmpdir(), "gumply-livedoc-")); });

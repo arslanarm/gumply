@@ -6,6 +6,7 @@
 import { onWorkerSyncState, workerCommand, workerTransportEnabled } from "../api/worker-transport.js";
 import { activeVaultId, listVaults } from "./vaults.js";
 import { isSharedComputer } from "./browser-auth-session.js";
+import { liveEditingOn } from "./live-editing-setting.js";
 
 const ROOT = "/vault";
 
@@ -30,6 +31,10 @@ export function installBrowserSyncBridge(): void {
     async command(name: string, args?: unknown) {
       if (UNSUPPORTED.has(name)) {
         return { ok: false, error: "unsupported_command" };
+      }
+      // #rhvuk939: turned off in this browser: the page stays a normal page.
+      if (name === "sync.live.open" && !liveEditingOn()) {
+        return { ok: false, error: "not_live" };
       }
       try {
         const result = await workerCommand(name, rewriteRoot(name, args));

@@ -7,8 +7,8 @@
  * A file that is already the manifest version (its index row's scan hash equals the base) is
  * clean: nothing is written. An unknown row is treated as differing (never lose bytes).
  */
-import { dirname, join } from "node:path";
-import { conflictCopyName } from "@gumply/sync-engine";
+import { dirname, join } from "../platform-path.js";
+import { conflictCopyName } from "../conflict-copy.js";
 
 export interface BindIndexRow {
   fileId: string;

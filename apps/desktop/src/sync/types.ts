@@ -67,6 +67,6 @@ export interface SyncLinkState {
   failure?: string;
 }
 
-import type { LiveBridgeEvent } from "./live-bridge.js";
+import type { LiveBridgeEvent } from "@gumply/sync-engine/live/live-bridge";
 
 export type SyncEvent = SyncState | SyncVaultState | SyncLinkState | LiveBridgeEvent;

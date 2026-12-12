@@ -4,8 +4,12 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 ## Unreleased
 
+**New**
+- **Live editing in the browser.** A synced page open in the browser app is live too: you and your other devices, desktop or browser, type in it at once and see each other's cursor. The browser is one more device of your account, and the vault keys stay in the browser's engine, as before. A page is live in one tab at a time; in another tab it opens as a normal page. To turn it off in a browser, clear "Live editing in this browser" in Settings > Account.
+
 **Fixed**
 - **Sync: an edit made by another app just before a file arrives from sync starts a round at once.** It used to wait for the next change or the 5-minute check.
+- **Live editing: a page you leave and open again right away stays live.** If it was opened again while it was still saving your last edits for the other devices, finishing that save ended the page's new live session too. Your typing then reached no one, until you opened the page once more.
 
 ## 1.1.0-rc.11: a grouped "/" menu, better lists and recovery words (2026-12-12)
 

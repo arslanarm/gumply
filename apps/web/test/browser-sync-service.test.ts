@@ -674,3 +674,152 @@ describe("B10 browser sync service", () => {
     expect(order).toEqual(["page:start", "page:end", "worker:start", "worker:end"]);
   });
 });
+
+describe("live editing in the browser sync service (#rhvuk939)", () => {
+  const liveStore = {
+    readWithOwnHash: async () => null,
+    versionOfBytes: async () => null,
+    contentHash: () => "h",
+    saveLiveVersion: async () => false,
+    syncWrite: async () => undefined,
+    syncWriteConflictCopy: async () => undefined,
+  };
+  type Internals = { binding: Binding | null; remote: Remote | null; runRound: () => Promise<void>; roundNow: () => Promise<void>; activateBinding: () => Promise<void> };
+
+  it("has no live editing with the kill switch off: the page stays a normal page", async () => {
+    const parts = await fixture();
+    const on = service(parts, { trigger: undefined, liveStore, liveEnabled: () => true, currentBinding: async () => parts.binding, runRound: rounds().runRound });
+    const off = service(parts, { trigger: undefined, liveStore, liveEnabled: () => false, currentBinding: async () => parts.binding, runRound: rounds().runRound });
+    for (const sync of [on, off]) {
+      (sync as unknown as Internals).binding = parts.binding;
+      (sync as unknown as Internals).remote = parts.remote;
+      await (sync as unknown as Internals).activateBinding();
+    }
+    await expect(on.command("sync.live.close", { path: "Page.md" })).resolves.toEqual({ ok: true });
+    await expect(off.command("sync.live.close", { path: "Page.md" })).rejects.toMatchObject({ code: "not_live" });
+    await expect(off.command("sync.live.open", { path: "Page.md" })).rejects.toMatchObject({ code: "not_live" });
+  });
+
+  /** A service with live editing on, bound to `binding`, and its live part's dependencies. */
+  async function liveService(parts: Awaited<ReturnType<typeof fixture>>, binding: Binding) {
+    const sync = service(parts, { trigger: undefined, liveStore, liveEnabled: () => true, currentBinding: async () => binding, runRound: rounds().runRound });
+    (sync as unknown as Internals).binding = binding;
+    (sync as unknown as Internals).remote = parts.remote;
+    await (sync as unknown as Internals).activateBinding();
+    const live = (sync as unknown as { live: { deps: { readOnly: () => boolean }; close: () => Promise<void> } | null }).live;
+    if (!live) throw new Error("no live part");
+    return { sync, live };
+  }
+
+  it("lets only an owner or an editor seed: a reader or an unknown role joins read-only", async () => {
+    const parts = await fixture();
+    const readOnly = async (role: Binding["role"] | undefined) => {
+      const binding = { ...parts.binding, ...(role ? { role } : {}) } as Binding;
+      if (!role) delete (binding as { role?: unknown }).role;
+      return (await liveService(parts, binding)).live.deps.readOnly();
+    };
+    expect(await readOnly("owner")).toBe(false);
+    expect(await readOnly("edit")).toBe(false);
+    expect(await readOnly("read")).toBe(true);
+    expect(await readOnly(undefined)).toBe(true);
+    expect(await readOnly("view" as Binding["role"])).toBe(true);
+  });
+
+  it("closes live editing when sync stops: no session or page lock is left behind", async () => {
+    const parts = await fixture();
+    // Turning sync off and switching vaults both stop the service.
+    const { sync, live } = await liveService(parts, parts.binding);
+    const close = vi.spyOn(live, "close");
+    sync.stop();
+    expect(close).toHaveBeenCalled();
+    await expect(sync.command("sync.live.close", { path: "Page.md" })).rejects.toMatchObject({ code: "not_live" });
+  });
+
+  it("keeps live sessions when the account dialog says auth changed but nothing did", async () => {
+    const parts = await fixture();
+    let binding: Binding = parts.binding;
+    const sync = service(parts, { trigger: undefined, liveStore, liveEnabled: () => true, currentBinding: async () => binding, runRound: rounds().runRound });
+    created.push(sync);
+    await sync.start();
+    const liveOf = () => (sync as unknown as { live: { close: () => Promise<void> } | null }).live;
+    const first = liveOf();
+    if (!first) throw new Error("no live part");
+    const close = vi.spyOn(first, "close");
+    // The dialog sends it each time it opens while the account is ready.
+    await sync.command("sync.authChanged", null);
+    expect(close).not.toHaveBeenCalled();
+    expect(liveOf()).toBe(first);
+
+    // Another vault bound: a real change restarts, live included.
+    binding = { ...parts.binding, bindingId: "binding-2" };
+    await sync.command("sync.authChanged", null);
+    expect(close).toHaveBeenCalled();
+    const second = liveOf();
+    expect(second).not.toBe(first);
+
+    // Another device of the account (signed in again): restarts too.
+    const closeSecond = vi.spyOn(second!, "close");
+    await parts.auth.updateMaterial((latest) => ({ ...latest, deviceId: "device-2" }));
+    await sync.command("sync.authChanged", null);
+    expect(closeSecond).toHaveBeenCalled();
+  });
+
+  it("has no live editing without the Worker's store", async () => {
+    const parts = await fixture();
+    const sync = service(parts, { trigger: undefined, liveEnabled: () => true, currentBinding: async () => parts.binding, runRound: rounds().runRound });
+    (sync as unknown as Internals).binding = parts.binding;
+    (sync as unknown as Internals).remote = parts.remote;
+    await (sync as unknown as Internals).activateBinding();
+    await expect(sync.command("sync.live.close", { path: "Page.md" })).rejects.toMatchObject({ code: "not_live" });
+  });
+
+  it("has a round leave alone a page live in another tab", async () => {
+    const parts = await fixture();
+    let excluded: string[] = [];
+    const sync = service(parts, {
+      trigger: undefined,
+      liveStore,
+      liveEnabled: () => true,
+      currentBinding: async () => parts.binding,
+      locks: {
+        request: (name, options, run) => locks.manager.request(name, options, run),
+        query: async () => ({ held: [{ name: "gumply:live:A:Notes/Plan.md" }, { name: "gumply:live:B:Other.md" }, { name: "gumply:sync:binding-1" }] }),
+      },
+      runRound: async (params) => {
+        excluded = [...(params.excludePaths?.() ?? [])];
+        return OUTCOME;
+      },
+    });
+    (sync as unknown as Internals).binding = parts.binding;
+    (sync as unknown as Internals).remote = parts.remote;
+    await (sync as unknown as Internals).activateBinding();
+    await (sync as unknown as Internals).runRound();
+    expect(excluded).toEqual(["Notes/Plan.md"]);
+  });
+
+  it("waits for another tab's round before the round a join needs, instead of skipping it", async () => {
+    const parts = await fixture();
+    const counter = rounds();
+    const sync = service(parts, { currentBinding: async () => parts.binding, runRound: counter.runRound });
+    (sync as unknown as Internals).binding = parts.binding;
+    (sync as unknown as Internals).remote = parts.remote;
+    let release!: () => void;
+    let holding!: () => void;
+    const held = new Promise<void>((resolve) => (holding = resolve));
+    const other = locks.manager.request("gumply:sync:binding-1", {}, () => {
+      holding();
+      return new Promise<void>((resolve) => (release = resolve));
+    });
+    await held;
+    let done = false;
+    const join = (sync as unknown as Internals).roundNow().then(() => { done = true; });
+    for (let index = 0; index < 10; index += 1) await Promise.resolve();
+    expect(done).toBe(false);
+    expect(counter.count).toBe(0);
+    release();
+    await other;
+    await join;
+    expect(counter.count).toBe(1);
+  });
+});
+

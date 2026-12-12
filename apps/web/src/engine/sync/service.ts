@@ -30,6 +30,8 @@ import type { CommitPlaintext } from "@gumply/sync-engine/types";
 import { vaultKeysFor, type BrowserKeyMaterial } from "../../lib/browser-keys.js";
 import { WorkerAuth, type WorkerAuthConfig } from "./worker-auth.js";
 import { SyncSocketTrigger } from "./trigger.js";
+import { BrowserLive, liveEditingBuilt, type LiveLocks } from "./live.js";
+import type { LiveVaultStore } from "@gumply/sync-engine/live/vault-live";
 
 export const ROOT = "/vault";
 export const SYNC_DIR = "/vault/.gumply/sync";
@@ -105,6 +107,12 @@ export interface BrowserSyncDeps {
   firstDevice?: typeof startFirstDevice;
   /** Test seam for the socket trigger's connection state. */
   trigger?: { connected: boolean; start(): void; stop(): void };
+  /** #rhvuk939: the store live editing reads and writes (the Worker's `VaultStore`); none, no live editing. */
+  liveStore?: LiveVaultStore;
+  /** Web Locks (tabs); defaults to `navigator.locks`. */
+  locks?: LiveLocks | null;
+  /** The kill switch; defaults to the build flag. */
+  liveEnabled?: () => boolean;
 }
 
 export class BrowserSyncService {
@@ -124,6 +132,15 @@ export class BrowserSyncService {
   private heldAnswers: Array<{ upload: boolean; files: string[] }> = [];
   private lastState: BrowserSyncState["state"] | undefined;
   private socketTrigger: { connected: boolean; start(): void; stop(): void } | null = null;
+  private live: BrowserLive | null = null;
+  /** Who `start()` last bound and connected as, while that still runs. */
+  private startedAs: string | null = null;
+  /** The pages rounds leave alone, other tabs' included, as of the round's start. */
+  private excluded: ReadonlySet<string> = new Set();
+  /** The vault's role as the server last said. */
+  private role: Binding["role"] | undefined;
+  /** The round in progress, to wait for. */
+  private current: Promise<void> | null = null;
 
   constructor(
     private readonly deps: BrowserSyncDeps,
@@ -133,6 +150,7 @@ export class BrowserSyncService {
   }
 
   async start(): Promise<void> {
+    this.startedAs = null;
     this.socketTrigger?.stop();
     this.socketTrigger = null;
     this.closed = false;
@@ -174,7 +192,10 @@ export class BrowserSyncService {
         }
       }
       this.binding = await this.currentBinding();
-      if (this.binding) await this.activateBinding();
+      if (this.binding) {
+        await this.activateBinding();
+        this.startedAs = startedKey(material);
+      }
     } catch (error) {
       this.publishAccount(
         phase === "ready"
@@ -184,8 +205,22 @@ export class BrowserSyncService {
     }
   }
 
+  /** Still bound and connected as the same device of the same account to the same vault. */
+  private async unchangedSinceStart(): Promise<boolean> {
+    const startedAs = this.startedAs;
+    const binding = this.binding;
+    // stop() and start() clear `startedAs`, so it is only set while bound and connected.
+    if (!startedAs || !binding) return false;
+    const material = await this.auth.material();
+    if (!material?.accountPrivateKey || !material.setupConfirmed || startedKey(material) !== startedAs) return false;
+    return (await this.currentBinding())?.bindingId === binding.bindingId;
+  }
+
   stop(): void {
+    this.startedAs = null;
     this.closed = true;
+    void this.live?.close();
+    this.live = null;
     this.socketTrigger?.stop();
     this.socketTrigger = null;
     if (this.timer) clearInterval(this.timer);
@@ -232,6 +267,54 @@ export class BrowserSyncService {
     this.timer ??= setInterval(() => {
       if (this.visible && !this.socketTrigger?.connected) void this.runRound();
     }, 30_000);
+    await this.startLive().catch(() => undefined);
+  }
+
+  private liveEnabled(): boolean {
+    return this.deps.liveEnabled ? this.deps.liveEnabled() : liveEditingBuilt();
+  }
+
+  private locks(): LiveLocks | null {
+    if (this.deps.locks !== undefined) return this.deps.locks;
+    const locks = typeof navigator === "undefined" ? undefined : (navigator as unknown as { locks?: LiveLocks }).locks;
+    return locks ?? null;
+  }
+
+  /** #rhvuk939: the live bridge for the bound vault, on the trigger's socket. */
+  private async startLive(): Promise<void> {
+    await this.live?.close();
+    this.live = null;
+    const socket = this.socketTrigger;
+    const binding = this.binding;
+    if (!this.liveEnabled() || !this.deps.liveStore || !binding || !(socket instanceof SyncSocketTrigger)) return;
+    const material = await this.auth.material();
+    if (!material?.accountPrivateKey) return;
+    const params = await this.params(binding);
+    if (this.closed || this.binding !== binding || this.socketTrigger !== socket) return;
+    this.live = new BrowserLive({
+      socket,
+      identity: { account: material.accountId, device: material.deviceId, deviceName: material.deviceName },
+      vaultId: binding.vaultId,
+      bindingDir: `${SYNC_DIR}/${binding.bindingId}`,
+      root: ROOT,
+      liveDir: `${SYNC_DIR}/live/${binding.vaultId}`,
+      vaultKeys: params.keysByEpoch,
+      epoch: params.epoch,
+      readOnly: () => {
+        const role = this.role ?? this.binding?.role;
+        return role !== "owner" && role !== "edit";
+      },
+      store: this.deps.liveStore,
+      runRound: () => this.roundNow(),
+      post: (message) => this.deps.post(message),
+      locks: this.locks(),
+    });
+  }
+
+  /** A round that starts now and is waited for, also when another tab holds the sync lock. */
+  private async roundNow(): Promise<void> {
+    while (this.current) await this.current.catch(() => undefined);
+    await this.runRound(true);
   }
 
   private createSocketTrigger(): SyncSocketTrigger {
@@ -355,6 +438,9 @@ export class BrowserSyncService {
     // Records a reader who became an editor, so it must not fail quietly (#v6nns3e8).
     if (info?.role) await setBindingRole(SYNC_DIR, binding.bindingId, info.role);
     const role = info?.role ?? binding.role;
+    this.role = role;
+    const live = this.live;
+    const excluded = this.excluded;
     return {
       ...(role ? { role } : {}),
       root: ROOT,
@@ -368,16 +454,22 @@ export class BrowserSyncService {
       author: await this.author(material),
       ...(this.deps.now ? { now: this.deps.now } : {}),
       shouldStop: () => this.closed,
+      // Live pages (here or in another tab) belong to their session until it lets them go.
+      excludePaths: () => new Set([...excluded, ...(live?.heldPaths() ?? [])]),
       onProgress: (done, total) => this.publishVault({ state: "syncing", progress: { done, total } }),
     };
   }
 
   /** Cross-tab writer lock. Returns `false` when another tab holds it. */
-  private async withBindingLock(run: () => Promise<void>): Promise<boolean> {
+  private async withBindingLock(run: () => Promise<void>, wait = false): Promise<boolean> {
     const bindingId = this.binding?.bindingId;
     const locks = typeof navigator === "undefined" ? undefined : (navigator as unknown as { locks?: LockManager }).locks;
     if (!bindingId || !locks?.request) {
       await run();
+      return true;
+    }
+    if (wait) {
+      await locks.request(`gumply:sync:${bindingId}`, async () => run());
       return true;
     }
     return (await locks.request(`gumply:sync:${bindingId}`, { ifAvailable: true }, async (lock) => {
@@ -396,7 +488,12 @@ export class BrowserSyncService {
     }, 1_000);
   }
 
-  private async runRound(): Promise<void> {
+  private async runRound(wait = false): Promise<void> {
+    if (this.running && wait) {
+      // Only a round that starts after the call counts for the caller.
+      while (this.current) await this.current.catch(() => undefined);
+      return this.runRound(true);
+    }
     if (this.running) {
       // A local edit during a round must not wait for the next poll.
       this.rerun = true;
@@ -404,7 +501,10 @@ export class BrowserSyncService {
     }
     if (this.closed || !this.binding) return;
     this.running = true;
+    let done: () => void = () => undefined;
+    this.current = new Promise<void>((resolve) => { done = resolve; });
     try {
+      this.excluded = (await this.live?.excludedPaths().catch(() => null)) ?? new Set();
       const ran = await this.withBindingLock(async () => {
         if (this.closed || !this.binding) return;
         // Another tab may have turned this vault off (or off and on again,
@@ -435,10 +535,12 @@ export class BrowserSyncService {
         } catch (error) {
           this.publishVault({ state: "error", error: messageCode(error) ?? "internal", vaultName: await readLocalVaultName(ROOT) });
         }
-      });
+      }, wait);
       if (!ran) this.scheduleRetry();
     } finally {
       this.running = false;
+      this.current = null;
+      done();
       if (this.rerun) {
         this.rerun = false;
         void this.runRound();
@@ -632,7 +734,17 @@ export class BrowserSyncService {
     return { ok: true };
   }
 
+  /** The page answered a live `live-ask` (its autosave flushed, or the editor mapped). */
+  liveAnswer(id: number, result: unknown): void {
+    this.live?.answer(id, result);
+  }
+
   async command(name: string, args: unknown): Promise<unknown> {
+    if (name.startsWith("sync.live.")) {
+      // Off (kill switch), not synced, or not started yet: the page stays a normal page.
+      if (!this.live) throw Object.assign(new Error("not_live"), { code: "not_live" });
+      return this.live.command(name, args);
+    }
     switch (name) {
       case "sync.state":
         return this.state();
@@ -642,6 +754,8 @@ export class BrowserSyncService {
         await this.runRound();
         return this.accountState();
       case "sync.authChanged": {
+        // A restart would drop the socket and with it every live session (#rhvuk939).
+        if (await this.unchangedSinceStart()) return this.accountState();
         // B8 sign-in/setup can happen after this Worker booted.
         if (this.timer) clearInterval(this.timer);
         this.timer = null;
@@ -697,3 +811,7 @@ function messageCode(error: unknown): string | null {
 }
 
 export type BrowserSyncArgs = Record<string, unknown>;
+
+function startedKey(material: { accountId: string; deviceId: string }): string {
+  return `${material.accountId}/${material.deviceId}`;
+}

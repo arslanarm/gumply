@@ -24,6 +24,7 @@ import { decodeLiveMessage, encodeLiveMessage, LIVE_AWARENESS, LIVE_AWARENESS_OU
 import type { DeviceSocket } from "./device-socket.js";
 import { pruneByCounter, type LiveOutbox } from "./live-outbox.js";
 import { pruneByStateVector, serverStateUpdate } from "./live-outbox-prune.js";
+import { base64ToBytes } from "../encoding.js";
 
 export interface LivePage {
   /**
@@ -157,8 +158,9 @@ interface JoinedHeader {
   snapshot: string | null;
 }
 
+/** Server-sent base64; the url-safe alphabet too, as `Buffer` decoded it on the desktop. */
 function b64(value: string): Uint8Array {
-  return new Uint8Array(Buffer.from(value, "base64"));
+  return base64ToBytes(value.replace(/-/g, "+").replace(/_/g, "/"));
 }
 
 export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
@@ -635,6 +637,8 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       clearIdle();
       clearDocTimer();
       await deps.flush?.();
+      // Stopped while saving (the page was opened again): no end commit, the room goes on.
+      if (stopped) return;
       const seq = (await deps.commit?.())?.seq ?? 0;
       this.end(seq);
     },

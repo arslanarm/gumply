@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeLiveMessage, encodeLiveMessage, LIVE_JOIN, LIVE_UPDATE_OUT } from "../../src/sync/live-wire.js";
+import { decodeLiveMessage, encodeLiveMessage, LIVE_JOIN, LIVE_UPDATE_OUT } from "@gumply/sync-engine/live/live-wire";
 
 describe("live wire format (§15.3.1)", () => {
   it("round-trips a control message with no body", () => {

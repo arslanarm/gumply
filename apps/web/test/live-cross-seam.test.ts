@@ -12,10 +12,10 @@ import { prosemirrorToYDoc } from "y-prosemirror";
 import { deriveFrameKey, encodeLivePayload, encryptLiveFrame, generateVaultKeyBytes } from "@gumply/sync-crypto";
 import { makeEditor, setupDom } from "./support/editor.js";
 import { createLiveExtension } from "../src/editor/live/live-extension.js";
-import { createLiveBridge, type LiveBridgeEvent } from "../../desktop/src/sync/live-bridge.js";
+import { createLiveBridge, type LiveBridgeEvent } from "@gumply/sync-engine/live/live-bridge";
 import type { DeviceSocket } from "../../desktop/src/sync/device-socket.js";
-import { createLiveOutbox } from "../../desktop/src/sync/live-outbox.js";
-import { decodeLiveMessage, encodeLiveMessage, LIVE_JOIN, LIVE_JOINED } from "../../desktop/src/sync/live-wire.js";
+import { createLiveOutbox } from "@gumply/sync-engine/live/live-outbox";
+import { decodeLiveMessage, encodeLiveMessage, LIVE_JOIN, LIVE_JOINED } from "@gumply/sync-engine/live/live-wire";
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 

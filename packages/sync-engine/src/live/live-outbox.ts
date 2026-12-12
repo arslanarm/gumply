@@ -14,9 +14,10 @@
  * Rotation (R1) is not handled here yet: the frame is stored under the epoch it
  * was sent in, and `frameForSend`-style re-encryption belongs to R1.
  */
-import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { randomBytes } from "../platform-crypto.js";
+import { mkdir, readFile, rename, unlink, writeFile } from "../platform-fs.js";
+import { dirname } from "../platform-path.js";
+import { base64ToBytes, bytesToBase64 } from "../encoding.js";
 import {
   LIVE_KIND_Y_UPDATE,
   decodeLivePayload,
@@ -136,7 +137,7 @@ export function createLiveOutbox(deps: LiveOutboxDeps): LiveOutbox {
     let undecryptable = 0;
     for (const stored of file.entries) {
       try {
-        const frame = new Uint8Array(Buffer.from(stored.frame, "base64"));
+        const frame = base64ToBytes(stored.frame);
         const { epoch, counter } = liveFrameHeader(frame);
         const key = await deps.keyForEpoch(epoch);
         if (!key) {
@@ -170,7 +171,7 @@ export function createLiveOutbox(deps: LiveOutboxDeps): LiveOutbox {
       const { epoch, counter } = liveFrameHeader(frame);
       const id = newId();
       const file = await readStored(path);
-      file.entries.push({ id, sessionId, frame: Buffer.from(frame).toString("base64") });
+      file.entries.push({ id, sessionId, frame: bytesToBase64(frame) });
       await writeAtomic(file);
       return { id, sessionId, counter, epoch };
     },

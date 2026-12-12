@@ -36,6 +36,7 @@
     "@gumply/core": "*",
     "@gumply/sync-crypto": "*",
     "@noble/hashes": "^1.8.0",
-    "fflate": "^0.8.3"
+    "fflate": "^0.8.3",
+    "yjs": "^13.6.33"
   }
 }

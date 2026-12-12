@@ -6,9 +6,9 @@ import * as Y from "yjs";
 import { deriveFrameKey, encodeLivePayload, encryptLiveFrame, generateVaultKeyBytes, LIVE_KIND_Y_UPDATE } from "@gumply/sync-crypto";
 import { startTestSyncServer, type TestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
 import { startDeviceSocket, type DeviceSocket } from "../../src/sync/device-socket.js";
-import { createLiveOutbox } from "../../src/sync/live-outbox.js";
-import { startLiveSession, type LiveJoinCompare, type LivePage, type LiveSession } from "../../src/sync/live-sessions.js";
-import { decodeLiveMessage, encodeLiveMessage, LIVE_JOIN, LIVE_JOINED, LIVE_UPDATE, LIVE_UPDATE_OUT } from "../../src/sync/live-wire.js";
+import { createLiveOutbox } from "@gumply/sync-engine/live/live-outbox";
+import { startLiveSession, type LiveJoinCompare, type LivePage, type LiveSession } from "@gumply/sync-engine/live/live-sessions";
+import { decodeLiveMessage, encodeLiveMessage, LIVE_JOIN, LIVE_JOINED, LIVE_UPDATE, LIVE_UPDATE_OUT } from "@gumply/sync-engine/live/live-wire";
 
 const accountId = "00000000-0000-4000-8000-000000000001";
 const token = "token";

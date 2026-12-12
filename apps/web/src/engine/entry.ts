@@ -58,7 +58,14 @@ interface CommandMessage {
   args?: unknown;
 }
 
-type Incoming = InitMessage | RequestMessage | CommandMessage;
+/** #rhvuk939: the page's answer to a live `live-ask`. */
+interface LiveAnswerMessage {
+  type: "live-answer";
+  id: number;
+  result?: unknown;
+}
+
+type Incoming = InitMessage | RequestMessage | CommandMessage | LiveAnswerMessage;
 
 let engine: EngineHandle | null = null;
 let ready: Promise<EngineHandle> | null = null;
@@ -111,9 +118,13 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
     ready ??= boot(message);
     const handle = await ready;
     if (message.sync && !syncService) {
-      syncService = new BrowserSyncService({ store: handle.store, post }, message.sync);
+      syncService = new BrowserSyncService({ store: handle.store, liveStore: handle.store, post }, message.sync);
       void syncService.start();
     }
+    return;
+  }
+  if (message.type === "live-answer") {
+    syncService?.liveAnswer(message.id, message.result);
     return;
   }
   if (message.type === "command") {

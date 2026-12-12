@@ -69,7 +69,30 @@ interface SyncOpenDoneMessage {
   vaultId: string;
 }
 
-type WorkerReply = ReadyMessage | ResponseMessage | CommandResultMessage | SyncStateMessage | SyncOpenDoneMessage | { type: "warmed" };
+/** #rhvuk939: the Worker's live session asks the editor (as the desktop's main process does). */
+export interface LiveAskMessage {
+  type: "live-ask";
+  id: number;
+  kind: "flush" | "map";
+  request?: { mode?: string };
+}
+
+type WorkerReply = ReadyMessage | ResponseMessage | CommandResultMessage | SyncStateMessage | SyncOpenDoneMessage | LiveAskMessage | { type: "warmed" };
+
+type LiveWindow = {
+  __gumplyFlush?: () => unknown;
+  __gumplyLiveMap?: (request: unknown) => Promise<unknown>;
+};
+
+/** What the editor says; with no editor to ask, a join compared nothing ("gone"). */
+export async function answerLiveAsk(message: LiveAskMessage, target: LiveWindow | undefined): Promise<unknown> {
+  if (message.kind === "flush") {
+    await target?.__gumplyFlush?.();
+    return undefined;
+  }
+  if (!target?.__gumplyLiveMap) return message.request?.mode === "join" ? { mapped: false, gone: true } : { mapped: false };
+  return target.__gumplyLiveMap(message.request);
+}
 
 interface Pending {
   resolve: (response: Response) => void;
@@ -132,6 +155,15 @@ export class WorkerTransport {
     }
     if (message.type === "sync-state") {
       for (const listener of this.syncListeners) listener(message.state);
+      return;
+    }
+    if (message.type === "live-ask") {
+      const worker = this.worker;
+      const target = typeof window === "undefined" ? undefined : (window as unknown as LiveWindow);
+      // Always answer: the session waits for it. A failed map is "not mapped", as on the desktop.
+      void answerLiveAsk(message, target)
+        .catch(() => (message.kind === "map" ? { mapped: false } : undefined))
+        .then((result) => worker?.postMessage({ type: "live-answer", id: message.id, result }));
       return;
     }
     if (message.type === "sync-open-done") {

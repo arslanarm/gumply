@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BaseCache } from "@gumply/sync-engine/local-index";
-import { manifestBaseFor } from "../../src/sync/live-map-base.js";
+import { manifestBaseFor } from "@gumply/sync-engine/live/live-map-base";
 
 let dir: string;
 beforeAll(async () => { dir = await mkdtemp(join(tmpdir(), "gumply-livemap-base-")); });

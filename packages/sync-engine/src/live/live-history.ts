@@ -4,7 +4,7 @@
  * (`LiveSessions.peers()`), formatted like every other synced version (A1's `formatDevice`:
  * another person's device reads "<device> (<person>)").
  */
-import { formatDevice } from "@gumply/sync-engine/device-label";
+import { formatDevice } from "../device-label.js";
 import type { LivePeer } from "./live-sessions.js";
 
 export interface RecordLiveSessionInput {

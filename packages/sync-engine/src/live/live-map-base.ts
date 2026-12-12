@@ -4,7 +4,7 @@
  * joiner's edit disappears (L-E3b Must 1). `localFileBytes` is accepted only so callers/tests
  * make the hazard explicit; it is deliberately ignored.
  */
-import { BaseCache } from "@gumply/sync-engine/local-index";
+import { BaseCache } from "../local-index.js";
 
 export interface LiveMapBaseRow {
   fileId?: string;
