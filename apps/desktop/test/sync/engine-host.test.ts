@@ -689,9 +689,13 @@ describe("A1: names reach the round from start and from a cache re-read", () => 
       const calls = { list: 0 };
       const engine = hostFor(syncDir, seen, calls);
       await engine.run(one);
-      await vi.waitFor(() => expect(calls.list).toBe(1));
-      await engine.run(one);
-      expect(seen.person?.("account-b")).toBe("b@example.test");
+      // The refresh runs in the background: the list is fetched, the cache is
+      // written (atomically, with flushes) and only then the names are applied.
+      // Wait for a round that sees the name, not just for the fetch.
+      await vi.waitFor(async () => {
+        await engine.run(one);
+        expect(seen.person?.("account-b")).toBe("b@example.test");
+      });
       expect(calls.list).toBe(1);
     } finally {
       await rm(syncDir, { recursive: true, force: true });
