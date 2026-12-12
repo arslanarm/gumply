@@ -54,6 +54,7 @@ import { Highlight } from "../../src/editor/highlight.js";
 import { Spoiler } from "../../src/editor/spoiler.js";
 import { ColorMarks } from "../../src/editor/color.js";
 import { WikiLink } from "../../src/editor/wikilink/node.js";
+import { ListTabKeys } from "../../src/editor/list-keys.js";
 import { MarkdownTaskListFix, TaskListTight } from "../../src/editor/markdown-task-list-fix.js";
 import { MarkdownBlockSource, registerBlockSources } from "../../src/editor/raw-markdown/block-source.js";
 import { carrySourcesOnLoad, MarkdownSourceCarry } from "../../src/editor/raw-markdown/source-carry.js";
@@ -165,6 +166,7 @@ export function editorExtensions() {
     }),
     WikiLink,
     MarkdownTaskListFix,
+    ListTabKeys,
     TaskListTight,
   ];
 }

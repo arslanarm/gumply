@@ -33,6 +33,8 @@
  */
 import { Extension } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
+import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
+import { Mapping } from "@tiptap/pm/transform";
 
 export const NUMBER_ATTR = "data-md-number";
 export const CHECK_ATTR = "data-md-check";
@@ -113,8 +115,78 @@ export function listSourceRule(state: any): void {
 }
 
 /** Item attributes, and the loose-join mark on bullet/task lists. */
+/** Every item's written number, or null when one has none. */
+function writtenNumbers(list: PMNode): number[] | null {
+  const numbers: number[] = [];
+  let all = true;
+  list.forEach((item) => {
+    const value = item.attrs.markdownNumber;
+    if (typeof value === "string" && /^\s*\d+$/.test(value)) numbers.push(Number(value.trim()));
+    else all = false;
+  });
+  return all && numbers.length > 0 ? numbers : null;
+}
+
+/**
+ * `1. 2. 3.`, `1. 1. 1.`, or an item dropped in with its neighbour's number (`1. 2. 2. 3.`,
+ * #2kafk39m): each number the one before or one more. CommonMark shows all of these in order.
+ */
+function inSequence(numbers: number[]): boolean {
+  return numbers.every((value, index) => index === 0 || value - numbers[index - 1]! === 0 || value - numbers[index - 1]! === 1);
+}
+
+/**
+ * #h5s68fvz: an ordered list that was numbered in sequence stays in sequence after an edit.
+ *
+ * Each item keeps its number as written, so joining two items or indenting one left
+ * `1.` `3.` in the file. When an edit leaves such a list out of sequence, its items lose
+ * the written numbers and the list is numbered again from its start. A list written with
+ * gaps on purpose (`1.` `10.`) and lists the edit didn't reach keep their numbers; edits
+ * from another device are left as they arrive (that device numbers its own).
+ */
+export function renumberAfterEdit(transactions: readonly Transaction[], oldDoc: PMNode, newDoc: PMNode, tr: Transaction): boolean {
+  if (!transactions.some((step) => step.docChanged) || transactions.some((step) => step.getMeta("y-sync$"))) return false;
+  const back = new Mapping();
+  for (const step of transactions) back.appendMapping(step.mapping);
+  const inverted = back.invert();
+  let changed = false;
+  newDoc.descendants((node, pos) => {
+    if (node.type.name !== "orderedList") return true;
+    const now = writtenNumbers(node);
+    if (!now || inSequence(now)) return true;
+    // The same node as before the edit: untouched, as written.
+    const before = oldDoc.nodeAt(inverted.map(pos, 1));
+    if (before === node) return true;
+    if (before?.type === node.type) {
+      const then = writtenNumbers(before);
+      if (then && !inSequence(then)) return true;
+    }
+    let offset = pos + 1;
+    node.forEach((item) => {
+      tr.setNodeMarkup(offset, undefined, { ...item.attrs, markdownNumber: null });
+      offset += item.nodeSize;
+    });
+    changed = true;
+    return true;
+  });
+  return changed;
+}
+
 export const MarkdownListSource = Extension.create({
   name: "markdownListSource",
+
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: new PluginKey("markdownListNumbers"),
+        appendTransaction: (transactions, oldState, newState) => {
+          const tr = newState.tr;
+          return renumberAfterEdit(transactions, oldState.doc, newState.doc, tr) ? tr : null;
+        },
+      }),
+    ];
+  },
+
   addGlobalAttributes() {
     return [
       {
