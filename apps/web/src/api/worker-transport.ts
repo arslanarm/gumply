@@ -358,6 +358,12 @@ if (singleton.enabled && typeof document !== "undefined") {
     void singleton.command("sync.visibility", { visible: document.visibilityState === "visible" }).catch(() => undefined);
   };
   document.addEventListener("visibilitychange", report);
+  // #acbkcdbh: the Worker's live socket is replaced when the network comes back.
+  const network = (online: boolean) => () => {
+    void singleton.command("sync.network", { online }).catch(() => undefined);
+  };
+  window.addEventListener("online", network(true));
+  window.addEventListener("offline", network(false));
   window.addEventListener("focus", () => {
     void singleton.command("sync.focus").catch(() => undefined);
   });
