@@ -28,6 +28,8 @@ class FakeSocket implements DeviceSocket {
   up = true;
   /** The server never answers a join (a lost reply, or a server that hangs). */
   silent = false;
+  /** #k45ep9f4: the answer to a rejoin (a join naming its session), as the server's `live.error`. */
+  rejoinError: string | null = null;
   private binary = new Set<(data: Uint8Array) => void>();
   sendBinary(data: Uint8Array): boolean {
     if (!this.up) return false;
@@ -35,9 +37,14 @@ class FakeSocket implements DeviceSocket {
     this.sent.push(message.type);
     this.headers.push(message.header);
     if (message.type === LIVE_JOIN) {
-      const { id, fileId } = message.header as { id?: string; fileId?: string };
+      const { id, fileId, sessionId } = message.header as { id?: string; fileId?: string; sessionId?: string };
       queueMicrotask(() => {
         if (this.silent) return;
+        if (sessionId && this.rejoinError) {
+          const error = encodeLiveMessage(LIVE_ERROR, { status: 404, error: this.rejoinError, type: LIVE_JOIN, sessionId, id });
+          for (const listener of this.binary) listener(error);
+          return;
+        }
         if (this.rejectJoin) {
           const error = encodeLiveMessage(LIVE_ERROR, { status: 403, error: "bad_live_frame", type: LIVE_JOIN, id });
           for (const listener of this.binary) listener(error);
@@ -570,6 +577,42 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
       await until(() => expect(socket.sent.filter((type) => type === LIVE_UPDATE).length).toBe(before + 1));
     });
   }
+
+  // #k45ep9f4: back from a cut, the room had ended (the server no longer knows the session). The page
+  // must stop being live, keep what is in it and sync it, not send into nothing.
+  it("a rejoin into a room that ended meanwhile ends the page; another refusal leaves it live", async () => {
+    for (const [error, ends] of [["session_not_found", true], ["internal", false]] as const) {
+      const socket = new FakeSocket();
+      const events: LiveBridgeEvent[] = [];
+      const order: string[] = [];
+      const bridge = createLiveBridge({
+        socket,
+        identity: { account: "a", device: "d", deviceName: "A" },
+        vaultId: "v",
+        frameKey: async () => ({ epoch: 1, key }),
+        outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+        emit: (event) => events.push(event),
+        onPageOpen: () => order.push("hold"),
+        onPageClose: () => order.push("release"),
+      });
+      await bridge.open({ path: "Note.md", fileId: `f-gone-${error}`, readOnly: false });
+      socket.rejoinError = error;
+      socket.up = false;
+      socket.emitDown();
+      bridge.update("Note.md", b64(new Uint8Array([1])));
+      socket.up = true;
+      socket.emitOpen(true);
+      if (ends) {
+        await until(() => expect(order).toEqual(["hold", "release"]));
+        expect(events.map((event) => event.event)).toEqual(expect.arrayContaining(["ended", "closed"]));
+      } else {
+        await until(() => expect(socket.sent.filter((type) => type === LIVE_JOIN)).toHaveLength(2));
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        expect(order).toEqual(["hold"]);
+        expect(events.some((event) => event.event === "ended" || event.event === "closed")).toBe(false);
+      }
+    }
+  });
 
   // #8f59xcxa: when this device is done with a session, main learns which other devices took
   // part, by the names their decrypted frames carried, and saves a "Live with" History version.

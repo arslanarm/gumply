@@ -192,6 +192,7 @@ async function peer(
     mapBeforeReset?: (info: LiveJoinCompare) => "mapped" | "unmapped" | undefined | Promise<"mapped" | "unmapped" | undefined>;
     onDiverged?: (copyPath: string) => void;
     endIdleMs?: number;
+    awayGraceMs?: number;
     readOnly?: boolean;
     seedAllowed?: boolean;
     onIdleEnd?: () => void;
@@ -227,6 +228,7 @@ async function peer(
     onDiverged: options.onDiverged,
     ...(options.mapBeforeReset ? { mapBeforeReset: options.mapBeforeReset } : {}),
     ...(options.endIdleMs !== undefined ? { endIdleMs: options.endIdleMs } : {}),
+    ...(options.awayGraceMs !== undefined ? { awayGraceMs: options.awayGraceMs } : {}),
     ...(options.readOnly ? { readOnly: true } : {}),
     ...(options.seedAllowed === false ? { seedAllowed: false } : {}),
     ...(options.onIdleEnd ? { onIdleEnd: options.onIdleEnd } : {}),
@@ -569,6 +571,84 @@ describe("LiveSessions relay (L-W1)", () => {
     await waitFor(() => aEnds.length > 0);
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(bEnds).toHaveLength(0);
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
+
+  // #k45ep9f4: a device cut off for longer than the idle time must find its room still there, so
+  // what it typed meanwhile merges in (a room ended meanwhile leaves it only a conflict copy).
+  it("a device cut off past the idle time comes back to its room, and its typing merges in", async () => {
+    const aEnds: number[] = [];
+    const bEnds: number[] = [];
+    const left: string[] = [];
+    const a = await peer(aDevice, "A", "Cut", "page-cut", { endIdleMs: 150, awayGraceMs: 5_000, onIdleEnd: () => aEnds.push(1), onPeer: (info) => { if (info.event === "left") left.push(info.device); } });
+    await a.session.start();
+    await roomHas("page-cut", "Cut");
+    const b = await peer(bDevice, "B", "Cut", "page-cut", { endIdleMs: 150, onIdleEnd: () => bEnds.push(1) });
+    await b.session.start();
+
+    b.socket.holdDown?.(true);
+    b.socket.drop();
+    await waitFor(() => left.includes(bDevice.deviceId));
+    // Both type while B is cut off, and stay idle well past the idle time.
+    a.page.text.insert(a.page.text.length, " a");
+    b.page.text.insert(b.page.text.length, " b");
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    // A edited last as far as it knows, but B may be back; B can't know what A typed.
+    expect(aEnds).toHaveLength(0);
+    expect(bEnds).toHaveLength(0);
+
+    b.socket.holdDown?.(false);
+    await waitFor(() => a.page.value() === b.page.value() && a.page.value().includes(" a") && a.page.value().includes(" b"));
+    // Back in the room, the idle end runs again, on one device only: B's typing came last to both.
+    await waitFor(() => bEnds.length > 0);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(aEnds).toHaveLength(0);
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
+
+  it("a room whose other device doesn't come back ends once the grace is over; one that came back doesn't wait", async () => {
+    const aEnds: number[] = [];
+    const left: string[] = [];
+    const joined: string[] = [];
+    const a = await peer(aDevice, "A", "Gone", "page-gone", {
+      endIdleMs: 150,
+      awayGraceMs: 1_500,
+      onIdleEnd: () => aEnds.push(Date.now()),
+      onPeer: (info) => (info.event === "left" ? left : joined).push(info.device),
+    });
+    await a.session.start();
+    await roomHas("page-gone", "Gone");
+    const b = await peer(bDevice, "B", "Gone", "page-gone");
+    await b.session.start();
+
+    // B drops and is back at once: A's end doesn't wait for it.
+    const joins = joined.length;
+    b.socket.drop();
+    await waitFor(() => left.includes(bDevice.deviceId) && joined.length > joins);
+    const typedAt = Date.now();
+    a.page.text.insert(a.page.text.length, " 1");
+    await waitFor(() => aEnds.length > 0);
+    expect(aEnds[0]! - typedAt).toBeLessThan(1_200);
+
+    // B goes for good: A's end waits out the grace from when B left, then happens.
+    b.socket.holdDown?.(true);
+    b.socket.drop();
+    const leftAt = Date.now();
+    await waitFor(() => left.filter((device) => device === bDevice.deviceId).length === 2);
+    a.page.text.insert(a.page.text.length, " 2");
+    const before = aEnds.length;
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(aEnds).toHaveLength(before);
+    await waitFor(() => aEnds.length > before);
+    expect(aEnds.at(-1)! - leftAt).toBeGreaterThanOrEqual(1_400);
 
     a.session.stop();
     b.session.stop();

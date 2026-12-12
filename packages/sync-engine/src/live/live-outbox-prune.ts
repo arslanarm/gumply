@@ -34,25 +34,32 @@ export function serverStateUpdate(snapshot: Uint8Array | null, updates: readonly
   }
 }
 
-/** Ids of outbox entries whose update is already contained in the server state. */
+/**
+ * Ids of outbox entries whose update is already contained in the server state. Entries are probed in
+ * outbox order on one document that keeps what was kept so far: what is typed while cut off is a
+ * chain of deltas, each needing the one before (#k45ep9f4). An update Yjs can't apply yet (pending,
+ * for want of an earlier one) is not known to be stored.
+ */
 export function pruneByStateVector(
   entries: readonly StateVectorPruneEntry[],
   serverState: Uint8Array,
 ): string[] {
   const stored: string[] = [];
-  for (const entry of entries) {
-    const probe = new Y.Doc();
-    try {
-      Y.applyUpdate(probe, serverState);
-      const before = Y.encodeStateVector(probe);
-      Y.applyUpdate(probe, entry.update);
-      const after = Y.encodeStateVector(probe);
-      if (sameBytes(before, after)) stored.push(entry.id);
-    } catch {
-      // A corrupt entry is not known to be stored; keep it for the conflict path.
-    } finally {
-      probe.destroy();
+  const probe = new Y.Doc();
+  try {
+    Y.applyUpdate(probe, serverState);
+    for (const entry of entries) {
+      try {
+        const before = Y.encodeStateVector(probe);
+        Y.applyUpdate(probe, entry.update);
+        const after = Y.encodeStateVector(probe);
+        if (sameBytes(before, after) && probe.store.pendingStructs === null) stored.push(entry.id);
+      } catch {
+        // A corrupt entry is not known to be stored; keep it for the conflict path.
+      }
     }
+  } finally {
+    probe.destroy();
   }
   return stored;
 }
