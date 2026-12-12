@@ -1,47 +1,18 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { setLanguage } from "../src/i18n/index.js";
-import { filterSlashItems, SLASH_ITEMS } from "../src/editor/slash-items.js";
+import { setLanguage, t } from "../src/i18n/index.js";
+import { bestSlashIndex, filterSlashItems, groupSlashItems, SLASH_CATALOGUE_KEYS, SLASH_GROUPS, SLASH_ITEMS } from "../src/editor/slash-items.js";
 
 const keys = (items: readonly { key: string }[]): string[] => items.map((item) => item.key);
 
 describe("filterSlashItems", () => {
-  it("returns every block for an empty query, in menu order", () => {
+  it("returns every block for an empty query, section by section (#gdk8rv3n)", () => {
     expect(keys(filterSlashItems(SLASH_ITEMS, ""))).toEqual([
-      "heading-1",
-      "heading-2",
-      "heading-3",
-      "bullet-list",
-      "ordered-list",
-      "todo",
-      "quote",
-      "callout",
-      "spoiler",
-      "toggle",
-      "columns-2",
-      "columns-3",
-      "columns-4",
-      "note",
-      "tip",
-      "warning",
-      "code",
-      "mermaid",
-      "math",
-      "equation",
-      "table",
-      "emoji",
-      "image",
-      "gallery",
-      "carousel",
-      "file",
-      "whiteboard",
-      "board-template",
-      "page-template",
-      "page-preview",
-      "embed-whiteboard",
-      "database",
-      "embed-database",
-      "divider",
-      "web-page",
+      "text", "heading-1", "heading-2", "heading-3", "quote", "callout", "note", "tip", "warning", "spoiler", "divider",
+      "bullet-list", "ordered-list", "todo", "toggle",
+      "image", "gallery", "carousel", "file", "emoji",
+      "page-preview", "embed-whiteboard", "embed-database", "web-page",
+      "database", "whiteboard", "board-template",
+      "table", "columns-2", "columns-3", "columns-4", "code", "mermaid", "math", "equation", "page-template",
     ]);
   });
 
@@ -49,8 +20,9 @@ describe("filterSlashItems", () => {
     for (const query of ["template", "kanban", "retro", "flowchart", "mind"]) {
       expect(keys(filterSlashItems(SLASH_ITEMS, query))).toContain("board-template");
     }
-    // `/whiteboard` + Enter still makes a blank board right away.
-    expect(keys(filterSlashItems(SLASH_ITEMS, "whiteboard"))[0]).toBe("whiteboard");
+    // `/whiteboard` + Enter still makes a blank board right away: it is the one highlighted.
+    const found = filterSlashItems(SLASH_ITEMS, "whiteboard");
+    expect(found[bestSlashIndex(found, "whiteboard")]!.key).toBe("whiteboard");
   });
 
   it("finds /whiteboard by board words", () => {
@@ -101,23 +73,77 @@ describe("filterSlashItems", () => {
     expect(filterSlashItems(SLASH_ITEMS, " b")).toEqual([]);
     expect(filterSlashItems(SLASH_ITEMS, " or this")).toEqual([]);
     // A trailing space is still a query being typed.
-    expect(keys(filterSlashItems(SLASH_ITEMS, "page "))).toEqual(["page-preview", "page-template", "web-page"]);
+    expect(keys(filterSlashItems(SLASH_ITEMS, "page "))).toEqual(["page-preview", "web-page", "page-template"]);
   });
 
-  it("ranks a name that starts with the query above one that only contains it (#vcbjketm)", () => {
+  it("highlights a name that starts with the query over one that only contains it (#vcbjketm)", () => {
     // "Page preview" starts with "page"; "Insert page template…" only contains it.
-    expect(keys(filterSlashItems(SLASH_ITEMS, "page"))).toEqual(["page-preview", "page-template", "web-page"]);
-    // Ties keep the menu order.
-    expect(keys(filterSlashItems(SLASH_ITEMS, "board"))).toEqual([
-      "board-template",
-      "whiteboard",
-      "embed-whiteboard",
-    ]);
+    const page = filterSlashItems(SLASH_ITEMS, "page");
+    expect(keys(page)).toEqual(["page-preview", "web-page", "page-template"]);
+    expect(page[bestSlashIndex(page, "page")]!.key).toBe("page-preview");
+    // Sections keep their order; the best match is highlighted where it is.
+    const board = filterSlashItems(SLASH_ITEMS, "board");
+    expect(keys(board)).toEqual(["embed-whiteboard", "whiteboard", "board-template"]);
+    expect(board[bestSlashIndex(board, "board")]!.key).toBe("board-template");
+    // No name starts with it: the first match.
+    const photo = filterSlashItems(SLASH_ITEMS, "photo");
+    expect(bestSlashIndex(photo, "photo")).toBe(0);
+    expect(bestSlashIndex(SLASH_ITEMS, "")).toBe(0);
+    // A key typed whole wins over a name that starts with it: "/code" → Code, "/todo" → To-do.
+    const code = filterSlashItems(SLASH_ITEMS, "code");
+    expect(code[bestSlashIndex(code, "code")]!.key).toBe("code");
   });
 
   it("ranks the same way in Russian (#vcbjketm)", async () => {
     await setLanguage("ru");
     expect(keys(filterSlashItems(SLASH_ITEMS, "заг"))).toEqual(["heading-1", "heading-2", "heading-3"]);
+    const text = filterSlashItems(SLASH_ITEMS, "текст");
+    expect(text[bestSlashIndex(text, "текст")]!.key).toBe("text");
+  });
+});
+
+describe("the menu's sections (#gdk8rv3n)", () => {
+  it("puts every block in exactly one section, and keeps them all", () => {
+    expect([...keys(SLASH_ITEMS)].sort()).toEqual([...SLASH_CATALOGUE_KEYS].sort());
+    expect(new Set(keys(SLASH_ITEMS)).size).toBe(SLASH_ITEMS.length);
+    for (const item of SLASH_ITEMS) expect(SLASH_GROUPS).toContain(item.group);
+  });
+
+  it("keeps each section's blocks together, in section order", () => {
+    const sections = groupSlashItems(SLASH_ITEMS);
+    expect(sections.map((section) => section.group)).toEqual([...SLASH_GROUPS]);
+    expect(sections.find((section) => section.group === "lists")!.items.map((item) => item.key)).toEqual(["bullet-list", "ordered-list", "todo", "toggle"]);
+  });
+
+  it("filters across sections and leaves out the empty ones", () => {
+    const sections = groupSlashItems(filterSlashItems(SLASH_ITEMS, "list"));
+    expect(sections.map((section) => section.group)).toEqual(["lists"]);
+    const embeds = groupSlashItems(filterSlashItems(SLASH_ITEMS, "embed"));
+    expect(embeds.map((section) => section.group)).toEqual(["embeds"]);
+    const mixed = groupSlashItems(filterSlashItems(SLASH_ITEMS, "image"));
+    expect(mixed.map((section) => [section.group, section.items.map((item) => item.key)])).toEqual([["media", ["image", "gallery", "carousel"]]]);
+    expect(groupSlashItems(filterSlashItems(SLASH_ITEMS, "zzz"))).toEqual([]);
+  });
+
+  it("shows the markdown shortcut where there is one", () => {
+    const shortcut = (key: string) => SLASH_ITEMS.find((item) => item.key === key)!.shortcut;
+    expect(shortcut("heading-2")).toBe("##");
+    expect(shortcut("bullet-list")).toBe("-");
+    expect(shortcut("todo")).toBe("[]");
+    expect(shortcut("code")).toBe("```");
+    expect(shortcut("whiteboard")).toBeUndefined();
+  });
+
+  it("names every section in English and Russian", async () => {
+    for (const language of ["en", "ru"] as const) {
+      await setLanguage(language);
+      for (const group of SLASH_GROUPS) {
+        const title = t(`slash.groups.${group}`);
+        expect(title).not.toBe(`slash.groups.${group}`);
+        expect(title.length).toBeGreaterThan(0);
+      }
+      expect(SLASH_ITEMS.find((item) => item.key === "text")!.title).not.toContain("slash.");
+    }
   });
 });
 

@@ -34,12 +34,22 @@ function insertMath(editor: Editor, range: Range, content: { type: string; attrs
   }, 0);
 }
 
+/** The menu's sections, in display order (#gdk8rv3n). */
+export const SLASH_GROUPS = ["basic", "lists", "media", "embeds", "boards", "advanced"] as const;
+export type SlashGroup = (typeof SLASH_GROUPS)[number];
+
 export interface SlashItem {
   key: string;
   readonly title: string;
   readonly hint: string;
   readonly keywords: string[];
   run: (editor: Editor, range: Range) => void;
+}
+
+/** A catalogue item with its section and, where markdown has one, the shortcut that makes it. */
+export interface GroupedSlashItem extends SlashItem {
+  group: SlashGroup;
+  shortcut?: string;
 }
 
 /** English keywords plus the current language's (comma-separated in the message file). */
@@ -52,7 +62,20 @@ function withLocalKeywords(english: string[], local: string): string[] {
  * Titles, hints and keywords are getters: they're read when the menu renders,
  * so they follow the interface language (#7h5utv23).
  */
-export const SLASH_ITEMS: SlashItem[] = [
+const CATALOGUE: SlashItem[] = [
+  {
+    key: "text",
+    get title() {
+      return t("slash.text.title");
+    },
+    get hint() {
+      return t("slash.text.hint");
+    },
+    get keywords() {
+      return withLocalKeywords(["text", "paragraph", "plain"], t("slash.text.keywords"));
+    },
+    run: (editor, range) => editor.chain().focus().deleteRange(range).setParagraph().run(),
+  },
   {
     key: "heading-1",
     get title() {
@@ -614,8 +637,75 @@ export const SLASH_ITEMS: SlashItem[] = [
   },
 ];
 
-/** Case-insensitive filter over title, key and keywords, preserving order. */
-export function filterSlashItems(items: readonly SlashItem[], query: string): SlashItem[] {
+/**
+ * #gdk8rv3n: each section's items, in display order. Every catalogue item is in exactly one
+ * (a unit test checks it), so a new item can't go missing from the menu.
+ */
+const SECTIONS: Record<SlashGroup, readonly string[]> = {
+  basic: ["text", "heading-1", "heading-2", "heading-3", "quote", "callout", "note", "tip", "warning", "spoiler", "divider"],
+  lists: ["bullet-list", "ordered-list", "todo", "toggle"],
+  media: ["image", "gallery", "carousel", "file", "emoji"],
+  embeds: ["page-preview", "embed-whiteboard", "embed-database", "web-page"],
+  boards: ["database", "whiteboard", "board-template"],
+  advanced: ["table", "columns-2", "columns-3", "columns-4", "code", "mermaid", "math", "equation", "page-template"],
+};
+
+/** What typed at the start of a line makes the same block. */
+const SHORTCUTS: Readonly<Record<string, string>> = {
+  "heading-1": "#",
+  "heading-2": "##",
+  "heading-3": "###",
+  quote: ">",
+  divider: "---",
+  "bullet-list": "-",
+  "ordered-list": "1.",
+  todo: "[]",
+  code: "```",
+  math: "$$",
+};
+
+/** The catalogue, section by section. Items keep their getters: titles follow the language. */
+export const SLASH_ITEMS: GroupedSlashItem[] = SLASH_GROUPS.flatMap((group) =>
+  SECTIONS[group].map((key) => {
+    const item = CATALOGUE.find((entry) => entry.key === key);
+    if (!item) throw new Error(`slash item ${key} is not in the catalogue`);
+    return Object.defineProperties(item, {
+      group: { value: group, enumerable: true },
+      ...(SHORTCUTS[key] ? { shortcut: { value: SHORTCUTS[key], enumerable: true } } : {}),
+    }) as GroupedSlashItem;
+  }),
+);
+
+/** Every catalogue key, for the test that no item is left out of a section. */
+export const SLASH_CATALOGUE_KEYS: readonly string[] = CATALOGUE.map((item) => item.key);
+
+/** Items with their section, in runs: one entry per section that has any. */
+export function groupSlashItems<T extends { group: SlashGroup }>(items: readonly T[]): Array<{ group: SlashGroup; items: T[] }> {
+  const sections: Array<{ group: SlashGroup; items: T[] }> = [];
+  for (const item of items) {
+    const last = sections[sections.length - 1];
+    if (last?.group === item.group) last.items.push(item);
+    else sections.push({ group: item.group, items: [item] });
+  }
+  return sections;
+}
+
+/**
+ * The item to highlight for a query: the one it names exactly ("/whiteboard" → a new board), else
+ * the first whose name starts with it ("/page" → "Page preview", #vcbjketm), else the first match.
+ * The list itself stays in section order.
+ */
+export function bestSlashIndex(items: readonly SlashItem[], query: string): number {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return 0;
+  const exact = items.findIndex((item) => item.key === needle);
+  if (exact !== -1) return exact;
+  const index = items.findIndex((item) => item.title.toLowerCase().startsWith(needle));
+  return index === -1 ? 0 : index;
+}
+
+/** Case-insensitive filter over title, key and keywords, in menu (section) order. */
+export function filterSlashItems<T extends SlashItem>(items: readonly T[], query: string): T[] {
   // #vcbjketm: a query that starts with a space is prose, not a command ("A / B",
   // "Either / or"): the slash is punctuation, so nothing matches. A trailing
   // space is just a name being typed ("page ").
@@ -623,13 +713,10 @@ export function filterSlashItems(items: readonly SlashItem[], query: string): Sl
   const needle = query.trim().toLowerCase();
   if (needle.length === 0) return [...items];
 
-  const matches = items.filter((item) => {
+  // Sections stay together, so the best match is highlighted (bestSlashIndex), not moved up.
+  return items.filter((item) => {
     if (item.title.toLowerCase().includes(needle)) return true;
     if (item.key.toLowerCase().includes(needle)) return true;
     return item.keywords.some((keyword) => keyword.toLowerCase().includes(needle));
   });
-  // #vcbjketm: a name that starts with the query comes first ("/page" →
-  // "Page preview" before "Insert page template…"); ties keep the menu order.
-  const startsWith = (item: SlashItem) => item.title.toLowerCase().startsWith(needle);
-  return [...matches.filter(startsWith), ...matches.filter((item) => !startsWith(item))];
 }

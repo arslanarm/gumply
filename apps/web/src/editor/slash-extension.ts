@@ -9,7 +9,7 @@ import Suggestion, {
   type SuggestionKeyDownProps,
   type SuggestionProps,
 } from "@tiptap/suggestion";
-import { filterSlashItems, SLASH_ITEMS, type SlashItem } from "./slash-items.js";
+import { filterSlashItems, SLASH_ITEMS, type GroupedSlashItem as SlashItem } from "./slash-items.js";
 
 const slashPluginKey = new PluginKey("slashMenuSuggestion");
 
