@@ -43,6 +43,17 @@ function pair(content: string) {
   return {
     a,
     b,
+    docA,
+    docB,
+    rescueA,
+    /** B's edits so far reach A one by one, not settled yet. */
+    deliverToA() {
+      deliver(toA, rescueA);
+    },
+    /** A's edits so far reach B one by one, not settled yet. */
+    deliverToB() {
+      deliver(toB, rescueB);
+    },
     /** What A did so far reaches B (and is settled there). */
     toB() {
       deliver(toB, rescueB);
@@ -126,6 +137,29 @@ describe.each(["A lower", "B lower"] as const)("#qbhjkdc5: list edits on top of 
     exchange();
     expect(readMarkdown(b)).toBe(readMarkdown(a));
     for (const text of ["one", "two", "three", "four"]) expect(items(a).filter((item) => item === text), `${text} in:\n${readMarkdown(a)}`).toHaveLength(1);
+  });
+
+  it("a catch-up that echoes A's own move and brings an unrelated block of the same text doesn't take A's item (#u6nptk5q)", () => {
+    const { a, b, docA, docB, rescueA, deliverToA, deliverToB, toB, exchange } = pair("Before.\n\n1. one\n2. two\n3. three\n4. four\n\nAfter.\n");
+    caret(a, "two");
+    press(a, "Tab");
+    toB();
+    // B takes A's new list apart while A moves "three" into it: A's copy of "three" is lost.
+    caret(b, "two");
+    press(b, "Tab", true);
+    caret(a, "three");
+    press(a, "Tab");
+    deliverToA();
+    deliverToB();
+    // B writes a new line that reads "three" (another item), and its catch-up reaches A in the same
+    // window: it names A's delete of the original "three" too (an echo), and brings that line.
+    const seen = Y.encodeStateVector(docA);
+    b.commands.insertContentAt(b.state.doc.content.size, { type: "paragraph", content: [{ type: "text", text: "three" }] });
+    rescueA.apply(Y.encodeStateAsUpdate(docB, seen));
+    exchange();
+    expect(readMarkdown(b)).toBe(readMarkdown(a));
+    // A's item and B's new line: two "three"s, none lost.
+    expect(readMarkdown(a).match(/three/g) ?? [], readMarkdown(a)).toHaveLength(2);
   });
 
   it("the rescue logs codes and counts, never the person's text; keeping both copies says so", () => {
