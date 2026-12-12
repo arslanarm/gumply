@@ -428,7 +428,9 @@ describe("LiveSessions relay (L-W1)", () => {
     const before = b.session.lastApplied();
 
     // Read A's latest frame from its persisted outbox and replay it through a second socket
-    // authenticated as the same device.
+    // authenticated as the same device. (#juc9yxuj: saves trail sends; wait for the key's own
+    // entry, after the seed's.)
+    await expect.poll(() => outboxEntries("A", "page-replay"), { timeout: 10_000 }).toBe(2);
     const stored = JSON.parse(await readFile(join(dir, "A", "page-replay.outbox"), "utf8")) as {
       entries: Array<{ frame: string }>;
     };
