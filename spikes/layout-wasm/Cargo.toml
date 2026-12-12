@@ -1,0 +1,21 @@
+[package]
+name = "gumply-layout-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# #kfi4da3e: a throwaway spike, not part of the app. No dependencies.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "layout-native"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
