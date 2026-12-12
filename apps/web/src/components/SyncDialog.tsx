@@ -3,7 +3,7 @@
  * first-device setup with the one-time recovery words, invitations to you, and your devices. What
  * affects only the open vault is in VaultSettings; the browser app still shows both in this dialog.
  */
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import QRCode from "qrcode";
 import {
   isAccountSyncState,
@@ -322,7 +322,7 @@ export function SyncDialog({
   };
 
   /** The 12 words, their QR code and the two-word check: for first setup and for a new key. */
-  const wordsBlock = (instruction: string, onConfirm: () => void) => recovery ? (
+  const wordsBlock = (instruction: string, onConfirm: () => void, extra?: ReactNode) => recovery ? (
     <>
       <h3>{t("settings.sync.recovery.title")}</h3>
       <p className="mcp-note sync-recovery-warning">{t("settings.sync.recovery.warning")}</p>
@@ -355,9 +355,12 @@ export function SyncDialog({
           />
         </label>
       </div>
-      <button type="button" className="button-primary" data-testid="sync-confirm" disabled={busy} onClick={onConfirm}>
-        {t("settings.sync.recovery.confirm")}
-      </button>
+      <div className="sync-actions">
+        <button type="button" className="button-primary" data-testid="sync-confirm" disabled={busy} onClick={onConfirm}>
+          {t("settings.sync.recovery.confirm")}
+        </button>
+        {extra}
+      </div>
     </>
   ) : null;
 
@@ -503,20 +506,22 @@ export function SyncDialog({
               />
             </label>
             <p className="mcp-note">{t("settings.sync.recover.hint")}</p>
-            <button
-              type="button"
-              className="button-primary"
-              data-testid="sync-recover-use"
-              disabled={busy || phrase.trim() === ""}
-              onClick={() => void recover()}
-            >
-              {busy ? t("settings.sync.recover.checking") : t("settings.sync.recover.use")}
-            </button>
-            {onAddDevice ? (
-              <button type="button" className="button-secondary" data-testid="sync-add-device-approve" onClick={onAddDevice}>
-                {t("settings.sync.devices.add")}
+            <div className="sync-actions">
+              <button
+                type="button"
+                className="button-primary"
+                data-testid="sync-recover-use"
+                disabled={busy || phrase.trim() === ""}
+                onClick={() => void recover()}
+              >
+                {busy ? t("settings.sync.recover.checking") : t("settings.sync.recover.use")}
               </button>
-            ) : null}
+              {onAddDevice ? (
+                <button type="button" className="button-secondary" data-testid="sync-add-device-approve" onClick={onAddDevice}>
+                  {t("settings.sync.devices.add")}
+                </button>
+              ) : null}
+            </div>
           </section>
         ) : null}
 
@@ -579,10 +584,11 @@ export function SyncDialog({
               <section className="mcp-section sync-recovery" data-testid="sync-new-recovery">
                 {renewing ? (
                   <>
-                    {wordsBlock(t("settings.sync.newRecovery.instruction"), () => void confirmNewKey())}
-                    <button type="button" className="button-secondary" data-testid="sync-new-recovery-cancel" disabled={busy} onClick={cancelNewKey}>
-                      {t("settings.sync.newRecovery.cancel")}
-                    </button>
+                    {wordsBlock(t("settings.sync.newRecovery.instruction"), () => void confirmNewKey(), (
+                      <button type="button" className="button-secondary" data-testid="sync-new-recovery-cancel" disabled={busy} onClick={cancelNewKey}>
+                        {t("settings.sync.newRecovery.cancel")}
+                      </button>
+                    ))}
                   </>
                 ) : (
                   <>
