@@ -1,6 +1,6 @@
 /** W2: the watcher, the vault.updated socket and the fallback poll. No UI. */
 import { isAbsolute, relative, resolve } from "node:path";
-import { startDeviceSocket, type DeviceSocket } from "./device-socket.js";
+import { startDeviceSocket, type DesktopDeviceSocket } from "./device-socket.js";
 
 export interface SyncTriggerDeps {
   root: () => string | null;
@@ -23,13 +23,15 @@ export interface SyncTriggerDeps {
   pollMs?: number;
   retryMs?: number;
   maxRetryMs?: number;
+  /** #pqr5yrq9: see `DeviceSocketDeps.onNetworkLost`. */
+  onNetworkLost?: () => void;
 }
 
 /**
  * The device socket is created here and shared with the live-session relay
  * (`plan/sync-live` L-W1): one `/api/ws` per device.
  */
-export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void; socket: DeviceSocket } {
+export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void; socket: DesktopDeviceSocket } {
   let stopped = false;
   let debounce: ReturnType<typeof setTimeout> | null = null;
   let poll: ReturnType<typeof setInterval> | null = null;
@@ -86,6 +88,7 @@ export function startSyncTriggers(deps: SyncTriggerDeps): { stop(): void; socket
     log: deps.log,
     retryMs: deps.retryMs,
     maxRetryMs: deps.maxRetryMs,
+    ...(deps.onNetworkLost ? { onNetworkLost: deps.onNetworkLost } : {}),
   });
   socket.onOpen(() => {
     stopPoll();

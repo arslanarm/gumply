@@ -21,16 +21,42 @@ export interface DeviceSocketDeps {
   log: (code: string) => void;
   retryMs?: number;
   maxRetryMs?: number;
+  /**
+   * #pqr5yrq9: how often an open socket is pinged. A socket whose far side is gone (a half-open TCP
+   * connection after sleep or a network that drops packets) never closes by itself for minutes; one
+   * that hasn't answered by the next ping is dropped, so the down and the reconnect follow within two
+   * of these. Also the opening handshake's time limit.
+   */
+  heartbeatMs?: number;
+  /**
+   * #pqr5yrq9: the network to the server was gone for a while (no answer to a ping, a wake, or the
+   * socket back after being down): requests sent into it may never be answered.
+   */
+  onNetworkLost?: () => void;
 }
 
 export type { DeviceSocket };
+
+/** #pqr5yrq9: the default ping interval (a dead socket is noticed within 2 × this). */
+export const HEARTBEAT_MS = 5_000;
+/** #pqr5yrq9: after a wake, a socket that doesn't answer a ping within this is dropped. */
+export const WAKE_PROBE_MS = 2_000;
+
+/** The desktop's socket: the shared interface, plus what only the desktop's power events need. */
+export interface DesktopDeviceSocket extends DeviceSocket {
+  /**
+   * #pqr5yrq9: the machine woke (resume, unlock): an open socket must answer a ping at once or is
+   * dropped; a down one reconnects now, not after its backoff.
+   */
+  wake(): void;
+}
 
 function subscribe<T extends unknown[]>(set: Set<(...args: T) => void>, listener: (...args: T) => void): () => void {
   set.add(listener);
   return () => set.delete(listener);
 }
 
-export function startDeviceSocket(deps: DeviceSocketDeps): DeviceSocket {
+export function startDeviceSocket(deps: DeviceSocketDeps): DesktopDeviceSocket {
   let stopped = false;
   /** Test seam: kept down, as with no network, until let go. */
   let heldDown = false;
@@ -47,6 +73,70 @@ export function startDeviceSocket(deps: DeviceSocketDeps): DeviceSocket {
   const closeListeners = new Set<(code: number, reason: string) => void>();
 
   const down = () => { for (const listener of downListeners) listener(); };
+  const heartbeatMs = deps.heartbeatMs ?? HEARTBEAT_MS;
+
+  /** #pqr5yrq9: a ping waiting for its pong; the socket is dropped if the timer fires first. */
+  let probeTimer: ReturnType<typeof setTimeout> | null = null;
+  const answered = () => {
+    if (probeTimer) clearTimeout(probeTimer);
+    probeTimer = null;
+  };
+  const probe = (waitMs: number) => {
+    const ws = socket;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    answered();
+    try {
+      ws.ping();
+    } catch {
+      // Already closing: its close event follows.
+    }
+    probeTimer = setTimeout(() => {
+      probeTimer = null;
+      if (socket !== ws) return;
+      deps.log("sync_triggers_socket_silent");
+      deps.onNetworkLost?.();
+      // A dead connection, not a refusal: come back as soon as the network does.
+      retryDelay = deps.retryMs ?? 1000;
+      ws.terminate();
+    }, waitMs);
+  };
+  /** A connect is getting its token and session (no socket yet): a wake must not start a second. */
+  let connecting = false;
+  const connectNow = () => {
+    retryDelay = deps.retryMs ?? 1000;
+    if (connecting) return;
+    if (retry) clearTimeout(retry);
+    retry = null;
+    void connect();
+  };
+  /** Wall-clock time of the last heartbeat; a jump far past the interval means the machine slept. */
+  let lastBeat = Date.now();
+  const heartbeat = setInterval(() => {
+    const now = Date.now();
+    const slept = now - lastBeat > heartbeatMs * 3;
+    lastBeat = now;
+    if (stopped) return;
+    if (slept) {
+      deps.log("sync_triggers_socket_woke");
+      wake();
+      return;
+    }
+    // The last ping is still unanswered: its timer drops the socket.
+    if (!probeTimer) probe(heartbeatMs);
+  }, heartbeatMs);
+  heartbeat.unref?.();
+  const wake = () => {
+    if (stopped || heldDown) return;
+    deps.onNetworkLost?.();
+    if (socket && socket.readyState === WebSocket.OPEN) probe(WAKE_PROBE_MS);
+    // A handshake begun before the sleep went into a network that may be gone: start again now.
+    else if (socket && socket.readyState === WebSocket.CONNECTING) {
+      retryDelay = deps.retryMs ?? 1000;
+      socket.terminate();
+    }
+    // Down: comes back now, not after its backoff.
+    else if (!socket) connectNow();
+  };
   const terminal = () => { for (const listener of stopListeners) listener(); };
 
   const schedule = () => {
@@ -63,20 +153,36 @@ export function startDeviceSocket(deps: DeviceSocketDeps): DeviceSocket {
     if (stopped) return;
     if (heldDown) return schedule();
     try {
-      const token = await deps.getAccessToken();
-      if (!token) return schedule();
-      const session = await deps.getDeviceSession();
+      connecting = true;
+      let token: string | null;
+      let session: string;
+      try {
+        token = await deps.getAccessToken();
+        if (!token) return schedule();
+        session = await deps.getDeviceSession();
+      } finally {
+        connecting = false;
+      }
+      if (stopped) return;
       const url = `${deps.baseUrl().replace(/^http/, "ws").replace(/\/+$/, "")}/api/ws`;
-      const ws = new WebSocket(url, { headers: { authorization: `Bearer ${token}`, "x-gumply-device-session": session } });
+      // #pqr5yrq9: a handshake through a network that drops everything would wait for TCP to give up.
+      const ws = new WebSocket(url, { headers: { authorization: `Bearer ${token}`, "x-gumply-device-session": session }, handshakeTimeout: heartbeatMs * 2 });
       socket = ws;
+      ws.on("pong", () => { if (socket === ws) answered(); });
       ws.on("open", () => {
         retryDelay = deps.retryMs ?? 1000;
         refreshed401 = false;
         refreshedSession = false;
+        // #pqr5yrq9: when a connection came back, for the logs of a cut or a sleep.
+        if (everConnected) {
+          deps.log("sync_triggers_socket_reopened");
+          deps.onNetworkLost?.();
+        }
         for (const listener of openListeners) listener(everConnected);
         everConnected = true;
       });
       ws.on("message", (data, isBinary) => {
+        if (socket === ws) answered();
         if (isBinary) {
           const bytes = Buffer.isBuffer(data)
             ? data
@@ -90,6 +196,7 @@ export function startDeviceSocket(deps: DeviceSocketDeps): DeviceSocket {
         deps.onText(String(data));
       });
       ws.on("close", (code, reason) => {
+        if (socket === ws) answered();
         socket = null;
         const text = String(reason ?? "");
         for (const listener of closeListeners) listener(code, text);
@@ -101,7 +208,8 @@ export function startDeviceSocket(deps: DeviceSocketDeps): DeviceSocket {
         down();
         schedule();
       });
-      ws.on("error", () => deps.log("sync_triggers_socket_error"));
+      // The reason (a code such as ECONNRESET, or the ws library's own text), for the logs.
+      ws.on("error", (error: Error & { code?: string }) => deps.log(`sync_triggers_socket_error:${(error.code ?? error.message).replace(/[^\w .-]/g, "").slice(0, 60)}`));
       ws.on("unexpected-response", (_req, res) => {
         deps.log(`sync_triggers_rejected_${res.statusCode ?? 0}`);
         socket = null;
@@ -195,6 +303,7 @@ export function startDeviceSocket(deps: DeviceSocketDeps): DeviceSocket {
     drop() {
       socket?.terminate();
     },
+    wake,
     holdDown(on: boolean) {
       heldDown = on;
       if (on) {
@@ -208,6 +317,8 @@ export function startDeviceSocket(deps: DeviceSocketDeps): DeviceSocket {
     },
     stop() {
       stopped = true;
+      clearInterval(heartbeat);
+      answered();
       if (retry) clearTimeout(retry);
       retry = null;
       socket?.close();
