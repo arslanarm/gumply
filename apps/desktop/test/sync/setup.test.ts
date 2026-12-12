@@ -658,6 +658,18 @@ describe("#4zy8whbt: adding this device with the recovery key", () => {
     return words;
   }
 
+  /**
+   * No key words in the log. Short BIP39 words are parts of ordinary codes ("cover" in "recovery",
+   * "place" in "replaced"), so log lines must be codes (no spaces) and hold no two key words in a row.
+   */
+  function expectNoWords(lines: string[], words: string[]) {
+    for (const line of lines) {
+      expect(line).toMatch(/^[a-z0-9_:.-]+$/);
+      const letters = line.replace(/[^a-z]/g, "");
+      for (let index = 0; index < 11; index += 1) expect(letters).not.toContain(`${words[index]}${words[index + 1]}`);
+    }
+  }
+
   /** Twelve real words with a valid checksum, but another key's. */
   async function otherWords(words: string[]): Promise<string[]> {
     for (;;) {
@@ -691,7 +703,7 @@ describe("#4zy8whbt: adding this device with the recovery key", () => {
 
       // The words are in no log line, and using them again changes nothing.
       expect(second.logs).toContain("recovery_used");
-      for (const line of second.logs) for (const word of words) expect(line).not.toContain(word);
+      expectNoWords(second.logs, words);
       await expect(second.setup.recoverWithWords(words)).resolves.toMatchObject({ phase: "ready", deviceId: two.deviceId });
       expect(h.server.devices(h.accountId)).toHaveLength(2);
     } finally {
@@ -789,7 +801,8 @@ describe("#4zy8whbt: adding this device with the recovery key", () => {
       const fresh = await ready.newRecovery();
       await expect(ready.confirmNewRecovery(fresh.confirmIndices.map((index) => ` ${fresh.words[index - 1]!.toUpperCase()} `))).resolves.toMatchObject({ phase: "ready" });
       expect(logs).toContain("recovery_replaced");
-      for (const line of logs) for (const word of [...old, ...fresh.words]) expect(line).not.toContain(word);
+      expectNoWords(logs, old);
+      expectNoWords(logs, fresh.words);
       // The account key itself is unchanged; only its recovery wrapping is new.
       const material = (await h.store.load())!;
       const recovered = await unwrapAccountPrivateKey(
