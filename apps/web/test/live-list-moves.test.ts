@@ -4,13 +4,14 @@
  * "delete the old element, insert a copy": what the other device put inside the deleted element
  * at the same moment went with it. No word may be lost or doubled on either device.
  */
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { Extension, type Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
 import { prosemirrorToYDoc, ySyncPlugin } from "y-prosemirror";
 import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
-import { createRescuer, placeLost, type RescueReport, type Rescuer } from "../src/editor/live/live-rescue.js";
+import { liveMapOptions } from "../src/editor/live/live-map.js";
+import { createRescuer, MOVES_KEYS, MOVES_MAP, placeLost, watchOwnDeletes, type RescueReport, type Rescuer } from "../src/editor/live/live-rescue.js";
 
 beforeAll(() => setupDom());
 
@@ -188,6 +189,102 @@ describe.each(["A lower", "B lower"] as const)("#7igefiqq: concurrent list struc
     press(b, "Tab");
     exchange();
     expectWords(a, b, items(6));
+  });
+
+  it("both Tab item 5 and A types on in its copy, which is lost: A's words come back (#u6nptk5q)", () => {
+    const { a, b, exchange } = pair(list(6));
+    caret(a, "item 5");
+    press(a, "Tab");
+    caret(a, "item 5");
+    type(a, " more");
+    caret(b, "item 4");
+    press(b, "Tab");
+    caret(b, "item 5");
+    press(b, "Tab");
+    exchange();
+    expect(readMarkdown(b)).toBe(readMarkdown(a));
+    expect(readMarkdown(a), readMarkdown(a)).toContain("item 5 more");
+  });
+
+  it("a copy of a copy is still the same item: B moves item 5 twice, A once and loses it: item 5 once (#u6nptk5q)", () => {
+    const { a, b, docB, exchange } = pair(list(6));
+    caret(a, "item 5");
+    press(a, "Tab");
+    caret(b, "item 4");
+    press(b, "Tab");
+    caret(b, "item 5");
+    expect(press(b, "Tab")).toBe(true);
+    caret(b, "item 5");
+    expect(press(b, "Tab")).toBe(true);
+    const declared = (docB.getMap(MOVES_MAP).get(String(docB.clientID)) as { moves: string[][] }).moves;
+    expect(declared.some(([, original]) => declared.some(([copy]) => copy === original)), "B declared a copy of its own copy").toBe(true);
+    exchange();
+    expect(readMarkdown(b)).toBe(readMarkdown(a));
+    expect(readMarkdown(a).split("item 5").length - 1, readMarkdown(a)).toBe(1);
+  });
+
+  it("the declared moves never reach the page's markdown (#u6nptk5q)", () => {
+    const { a, b, docA, exchange } = pair(list(6));
+    caret(a, "item 3");
+    press(a, "Tab");
+    caret(b, "item 4");
+    press(b, "Tab");
+    exchange();
+    expect(docA.getMap(MOVES_MAP).size).toBeGreaterThan(0);
+    const { serializeYDoc } = liveMapOptions(a.schema, () => a.state.doc, (node) => readMarkdown(a, node));
+    const withMoves = serializeYDoc(docA);
+    const bare = new Y.Doc();
+    Y.applyUpdate(bare, Y.encodeStateAsUpdate(docA));
+    const map = bare.getMap(MOVES_MAP);
+    for (const key of [...map.keys()]) map.delete(key);
+    expect(withMoves).toBe(readMarkdown(a));
+    expect(serializeYDoc(bare)).toBe(withMoves);
+  });
+
+  it("a copy declared in a version this one doesn't know, or not declared at all, doesn't keep A's copy from coming back (#u6nptk5q)", () => {
+    for (const declare of ["unknown version", "malformed", "none"] as const) {
+      const { a, b, docB, exchange } = pair(list(6));
+      caret(a, "item 5");
+      press(a, "Tab");
+      caret(b, "item 4");
+      press(b, "Tab");
+      caret(b, "item 5");
+      press(b, "Tab");
+      const moves = docB.getMap(MOVES_MAP);
+      const key = String(docB.clientID);
+      if (declare === "none") moves.delete(key);
+      else if (declare === "malformed") moves.set(key, { v: 1, moves: [["x"]] });
+      else moves.set(key, { ...(moves.get(key) as object), v: 2 });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        exchange();
+        const lines = warn.mock.calls.map((call) => call.join(" "));
+        const code = { "unknown version": "[live] live_moves_ignored:unknown_version:1", malformed: "[live] live_moves_ignored:malformed:1", none: null }[declare];
+        if (code) expect(lines).toContain(code);
+        else expect(lines.filter((line) => line.includes("live_moves_ignored"))).toEqual([]);
+      } finally {
+        warn.mockRestore();
+      }
+      expect(readMarkdown(b)).toBe(readMarkdown(a));
+      expect(readMarkdown(a).split("item 5").length - 1, `${declare}:\n${readMarkdown(a)}`).toBe(2);
+    }
+  });
+
+  it("a lost copy no other device moved logs no skipped dedupe (#u6nptk5q)", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const { a, b, exchange } = pair(list(6));
+      caret(a, "item 3");
+      press(a, "Tab");
+      caret(b, "item 4");
+      press(b, "Tab");
+      const reports = exchange();
+      expect(reports.length, "A loses its copy of item 3 here").toBeGreaterThan(0);
+      expectWords(a, b, items(6));
+      expect(warn.mock.calls.map((call) => call.join(" ")).filter((line) => line.includes("last_copy"))).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("B types in a nested item while A Shift+Tabs it out", () => {
@@ -459,5 +556,40 @@ describe.each(["A lower", "B lower"] as const)("#7igefiqq: concurrent list struc
     exchange();
     expectWords(a, b, items(6));
     expect(readMarkdown(a)).toMatch(/3\. item 3\n {3}1\. item 4\n/);
+  });
+});
+
+describe("#u6nptk5q: the declared moves stay small", () => {
+  const block = (words: string) => {
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText(words)]);
+    return paragraph;
+  };
+
+  /** One session: a new Yjs clientID moves one block (deletes it and makes a copy in one edit). */
+  function session(doc: Y.Doc, n: number, keepOld: boolean): void {
+    doc.clientID = 100_000 + n;
+    const fragment = doc.getXmlFragment("prosemirror");
+    const text = keepOld ? `block ${n}` : "start";
+    if (keepOld) fragment.insert(fragment.length, [block(text)]);
+    doc.transact(() => {
+      const at = keepOld ? fragment.length - 1 : 0;
+      fragment.delete(at, 1);
+      fragment.insert(at, [block(text)]);
+    });
+  }
+
+  it("1000 sessions of one device: at most MOVES_KEYS declarations, whether their copies are gone or alive", () => {
+    for (const keepOld of [false, true]) {
+      const main = new Y.Doc();
+      main.getXmlFragment("prosemirror").insert(0, [block("start")]);
+      watchOwnDeletes(main);
+      for (let n = 0; n < 1000; n += 1) session(main, n, keepOld);
+      const fragment = main.getXmlFragment("prosemirror");
+      const map = main.getMap(MOVES_MAP);
+      expect(map.size, `keepOld ${keepOld}`).toBeLessThanOrEqual(MOVES_KEYS);
+      expect(map.size, `keepOld ${keepOld}`).toBeGreaterThan(0);
+      if (keepOld) expect(fragment.length).toBe(1001);
+    }
   });
 });

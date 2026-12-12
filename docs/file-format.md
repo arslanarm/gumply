@@ -119,6 +119,8 @@ All of these are hidden, and none of them are your notes. When Gumply replaces o
 
 Gumply never writes your sync tool's settings (such as `.stignore`). Settings → Version history shows the lines to add, so each device keeps its own history.
 
+**Live editing's shared state is not in the vault either.** While a page is open live, its shared Yjs state is kept in the app's own data (`<fileId>.ydoc`) and sent to your other devices; the page itself is saved as plain `.md` from its `prosemirror` part only. Besides that part, the state has one more root, `gumply-moves` (#u6nptk5q): a map from a device's Yjs client id to `{"v": 1, "moves": [["<copy id>", "<original id>"], …]}`, the latest 32 list items that device moved (Tab, Shift+Tab), by Yjs id only, never text. At most 16 devices' entries are kept. A version that doesn't know it keeps and forwards it unchanged; an entry with another `v`, or one that can't be read, is ignored (logged as `live_moves_ignored:<reason>`), and an item moved on both devices may then show twice.
+
 No window positions, recent vaults, font or startup page are stored in the vault: those are settings of the app on each computer. **Graph pins are per-browser too** (kept in the browser's own storage, per vault), so they don't travel with the vault; only the graph's groups, filters and forces are in `.gumply/graph.json`.
 
 ## Obsidian's settings

@@ -174,9 +174,69 @@ function blockText(type: Y.XmlElement, gone: Set<Y.Item>): string | null {
 interface OwnMemory {
   texts: Map<string, string>;
   origins: Map<string, string[]>;
+  /** This device's latest moves, [copy, original], as it declares them in MOVES_MAP. */
+  declared: Array<[string, string]>;
+}
+
+/**
+ * Each device declares its own moves in the doc, by Yjs id only (no text): key its clientID, value
+ * `{ v: 1, moves: [[copy, original], ...] }`, its latest MOVES_KEPT. The other device can't tell
+ * them from the update: a whole state, a catch-up or a merged frame carries many edits at once, and
+ * the delete set also names deletes its sender only learned from here (#u6nptk5q). Old versions
+ * neither write nor read it; without a declaration, a lost copy always comes back.
+ */
+export const MOVES_MAP = "gumply-moves";
+const MOVES_VERSION = 1;
+const MOVES_KEPT = 32;
+/**
+ * At most this many devices' declarations: a Yjs clientID is new in every session, so the keys
+ * would otherwise grow with sessions × devices. Writing its own, a device first drops those whose
+ * copies are all gone, then the others by key. A dropped declaration only means a duplicate.
+ */
+export const MOVES_KEYS = 16;
+
+/** Whether the block with this id key is alive here. */
+function aliveBlock(doc: Y.Doc, key: string): Y.XmlElement | null {
+  const [client, clock] = key.split(":").map(Number);
+  if (!Number.isInteger(client) || !Number.isInteger(clock)) return null;
+  const item = itemAt(doc, Y.createID(client!, clock!));
+  return item && !item.deleted && item.content instanceof Y.ContentType && item.content.type instanceof Y.XmlElement ? item.content.type : null;
+}
+
+/** The declared moves in one map value, or why they can't be read. */
+function readMoves(value: unknown): Array<[string, string]> | "unknown_version" | "malformed" {
+  if (!value || typeof value !== "object") return "malformed";
+  const { v, moves } = value as { v?: unknown; moves?: unknown };
+  if (v !== MOVES_VERSION) return typeof v === "number" ? "unknown_version" : "malformed";
+  if (!Array.isArray(moves)) return "malformed";
+  const out: Array<[string, string]> = [];
+  for (const pair of moves) {
+    if (!Array.isArray(pair) || typeof pair[0] !== "string" || typeof pair[1] !== "string") return "malformed";
+    out.push([pair[0], pair[1]]);
+  }
+  return out;
+}
+
+/** This device's declaration, after making room for it (see MOVES_KEYS). */
+function declare(doc: Y.Doc, moves: Array<[string, string]>): void {
+  const map = doc.getMap(MOVES_MAP);
+  const own = String(doc.clientID);
+  map.set(own, { v: MOVES_VERSION, moves: moves.map(([copy, original]) => [copy, original]) });
+  if (map.size <= MOVES_KEYS) return;
+  const others = [...map.keys()].filter((key) => key !== own).sort();
+  const gone = (key: string) => {
+    const read = readMoves(map.get(key));
+    return typeof read === "string" || read.every(([copy]) => !aliveBlock(doc, copy));
+  };
+  for (const key of [...others.filter(gone), ...others.filter((key) => !gone(key))]) {
+    if (map.size <= MOVES_KEYS) break;
+    map.delete(key);
+  }
 }
 
 const ownMemory = new WeakMap<Y.Doc, OwnMemory>();
+/** The origin of the transaction that declares this device's moves. */
+export const MOVES_ORIGIN = Symbol("gumply-moves");
 const OWN_KEPT = 4000;
 const idKey = (id: Y.ID) => `${id.client}:${id.clock}`;
 
@@ -202,7 +262,7 @@ function goneBlocks(gone: Set<Y.Item>): Array<{ item: Y.Item; text: string }> {
  */
 export function watchOwnDeletes(doc: Y.Doc): void {
   if (ownMemory.has(doc)) return;
-  const memory: OwnMemory = { texts: new Map(), origins: new Map() };
+  const memory: OwnMemory = { texts: new Map(), origins: new Map(), declared: [] };
   ownMemory.set(doc, memory);
   doc.on("afterTransaction", (tr: Y.Transaction) => {
     if (!tr.local) return;
@@ -214,6 +274,7 @@ export function watchOwnDeletes(doc: Y.Doc): void {
     for (const { item, text } of deleted) capped(memory.texts, idKey(item.id), text);
     if (deleted.length === 0) return;
     // The copies this edit made: a new block whose text one (and only one) deleted block had.
+    const moves: Array<[string, string]> = [];
     const from = tr.beforeState.get(doc.clientID) ?? 0;
     const to = tr.afterState.get(doc.clientID) ?? 0;
     for (let clock = from; clock < to;) {
@@ -227,72 +288,13 @@ export function watchOwnDeletes(doc: Y.Doc): void {
       if (sources.length !== 1) continue;
       const source = idKey(sources[0]!.item.id);
       capped(memory.origins, idKey(item.id), [source, ...(memory.origins.get(source) ?? [])]);
+      moves.push([idKey(item.id), source]);
     }
+    if (moves.length === 0) return;
+    memory.declared = [...memory.declared, ...moves].slice(-MOVES_KEPT);
+    // A transaction of its own, right after the edit: it reaches the others like the edit.
+    doc.transact(() => declare(doc, memory.declared), MOVES_ORIGIN);
   });
-}
-
-/** What the remote updates of one quiet window said: the text blocks they deleted on purpose (by
- * id), and the text blocks they made that were alive when they came. A copy is a block whose text
- * a block the same update deleted had (a move), one per such block; the others are fresh (typing,
- * a rescue). */
-interface Window {
-  named: Map<string, string>;
-  copies: Array<{ id: Y.ID; text: string; fresh: boolean }>;
-}
-
-const emptyWindow = (): Window => ({ named: new Map(), copies: [] });
-
-/**
- * Note which text blocks `update` deleted on purpose and which it made. `had`: this device's state
- * vector before the update. Only what is new here was made by it: a whole state (a resume) carries
- * every block, and taking the old ones for copies would count them as the other device's (#qbhjkdc5).
- */
-function noteUpdate(window: Window, doc: Y.Doc, update: Uint8Array, explicit: Map<number, DeleteRange[]>, gone: Set<Y.Item>, had: Map<number, number>): void {
-  // How many blocks of each text this update deleted on purpose: as many of the blocks it made with
-  // that text are copies (a move, or y-prosemirror re-creating a neighbour); the rest are fresh.
-  const moved = new Map<string, number>();
-  const move = (text: string) => moved.set(text, (moved.get(text) ?? 0) + 1);
-  for (const { item, text } of goneBlocks(gone)) {
-    if (!named(explicit, item.id)) continue;
-    window.named.set(idKey(item.id), text);
-    move(text);
-  }
-  // Originals this device had already deleted itself (its own move of the same item). Only from an
-  // edit that made something new here: a whole state or a catch-up after a rejoin names every
-  // delete its sender knows, also the ones it only learned from this device, which say nothing
-  // about a move of its own (#qbhjkdc5).
-  const structs = Y.decodeUpdate(update).structs as unknown as Array<{ id: Y.ID; length: number }>;
-  const makesNew = structs.some((struct) => struct.id.client !== doc.clientID && struct.id.clock + struct.length > (had.get(struct.id.client) ?? 0));
-  const memory = ownMemory.get(doc);
-  if (memory && makesNew) {
-    for (const [client, ranges] of explicit) {
-      for (const range of ranges) {
-        for (let clock = range.clock; clock < range.clock + Math.min(range.len, 10_000); clock += 1) {
-          const key = idKey(Y.createID(client, clock));
-          const text = memory.texts.get(key);
-          if (!text) continue;
-          window.named.set(key, text);
-          move(text);
-        }
-      }
-    }
-  }
-  for (const struct of structs) {
-    if (struct.id.client === doc.clientID) continue;
-    const from = Math.max(struct.id.clock, had.get(struct.id.client) ?? 0);
-    for (let clock = from; clock < struct.id.clock + Math.min(struct.length, 10_000); clock += 1) {
-      const item = itemAt(doc, Y.createID(struct.id.client, clock));
-      if (!item || item.id.clock !== clock || !(item.content instanceof Y.ContentType) || !(item.content.type instanceof Y.XmlElement)) continue;
-      // A copy that landed in what this device had already deleted is a GC stub: nothing to read,
-      // and it can't be alive.
-      if (item.deleted) continue;
-      const text = blockText(item.content.type, gone);
-      if (!text) continue;
-      const left = moved.get(text) ?? 0;
-      if (left > 0) moved.set(text, left - 1);
-      window.copies.push({ id: item.id, text, fresh: left === 0 });
-    }
-  }
 }
 
 function itemAt(doc: Y.Doc, id: Y.ID): Y.Item | null {
@@ -304,36 +306,54 @@ function itemAt(doc: Y.Doc, id: Y.ID): Y.Item | null {
   }
 }
 
-/** Whether `copy` is still alive here with its text. */
-function alive(doc: Y.Doc, copy: { id: Y.ID; text: string }): boolean {
-  const item = itemAt(doc, copy.id);
-  return !!item && !item.deleted && item.content instanceof Y.ContentType && item.content.type instanceof Y.XmlElement && blockText(item.content.type, new Set()) === copy.text;
-}
-
 type Keep = (text: string, id?: Y.ID) => boolean;
+
+/** The other devices' declared moves (MOVES_MAP): copy → original, by id. What can't be read is
+ * counted in `ignored` and says nothing: the copy comes back (a duplicate, not a loss). */
+function theirMoves(doc: Y.Doc, ignored: Map<string, number>): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [client, value] of doc.getMap(MOVES_MAP)) {
+    if (client === String(doc.clientID)) continue;
+    const read = readMoves(value);
+    if (typeof read === "string") {
+      ignored.set(read, (ignored.get(read) ?? 0) + 1);
+      continue;
+    }
+    for (const [copy, original] of read) out.set(copy, original);
+  }
+  return out;
+}
 
 /**
  * Both devices moved the same item (each Tabbed it): each made its own copy, and both copies can be
- * lost at once. A lost block of this device stays lost only when it is a copy of an original
- * (by Yjs id, see OwnMemory) that the other device deleted on purpose in this window, its text is
- * the original's, and the other device's alive copies of that text are at least as many as the
- * originals of that text it deleted: its copy is the item now. Anything less certain comes back (a
- * visible duplicate beats a loss). When both copies were lost, both devices bring the item back and
- * both stay: nothing shows by identity that the other's put-back is the same item. `twice` counts
- * those per text, for the log. (A lost remote copy can't be read here: it landed in an element this
- * device had deleted, and Yjs keeps only a stub of it.)
+ * lost at once. A lost block of this device stays lost only when the other device declared, by Yjs
+ * id, an alive block of its own with the same text as a copy of the same original (their lines of
+ * moves meet): that block is the item now. Anything less certain comes back (a visible duplicate
+ * beats a loss, docs/engineering.md §1.1). Text only narrows a match identity already made.
+ * `twice` counts the items whose copies were all lost, for the log: both devices bring them back.
  */
-function keeper(window: Window, doc: Y.Doc, twice: Map<string, number>): Keep {
-  const origins = ownMemory.get(doc)?.origins;
+function keeper(doc: Y.Doc, twice: { n: number }, ignored: Map<string, number>): Keep {
+  const own = ownMemory.get(doc)?.origins ?? new Map<string, string[]>();
+  const theirs = theirMoves(doc, ignored);
+  const parent = (key: string) => theirs.get(key) ?? own.get(key)?.[0];
+  // A block and the originals it stands for, nearest first (bounded: a cycle can't come from Yjs
+  // ids, but the map is data from another device).
+  const line = (key: string) => {
+    const out = new Set<string>();
+    for (let at: string | undefined = key; at && !out.has(at) && out.size < 64; at = parent(at)) out.add(at);
+    return out;
+  };
   return (text, id) => {
     if (!text || !id) return true;
-    const chain = [idKey(id), ...(origins?.get(idKey(id)) ?? [])];
-    const original = chain.find((key) => window.named.has(key));
-    if (!original || window.named.get(original) !== text) return true;
-    const originals = [...window.named.values()].filter((other) => other === text).length;
-    const theirs = window.copies.filter((copy) => !copy.fresh && copy.text === text && alive(doc, copy)).length;
-    if (theirs >= originals) return false;
-    if (theirs === 0) twice.set(text, (twice.get(text) ?? 0) + 1);
+    const mine = line(idKey(id));
+    let declared = false;
+    for (const copy of theirs.keys()) {
+      if (![...line(copy)].some((key) => mine.has(key))) continue;
+      declared = true;
+      const block = aliveBlock(doc, copy);
+      if (block && blockText(block, new Set()) === text) return false;
+    }
+    if (declared) twice.n += 1;
     return true;
   };
 }
@@ -348,14 +368,13 @@ function prune(json: Record<string, unknown>, keep: Keep): Record<string, unknow
   return { ...json, content: kept };
 }
 
-/** What this device lost in transaction `tr` as a side effect of `update`; notes the update in `window`. */
-function collectLost(doc: Y.Doc, tr: Y.Transaction, update: Uint8Array, window: Window, had: Map<number, number>): Rescue[] {
+/** What this device lost in transaction `tr` as a side effect of `update`. */
+function collectLost(doc: Y.Doc, tr: Y.Transaction, update: Uint8Array): Rescue[] {
   const explicit = explicitDeletes(update);
   const gone = new Set<Y.Item>();
   Y.iterateDeletedStructs(tr, tr.deleteSet, (struct) => {
     if (struct instanceof Y.Item) gone.add(struct);
   });
-  noteUpdate(window, doc, update, explicit, gone, had);
   // Typing merges into one item per run, so the other device may have seen (and named) only the
   // start of one: a run of characters is judged character by character (#qbhjkdc5).
   const namedAt = (item: Y.Item, offset: number) => named(explicit, Y.createID(item.id.client, item.id.clock + offset));
@@ -653,7 +672,6 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
   watchOwnDeletes(doc);
   const quietMs = options.quietMs === undefined ? RESCUE_QUIET_MS : options.quietMs;
   const maxWaitMs = options.maxWaitMs ?? RESCUE_MAX_WAIT_MS;
-  let window: Window = emptyWindow();
   let lost: Rescue[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
   let firstLoss = 0;
@@ -665,10 +683,10 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
     if (timer) clearTimeout(timer);
     timer = null;
     const waiting = lost;
-    const both = new Map<string, number>();
-    const keep = keeper(window, doc, both);
+    const both = { n: 0 };
+    const ignored = new Map<string, number>();
+    const keep = keeper(doc, both, ignored);
     lost = [];
-    window = emptyWindow();
     const target = disposed ? null : view();
     if (waiting.length === 0 || !target) return [];
     const reports = placeLost(target, waiting, keep);
@@ -682,26 +700,21 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
     // Items both devices moved and both lost: the other device may bring its copy back too. Which
     // of the two is "the same item" can't be shown by identity (its put-back is a new block), so
     // both stay: a duplicate, never a loss (docs/engineering.md §1.1, #qbhjkdc5).
-    const twice = [...both.values()].reduce((sum, n) => sum + n, 0);
-    if (twice > 0) log(`live_dedupe_skipped:last_copy:${twice}`);
+    if (both.n > 0) log(`live_dedupe_skipped:last_copy:${both.n}`);
+    for (const [reason, n] of ignored) log(`live_moves_ignored:${reason}:${n}`);
     return reports;
   };
 
   const schedule = () => {
     if (quietMs === null) return;
     if (timer) clearTimeout(timer);
-    if (lost.length === 0) {
-      // Nothing waits: keep the window's notes only as long as a loss could still use them.
-      timer = setTimeout(() => { timer = null; if (lost.length === 0) window = emptyWindow(); }, quietMs);
-      return;
-    }
+    if (lost.length === 0) return;
     const left = Math.max(0, firstLoss + maxWaitMs - Date.now());
     timer = setTimeout(() => { flush(); }, Math.min(quietMs, left));
   };
 
   return {
     apply(update) {
-      const had = Y.decodeStateVector(Y.encodeStateVector(doc));
       const listener = (tr: Y.Transaction) => {
         // This editor's binding, while showing the update, removed what it couldn't build.
         if (tr.local && tr.origin === ySyncPluginKey) {
@@ -712,7 +725,7 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
         }
         if (tr.origin !== options.origin || tr.local) return;
         try {
-          const found = collectLost(doc, tr, update, window, had);
+          const found = collectLost(doc, tr, update);
           if (found.length > 0 && lost.length === 0) firstLoss = Date.now();
           lost = lost.concat(found);
         } catch (error) {
