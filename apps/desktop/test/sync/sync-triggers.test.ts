@@ -7,6 +7,7 @@ import { WebSocketServer } from "ws";
 import { startTestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
 import { createServer } from "node:http";
 import { startSyncTriggers } from "../../src/sync/sync-triggers.js";
+import { createRuleHarness } from "./rules-harness.js";
 
 function fakeStore() {
   const listeners = new Set<(path: string) => void>();
@@ -202,22 +203,63 @@ describe("W2 watcher trigger", () => {
       }
     });
 
-    it("the same bytes written again by another app are not a change", async () => {
-      // Only within the write's 5 s; a run slowed past that by a loaded machine is tried again.
-      for (let attempt = 0; ; attempt++) {
-        const w = await watched();
-        try {
-          const start = Date.now();
-          await write(w.store, "Plan.md", "same\n");
-          await settle();
-          await writeFile(join(w.dir, "Plan.md"), "same\n");
-          await settle();
-          if (Date.now() - start > 4_000 && attempt < 3) continue;
-          expect(w.seen).toEqual([]);
-          return;
-        } finally {
-          await w.done();
-        }
+    /**
+     * #sh9g6sfk: the clock the store reads stands still, so a slow, loaded run can't carry these past
+     * the 5 s a sync write's record lasts; `later` moves it on when a test wants that.
+     */
+    const stillClock = () => {
+      let now = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      return { later: (ms: number) => { now += ms; } };
+    };
+
+    it("the same bytes written again by another app are not a change, other bytes are", async () => {
+      const w = await watched();
+      stillClock();
+      try {
+        await write(w.store, "Plan.md", "same\n");
+        await settle();
+        await writeFile(join(w.dir, "Plan.md"), "same\n");
+        await settle();
+        expect(w.seen).toEqual([]);
+        // The same clock, so this isn't passing only because nothing is heard.
+        await writeFile(join(w.dir, "Plan.md"), "other\n");
+        await vi.waitFor(() => expect(w.seen).toContain("Plan.md"), { timeout: 10_000, interval: 50 });
+      } finally {
+        vi.restoreAllMocks();
+        await w.done();
+      }
+    });
+
+    it("after 5 s the same bytes count as an edit, and the round they start sends nothing", async () => {
+      const w = await watched();
+      const clock = stillClock();
+      try {
+        await write(w.store, "Plan.md", "same\n");
+        await settle();
+        clock.later(5_100);
+        await writeFile(join(w.dir, "Plan.md"), "same\n");
+        // By design: the write's record has run out, so this is an edit and the triggers start a round.
+        await vi.waitFor(() => expect(w.seen).toContain("Plan.md"), { timeout: 10_000, interval: 50 });
+      } finally {
+        vi.restoreAllMocks();
+        await w.done();
+      }
+      // That round costs only a round: B got the page from sync, the same bytes are written again,
+      // and B's round finds nothing to send.
+      const h = await createRuleHarness();
+      try {
+        const a = await h.device("A", { "Plan.md": "same\n" });
+        const b = await h.device("B");
+        await a.sync.run();
+        await b.sync.run();
+        expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("same\n");
+        const head = h.head();
+        await writeFile(join(b.root, "Plan.md"), "same\n");
+        await b.sync.run();
+        expect(h.head()).toBe(head);
+      } finally {
+        await h.close();
       }
     });
   });
