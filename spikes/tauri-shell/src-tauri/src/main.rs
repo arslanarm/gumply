@@ -1,20 +1,22 @@
 // #kfi4da3e: a throwaway Tauri shell around Gumply's browser build (engine in a Worker over OPFS).
 // It prints, on stdout, for the CI job that measures it:
 // - `page_loaded_ms <n>`: from process start to the first page load finishing;
-// - `probe <json>`: what works in this webview (the editor, the Worker engine, OPFS, WebCrypto);
+// - `probe <stage> <json>`: what works in this webview (the editor, the Worker engine, OPFS, WebCrypto),
+//   reported after every step, so a probe that stalls still shows how far it got;
 // and quits by itself after `GUMPLY_SPIKE_SECONDS` (default 60), so the job can sample its memory.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::time::{Duration, Instant};
 use tauri::webview::PageLoadEvent;
-use tauri::Manager;
 
 /// Runs in the page: starts the demo vault (the browser app's first run), waits for the editor,
-/// tries the WebCrypto the sync engine uses, and leaves the results as JSON in the title.
+/// tries the WebCrypto the sync engine uses, and reports through the `probe_report` command
+/// (not the title: the app sets the title itself when it opens a page).
 const PROBE: &str = r#"
 (async () => {
   const out = { secureContext: window.isSecureContext, userAgent: navigator.userAgent };
   const started = performance.now();
+  const report = (stage) => window.__TAURI_INTERNALS__?.invoke("probe_report", { stage, json: JSON.stringify(out) }).catch(() => undefined);
   const until = async (find, ms) => {
     for (const end = performance.now() + ms; performance.now() < end; ) {
       const found = find();
@@ -33,11 +35,14 @@ const PROBE: &str = r#"
     ]) {
       out[name] = await crypto.subtle.generateKey(algorithm, true, usages).then(() => true, (e) => String(e));
     }
-    const demo = await until(() => document.querySelector('[data-testid="browser-start-demo"]'), 20000);
+    await report("platform");
+    const demo = await until(() => document.querySelector('[data-testid="browser-start-demo"]'), 15000);
     out.firstRun = Boolean(demo);
     demo?.click();
-    (await until(() => document.querySelector('[data-testid="browser-first-run-continue"]'), 10000))?.click();
-    const editor = await until(() => document.querySelector('[data-testid="editor-content"] .ProseMirror, [data-testid="editor"] .ProseMirror'), 30000);
+    out.continued = Boolean(await until(() => document.querySelector('[data-testid="browser-first-run-continue"]'), 5000));
+    document.querySelector('[data-testid="browser-first-run-continue"]')?.click();
+    await report("first-run");
+    const editor = await until(() => document.querySelector('[data-testid="editor-content"] .ProseMirror, [data-testid="editor"] .ProseMirror'), 25000);
     out.editor = Boolean(editor);
     out.editorMs = editor ? Math.round(performance.now() - started) : null;
     if (editor) {
@@ -47,16 +52,23 @@ const PROBE: &str = r#"
       out.typed = editor.textContent.length > before;
     }
   } catch (error) {
-    out.error = String(error);
+    out.error = String(error?.stack ?? error);
   }
-  document.title = "probe:" + JSON.stringify(out);
+  if (!out.editor) out.testIds = [...document.querySelectorAll("[data-testid]")].slice(0, 40).map((node) => node.dataset.testid);
+  await report("done");
 })();
 "#;
+
+#[tauri::command]
+fn probe_report(stage: String, json: String) {
+    println!("probe {} {}", stage, json);
+}
 
 fn main() {
     let started = Instant::now();
     let seconds: u64 = std::env::var("GUMPLY_SPIKE_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
     tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![probe_report])
         .on_page_load(move |webview, payload| {
             if payload.event() == PageLoadEvent::Finished {
                 println!("page_loaded_ms {}", started.elapsed().as_millis());
@@ -68,25 +80,9 @@ fn main() {
                 });
             }
         })
-        .setup(move |app| {
-            let window = app.get_webview_window("main").expect("main window");
+        .setup(move |_app| {
             std::thread::spawn(move || {
-                let end = started + Duration::from_secs(seconds);
-                let mut printed = false;
-                while Instant::now() < end {
-                    std::thread::sleep(Duration::from_millis(250));
-                    if printed {
-                        continue;
-                    }
-                    let title = window.title().unwrap_or_default();
-                    if let Some(json) = title.strip_prefix("probe:") {
-                        println!("probe {}", json);
-                        printed = true;
-                    }
-                }
-                if !printed {
-                    println!("probe {{\"error\":\"no result\"}}");
-                }
+                std::thread::sleep(Duration::from_secs(seconds).saturating_sub(started.elapsed()));
                 std::process::exit(0);
             });
             Ok(())
