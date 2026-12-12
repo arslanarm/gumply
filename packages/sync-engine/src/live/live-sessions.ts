@@ -112,7 +112,7 @@ export interface LiveSessionsDeps {
   quietCapMs?: number;
   /** #ew4nn2je: past this many outbox entries, this session's are merged into one (default 64). */
   outboxCompactAt?: number;
-  /** Time for the lag log (guidelines §2); the system clock when not given. */
+  /** Time for presence, the idle end and the lag log (guidelines §2); the system clock when not given. */
   clock?: LiveClock;
   /**
    * #k45ep9f4: no idle end this long after another device left the room. Its connection may only
@@ -227,7 +227,9 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
    */
   let joinDone: Promise<void> = Promise.resolve();
   let lastEditBy: string | null = null;
-  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  /** #7d9z4jjh: presence and idle time (and the lag log's) on one clock, a fake one in tests (§2). */
+  const clock = deps.clock ?? systemClock;
+  let idleTimer: unknown = null;
   const idleMs = deps.endIdleMs ?? 30_000;
   const awayGraceMs = deps.awayGraceMs ?? 120_000;
   /** Other devices that left the room and haven't come back, with when they left. */
@@ -235,14 +237,19 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   const presentMs = deps.presentMs ?? 90_000;
   const quietCapMs = deps.quietCapMs ?? 600_000;
   /** When the session's last update (local or remote) was made. */
-  let lastEditAt = Date.now();
+  let lastEditAt = clock.now();
   /** When each other device was last heard from in the room, or announced in it (#tazsvybk). */
   const heard = new Map<string, number>();
-  const othersPresent = (): boolean => {
-    const now = Date.now();
-    for (const at of heard.values()) if (now - at < presentMs) return true;
-    return false;
+  const othersPresent = (): boolean => presentCount() > 0;
+  /** #7d9z4jjh: how many other devices count as here now. */
+  const presentCount = (): number => {
+    const now = clock.now();
+    let count = 0;
+    for (const at of heard.values()) if (now - at < presentMs) count += 1;
+    return count;
   };
+  /** #7d9z4jjh: presence and idle codes carry counts only: no device, page or person (§1.3). */
+  const presence = (event: string): void => deps.log?.(`live_presence:${event}:present=${presentCount()}:away=${awayPeers.size}`);
   /** The connection went since this device joined, and the room hasn't taken it back yet. */
   let away = false;
   /** The first join has answered (a later `live.error` for a join is a rejoin's). */
@@ -279,7 +286,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   };
 
   const clearIdle = (): void => {
-    if (idleTimer) clearTimeout(idleTimer);
+    if (idleTimer) clock.clearTimeout(idleTimer);
     idleTimer = null;
   };
   const scheduleIdle = (): void => {
@@ -288,29 +295,35 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     armIdle(idleMs);
   };
   const armIdle = (ms: number): void => {
-    idleTimer = setTimeout(() => {
+    idleTimer = clock.setTimeout(() => {
       idleTimer = null;
       if (stopped || !session || deps.readOnly) return;
       // #k45ep9f4: cut off, this device can't know what the others typed: the rejoin decides.
-      if (away) return;
+      if (away) return presence("idle_skip_away");
       // A device that left may only have lost its connection: keep its room until it can be back.
-      const wait = Math.max(0, ...awayPeers.values()) + awayGraceMs - Date.now();
-      if (awayPeers.size > 0 && wait > 0) return armIdle(wait);
+      const wait = Math.max(0, ...awayPeers.values()) + awayGraceMs - clock.now();
+      if (awayPeers.size > 0 && wait > 0) {
+        presence("idle_wait_left");
+        return armIdle(wait);
+      }
       // §3.2.3: only the device that made the session's last edit commits and ends.
-      if (lastEditBy !== identity.device) return;
+      if (lastEditBy !== identity.device) return presence("idle_not_last_editor");
       // #tazsvybk: someone else is still here: the room goes on; look again after the next quiet.
       // (No commit meanwhile: the others' pages are held at their last agreed version, and a
       // second commit of the same text from another base would end as a conflict copy.) Only up
       // to the cap: after that much quiet the room ends and is stored, whoever is still here.
-      if (othersPresent() && Date.now() - lastEditAt < quietCapMs) return armIdle(idleMs);
+      if (othersPresent() && clock.now() - lastEditAt < quietCapMs) {
+        presence("idle_wait_present");
+        return armIdle(idleMs);
+      }
+      presence("idle_end");
       deps.onIdleEnd?.();
     }, ms);
-    idleTimer.unref?.();
   };
   /** Any edit in the session (local or remote) resets the idle clock and records who made it. */
   const noteEdit = (device: string): void => {
     lastEditBy = device;
-    lastEditAt = Date.now();
+    lastEditAt = clock.now();
     scheduleIdle();
   };
 
@@ -374,7 +387,6 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   /** When the oldest of `pendingUpdates` was made. */
   let pendingSince = 0;
   /** #ew4nn2je: per-end lags on this device's clock, logged every 10 s while frames flow. */
-  const clock = deps.clock ?? systemClock;
   const lag = liveLagStats({ log: (code) => deps.log?.(code), clock });
   /** How many entries the outbox holds, as this session last knew. */
   let outboxEntries = 0;
@@ -637,6 +649,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       return;
     }
     deps.onSession?.(header.sessionId);
+    presence(header.seed ? "joined_seed" : previous ? "rejoined" : "joined");
     joining = true;
     let settleJoin: () => void = () => undefined;
     joinDone = new Promise<void>((resolve) => { settleJoin = resolve; });
@@ -668,7 +681,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     recvChain = recvChain
       .then(async () => {
         const { header, body, deviceName } = await decrypt(frame, kind);
-        if (header.sender.device !== identity.device) heard.set(header.sender.device, Date.now());
+        if (header.sender.device !== identity.device) heard.set(header.sender.device, clock.now());
         if (kind === LIVE_KIND_AWARENESS) {
           deps.onAwareness?.({ device: header.sender.device, deviceName, update: body });
           return;
@@ -735,19 +748,23 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         const header = message.header as { device?: string; event?: "joined" | "left" };
         if (header.device && header.device !== identity.device) {
           if (header.event === "left") {
-            awayPeers.set(header.device, Date.now());
+            awayPeers.set(header.device, clock.now());
             heard.delete(header.device);
           } else {
             awayPeers.delete(header.device);
-            heard.set(header.device, Date.now());
+            heard.set(header.device, clock.now());
           }
+          if (header.event) presence(header.event === "left" ? "peer_left" : "peer_joined");
         }
         if (header.device && header.event) deps.onPeer?.({ device: header.device, event: header.event });
         return;
       }
       case LIVE_ENDED: {
         const header = message.header as { seq?: number };
-        if (typeof header.seq === "number") deps.onEnded?.(header.seq);
+        if (typeof header.seq === "number") {
+          presence("room_ended");
+          deps.onEnded?.(header.seq);
+        }
         return;
       }
       case LIVE_ERROR: {
@@ -824,6 +841,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       clearDocTimer();
       void deps.doc?.delete().catch(() => undefined);
       if (session) sendBinary(encodeLiveMessage(LIVE_END, { vault: vaultId, sessionId: session, seq, id: joinId }));
+      if (session) presence("end_sent");
       stopped = true;
       for (const off of unsubscribers) off();
     },
@@ -864,6 +882,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       sendBinary(encodeLiveMessage(LIVE_SNAPSHOT, { vault: vaultId, sessionId: session, upTo, id: joinId }, frame));
     },
     stop() {
+      if (!stopped && session) presence("left");
       stopped = true;
       lag.stop();
       // An open still waiting for the room ends with it.
