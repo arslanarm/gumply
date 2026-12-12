@@ -6,11 +6,13 @@
 // - web:     the Vite build (every chunk, the lazy KaTeX and Mermaid ones too)
 // - desktop: the Electron main bundle (it bundles the server and core)
 // - mcp:     the `gumply` bin bundle
+// - Rust:    the crates linked into the WASM (cargo metadata), shipped in web and desktop
 //
 // Usage:
 //   node scripts/notices.mjs           write THIRD_PARTY_NOTICES.md
 //   node scripts/notices.mjs --check   fail if it's out of date, or a licence isn't allowed
 //   … --from-build                     use the web build that just ran (CI) instead of building again
+import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,6 +31,7 @@ import {
   renderNotices,
   repositoryUrl,
 } from "./notices-lib.mjs";
+import { cargoCommand, shippedCrates } from "./rust-lib.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
 const OUT = join(repo, "THIRD_PARTY_NOTICES.md");
@@ -86,6 +89,16 @@ async function bundledFiles() {
   };
 }
 
+/** The third-party Rust crates inside the shipped WASM (needs cargo, like the build). */
+function rustCrates() {
+  const metadata = execFileSync(
+    cargoCommand(),
+    ["metadata", "--format-version", "1", "--locked", "--filter-platform", "wasm32-unknown-unknown"],
+    { cwd: join(repo, "crates"), encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"] },
+  );
+  return shippedCrates(JSON.parse(metadata));
+}
+
 /** Read a text file with LF line endings (the repo stores LF; the output must match a checkout). */
 const readText = (path) => readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
 
@@ -106,6 +119,7 @@ const TITLES = {
   "Apache-2.0": "Apache License 2.0",
   "MPL-2.0": "Mozilla Public License 2.0",
   "OFL-1.1": "SIL Open Font License 1.1",
+  "Unicode-3.0": "Unicode License v3",
 };
 
 async function collect() {
@@ -168,6 +182,26 @@ async function collect() {
       usedBy: new Set(["desktop"]),
       note: "The desktop installers also carry Electron's own LICENSE.electron.txt and LICENSES.chromium.html (Chromium and its components), shipped by electron-builder next to the app.",
       texts: [],
+    });
+  }
+
+  // Rust crates compiled into the app's WebAssembly (#w7jv4dwx). The WASM is
+  // part of the web build, which the desktop app ships too.
+  for (const crate of rustCrates()) {
+    const texts = licenseFiles(crate.dir).map((path) => readText(path));
+    const copyright = copyrightLines(texts);
+    byKey.set(`crate:${crate.name}@${crate.version}`, {
+      name: crate.name,
+      version: crate.version,
+      license: crate.license ?? texts.map(licenseFromText).find(Boolean) ?? "UNKNOWN",
+      copyright: copyright.length
+        ? copyright
+        : crate.authors.length
+          ? crate.authors
+          : [`The ${crate.name} authors${crate.repository ? ` (${crate.repository})` : ""}`],
+      usedBy: new Set(["web", "desktop"]),
+      note: "Rust crate, compiled into the app's WebAssembly.",
+      texts,
     });
   }
 

@@ -1,0 +1,7 @@
+# The Rust toolchain for crates/ (docs/engineering.md §5). rustup installs this
+# exact version, with the WASM target, the first time cargo runs in the repo.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]

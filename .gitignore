@@ -22,3 +22,7 @@ apps/web/public/engine-worker.js
 apps/web/public/engine-worker.js.map
 apps/web/public/sync-engine-worker.js
 apps/web/public/sync-engine-worker.js.map
+
+# Rust (#w7jv4dwx): cargo's output, and the WASM bindings scripts/build-wasm.mjs generates.
+crates/target/
+apps/web/src/wasm/generated/

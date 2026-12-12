@@ -82,6 +82,9 @@ jobs:
           node-version: 24
           cache: npm
 
+      # #w7jv4dwx: the build makes the Rust crates' WASM.
+      - uses: ./.github/actions/rust
+
       # #quax5vwn: a release tag builds (and drafts a release) only if every
       # version place says the tag's version. Before the install, so a wrong
       # version stops every OS's job at once.

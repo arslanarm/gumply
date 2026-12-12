@@ -7,10 +7,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "predev": "node scripts/build-engine-worker.mjs",
+    "predev": "node ../../scripts/build-wasm.mjs && node scripts/build-engine-worker.mjs",
     "build": "tsc --noEmit && vite build",
-    "prebuild": "node scripts/build-engine-worker.mjs",
+    "prebuild": "node ../../scripts/build-wasm.mjs && node scripts/build-engine-worker.mjs",
     "preview": "vite preview",
+    "pretypecheck": "node ../../scripts/build-wasm.mjs",
     "typecheck": "tsc --noEmit --pretty false",
     "build:engine-worker": "node scripts/build-engine-worker.mjs"
   },

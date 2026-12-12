@@ -38,6 +38,9 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
 
+      # #w7jv4dwx: the build makes the Rust crates' WASM.
+      - uses: ./.github/actions/rust
+
       # #quax5vwn: a release tag builds only if every version place says the
       # tag's version (scripts/set-version.mjs; no install needed).
       - name: Version matches the tag
@@ -63,6 +66,40 @@ jobs:
         # esbuild bundles are made again, in memory.
         run: npm run notices:check -- --from-build
 
+  # #w7jv4dwx (docs/engineering.md §5): the Rust workspace on every desktop OS.
+  # Format, lints as errors (native and WASM), tests, and the WASM release build.
+  rust:
+    name: rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: crates
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/rust
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy (native)
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Clippy (wasm32)
+        run: cargo clippy --locked --workspace --target wasm32-unknown-unknown -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked --workspace
+
+      - name: WASM release build
+        run: cargo build --locked --workspace --release --target wasm32-unknown-unknown
+
   # The full browser suite on the Node in .nvmrc (24 LTS), sharded across 3
   # runners (#sg2uetnu). The suite grew from ~11 min to ~35 min as one job and
   # was cancelled by its own 35-minute cap on the v0.10.0 tag and recent main
@@ -87,6 +124,9 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+
+      # #w7jv4dwx: the build makes the Rust crates' WASM.
+      - uses: ./.github/actions/rust
 
       - name: Install
         run: npm ci --no-audit --no-fund
@@ -195,6 +235,9 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
+      # #w7jv4dwx: the build makes the Rust crates' WASM.
+      - uses: ./.github/actions/rust
+
       - name: Install
         run: npm ci --no-audit --no-fund
 
@@ -250,6 +293,9 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+
+      # #w7jv4dwx: the build makes the Rust crates' WASM.
+      - uses: ./.github/actions/rust
 
       - name: Install
         run: npm ci --no-audit --no-fund
