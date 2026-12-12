@@ -4,6 +4,9 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 ## Unreleased
 
+**New**
+- **Live editing is on.** When the same synced page is open on two of your devices, or by two people sharing a vault, you both type in it at once and see each other's cursor. It was turned off in rc.7 to rc.9 while problems found in testing were fixed; those fixes are in rc.9 and this version. Starting Gumply with `GUMPLY_LIVE_EDITING=0` turns it off.
+
 **Fixed**
 - **Live editing: a page opened with no connection can be edited at once.** It used to stay read-only, even after the connection came back. Now it's a normal page that saves and syncs as usual, and goes live the next time you open it.
 - **Live editing: what you type right after opening a live page is kept.** Keys pressed while the page was joining the other devices went nowhere. Now the page can be typed in at once, and what you type is added to the shared page when it arrives. If it can't be added, the page stays a normal page with your text.
