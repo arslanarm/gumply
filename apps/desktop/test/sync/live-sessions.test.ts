@@ -201,6 +201,8 @@ async function peer(
     outboxWrap?: (inner: LiveOutbox) => LiveOutbox;
     /** Makes each frame's sealing take this long (a slow send step). */
     frameKeyDelayMs?: number;
+    /** Told when a frame starts being sealed. */
+    onFrameKey?: () => void;
     log?: (code: string) => void;
     /** Time for presence and the idle end (a fake clock the test moves). */
     clock?: LiveClock;
@@ -235,6 +237,7 @@ async function peer(
     page,
     outbox: options.outboxWrap ? options.outboxWrap(outbox(name, fileId)) : outbox(name, fileId),
     frameKey: async () => {
+      options.onFrameKey?.();
       if (options.frameKeyDelayMs) await new Promise((resolve) => setTimeout(resolve, options.frameKeyDelayMs));
       return { epoch: 1, key: frameKey };
     },
@@ -1070,25 +1073,32 @@ describe("LiveSessions relay (L-W1)", () => {
       },
     });
     const failures: string[] = [];
-    const a = await peer(aDevice, "A", "Burst", "page-burst", { outboxWrap: counting, frameKeyDelayMs: 100, log: (code) => { if (code.includes("failed")) failures.push(code); } });
+    let sealing = 0;
+    const a = await peer(aDevice, "A", "Burst", "page-burst", { outboxWrap: counting, frameKeyDelayMs: 100, onFrameKey: () => { sealing += 1; }, log: (code) => { if (code.includes("failed")) failures.push(code); } });
     await a.session.start();
     await roomHas("page-burst", "Burst");
     const b = await peer(bDevice, "B", "Burst", "page-burst");
     await b.session.start();
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    // #juc9yxuj: wait on state, not on time: the seed's frame is saved (saves trail sends), and
+    // nothing else of A's is waiting to be.
+    await expect.poll(async () => frames >= 1 && (await outbox("A", "page-burst").load()).entries.length === frames, { timeout: 10_000 }).toBe(true);
     const before = frames;
+    const sealedBefore = sealing;
     // One key; once its frame is being sealed (100 ms), 29 more.
     a.page.text.insert(a.page.text.length, "0");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await waitFor(() => sealing > sealedBefore);
     let typed = "0";
     for (let i = 1; i < 30; i += 1) {
       a.page.text.insert(a.page.text.length, String(i % 10));
       typed += String(i % 10);
     }
+    // B gets every key, in order.
     await waitFor(() => b.page.value() === `Burst${typed}`, 10_000);
-    // Room for any later step to seal and save (each seal takes 100 ms).
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    // Two frames: the first key's, then the 29 together.
+    // Two frames saved (saves trail sends): the first key's, then the 29 together...
+    await expect.poll(() => frames - before, { timeout: 10_000 }).toBe(2);
+    expect(sealing - sealedBefore).toBe(2);
+    // ...and no third one after them.
+    await new Promise((resolve) => setTimeout(resolve, 300));
     expect(frames - before).toBe(2);
     // And no step failed on finding its keys already sent.
     expect(failures).toEqual([]);
