@@ -127,10 +127,12 @@ export function startDeviceSocket(deps: DeviceSocketDeps): DesktopDeviceSocket {
   heartbeat.unref?.();
   const wake = () => {
     if (stopped || heldDown) return;
+    // An open socket is only asked: requests waiting on a network that still works (a screen
+    // unlock with no sleep) are kept, and an unanswered probe gives them up.
+    if (socket && socket.readyState === WebSocket.OPEN) return probe(WAKE_PROBE_MS);
     deps.onNetworkLost?.();
-    if (socket && socket.readyState === WebSocket.OPEN) probe(WAKE_PROBE_MS);
     // A handshake begun before the sleep went into a network that may be gone: start again now.
-    else if (socket && socket.readyState === WebSocket.CONNECTING) {
+    if (socket && socket.readyState === WebSocket.CONNECTING) {
       retryDelay = deps.retryMs ?? 1000;
       socket.terminate();
     }

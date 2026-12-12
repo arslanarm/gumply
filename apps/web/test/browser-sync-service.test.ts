@@ -562,6 +562,46 @@ describe("B10 browser sync service", () => {
     expect(counted.count).toBe(2);
   });
 
+  it("replaces the socket on a sleep, the network's return and a long hidden time; takes it down offline (#acbkcdbh)", async () => {
+    // The wall clock too: the watch tells a sleep and a hidden time by it.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const parts = await fixture();
+    const calls: string[] = [];
+    const trigger = {
+      connected: true,
+      start: () => undefined,
+      stop: () => undefined,
+      wake: () => calls.push("wake"),
+      offline: () => calls.push("offline"),
+    };
+    const sync = service(parts, { currentBinding: async () => parts.binding, trigger, runRound: rounds().runRound });
+    await sync.start();
+    // Awake and nothing happens: ticks keep coming, nothing is replaced.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toEqual([]);
+    // The machine slept: the clock jumped between two ticks.
+    vi.setSystemTime(Date.now() + 120_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(calls).toEqual(["wake"]);
+    await sync.command("sync.network", { online: false });
+    await sync.command("sync.network", { online: true });
+    expect(calls).toEqual(["wake", "offline", "wake"]);
+    // A short look at another tab: kept. Away a while: replaced.
+    await sync.command("sync.visibility", { visible: false });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await sync.command("sync.visibility", { visible: true });
+    expect(calls).toHaveLength(3);
+    await sync.command("sync.visibility", { visible: false });
+    await vi.advanceTimersByTimeAsync(40_000);
+    await sync.command("sync.visibility", { visible: true });
+    expect(calls).toEqual(["wake", "offline", "wake", "wake"]);
+    sync.stop();
+    // Stopped: no more ticks.
+    vi.setSystemTime(Date.now() + 120_000);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(calls).toHaveLength(4);
+  });
+
   it("ignores another vault's socket event", async () => {
     const parts = await fixture();
     const counted = rounds();

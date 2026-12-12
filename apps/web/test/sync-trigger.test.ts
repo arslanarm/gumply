@@ -322,3 +322,96 @@ describe("the Worker's device socket for live editing (#rhvuk939)", () => {
     parts.trigger.stop();
   });
 });
+
+describe("waking the Worker's device socket (#acbkcdbh)", () => {
+  it("replaces an open socket at once: it says down, then opens again with a fresh ticket", async () => {
+    const parts = setup();
+    const seen: string[] = [];
+    parts.trigger.onDown(() => seen.push("down"));
+    parts.trigger.onOpen((reconnected) => seen.push(`open:${reconnected}`));
+    parts.trigger.start();
+    await flush();
+    parts.sockets[0]!.onopen!();
+    parts.trigger.wake();
+    await flush();
+    expect(parts.sockets[0]!.closed).toBe(true);
+    // No backoff timer run: the new socket is there now.
+    expect(parts.sockets).toHaveLength(2);
+    expect(parts.urls[1]).toContain("ticket-2");
+    parts.sockets[1]!.onopen!();
+    expect(seen).toEqual(["open:false", "down", "open:true"]);
+    parts.trigger.stop();
+  });
+
+  it("gives up a socket still opening and opens another now", async () => {
+    const parts = setup();
+    parts.trigger.start();
+    await flush();
+    parts.trigger.wake();
+    await flush();
+    expect(parts.sockets[0]!.closed).toBe(true);
+    expect(parts.sockets).toHaveLength(2);
+    // The first one's late events change nothing.
+    parts.sockets[0]!.onopen?.();
+    expect(parts.connected).toBe(false);
+    parts.sockets[1]!.onopen!();
+    expect(parts.connected).toBe(true);
+    parts.trigger.stop();
+  });
+
+  it("brings a down socket back now, not after its backoff, and starts the backoff over", async () => {
+    const parts = setup();
+    parts.trigger.start();
+    await flush();
+    // Four failures in a row: the next try would wait 16 s.
+    for (let failure = 0; failure < 4; failure += 1) {
+      parts.sockets.at(-1)!.onclose!({ code: 1006 });
+      if (failure < 3) {
+        parts.runTimer();
+        await flush();
+      }
+    }
+    expect(parts.history.at(-1)).toBe(8_000);
+    expect(parts.sockets).toHaveLength(4);
+    parts.trigger.wake();
+    await flush();
+    expect(parts.sockets).toHaveLength(5);
+    parts.sockets[4]!.onclose!({ code: 1006 });
+    expect(parts.history.at(-1)).toBe(1_000);
+    parts.trigger.stop();
+  });
+
+  it("a wake while a ticket is on its way starts no second socket", async () => {
+    let release!: () => void;
+    const parts = setup({ ticket: (count) => (count === 1 ? new Promise<string>((resolve) => { release = () => resolve("ticket-1"); }) : Promise.resolve(`ticket-${count}`)) });
+    parts.trigger.start();
+    await flush();
+    parts.trigger.wake();
+    parts.trigger.wake();
+    release();
+    await flush();
+    expect(parts.sockets).toHaveLength(1);
+    expect(parts.tickets).toBe(1);
+    parts.trigger.stop();
+  });
+
+  it("offline takes it down now; nothing wakes a stopped or held-down socket", async () => {
+    const parts = setup();
+    const seen: string[] = [];
+    parts.trigger.onDown(() => seen.push("down"));
+    parts.trigger.start();
+    await flush();
+    parts.sockets[0]!.onopen!();
+    parts.trigger.offline();
+    expect(seen).toEqual(["down"]);
+    expect(parts.trigger.isOpen()).toBe(false);
+    parts.trigger.holdDown(true);
+    parts.trigger.wake();
+    await flush();
+    expect(parts.sockets).toHaveLength(1);
+    parts.trigger.stop();
+    parts.trigger.wake();
+    await flush();
+    expect(parts.sockets).toHaveLength(1);
+  });
+});

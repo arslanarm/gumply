@@ -71,6 +71,8 @@ export class SyncSocketTrigger implements DeviceSocket {
   private stableTimer: ReturnType<typeof setTimeout> | null = null;
   private attempt = 0;
   private stopped = false;
+  /** A connect waits for its ticket (no socket yet): a wake must not start a second. */
+  private connecting = false;
 
   constructor(private readonly deps: SyncTriggerDeps) {}
 
@@ -142,6 +144,27 @@ export class SyncSocketTrigger implements DeviceSocket {
     socket.onclose?.({ code: 1006 });
   }
 
+  /**
+   * #acbkcdbh: the machine woke, the network came back, or the tab was away a while. A browser
+   * socket can't be pinged, so an open one may be dead without knowing: it is replaced. One being
+   * opened is given up (it may wait on a network that is gone), and a down one comes back now,
+   * not after its backoff.
+   */
+  wake(): void {
+    if (this.stopped || this.heldDown) return;
+    this.drop();
+    this.attempt = 0;
+    if (this.timer) (this.deps.clearTimeout ?? clearTimeout)(this.timer);
+    this.timer = null;
+    if (!this.connecting) void this.connect();
+  }
+
+  /** #acbkcdbh: the page says the network is gone. Down now (the page says live is paused); `wake` on its return. */
+  offline(): void {
+    if (this.stopped) return;
+    this.drop();
+  }
+
   /** Test seam: keep the connection down until called with false. */
   holdDown(on: boolean): void {
     this.heldDown = on;
@@ -159,13 +182,17 @@ export class SyncSocketTrigger implements DeviceSocket {
     if (this.stopped || this.socket) return;
     if (this.heldDown) return this.scheduleReconnect();
     let ticket: string;
+    this.connecting = true;
     try {
       ticket = await this.deps.getTicket();
     } catch {
       this.scheduleReconnect();
       return;
+    } finally {
+      this.connecting = false;
     }
-    if (this.stopped) return;
+    // Stopped, or a wake connected while this one waited for its ticket.
+    if (this.stopped || this.socket) return;
     const socket = this.socketFactory()(webSocketTriggerUrl(this.deps.apiUrl, ticket));
     if ("binaryType" in socket) socket.binaryType = "arraybuffer";
     this.socket = socket;
