@@ -8,7 +8,7 @@
  * markdown-it records the markup on its tokens; a core rule copies it to a
  * `data-md-markup` attribute, which the nodes below keep as `markdownMarkup`.
  */
-import { Extension } from "@tiptap/core";
+import { Extension, wrappingInputRule } from "@tiptap/core";
 import Heading from "@tiptap/extension-heading";
 import HorizontalRule from "@tiptap/extension-horizontal-rule";
 import OrderedList from "@tiptap/extension-ordered-list";
@@ -90,6 +90,20 @@ function orderedSeparator(node: PMNode, parent: PMNode | undefined, index: numbe
 }
 
 export const MarkdownOrderedList = OrderedList.extend({
+  // `1) ` at the start of a line starts a list written with `)`, as `1. ` does with `.` (#h5s68fvz).
+  addInputRules() {
+    return [
+      ...(this.parent?.() ?? []),
+      wrappingInputRule({
+        find: /^(\d+)\)\s$/,
+        type: this.type,
+        getAttributes: (match) => ({ start: Number(match[1]), markdownMarkup: ")" }),
+        joinPredicate: (match, node) =>
+          node.attrs.markdownMarkup === ")" && node.childCount + Number(node.attrs.start ?? 1) === Number(match[1]),
+      }),
+    ];
+  },
+
   addStorage() {
     return {
       ...this.parent?.(),

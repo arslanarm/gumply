@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { VaultStore } from "../../../server/src/vault-store.js";
@@ -226,6 +226,98 @@ describe("W2 watcher trigger", () => {
         await writeFile(join(w.dir, "Plan.md"), "other\n");
         await vi.waitFor(() => expect(w.seen).toContain("Plan.md"), { timeout: 10_000, interval: 50 });
       } finally {
+        vi.restoreAllMocks();
+        await w.done();
+      }
+    });
+
+    it("the same bytes written back by an app that empties the file first are not a change (#93p4x8pk)", async () => {
+      const w = await watched();
+      stillClock();
+      try {
+        await write(w.store, "Plan.md", "same\n");
+        await settle();
+        // Opening with "w" empties the file, and the watcher hears that before the bytes are back:
+        // CI's `writeFile` did the same, with the write a moment later. Here the moment is longer.
+        const file = await open(join(w.dir, "Plan.md"), "w");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await file.writeFile("same\n");
+        await file.close();
+        await settle();
+        expect(w.seen).toEqual([]);
+        // Other bytes, written the same way, are an edit.
+        const other = await open(join(w.dir, "Plan.md"), "w");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await other.writeFile("other\n");
+        await other.close();
+        await vi.waitFor(() => expect(w.seen).toContain("Plan.md"), { timeout: 10_000, interval: 50 });
+      } finally {
+        vi.restoreAllMocks();
+        await w.done();
+      }
+    });
+
+    it("an app that never stops writing a file sync wrote is judged within about 1 s, not when it stops (#93p4x8pk)", async () => {
+      const w = await watched();
+      stillClock(); // the 5 s window doesn't run out here: only the ceiling can end the wait
+      try {
+        await write(w.store, "Plan.md", "same\n");
+        await settle();
+        // Another app appends every 100 ms, more often than the 250 ms of quiet the judging waits for.
+        const started = performance.now();
+        let writes = 0;
+        while (!w.seen.includes("Plan.md") && performance.now() - started < 4_000) {
+          await appendFile(join(w.dir, "Plan.md"), `line ${++writes}\n`);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const elapsed = performance.now() - started;
+        // Seen while the app was still writing, about 1 s after its first write.
+        expect(w.seen).toContain("Plan.md");
+        expect(elapsed).toBeLessThan(2_500);
+      } finally {
+        vi.restoreAllMocks();
+        await w.done();
+      }
+    });
+
+    it("an outside edit is still an edit when a sync write to the same file starts while it waits for quiet (#h6htdqkr)", async () => {
+      const w = await watched();
+      stillClock();
+      const heard: string[] = [];
+      const offFiles = w.store.onFileActivity((path) => heard.push(relative(w.dir, path)));
+      try {
+        await write(w.store, "Plan.md", "same\n");
+        await settle();
+        heard.length = 0;
+        await writeFile(join(w.dir, "Plan.md"), "edited by another app\n");
+        // The watcher has delivered the edit, so it is waiting for 250 ms of quiet; sync writes now.
+        await vi.waitFor(() => expect(heard).toContain("Plan.md"), { timeout: 5_000, interval: 5 });
+        await write(w.store, "Plan.md", "from the server\n");
+        await vi.waitFor(() => expect(w.seen).toContain("Plan.md"), { timeout: 3_000, interval: 50 });
+      } finally {
+        offFiles();
+        vi.restoreAllMocks();
+        await w.done();
+      }
+    });
+
+    it("the same bytes written again are still no change when a sync write starts while they wait (#h6htdqkr)", async () => {
+      const w = await watched();
+      stillClock();
+      const heard: string[] = [];
+      const offFiles = w.store.onFileActivity((path) => heard.push(relative(w.dir, path)));
+      try {
+        await write(w.store, "Plan.md", "same\n");
+        await settle();
+        heard.length = 0;
+        await writeFile(join(w.dir, "Plan.md"), "same\n");
+        await vi.waitFor(() => expect(heard).toContain("Plan.md"), { timeout: 5_000, interval: 5 });
+        await write(w.store, "Plan.md", "from the server\n");
+        await settle();
+        await settle();
+        expect(w.seen).toEqual([]);
+      } finally {
+        offFiles();
         vi.restoreAllMocks();
         await w.done();
       }

@@ -7,14 +7,35 @@ What changed in each Gumply release, newest first. Installers and full release n
 **New**
 - **Live editing in the browser.** A synced page open in the browser app is live too: you and your other devices, desktop or browser, type in it at once and see each other's cursor. The browser is one more device of your account, and the vault keys stay in the browser's engine, as before. A page is live in one tab at a time; in another tab it opens as a normal page. To turn it off in a browser, clear "Live editing in this browser" in Settings > Account.
 
+**Fixed**
+- **Sync: an edit made by another app just before a file arrives from sync starts a round at once.** It used to wait for the next change or the 5-minute check.
+- **Live editing: a page you leave and open again right away stays live.** If it was opened again while it was still saving your last edits for the other devices, finishing that save ended the page's new live session too. Your typing then reached no one, until you opened the page once more.
+
+## 1.1.0-rc.11: a grouped "/" menu, better lists and recovery words (2026-12-12)
+
+The eleventh test version of Gumply 1.1.
+
+**New**
+- **Add a computer with your recovery key.** When your account is already set up on another device, Account now has a field for the 12 words, next to "Add a device…". Before, the desktop app only told you to use the recovery key and had no place to type it.
+- **New recovery key.** If you lost your recovery key, make a new one in Account on a device that is set up. Gumply asks first, shows the 12 new words, and checks two of them. Only then does the old key stop working. The words can't be shown again later, because Gumply never stores them.
+
 **Changed**
 - **The "/" menu is in sections:** Basic blocks, Lists, Media, Embeds, Boards and databases, and Advanced. Each block shows an icon, a line about what it does, and the markdown that makes it, such as `##` or `-`. Typing still searches every block, in English and in your language. Only the sections with a match stay, and the best match is picked. Near the bottom of the window the menu opens above the line. There is also a new **Text** block, to turn a block back into plain text.
 
 **Fixed**
 - **↑ in the "/" or "[[" menu on a page's first line moves in the menu.** It used to jump to the page's title, leaving the menu open.
-- **Live editing: a page you leave and open again right away stays live.** If it was opened again while it was still saving your last edits for the other devices, finishing that save ended the page's new live session too. Your typing then reached no one, until you opened the page once more.
+- **Editing lists.** Tab in a list no longer sends the cursor out of the page (the next letter typed was lost). A numbered list stays in order after you join or indent items. Typing `1) ` starts a numbered list. "Turn into" on a list item changes only that item, with its sub-items. Lists pasted from Google Docs keep their nesting. To-dos line up with bulleted items, and an open to-do under a done one is no longer struck through.
+- **Sync: a file another app saves again with the same content no longer counts as an edit.** Apps that empty a file before writing it back used to start a sync round for nothing.
 - **Sync: a folder replaced while one of its pages is open live stops getting live edits.** Live editing used to check the folder only when the page opened, so other devices' typing could go on reaching the new folder's page with the same name. Now the round that finds the folder replaced also closes live editing. A vault turned on, turned off or changed to read-only while another one was syncing is no longer sometimes undone.
 - **Sync: a large attachment downloads without holding it in memory.** Every download was read whole a second time, so a 90 MB file took about 180 MB of memory for a moment, more for larger files. Now it goes straight to disk as it arrives.
+- **Sync no longer makes a second conflict copy with the same text.** When two devices kept the same change in a conflict copy of a page at about the same time (for example, both left a live page right after one joined it), you got two identical copies. Now a copy whose text another copy of that page already holds isn't made, and the two devices keep one.
+
+**Updating**
+- Test versions are offered only to test-version installs. Your notes and settings don't change.
+- Live editing stays on, as in rc.10. Update all your devices, and ask the people you share vaults with to update too.
+
+**Quality**
+- Typecheck clean; 4,881 unit tests and 97 desktop tests pass, including two-device, two-account, live-editing and crash tests, and the end-to-end suite passes on Chromium and Firefox.
 
 ## 1.1.0-rc.10: live editing is back on (2026-12-12)
 
@@ -22,13 +43,10 @@ The tenth test version of Gumply 1.1.
 
 **New**
 - **Live editing is on.** When the same synced page is open on two of your devices, or by two people sharing a vault, you both type in it at once and see each other's cursor. It was turned off in rc.7 to rc.9 while problems found in testing were fixed; those fixes are in rc.9 and this version. Starting Gumply with `GUMPLY_LIVE_EDITING=0` turns it off.
-- **Add a computer with your recovery key.** When your account is already set up on another device, Account now has a field for the 12 words, next to "Add a device…". Before, the desktop app only told you to use the recovery key and had no place to type it.
-- **New recovery key.** If you lost your recovery key, make a new one in Account on a device that is set up. Gumply asks first, shows the 12 new words, and checks two of them. Only then does the old key stop working. The words can't be shown again later, because Gumply never stores them.
 
 **Fixed**
 - **Live editing: a page opened with no connection can be edited at once.** It used to stay read-only, even after the connection came back. Now it's a normal page that saves and syncs as usual, and goes live the next time you open it.
 - **Live editing: what you type right after opening a live page is kept.** Keys pressed while the page was joining the other devices went nowhere. Now the page can be typed in at once, and what you type is added to the shared page when it arrives. If it can't be added, the page stays a normal page with your text.
-- **Sync no longer makes a second conflict copy with the same text.** When two devices kept the same change in a conflict copy of a page at about the same time (for example, both left a live page right after one joined it), you got two identical copies. Now a copy whose text another copy of that page already holds isn't made, and the two devices keep one.
 
 **Updating**
 - Test versions are offered only to test-version installs. Your notes and settings don't change.

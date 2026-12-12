@@ -1,7 +1,7 @@
 /** Public API of `@gumply/core`. */
 
 export const APP_NAME = "Gumply";
-export const CORE_VERSION = "1.1.0-rc.10";
+export const CORE_VERSION = "1.1.0-rc.11";
 
 export type {
   ApiError,

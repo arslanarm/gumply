@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants as fsConstants, createReadStream, existsSync, readdirSync, statSync, watch, type FSWatcher } from "node:fs";
+import { constants as fsConstants, createReadStream, existsSync, readdirSync, readFileSync, statSync, watch, type FSWatcher } from "node:fs";
 import { access, copyFile, link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, rmdir, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import {
@@ -772,6 +772,14 @@ interface RenameRewrite {
 /** #im3em6tq: how long a path Gumply itself wrote or moved doesn't count toward a sync burst. */
 const OWN_WRITE_MS = 5000;
 /**
+ * #93p4x8pk: how long a path that a sync write left must be quiet before its events are judged.
+ * Another app rewriting a file in place empties it first; judged on the first event, the empty
+ * file was "other bytes" and the same bytes written back counted as an edit.
+ */
+const ECHO_QUIET_MS = 250;
+/** #93p4x8pk: the longest an event there waits for quiet, from the first event, so an app writing nonstop is still judged. */
+const ECHO_MAX_WAIT_MS = 1000;
+/**
  * #zsk48sie: how long a page that vanished from disk (or appeared) unpaired is
  * remembered, so a sync tool's delete + create landing in two refreshes still
  * pairs as an outside rename (Syncthing applies deletions last). Notes from
@@ -1029,6 +1037,24 @@ async function diskState(path: string): Promise<DiskState> {
   if (facts.size > ECHO_HASH_BYTES) return base;
   const bytes = await readFile(path).catch(() => null);
   return bytes ? { ...base, hash: bytesHash(bytes) } : base;
+}
+
+/** #h6htdqkr: `diskState` read in one step, so no sync write can begin between reading and judging. */
+function diskStateNow(path: string): DiskState {
+  let facts;
+  try {
+    facts = statSync(path);
+  } catch {
+    return { kind: "none" };
+  }
+  if (facts.isDirectory()) return { kind: "dir" };
+  const base = { kind: "file" as const, size: facts.size, mtimeMs: facts.mtimeMs, ino: facts.ino };
+  if (facts.size > ECHO_HASH_BYTES) return base;
+  try {
+    return { ...base, hash: bytesHash(readFileSync(path)) };
+  } catch {
+    return base;
+  }
 }
 
 function sameDiskState(now: DiskState, left: DiskState): boolean {
@@ -1622,6 +1648,8 @@ export class VaultStore {
     }
     for (const watcher of this.directoryWatchers.values()) watcher.close();
     this.directoryWatchers.clear();
+    for (const check of this.echoChecks.values()) clearTimeout(check.timer);
+    this.echoChecks.clear();
     this.watchedInodes.clear();
     if (this.pruneTimer) clearTimeout(this.pruneTimer);
     this.pruneTimer = null;
@@ -1716,10 +1744,61 @@ export class VaultStore {
     if (!this.isOwnWrite(join(dir, name))) this.noteWatchEvent();
     const path = join(dir, name);
     // #huc7dtwk: a sync write is told apart by what is on disk, so an edit made right after it counts.
-    void this.isSyncEcho(path).then((echo) => {
-      if (!echo) for (const listener of this.externalListeners) listener(path);
-    });
+    this.judgeWatchEvent(path);
     for (const listener of this.fileListeners) listener(join(dir, name));
+  }
+
+  /** Events waiting to be judged, by path: the timer and when the first of them came (performance.now). */
+  private readonly echoChecks = new Map<string, { timer: ReturnType<typeof setTimeout>; first: number; path: string }>();
+
+  /**
+   * Tell the external listeners about an event at `path` unless it is a sync write's own. A path a
+   * finished sync write left is judged once its events have stopped for ECHO_QUIET_MS (#93p4x8pk),
+   * so a rewrite in progress is judged by the bytes it ends with; any other path at once. Events
+   * that never stop are judged ECHO_MAX_WAIT_MS after the first of them, by what is there then.
+   */
+  private judgeWatchEvent(path: string): void {
+    const key = resolve(path);
+    const echo = this.syncOwnPaths.get(key);
+    if (!echo || echo.left === "writing" || echo.until < Date.now()) return this.judge(path);
+    const now = performance.now();
+    const pending = this.echoChecks.get(key);
+    if (pending) clearTimeout(pending.timer);
+    const first = pending?.first ?? now;
+    const timer = setTimeout(
+      () => {
+        this.echoChecks.delete(key);
+        this.judge(path);
+      },
+      Math.max(0, Math.min(ECHO_QUIET_MS, first + ECHO_MAX_WAIT_MS - now)),
+    );
+    timer.unref?.();
+    this.echoChecks.set(key, { timer, first, path });
+  }
+
+  /**
+   * Decide about an event at `path` now and tell the external listeners unless it is a sync write's
+   * own. The decision is made at once, in one step (#h6htdqkr): no sync write can begin between
+   * reading the disk and comparing it with the record of the write that was there.
+   */
+  private judge(path: string): void {
+    if (this.stopped || this.isSyncEcho(path)) return;
+    queueMicrotask(() => {
+      if (!this.stopped) for (const listener of this.externalListeners) listener(path);
+    });
+  }
+
+  /**
+   * #h6htdqkr: a sync write is about to begin at `key`, so events still waiting there are judged now,
+   * against the write that was there when they came and the disk before this one touches it. Judged
+   * at their timer, the new write's record would take an outside edit made before it for its own echo.
+   */
+  private judgeWaitingNow(key: string): void {
+    const waiting = this.echoChecks.get(key);
+    if (!waiting) return;
+    clearTimeout(waiting.timer);
+    this.echoChecks.delete(key);
+    this.judge(waiting.path);
   }
 
   private readonly externalListeners = new Set<(path: string) => void>();
@@ -1732,7 +1811,11 @@ export class VaultStore {
    */
   private markSyncWrite(...paths: string[]): void {
     const until = Date.now() + OWN_WRITE_MS;
-    for (const path of paths) this.syncOwnPaths.set(resolve(path), { until, left: "writing" });
+    for (const path of paths) {
+      const key = resolve(path);
+      this.judgeWaitingNow(key);
+      this.syncOwnPaths.set(key, { until, left: "writing" });
+    }
     if (this.syncOwnPaths.size > 10_000) {
       const now = Date.now();
       for (const [path, echo] of this.syncOwnPaths) if (echo.until < now) this.syncOwnPaths.delete(path);
@@ -1759,17 +1842,16 @@ export class VaultStore {
     }
   }
 
-  /** Whether a watcher event at `path` is only a sync write's own: within its window, and nothing changed since. */
-  private async isSyncEcho(path: string): Promise<boolean> {
+  /**
+   * Whether a watcher event at `path` is only a sync write's own: within its window, and nothing
+   * changed since. Read at once (#h6htdqkr), so the record it compares with is the one of this moment.
+   */
+  private isSyncEcho(path: string): boolean {
     const key = resolve(path);
     const echo = this.syncOwnPaths.get(key);
     if (!echo || echo.until < Date.now()) return false;
     if (echo.left === "writing") return true;
-    const now = await diskState(key);
-    const latest = this.syncOwnPaths.get(key);
-    // A newer sync write began while this was read: its events are its own.
-    if (latest !== echo) return latest?.left === "writing";
-    return sameDiskState(now, echo.left);
+    return sameDiskState(diskStateNow(key), echo.left);
   }
 
   /** W2: called for watcher activity that is not this store's own write. */

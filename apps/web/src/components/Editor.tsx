@@ -91,6 +91,7 @@ import {
 } from "../editor/table/table.js";
 import { BreakAwareEnter, MarkdownHardBreak, MarkdownText } from "../editor/raw-markdown/text.js";
 import { MarkdownBulletList, MarkdownTaskList, setListStyle } from "../editor/raw-markdown/list-style.js";
+import { ListTabKeys } from "../editor/list-keys.js";
 import { MarkdownTaskListFix, TaskListTight } from "../editor/markdown-task-list-fix.js";
 import { ShortcutHistory } from "../editor/shortcut-history.js";
 import { createSlashExtension, type SlashHandlers } from "../editor/slash-extension.js";
@@ -1041,6 +1042,7 @@ export function Editor({
       wikiLinkExtension,
       emojiExtension,
       BlockEditing,
+      ListTabKeys,
       DocEdgeKeys,
       MarkdownTaskListFix,
       TaskListTight,
