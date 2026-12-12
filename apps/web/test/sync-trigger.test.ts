@@ -4,11 +4,16 @@ import { SyncSocketTrigger, webSocketTriggerUrl, type SyncSocket } from "../src/
 class FakeSocket implements SyncSocket {
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: unknown }) => void) | null = null;
-  onclose: ((event: { code: number }) => void) | null = null;
+  onclose: ((event: { code: number; reason?: string }) => void) | null = null;
   onerror: (() => void) | null = null;
+  binaryType = "blob";
   closed = false;
+  sent: Uint8Array[] = [];
   close(): void {
     this.closed = true;
+  }
+  send(data: Uint8Array): void {
+    this.sent.push(data);
   }
 }
 
@@ -16,7 +21,7 @@ const flush = async () => {
   for (let index = 0; index < 8; index += 1) await Promise.resolve();
 };
 
-function setup(options: { ticket?: (count: number) => Promise<string> } = {}) {
+function setup(options: { ticket?: (count: number) => Promise<string>; onEvent?: (event: unknown) => void; onRemoved?: () => void } = {}) {
   const sockets: FakeSocket[] = [];
   const urls: string[] = [];
   const timers: Array<() => void> = [];
@@ -35,10 +40,11 @@ function setup(options: { ticket?: (count: number) => Promise<string> } = {}) {
     onReauth: async () => {
       reauths += 1;
     },
-    onEvent: () => undefined,
+    onEvent: options.onEvent ?? (() => undefined),
     onConnection: (value) => {
       connected = value;
     },
+    ...(options.onRemoved ? { onRemoved: options.onRemoved } : {}),
     createSocket: (url) => {
       urls.push(url);
       const socket = new FakeSocket();
@@ -198,5 +204,121 @@ describe("B10c Worker WebSocket trigger", () => {
     parts.runTimer();
     await flush();
     expect(parts.sockets).toHaveLength(1);
+  });
+});
+
+describe("the Worker's device socket for live editing (#rhvuk939)", () => {
+  it("routes binary frames to live sessions and JSON text to the round trigger", async () => {
+    const events: unknown[] = [];
+    const parts = setup({ onEvent: (event) => events.push(event) });
+    const frames: number[][] = [];
+    parts.trigger.onBinary((data) => frames.push([...data]));
+    parts.trigger.start();
+    await flush();
+    const socket = parts.sockets[0]!;
+    // Frames come as ArrayBuffers, never Blobs.
+    expect(socket.binaryType).toBe("arraybuffer");
+    socket.onopen!();
+    socket.onmessage!({ data: new Uint8Array([1, 2, 3]).buffer });
+    socket.onmessage!({ data: new Uint8Array([9, 4, 5, 6]).subarray(1) });
+    socket.onmessage!({ data: JSON.stringify({ type: "vault.updated" }) });
+    expect(frames).toEqual([[1, 2, 3], [4, 5, 6]]);
+    expect(events).toEqual([{ type: "vault.updated" }]);
+    parts.trigger.stop();
+  });
+
+  it("sends a frame only while the socket is open", async () => {
+    const parts = setup();
+    parts.trigger.start();
+    await flush();
+    const socket = parts.sockets[0]!;
+    expect(parts.trigger.isOpen()).toBe(false);
+    expect(parts.trigger.sendBinary(new Uint8Array([1]))).toBe(false);
+    socket.onopen!();
+    expect(parts.trigger.isOpen()).toBe(true);
+    expect(parts.trigger.sendBinary(new Uint8Array([2]))).toBe(true);
+    socket.onclose!({ code: 1006 });
+    expect(parts.trigger.sendBinary(new Uint8Array([3]))).toBe(false);
+    expect(socket.sent.map((frame) => [...frame])).toEqual([[2]]);
+    parts.trigger.stop();
+  });
+
+  it("says when it is down and when it is back, with `reconnected` after the first open", async () => {
+    const parts = setup();
+    const seen: string[] = [];
+    parts.trigger.onOpen((reconnected) => seen.push(`open:${reconnected}`));
+    parts.trigger.onDown(() => seen.push("down"));
+    parts.trigger.onClose((code, reason) => seen.push(`close:${code}:${reason}`));
+    parts.trigger.start();
+    await flush();
+    parts.sockets[0]!.onopen!();
+    parts.sockets[0]!.onclose!({ code: 1006, reason: "gone" });
+    parts.runTimer();
+    await flush();
+    parts.sockets[1]!.onopen!();
+    expect(seen).toEqual(["open:false", "close:1006:gone", "down", "open:true"]);
+    parts.trigger.stop();
+  });
+
+  it("stays down for good on 4403: no ticket, no reconnect", async () => {
+    let removed = 0;
+    const parts = setup({ onRemoved: () => { removed += 1; } });
+    const seen: string[] = [];
+    parts.trigger.onStop(() => seen.push("stop"));
+    parts.trigger.onDown(() => seen.push("down"));
+    parts.trigger.start();
+    await flush();
+    parts.sockets[0]!.onopen!();
+    parts.sockets[0]!.onclose!({ code: 4403 });
+    await flush();
+    expect(seen).toEqual(["stop"]);
+    expect(removed).toBe(1);
+    expect(parts.reauths).toBe(0);
+    parts.runTimer();
+    await flush();
+    expect(parts.sockets).toHaveLength(1);
+    expect(parts.tickets).toBe(1);
+  });
+
+  it("ignores a replaced socket's late events", async () => {
+    const parts = setup();
+    const frames: number[][] = [];
+    const seen: string[] = [];
+    parts.trigger.onBinary((data) => frames.push([...data]));
+    parts.trigger.onDown(() => seen.push("down"));
+    parts.trigger.start();
+    await flush();
+    const first = parts.sockets[0]!;
+    first.onopen!();
+    parts.trigger.drop();
+    expect(first.closed).toBe(true);
+    expect(seen).toEqual(["down"]);
+    // The browser's own close event for the dropped socket comes later: once is enough.
+    first.onclose!({ code: 1006 });
+    first.onmessage!({ data: new Uint8Array([7]).buffer });
+    expect(seen).toEqual(["down"]);
+    expect(frames).toEqual([]);
+    parts.runTimer();
+    await flush();
+    expect(parts.sockets).toHaveLength(2);
+    parts.trigger.stop();
+  });
+
+  it("holds the connection down until let go", async () => {
+    const parts = setup();
+    parts.trigger.start();
+    await flush();
+    parts.sockets[0]!.onopen!();
+    parts.trigger.holdDown(true);
+    expect(parts.trigger.isOpen()).toBe(false);
+    parts.runTimer();
+    await flush();
+    parts.runTimer();
+    await flush();
+    expect(parts.sockets).toHaveLength(1);
+    parts.trigger.holdDown(false);
+    await flush();
+    expect(parts.sockets).toHaveLength(2);
+    parts.trigger.stop();
   });
 });
