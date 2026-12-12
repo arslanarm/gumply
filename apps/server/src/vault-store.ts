@@ -772,6 +772,14 @@ interface RenameRewrite {
 /** #im3em6tq: how long a path Gumply itself wrote or moved doesn't count toward a sync burst. */
 const OWN_WRITE_MS = 5000;
 /**
+ * #93p4x8pk: how long a path that a sync write left must be quiet before its events are judged.
+ * Another app rewriting a file in place empties it first; judged on the first event, the empty
+ * file was "other bytes" and the same bytes written back counted as an edit.
+ */
+const ECHO_QUIET_MS = 250;
+/** #93p4x8pk: the longest an event there waits for quiet, from the first event, so an app writing nonstop is still judged. */
+const ECHO_MAX_WAIT_MS = 1000;
+/**
  * #zsk48sie: how long a page that vanished from disk (or appeared) unpaired is
  * remembered, so a sync tool's delete + create landing in two refreshes still
  * pairs as an outside rename (Syncthing applies deletions last). Notes from
@@ -1622,6 +1630,8 @@ export class VaultStore {
     }
     for (const watcher of this.directoryWatchers.values()) watcher.close();
     this.directoryWatchers.clear();
+    for (const check of this.echoChecks.values()) clearTimeout(check.timer);
+    this.echoChecks.clear();
     this.watchedInodes.clear();
     if (this.pruneTimer) clearTimeout(this.pruneTimer);
     this.pruneTimer = null;
@@ -1716,10 +1726,40 @@ export class VaultStore {
     if (!this.isOwnWrite(join(dir, name))) this.noteWatchEvent();
     const path = join(dir, name);
     // #huc7dtwk: a sync write is told apart by what is on disk, so an edit made right after it counts.
-    void this.isSyncEcho(path).then((echo) => {
-      if (!echo) for (const listener of this.externalListeners) listener(path);
-    });
+    this.judgeWatchEvent(path);
     for (const listener of this.fileListeners) listener(join(dir, name));
+  }
+
+  /** Events waiting to be judged, by path: the timer and when the first of them came (performance.now). */
+  private readonly echoChecks = new Map<string, { timer: ReturnType<typeof setTimeout>; first: number }>();
+
+  /**
+   * Tell the external listeners about an event at `path` unless it is a sync write's own. A path a
+   * finished sync write left is judged once its events have stopped for ECHO_QUIET_MS (#93p4x8pk),
+   * so a rewrite in progress is judged by the bytes it ends with; any other path at once. Events
+   * that never stop are judged ECHO_MAX_WAIT_MS after the first of them, by what is there then.
+   */
+  private judgeWatchEvent(path: string): void {
+    const judge = () =>
+      void this.isSyncEcho(path).then((echo) => {
+        if (!echo && !this.stopped) for (const listener of this.externalListeners) listener(path);
+      });
+    const key = resolve(path);
+    const echo = this.syncOwnPaths.get(key);
+    if (!echo || echo.left === "writing" || echo.until < Date.now()) return judge();
+    const now = performance.now();
+    const pending = this.echoChecks.get(key);
+    if (pending) clearTimeout(pending.timer);
+    const first = pending?.first ?? now;
+    const timer = setTimeout(
+      () => {
+        this.echoChecks.delete(key);
+        judge();
+      },
+      Math.max(0, Math.min(ECHO_QUIET_MS, first + ECHO_MAX_WAIT_MS - now)),
+    );
+    timer.unref?.();
+    this.echoChecks.set(key, { timer, first });
   }
 
   private readonly externalListeners = new Set<(path: string) => void>();
