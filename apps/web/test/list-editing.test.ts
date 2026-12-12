@@ -107,6 +107,25 @@ describe("Tab in a list stays in the editor", () => {
     expect(saved(editor)).toBe("1. one\n2. two\n3. three\n");
   });
 
+  it("in a code block inside an item, Tab is the code block's: it indents the code", () => {
+    const editor = makeEditor("- item\n\n  ```\n  code\n  ```\n");
+    caret(editor, "code");
+    expect(press(editor, "Tab")).toBe(true);
+    let code = "";
+    editor.state.doc.descendants((node) => {
+      if (node.type.name === "codeBlock") code = node.textContent;
+      return true;
+    });
+    expect(code).toMatch(/^\s+code$/);
+  });
+
+  it("in a table inside an item, Tab is the table's: it goes to the next cell", () => {
+    const editor = makeEditor("- item\n\n  | a | b |\n  | - | - |\n  | 1 | 2 |\n");
+    caret(editor, "a");
+    expect(press(editor, "Tab")).toBe(true);
+    expect(editor.state.selection.$from.parent.textContent).toBe("b");
+  });
+
   it("outside a list, Tab is left to the rest of the editor", () => {
     const editor = makeEditor("para\n");
     caret(editor, "para");
@@ -123,6 +142,18 @@ describe("`1) ` starts a numbered list", () => {
     press(editor, "Enter");
     type(editor, "y");
     expect(saved(editor)).toBe("para\n\n4) x\n5) y\n");
+  });
+
+  it("`2) ` right after a list written with `.` starts its own list, not the `.` list's second item", () => {
+    const editor = makeEditor("1. a\n");
+    caret(editor, "a", 1);
+    press(editor, "Enter");
+    press(editor, "Enter");
+    type(editor, "2) b");
+    const lists: string[] = [];
+    editor.state.doc.forEach((node) => lists.push(`${node.type.name}:${node.attrs.markdownMarkup ?? ""}:${node.childCount}`));
+    expect(lists).toEqual(["orderedList:.:1", "orderedList:):1"]);
+    expect(saved(editor)).toContain("2) b");
   });
 
   it("`1. ` still makes a list with `.`", () => {
@@ -176,6 +207,17 @@ describe("a numbered list stays in sequence after an edit", () => {
     const first = editor.state.doc.firstChild!.firstChild!;
     editor.view.dispatch(editor.state.tr.insert(1 + first.nodeSize, item));
     expect(saved(editor)).toBe("1. one\n2. Para\n2. two\n3. three\n");
+  });
+
+  it("a change from another device in a live session is left as it arrives (that device numbers its own)", () => {
+    const editor = makeEditor("1. a\n2. b\n3. c\n");
+    const list = editor.state.doc.firstChild!;
+    const second = 1 + list.child(0).nodeSize;
+    const tr = editor.state.tr.delete(second, second + list.child(1).nodeSize);
+    // As y-prosemirror marks a change applied from the shared document.
+    tr.setMeta("y-sync$", { isChangeOrigin: true });
+    editor.view.dispatch(tr);
+    expect(saved(editor)).toBe("1. a\n3. c\n");
   });
 
   it("`1.` on every item stays so", () => {
