@@ -18,6 +18,7 @@ import { createVault, setActiveVault } from "../lib/vaults.js";
 import { Icon } from "./Icon.js";
 import { RemoveDeviceDialog } from "./RemoveDeviceDialog.js";
 import { useEscape } from "../lib/use-escape.js";
+import { liveEditingOn, setLiveEditingOn } from "../lib/live-editing-setting.js";
 
 interface AccountStatus {
   state: BrowserDeviceState;
@@ -36,6 +37,7 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
   const modalRef = useRef<HTMLDivElement>(null);
   useModal(modalRef);
   const [shared, setShared] = useState(isSharedComputer());
+  const [liveEditing, setLiveEditing] = useState(liveEditingOn());
   const [status, setStatus] = useState<AccountStatus>({ state: "signed_out" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -304,6 +306,19 @@ export function BrowserAccountDialog({ open, onClose }: BrowserAccountDialogProp
             <p className="mcp-note" data-testid="browser-account-device">
               {t("browserAccount.thisDevice", { name: status.deviceName ?? "Browser" })}
             </p>
+            <label className="settings-check" data-testid="browser-account-live-label">
+              <input
+                type="checkbox"
+                checked={liveEditing}
+                data-testid="browser-account-live"
+                onChange={(event) => {
+                  setLiveEditing(event.target.checked);
+                  setLiveEditingOn(event.target.checked);
+                }}
+              />
+              <span>{t("browserAccount.liveEditing")}</span>
+            </label>
+            <p className="mcp-note">{t("browserAccount.liveEditingHint")}</p>
             {serverVaults.length > 0 ? (
               <>
                 <p className="settings-section-title" data-testid="browser-account-server-vaults">

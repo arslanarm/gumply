@@ -2778,6 +2778,8 @@
     "recoveryHint": "Or type your 12-word recovery key, separated by spaces.",
     "recover": "Use recovery key",
     "thisDevice": "This browser: {{name}}",
+    "liveEditing": "Live editing in this browser",
+    "liveEditingHint": "Edit a page together with your other devices as you type. Off: pages sync as before. Pages already open change when opened again.",
     "checkDevices": "Check devices",
     "forget": "Forget this browser",
     "forgetBody": "This signs out and deletes this browser's sync keys. Synced vaults' local copies are deleted; local-only vaults are kept unless you choose otherwise.",
