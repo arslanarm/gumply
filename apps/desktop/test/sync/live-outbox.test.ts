@@ -187,6 +187,34 @@ describe("rejoin pruning (L-W1, §15.7 item 10)", () => {
     expect(pruneByStateVector(gapped, serverState)).toEqual([]);
   });
 
+  // A delete changes no state vector (it is in the delete set, not the clock): a Backspace typed while
+  // cut off must not read as stored (review Must).
+  it("keeps a delete typed while cut off", () => {
+    const doc = new Y.Doc();
+    doc.getText("t").insert(0, "abc");
+    const serverState = Y.encodeStateAsUpdate(doc);
+    const deltas: Uint8Array[] = [];
+    doc.on("update", (update: Uint8Array) => deltas.push(update));
+    doc.getText("t").delete(2, 1);
+    doc.getText("t").insert(2, "X");
+    doc.destroy();
+    const entries = deltas.map((update, i) => ({ id: `e${i}`, update }));
+    expect(pruneByStateVector(entries, serverState)).toEqual([]);
+
+    // Once the server has the delete, it is stored.
+    expect(pruneByStateVector(entries, serverStateUpdate(serverState, deltas.slice(0, 1)))).toEqual(["e0"]);
+
+    // A delete of a key whose entry is lost can't be applied yet: kept, never "stored".
+    const typo = new Y.Doc();
+    Y.applyUpdate(typo, serverState);
+    const steps: Uint8Array[] = [];
+    typo.on("update", (update: Uint8Array) => steps.push(update));
+    typo.getText("t").insert(3, "Y");
+    typo.getText("t").delete(3, 1);
+    typo.destroy();
+    expect(pruneByStateVector([{ id: "deleteOfLost", update: steps[1]! }], serverState)).toEqual([]);
+  });
+
   it("builds the server state from a snapshot plus replayed updates", () => {
     const doc = new Y.Doc();
     doc.getText("t").insert(0, "A");

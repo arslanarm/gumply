@@ -10,7 +10,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 **Fixed**
 - **Sync: an edit made by another app just before a file arrives from sync starts a round at once.** It used to wait for the next change or the 5-minute check.
 - **Live editing: a page you leave and open again right away stays live.** If it was opened again while it was still saving your last edits for the other devices, finishing that save ended the page's new live session too. Your typing then reached no one, until you opened the page once more.
-- **Live editing: what you type while your connection is down is in the page when it comes back.** Only the first key typed offline used to reach the others; the rest ended up in conflict copies. The other device also no longer ends the shared page while you are away for a short while (up to 2 minutes), so your typing merges into it. If the page did end while you were away, yours stops being live and saves and syncs as usual, instead of seeming live while your typing reached no one.
+- **Live editing: what you type while your connection is down is in the page when it comes back.** Only the first key typed offline used to reach the others, and text deleted offline came back; the rest ended up in conflict copies. The other device also no longer ends the shared page while you are away for a short while (up to 2 minutes), so your typing merges into it. If the page did end while you were away, or you may no longer join it, yours stops being live and saves and syncs as usual, instead of seeming live while your typing reached no one. When you can no longer join, the page says live editing is unavailable.
 
 ## 1.1.0-rc.11: a grouped "/" menu, better lists and recovery words (2026-12-12)
 

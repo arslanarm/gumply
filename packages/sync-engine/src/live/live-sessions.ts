@@ -122,7 +122,8 @@ export interface LiveSessionsDeps {
   onPeer?: (info: { device: string; event: "joined" | "left" }) => void;
   onAwareness?: (info: { device: string; deviceName: string; update: Uint8Array }) => void;
   /** The room ended with a commit seq (another device, or after our own `end`). */
-  onEnded?: (seq: number) => void;
+  /** `refused`: a rejoin was refused for good; the page can't be live now (#k45ep9f4). */
+  onEnded?: (seq: number, reason?: "refused") => void;
 }
 
 export interface LiveSession {
@@ -597,15 +598,17 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         return;
       }
       case LIVE_ERROR: {
-        const header = message.header as { id?: string; error?: string };
+        const header = message.header as { id?: string; error?: string; type?: unknown; status?: unknown };
+        // A join refused for good (4xx): the room is gone, or this device may no longer join it.
+        const refused = header.type === LIVE_JOIN && typeof header.status === "number" && header.status < 500;
         if (header.id === joinId && !startSettled) {
           rejectStart?.(new Error(`live join failed: ${header.error ?? "unknown"}`));
-        } else if (header.id === joinId && header.error === "session_not_found") {
-          // #k45ep9f4: the room is gone (back from a cut, it had ended meanwhile). Staying "live"
-          // would send into nothing: end the page like any ended room, which saves what is in it and
-          // syncs it.
-          deps.log?.("live_rejoin_gone");
-          deps.onEnded?.(0);
+        } else if (header.id === joinId && refused) {
+          // #k45ep9f4: the room is gone (back from a cut, it had ended meanwhile), or this device may
+          // no longer join it. Staying "live" would send into nothing: end the page like any ended
+          // room, which saves what is in it and syncs it. A server error (5xx) leaves it to the next try.
+          deps.log?.(`live_rejoin_refused:${header.error ?? "unknown"}`);
+          deps.onEnded?.(0, "refused");
         } else {
           deps.log?.(`live_error:${header.error ?? "unknown"}`);
         }

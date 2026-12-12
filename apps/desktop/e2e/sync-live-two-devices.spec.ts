@@ -1080,8 +1080,11 @@ test("#k45ep9f4: a device cut off past the idle time comes back, and what both t
   });
 
   proxy.mode("cut");
-  await typeInto(a.window, " A-while-B-away");
-  await typeInto(b.window, " B-while-away");
+  // Each also deletes a key while B is away (a delete is in no state vector): the deletes merge too.
+  await typeInto(a.window, " A-while-B-awayZ");
+  await a.window.keyboard.press("Backspace");
+  await typeInto(b.window, " B-while-awayY");
+  await b.window.keyboard.press("Backspace");
   // Longer than a session's idle end (30 s): the room must still be there when B is back.
   await a.window.waitForTimeout(45_000);
   proxy.mode("pass");
@@ -1090,6 +1093,7 @@ test("#k45ep9f4: a device cut off past the idle time comes back, and what both t
   for (const window of [a.window, b.window]) {
     await expect(body(window)).toContainText("A-while-B-away", { timeout: 120_000 });
     await expect(body(window)).toContainText("B-while-away", { timeout: 120_000 });
+    await expect.poll(() => pageText(window), { timeout: 30_000 }).not.toMatch(/awayZ|awayY/);
   }
   await typeInto(a.window, " A-after");
   await typeInto(b.window, " B-after");
@@ -1102,5 +1106,6 @@ test("#k45ep9f4: a device cut off past the idle time comes back, and what both t
   await expect.poll(() => existsSync(fileB) && readFileSync(file, "utf8") === readFileSync(fileB, "utf8") && syncedVersion(a.userData, "Cut 0.md") === hashOf(file), { timeout: 120_000 }).toBe(true);
   const text = readFileSync(file, "utf8");
   for (const word of ["A-while-B-away", "B-while-away", "A-after", "B-after"]) expect(text).toContain(word);
+  expect(text).not.toMatch(/awayZ|awayY/);
   expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
 });

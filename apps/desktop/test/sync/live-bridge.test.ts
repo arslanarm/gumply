@@ -7,7 +7,7 @@ import { deriveFrameKey, encodeLivePayload, encryptLiveFrame, generateVaultKeyBy
 import type { DeviceSocket } from "../../src/sync/device-socket.js";
 import { createLiveOutbox } from "@gumply/sync-engine/live/live-outbox";
 import { createLiveBridge, type LiveBridgeEvent } from "@gumply/sync-engine/live/live-bridge";
-import { decodeLiveMessage, encodeLiveMessage, LIVE_AWARENESS, LIVE_END, LIVE_ENDED, LIVE_ERROR, LIVE_JOIN, LIVE_JOINED, LIVE_LEAVE, LIVE_UPDATE, LIVE_UPDATE_OUT } from "@gumply/sync-engine/live/live-wire";
+import { decodeLiveMessage, encodeLiveMessage, LIVE_AWARENESS, LIVE_END, LIVE_ENDED, LIVE_ERROR, LIVE_JOIN, LIVE_JOINED, LIVE_LEAVE, LIVE_SNAPSHOT, LIVE_UPDATE, LIVE_UPDATE_OUT } from "@gumply/sync-engine/live/live-wire";
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 /**
@@ -29,7 +29,7 @@ class FakeSocket implements DeviceSocket {
   /** The server never answers a join (a lost reply, or a server that hangs). */
   silent = false;
   /** #k45ep9f4: the answer to a rejoin (a join naming its session), as the server's `live.error`. */
-  rejoinError: string | null = null;
+  rejoinError: { error: string; status: number } | null = null;
   private binary = new Set<(data: Uint8Array) => void>();
   sendBinary(data: Uint8Array): boolean {
     if (!this.up) return false;
@@ -41,7 +41,7 @@ class FakeSocket implements DeviceSocket {
       queueMicrotask(() => {
         if (this.silent) return;
         if (sessionId && this.rejoinError) {
-          const error = encodeLiveMessage(LIVE_ERROR, { status: 404, error: this.rejoinError, type: LIVE_JOIN, sessionId, id });
+          const error = encodeLiveMessage(LIVE_ERROR, { ...this.rejoinError, type: LIVE_JOIN, sessionId, id });
           for (const listener of this.binary) listener(error);
           return;
         }
@@ -580,8 +580,16 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
 
   // #k45ep9f4: back from a cut, the room had ended (the server no longer knows the session). The page
   // must stop being live, keep what is in it and sync it, not send into nothing.
-  it("a rejoin into a room that ended meanwhile ends the page; another refusal leaves it live", async () => {
-    for (const [error, ends] of [["session_not_found", true], ["internal", false]] as const) {
+  it("a rejoin into a room that ended meanwhile, or refused, ends the page; a server error leaves it live", async () => {
+    const cases = [
+      { error: "session_not_found", status: 404, ends: true },
+      // No longer a member of the vault, or no longer allowed to join: the same for the page.
+      { error: "vault_not_found", status: 404, ends: true },
+      { error: "vault_role_required", status: 403, ends: true },
+      { error: "not_member", status: 403, ends: true },
+      { error: "internal", status: 500, ends: false },
+    ];
+    for (const { error, status, ends } of cases) {
       const socket = new FakeSocket();
       const events: LiveBridgeEvent[] = [];
       const order: string[] = [];
@@ -596,7 +604,12 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
         onPageClose: () => order.push("release"),
       });
       await bridge.open({ path: "Note.md", fileId: `f-gone-${error}`, readOnly: false });
-      socket.rejoinError = error;
+      // A refusal of another message (a snapshot that lost a race) is no refusal of the room.
+      const id = socket.headers.find((header) => typeof header.id === "string")!.id;
+      socket.deliver(encodeLiveMessage(LIVE_ERROR, { status: 409, error: "snapshot_conflict", type: LIVE_SNAPSHOT, sessionId: "s1", id }));
+      // Nor is another page's first join refused on the same socket (it names no session yet).
+      socket.deliver(encodeLiveMessage(LIVE_ERROR, { status: 404, error: "vault_not_found", type: LIVE_JOIN, id: "join-other-page" }));
+      socket.rejoinError = { error, status };
       socket.up = false;
       socket.emitDown();
       bridge.update("Note.md", b64(new Uint8Array([1])));
@@ -605,6 +618,8 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
       if (ends) {
         await until(() => expect(order).toEqual(["hold", "release"]));
         expect(events.map((event) => event.event)).toEqual(expect.arrayContaining(["ended", "closed"]));
+        // The page is told why: it says live editing is unavailable.
+        expect(events.find((event) => event.event === "ended")?.reason).toBe("refused");
       } else {
         await until(() => expect(socket.sent.filter((type) => type === LIVE_JOIN)).toHaveLength(2));
         await new Promise((resolve) => setTimeout(resolve, 60));

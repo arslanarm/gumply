@@ -740,6 +740,37 @@ describe("L-U2 ruled diverged and gating", () => {
     }
   });
 
+  it("#k45ep9f4: a refused rejoin makes a normal page that says live is unavailable; a room that ended doesn't", async () => {
+    for (const reason of ["refused", undefined]) {
+      setupDom();
+      let emit: ((state: unknown) => void) | null = null;
+      (window as unknown as { gumplySync: unknown }).gumplySync = {
+        onState: (callback: (state: unknown) => void) => { emit = callback; return () => { emit = null; }; },
+        command: async (name: string) => name === "sync.state"
+          ? ({ ok: true, result: { phase: "ready", vaultId: "v", role: "edit", deviceName: "Laptop" } })
+          : ({ ok: true, result: { sessionId: "s", role: "seed" } }),
+      };
+      const { windowLiveBridge } = await import("../src/editor/live/live-extension.js");
+      const unavailable: unknown[] = [];
+      const onUnavailable = (event: Event) => unavailable.push((event as CustomEvent).detail);
+      window.addEventListener("gumply:live-unavailable", onUnavailable);
+      const editor = makeEditor("one", [
+        createLiveExtension({ pageId: "page", path: "page.md", kind: "page", bridge: windowLiveBridge() }),
+      ]);
+      try {
+        await settle();
+        emit!({ kind: "live", path: "page.md", sessionId: "s", event: "ended", seq: 0, ...(reason ? { reason } : {}) });
+        emit!({ kind: "live", path: "page.md", sessionId: "s", event: "closed" });
+        expect(unavailable).toEqual(reason ? [{ pageId: "page" }] : []);
+        expect(editor.isEditable).toBe(true);
+      } finally {
+        window.removeEventListener("gumply:live-unavailable", onUnavailable);
+        editor.destroy();
+        delete (window as unknown as { gumplySync?: unknown }).gumplySync;
+      }
+    }
+  });
+
   it("a read member is gated before a deferred open and never sends a seed", async () => {
     setupDom();
     let resolveOpen!: (value: { sessionId: string; role: "seed" }) => void;
