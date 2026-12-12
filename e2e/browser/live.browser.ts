@@ -447,10 +447,19 @@ test.describe("#rhvuk939: live editing in the browser", () => {
       await a.page.getByTestId("settings-account").click();
       await a.page.getByTestId("browser-account-live").uncheck();
       await closeAccountDialog(a.page);
+      // The switch applies to pages opened from now on; the page already open may be live.
+      // Reload, so this browser starts with the switch off, and watch every live state from the first.
       const states: unknown[] = [];
       await a.page.exposeFunction("__liveState", (state: unknown) => { states.push(state); });
-      await a.page.evaluate((id) => {
+      await a.page.addInitScript(() => {
         window.addEventListener("gumply:live-page-state", (event) => void (window as unknown as { __liveState: (s: unknown) => void }).__liveState((event as CustomEvent).detail));
+      });
+      await a.page.reload();
+      await a.page.getByTestId("settings-button").click();
+      await a.page.getByTestId("settings-account").click();
+      await expect(a.page.getByTestId("browser-account-live")).not.toBeChecked({ timeout: 30_000 });
+      await closeAccountDialog(a.page);
+      await a.page.evaluate((id) => {
         location.hash = `#/${encodeURIComponent(id)}`;
       }, a.pageId);
       await expect(a.page.getByTestId("editor").locator(".ProseMirror")).toContainText(PAGE_TEXT, { timeout: 30_000 });
