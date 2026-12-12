@@ -333,13 +333,18 @@ describe("device socket", () => {
         if (connections === 1) silence(ws);
       });
       // A heartbeat far longer than the test: only the wake can find it.
-      const { socket } = start(port, { heartbeatMs: 60_000 });
+      let lost = 0;
+      const { socket } = start(port, { heartbeatMs: 60_000, onNetworkLost: () => { lost += 1; } });
       try {
         await next(socket, "open");
         const reopened = new Promise<void>((resolve) => socket.onOpen((reconnected) => { if (reconnected) resolve(); }));
         const down = next(socket, "down");
         socket.wake();
+        // Not yet: the probe is still waiting for its answer.
+        expect(lost).toBe(0);
         expect(await down).toBeLessThan(WAKE_PROBE_MS + 300);
+        // The unanswered probe gives up what still waits on the network.
+        expect(lost).toBe(1);
         await reopened;
       } finally {
         socket.stop();
@@ -356,12 +361,15 @@ describe("device socket", () => {
         if (connections === 1) setTimeout(() => ws.close(4401, "revoked"), 20);
       });
       // The first retry would wait 30 s.
-      const { socket } = start(port, { heartbeatMs: 60_000, retryMs: 30_000 });
+      let lost = 0;
+      const { socket } = start(port, { heartbeatMs: 60_000, retryMs: 30_000, onNetworkLost: () => { lost += 1; } });
       try {
         await next(socket, "open");
         await next(socket, "down");
         const reopened = next(socket, "open");
         socket.wake();
+        // Down on wake: what still waits on the network is given up at once.
+        expect(lost).toBe(1);
         expect(await reopened).toBeLessThan(1_000);
         socket.wake();
         await new Promise((resolve) => setTimeout(resolve, WAKE_PROBE_MS + 300));
@@ -397,7 +405,7 @@ describe("device socket", () => {
       }
     });
 
-    it("the network counts as lost on a silent socket, a wake and a reconnect, not while it answers", async () => {
+    it("the network counts as lost on a silent socket and a reconnect, not while it answers, nor on a wake it answers", async () => {
       const { wss, port, close } = await server();
       let connections = 0;
       wss.on("connection", (ws: WebSocket) => {
@@ -415,8 +423,12 @@ describe("device socket", () => {
         // Live and answering: many heartbeats, nothing more.
         await new Promise((resolve) => setTimeout(resolve, 500));
         expect(lost).toHaveLength(2);
+        // A wake (a screen unlock) on a network that works: the socket answers its probe, and
+        // requests still waiting are kept (review Should, #acbkcdbh).
         socket.wake();
-        expect(lost).toHaveLength(3);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(lost).toHaveLength(2);
+        expect(socket.isOpen()).toBe(true);
       } finally {
         socket.stop();
         for (const ws of silenced.splice(0)) ws.terminate();

@@ -433,6 +433,59 @@ test.describe("#rhvuk939: live editing in the browser", () => {
     }
   });
 
+  test("L-B4 #acbkcdbh: the browser's network goes and comes back: the page says so, and typing crosses again within seconds, with no copy", async ({ browser }) => {
+    const { server, issuer } = await start();
+    let desktop: Desktop | null = null;
+    let links: ReturnType<typeof listenLinkEvents> | null = null;
+    let context: import("@playwright/test").BrowserContext | null = null;
+    const peer = new DesktopPeer();
+    try {
+      desktop = await createDesktopDevice(server);
+      links = listenLinkEvents(desktop.session);
+      const a = await linkBrowser(browser, server, desktop, links);
+      context = a.context;
+      const body = a.page.getByTestId("editor").locator(".ProseMirror");
+      await openLive(a.page, a.pageId);
+      await peer.join(desktop);
+      await expect.poll(() => peer.text(), { timeout: 15_000 }).toContain(PAGE_TEXT);
+      await typeAtEnd(a.page, " before-offline");
+      await expect.poll(() => peer.text(), { timeout: 15_000 }).toContain("before-offline");
+
+      // The network goes: the page says live editing is paused, and the browser's typing is kept.
+      await context.setOffline(true);
+      await expect(a.page.getByTestId("live-offline")).toBeVisible({ timeout: 10_000 });
+      peer.type("desktop-while-offline");
+      await typeAtEnd(a.page, " browser-while-offline");
+      // Long enough for the reconnect's backoff to grow (tries at about 1, 3, 7, 15, 31, 63 s): back
+      // online at about 45 s, only the page's `online` brings it back within the checks below.
+      await a.page.waitForTimeout(45_000);
+      expect(peer.text()).not.toContain("browser-while-offline");
+
+      // It comes back: live again within seconds, and what both typed is on both.
+      await context.setOffline(false);
+      const back = Date.now();
+      await expect(a.page.getByTestId("live-offline")).toBeHidden({ timeout: 6_000 });
+      await expect(body).toContainText("desktop-while-offline", { timeout: 15_000 });
+      await expect.poll(() => peer.text(), { timeout: 15_000 }).toContain("browser-while-offline");
+      peer.type("desktop-after");
+      await typeAtEnd(a.page, " browser-after");
+      await expect(body).toContainText("desktop-after", { timeout: 15_000 });
+      await expect.poll(() => peer.text(), { timeout: 15_000 }).toContain("browser-after");
+      test.info().annotations.push({ type: "crossed after online", description: `${Math.round((Date.now() - back) / 1000)} s` });
+      // Nothing went to a conflict copy ("… (sync conflict …)"): after the rounds that follow the
+      // reconnect, the vault's page list has no copy of the page.
+      await a.page.waitForTimeout(5_000);
+      await expect(a.page.getByTestId("sidebar")).not.toContainText(/sync conflict/i);
+    } finally {
+      await peer.close();
+      links?.stop();
+      await context?.close();
+      await desktop?.close();
+      await issuer.close();
+      await server.close();
+    }
+  });
+
   test("L-B3: turned off in this browser, the page stays a normal page", async ({ browser }) => {
     const { server, issuer } = await start();
     let desktop: Desktop | null = null;

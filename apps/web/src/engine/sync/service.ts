@@ -30,6 +30,7 @@ import type { CommitPlaintext } from "@gumply/sync-engine/types";
 import { vaultKeysFor, type BrowserKeyMaterial } from "../../lib/browser-keys.js";
 import { WorkerAuth, type WorkerAuthConfig } from "./worker-auth.js";
 import { SyncSocketTrigger } from "./trigger.js";
+import { WakeWatch } from "./wake-watch.js";
 import { BrowserLive, liveEditingBuilt, type LiveLocks } from "./live.js";
 import type { LiveVaultStore } from "@gumply/sync-engine/live/vault-live";
 
@@ -131,7 +132,12 @@ export class BrowserSyncService {
   /** Answers waiting for the next round, which alone may write the sync state. */
   private heldAnswers: Array<{ upload: boolean; files: string[] }> = [];
   private lastState: BrowserSyncState["state"] | undefined;
-  private socketTrigger: { connected: boolean; start(): void; stop(): void } | null = null;
+  private socketTrigger: { connected: boolean; start(): void; stop(): void; wake?(): void; offline?(): void } | null = null;
+  /** #acbkcdbh: sleep, network and visibility signs that the socket may be dead. */
+  private readonly wakeWatch = new WakeWatch({
+    wake: () => this.socketTrigger?.wake?.(),
+    offline: () => this.socketTrigger?.offline?.(),
+  });
   private live: BrowserLive | null = null;
   /** Who `start()` last bound and connected as, while that still runs. */
   private startedAs: string | null = null;
@@ -223,6 +229,7 @@ export class BrowserSyncService {
     this.live = null;
     this.socketTrigger?.stop();
     this.socketTrigger = null;
+    this.wakeWatch.stop();
     if (this.timer) clearInterval(this.timer);
     if (this.debounce) clearTimeout(this.debounce);
     if (this.retryTimer) clearTimeout(this.retryTimer);
@@ -245,6 +252,7 @@ export class BrowserSyncService {
 
   setVisible(visible: boolean): void {
     this.visible = visible;
+    this.wakeWatch.visibility(visible);
     if (visible) void this.runRound();
   }
 
@@ -264,6 +272,7 @@ export class BrowserSyncService {
     this.socketTrigger?.stop();
     this.socketTrigger = this.deps.trigger ?? this.createSocketTrigger();
     this.socketTrigger.start();
+    this.wakeWatch.start();
     this.timer ??= setInterval(() => {
       if (this.visible && !this.socketTrigger?.connected) void this.runRound();
     }, 30_000);
@@ -765,6 +774,9 @@ export class BrowserSyncService {
       }
       case "sync.focus":
         if (this.visible) await this.runRound();
+        return this.accountState();
+      case "sync.network":
+        this.wakeWatch.network((args as { online?: unknown } | null)?.online !== false);
         return this.accountState();
       case "sync.visibility":
         this.setVisible((args as { visible?: unknown } | null)?.visible !== false);
