@@ -735,6 +735,35 @@ describe("live editing in the browser sync service (#rhvuk939)", () => {
     await expect(sync.command("sync.live.close", { path: "Page.md" })).rejects.toMatchObject({ code: "not_live" });
   });
 
+  it("keeps live sessions when the account dialog says auth changed but nothing did", async () => {
+    const parts = await fixture();
+    let binding: Binding = parts.binding;
+    const sync = service(parts, { trigger: undefined, liveStore, liveEnabled: () => true, currentBinding: async () => binding, runRound: rounds().runRound });
+    created.push(sync);
+    await sync.start();
+    const liveOf = () => (sync as unknown as { live: { close: () => Promise<void> } | null }).live;
+    const first = liveOf();
+    if (!first) throw new Error("no live part");
+    const close = vi.spyOn(first, "close");
+    // The dialog sends it each time it opens while the account is ready.
+    await sync.command("sync.authChanged", null);
+    expect(close).not.toHaveBeenCalled();
+    expect(liveOf()).toBe(first);
+
+    // Another vault bound: a real change restarts, live included.
+    binding = { ...parts.binding, bindingId: "binding-2" };
+    await sync.command("sync.authChanged", null);
+    expect(close).toHaveBeenCalled();
+    const second = liveOf();
+    expect(second).not.toBe(first);
+
+    // Another device of the account (signed in again): restarts too.
+    const closeSecond = vi.spyOn(second!, "close");
+    await parts.auth.updateMaterial((latest) => ({ ...latest, deviceId: "device-2" }));
+    await sync.command("sync.authChanged", null);
+    expect(closeSecond).toHaveBeenCalled();
+  });
+
   it("has no live editing without the Worker's store", async () => {
     const parts = await fixture();
     const sync = service(parts, { trigger: undefined, liveEnabled: () => true, currentBinding: async () => parts.binding, runRound: rounds().runRound });

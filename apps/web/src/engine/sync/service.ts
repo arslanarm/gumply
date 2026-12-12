@@ -133,6 +133,8 @@ export class BrowserSyncService {
   private lastState: BrowserSyncState["state"] | undefined;
   private socketTrigger: { connected: boolean; start(): void; stop(): void } | null = null;
   private live: BrowserLive | null = null;
+  /** Who `start()` last bound and connected as, while that still runs. */
+  private startedAs: string | null = null;
   /** The pages rounds leave alone, other tabs' included, as of the round's start. */
   private excluded: ReadonlySet<string> = new Set();
   /** The vault's role as the server last said. */
@@ -148,6 +150,7 @@ export class BrowserSyncService {
   }
 
   async start(): Promise<void> {
+    this.startedAs = null;
     this.socketTrigger?.stop();
     this.socketTrigger = null;
     this.closed = false;
@@ -189,7 +192,10 @@ export class BrowserSyncService {
         }
       }
       this.binding = await this.currentBinding();
-      if (this.binding) await this.activateBinding();
+      if (this.binding) {
+        await this.activateBinding();
+        this.startedAs = startedKey(material);
+      }
     } catch (error) {
       this.publishAccount(
         phase === "ready"
@@ -199,7 +205,19 @@ export class BrowserSyncService {
     }
   }
 
+  /** Still bound and connected as the same device of the same account to the same vault. */
+  private async unchangedSinceStart(): Promise<boolean> {
+    const startedAs = this.startedAs;
+    const binding = this.binding;
+    // stop() and start() clear `startedAs`, so it is only set while bound and connected.
+    if (!startedAs || !binding) return false;
+    const material = await this.auth.material();
+    if (!material?.accountPrivateKey || !material.setupConfirmed || startedKey(material) !== startedAs) return false;
+    return (await this.currentBinding())?.bindingId === binding.bindingId;
+  }
+
   stop(): void {
+    this.startedAs = null;
     this.closed = true;
     void this.live?.close();
     this.live = null;
@@ -736,6 +754,8 @@ export class BrowserSyncService {
         await this.runRound();
         return this.accountState();
       case "sync.authChanged": {
+        // A restart would drop the socket and with it every live session (#rhvuk939).
+        if (await this.unchangedSinceStart()) return this.accountState();
         // B8 sign-in/setup can happen after this Worker booted.
         if (this.timer) clearInterval(this.timer);
         this.timer = null;
@@ -791,3 +811,7 @@ function messageCode(error: unknown): string | null {
 }
 
 export type BrowserSyncArgs = Record<string, unknown>;
+
+function startedKey(material: { accountId: string; deviceId: string }): string {
+  return `${material.accountId}/${material.deviceId}`;
+}
