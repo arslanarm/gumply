@@ -1,6 +1,8 @@
 import { forceLink, forceManyBody, forceSimulation, forceX, forceY } from "d3-force-3d";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { boundaryForce, chargeTheta, createLayout, driftForce, LAYOUT_SETTINGS, layoutInputFor, type LayoutInput } from "../src/graph/layout-forces";
+import { boundaryForce, chargeTheta, driftForce, LAYOUT_SETTINGS, layoutInputFor, type LayoutInput } from "../src/graph/layout-forces";
+import { NONE, QuadTree } from "../src/graph/layout-quadtree";
+import { createLayout } from "../src/graph/layout-sim";
 
 /**
  * #fmfqarnm: the worker's layout runs over flat typed arrays instead of
@@ -72,8 +74,8 @@ function d3Layout(input: LayoutInput): { x: Float64Array; y: Float64Array; ticks
   return { x: Float64Array.from(nodes, (node) => node.x!), y: Float64Array.from(nodes, (node) => node.y!), ticks };
 }
 
-function typedLayout(input: LayoutInput): { x: Float32Array; y: Float32Array; ticks: number } {
-  const layout = createLayout(input);
+function typedLayout(input: LayoutInput, random?: () => number): { x: Float32Array; y: Float32Array; ticks: number } {
+  const layout = createLayout(input, random);
   while (!layout.tick()) {
     // run to the end
   }
@@ -192,12 +194,12 @@ describe("the typed-array layout is d3's layout (#fmfqarnm)", () => {
     const input = layoutInputFor(nodes, links, { ...options, weightless: true, boundaryRadius: 500 });
     expect(input.boundaryRadius).toBe(500);
     expect(input.driftStrength).toBeGreaterThan(0);
-    // The drift's headings are random: both runs get the same sequence.
-    let random = seeded(9);
+    // The drift's headings are random: both runs get the same sequence (d3's driftForce reads Math.random).
+    const random = seeded(9);
     vi.spyOn(Math, "random").mockImplementation(() => random());
     const reference = d3Layout(input);
-    random = seeded(9);
-    const typed = typedLayout(input);
+    vi.restoreAllMocks();
+    const typed = typedLayout(input, seeded(9));
     expect(largestGap(typed, reference)).toBeLessThan(0.01);
   });
 
@@ -213,5 +215,15 @@ describe("the typed-array layout is d3's layout (#fmfqarnm)", () => {
     const empty = createLayout({ ...base, x: new Float32Array(0), y: new Float32Array(0), links: new Uint32Array(0) });
     expect(empty.tick()).toBe(false);
     expect(empty.positions().x.length).toBe(0);
+  });
+
+  it("the quadtree's root square is d3's: from the floored minimum, doubled until it holds every point", () => {
+    const tree = new QuadTree(3);
+    tree.build(Float64Array.from([-0.5, 300, 10]), Float64Array.from([2.5, 150, 10]));
+    // d3-quadtree's cover: x0 = floor(-0.5) = -1, y0 = floor(2.5) = 2, side 1 doubled until 300 fits: 512.
+    expect([tree.x0[0], tree.y0[0], tree.size[0]]).toEqual([-1, 2, 512]);
+    // Three separate points: each ends up alone in a leaf.
+    const leaves = Array.from({ length: tree.count }, (_, at) => at).filter((at) => tree.leaf[at] && tree.head[at] !== NONE);
+    expect(leaves).toHaveLength(3);
   });
 });
