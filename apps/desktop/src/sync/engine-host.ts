@@ -23,7 +23,7 @@ import { appendNotes, listNotes, type StoredSyncNote } from "./notes-store.js";
 import type { CommitPlaintext } from "./engine/types.js";
 import type { SyncKeysStore } from "./keys-store.js";
 import { loadMembers } from "./members-store.js";
-import { loadMemberNames, refreshMemberNames as refreshNamesCache } from "./member-names.js";
+import { loadMemberNames, namesOf, writeMemberNames } from "./member-names.js";
 import type { VaultStore } from "../../../server/src/vault-store.js";
 
 export type HostStateName = "off" | "pending" | "syncing" | "idle" | "paused" | "brake" | "offline" | "error" | "removed" | "left";
@@ -217,8 +217,19 @@ export class SyncEngineHost {
     const { bindings } = await loadBindings(this.deps.syncDir).catch(() => ({ v: 1 as const, bindings: [] }));
     await Promise.all(bindings.filter((binding) => !vaultId || binding.vaultId === vaultId).map(async (binding) => {
       try {
-        this.memberNames.set(binding.vaultId, await refreshNamesCache(this.deps.syncDir, binding.vaultId, this.deps.remote()));
+        const remote = this.deps.remote();
+        if (!remote.listMembers) {
+          this.memberNames.set(binding.vaultId, await loadMemberNames(this.deps.syncDir, binding.vaultId));
+          this.namesLoaded.add(binding.vaultId);
+          return;
+        }
+        // The names are used as soon as they arrive; the cache write (atomic,
+        // with flushes) only keeps them for the next start, so a slow or failed
+        // write never holds them back.
+        const names = namesOf(await remote.listMembers(binding.vaultId));
+        this.memberNames.set(binding.vaultId, names);
         this.namesLoaded.add(binding.vaultId);
+        await writeMemberNames(this.deps.syncDir, binding.vaultId, names).catch(() => this.deps.log?.("member_names_cache_failed"));
       } catch {
         this.ensureNames(binding.vaultId);
       }
