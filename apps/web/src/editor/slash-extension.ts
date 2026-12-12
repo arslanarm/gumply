@@ -9,7 +9,7 @@ import Suggestion, {
   type SuggestionKeyDownProps,
   type SuggestionProps,
 } from "@tiptap/suggestion";
-import { filterSlashItems, SLASH_ITEMS, type SlashItem } from "./slash-items.js";
+import { filterSlashItems, SLASH_ITEMS, type GroupedSlashItem as SlashItem } from "./slash-items.js";
 
 const slashPluginKey = new PluginKey("slashMenuSuggestion");
 
@@ -26,6 +26,9 @@ export function createSlashExtension(handlers: { current: SlashHandlers }) {
   let dismissedFrom: number | null = null;
   return Extension.create({
     name: "slashMenu",
+    // #gdk8rv3n: ahead of the editor's own keys (ArrowUp to the title on the first line), so the
+    // open menu gets ↑/↓/Enter first. It lets every key through when no menu is showing.
+    priority: 1000,
 
     addProseMirrorPlugins() {
       return [

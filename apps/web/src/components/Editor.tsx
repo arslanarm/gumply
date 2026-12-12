@@ -94,7 +94,7 @@ import { MarkdownBulletList, MarkdownTaskList, setListStyle } from "../editor/ra
 import { MarkdownTaskListFix, TaskListTight } from "../editor/markdown-task-list-fix.js";
 import { ShortcutHistory } from "../editor/shortcut-history.js";
 import { createSlashExtension, type SlashHandlers } from "../editor/slash-extension.js";
-import { SLASH_ITEMS, type SlashItem } from "../editor/slash-items.js";
+import { bestSlashIndex, SLASH_ITEMS, type GroupedSlashItem as SlashItem } from "../editor/slash-items.js";
 import { AccessibleTaskItem } from "../editor/task-item.js";
 import { TaskShortcut } from "../editor/task-shortcut.js";
 import { setWikiLinkEnvironment } from "../editor/wikilink/link-store.js";
@@ -227,6 +227,8 @@ interface SlashMenuState {
   index: number;
   left: number;
   top: number;
+  /** The caret line's top: the menu opens above it when there's no room below. */
+  caretTop: number;
   command: (item: SlashItem) => void;
 }
 
@@ -639,8 +641,10 @@ export function Editor({
   const showMenu = (props: SuggestionProps<SlashItem>) => {
     const next: SlashMenuState = {
       items: props.items,
-      index: 0,
+      // #gdk8rv3n: sections stay in order; the best match is the one highlighted.
+      index: bestSlashIndex(props.items, props.query),
       ...menuRect(props),
+      caretTop: props.clientRect?.()?.top ?? 0,
       command: (item) => props.command(item),
     };
     menuRef.current = next;
@@ -1465,6 +1469,7 @@ export function Editor({
           index={menu.index}
           left={menu.left}
           top={menu.top}
+          caretTop={menu.caretTop}
           onSelect={(item) => {
             hideMenu();
             menu.command(item);

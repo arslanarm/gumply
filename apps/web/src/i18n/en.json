@@ -653,6 +653,19 @@
       "title": "Image carousel",
       "hint": "A horizontal strip of images",
       "keywords": "carousel slides slideshow images"
+    },
+    "text": {
+      "title": "Text",
+      "hint": "Plain text",
+      "keywords": ""
+    },
+    "groups": {
+      "basic": "Basic blocks",
+      "lists": "Lists",
+      "media": "Media",
+      "embeds": "Embeds",
+      "boards": "Boards and databases",
+      "advanced": "Advanced"
     }
   },
   "keys": {

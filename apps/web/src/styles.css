@@ -2252,14 +2252,31 @@ input {
 .slash-menu {
   position: fixed;
   z-index: 40;
-  width: 260px;
-  max-height: 300px;
+  width: 320px;
+  max-width: calc(100vw - 16px);
+  max-height: min(380px, calc(100vh - 16px));
   overflow-y: auto;
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 10px;
   box-shadow: 0 12px 32px rgb(0 0 0 / 16%);
-  padding: 0.25rem;
+  padding: 0.3rem;
+}
+
+/* #gdk8rv3n: a section, Notion-like: a small muted title, then its blocks. */
+.slash-menu-group + .slash-menu-group {
+  margin-top: 0.25rem;
+  padding-top: 0.25rem;
+  border-top: 1px solid var(--border);
+}
+
+.slash-menu-group-title {
+  padding: 0.35rem 0.5rem 0.2rem;
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  user-select: none;
 }
 
 .slash-menu-item {
@@ -2269,8 +2286,9 @@ input {
   width: 100%;
   border: 0;
   background: transparent;
-  border-radius: 5px;
-  padding: 0.4rem 0.5rem;
+  color: var(--text);
+  border-radius: 6px;
+  padding: 0.3rem 0.45rem;
   cursor: pointer;
   text-align: left;
 }
@@ -2279,20 +2297,34 @@ input {
   background: var(--accent-soft);
 }
 
+/* The block's picture: a small tile, as in Notion. */
 .slash-menu-icon {
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
-  width: 1.4rem;
+  width: 2rem;
+  height: 2rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
   color: var(--muted);
 }
 
 .slash-menu-item.is-active .slash-menu-icon {
   color: var(--accent);
+  border-color: var(--accent);
+}
+
+.slash-menu-glyph {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }
 
 .slash-menu-copy {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 0.05rem;
   min-width: 0;
@@ -2304,8 +2336,27 @@ input {
 }
 
 .slash-menu-hint {
+  overflow: hidden;
   font-size: 0.72rem;
   color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The markdown that makes the same block, typed at the start of a line. */
+.slash-menu-shortcut {
+  flex: none;
+  padding: 0.02rem 0.3rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--hover);
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.68rem;
+}
+
+.slash-menu.is-above {
+  transform-origin: bottom left;
 }
 
 /* ---------- Empty states / banners ---------- */

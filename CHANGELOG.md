@@ -4,7 +4,11 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 ## Unreleased
 
+**Changed**
+- **The "/" menu is in sections:** Basic blocks, Lists, Media, Embeds, Boards and databases, and Advanced. Each block shows an icon, a line about what it does, and the markdown that makes it, such as `##` or `-`. Typing still searches every block, in English and in your language. Only the sections with a match stay, and the best match is picked. Near the bottom of the window the menu opens above the line. There is also a new **Text** block, to turn a block back into plain text.
+
 **Fixed**
+- **↑ in the "/" or "[[" menu on a page's first line moves in the menu.** It used to jump to the page's title, leaving the menu open.
 - **Sync: a folder replaced while one of its pages is open live stops getting live edits.** Live editing used to check the folder only when the page opened, so other devices' typing could go on reaching the new folder's page with the same name. Now the round that finds the folder replaced also closes live editing. A vault turned on, turned off or changed to read-only while another one was syncing is no longer sometimes undone.
 - **Sync: a large attachment downloads without holding it in memory.** Every download was read whole a second time, so a 90 MB file took about 180 MB of memory for a moment, more for larger files. Now it goes straight to disk as it arrives.
 

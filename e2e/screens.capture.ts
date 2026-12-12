@@ -173,8 +173,13 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(page.getByTestId("slash-menu")).toBeVisible();
     await page.waitForTimeout(180);
     await shot(page, `${theme}-07-slash-menu.png`);
+    // #gdk8rv3n: a query keeps only the sections with a match, the best one picked.
+    await page.keyboard.type("board");
+    await expect(page.getByTestId("slash-menu-group-boards")).toBeVisible();
+    await page.waitForTimeout(180);
+    await shot(page, `${theme}-07b-slash-menu-search.png`);
     await page.keyboard.press("Escape");
-    await page.keyboard.press("Backspace");
+    for (let index = 0; index < 6; index += 1) await page.keyboard.press("Backspace");
 
     // [[ menu with page/file icons.
     await page.keyboard.type("[[");
