@@ -88,6 +88,35 @@ function type(editor: Editor, text: string): void {
 
 const list = (n: number) => `Before.\n\n${Array.from({ length: n }, (_, i) => `${i + 1}. item ${i + 1}`).join("\n")}\n\nAfter.\n`;
 
+const dupList = (texts: string[]) => `Before.\n\n${texts.map((t, i) => `${i + 1}. ${t}`).join("\n")}\n\nAfter.\n`;
+
+/** The caret at the end of the `nth` (from 0) block whose text is `text`. */
+function caretNth(editor: Editor, text: string, nth: number): void {
+  let at = -1;
+  let seen = 0;
+  editor.state.doc.descendants((node, pos) => {
+    if (at < 0 && node.isTextblock && node.textContent === text) {
+      if (seen === nth) at = pos + 1 + node.content.size;
+      seen += 1;
+    }
+    return at < 0;
+  });
+  if (at < 0) throw new Error(`no block "${text}" #${nth}`);
+  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, at)));
+}
+
+const dups = (editor: Editor) => readMarkdown(editor).split("\n").filter((line) => line.replace(/^\s*(\d+\.|-)\s+/, "") === "dup").length;
+
+/** Both editors the same, and each item text exactly as often as given (as whole list items). */
+function expectCounts(a: Editor, b: Editor, counts: Record<string, number>): void {
+  const text = readMarkdown(a);
+  expect(readMarkdown(b), "both devices converge").toBe(text);
+  for (const [word, n] of Object.entries(counts)) {
+    const found = text.split("\n").filter((line) => line.replace(/^\s*(\d+\.|-)\s+/, "") === word).length;
+    expect(found, `"${word}" ${n} times in:\n${text}`).toBe(n);
+  }
+}
+
 /** Every word, once, in both editors, and both the same. */
 function expectWords(a: Editor, b: Editor, words: string[]): void {
   const textA = readMarkdown(a);
@@ -252,6 +281,108 @@ describe.each(["A lower", "B lower"] as const)("#7igefiqq: concurrent list struc
     exchange();
     expect(readMarkdown(a)).not.toContain("typed by B");
     expect(readMarkdown(b)).toBe(readMarkdown(a));
+  });
+
+  // Items are told apart by identity, not text: lists repeat texts ("TODO", "Yes").
+  it("A Tabs one item while B Tabs the next, both with the same text: both stay", () => {
+    const { a, b, exchange } = pair(dupList(["i1", "i2", "dup", "dup", "i5", "i6"]));
+    caretNth(a, "dup", 0);
+    expect(press(a, "Tab")).toBe(true);
+    caretNth(b, "dup", 1);
+    expect(press(b, "Tab")).toBe(true);
+    exchange();
+    expectCounts(a, b, { dup: 2, i1: 1, i2: 1, i5: 1, i6: 1 });
+  });
+
+  it("the hunt's whole case with two items of the same text: both stay", () => {
+    const { a, b, exchange } = pair(dupList(["i1", "i2", "i3", "dup", "dup", "i6", "i7", "i8"]));
+    caretNth(a, "i3", 0);
+    expect(press(a, "Tab")).toBe(true);
+    caretNth(a, "dup", 1);
+    expect(press(a, "Tab")).toBe(true);
+    caretNth(b, "dup", 0);
+    expect(press(b, "Tab")).toBe(true);
+    caretNth(b, "dup", 1);
+    expect(press(b, "Tab")).toBe(true);
+    exchange();
+    expectCounts(a, b, { dup: 2, i3: 1, i6: 1, i8: 1 });
+  });
+
+  it("both Tab the second of two same-text items, B Tabs the first too: both stay, once each", () => {
+    const { a, b, exchange } = pair(dupList(["i1", "i2", "i3", "dup", "dup", "i6"]));
+    caretNth(a, "dup", 1);
+    expect(press(a, "Tab")).toBe(true);
+    caretNth(b, "dup", 0);
+    expect(press(b, "Tab")).toBe(true);
+    caretNth(b, "dup", 1);
+    expect(press(b, "Tab")).toBe(true);
+    exchange();
+    expectCounts(a, b, { dup: 2, i3: 1, i6: 1 });
+  });
+
+  it("each device loses a different item with the same text: both come back", () => {
+    const { a, b, exchange } = pair(dupList(["i0", "i1", "dup", "i3", "dup", "i5"]));
+    caretNth(a, "i1", 0); expect(press(a, "Tab")).toBe(true);
+    caretNth(a, "dup", 1); expect(press(a, "Tab")).toBe(true);
+    caretNth(b, "dup", 0); expect(press(b, "Tab")).toBe(true);
+    caretNth(b, "i3", 0); expect(press(b, "Tab")).toBe(true);
+    exchange();
+    expectCounts(a, b, { dup: 2, i1: 1, i3: 1, i5: 1 });
+  });
+
+  it("the hunt's pattern on two items of the same text: each comes back once", () => {
+    const parts = pair(dupList(["i1", "i2", "a3", "b4", "dup", "c6", "d7", "dup", "i9"]));
+    const { a, b } = parts;
+    caretNth(a, "a3", 0); expect(press(a, "Tab")).toBe(true);
+    caretNth(a, "dup", 0); expect(press(a, "Tab")).toBe(true);
+    caretNth(a, "c6", 0); expect(press(a, "Tab")).toBe(true);
+    caretNth(a, "dup", 1); expect(press(a, "Tab")).toBe(true);
+    caretNth(b, "b4", 0); expect(press(b, "Tab")).toBe(true);
+    caretNth(b, "dup", 0); expect(press(b, "Tab")).toBe(true);
+    caretNth(b, "d7", 0); expect(press(b, "Tab")).toBe(true);
+    caretNth(b, "dup", 1); expect(press(b, "Tab")).toBe(true);
+    parts.exchange();
+    expectCounts(a, b, { dup: 2, a3: 1, b4: 1, c6: 1, d7: 1, i9: 1 });
+  });
+
+  it("B Tabs two same-text items in one go while A moves one of them: none lost (a duplicate can show)", () => {
+    const { a, b, exchange } = pair(dupList(["i1", "i2", "dup", "dup", "i5"]));
+    caretNth(a, "i2", 0);
+    expect(press(a, "Tab")).toBe(true);
+    caretNth(a, "dup", 0);
+    expect(press(a, "Tab")).toBe(true);
+    caretNth(b, "dup", 0);
+    const from = b.state.selection.from;
+    caretNth(b, "dup", 1);
+    b.view.dispatch(b.state.tr.setSelection(TextSelection.create(b.state.doc, from, b.state.selection.from)));
+    expect(press(b, "Tab")).toBe(true);
+    exchange();
+    // One edit made two copies of "dup": which original each stands for can't be told, so both
+    // come back rather than risk losing one.
+    expectCounts(a, b, { i1: 1, i2: 1, i5: 1 });
+    expect(dups(a), readMarkdown(a)).toBeGreaterThanOrEqual(2);
+  });
+
+  it("both Tab items among three with the same text: none lost (a duplicate can show)", () => {
+    const { a, b, exchange } = pair(dupList(["i1", "i2", "dup", "dup", "dup", "i6"]));
+    caretNth(a, "dup", 1); expect(press(a, "Tab")).toBe(true);
+    caretNth(a, "dup", 2); expect(press(a, "Tab")).toBe(true);
+    caretNth(b, "dup", 0); expect(press(b, "Tab")).toBe(true);
+    caretNth(b, "dup", 2); expect(press(b, "Tab")).toBe(true);
+    exchange();
+    expectCounts(a, b, { i2: 1, i6: 1 });
+    expect(dups(a), readMarkdown(a)).toBeGreaterThanOrEqual(3);
+  });
+
+  it("B types in its copy of an item both moved: the typed text stays", () => {
+    const { a, b, exchange } = pair(list(6));
+    caretNth(a, "item 3", 0); expect(press(a, "Tab")).toBe(true);
+    caretNth(a, "item 5", 0); expect(press(a, "Tab")).toBe(true);
+    caretNth(b, "item 4", 0); expect(press(b, "Tab")).toBe(true);
+    caretNth(b, "item 5", 0); expect(press(b, "Tab")).toBe(true);
+    type(b, " more");
+    exchange();
+    expectCounts(a, b, { "item 3": 1, "item 4": 1, "item 5 more": 1, "item 6": 1 });
   });
 
   it("B's Tab copy of item 4 stays where B put it when A's Tab didn't touch item 3", () => {

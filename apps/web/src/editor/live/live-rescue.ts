@@ -68,6 +68,9 @@ function mapValue(item: Y.Item): unknown {
  * ProseMirror JSON for a deleted Y element, with what was deleted in this transaction (a
  * collateral delete takes the whole subtree) and not what was deleted before.
  */
+/** The Y item a text block's JSON was made from (to tell items with the same text apart). */
+const jsonIds = new WeakMap<object, Y.ID>();
+
 function elementJson(type: Y.XmlElement, gone: Set<Y.Item>): Record<string, unknown> {
   const attrs: Record<string, unknown> = {};
   for (const [key, item] of (type as unknown as { _map: Map<string, Y.Item> })._map) {
@@ -83,7 +86,9 @@ function elementJson(type: Y.XmlElement, gone: Set<Y.Item>): Record<string, unkn
     if (child instanceof Y.XmlElement) content.push(elementJson(child, gone));
     else if (child instanceof Y.XmlText) content.push(...textJson(child, gone));
   }
-  return { type: type.nodeName, ...(Object.keys(attrs).length > 0 ? { attrs } : {}), ...(content.length > 0 ? { content } : {}) };
+  const json = { type: type.nodeName, ...(Object.keys(attrs).length > 0 ? { attrs } : {}), ...(content.length > 0 ? { content } : {}) };
+  if (type._item) jsonIds.set(json, type._item.id);
+  return json;
 }
 
 /** Text nodes with their marks (y-prosemirror keeps a mark as a format named after it). */
@@ -148,60 +153,109 @@ function blockText(type: Y.XmlElement, gone: Set<Y.Item>): string | null {
   return text;
 }
 
-/** Text blocks this device deleted itself, by Yjs id: their text is GC'd once the edit ends. */
-const ownDeletes = new WeakMap<Y.Doc, Map<string, string>>();
-const OWN_DELETES_KEPT = 4000;
-const idKey = (client: number, clock: number) => `${client}:${clock}`;
+/**
+ * What this device's own edits did to text blocks, by Yjs id: the text of the blocks it deleted
+ * (GC'd once the edit ends), and for each block it made as a copy of one it deleted in the same
+ * edit (a Tab, a Shift+Tab) the originals it stands for, nearest first. Identity, not text: two
+ * items may read the same ("TODO", "Yes").
+ */
+interface OwnMemory {
+  texts: Map<string, string>;
+  origins: Map<string, string[]>;
+}
+
+const ownMemory = new WeakMap<Y.Doc, OwnMemory>();
+const OWN_KEPT = 4000;
+const idKey = (id: Y.ID) => `${id.client}:${id.clock}`;
+
+function capped<V>(map: Map<string, V>, key: string, value: V): void {
+  map.set(key, value);
+  if (map.size > OWN_KEPT) map.delete(map.keys().next().value!);
+}
+
+/** Text blocks among `gone` (deleted in this transaction), with their text. */
+function goneBlocks(gone: Set<Y.Item>): Array<{ item: Y.Item; text: string }> {
+  const blocks: Array<{ item: Y.Item; text: string }> = [];
+  for (const item of gone) {
+    if (!(item.content instanceof Y.ContentType) || !(item.content.type instanceof Y.XmlElement)) continue;
+    const text = blockText(item.content.type, gone);
+    if (text) blocks.push({ item, text });
+  }
+  return blocks;
+}
 
 /**
- * Remember the text of the blocks this device deletes (a Tab deletes the item it moves), so a
- * remote update that deletes the same original can be recognised later. Call once per doc,
- * before any local edit.
+ * Remember what this device's edits delete and copy (see OwnMemory). Call once per doc, before any
+ * local edit.
  */
 export function watchOwnDeletes(doc: Y.Doc): void {
-  if (ownDeletes.has(doc)) return;
-  const seen = new Map<string, string>();
-  ownDeletes.set(doc, seen);
+  if (ownMemory.has(doc)) return;
+  const memory: OwnMemory = { texts: new Map(), origins: new Map() };
+  ownMemory.set(doc, memory);
   doc.on("afterTransaction", (tr: Y.Transaction) => {
     if (!tr.local) return;
     const gone = new Set<Y.Item>();
     Y.iterateDeletedStructs(tr, tr.deleteSet, (struct) => {
       if (struct instanceof Y.Item) gone.add(struct);
     });
-    for (const item of gone) {
-      if (!(item.content instanceof Y.ContentType) || !(item.content.type instanceof Y.XmlElement)) continue;
-      const text = blockText(item.content.type, gone);
+    const deleted = goneBlocks(gone);
+    for (const { item, text } of deleted) capped(memory.texts, idKey(item.id), text);
+    if (deleted.length === 0) return;
+    // The copies this edit made: a new block whose text one (and only one) deleted block had.
+    const from = tr.beforeState.get(doc.clientID) ?? 0;
+    const to = tr.afterState.get(doc.clientID) ?? 0;
+    for (let clock = from; clock < to;) {
+      const item = itemAt(doc, Y.createID(doc.clientID, clock));
+      if (!item) break;
+      clock = item.id.clock + item.length;
+      if (item.deleted || !(item.content instanceof Y.ContentType) || !(item.content.type instanceof Y.XmlElement)) continue;
+      const text = blockText(item.content.type, new Set());
       if (!text) continue;
-      seen.set(idKey(item.id.client, item.id.clock), text);
-      if (seen.size > OWN_DELETES_KEPT) seen.delete(seen.keys().next().value!);
+      const sources = deleted.filter((block) => block.text === text);
+      if (sources.length !== 1) continue;
+      const source = idKey(sources[0]!.item.id);
+      capped(memory.origins, idKey(item.id), [source, ...(memory.origins.get(source) ?? [])]);
     }
   });
 }
 
-/** What the remote updates of one quiet window said: what they moved away (by text), and the
- * text blocks they made that were alive when they came (their copies). */
+/** What the remote updates of one quiet window said: the text blocks they deleted on purpose (by
+ * id), and the text blocks they made that were alive when they came. A copy is a block whose text
+ * a block the same update deleted had (a move), one per such block; the others are fresh (typing,
+ * a rescue). */
 interface Window {
-  movedAway: Set<string>;
-  copies: Array<{ id: Y.ID; text: string }>;
+  named: Map<string, string>;
+  copies: Array<{ id: Y.ID; text: string; fresh: boolean; rescue: boolean }>;
 }
 
-const emptyWindow = (): Window => ({ movedAway: new Set(), copies: [] });
+const emptyWindow = (): Window => ({ named: new Map(), copies: [] });
 
-/** Note what `update` deleted on purpose (by text) and which structs it made. */
+/** Note which text blocks `update` deleted on purpose and which it made. */
 function noteUpdate(window: Window, doc: Y.Doc, update: Uint8Array, explicit: Map<number, DeleteRange[]>, gone: Set<Y.Item>): void {
-  for (const item of gone) {
-    if (!named(explicit, item.id) || !(item.content instanceof Y.ContentType) || !(item.content.type instanceof Y.XmlElement)) continue;
-    const text = blockText(item.content.type, gone);
-    if (text) window.movedAway.add(text);
+  // How many blocks of each text this update deleted on purpose: as many of the blocks it made with
+  // that text are copies (a move, or y-prosemirror re-creating a neighbour); the rest are fresh.
+  // `replaced` counts only what was alive here: an update may carry deletes this device made itself
+  // (a full delete set), which tell nothing about whether its new blocks are a rescue.
+  const moved = new Map<string, number>();
+  const replaced = new Map<string, number>();
+  const move = (text: string) => moved.set(text, (moved.get(text) ?? 0) + 1);
+  for (const { item, text } of goneBlocks(gone)) {
+    if (!named(explicit, item.id)) continue;
+    window.named.set(idKey(item.id), text);
+    move(text);
+    replaced.set(text, (replaced.get(text) ?? 0) + 1);
   }
   // Originals this device had already deleted itself (its own move of the same item).
-  const remembered = ownDeletes.get(doc);
-  if (remembered) {
+  const memory = ownMemory.get(doc);
+  if (memory) {
     for (const [client, ranges] of explicit) {
       for (const range of ranges) {
         for (let clock = range.clock; clock < range.clock + Math.min(range.len, 10_000); clock += 1) {
-          const text = remembered.get(idKey(client, clock));
-          if (text) window.movedAway.add(text);
+          const key = idKey(Y.createID(client, clock));
+          const text = memory.texts.get(key);
+          if (!text) continue;
+          window.named.set(key, text);
+          move(text);
         }
       }
     }
@@ -216,7 +270,12 @@ function noteUpdate(window: Window, doc: Y.Doc, update: Uint8Array, explicit: Ma
       // and it can't be alive.
       if (item.deleted) continue;
       const text = blockText(item.content.type, gone);
-      if (text) window.copies.push({ id: item.id, text });
+      if (!text) continue;
+      const left = moved.get(text) ?? 0;
+      if (left > 0) moved.set(text, left - 1);
+      const kept = replaced.get(text) ?? 0;
+      if (kept > 0) replaced.set(text, kept - 1);
+      window.copies.push({ id: item.id, text, fresh: left === 0, rescue: kept === 0 });
     }
   }
 }
@@ -230,29 +289,45 @@ function itemAt(doc: Y.Doc, id: Y.ID): Y.Item | null {
   }
 }
 
+/** Whether `copy` is still alive here with its text. */
+function alive(doc: Y.Doc, copy: { id: Y.ID; text: string }): boolean {
+  const item = itemAt(doc, copy.id);
+  return !!item && !item.deleted && item.content instanceof Y.ContentType && item.content.type instanceof Y.XmlElement && blockText(item.content.type, new Set()) === copy.text;
+}
+
+type Keep = (text: string, id?: Y.ID) => boolean;
+
 /**
  * Both devices moved the same item (each Tabbed it): each made its own copy, and both copies can be
- * lost at once. When the other device deleted a block with the same text on purpose in this window
- * (its original) and one of its copies of that text is alive here, this device's lost copy stays
- * lost: the other's is the item now. Otherwise it comes back; if the other device brought its own
- * back too, `contest` removes one of the two afterwards. (A lost remote copy can't be read here:
- * it landed in an element this device had deleted, and Yjs keeps only a stub of it.)
+ * lost at once. A lost block of this device stays lost only when it is a copy of an original
+ * (by Yjs id, see OwnMemory) that the other device deleted on purpose in this window, its text is
+ * the original's, and the other device's alive copies of that text are at least as many as the
+ * originals of that text it deleted: its copy is the item now. Anything less certain comes back (a
+ * visible duplicate beats a loss). When both copies were lost, both devices bring the item back;
+ * `contested` counts those per text, and `contest` removes one of the two afterwards. (A lost
+ * remote copy can't be read here: it landed in an element this device had deleted, and Yjs keeps
+ * only a stub of it.)
  */
-function keeper(window: Window, doc: Y.Doc): (text: string) => boolean {
-  return (text: string) => {
-    if (!text || !window.movedAway.has(text)) return true;
-    return !window.copies.some((copy) => {
-      const item = itemAt(doc, copy.id);
-      return item && !item.deleted && item.content instanceof Y.ContentType && item.content.type instanceof Y.XmlElement && blockText(item.content.type, new Set()) === text;
-    });
+function keeper(window: Window, doc: Y.Doc, contested: Map<string, number>): Keep {
+  const origins = ownMemory.get(doc)?.origins;
+  return (text, id) => {
+    if (!text || !id) return true;
+    const chain = [idKey(id), ...(origins?.get(idKey(id)) ?? [])];
+    const original = chain.find((key) => window.named.has(key));
+    if (!original || window.named.get(original) !== text) return true;
+    const originals = [...window.named.values()].filter((other) => other === text).length;
+    const theirs = window.copies.filter((copy) => !copy.fresh && copy.text === text && alive(doc, copy)).length;
+    if (theirs >= originals) return false;
+    if (theirs === 0) contested.set(text, (contested.get(text) ?? 0) + 1);
+    return true;
   };
 }
 
 /** `json` without the text blocks `keep` refuses; containers left empty go too. */
-function prune(json: Record<string, unknown>, keep: (text: string) => boolean): Record<string, unknown> | null {
+function prune(json: Record<string, unknown>, keep: Keep): Record<string, unknown> | null {
   const content = json.content as Array<Record<string, unknown>> | undefined;
   if (!content || content.length === 0) return json;
-  if (content.every((child) => child.type === "text")) return keep(content.map((child) => child.text as string).join("")) ? json : null;
+  if (content.every((child) => child.type === "text")) return keep(content.map((child) => child.text as string).join(""), jsonIds.get(json)) ? json : null;
   const kept = content.map((child) => prune(child, keep)).filter((child): child is Record<string, unknown> => child !== null);
   if (kept.length === 0) return null;
   return { ...json, content: kept };
@@ -402,7 +477,7 @@ function dispatch(view: EditorView, build: (tr: import("@tiptap/pm/state").Trans
 }
 
 /** Put each rescue back in the editor (which writes it to the Y doc as this device's edit). */
-export function placeLost(view: EditorView, rescues: Rescue[], keep: (text: string) => boolean = () => true): RescueReport[] {
+export function placeLost(view: EditorView, rescues: Rescue[], keep: Keep = () => true): RescueReport[] {
   const schema = view.state.schema;
   const reports: RescueReport[] = [];
   for (const found of rescues) {
@@ -481,8 +556,8 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
   let timer: ReturnType<typeof setTimeout> | null = null;
   let firstLoss = 0;
   let disposed = false;
-  /** Blocks this device brought back that the other device had moved too: if its own comes back
-   * as well, the device with the higher client id removes its one (only ever its own). */
+  /** Blocks this device brought back whose other copy was lost too: if the other device brings its
+   * own back as well, the device with the higher client id removes its one (only ever its own). */
   let contested: Array<{ id: Y.ID; text: string; until: number }> = [];
 
   const log = (message: string) => console.warn(`[live] #7igefiqq: ${message}`);
@@ -491,8 +566,8 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
     if (timer) clearTimeout(timer);
     timer = null;
     const waiting = lost;
-    const movedAway = window.movedAway;
-    const keep = keeper(window, doc);
+    const both = new Map<string, number>();
+    const keep = keeper(window, doc, both);
     lost = [];
     window = emptyWindow();
     const target = disposed ? null : view();
@@ -505,7 +580,10 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
       const item = itemAt(doc, Y.createID(doc.clientID, clock));
       if (!item || item.id.clock !== clock || item.deleted || !(item.content instanceof Y.ContentType) || !(item.content.type instanceof Y.XmlElement)) continue;
       const text = blockText(item.content.type, new Set());
-      if (text && movedAway.has(text)) contested.push({ id: item.id, text, until });
+      const left = text ? both.get(text) ?? 0 : 0;
+      if (!text || left === 0) continue;
+      both.set(text, left - 1);
+      contested.push({ id: item.id, text, until });
     }
     return reports;
   };
@@ -516,9 +594,12 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
     contested = contested.filter((entry) => entry.until > now && !itemAt(doc, entry.id)?.deleted);
     const target = disposed ? null : view();
     if (!target || contested.length === 0) return;
+    // Their rescue is a new block that replaced nothing alive here; each one answers one of ours.
+    const theirs = arrived.filter((copy) => copy.rescue && copy.id.client < doc.clientID);
     for (const entry of [...contested]) {
-      const theirs = arrived.find((copy) => copy.text === entry.text && copy.id.client < doc.clientID);
-      if (!theirs) continue;
+      const match = theirs.findIndex((copy) => copy.text === entry.text);
+      if (match < 0) continue;
+      theirs.splice(match, 1);
       contested = contested.filter((other) => other !== entry);
       const item = itemAt(doc, entry.id);
       if (!item || item.deleted || !(item.content instanceof Y.ContentType)) continue;
