@@ -1025,12 +1025,19 @@ describe("LiveSessions relay (L-W1)", () => {
       a.page.text.insert(a.page.text.length, `-${i}`);
       await waitFor(() => b.page.value().endsWith(`-${i}`));
     }
-    await expect.poll(() => outboxEntries("A", "page-long"), { timeout: 3_000 }).toBeLessThanOrEqual(5);
-    // What the merged entry holds is all of A's typing.
-    const { entries } = await outbox("A", "page-long").load();
-    const merged = new Y.Doc();
-    Y.applyUpdate(merged, Y.mergeUpdates(entries.map((entry) => entry.update)));
-    for (let i = 0; i < 12; i += 1) expect(merged.getText("t").toString()).toContain(`-${i}`);
+    // #ycdhw2ag: saves trail the sends (send-first), so wait until the stored entries hold all of
+    // A's typing; a count alone passes at once on an outbox that isn't written yet.
+    const stored = async (): Promise<string> => {
+      const { entries } = await outbox("A", "page-long").load();
+      const merged = new Y.Doc();
+      if (entries.length > 0) Y.applyUpdate(merged, Y.mergeUpdates(entries.map((entry) => entry.update)));
+      return merged.getText("t").toString();
+    };
+    await expect.poll(stored, { timeout: 10_000 }).toContain("-11");
+    const text = await stored();
+    for (let i = 0; i < 12; i += 1) expect(text).toContain(`-${i}`);
+    // Past the limit, merged into few entries.
+    expect(await outboxEntries("A", "page-long")).toBeLessThanOrEqual(5);
     // Merged once past the limit, not again on every send after it.
     expect(compactions.length).toBeLessThanOrEqual(3);
 

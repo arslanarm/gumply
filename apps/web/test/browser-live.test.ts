@@ -7,7 +7,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { generateVaultKeyBytes, importVaultKeyBase } from "@gumply/sync-crypto";
 import { saveIndex } from "@gumply/sync-engine/local-index";
@@ -311,9 +311,11 @@ describe("live editing in the browser Worker (#rhvuk939)", () => {
     // To the other tab, the page is still live here: its rounds leave it alone.
     expect([...(await second.live.excludedPaths())]).toEqual([PAGE]);
     unblock();
-    await flush();
-    expect(first.socket.sent).toContain(LIVE_END);
-    expect(locks.held.has(livePageLockName(VAULT, PAGE))).toBe(false);
+    // #ycdhw2ag: the end waits for pending saves (a queued outbox write), which can take longer
+    // than a fixed number of turns under load: wait for the end itself.
+    await vi.waitFor(() => expect(first.socket.sent).toContain(LIVE_END), { timeout: 4_000 });
+    // Out of the room after its end: then the page is the other tab's.
+    await vi.waitFor(() => expect(locks.held.has(livePageLockName(VAULT, PAGE))).toBe(false), { timeout: 4_000 });
     await expect(second.live.command("sync.live.open", { path: PAGE })).resolves.toMatchObject({ sessionId: "s1" });
     await first.done();
     await second.done();
