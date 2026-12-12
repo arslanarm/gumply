@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { liveLagStats } from "../../../../packages/sync-engine/src/live/live-lag";
+import { errorName } from "../../../../packages/sync-engine/src/live/live-sessions";
 
 describe("#ew4nn2je: live lag stats", () => {
   beforeEach(() => vi.useFakeTimers());
@@ -34,5 +35,13 @@ describe("#ew4nn2je: live lag stats", () => {
     expect(logs).toEqual(["live_recv_lag_ms:2:2:3:20"]);
     vi.advanceTimersByTime(20_000);
     expect(logs).toHaveLength(1);
+  });
+});
+
+describe("#ew4nn2je: an error in a log code", () => {
+  it("is its name only, and a name that isn't a plain word is just Error", () => {
+    expect(errorName(Object.assign(new Error("no space in /home/someone/vault"), { name: "QuotaExceededError" }))).toBe("QuotaExceededError");
+    expect(errorName(Object.assign(new Error("x"), { name: "/home/someone/vault" }))).toBe("Error");
+    expect(errorName("a string thrown")).toBe("Error");
   });
 });

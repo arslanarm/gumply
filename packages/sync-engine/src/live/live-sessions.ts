@@ -22,7 +22,10 @@ import {
 } from "@gumply/sync-crypto";
 import { decodeLiveMessage, encodeLiveMessage, LIVE_AWARENESS, LIVE_AWARENESS_OUT, LIVE_END, LIVE_SNAPSHOT, LIVE_ENDED, LIVE_ERROR, LIVE_JOIN, LIVE_JOINED, LIVE_LEAVE, LIVE_PEER, LIVE_UPDATE, LIVE_UPDATE_OUT } from "./live-wire.js";
 import type { DeviceSocket } from "./device-socket.js";
-import { pruneByCounter, type LiveOutbox } from "./live-outbox.js";
+import { pruneByCounter, type LiveOutbox, type LiveOutboxSent } from "./live-outbox.js";
+
+/** An error's name (`QuotaExceededError`, `NotFoundError`, …) for a log code; never its message. */
+export const errorName = (error: unknown): string => (error instanceof Error && /^[A-Za-z]{1,40}$/.test(error.name) ? error.name : "Error");
 import { pruneByStateVector, serverStateUpdate } from "./live-outbox-prune.js";
 import { base64ToBytes } from "../encoding.js";
 import { liveLagStats } from "./live-lag.js";
@@ -341,7 +344,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
    * #ew4nn2je: local updates made while a send is in flight. The next step sends them as one
    * frame: one encryption, one outbox write and one message, however fast the keys come.
    */
-  let pendingUpdates: Uint8Array[] = [];
+  let pendingUpdates: Array<{ update: Uint8Array; full: boolean }> = [];
   /** When the oldest of `pendingUpdates` was made. */
   let pendingSince = 0;
   /** #ew4nn2je: per-end lags on this device's clock, logged every 10 s while frames flow. */
@@ -353,10 +356,15 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
    * #ew4nn2je: the outbox is only pruned on a rejoin (the server never acknowledges an update), so
    * a long session's entries are merged into one. It is sealed afresh (a new nonce) under the
    * newest counter: a rejoin resends it, or drops it once the server has that counter.
+   * Only this device's own edits after the session's last resume entry are merged: a resume entry
+   * is the whole session state, and merged with an edit the room hasn't got it would name, in one
+   * update, deletions this device only learned from the others (#qbhjkdc5).
    */
   const compact = async (): Promise<void> => {
     const loaded = await outbox.load();
-    const own = loaded.entries.filter((entry) => entry.sessionId === session);
+    const sessionEntries = loaded.entries.filter((entry) => entry.sessionId === session);
+    const lastFull = sessionEntries.map((entry) => entry.full === true).lastIndexOf(true);
+    const own = sessionEntries.slice(lastFull + 1);
     outboxEntries = loaded.entries.length + loaded.undecryptable;
     if (own.length < 2) return;
     const merged = Y.mergeUpdates(own.map((entry) => entry.update));
@@ -371,10 +379,10 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
    * in the next. A write costs a disk round trip (hundreds of ms in Firefox's storage): the keys
    * mustn't wait for it. Until saved, a frame is in memory only, as a key not yet sent was before.
    */
-  let unsaved: Array<{ frame: Uint8Array; sessionId: string }> = [];
+  let unsaved: LiveOutboxSent[] = [];
   let saveChain: Promise<void> = Promise.resolve();
-  const persist = (frame: Uint8Array, sessionId: string): void => {
-    unsaved.push({ frame, sessionId });
+  const persist = (frame: Uint8Array, sessionId: string, full: boolean): void => {
+    unsaved.push({ frame, sessionId, ...(full ? { full: true } : {}) });
     saveChain = saveChain
       .then(async () => {
         // Everything sent until this write starts goes in it; a later one may find nothing left.
@@ -385,11 +393,15 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         outboxEntries += frames.length;
         if (outboxEntries > compactAt) await compact();
       })
-      .catch((error) => deps.log?.(`live_outbox_write_failed:${String((error as Error).message ?? error)}`));
+      // A code and the error's name only: a storage error's message can hold a path (§1.3).
+      .catch((error) => deps.log?.(`live_outbox_write_failed:${errorName(error)}`));
   };
 
-  /** Send a local update, then save it in the outbox; frames leave in counter order. */
-  const sendLocalUpdate = (update: Uint8Array): void => {
+  /**
+   * Send a local update, then save it in the outbox; frames leave in counter order. `full` marks a
+   * resume's whole session state (see `compact`).
+   */
+  const sendLocalUpdate = (update: Uint8Array, full = false): void => {
     if (stopped || !session || deps.readOnly) return;
     noteEdit(identity.device);
     try {
@@ -399,7 +411,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     }
     scheduleDocWrite();
     if (pendingUpdates.length === 0) pendingSince = performance.now();
-    pendingUpdates.push(update);
+    pendingUpdates.push({ update, full });
     sendChain = sendChain
       .then(async () => {
         // Everything typed until this step starts goes in it; a later step may find nothing left.
@@ -407,11 +419,13 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         const typedAt = pendingSince;
         pendingUpdates = [];
         if (stopped || !session || batch.length === 0) return;
-        const body = batch.length === 1 ? batch[0]! : Y.mergeUpdates(batch);
+        // A frame with a whole state in it is saved as one: compaction never merges it.
+        const isFull = batch.some((item) => item.full);
+        const body = batch.length === 1 ? batch[0]!.update : Y.mergeUpdates(batch.map((item) => item.update));
         const frame = await buildFrame(LIVE_KIND_Y_UPDATE, nextCounter(), body);
         sendBinary(encodeLiveMessage(LIVE_UPDATE, { vault: vaultId, sessionId: session!, id: joinId }, frame));
         lag.sent(performance.now() - typedAt);
-        persist(frame, session!);
+        persist(frame, session!, isFull);
       })
       .catch((error) => deps.log?.(`live_send_failed:${String((error as Error).message ?? error)}`));
   };
@@ -571,7 +585,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     if (sessionMatches && !deps.readOnly) {
       // Push the resumed merged state so peers that never saw the unsaved edits converge.
       const full = Y.encodeStateAsUpdate(sessionDoc);
-      if (full.length > 0) sendLocalUpdate(full);
+      if (full.length > 0) sendLocalUpdate(full, true);
     }
     resumed = false;
     resumeState = null;
@@ -791,7 +805,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         // Every frame sent is saved first: a save landing after the removal would bring it back.
         await sendChain;
         await saveChain;
-        await outbox.removeSession(session).catch((error) => deps.log?.(`live_outbox_prune_failed:${String((error as Error).message ?? error)}`));
+        await outbox.removeSession(session).catch((error) => deps.log?.(`live_outbox_prune_failed:${errorName(error)}`));
       }
       this.end(seq);
     },

@@ -273,6 +273,10 @@ describe("#ew4nn2je: a bounded outbox", () => {
     const { entries } = await outbox.load();
     expect(entries.map((entry) => entry.id)).toEqual([first.id, ...added.map((entry) => entry.id)]);
     expect(entries.slice(1).map((entry) => Array.from(entry.update))).toEqual([[1], [2]]);
+    // A whole-state frame keeps its mark; the others have none.
+    const [mark] = await outbox.appendAll([{ frame: await frame({ counter: 3 }), sessionId: "sess-1", full: true }]);
+    expect(mark!.full).toBe(true);
+    expect((await outbox.load()).entries.map((entry) => entry.full === true)).toEqual([false, false, false, true]);
     await outbox.clear();
   });
 });

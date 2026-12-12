@@ -1111,6 +1111,93 @@ describe("LiveSessions relay (L-W1)", () => {
     a.socket.stop();
   }, 20000);
 
+  it("the end commit waits for pending saves: a save landing after the removal can't bring the session's entries back", async () => {
+    let open: () => void = () => undefined;
+    let gate: Promise<void> | null = null;
+    let writes = 0;
+    const gated = (inner: LiveOutbox): LiveOutbox => ({
+      ...inner,
+      async appendAll(frames) {
+        writes += 1;
+        if (gate) await gate;
+        return inner.appendAll(frames);
+      },
+    });
+    const a = await peer(aDevice, "A", "Wait", "page-wait", { outboxWrap: gated, flush: async () => undefined, commit: async () => ({ seq: 1 }) });
+    await a.session.start();
+    await roomHas("page-wait", "Wait");
+    await expect.poll(() => outboxEntries("A", "page-wait"), { timeout: 3_000 }).toBeGreaterThan(0);
+    gate = new Promise<void>((resolve) => { open = resolve; });
+    const before = writes;
+    a.page.text.insert(a.page.text.length, " typed");
+    // Its frame is sent, and its save is held when the page ends.
+    await waitFor(() => writes > before, 3_000);
+    setTimeout(() => open(), 200);
+    await a.session.finish();
+    // Past the held save: had the removal not waited for it, it would have brought an entry back.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(await outboxEntries("A", "page-wait")).toBe(0);
+    a.session.stop();
+    a.socket.stop();
+  }, 20000);
+
+  it("the end commit also waits for a frame still being sealed, which is saved only after it's sent", async () => {
+    const a = await peer(aDevice, "A", "Seal", "page-seal", { frameKeyDelayMs: 300, flush: async () => undefined, commit: async () => ({ seq: 1 }) });
+    await a.session.start();
+    await roomHas("page-seal", "Seal");
+    await expect.poll(() => outboxEntries("A", "page-seal"), { timeout: 3_000 }).toBeGreaterThan(0);
+    a.page.text.insert(a.page.text.length, " typed");
+    // The page ends while the key's frame is being sealed (300 ms).
+    await a.session.finish();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(await outboxEntries("A", "page-seal")).toBe(0);
+    a.session.stop();
+    a.socket.stop();
+  }, 20000);
+
+  it("a save that fails after its frame was sent is logged by the error's name, later saves go on, and it isn't saved again", async () => {
+    const writes: number[] = [];
+    let failNext = false;
+    const failing = (inner: LiveOutbox): LiveOutbox => ({
+      ...inner,
+      async appendAll(frames) {
+        writes.push(frames.length);
+        if (failNext) {
+          failNext = false;
+          throw Object.assign(new Error("cannot write /private/place/page.outbox"), { name: "QuotaExceededError" });
+        }
+        return inner.appendAll(frames);
+      },
+    });
+    const logs: string[] = [];
+    const a = await peer(aDevice, "A", "Fail", "page-fail", { outboxWrap: failing, log: (code) => logs.push(code) });
+    await a.session.start();
+    await roomHas("page-fail", "Fail");
+    const b = await peer(bDevice, "B", "Fail", "page-fail");
+    await b.session.start();
+    await expect.poll(() => outboxEntries("A", "page-fail"), { timeout: 3_000 }).toBeGreaterThan(0);
+    const saved = await outboxEntries("A", "page-fail");
+    const before = writes.length;
+    failNext = true;
+    a.page.text.insert(a.page.text.length, "x");
+    // Sent before the save was tried: B has it, and the failure is logged as a code and a name.
+    await waitFor(() => b.page.value() === "Failx", 5_000);
+    await waitFor(() => logs.includes("live_outbox_write_failed:QuotaExceededError"), 3_000);
+    // Never the message: it can hold a path.
+    expect(logs.join("\n")).not.toContain("private");
+    a.page.text.insert(a.page.text.length, "y");
+    await waitFor(() => b.page.value() === "Failxy", 5_000);
+    // The next save holds only the next frame: the failed one isn't saved again.
+    await expect.poll(() => outboxEntries("A", "page-fail"), { timeout: 3_000 }).toBe(saved + 1);
+    expect(writes.slice(before)).toEqual([1, 1]);
+    expect(logs.filter((code) => code.startsWith("live_outbox_write_failed"))).toHaveLength(1);
+    expect(logs.filter((code) => code.startsWith("live_send_failed"))).toEqual([]);
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
+
   it("a read member never ends a session", async () => {
     const readEnds: number[] = [];
     const a = await peer(aDevice, "A", "R", "page-read-idle");
@@ -1405,6 +1492,69 @@ describe("LiveSessions relay (L-W1)", () => {
     a.session.stop(); b.session.stop(); c.session.stop();
     a.socket.stop(); b.socket.stop(); c.socket.stop();
   }, 15000);
+
+  it("a resume's whole-state entry is never merged by compaction; the edits after it are (#ew4nn2je, #qbhjkdc5)", async () => {
+    const { a, b, fixture } = await offlineJoiner("page-resume-compact", "BASE", "UNSENT");
+    const doc = {
+      load: async () => ({ state: fixture.state, sessionId: fixture.sessionId }),
+      write: async () => undefined,
+      delete: async () => undefined,
+    };
+    // An edit of this device's from before the resume, which the room never got (a counter past the
+    // ones the room has from this device, so the join keeps it).
+    const earlier = new Y.Doc();
+    earlier.getText("t").insert(0, "EARLIER ");
+    await outbox("C", "page-resume-compact").append(await encryptLiveFrame({
+      frameKey, epoch: 1, sender: { account: accountId, device: aDevice.deviceId }, counter: 1000, vaultId, fileId: "page-resume-compact",
+      sessionId: fixture.sessionId, kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("C", Y.encodeStateAsUpdate(earlier)),
+    }), fixture.sessionId);
+    // And a whole state from an earlier resume in the same session, after it.
+    const olderFull = new Y.Doc();
+    olderFull.getText("t").insert(0, "OLDER RESUME ");
+    await outbox("C", "page-resume-compact").appendAll([{ frame: await encryptLiveFrame({
+      frameKey, epoch: 1, sender: { account: accountId, device: aDevice.deviceId }, counter: 1001, vaultId, fileId: "page-resume-compact",
+      sessionId: fixture.sessionId, kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("C", Y.encodeStateAsUpdate(olderFull)),
+    }), sessionId: fixture.sessionId, full: true }]);
+    const [before, older] = (await outbox("C", "page-resume-compact").load()).entries;
+    const compactions: string[] = [];
+    const c = await peer(aDevice, "C", "", "page-resume-compact", {
+      doc,
+      outboxCompactAt: 3,
+      log: (code) => { if (code.startsWith("live_outbox_compacted")) compactions.push(code); },
+    });
+    await c.session.start();
+    await waitFor(() => c.page.value().includes("UNSENT"));
+    const load = async () => (await outbox("C", "page-resume-compact").load()).entries.filter((entry) => entry.sessionId === fixture.sessionId);
+    await expect.poll(async () => (await load()).filter((entry) => entry.full).length, { timeout: 3_000 }).toBe(2);
+    const full = (await load()).filter((entry) => entry.full)[1]!;
+    for (let i = 0; i < 6; i += 1) {
+      c.page.text.insert(c.page.text.length, `-${i}`);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    await waitFor(() => compactions.length > 0, 5_000);
+    // (The earlier entry is a separate document: its text may land on either side.)
+    await waitFor(() => a.page.value().includes("-5"), 5_000);
+    // Wait for the last saves and merges to settle.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const entries = await load();
+    // This resume's entry is still there, unchanged, before everything typed after it.
+    const at = entries.findIndex((entry) => entry.id === full.id);
+    // And what was there before it stays as it was, in order (resent in that order).
+    expect(entries.slice(0, at).map((entry) => entry.id)).toEqual([before!.id, older!.id]);
+    expect(entries.filter((entry) => entry.full).map((entry) => entry.id)).toEqual([older!.id, full.id]);
+    expect(Array.from(entries[at]!.update)).toEqual(Array.from(full.update));
+    // What came after it was merged, and still holds every key.
+    const after = entries.slice(at + 1);
+    expect(after.length).toBeLessThan(6);
+    const merged = new Y.Doc();
+    for (const entry of after) Y.applyUpdate(merged, entry.update);
+    const text = new Y.Doc();
+    Y.applyUpdate(text, full.update);
+    Y.applyUpdate(text, Y.encodeStateAsUpdate(merged));
+    for (let i = 0; i < 6; i += 1) expect(text.getText("t").toString()).toContain(`-${i}`);
+    a.session.stop(); b.session.stop(); c.session.stop();
+    a.socket.stop(); b.socket.stop(); c.socket.stop();
+  }, 20000);
 
   it("never reverts a stale .ydoc; the conflict copy keeps the unsent edit (M3)", async () => {
     const { a, b, fixture } = await offlineJoiner("page-real-src", "BASE", "UNSENT");
