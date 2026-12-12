@@ -29,7 +29,7 @@ jobs:
       - name: System libraries for Tauri (WebKitGTK 4.1) and xvfb
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xvfb build-essential libssl-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xvfb dbus build-essential libssl-dev
           dpkg -s libwebkit2gtk-4.1-0 | grep -E '^Version'
 
       - name: Build the browser app (the engine in a Worker over OPFS, as on gumply.plony.kz)
@@ -63,11 +63,12 @@ jobs:
             echo "web_dist_bytes $(du -sb apps/web/dist | cut -f1)"
           } > out/sizes.txt
           for run in 1 2 3; do
-            GUMPLY_SPIKE_SECONDS=50 xvfb-run -a python3 spikes/tauri-shell/measure.py "tauri-$run" 10,20,30,45 -- spikes/tauri-shell/src-tauri/target/release/gumply-tauri-spike >> out/tauri.jsonl
+            # dbus-run-session: without a session bus WebKitGTK waits ~30 s for D-Bus before it loads the page.
+            GUMPLY_SPIKE_SECONDS=60 dbus-run-session -- xvfb-run -a python3 spikes/tauri-shell/measure.py "tauri-$run" 10,20,30,45,55 -- spikes/tauri-shell/src-tauri/target/release/gumply-tauri-spike >> out/tauri.jsonl
             scratch=$(mktemp -d)
             mkdir -p "$scratch/vault"
             GUMPLY_DESKTOP_USER_DATA="$scratch/user-data" GUMPLY_DESKTOP_VAULT="$scratch/vault" GUMPLY_DESKTOP_PORT=0 \
-              xvfb-run -a python3 spikes/tauri-shell/measure.py "electron-$run" 10,20,30,45 -- node_modules/.bin/electron --no-sandbox --ozone-platform=x11 apps/desktop >> out/electron.jsonl
+              dbus-run-session -- xvfb-run -a python3 spikes/tauri-shell/measure.py "electron-$run" 10,20,30,45,55 -- node_modules/.bin/electron --no-sandbox --ozone-platform=x11 apps/desktop >> out/electron.jsonl
             grep -h "launch " "$scratch"/user-data/logs/* > "out/electron-launch-$run.txt" || true
             rm -rf "$scratch"
           done

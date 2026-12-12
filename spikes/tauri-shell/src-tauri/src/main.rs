@@ -57,31 +57,36 @@ fn main() {
     let started = Instant::now();
     let seconds: u64 = std::env::var("GUMPLY_SPIKE_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
     tauri::Builder::default()
-        .on_page_load(move |_webview, payload| {
+        .on_page_load(move |webview, payload| {
             if payload.event() == PageLoadEvent::Finished {
                 println!("page_loaded_ms {}", started.elapsed().as_millis());
+                // The probe runs only once the app's page is there; evaluated earlier it lands in an empty view.
+                let webview = webview.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(3));
+                    let _ = webview.eval(PROBE);
+                });
             }
         })
         .setup(move |app| {
             let window = app.get_webview_window("main").expect("main window");
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(3));
-                let _ = window.eval(PROBE);
-                let deadline = Instant::now() + Duration::from_secs(70);
-                loop {
+                let end = started + Duration::from_secs(seconds);
+                let mut printed = false;
+                while Instant::now() < end {
                     std::thread::sleep(Duration::from_millis(250));
+                    if printed {
+                        continue;
+                    }
                     let title = window.title().unwrap_or_default();
                     if let Some(json) = title.strip_prefix("probe:") {
                         println!("probe {}", json);
-                        break;
-                    }
-                    if Instant::now() > deadline {
-                        println!("probe {{\"error\":\"no result\"}}");
-                        break;
+                        printed = true;
                     }
                 }
-                let left = Duration::from_secs(seconds).saturating_sub(started.elapsed());
-                std::thread::sleep(left);
+                if !printed {
+                    println!("probe {{\"error\":\"no result\"}}");
+                }
                 std::process::exit(0);
             });
             Ok(())

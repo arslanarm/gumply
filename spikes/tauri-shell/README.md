@@ -5,7 +5,7 @@ Throwaway. Not part of the app, never merged to main. It answers, for the Rust e
 Worker over OPFS, no Node) costs and whether it works in WebKitGTK:
 
 - the binary and `.deb` size;
-- memory (RSS/PSS of the whole process tree) at 10, 20, 30 and 45 s, next to today's Electron app
+- memory (RSS/PSS of the whole process tree) at 10, 20, 30, 45 and 55 s (under `dbus-run-session`: without a session bus WebKitGTK waits ~30 s before it loads the page), next to today's Electron app
   on the same runner;
 - the first page load, and a probe in the page: the editor after starting the demo vault, typing,
   the Worker, OPFS, and WebCrypto Ed25519 / X25519 / AES-GCM (what the sync engine uses).
