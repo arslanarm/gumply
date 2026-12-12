@@ -106,6 +106,12 @@ describe("filterSlashItems", () => {
     expect(best("table")).toBe("table");
     expect(best("database")).toBe("database");
     expect(best("checkbox")).toBe("todo");
+    // No key or alias typed whole: the first name that starts with the query,
+    // even when an earlier section has a match that only contains it.
+    expect(keys(filterSlashItems(SLASH_ITEMS, "pa"))[0]).not.toBe("page-preview");
+    expect(best("pa")).toBe("page-preview");
+    expect(keys(filterSlashItems(SLASH_ITEMS, "to"))[0]).not.toBe("todo");
+    expect(best("to")).toBe("todo");
   });
 
   it("ranks the same way in Russian (#vcbjketm)", async () => {

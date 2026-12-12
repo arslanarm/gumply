@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon, type IconName } from "./Icon.js";
 import { groupSlashItems, type GroupedSlashItem } from "../editor/slash-items.js";
 import { useActiveOptionVisible, usePointerMovedSinceOpen } from "./use-active-option.js";
@@ -126,55 +126,53 @@ export function SlashMenu({ items, index, left, top, caretTop, onSelect, onHover
       {groupSlashItems(items).map((section) => {
         const headerId = `${id}-group-${section.group}`;
         return (
-          <Fragment key={section.group}>
-            <div className="slash-menu-group" role="group" aria-labelledby={headerId} data-testid={`slash-menu-group-${section.group}`}>
-              <div className="slash-menu-group-title" id={headerId} role="presentation">
-                {t(`slash.groups.${section.group}`)}
-              </div>
-              {section.items.map((item) => {
-                flat += 1;
-                const itemIndex = flat;
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    role="option"
-                    id={optionId(id, itemIndex)}
-                    aria-selected={itemIndex === index}
-                    className={`slash-menu-item${itemIndex === index ? " is-active" : ""}`}
-                    data-testid={`slash-menu-item-${item.key}`}
-                    // Keep editor focus so the suggestion command still applies.
-                    onMouseDown={(event) => {
-                      event.preventDefault();
-                      onSelect(item);
-                    }}
-                    onMouseMove={(event) => {
-                      if (pointerMoved(event) && itemIndex !== index) onHover(itemIndex);
-                    }}
-                  >
-                    <span className="slash-menu-icon">
-                      {item.key === "emoji" ? (
-                        <span className="slash-menu-emoji" aria-hidden="true">😀</span>
-                      ) : item.key.startsWith("heading-") ? (
-                        <span className="slash-menu-glyph" aria-hidden="true">H{item.key.slice(-1)}</span>
-                      ) : (
-                        <Icon name={SLASH_ICONS[item.key] ?? "file"} size={16} />
-                      )}
-                    </span>
-                    <span className="slash-menu-copy">
-                      <span className="slash-menu-title">{item.title}</span>
-                      <span className="slash-menu-hint">{item.hint}</span>
-                    </span>
-                    {item.shortcut ? (
-                      <kbd className="slash-menu-shortcut" data-testid={`slash-menu-shortcut-${item.key}`}>
-                        {item.shortcut}
-                      </kbd>
-                    ) : null}
-                  </button>
-                );
-              })}
+          <div key={section.group} className="slash-menu-group" role="group" aria-labelledby={headerId} data-testid={`slash-menu-group-${section.group}`}>
+            <div className="slash-menu-group-title" id={headerId} role="presentation">
+              {t(`slash.groups.${section.group}`)}
             </div>
-          </Fragment>
+            {section.items.map((item) => {
+              flat += 1;
+              const itemIndex = flat;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  role="option"
+                  id={optionId(id, itemIndex)}
+                  aria-selected={itemIndex === index}
+                  className={`slash-menu-item${itemIndex === index ? " is-active" : ""}`}
+                  data-testid={`slash-menu-item-${item.key}`}
+                  // Keep editor focus so the suggestion command still applies.
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    onSelect(item);
+                  }}
+                  onMouseMove={(event) => {
+                    if (pointerMoved(event) && itemIndex !== index) onHover(itemIndex);
+                  }}
+                >
+                  <span className="slash-menu-icon">
+                    {item.key === "emoji" ? (
+                      <span className="slash-menu-emoji" aria-hidden="true">😀</span>
+                    ) : item.key.startsWith("heading-") ? (
+                      <span className="slash-menu-glyph" aria-hidden="true">H{item.key.slice(-1)}</span>
+                    ) : (
+                      <Icon name={SLASH_ICONS[item.key] ?? "file"} size={16} />
+                    )}
+                  </span>
+                  <span className="slash-menu-copy">
+                    <span className="slash-menu-title">{item.title}</span>
+                    <span className="slash-menu-hint">{item.hint}</span>
+                  </span>
+                  {item.shortcut ? (
+                    <kbd className="slash-menu-shortcut" data-testid={`slash-menu-shortcut-${item.key}`}>
+                      {item.shortcut}
+                    </kbd>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
         );
       })}
       {overflowing && !atBottom ? <div className="slash-menu-fade" data-testid="slash-menu-fade" aria-hidden="true" /> : null}
