@@ -527,6 +527,45 @@ test.describe("#rhvuk939: live editing in the browser", () => {
     }
   });
 
+  // In Firefox an outbox write takes hundreds of ms: with each key waiting for it before being sent,
+  // the last deletion arrived ~2.8 s after the key was released.
+  test("#ew4nn2je: holding Backspace in the browser reaches the desktop as fast as it is typed", async ({ browser }) => {
+    test.setTimeout(180_000);
+    const { server, issuer } = await start();
+    let desktop: Desktop | null = null;
+    let links: ReturnType<typeof listenLinkEvents> | null = null;
+    let context: import("@playwright/test").BrowserContext | null = null;
+    const peer = new DesktopPeer();
+    try {
+      desktop = await createDesktopDevice(server);
+      links = listenLinkEvents(desktop.session);
+      const a = await linkBrowser(browser, server, desktop, links);
+      context = a.context;
+      await openLive(a.page, a.pageId);
+      await peer.join(desktop);
+      await expect.poll(() => peer.text(), { timeout: 15_000 }).toContain(PAGE_TEXT);
+
+      const line = "7".repeat(60);
+      await typeAtEnd(a.page, ` keep${line}`);
+      await expect.poll(() => peer.text(), { timeout: 30_000 }).toContain(`keep${line}`);
+      // A held key repeats about 30 times a second.
+      for (let i = 0; i < line.length; i += 1) await a.page.keyboard.press("Backspace", { delay: 0 }).then(() => a.page.waitForTimeout(33));
+      const released = Date.now();
+      // Every deletion is there once the paragraph ends right after "keep" again.
+      await expect.poll(() => peer.text(), { timeout: 60_000, intervals: [20] }).toContain("keep</paragraph>");
+      const lag = Date.now() - released;
+      test.info().annotations.push({ type: "last deletion at the desktop after release", description: `${lag} ms` });
+      expect(lag).toBeLessThan(500);
+    } finally {
+      await peer.close();
+      links?.stop();
+      await context?.close();
+      await desktop?.close();
+      await issuer.close();
+      await server.close();
+    }
+  });
+
   test("L-B3: turned off in this browser, the page stays a normal page", async ({ browser }) => {
     const { server, issuer } = await start();
     let desktop: Desktop | null = null;

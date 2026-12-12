@@ -317,6 +317,9 @@ export class BrowserSyncService {
       runRound: () => this.roundNow(),
       post: (message) => this.deps.post(message),
       locks: this.locks(),
+      // #ew4nn2je, #n44wbb6y: the live codes (lags, refusals, failures) in the browser console, so a
+      // report from a real browser names what happened.
+      log: (code) => console.info(`[gumply live] ${code}`),
     });
   }
 
