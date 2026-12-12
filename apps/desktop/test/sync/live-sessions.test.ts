@@ -193,6 +193,7 @@ async function peer(
     onDiverged?: (copyPath: string) => void;
     endIdleMs?: number;
     awayGraceMs?: number;
+    presentMs?: number;
     readOnly?: boolean;
     seedAllowed?: boolean;
     onIdleEnd?: () => void;
@@ -229,6 +230,7 @@ async function peer(
     ...(options.mapBeforeReset ? { mapBeforeReset: options.mapBeforeReset } : {}),
     ...(options.endIdleMs !== undefined ? { endIdleMs: options.endIdleMs } : {}),
     ...(options.awayGraceMs !== undefined ? { awayGraceMs: options.awayGraceMs } : {}),
+    ...(options.presentMs !== undefined ? { presentMs: options.presentMs } : {}),
     ...(options.readOnly ? { readOnly: true } : {}),
     ...(options.seedAllowed === false ? { seedAllowed: false } : {}),
     ...(options.onIdleEnd ? { onIdleEnd: options.onIdleEnd } : {}),
@@ -559,10 +561,10 @@ describe("LiveSessions relay (L-W1)", () => {
   it("only the device that made the last edit ends an idle session (Must 2)", async () => {
     const aEnds: number[] = [];
     const bEnds: number[] = [];
-    const a = await peer(aDevice, "A", "Z", "page-idle", { endIdleMs: 150, onIdleEnd: () => aEnds.push(1) });
+    const a = await peer(aDevice, "A", "Z", "page-idle", { endIdleMs: 150, presentMs: 0, onIdleEnd: () => aEnds.push(1) });
     await a.session.start();
     await roomHas("page-idle", "Z");
-    const b = await peer(bDevice, "B", "Z", "page-idle", { endIdleMs: 150, onIdleEnd: () => bEnds.push(1) });
+    const b = await peer(bDevice, "B", "Z", "page-idle", { endIdleMs: 150, presentMs: 0, onIdleEnd: () => bEnds.push(1) });
     await b.session.start();
 
     a.page.text.insert(a.page.text.length, "A");
@@ -584,10 +586,10 @@ describe("LiveSessions relay (L-W1)", () => {
     const aEnds: number[] = [];
     const bEnds: number[] = [];
     const left: string[] = [];
-    const a = await peer(aDevice, "A", "Cut", "page-cut", { endIdleMs: 150, awayGraceMs: 5_000, onIdleEnd: () => aEnds.push(1), onPeer: (info) => { if (info.event === "left") left.push(info.device); } });
+    const a = await peer(aDevice, "A", "Cut", "page-cut", { endIdleMs: 150, awayGraceMs: 5_000, presentMs: 0, onIdleEnd: () => aEnds.push(1), onPeer: (info) => { if (info.event === "left") left.push(info.device); } });
     await a.session.start();
     await roomHas("page-cut", "Cut");
-    const b = await peer(bDevice, "B", "Cut", "page-cut", { endIdleMs: 150, onIdleEnd: () => bEnds.push(1) });
+    const b = await peer(bDevice, "B", "Cut", "page-cut", { endIdleMs: 150, presentMs: 0, onIdleEnd: () => bEnds.push(1) });
     await b.session.start();
 
     b.socket.holdDown?.(true);
@@ -621,6 +623,7 @@ describe("LiveSessions relay (L-W1)", () => {
     const a = await peer(aDevice, "A", "Gone", "page-gone", {
       endIdleMs: 150,
       awayGraceMs: 1_500,
+      presentMs: 0,
       onIdleEnd: () => aEnds.push(Date.now()),
       onPeer: (info) => (info.event === "left" ? left : joined).push(info.device),
     });
@@ -652,6 +655,129 @@ describe("LiveSessions relay (L-W1)", () => {
 
     a.session.stop();
     b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
+
+  // #tazsvybk: quiet must not end a room another device is in: the page would stop being live
+  // for both, with nothing to bring it back.
+  const heartbeat = (p: Peer) => {
+    const timer = setInterval(() => p.session.awareness(new Uint8Array([1])), 100);
+    return () => clearInterval(timer);
+  };
+  it("quiet doesn't end a room another device is still in; it ends once that device has gone quiet", async () => {
+    const aEnds: number[] = [];
+    const a = await peer(aDevice, "A", "Here", "page-here", { endIdleMs: 150, presentMs: 600, onIdleEnd: () => aEnds.push(Date.now()) });
+    await a.session.start();
+    await roomHas("page-here", "Here");
+    const b = await peer(bDevice, "B", "Here", "page-here");
+    await b.session.start();
+    const stopBeat = heartbeat(b);
+
+    // (Counted from here: A's own seed may have run out its idle time before B came.)
+    const before = aEnds.length;
+    a.page.text.insert(a.page.text.length, " a");
+    await waitFor(() => b.page.value() === "Here a");
+    // Well past the idle time (and past what B's joining alone counts for): B is still heard from.
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(aEnds).toHaveLength(before);
+
+    // B stays in the room but goes silent (a connection gone without a word): A ends after the window.
+    stopBeat();
+    const silentAt = Date.now();
+    await waitFor(() => aEnds.length > before);
+    expect(aEnds[before]! - silentAt).toBeGreaterThanOrEqual(400);
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
+
+  it("a joiner, never told who was in the room before it, doesn't end it while that device is heard from", async () => {
+    const bEnds: number[] = [];
+    const a = await peer(aDevice, "A", "First", "page-first");
+    await a.session.start();
+    await roomHas("page-first", "First");
+    const stopBeat = heartbeat(a);
+    const b = await peer(bDevice, "B", "First", "page-first", { endIdleMs: 150, presentMs: 600, onIdleEnd: () => bEnds.push(1) });
+    await b.session.start();
+
+    b.page.text.insert(b.page.text.length, " b");
+    await waitFor(() => a.page.value() === "First b");
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(bEnds).toHaveLength(0);
+    stopBeat();
+    await waitFor(() => bEnds.length > 0);
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
+
+  it("a device that joins counts as in the room before it says anything", async () => {
+    const aEnds: number[] = [];
+    const joined: string[] = [];
+    const a = await peer(aDevice, "A", "Hi", "page-hi", { endIdleMs: 150, presentMs: 900, onIdleEnd: () => aEnds.push(Date.now()), onPeer: (info) => { if (info.event === "joined") joined.push(info.device); } });
+    await a.session.start();
+    await roomHas("page-hi", "Hi");
+    const b = await peer(bDevice, "B", "Hi", "page-hi");
+    await b.session.start();
+    await waitFor(() => joined.includes(bDevice.deviceId));
+    const joinedAt = Date.now();
+    const before = aEnds.length;
+    a.page.text.insert(a.page.text.length, " a");
+    await waitFor(() => aEnds.length > before);
+    expect(aEnds[before]! - joinedAt).toBeGreaterThanOrEqual(700);
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
+
+  it("this device's own frames, from another window of it, don't count as another device", async () => {
+    const aEnds: number[] = [];
+    const a = await peer(aDevice, "A", "Me", "page-me", { endIdleMs: 150, presentMs: 60_000, onIdleEnd: () => aEnds.push(1) });
+    await a.session.start();
+    await roomHas("page-me", "Me");
+    const again = await peer(aDevice, "A", "Me", "page-me");
+    await again.session.start();
+    const stopBeat = heartbeat(again);
+    const before = aEnds.length;
+    a.page.text.insert(a.page.text.length, " a");
+    await waitFor(() => aEnds.length > before, 3_000);
+    stopBeat();
+
+    a.session.stop();
+    again.session.stop();
+    a.socket.stop();
+    again.socket.stop();
+  }, 20000);
+
+  it("a device that left the room no longer counts as in it: the end waits only for the grace", async () => {
+    const aEnds: number[] = [];
+    const left: string[] = [];
+    const a = await peer(aDevice, "A", "Bye", "page-bye", {
+      endIdleMs: 150,
+      awayGraceMs: 300,
+      presentMs: 60_000,
+      onIdleEnd: () => aEnds.push(1),
+      onPeer: (info) => { if (info.event === "left") left.push(info.device); },
+    });
+    await a.session.start();
+    await roomHas("page-bye", "Bye");
+    const b = await peer(bDevice, "B", "Bye", "page-bye");
+    await b.session.start();
+    b.session.awareness(new Uint8Array([1]));
+    b.session.stop();
+    await waitFor(() => left.includes(bDevice.deviceId));
+    const before = aEnds.length;
+    a.page.text.insert(a.page.text.length, " a");
+    await waitFor(() => aEnds.length > before, 3_000);
+
+    a.session.stop();
     a.socket.stop();
     b.socket.stop();
   }, 20000);

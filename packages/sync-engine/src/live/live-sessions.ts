@@ -78,6 +78,12 @@ export interface LiveSessionsDeps {
   /** Called when this device made the last edit and the session has been idle. */
   onIdleEnd?: () => void;
   /**
+   * #tazsvybk: quiet never ends a room another device is in. One heard from this recently (an
+   * update, or the awareness heartbeat it sends every 15 s) counts as in it (default 90 s): a
+   * joiner is never told who was there before it.
+   */
+  presentMs?: number;
+  /**
    * #k45ep9f4: no idle end this long after another device left the room. Its connection may only
    * have dropped: it comes back with what it typed meanwhile, and the room must still be there to
    * take it (default 2 min).
@@ -189,6 +195,14 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   const awayGraceMs = deps.awayGraceMs ?? 120_000;
   /** Other devices that left the room and haven't come back, with when they left. */
   const awayPeers = new Map<string, number>();
+  const presentMs = deps.presentMs ?? 90_000;
+  /** When each other device was last heard from in the room, or announced in it (#tazsvybk). */
+  const heard = new Map<string, number>();
+  const othersPresent = (): boolean => {
+    const now = Date.now();
+    for (const at of heard.values()) if (now - at < presentMs) return true;
+    return false;
+  };
   /** The connection went since this device joined, and the room hasn't taken it back yet. */
   let away = false;
   /** The first join has answered (a later `live.error` for a join is a rejoin's). */
@@ -243,7 +257,12 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       const wait = Math.max(0, ...awayPeers.values()) + awayGraceMs - Date.now();
       if (awayPeers.size > 0 && wait > 0) return armIdle(wait);
       // §3.2.3: only the device that made the session's last edit commits and ends.
-      if (lastEditBy === identity.device) deps.onIdleEnd?.();
+      if (lastEditBy !== identity.device) return;
+      // #tazsvybk: someone else is still here: the room goes on; look again after the next quiet.
+      // (No commit meanwhile: the others' pages are held at their last agreed version, and a
+      // second commit of the same text from another base would end as a conflict copy.)
+      if (othersPresent()) return armIdle(idleMs);
+      deps.onIdleEnd?.();
     }, ms);
     idleTimer.unref?.();
   };
@@ -523,6 +542,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     recvChain = recvChain
       .then(async () => {
         const { header, body, deviceName } = await decrypt(frame, kind);
+        if (header.sender.device !== identity.device) heard.set(header.sender.device, Date.now());
         if (kind === LIVE_KIND_AWARENESS) {
           deps.onAwareness?.({ device: header.sender.device, deviceName, update: body });
           return;
@@ -586,8 +606,13 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       case LIVE_PEER: {
         const header = message.header as { device?: string; event?: "joined" | "left" };
         if (header.device && header.device !== identity.device) {
-          if (header.event === "left") awayPeers.set(header.device, Date.now());
-          else awayPeers.delete(header.device);
+          if (header.event === "left") {
+            awayPeers.set(header.device, Date.now());
+            heard.delete(header.device);
+          } else {
+            awayPeers.delete(header.device);
+            heard.set(header.device, Date.now());
+          }
         }
         if (header.device && header.event) deps.onPeer?.({ device: header.device, event: header.event });
         return;

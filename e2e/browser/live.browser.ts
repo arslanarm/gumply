@@ -273,6 +273,7 @@ class DesktopPeer implements LivePage {
   private socket: DeviceSocket | null = null;
   private session: LiveSession | null = null;
   private outboxDir = "";
+  private beat: ReturnType<typeof setInterval> | null = null;
 
   async join(desktop: Desktop): Promise<void> {
     this.outboxDir = await mkdtemp(join(tmpdir(), "gumply-live-peer-"));
@@ -298,6 +299,8 @@ class DesktopPeer implements LivePage {
       onAwareness: (info) => { this.awarenessFrom.add(info.device); },
     });
     await this.session.start();
+    // As the desktop's editor does: its awareness is renewed every 15 s while the page is open.
+    this.beat = setInterval(() => this.session?.awareness(encodeAwarenessUpdate(this.awareness, [this.doc.clientID])), 15_000);
   }
 
   resetTo(state: Uint8Array): void {
@@ -341,6 +344,7 @@ class DesktopPeer implements LivePage {
   }
 
   async close(): Promise<void> {
+    if (this.beat) clearInterval(this.beat);
     this.session?.stop();
     this.socket?.stop();
     if (this.outboxDir) await rm(this.outboxDir, { recursive: true, force: true });
@@ -423,6 +427,43 @@ test.describe("#rhvuk939: live editing in the browser", () => {
       peer.type("typed on the desktop");
       await expect(a.page.getByTestId("editor").locator(".ProseMirror")).toContainText("typed on the desktop", { timeout: 15_000 });
       await expect(a.page.getByTestId("editor").locator(".ProseMirror-yjs-cursor")).toContainText("Desktop A", { timeout: 15_000 });
+    } finally {
+      await peer.close();
+      links?.stop();
+      await context?.close();
+      await desktop?.close();
+      await issuer.close();
+      await server.close();
+    }
+  });
+
+  test("#tazsvybk: a pause longer than the idle time doesn't end the browser's room while the desktop is in it", async ({ browser }) => {
+    test.setTimeout(180_000);
+    const { server, issuer } = await start();
+    let desktop: Desktop | null = null;
+    let links: ReturnType<typeof listenLinkEvents> | null = null;
+    let context: import("@playwright/test").BrowserContext | null = null;
+    const peer = new DesktopPeer();
+    try {
+      desktop = await createDesktopDevice(server);
+      links = listenLinkEvents(desktop.session);
+      const a = await linkBrowser(browser, server, desktop, links);
+      context = a.context;
+      await openLive(a.page, a.pageId);
+      await peer.join(desktop);
+      await expect.poll(() => peer.text(), { timeout: 15_000 }).toContain(PAGE_TEXT);
+
+      // The browser types last, then nobody types for longer than the idle end (30 s).
+      await typeAtEnd(a.page, " before the pause");
+      await expect.poll(() => peer.text(), { timeout: 15_000 }).toContain("before the pause");
+      await a.page.waitForTimeout(45_000);
+      await expect(a.page.getByTestId("live-with")).toBeVisible();
+
+      // Still one room, both ways.
+      peer.type("desktop after the pause");
+      await expect(a.page.getByTestId("editor").locator(".ProseMirror")).toContainText("desktop after the pause", { timeout: 10_000 });
+      await typeAtEnd(a.page, " browser after the pause");
+      await expect.poll(() => peer.text(), { timeout: 10_000 }).toContain("browser after the pause");
     } finally {
       await peer.close();
       links?.stop();

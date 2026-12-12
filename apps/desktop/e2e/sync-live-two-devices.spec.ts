@@ -1109,3 +1109,38 @@ test("#k45ep9f4: a device cut off past the idle time comes back, and what both t
   expect(text).not.toMatch(/awayZ|awayY/);
   expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
 });
+
+test("#tazsvybk: a pause longer than the idle time doesn't end a room both devices are in", async () => {
+  test.setTimeout(300_000);
+  const { a, b, file } = await openLivePage("Pause");
+  const fileB = join(b.vault, "Pause 0.md");
+  const body = (window: Page) => window.getByTestId("editor").locator(".ProseMirror");
+
+  // Each session this device ends or joins is a line in its log. (A page whose room ended joins a
+  // new one at once here, so "Live with" alone can't tell that the room went on.)
+  const sessionLines = (userData: string) => {
+    const log = join(userData, "logs", "main.log");
+    return existsSync(log) ? (readFileSync(log, "utf8").match(/live_history_saved|live_outbox_size/g) ?? []).length : 0;
+  };
+
+  await typeInto(a.window, " A-before");
+  await expect(body(b.window)).toContainText("A-before", { timeout: 30_000 });
+  const before = [a, b].map((device) => sessionLines(device.userData));
+  // Longer than the idle end (30 s): A typed last, but B is still on the page.
+  await a.window.waitForTimeout(45_000);
+  for (const window of [a.window, b.window]) await expect(window.getByTestId("live-with")).toBeVisible();
+  expect([a, b].map((device) => sessionLines(device.userData))).toEqual(before);
+
+  // Still one room: what each types now reaches the other at once.
+  await typeInto(b.window, " B-after-pause");
+  await expect(body(a.window)).toContainText("B-after-pause", { timeout: 10_000 });
+  await typeInto(a.window, " A-after-pause");
+  await expect(body(b.window)).toContainText("A-after-pause", { timeout: 10_000 });
+
+  await openPage(a.window, "Pause 1");
+  await openPage(b.window, "Pause 1");
+  await expect.poll(() => existsSync(fileB) && readFileSync(file, "utf8") === readFileSync(fileB, "utf8") && syncedVersion(a.userData, "Pause 0.md") === hashOf(file), { timeout: 120_000 }).toBe(true);
+  const text = readFileSync(file, "utf8");
+  for (const word of ["A-before", "B-after-pause", "A-after-pause"]) expect(text).toContain(word);
+  expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
+});
