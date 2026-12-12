@@ -737,6 +737,49 @@ describe("LiveSessions relay (L-W1)", () => {
     b.socket.stop();
   }, 20000);
 
+  it("an update from another device counts as hearing from it, as its heartbeat does", async () => {
+    const aEnds: number[] = [];
+    const a = await peer(aDevice, "A", "Up", "page-up", { endIdleMs: 150, presentMs: 900, onIdleEnd: () => aEnds.push(Date.now()) });
+    await a.session.start();
+    await roomHas("page-up", "Up");
+    const b = await peer(bDevice, "B", "Up", "page-up");
+    await b.session.start();
+    // B's joining is long past the window; only its typing says it is still here.
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    b.page.text.insert(b.page.text.length, " b");
+    await waitFor(() => a.page.value() === "Up b");
+    const heardAt = Date.now();
+    const before = aEnds.length;
+    a.page.text.insert(a.page.text.length, " a");
+    await waitFor(() => aEnds.length > before);
+    expect(aEnds[before]! - heardAt).toBeGreaterThanOrEqual(700);
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
+
+  it("by default, a device heard from a moment ago keeps the room", async () => {
+    const aEnds: number[] = [];
+    const a = await peer(aDevice, "A", "Def", "page-def", { endIdleMs: 150, onIdleEnd: () => aEnds.push(1) });
+    await a.session.start();
+    await roomHas("page-def", "Def");
+    const b = await peer(bDevice, "B", "Def", "page-def");
+    await b.session.start();
+    b.session.awareness(new Uint8Array([1]));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const before = aEnds.length;
+    a.page.text.insert(a.page.text.length, " a");
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(aEnds).toHaveLength(before);
+
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
+
   it("this device's own frames, from another window of it, don't count as another device", async () => {
     const aEnds: number[] = [];
     const a = await peer(aDevice, "A", "Me", "page-me", { endIdleMs: 150, presentMs: 60_000, onIdleEnd: () => aEnds.push(1) });
