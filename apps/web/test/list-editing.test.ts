@@ -169,6 +169,40 @@ describe("#x6p477n2: Tab and Shift+Tab never leave the page body", () => {
     expect(press(editor, "Tab")).toBe(true);
     expect(saved(editor)).toMatch(/^- one\n  - two\n\n```\n\s+code\n```\n/);
   });
+
+  /** Counts blurs of the editor's own element. */
+  function blurs(editor: Editor): { count: number } {
+    const seen = { count: 0 };
+    (editor.view.dom as HTMLElement).blur = () => {
+      seen.count += 1;
+    };
+    return seen;
+  }
+
+  it("Esc leaves the editor when nothing else takes it, and changes nothing", () => {
+    const editor = makeEditor("para\n");
+    caret(editor, "para", 2);
+    const seen = blurs(editor);
+    expect(press(editor, "Escape")).toBe(true);
+    expect(seen.count).toBe(1);
+    expect(saved(editor)).toBe("para\n");
+  });
+
+  it("Esc in pen mode is left to the ink layer, which leaves pen mode", () => {
+    const editor = makeEditor("para\n");
+    const host = document.createElement("div");
+    host.className = "editor-host";
+    const layer = document.createElement("div");
+    layer.className = "page-ink-layer is-active";
+    host.append(editor.view.dom, layer);
+    caret(editor, "para", 2);
+    const seen = blurs(editor);
+    expect(press(editor, "Escape")).toBe(false);
+    expect(seen.count).toBe(0);
+    layer.className = "page-ink-layer";
+    expect(press(editor, "Escape")).toBe(true);
+    expect(seen.count).toBe(1);
+  });
 });
 
 describe("`1) ` starts a numbered list", () => {

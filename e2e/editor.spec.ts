@@ -186,9 +186,12 @@ test.describe('editor', () => {
     const menu = page.getByTestId('slash-menu');
     await page.keyboard.type('A / B');
     await expect(menu).toHaveCount(0);
-    // Escape goes through (the suggestion is hidden): deleting back to a
-    // matching query (just "/") opens the menu again.
+    // Escape goes through (the suggestion is hidden) to the editor's last binding, which
+    // leaves the text (#x6p477n2); back in it, deleting back to a matching query (just "/")
+    // opens the menu again.
     await page.keyboard.press('Escape');
+    await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('.ProseMirror'))).toBe(false);
+    await page.locator('.ProseMirror').focus();
     await page.keyboard.press('Backspace');
     await page.keyboard.press('Backspace');
     await expect(body).toContainText('A /');

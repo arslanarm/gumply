@@ -46,3 +46,83 @@ test("Shift+Tab in a table's first cell and Tab in a heading stay in the page", 
   await expect(body.getByRole('heading', { name: 'Heading still here' })).toBeVisible();
   expect(await page.evaluate(() => !!document.activeElement?.closest('.ProseMirror'))).toBe(true);
 });
+
+const focusInEditor = (page: import('@playwright/test').Page) =>
+  page.evaluate(() => !!document.activeElement?.closest('.ProseMirror'));
+
+test('Esc leaves the editor, and Tab then moves through the app instead of the text', async ({ page, vault, request }) => {
+  const [note] = await vault.seed([{ title: 'Esc out', content: 'Body text.\n' }]);
+  await page.goto(`/#/${note!.id}`);
+  const body = page.getByTestId('editor-content');
+  await body.getByText('Body text.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Escape');
+  await expect.poll(() => focusInEditor(page)).toBe(false);
+  await page.keyboard.press('Tab');
+  // On to the next control after the page body in the app's order: the ink toolbar's Pen,
+  // which sits after the text on purpose; Tab goes on from there.
+  await expect(page.getByTestId('page-ink-pen')).toBeFocused();
+  await expect(body).toHaveText('Body text.');
+  expect((await api.getPage(request, note!.id)).content.trim()).toBe('Body text.');
+});
+
+test('Esc that closes the "/" menu or the selection toolbar stays in the text', async ({ page, vault }) => {
+  const [note] = await vault.seed([{ title: 'Esc menus', content: 'Some words here.\n' }]);
+  await page.goto(`/#/${note!.id}`);
+  const body = page.getByTestId('editor-content');
+  await body.getByText('Some words here.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('/');
+  const slash = page.getByTestId('slash-menu');
+  await expect(slash).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(slash).toBeHidden();
+  expect(await focusInEditor(page)).toBe(true);
+  await page.keyboard.type('x');
+  await expect(body).toContainText('/x');
+
+  await body.getByText('Some words here.').dblclick();
+  const toolbar = page.getByTestId('selection-toolbar');
+  await expect(toolbar).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(toolbar).toBeHidden();
+  expect(await focusInEditor(page)).toBe(true);
+});
+
+test('the "…" menu opened from the keyboard, then Space and Enter at once, does not delete the page', async ({ page, vault, request }) => {
+  const [note] = await vault.seed([{ title: 'Menu keys keep', content: 'Body.\n' }]);
+  await page.goto(`/#/${note!.id}`);
+  await expect(page.getByTestId('editor-content')).toContainText('Body.');
+  await page.getByTestId('page-more-button').focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Space');
+  await expect(page.getByTestId('undo-toast')).toHaveCount(0);
+  await expect(page.getByTestId(`page-item-${note!.id}`)).toBeVisible();
+  expect((await api.getPage(request, note!.id)).content.trim()).toBe('Body.');
+  await fs.access(path.join(E2E_VAULT, 'Menu keys keep.md'));
+  expect(await fs.readFile(path.join(E2E_VAULT, '.gumply', 'delete-log.jsonl'), 'utf8').catch(() => '')).not.toContain('Menu keys keep');
+});
+
+test('a board, whose "…" menu has only Delete, opens it on the list: Space and Enter keep the board, End reaches Delete', async ({ page, request }) => {
+  const created = await request.post('/api/boards', { data: { title: 'Board keeps' } });
+  expect(created.status()).toBe(201);
+  const { meta } = (await created.json()) as { meta: { id: string } };
+  await page.goto(`/#/${meta.id.split('/').map(encodeURIComponent).join('/')}`);
+  await expect(page.getByTestId('board-page')).toBeVisible();
+  const menu = page.getByTestId('page-more-menu');
+  const remove = page.getByTestId('delete-page-button-page');
+  await page.getByTestId('page-more-button').focus();
+  await page.keyboard.press('Enter');
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('menuitem')).toHaveCount(1);
+  await expect(menu).toBeFocused();
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('undo-toast')).toHaveCount(0);
+  expect((await request.get(`/api/boards/${encodeURIComponent(meta.id)}`)).ok()).toBe(true);
+  await page.keyboard.press('End');
+  await expect(remove).toBeFocused();
+});

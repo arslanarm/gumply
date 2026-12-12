@@ -122,6 +122,8 @@ export function SelectionToolbar({ editor }: SelectionToolbarProps) {
       // Escape in the text dismisses the bar for this selection (it comes
       // back when the selection changes); other keys clear that.
       if (event.key === "Escape") {
+        // A shown bar takes this Escape: the editor must not also leave the page (#x6p477n2).
+        if (ref.current) event.preventDefault();
         dismissed.current = selectionKey();
         setPlace(null);
         setMode("buttons");
