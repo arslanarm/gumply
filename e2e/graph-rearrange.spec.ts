@@ -56,6 +56,11 @@ test('a re-arrange of a big graph without new data is not "ready" until the work
     }, 25);
   });
 
+  // #ztkeaden: hold the worker's "done" (a dev-only seam in layout-client.ts), so the
+  // re-arrange can be observed however fast the layout is, without racing it.
+  type Hold = { hold(): void; release(): void; held: unknown[] };
+  await page.evaluate(() => (window as unknown as { __gumplyLayoutHold: Hold }).__gumplyLayoutHold.hold());
+
   // Reduced motion on: the same data, laid out again (settled once, behind "Arranging").
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(canvas).toHaveAttribute('data-graph-ready', 'false', { timeout: 10_000 });
@@ -75,6 +80,26 @@ test('a re-arrange of a big graph without new data is not "ready" until the work
     return { tag: target?.tagName, pointerEvents: getComputedStyle(veilEl).pointerEvents, tabIndex: veilEl.tabIndex, hidden: veilEl.getAttribute('aria-hidden') };
   });
   expect(hit).toEqual({ tag: 'CANVAS', pointerEvents: 'none', tabIndex: -1, hidden: 'true' });
+
+  // The worker has finished (its last update is held). Let the page run a few frames, so
+  // anything else that could mark the graph ready (force-graph's own engine stop fires on
+  // a frame) has had its turn: until the graph gets the worker's update, it is still
+  // arranging, not ready.
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __gumplyLayoutHold: Hold }).__gumplyLayoutHold.held.length), { timeout: 120_000 })
+    .toBe(1);
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        let frames = 0;
+        const next = () => (++frames >= 10 ? resolve() : requestAnimationFrame(next));
+        requestAnimationFrame(next);
+      }),
+  );
+  await expect(canvas).toHaveAttribute('data-graph-arranging', 'true');
+  await expect(canvas).toHaveAttribute('data-graph-ready', 'false');
+
+  await page.evaluate(() => (window as unknown as { __gumplyLayoutHold: Hold }).__gumplyLayoutHold.release());
   await expect(canvas).toHaveAttribute('data-graph-ready', 'true', { timeout: 120_000 });
   await expect(canvas).not.toHaveAttribute('data-graph-arranging', 'true');
   await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped');

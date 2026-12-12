@@ -10,6 +10,39 @@ let worker: Worker | null = null;
 let nextId = 1;
 const listeners = new Map<number, (update: LayoutUpdate) => void>();
 
+function deliver(update: LayoutUpdate): void {
+  const listener = listeners.get(update.id);
+  if (!listener) return;
+  if (update.done) listeners.delete(update.id);
+  listener(update);
+}
+
+/**
+ * Dev/e2e-only seam (#ztkeaden): `window.__gumplyLayoutHold.hold()` keeps each
+ * finished run's last ("done") update back until `release()`, so a test can see
+ * the state between "the worker has finished" and "the graph knows", however
+ * fast the layout is. `held` counts what is waiting. Not in production builds.
+ */
+interface LayoutHold {
+  holding: boolean;
+  held: LayoutUpdate[];
+  hold(): void;
+  release(): void;
+}
+const layoutHold: LayoutHold | null = import.meta.env.DEV && typeof window !== "undefined"
+  ? ((window as unknown as { __gumplyLayoutHold?: LayoutHold }).__gumplyLayoutHold = {
+      holding: false,
+      held: [],
+      hold() {
+        this.holding = true;
+      },
+      release() {
+        this.holding = false;
+        for (const update of this.held.splice(0)) deliver(update);
+      },
+    })
+  : null;
+
 function layoutWorker(): Worker {
   if (worker) return worker;
   worker = new Worker(new URL("./layout-worker.ts", import.meta.url), { type: "module" });
@@ -18,10 +51,11 @@ function layoutWorker(): Worker {
   worker.onerror = (event) => console.error("[gumply] graph layout worker failed:", event.message || event);
   worker.onmessageerror = () => console.error("[gumply] graph layout worker sent a message that couldn't be read");
   worker.onmessage = (event: MessageEvent<LayoutUpdate>) => {
-    const listener = listeners.get(event.data.id);
-    if (!listener) return;
-    if (event.data.done) listeners.delete(event.data.id);
-    listener(event.data);
+    if (layoutHold?.holding && event.data.done && listeners.has(event.data.id)) {
+      layoutHold.held.push(event.data);
+      return;
+    }
+    deliver(event.data);
   };
   return worker;
 }
