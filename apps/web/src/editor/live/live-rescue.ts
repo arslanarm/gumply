@@ -468,6 +468,16 @@ function charPos(block: PMNode, blockPos: number, index: number): number {
   return pos;
 }
 
+/** The note that starts words kept at the end of the page, so the person sees where they came
+ * from. It is part of the page, so it is in the page's language (Russian if it has Cyrillic),
+ * not the app's. */
+export const END_NOTE = { en: "(kept from a live edit)", ru: "(восстановлено при совместной правке)" } as const;
+
+function endNote(doc: PMNode, text: string): string {
+  const cyrillic = /\p{Script=Cyrillic}/u;
+  return cyrillic.test(text) || cyrillic.test(doc.textContent) ? END_NOTE.ru : END_NOTE.en;
+}
+
 function dispatch(view: EditorView, build: (tr: import("@tiptap/pm/state").Transaction) => boolean): boolean {
   const tr = view.state.tr;
   if (!build(tr)) return false;
@@ -516,9 +526,9 @@ export function placeLost(view: EditorView, rescues: Rescue[], keep: Keep = () =
       reports.push({ rescue, placed: "place" });
       continue;
     }
-    // Last resort: the words as a paragraph at the end of the page.
+    // Last resort: the words as a paragraph at the end of the page, with a note saying why.
     if (text && dispatch(view, (tr) => {
-      tr.insert(tr.doc.content.size, schema.node("paragraph", null, schema.text(text)));
+      tr.insert(tr.doc.content.size, schema.node("paragraph", null, schema.text(`${endNote(tr.doc, text)} ${text}`)));
       return true;
     })) {
       reports.push({ rescue, placed: "end" });

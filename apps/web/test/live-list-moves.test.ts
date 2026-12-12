@@ -265,7 +265,18 @@ describe.each(["A lower", "B lower"] as const)("#7igefiqq: concurrent list struc
       { kind: "block", json: { type: "paragraph", content: [{ type: "text", text: "kept anyway" }] }, text: "kept anyway", anchor: { parent: detached, child: Y.createID(0, 0) } },
     ]);
     expect(reports.map((r) => r.placed)).toEqual(["end"]);
-    expect(readMarkdown(editor)).toBe("Some text.\n\nkept anyway");
+    // With a short note saying where the words came from, in the page's language.
+    expect(readMarkdown(editor)).toBe("Some text.\n\n(kept from a live edit) kept anyway");
+  });
+
+  it("the note at the end of the page is Russian on a Russian page", () => {
+    const editor = makeEditor("Немного текста.\n");
+    const detached = new Y.XmlElement("bulletList");
+    const reports = placeLost(editor.view, [
+      { kind: "block", json: { type: "paragraph", content: [{ type: "text", text: "kept anyway" }] }, text: "kept anyway", anchor: { parent: detached, child: Y.createID(0, 0) } },
+    ]);
+    expect(reports.map((r) => r.placed)).toEqual(["end"]);
+    expect(readMarkdown(editor)).toBe("Немного текста.\n\n(восстановлено при совместной правке) kept anyway");
   });
 
   it("a delete made after seeing the text stays deleted", () => {
