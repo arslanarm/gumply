@@ -10,7 +10,7 @@ import { Extension, type Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
 import { prosemirrorToYDoc, ySyncPlugin } from "y-prosemirror";
 import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
-import { createRescuer, placeLost, type RescueReport } from "../src/editor/live/live-rescue.js";
+import { createRescuer, placeLost, type RescueReport, type Rescuer } from "../src/editor/live/live-rescue.js";
 
 beforeAll(() => setupDom());
 
@@ -26,7 +26,7 @@ function bound(doc: Y.Doc, content: string): Editor {
 /** Two devices on the same Y state, not yet exchanging updates. */
 let order: "A lower" | "B lower" = "A lower";
 
-function pair(content: string): { a: Editor; b: Editor; docA: Y.Doc; docB: Y.Doc; exchange(): RescueReport[] } {
+function pair(content: string): { a: Editor; b: Editor; docA: Y.Doc; docB: Y.Doc; rescueB: Rescuer; exchange(): RescueReport[] } {
   const seed = makeEditor(content);
   const base = Y.encodeStateAsUpdate(prosemirrorToYDoc(seed.state.doc, "prosemirror"));
   const docA = new Y.Doc();
@@ -45,6 +45,7 @@ function pair(content: string): { a: Editor; b: Editor; docA: Y.Doc; docB: Y.Doc
     b,
     docA,
     docB,
+    rescueB,
     exchange() {
       const toB = Y.encodeStateAsUpdate(docA, Y.encodeStateVector(docB));
       const toA = Y.encodeStateAsUpdate(docB, Y.encodeStateVector(docA));
@@ -394,6 +395,50 @@ describe.each(["A lower", "B lower"] as const)("#7igefiqq: concurrent list struc
     type(b, " more");
     exchange();
     expectCounts(a, b, { "item 3": 1, "item 4": 1, "item 5 more": 1, "item 6": 1 });
+  });
+
+  it("a child carried along by its parent's Tab comes back as a valid item and stays (R3)", () => {
+    const { a, b, exchange } = pair(list(7));
+    caret(a, "item 5");
+    expect(press(a, "Tab")).toBe(true);
+    caret(a, "item 6");
+    expect(press(a, "Tab")).toBe(true);
+    // B: 7 under 6, then 6 (with 7) under 5. A deleted 5 and 6, so B's nested copy of 7 went too;
+    // what comes back is only 7 (A has 6), which must be a whole list item, not one without its
+    // paragraph: A can't build that from the Y doc and would delete it again.
+    caret(b, "item 7");
+    expect(press(b, "Tab")).toBe(true);
+    caret(b, "item 6");
+    expect(press(b, "Tab")).toBe(true);
+    const reports = exchange();
+    expect(reports.map((r) => [r.rescue.text, r.placed])).toEqual([["item 7", "place"]]);
+    expectCounts(a, b, { "item 4": 1, "item 5": 1, "item 6": 1, "item 7": 1 });
+  });
+
+  it("words in an element this editor can't build come back instead of being dropped", () => {
+    const { b, docB, rescueB } = pair(list(3));
+    // A third device's update leaves a list item without its paragraph (what a merge of two moves
+    // can produce). y-prosemirror can't build it and deletes it, with the words in it.
+    const other = new Y.Doc();
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(docB));
+    const before = Y.encodeStateVector(other);
+    const top = other.getXmlFragment("prosemirror");
+    const items = top.toArray().find((node) => node instanceof Y.XmlElement && node.nodeName === "orderedList") as Y.XmlElement;
+    const inner = new Y.XmlElement("listItem");
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText("deep words")]);
+    inner.insert(0, [paragraph]);
+    const nested = new Y.XmlElement("orderedList");
+    nested.insert(0, [inner]);
+    const broken = new Y.XmlElement("listItem");
+    broken.insert(0, [nested]);
+    items.insert(1, [broken]);
+    rescueB.apply(Y.encodeStateAsUpdate(other, before));
+    const reports = rescueB.flush();
+    expect(reports.map((r) => [r.rescue.text, r.placed])).toEqual([["deep words", "place"]]);
+    const text = readMarkdown(b);
+    expect(text.split("deep words").length - 1, text).toBe(1);
+    for (const word of ["item 1", "item 2", "item 3"]) expect(text).toContain(word);
   });
 
   it("B's Tab copy of item 4 stays where B put it when A's Tab didn't touch item 3", () => {

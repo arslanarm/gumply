@@ -37,7 +37,7 @@ interface Anchor {
 
 export type Rescue =
   | { kind: "text"; text: string; known: string; offset: number; anchor: Anchor }
-  | { kind: "block"; json: Record<string, unknown>; text: string; anchor: Anchor };
+  | { kind: "block"; json: Record<string, unknown>; text: string; anchor: Anchor; repair?: true };
 
 export interface RescueReport {
   rescue: Rescue;
@@ -392,6 +392,38 @@ function collectLost(doc: Y.Doc, tr: Y.Transaction, update: Uint8Array, window: 
   return rescues;
 }
 
+/**
+ * What y-prosemirror deleted because it couldn't build it. A merge of two devices' structure
+ * changes can leave an element the schema refuses (a list item whose paragraph went with a move);
+ * the binding then deletes the whole element, with whatever any device put in it, in its own
+ * transaction while it shows the remote update. The other devices see an ordinary delete, so only
+ * this device can bring the words back, its own and the others'.
+ */
+function collectRepaired(tr: Y.Transaction): Rescue[] {
+  const gone = new Set<Y.Item>();
+  Y.iterateDeletedStructs(tr, tr.deleteSet, (struct) => {
+    if (struct instanceof Y.Item) gone.add(struct);
+  });
+  const rescues: Rescue[] = [];
+  for (const item of gone) {
+    if (item.parentSub !== null || !(item.content instanceof Y.ContentType)) continue;
+    const parentItem = (item.parent as Y.AbstractType<unknown>)._item;
+    if (parentItem && gone.has(parentItem)) continue;
+    const anchor = anchorOf(item);
+    if (!anchor) continue;
+    const type = item.content.type;
+    if (type instanceof Y.XmlElement) {
+      const json = elementJson(type, gone);
+      const text = jsonText(json);
+      if (text) rescues.push({ kind: "block", json, text, anchor, repair: true });
+    } else if (type instanceof Y.XmlText) {
+      const text = textJson(type, gone).map((node) => (node as { text: string }).text).join("");
+      if (text) rescues.push({ kind: "block", json: { type: "paragraph", content: [{ type: "text", text }] }, text, anchor, repair: true });
+    }
+  }
+  return rescues;
+}
+
 /** Where `type`'s content starts in the editor, and its node (the page itself for the root). */
 function located(view: EditorView, type: YParent): { start: number; node: PMNode } | null {
   if (type instanceof Y.XmlFragment && !(type instanceof Y.XmlElement)) return { start: 0, node: view.state.doc };
@@ -416,12 +448,27 @@ function childPos(parent: { start: number; node: PMNode }, index: number): numbe
   return pos;
 }
 
+/**
+ * Whether every node of `content` is valid for the schema all the way down. A pruned block can
+ * leave a list item without its paragraph: the editor that puts it in doesn't mind, but another
+ * device can't build it from the Y doc and deletes it there, so the words would be lost again.
+ */
+function valid(content: Fragment): boolean {
+  try {
+    content.forEach((child) => child.check());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** `node` as content that fits at `index` of `parent`: as is, unwrapped, or wrapped. */
 function fitting(parent: PMNode, index: number, node: PMNode): Fragment | null {
   const at = Math.min(index, parent.childCount);
   let candidate: Fragment = Fragment.from(node);
-  for (let depth = 0; depth < 3; depth += 1) {
-    if (parent.canReplace(at, at, candidate)) return candidate;
+  // Each list level is two nodes (list, item), and a lost block can be several levels deep.
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (valid(candidate) && parent.canReplace(at, at, candidate)) return candidate;
     // Unwrap one level: a lost nested list goes in as its items.
     let inner = Fragment.empty;
     candidate.forEach((child) => { inner = inner.append(child.content); });
@@ -436,7 +483,7 @@ function fitting(parent: PMNode, index: number, node: PMNode): Fragment | null {
       if (!made) return null;
       wrapped = made;
     }
-    if (parent.canReplace(at, at, Fragment.from(wrapped))) return Fragment.from(wrapped);
+    if (valid(Fragment.from(wrapped)) && parent.canReplace(at, at, Fragment.from(wrapped))) return Fragment.from(wrapped);
   }
   return null;
 }
@@ -584,7 +631,10 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
     if (waiting.length === 0 || !target) return [];
     const from = Y.getState(doc.store, doc.clientID);
     const reports = placeLost(target, waiting, keep);
-    for (const report of reports) log(`kept ${JSON.stringify(report.rescue.text)} that another device's edit deleted (${report.placed})`);
+    for (const report of reports) {
+      const why = report.rescue.kind === "block" && report.rescue.repair ? "this editor couldn't show after a concurrent edit" : "another device's edit deleted";
+      log(`kept ${JSON.stringify(report.rescue.text)} that ${why} (${report.placed})`);
+    }
     const until = Date.now() + 15_000;
     for (let clock = from; clock < Y.getState(doc.store, doc.clientID); clock += 1) {
       const item = itemAt(doc, Y.createID(doc.clientID, clock));
@@ -609,6 +659,9 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
     for (const entry of [...contested]) {
       const match = theirs.findIndex((copy) => copy.text === entry.text);
       if (match < 0) continue;
+      // Used up: one of theirs never removes two of ours. A limiting guard: in every case we could
+      // build, both devices bring back the same number, so no test fails without it; it is kept so
+      // that removing stays on the safe side if they ever don't.
       theirs.splice(match, 1);
       contested = contested.filter((other) => other !== entry);
       const item = itemAt(doc, entry.id);
@@ -633,6 +686,13 @@ export function createRescuer(doc: Y.Doc, view: () => EditorView | null, options
     apply(update) {
       const before = window.copies.length;
       const listener = (tr: Y.Transaction) => {
+        // This editor's binding, while showing the update, removed what it couldn't build.
+        if (tr.local && tr.origin === ySyncPluginKey) {
+          const found = collectRepaired(tr);
+          if (found.length > 0 && lost.length === 0) firstLoss = Date.now();
+          lost = lost.concat(found);
+          return;
+        }
         if (tr.origin !== options.origin || tr.local) return;
         try {
           const found = collectLost(doc, tr, update, window);
