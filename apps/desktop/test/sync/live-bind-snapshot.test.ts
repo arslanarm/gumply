@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { snapshotDifferingJoiner, type BindSnapshotDeps } from "../../src/sync/live-bind-snapshot.js";
+import { snapshotDifferingJoiner, type BindSnapshotDeps } from "@gumply/sync-engine/live/live-bind-snapshot";
 
 const BYTES = new TextEncoder().encode("local bytes");
 

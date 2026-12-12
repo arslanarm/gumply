@@ -2,10 +2,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { createLiveOutbox } from "../../src/sync/live-outbox.js";
+import { createLiveOutbox } from "@gumply/sync-engine/live/live-outbox";
 import type { DeviceSocket } from "../../src/sync/device-socket.js";
-import { startLiveSession, type LivePage } from "../../src/sync/live-sessions.js";
-import { decodeLiveMessage, encodeLiveMessage, LIVE_END, LIVE_JOIN, LIVE_JOINED, LIVE_LEAVE } from "../../src/sync/live-wire.js";
+import { startLiveSession, type LivePage } from "@gumply/sync-engine/live/live-sessions";
+import { decodeLiveMessage, encodeLiveMessage, LIVE_END, LIVE_JOIN, LIVE_JOINED, LIVE_LEAVE } from "@gumply/sync-engine/live/live-wire";
 
 class FakeSocket implements DeviceSocket {
   readonly events: string[] = [];

@@ -7,8 +7,8 @@
  * Writes are coalesced by the caller (≤1 per 250 ms) and serialised here; a delete waits for an
  * in-flight write and blocks later ones. It does **not** replace L-W1's outbox.
  */
-import { mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { mkdir, open, readFile, rename, stat, unlink } from "../platform-fs.js";
+import { dirname, join } from "../platform-path.js";
 
 export const LIVE_DOC_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 

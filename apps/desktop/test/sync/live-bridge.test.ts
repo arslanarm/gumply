@@ -5,9 +5,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { deriveFrameKey, encodeLivePayload, encryptLiveFrame, generateVaultKeyBytes, LIVE_KIND_Y_UPDATE } from "@gumply/sync-crypto";
 import type { DeviceSocket } from "../../src/sync/device-socket.js";
-import { createLiveOutbox } from "../../src/sync/live-outbox.js";
-import { createLiveBridge, type LiveBridgeEvent } from "../../src/sync/live-bridge.js";
-import { decodeLiveMessage, encodeLiveMessage, LIVE_AWARENESS, LIVE_END, LIVE_ENDED, LIVE_ERROR, LIVE_JOIN, LIVE_JOINED, LIVE_LEAVE, LIVE_UPDATE, LIVE_UPDATE_OUT } from "../../src/sync/live-wire.js";
+import { createLiveOutbox } from "@gumply/sync-engine/live/live-outbox";
+import { createLiveBridge, type LiveBridgeEvent } from "@gumply/sync-engine/live/live-bridge";
+import { decodeLiveMessage, encodeLiveMessage, LIVE_AWARENESS, LIVE_END, LIVE_ENDED, LIVE_ERROR, LIVE_JOIN, LIVE_JOINED, LIVE_LEAVE, LIVE_UPDATE, LIVE_UPDATE_OUT } from "@gumply/sync-engine/live/live-wire";
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 /**

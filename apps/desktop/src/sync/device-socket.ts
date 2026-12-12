@@ -7,6 +7,7 @@
  * no CSP change. Subscribers attach to open/down/stop/close and binary frames.
  */
 import WebSocket from "ws";
+import type { DeviceSocket } from "@gumply/sync-engine/live/device-socket";
 
 export type AuthError = "signed_out" | "not_allowlisted" | "device_removed";
 
@@ -22,26 +23,7 @@ export interface DeviceSocketDeps {
   maxRetryMs?: number;
 }
 
-export interface DeviceSocket {
-  /** Send one binary WebSocket frame. Returns false when the socket is not open. */
-  sendBinary(data: Uint8Array): boolean;
-  /** Subscribe to binary frames; returns an unsubscribe function. */
-  onBinary(listener: (data: Uint8Array) => void): () => void;
-  /** Open, with `reconnected` true after the first successful connection. */
-  onOpen(listener: (reconnected: boolean) => void): () => void;
-  /** The socket went down (closed or a transient rejection); a poll may start. */
-  onDown(listener: () => void): () => void;
-  /** Terminal: no reconnect (signed out, not allowlisted, device removed). */
-  onStop(listener: () => void): () => void;
-  /** A real close with its WebSocket close code and reason. */
-  onClose(listener: (code: number, reason: string) => void): () => void;
-  isOpen(): boolean;
-  /** Test/transport seam: drop the connection as a network failure would (the reconnect follows). */
-  drop(): void;
-  /** Test seam: keep the connection down (no reconnect) until called with false. */
-  holdDown?(on: boolean): void;
-  stop(): void;
-}
+export type { DeviceSocket };
 
 function subscribe<T extends unknown[]>(set: Set<(...args: T) => void>, listener: (...args: T) => void): () => void {
   set.add(listener);

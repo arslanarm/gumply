@@ -13,9 +13,9 @@ import { startTestSyncServer, type TestSyncServer } from "../../../../packages/s
 import { historyDir, readHistory } from "../../../server/src/history.js";
 import { VaultStore } from "../../../server/src/vault-store.js";
 import { startDeviceSocket, type DeviceSocket } from "../../src/sync/device-socket.js";
-import { createLiveBridge, type LiveBridge, type LiveBridgeEvent } from "../../src/sync/live-bridge.js";
-import { liveClient, recordLiveSession } from "../../src/sync/live-history.js";
-import { createLiveOutbox } from "../../src/sync/live-outbox.js";
+import { createLiveBridge, type LiveBridge, type LiveBridgeEvent } from "@gumply/sync-engine/live/live-bridge";
+import { liveClient, recordLiveSession } from "@gumply/sync-engine/live/live-history";
+import { createLiveOutbox } from "@gumply/sync-engine/live/live-outbox";
 
 const accountId = "00000000-0000-4000-8000-000000000001";
 const token = "token";

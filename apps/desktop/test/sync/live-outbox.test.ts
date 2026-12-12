@@ -11,8 +11,8 @@ import {
   LIVE_KIND_Y_UPDATE,
   type LiveSender,
 } from "@gumply/sync-crypto";
-import { createLiveOutbox, pruneByCounter, type LiveOutboxDeps } from "../../src/sync/live-outbox.js";
-import { pruneByStateVector, serverStateUpdate } from "../../src/sync/live-outbox-prune.js";
+import { createLiveOutbox, pruneByCounter, type LiveOutboxDeps } from "@gumply/sync-engine/live/live-outbox";
+import { pruneByStateVector, serverStateUpdate } from "@gumply/sync-engine/live/live-outbox-prune";
 
 let dir: string;
 let frameKey: CryptoKey;

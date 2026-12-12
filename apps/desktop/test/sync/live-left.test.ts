@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { VaultStore } from "../../../server/src/vault-store.js";
-import { createLiveLeft } from "../../src/sync/live-left.js";
+import { createLiveLeft } from "@gumply/sync-engine/live/live-left";
 
 const text = (bytes: Uint8Array | undefined) => (bytes ? Buffer.from(bytes).toString("utf8") : null);
 const page = { path: "Note.md", fileId: "f" };

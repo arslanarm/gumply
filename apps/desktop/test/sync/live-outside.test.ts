@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VaultStore } from "../../../server/src/vault-store.js";
-import { snapshotDifferingJoiner } from "../../src/sync/live-bind-snapshot.js";
-import { createLiveOutside, type LiveOutside } from "../../src/sync/live-outside.js";
+import { snapshotDifferingJoiner } from "@gumply/sync-engine/live/live-bind-snapshot";
+import { createLiveOutside, type LiveOutside } from "@gumply/sync-engine/live/live-outside";
 
 const text = (bytes: Uint8Array | null) => (bytes ? Buffer.from(bytes).toString("utf8") : null);
 

@@ -10,6 +10,7 @@
 import { startLiveSession, type LiveJoinCompare, type LiveKey, type LivePage, type LivePeer, type LiveSession } from "./live-sessions.js";
 import type { DeviceSocket } from "./device-socket.js";
 import type { LiveOutbox } from "./live-outbox.js";
+import { base64ToBytes, bytesToBase64 } from "../encoding.js";
 
 /** Every event carries `path` too: the renderer subscribes by path **before** it calls `open`. */
 export type LiveBridgeEvent = {
@@ -112,8 +113,8 @@ export interface LiveBridge {
 
 const RELEASE_FLUSH_MS = 5_000;
 
-const encode = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64");
-const decode = (value: string): Uint8Array => new Uint8Array(Buffer.from(value, "base64"));
+const encode = bytesToBase64;
+const decode = base64ToBytes;
 
 class BridgePage implements LivePage {
   private readonly listeners = new Set<(update: Uint8Array) => void>();

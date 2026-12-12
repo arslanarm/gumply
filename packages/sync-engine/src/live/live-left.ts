@@ -7,6 +7,7 @@
  * program's change makes the file look clean, so the room's text would replace the change.
  */
 import { LiveDocStore } from "./live-doc.js";
+import { equalBytes } from "../merge-support.js";
 
 export interface LiveLeftDeps {
   dir: string;
@@ -46,7 +47,7 @@ export function createLiveLeft(deps: LiveLeftDeps): LiveLeft {
         return null;
       }
       const read = await deps.read(path);
-      return { base: note.state, changed: read === null || !Buffer.from(read.bytes).equals(Buffer.from(note.state)) };
+      return { base: note.state, changed: read === null || !equalBytes(read.bytes, note.state) };
     },
   };
 }
