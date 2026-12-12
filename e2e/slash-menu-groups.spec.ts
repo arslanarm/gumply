@@ -131,3 +131,28 @@ test('near the bottom of the window the slash menu opens above the line', async 
   await page.keyboard.type('/');
   await expect(menu).toHaveAttribute('data-placement', 'below');
 });
+
+test('on the first line, ↑ in an open menu moves in the menu, not to the title', async ({ page, vault }) => {
+  await vault.seed([{ title: 'Other page' }]);
+  const body = await openPage(page, vault, 'Menus up top');
+  const editor = page.getByTestId('editor').locator('.ProseMirror');
+  for (const [trigger, menuId] of [['/', 'slash-menu'], ['[[', 'link-menu']] as const) {
+    await page.keyboard.type(trigger);
+    const menu = page.getByTestId(menuId);
+    await expect(menu).toBeVisible();
+    const selected = menu.locator('[role="option"][aria-selected="true"]');
+    const first = await selected.getAttribute('id');
+    await page.keyboard.press('ArrowDown');
+    await expect(selected).not.toHaveAttribute('id', first!);
+    await page.keyboard.press('ArrowUp');
+    await expect(selected).toHaveAttribute('id', first!);
+    await expect(editor).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    for (let index = 0; index < trigger.length; index += 1) await page.keyboard.press('Backspace');
+  }
+  // With no menu open, ↑ on the first line still goes to the title.
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByTestId('page-title-input')).toBeFocused();
+  await expect(body).toBeVisible();
+});

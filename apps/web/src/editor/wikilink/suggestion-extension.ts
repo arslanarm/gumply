@@ -168,6 +168,9 @@ export interface LinkMenuHandlers {
 export function createWikiLinkExtension(handlers: { current: LinkMenuHandlers }) {
   return Extension.create({
     name: "wikiLinkMenu",
+    // Ahead of the editor's own keys, as the `/` menu (#gdk8rv3n): ↑ in an open menu on the first
+    // line moves in the menu, not to the title.
+    priority: 1000,
 
     addProseMirrorPlugins() {
       return [
