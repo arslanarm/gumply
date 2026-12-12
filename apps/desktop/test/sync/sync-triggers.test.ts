@@ -280,6 +280,49 @@ describe("W2 watcher trigger", () => {
       }
     });
 
+    it("an outside edit is still an edit when a sync write to the same file starts while it waits for quiet (#h6htdqkr)", async () => {
+      const w = await watched();
+      stillClock();
+      const heard: string[] = [];
+      const offFiles = w.store.onFileActivity((path) => heard.push(relative(w.dir, path)));
+      try {
+        await write(w.store, "Plan.md", "same\n");
+        await settle();
+        heard.length = 0;
+        await writeFile(join(w.dir, "Plan.md"), "edited by another app\n");
+        // The watcher has delivered the edit, so it is waiting for 250 ms of quiet; sync writes now.
+        await vi.waitFor(() => expect(heard).toContain("Plan.md"), { timeout: 5_000, interval: 5 });
+        await write(w.store, "Plan.md", "from the server\n");
+        await vi.waitFor(() => expect(w.seen).toContain("Plan.md"), { timeout: 3_000, interval: 50 });
+      } finally {
+        offFiles();
+        vi.restoreAllMocks();
+        await w.done();
+      }
+    });
+
+    it("the same bytes written again are still no change when a sync write starts while they wait (#h6htdqkr)", async () => {
+      const w = await watched();
+      stillClock();
+      const heard: string[] = [];
+      const offFiles = w.store.onFileActivity((path) => heard.push(relative(w.dir, path)));
+      try {
+        await write(w.store, "Plan.md", "same\n");
+        await settle();
+        heard.length = 0;
+        await writeFile(join(w.dir, "Plan.md"), "same\n");
+        await vi.waitFor(() => expect(heard).toContain("Plan.md"), { timeout: 5_000, interval: 5 });
+        await write(w.store, "Plan.md", "from the server\n");
+        await settle();
+        await settle();
+        expect(w.seen).toEqual([]);
+      } finally {
+        offFiles();
+        vi.restoreAllMocks();
+        await w.done();
+      }
+    });
+
     it("after 5 s the same bytes count as an edit, and the round they start sends nothing", async () => {
       const w = await watched();
       const clock = stillClock();

@@ -2,6 +2,11 @@
 
 What changed in each Gumply release, newest first. Installers and full release notes are on [GitHub Releases](https://github.com/arslanarm/gumply/releases) (from 0.5.0 on).
 
+## Unreleased
+
+**Fixed**
+- **Sync: an edit made by another app just before a file arrives from sync starts a round at once.** It used to wait for the next change or the 5-minute check.
+
 ## 1.1.0-rc.11: a grouped "/" menu, better lists and recovery words (2026-12-12)
 
 The eleventh test version of Gumply 1.1.
