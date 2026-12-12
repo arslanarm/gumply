@@ -10,6 +10,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 **Fixed**
 - **↑ in the "/" or "[[" menu on a page's first line moves in the menu.** It used to jump to the page's title, leaving the menu open.
 - **Editing lists.** Tab in a list no longer sends the cursor out of the page (the next letter typed was lost). A numbered list stays in order after you join or indent items. Typing `1) ` starts a numbered list. "Turn into" on a list item changes only that item, with its sub-items. Lists pasted from Google Docs keep their nesting. To-dos line up with bulleted items, and an open to-do under a done one is no longer struck through.
+- **Sync: a file another app saves again with the same content no longer counts as an edit.** Apps that empty a file before writing it back used to start a sync round for nothing.
 - **Sync: a folder replaced while one of its pages is open live stops getting live edits.** Live editing used to check the folder only when the page opened, so other devices' typing could go on reaching the new folder's page with the same name. Now the round that finds the folder replaced also closes live editing. A vault turned on, turned off or changed to read-only while another one was syncing is no longer sometimes undone.
 - **Sync: a large attachment downloads without holding it in memory.** Every download was read whole a second time, so a 90 MB file took about 180 MB of memory for a moment, more for larger files. Now it goes straight to disk as it arrives.
 
