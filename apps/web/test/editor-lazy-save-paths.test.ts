@@ -1,0 +1,160 @@
+/**
+ * #acx8dmzx: the editor reads its text when it saves, not on every key. A key typed just before
+ * Cmd+S, a vault switch, closing or quitting the desktop app (`__gumplyFlush`), a crash reload,
+ * closing or reloading the tab (`beforeunload`/`pagehide`) or leaving the page (unmount) must still
+ * reach the file at once, exactly as when every key was serialised. The real editor component,
+ * with only the server API stubbed; no quiet (debounce) time passes in any of these tests.
+ */
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Page } from "@gumply/core";
+import type { Editor as TipTapEditor } from "@tiptap/core";
+import { setupDom } from "./support/editor.js";
+
+const disk = vi.hoisted(() => ({ version: "", content: "", writes: [] as string[], exitWrites: [] as string[] }));
+
+vi.mock("../src/api/client.js", async (original) => {
+  const actual = await original<typeof import("../src/api/client.js")>();
+  const write = (id: string, input: { content: string }, log: string[]) => {
+    log.push(input.content);
+    disk.content = input.content;
+    disk.version = `${disk.version}+`;
+    return { id, title: id, content: input.content, updated: disk.version };
+  };
+  const known: Record<string, (...args: never[]) => unknown> = {
+    updatePage: async (id: string, input: { content: string }) => write(id, input, disk.writes),
+    updatePageOnExit: (id: string, input: { content: string }) => Promise.resolve(write(id, input, disk.exitWrites)),
+  };
+  const api = new Proxy({}, { get: (_target, name: string) => known[name] ?? (async () => []) });
+  return { ...actual, api };
+});
+
+vi.mock("../src/components/PageInk.js", () => ({ PageInk: () => null }));
+
+let root: ReturnType<typeof createRoot> | null;
+let typing: TipTapEditor;
+let removeGuards: () => void;
+let controls: { isDirty(): boolean } | undefined;
+
+const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
+/** One key at the end of the page, then nothing: the autosave quiet never ends in these tests. */
+const typeKey = (text: string) => act(async () => {
+  typing.commands.insertContentAt(typing.state.doc.content.size - 1, text);
+});
+
+beforeEach(async () => {
+  setupDom();
+  const view = window as unknown as Record<string, unknown>;
+  const shared = globalThis as unknown as Record<string, unknown>;
+  shared.IS_REACT_ACT_ENVIRONMENT = true;
+  class Observer { observe() {} unobserve() {} disconnect() {} }
+  view.ResizeObserver = shared.ResizeObserver = Observer;
+  view.IntersectionObserver = shared.IntersectionObserver = Observer;
+  view.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+  view.requestAnimationFrame = shared.requestAnimationFrame = (run: () => void) => setTimeout(run, 0);
+  view.cancelAnimationFrame = shared.cancelAnimationFrame = (id: number) => clearTimeout(id);
+  shared.getComputedStyle = window.getComputedStyle.bind(window);
+  shared.localStorage = window.localStorage;
+  shared.sessionStorage = window.sessionStorage;
+  vi.useFakeTimers();
+
+  controls = undefined;
+  Object.assign(disk, { version: "2026-01-01T00:01", content: "Base", writes: [], exitWrites: [] });
+  const { Editor } = await import("../src/components/Editor.js");
+  const { installUnloadGuards } = await import("../src/lib/pending-saves.js");
+  removeGuards = installUnloadGuards();
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const page = { id: "Note", title: "Note", icon: null, parentId: null, tags: [], created: disk.version, updated: disk.version, content: "Base" } as unknown as Page;
+  await act(async () => root!.render(createElement(Editor, {
+    page, pages: [], onSaveState: () => undefined, onOpenLink: () => undefined, onCreateLink: () => undefined,
+    onReady: (ready: { isDirty(): boolean }) => { controls = ready; },
+  })));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  typing = (container.querySelector(".ProseMirror") as unknown as { editor: TipTapEditor }).editor;
+  // The open itself writes nothing.
+  expect(disk.writes).toEqual([]);
+});
+
+afterEach(async () => {
+  if (root) await act(async () => root!.unmount());
+  root = null;
+  removeGuards();
+  vi.useRealTimers();
+});
+
+it("Cmd+S writes the key typed just before it", async () => {
+  await typeKey("!");
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "s", code: "KeyS", ctrlKey: true, bubbles: true }));
+  });
+  await settle();
+  expect(disk.writes).toEqual(["Base!"]);
+});
+
+it("a vault switch, closing or quitting the desktop app (__gumplyFlush) writes it", async () => {
+  await typeKey("!");
+  let report: unknown;
+  await act(async () => { report = await window.__gumplyFlush!(); });
+  expect(disk.writes).toEqual(["Base!"]);
+  expect(report).toMatchObject({ saved: true });
+});
+
+it("the crash screen's reload flushes it before reloading", async () => {
+  const { reloadAfterCrash } = await import("../src/lib/root-error.js");
+  await typeKey("!");
+  const reload = vi.fn(() => {
+    // What the reload would find on disk.
+    expect(disk.content).toBe("Base!");
+  });
+  await act(async () => {
+    await reloadAfterCrash({ clearLastPage: () => undefined, requestLandingPage: () => undefined, goHome: () => undefined, reload });
+  });
+  expect(reload).toHaveBeenCalledTimes(1);
+  expect(disk.writes).toEqual(["Base!"]);
+});
+
+it("closing or reloading the tab sends it with the exit save, synchronously", async () => {
+  await typeKey("!");
+  const event = new window.Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+  // Sent during the event itself: nothing after it is guaranteed to run.
+  expect(disk.exitWrites).toEqual(["Base!"]);
+  expect(event.defaultPrevented).toBe(false);
+});
+
+it("pagehide alone (mobile, bfcache) sends it too", async () => {
+  await typeKey("!");
+  window.dispatchEvent(new window.Event("pagehide"));
+  expect(disk.exitWrites).toEqual(["Base!"]);
+});
+
+it("leaving the page (the editor unmounts) writes it", async () => {
+  await typeKey("!");
+  await act(async () => root!.unmount());
+  root = null;
+  await settle();
+  expect(disk.writes).toEqual(["Base!"]);
+});
+
+it("several keys before a flush are one write of the newest text", async () => {
+  await typeKey("a");
+  await typeKey("b");
+  await typeKey("c");
+  await act(async () => { await window.__gumplyFlush!(); });
+  expect(disk.writes).toEqual(["Baseabc"]);
+});
+
+it("a key not written yet counts as unsaved, so an outside change never reloads over it", async () => {
+  const { hasUnsavedChanges } = await import("../src/lib/pending-saves.js");
+  expect(controls?.isDirty()).toBe(false);
+  await typeKey("!");
+  // What App asks before a reload from disk (reloadDecision) and before closing (hasUnsavedChanges).
+  expect(controls?.isDirty()).toBe(true);
+  expect(hasUnsavedChanges()).toBe(true);
+  await act(async () => { await window.__gumplyFlush!(); });
+  expect(controls?.isDirty()).toBe(false);
+  expect(hasUnsavedChanges()).toBe(false);
+});
