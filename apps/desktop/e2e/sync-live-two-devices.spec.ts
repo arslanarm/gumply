@@ -838,6 +838,42 @@ test("L-E3b: typing on two live devices leaves no conflict copy", async () => {
   expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
 });
 
+/** Whether a device's sync index holds a change its round put off (a page held by a live session). */
+function hasPutOff(userData: string): boolean {
+  const root = join(userData, "sync");
+  return (existsSync(root) ? readdirSync(root) : []).some((name) => {
+    const file = join(root, name, "index.json");
+    if (!existsSync(file)) return false;
+    const { deferred } = JSON.parse(readFileSync(file, "utf8")) as { deferred?: unknown[] };
+    return (deferred?.length ?? 0) > 0;
+  });
+}
+
+test("#2cfkvgw7: one device leaves, the other goes on typing on the same line and leaves: no copy", async () => {
+  test.setTimeout(420_000);
+  const { a, b, file } = await openLivePage("Trail");
+  const other = join(b.vault, "Trail 0.md");
+  // Both type on one line; A types last, so the room goes on when B leaves.
+  await typeInto(b.window, " fromB");
+  await expect(a.window.getByTestId("editor").locator(".ProseMirror")).toContainText("Second line. fromB", { timeout: 30_000 });
+  await typeInto(a.window, " fromA");
+  await expect.poll(() => readFileSync(other, "utf8"), { timeout: 30_000 }).toContain("Second line. fromB fromA");
+  // B leaves: its round commits the room's text of that moment. A goes on typing on that line,
+  // so its round, A still holding the page, puts B's version off.
+  await openPage(b.window, "Trail 1");
+  await typeInto(a.window, " again");
+  await expect.poll(() => hasPutOff(a.userData), { timeout: 120_000 }).toBe(true);
+  await typeInto(a.window, " more");
+  await expect.poll(() => readFileSync(file, "utf8"), { timeout: 30_000 }).toContain("Second line. fromB fromA again more");
+  // A leaves: B's version was a text of the room, so it is the merge base, not a clash.
+  await openPage(a.window, "Trail 1");
+  await idleOnBoth([a, b]);
+  for (const path of [file, other]) await expect.poll(() => readFileSync(path, "utf8"), { timeout: 60_000 }).toContain("Second line. fromB fromA again more");
+  expect(readFileSync(other, "utf8")).toBe(readFileSync(file, "utf8"));
+  expect(hasPutOff(a.userData)).toBe(false);
+  expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
+});
+
 test("L-E3b: an outside body edit of a live page merges with the typing, with no prompt", async () => {
   test.setTimeout(420_000);
   const { a, b, file } = await openLivePage("Outside");
