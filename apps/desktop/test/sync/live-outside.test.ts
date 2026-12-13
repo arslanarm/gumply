@@ -222,3 +222,21 @@ describe("L-E3b: what counts as an outside write of a live page", { timeout: 30_
     expect(kept.sort()).toEqual([`${ours}Later.\n`, `${ours}Outside.\n`]);
   });
 });
+
+describe("#uhmjfuj8: a failure is logged as a code, never the error's message", { timeout: 30_000 }, () => {
+  it("live_outside_failed: an outside write that can be neither mapped nor copied", async () => {
+    const logs: string[] = [];
+    outside = createLiveOutside({
+      read: (path) => store.readWithOwnHash(path),
+      deliver: async () => { throw Object.assign(new Error("EIO: i/o error, open '/home/someone/Notes/Secret plan.md'"), { code: "EIO" }); },
+      log: (code) => logs.push(code),
+      settleMs: 40,
+    });
+    outside.open("Note.md");
+    await idle();
+    await writeFile(file, "First line.\nFrom another app.\n");
+    outside.changed("Note.md");
+    await until(() => expect(logs).toContain("live_outside_failed:EIO"));
+    expect(logs.filter((line) => /Secret|someone|\/|\s/.test(line))).toEqual([]);
+  });
+});

@@ -47,6 +47,7 @@ export const errorName = (error: unknown): string => (error instanceof Error && 
 import { pruneByStateVector, serverStateUpdate } from "./live-outbox-prune.js";
 import { base64ToBytes } from "../encoding.js";
 import { liveLagStats, systemClock, type LiveClock } from "./live-lag.js";
+import { errorCode, logCode } from "../log-place.js";
 
 export interface LivePage {
   /**
@@ -342,7 +343,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       if (stopped || !session) return;
       docDirty = false;
       void deps.doc!.write(Y.encodeStateAsUpdate(sessionDoc), session).catch((error) =>
-        deps.log?.(`live_ydoc_write_failed:${String((error as Error).message ?? error)}`),
+        deps.log?.(`live_ydoc_write_failed:${errorCode(error)}`),
       );
     }, 250);
     docTimer.unref?.();
@@ -455,7 +456,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     try {
       Y.applyUpdate(sessionDoc, update, "local");
     } catch (error) {
-      deps.log?.(`live_ydoc_apply_failed:${String((error as Error).message ?? error)}`);
+      deps.log?.(`live_ydoc_apply_failed:${errorCode(error)}`);
     }
     scheduleDocWrite();
     if (pendingUpdates.length === 0) pendingSince = clock.now();
@@ -482,7 +483,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         lag.sent(clock.now() - typedAt);
         persist(frame, session!, isFull);
       })
-      .catch((error) => deps.log?.(`live_send_failed:${String((error as Error).message ?? error)}`));
+      .catch((error) => deps.log?.(`live_send_failed:${errorCode(error)}`));
   };
 
   const sendAwareness = (update: Uint8Array): void => {
@@ -493,7 +494,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         const frame = await buildFrame(LIVE_KIND_AWARENESS, nextCounter(), update);
         sendBinary(encodeLiveMessage(LIVE_AWARENESS, { vault: vaultId, sessionId: session!, id: joinId }, frame));
       })
-      .catch((error) => deps.log?.(`live_awareness_failed:${String((error as Error).message ?? error)}`));
+      .catch((error) => deps.log?.(`live_awareness_failed:${errorCode(error)}`));
   };
 
   const seed = (): void => {
@@ -694,7 +695,7 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         startSettled = true;
         // #n44wbb6y: the join stops here; never silently (a code only, §1.3).
         const code = (error as { code?: unknown } | null)?.code;
-        deps.log?.(`live_start_failed:${typeof code === "string" ? code : "internal"}`);
+        deps.log?.(`live_start_failed:${logCode(code, "internal")}`);
         rejectStart?.(error as Error);
       });
   };
@@ -725,13 +726,13 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         try {
           Y.applyUpdate(sessionDoc, body, "remote");
         } catch (error) {
-          deps.log?.(`live_ydoc_apply_failed:${String((error as Error).message ?? error)}`);
+          deps.log?.(`live_ydoc_apply_failed:${errorCode(error)}`);
         }
         scheduleDocWrite();
         noteEdit(header.sender.device);
         if (Number.isInteger(index) && (index as number) > applied) applied = index as number;
       })
-      .catch((error) => deps.log?.(`live_decrypt_failed:${String((error as Error).message ?? error)}`));
+      .catch((error) => deps.log?.(`live_decrypt_failed:${errorCode(error)}`));
   };
 
   const onMessage = (data: Uint8Array): void => {
@@ -801,10 +802,10 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
           // #k45ep9f4: the room is gone (back from a cut, it had ended meanwhile), or this device may
           // no longer join it. Staying "live" would send into nothing: end the page like any ended
           // room, which saves what is in it and syncs it. A server error (5xx) leaves it to the next try.
-          deps.log?.(`live_rejoin_refused:${header.error ?? "unknown"}`);
+          deps.log?.(`live_rejoin_refused:${logCode(header.error, "unknown")}`);
           deps.onEnded?.(0, "refused");
         } else {
-          deps.log?.(`live_error:${header.error ?? "unknown"}`);
+          deps.log?.(`live_error:${logCode(header.error, "unknown")}`);
         }
         return;
       }

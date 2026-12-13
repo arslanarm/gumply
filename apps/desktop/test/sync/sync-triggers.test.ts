@@ -102,9 +102,9 @@ describe("W2 watcher trigger", () => {
 
   describe("#huc7dtwk: an edit right after a sync write still counts", () => {
     const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
-    const watched = async () => {
+    const watched = async (options: ConstructorParameters<typeof VaultStore>[1] = {}) => {
       const dir = await mkdtemp(join(tmpdir(), "gumply-huc7dtwk-"));
-      const store = new VaultStore(dir, { syncBurstEvents: 1000 });
+      const store = new VaultStore(dir, { syncBurstEvents: 1000, ...options });
       await store.init();
       const seen: string[] = [];
       const off = store.onExternalActivity((path) => seen.push(relative(dir, path)));
@@ -112,7 +112,8 @@ describe("W2 watcher trigger", () => {
       const done = async () => {
         off();
         store.stopWatching();
-        await rm(dir, { recursive: true, force: true });
+        // #agr5un7e: a store task may still be writing in the folder (ENOTEMPTY under load): try again.
+        await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
       };
       return { dir, store, seen, done };
     };
@@ -232,24 +233,33 @@ describe("W2 watcher trigger", () => {
     });
 
     it("the same bytes written back by an app that empties the file first are not a change (#93p4x8pk)", async () => {
-      const w = await watched();
+      // #agr5un7e: the waiting events are judged when the test says, once the bytes are back. With the
+      // real 250 ms of quiet, a loaded machine could take longer than that to write them, and the empty
+      // file was judged: a moment the test didn't mean to check.
+      const w = await watched({ echoQuiet: { quietMs: 600_000, maxWaitMs: 600_000 } });
       stillClock();
+      const path = join(w.dir, "Plan.md");
+      const store = w.store as unknown as { echoChecks: Map<string, unknown>; judgeWaitingNow(key: string): void };
+      /** The watcher heard the file and is waiting to judge it. */
+      const heard = () => vi.waitFor(() => expect(store.echoChecks.has(path)).toBe(true), { timeout: 10_000, interval: 20 });
       try {
         await write(w.store, "Plan.md", "same\n");
         await settle();
-        // Opening with "w" empties the file, and the watcher hears that before the bytes are back:
-        // CI's `writeFile` did the same, with the write a moment later. Here the moment is longer.
-        const file = await open(join(w.dir, "Plan.md"), "w");
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        // Opening with "w" empties the file, and the watcher hears that before the bytes are back.
+        // Judged at once, the empty file would be an edit.
+        const file = await open(path, "w");
+        await heard();
         await file.writeFile("same\n");
         await file.close();
+        store.judgeWaitingNow(path);
         await settle();
         expect(w.seen).toEqual([]);
         // Other bytes, written the same way, are an edit.
-        const other = await open(join(w.dir, "Plan.md"), "w");
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        const other = await open(path, "w");
         await other.writeFile("other\n");
         await other.close();
+        await heard();
+        store.judgeWaitingNow(path);
         await vi.waitFor(() => expect(w.seen).toContain("Plan.md"), { timeout: 10_000, interval: 50 });
       } finally {
         vi.restoreAllMocks();
