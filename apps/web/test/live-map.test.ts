@@ -439,3 +439,84 @@ describe("#4mftbax5: what a joiner's file has that the room doesn't", () => {
     }
   });
 });
+
+describe("#3x9jnvwb: whitespace at the end of the last line is text, never dropped by a mapping", () => {
+  const page = (text: string) => `---\nlive: true\n---\n${text}`;
+  /** Each textblock's text, whitespace included. */
+  const blocks = (doc: Y.Doc) => {
+    const editor = makeEditor("");
+    const node = editor.schema.nodeFromJSON(yDocToProsemirrorJSON(doc, "prosemirror"));
+    editor.destroy();
+    const out: string[] = [];
+    node.descendants((child) => { if (child.isTextblock) { out.push(child.textContent); return false; } return true; });
+    return out;
+  };
+
+  it("another side's space at the end comes through, or nothing is mapped", () => {
+    const doc = ydoc("Alpha\n\nBeta");
+    const { opts, destroy } = options();
+    const result = mapLiveEdit(doc, page("Alpha\n\nBeta"), page("Alpha\n\nBeta"), page("Alpha\n\nBeta "), opts);
+    // A file's bytes: the page is written as the file has it, space included, or not mapped at all.
+    if (result.mapped) expect(opts.serializeYDoc(doc)).toBe("Alpha\n\nBeta ");
+    else expect(opts.serializeYDoc(doc)).toBe("Alpha\n\nBeta");
+    doc.destroy();
+    destroy();
+  });
+
+  it("the space survives a change the room made to another line", () => {
+    const doc = ydoc("Alpha peer\n\nBeta");
+    const { opts, destroy } = options();
+    const result = mapLiveEdit(doc, page("Alpha\n\nBeta"), page("Alpha peer\n\nBeta"), page("Alpha\n\nBeta "), opts);
+    if (result.mapped) expect(opts.serializeYDoc(doc)).toBe("Alpha peer\n\nBeta ");
+    else expect(opts.serializeYDoc(doc)).toBe("Alpha peer\n\nBeta");
+    doc.destroy();
+    destroy();
+  });
+
+  it("a space at the end of a line the room also changed maps nothing, rather than drop it", () => {
+    const doc = ydoc("Alpha\n\nBeta peer");
+    const { opts, destroy } = options();
+    expect(mapLiveEdit(doc, page("Alpha\n\nBeta"), page("Alpha\n\nBeta peer"), page("Alpha\n\nBeta "), opts).mapped).toBe(false);
+    expect(blocks(doc)).toEqual(["Alpha", "Beta peer"]);
+    doc.destroy();
+    destroy();
+  });
+
+  it("a space at the end of a line that is no longer last maps nothing, rather than move it", () => {
+    const doc = ydoc("Alpha\n\nBeta\n\nGamma");
+    const { opts, destroy } = options();
+    expect(mapLiveEdit(doc, page("Alpha\n\nBeta"), page("Alpha\n\nBeta\n\nGamma"), page("Alpha\n\nBeta "), opts).mapped).toBe(false);
+    expect(blocks(doc)).toEqual(["Alpha", "Beta", "Gamma"]);
+    doc.destroy();
+    destroy();
+  });
+
+  it("the session's own space at the end of a line that the merge no longer ends with maps nothing, rather than move it", () => {
+    const { opts, destroy } = options();
+    const editor = makeEditor("Alpha\n\nBeta");
+    editor.view.dispatch(editor.state.tr.insertText("\t", editor.state.doc.content.size - 1));
+    const live = prosemirrorToYDoc(editor.state.doc, "prosemirror");
+    editor.destroy();
+    const current = opts.serializeYDoc(live);
+    expect(mapLiveEdit(live, page("Alpha\n\nBeta"), page(current), page("Alpha\n\nBeta\n\nGamma"), opts).mapped).toBe(false);
+    expect(blocks(live)).toEqual(["Alpha", "Beta\t"]);
+    live.destroy();
+    destroy();
+  });
+
+  it("both sides ending the line with different whitespace maps nothing", () => {
+    const doc = ydoc("Alpha\n\nBeta");
+    const { opts, destroy } = options();
+    // The session's own trailing tab, typed live.
+    const editor = makeEditor("Alpha\n\nBeta");
+    editor.view.dispatch(editor.state.tr.insertText("\t", editor.state.doc.content.size - 1));
+    const live = prosemirrorToYDoc(editor.state.doc, "prosemirror");
+    editor.destroy();
+    const current = opts.serializeYDoc(live);
+    expect(mapLiveEdit(live, page("Alpha\n\nBeta"), page(current), page("Alpha\n\nBeta "), opts).mapped).toBe(false);
+    expect(blocks(live)).toEqual(["Alpha", "Beta\t"]);
+    live.destroy();
+    doc.destroy();
+    destroy();
+  });
+});

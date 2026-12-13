@@ -15,7 +15,7 @@
 import { Extension, type Editor } from "@tiptap/core";
 import * as Y from "yjs";
 import { parseFrontmatter } from "@gumply/core";
-import { defaultCursorBuilder, prosemirrorToYDoc, yCursorPlugin, ySyncPlugin, yUndoPlugin, ySyncPluginKey, yCursorPluginKey, yUndoPluginKey } from "y-prosemirror";
+import { defaultCursorBuilder, prosemirrorToYDoc, yDocToProsemirrorJSON, yCursorPlugin, ySyncPlugin, yUndoPlugin, ySyncPluginKey, yCursorPluginKey, yUndoPluginKey } from "y-prosemirror";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import { DOMParser as PMDOMParser, type Node as PMNode } from "@tiptap/pm/model";
 import { TextSelection, type Selection } from "@tiptap/pm/state";
@@ -285,16 +285,59 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let pendingSeedSend: Uint8Array | null = null;
       // Set below, where the wait for the room begins.
       let roomCame: () => void = () => undefined;
-      let typedWhileWaiting: () => { base: string; own: string } | null = () => null;
+      /**
+       * What was typed while waiting: the page's text then and now, and the editor's document then
+       * and now.
+       */
+      type Typed = { base: string; own: string; baseDoc: PMNode; ownDoc: PMNode };
+      let typedWhileWaiting: () => Typed | null = () => null;
       let giveUp: () => void = () => undefined;
       const page = (text: string) => `---\nlive: true\n---\n${text}`;
-      /** Whether what was typed while waiting merges into the room's state `bytes` (tried on a copy). */
-      const typedMerges = (bytes: Uint8Array, typed: { base: string; own: string }): boolean => {
+      /** Each textblock's text, whitespace included: what the person sees and types into. */
+      const textblocks = (node: PMNode): string[] => {
+        const out: string[] = [];
+        node.descendants((child) => {
+          if (!child.isTextblock) return true;
+          out.push(child.textContent);
+          return false;
+        });
+        return out;
+      };
+      /**
+       * Every block the person changed while waiting is in `merged` as they typed it. Markdown read
+       * back can lose whitespace from a block's text while the block's kept source still shows it,
+       * so the page's markdown alone can't tell (#3x9jnvwb).
+       */
+      const keepsTyped = (typed: Typed, merged: PMNode): boolean => {
+        const counts = (texts: string[]) => {
+          const map = new Map<string, number>();
+          for (const text of texts) map.set(text, (map.get(text) ?? 0) + 1);
+          return map;
+        };
+        const before = counts(textblocks(typed.baseDoc));
+        const have = counts(textblocks(merged));
+        // The blocks the person has now that the page didn't have: the ones they changed.
+        for (const text of textblocks(typed.ownDoc)) {
+          const unchanged = before.get(text) ?? 0;
+          if (unchanged > 0) { before.set(text, unchanged - 1); continue; }
+          const found = have.get(text) ?? 0;
+          if (found === 0) return false;
+          have.set(text, found - 1);
+        }
+        return true;
+      };
+      /**
+       * Whether what was typed while waiting merges into the room's state `bytes` (tried on a copy),
+       * exactly as typed: the editor's own document goes in, not its markdown read back, and every
+       * block the person changed must come out as they typed it (#3x9jnvwb).
+       */
+      const typedMerges = (bytes: Uint8Array, typed: Typed): boolean => {
         if (!mapOptions) return false;
         const trial = new Y.Doc();
         try {
           Y.applyUpdate(trial, bytes, REMOTE);
-          return mapLiveEdit(trial, page(typed.base), page(yText(trial)), page(typed.own), mapOptions).mapped;
+          if (!mapLiveEdit(trial, page(typed.base), page(yText(trial)), page(typed.own), mapOptions, typed.ownDoc).mapped) return false;
+          return keepsTyped(typed, editor.schema.nodeFromJSON(yDocToProsemirrorJSON(trial, "prosemirror")));
         } catch {
           return false;
         } finally {
@@ -302,12 +345,21 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         }
       };
       /**
+       * Typing that doesn't merge with the room exactly: the page goes on as a normal one with the
+       * person's text, and the app says live editing is unavailable for it (`giveUp`). A code only,
+       * never text (§1.3).
+       */
+      const typedUnmerged = () => {
+        console.warn("[live] live_typed_unmerged");
+        giveUp();
+      };
+      /**
        * #4qkzg8zp: put what was typed while waiting on top of the room's state, now bound, as this
        * device's own edit: `joined` (or the update handler) sends it. The caret stays where it was.
        */
-      const mergeTyped = (typed: { base: string; own: string }, before: PMNode, selection: Selection) => {
+      const mergeTyped = (typed: Typed, before: PMNode, selection: Selection) => {
         if (!doc || !mapOptions) return;
-        mapLiveEdit(doc, page(typed.base), page(yText(doc)), page(typed.own), mapOptions);
+        mapLiveEdit(doc, page(typed.base), page(yText(doc)), page(typed.own), mapOptions, typed.ownDoc);
         // A caret before the first difference from what the person saw stays; one after it moves by
         // what the page grew. (With changes on both sides of it, by both: rare, and it stays close.)
         const after = editor.state.doc;
@@ -410,7 +462,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           const mapped = pendingMapped;
           const bytes = mapped ?? base64Bytes(event.update);
           const typed = typedWhileWaiting();
-          if (typed && !typedMerges(bytes, typed)) return giveUp();
+          if (typed && !typedMerges(bytes, typed)) return typedUnmerged();
           const { selection, doc: before } = editor.state;
           pendingMapped = null;
           if (mapped) pendingSeedSend = mapped;
@@ -458,7 +510,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             // The page's first state, as in `reset`: main replays a room this device comes back
             // to as updates, and a joiner can be there before the seeding device's first one.
             const typed = typedWhileWaiting();
-            if (typed && !typedMerges(bytes, typed)) return giveUp();
+            if (typed && !typedMerges(bytes, typed)) return typedUnmerged();
             const { selection, doc: before } = editor.state;
             bind(bytes);
             if (typed) mergeTyped(typed, before, selection);
@@ -548,6 +600,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       if (wasEditable && knownRole === "read") editor.setEditable(false);
       /** The page's text when it was opened, while it waits for the room; null after. */
       let waitBase: string | null = editorText();
+      /** The page's document then: what the person changed is told from it (#3x9jnvwb). */
+      const waitDoc = editor.state.doc;
       let waiting = true;
       /** `open` was sent and hasn't answered: closing the page must end it. */
       let opening = false;
@@ -565,7 +619,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       typedWhileWaiting = () => {
         if (waitBase === null || readOnly) return null;
         const own = editorText();
-        return own === waitBase ? null : { base: waitBase, own };
+        return own === waitBase ? null : { base: waitBase, own, baseDoc: waitDoc, ownDoc: editor.state.doc };
       };
       /** The page goes on as a normal one: what it holds now is what is saved, never the room's. */
       giveUp = () => {
