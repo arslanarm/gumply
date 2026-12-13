@@ -55,6 +55,90 @@ interface ProbeNode {
 const probeNodes = (page: Page) =>
   page.evaluate(() => (window as unknown as { __gumplyGraphs: Record<string, { nodes: () => ProbeNode[] }> }).__gumplyGraphs['graph-canvas']!.nodes());
 
+interface GraphLinks {
+  links: Array<{ source: string; target: string }>;
+  unresolved: Array<{ source: string; targetTitle: string }>;
+}
+
+type Point = [number, number];
+
+/** Another link's line within this many px fills a dashed line's gaps (bundles to one missing page run ~0.2 px apart). */
+const CLEAR_PX = 4;
+/** The clear stretch measured, in px at 8×: ~21 dash periods (4 + 3 px), so ~42 ink edges when dashed. */
+const MIN_STRETCH = 150;
+
+/**
+ * #tjyfch6t: the longest stretch of any ghost link with no other link's line within CLEAR_PX, and no dot within
+ * its radius + 4 px, from the links' geometry (straight lines between dots' centres), not their pixels, so a
+ * solid stroke can't make a stretch look clear. Positions are scaled by `scale` about the origin first (the
+ * stretch as it will be at that zoom); `view`, when given, keeps only points 4 px inside it. Points are 1 px apart.
+ */
+function longestClearStretch(graph: GraphLinks, nodes: ProbeNode[], scale: number, view?: { width: number; height: number }) {
+  const at = new Map(nodes.map((node) => [node.id, { ...node, x: node.x * scale, y: node.y * scale }]));
+  type Segment = { from: ProbeNode; to: ProbeNode };
+  const segments: Segment[] = [];
+  const ghosts: Segment[] = [];
+  for (const link of graph.links) {
+    const from = at.get(link.source);
+    const to = at.get(link.target);
+    if (from && to) segments.push({ from, to });
+  }
+  for (const pair of graph.unresolved) {
+    const from = at.get(pair.source);
+    const to = at.get(`ghost:${pair.targetTitle.trim().toLowerCase()}`);
+    if (!from || !to) continue;
+    const segment = { from, to };
+    segments.push(segment);
+    ghosts.push(segment);
+  }
+  // A coarse grid of the segments, so each point is checked against the few lines near it.
+  const CELL = 20;
+  const grid = new Map<string, Segment[]>();
+  for (const segment of segments) {
+    const steps = Math.ceil(Math.hypot(segment.to.x - segment.from.x, segment.to.y - segment.from.y) / (CELL / 2)) + 1;
+    const cells = new Set<string>();
+    for (let k = 0; k <= steps; k += 1) {
+      const cx = Math.floor((segment.from.x + ((segment.to.x - segment.from.x) * k) / steps) / CELL);
+      const cy = Math.floor((segment.from.y + ((segment.to.y - segment.from.y) * k) / steps) / CELL);
+      for (let i = -1; i <= 1; i += 1) for (let j = -1; j <= 1; j += 1) cells.add(`${cx + i},${cy + j}`);
+    }
+    for (const cell of cells) {
+      const list = grid.get(cell);
+      if (list) list.push(segment);
+      else grid.set(cell, [segment]);
+    }
+  }
+  const distance = (x: number, y: number, { from, to }: Segment) => {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const length2 = dx * dx + dy * dy;
+    const t = length2 === 0 ? 0 : Math.max(0, Math.min(1, ((x - from.x) * dx + (y - from.y) * dy) / length2));
+    return Math.hypot(from.x + t * dx - x, from.y + t * dy - y);
+  };
+  const dots = [...at.values()];
+  let best: { link: Segment; points: Point[] } = { link: ghosts[0]!, points: [] };
+  for (const link of ghosts) {
+    const steps = Math.ceil(Math.hypot(link.to.x - link.from.x, link.to.y - link.from.y));
+    let run: Point[] = [];
+    for (let k = 0; k <= steps + 1; k += 1) {
+      const x = link.from.x + ((link.to.x - link.from.x) * k) / steps;
+      const y = link.from.y + ((link.to.y - link.from.y) * k) / steps;
+      const clear =
+        k <= steps &&
+        (!view || (x >= 4 && y >= 4 && x <= view.width - 4 && y <= view.height - 4)) &&
+        !(grid.get(`${Math.floor(x / CELL)},${Math.floor(y / CELL)}`) ?? []).some((other) => other !== link && distance(x, y, other) < CLEAR_PX) &&
+        !dots.some((d) => Math.abs(d.x - x) < d.r * scale + 4 && Math.abs(d.y - y) < d.r * scale + 4 && Math.hypot(d.x - x, d.y - y) < d.r * scale + 4);
+      if (clear) {
+        run.push([x, y]);
+        continue;
+      }
+      if (run.length > best.points.length) best = { link, points: run };
+      run = [];
+    }
+  }
+  return { from: best.link.from.id, to: best.link.to.id, points: best.points, ghostLinks: ghosts.length };
+}
+
 test('guard: ghost links stay dashed when a big graph is zoomed in 8×', async ({ page, request }) => {
   test.setTimeout(420_000);
   await writeVault(request);
@@ -68,9 +152,19 @@ test('guard: ghost links stay dashed when a big graph is zoomed in 8×', async (
   await expect(canvas).not.toHaveAttribute('data-graph-arranging', 'true');
   await page.waitForTimeout(2_000);
   const box = (await canvas.boundingBox())!;
+  const graph = (await (await request.get(`${API_URL}/api/graph`)).json()) as GraphLinks;
 
-  // 8× about the centre (d3-zoom: ×2 per 500 of wheel delta), then rest with the pointer off every node.
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  // #tjyfch6t: where to zoom. Links to one missing page run in bundles a fraction of a px apart, and another
+  // link's line in a dashed one's gaps makes it read as nearly solid (20 ink edges over 918 samples about the
+  // centre with the Rust layout), so the guard zooms about the middle of the longest stretch of ghost link
+  // that will be clear of every other link at 8×. Which stretch that is depends on the layout; this keeps the
+  // threshold about the dashes, not about where the layout happens to put the links.
+  const planned = longestClearStretch(graph, await probeNodes(page), 8);
+  expect(planned.points.length, `a stretch of ghost link clear of every other link by ${CLEAR_PX} px at 8× (of ${planned.ghostLinks})`).toBeGreaterThanOrEqual(MIN_STRETCH);
+  const [mx, my] = planned.points[Math.floor(planned.points.length / 2)]!;
+
+  // 8× about that point (d3-zoom: ×2 per 500 of wheel delta), then rest with the pointer off every node.
+  await page.mouse.move(box.x + mx / 8, box.y + my / 8);
   for (let i = 0; i < 3; i += 1) {
     await page.mouse.wheel(0, -500);
     await page.waitForTimeout(400);
@@ -78,54 +172,37 @@ test('guard: ghost links stay dashed when a big graph is zoomed in 8×', async (
   await page.mouse.move(box.x + 2, box.y + 2);
   await page.waitForTimeout(3_000);
 
-  // A ghost link crossing the view: from the graph's unresolved list and the probe's screen positions.
-  const graph = (await (await request.get(`${API_URL}/api/graph`)).json()) as { unresolved: Array<{ source: string; targetTitle: string }> };
-  const nodes = await probeNodes(page);
-  const at = new Map(nodes.map((node) => [node.id, node]));
-  const inView = (x: number, y: number) => x >= 0 && y >= 0 && x < box.width && y < box.height;
-  let pick: { from: ProbeNode; to: ProbeNode } | null = null;
-  for (const pair of graph.unresolved) {
-    const from = at.get(pair.source);
-    const to = at.get(`ghost:${pair.targetTitle.trim().toLowerCase()}`);
-    if (!from || !to) continue;
-    // Its middle on screen, long across the view.
-    const mx = (from.x + to.x) / 2;
-    const my = (from.y + to.y) / 2;
-    if (!inView(mx, my) || Math.hypot(to.x - from.x, to.y - from.y) < 600) continue;
-    pick = { from, to };
-    break;
-  }
-  expect(pick, 'a ghost link crossing the zoomed view').not.toBeNull();
+  // The clear stretch as drawn now (the probe's screen positions), inside the view and away from any dot.
+  const stretch = longestClearStretch(graph, await probeNodes(page), 1, box);
+  expect(stretch.points.length, `a stretch of ghost link in the zoomed view clear of every other link by ${CLEAR_PX} px`).toBeGreaterThanOrEqual(MIN_STRETCH);
 
-  // Sample the canvas's own pixels (alpha: the canvas is transparent where nothing is drawn) along the visible part of
-  // that link, away from any dot, and count where ink starts or stops.
-  const { transitions, samples } = await page.evaluate(({ from, to, dots, width, height }) => {
+  // Sample the canvas's own pixels (alpha: the canvas is transparent where nothing is drawn) along that stretch,
+  // and count where ink starts or stops. A point is inked when any pixel within 1 px across the line is: the line
+  // is about 1 px wide and antialiased, so one rounded pixel steps on and off a slanted solid line; the dashes'
+  // gaps run along it, and no other link is within CLEAR_PX.
+  const transitions = await page.evaluate(({ points, width }) => {
     const el = document.querySelector('[data-testid="graph-canvas"] canvas') as HTMLCanvasElement;
     const ratio = el.width / width;
-    const ctx = el.getContext('2d')!;
-    const image = ctx.getImageData(0, 0, el.width, el.height).data;
-    let count = 0;
+    const image = el.getContext('2d')!.getImageData(0, 0, el.width, el.height).data;
+    const [x0, y0] = points[0]!;
+    const [x1, y1] = points[points.length - 1]!;
+    const length = Math.hypot(x1 - x0, y1 - y0) || 1;
+    const [nx, ny] = [-(y1 - y0) / length, (x1 - x0) / length];
+    const alpha = (x: number, y: number) => image[(Math.round(y * ratio) * el.width + Math.round(x * ratio)) * 4 + 3]!;
     let edges = 0;
     let previous: boolean | null = null;
-    for (let s = 0; s <= 2000; s += 1) {
-      const x = from.x + ((to.x - from.x) * s) / 2000;
-      const y = from.y + ((to.y - from.y) * s) / 2000;
-      if (x < 4 || y < 4 || x > width - 4 || y > height - 4) continue;
-      if (dots.some((d) => Math.hypot(d.x - x, d.y - y) < d.r + 4)) {
-        previous = null;
-        continue;
-      }
-      const alpha = image[(Math.round(y * ratio) * el.width + Math.round(x * ratio)) * 4 + 3]!;
-      const inked = alpha > 8;
+    for (const [x, y] of points) {
+      const inked = [-1, -0.5, 0, 0.5, 1].some((d) => alpha(x + nx * d, y + ny * d) > 8);
       if (previous !== null && inked !== previous) edges += 1;
       previous = inked;
-      count += 1;
     }
-    return { transitions: edges, samples: count };
-  }, { from: pick!.from, to: pick!.to, dots: nodes.filter((node) => inView(node.x, node.y)), width: box.width, height: box.height });
+    return edges;
+  }, { points: stretch.points, width: box.width });
 
-  test.info().annotations.push({ type: 'dashes', description: `${transitions} ink edges over ${samples} samples along ${pick!.from.id} → ${pick!.to.id}` });
-  expect(samples).toBeGreaterThan(100);
-  // Dashed: the ink comes and goes every few pixels (a 7-unit period at this zoom). Solid: next to no edges.
+  test.info().annotations.push({
+    type: 'dashes',
+    description: `${transitions} ink edges over ${stretch.points.length} px clear along ${stretch.from} → ${stretch.to} (planned ${planned.from} → ${planned.to}, ${planned.points.length} px)`,
+  });
+  // Dashed: the ink comes and goes every few px (a 7 px period). Solid: next to no edges.
   expect(transitions).toBeGreaterThan(20);
 });

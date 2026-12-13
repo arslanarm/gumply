@@ -486,6 +486,8 @@ export function GraphCanvas({
   const [layoutFrame, setLayoutFrame] = useState(0);
   /** A big graph being laid out without streaming: its progress (0–1), else null. */
   const [arranging, setArranging] = useState<number | null>(null);
+  /** #tjyfch6t: the big graph's layout couldn't run (its log code), else null. */
+  const [layoutFailed, setLayoutFailed] = useState<string | null>(null);
 
   // N6 B (#9x4duwmg): above STREAM_MAX_NODES a full repaint with every link costs
   // ~3.4 s per zoom step at 4× (headless; 5.9 s at DPR 2), all of it the links'
@@ -1777,6 +1779,7 @@ export function GraphCanvas({
     // changed) hasn't settled either; the worker's `done` marks ready again.
     setReady(false);
     setEngineStopped(false);
+    setLayoutFailed(null);
     const drawn = nodes as PositionedNode[];
     const { width, height } = sizeRef.current;
     const input = layoutInputFor(drawn, links, { centerId, width, height, reducedMotion, forces, weightless });
@@ -1825,6 +1828,13 @@ export function GraphCanvas({
       cancel = startLayout(input, (update) => {
         if (update.type === "progress") {
           setArranging(update.progress);
+          return;
+        }
+        // #tjyfch6t: no layout (the module or the worker failed to load): the pages stay
+        // at their start positions, usable, and the graph says why, with the log code.
+        if (update.type === "failed") {
+          setLayoutFailed(update.code);
+          settled();
           return;
         }
         place(update.x, update.y);
@@ -2349,6 +2359,11 @@ export function GraphCanvas({
           />
         ) : null}
         {arranging !== null ? <div className="graph-arranging-veil" aria-hidden="true" /> : null}
+        {layoutFailed ? (
+          <div className="graph-arranging graph-layout-failed" role="alert" data-testid="graph-layout-failed" data-code={layoutFailed}>
+            {t("graph.layoutFailed", { code: layoutFailed })}
+          </div>
+        ) : null}
         {arranging !== null ? (
           <div className="graph-arranging" role="status" data-testid="graph-arranging">
             {arranging > 0 ? t("graph.arrangingProgress", { percent: Math.round(arranging * 100) }) : t("graph.arranging")}

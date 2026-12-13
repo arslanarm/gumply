@@ -1,6 +1,6 @@
 [package]
-name = "gumply-wasm-smoke"
-description = "Phase 0 of the Rust plan: one tiny function that proves the Rust → WASM → TypeScript path in every build."
+name = "gumply-graph-layout-wasm"
+description = "The graph layout (gumply-graph-layout) as a WASM module for the web app's layout worker."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,7 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+gumply-graph-layout = { path = "../gumply-graph-layout" }
 wasm-bindgen.workspace = true
 
 [lints]

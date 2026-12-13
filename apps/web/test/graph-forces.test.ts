@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_GRAPH_FORCES, type GraphForces } from "@gumply/core";
 import { boundaryForce, forcesToken, forceStrengths, layoutInputFor } from "../src/graph/layout-forces";
-import { createLayout } from "../src/graph/layout-sim";
+import { LAYOUTS, type CreateLayout } from "./layout-impls";
 
 /**
  * #nadk3urm: the graph panel's Forces (multipliers on Gumply's own forces, 1 =
@@ -21,7 +21,7 @@ function twoGroups() {
 }
 
 /** The distance between the two groups' centroids once the layout has settled. */
-function groupGap(change: Partial<GraphForces> = {}): number {
+function groupGap(createLayout: CreateLayout, change: Partial<GraphForces> = {}): number {
   const { nodes, links } = twoGroups();
   // Whole forces, as the app always passes them (normalised settings): a partial set would leave NaN strengths.
   const forces: GraphForces = { ...DEFAULT_GRAPH_FORCES, ...change };
@@ -44,10 +44,12 @@ function groupGap(change: Partial<GraphForces> = {}): number {
 
 describe("graph Forces (#nadk3urm)", () => {
   it("Center at 0 lets two unlinked groups drift apart; the default pull keeps them close", () => {
-    const pulled = groupGap();
-    const free = groupGap({ center: 0 });
-    // Measured (2026-11-26): 142 → 533 px for these groups of 20 (×3.75); ×2.9–3.75 for groups of 10–200.
-    expect(free).toBeGreaterThan(pulled * 2.5);
+    for (const [, createLayout] of LAYOUTS) {
+      const pulled = groupGap(createLayout);
+      const free = groupGap(createLayout, { center: 0 });
+      // Measured (2026-11-26): 142 → 533 px for these groups of 20 (×3.75); ×2.9–3.75 for groups of 10–200.
+      expect(free).toBeGreaterThan(pulled * 2.5);
+    }
   });
 
   it("at the defaults every force is exactly the one used before the Forces existed, at every size", () => {

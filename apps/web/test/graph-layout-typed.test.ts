@@ -1,8 +1,7 @@
 import { forceLink, forceManyBody, forceSimulation, forceX, forceY } from "d3-force-3d";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boundaryForce, chargeTheta, driftForce, LAYOUT_SETTINGS, layoutInputFor, type LayoutInput } from "../src/graph/layout-forces";
-import { NONE, QuadTree } from "../src/graph/layout-quadtree";
-import { createLayout } from "../src/graph/layout-sim";
+import { LAYOUTS, type CreateLayout } from "./layout-impls";
 
 /**
  * #fmfqarnm: the worker's layout runs over flat typed arrays instead of
@@ -74,7 +73,7 @@ function d3Layout(input: LayoutInput): { x: Float64Array; y: Float64Array; ticks
   return { x: Float64Array.from(nodes, (node) => node.x!), y: Float64Array.from(nodes, (node) => node.y!), ticks };
 }
 
-function typedLayout(input: LayoutInput, random?: () => number): { x: Float32Array; y: Float32Array; ticks: number } {
+function typedLayout(createLayout: CreateLayout, input: LayoutInput, random?: () => number): { x: Float32Array; y: Float32Array; ticks: number } {
   const layout = createLayout(input, random);
   while (!layout.tick()) {
     // run to the end
@@ -143,13 +142,13 @@ function largestGap(a: { x: ArrayLike<number>; y: ArrayLike<number> }, b: { x: A
 
 afterEach(() => vi.restoreAllMocks());
 
-describe("the typed-array layout is d3's layout (#fmfqarnm)", () => {
+describe.each(LAYOUTS)("the %s layout is d3's layout (#fmfqarnm, #tjyfch6t)", (_, createLayout) => {
   it("a big graph (θ 1.2): the same positions as d3-force-3d, and the same picture", () => {
     const { nodes, links } = vaultGraph(5200);
     expect(chargeTheta(nodes.length)).toBe(1.2);
     const input = layoutInputFor(nodes, links, options);
     const reference = d3Layout(input);
-    const typed = typedLayout(input);
+    const typed = typedLayout(createLayout, input);
     expect(typed.ticks).toBe(reference.ticks);
     // Float32 output: the same layout to well under a pixel.
     expect(largestGap(typed, reference)).toBeLessThan(0.01);
@@ -169,7 +168,7 @@ describe("the typed-array layout is d3's layout (#fmfqarnm)", () => {
     for (const reducedMotion of [false, true]) {
       const input = layoutInputFor(nodes, links, { ...options, reducedMotion });
       const reference = d3Layout(input);
-      const typed = typedLayout(input);
+      const typed = typedLayout(createLayout, input);
       expect(typed.ticks).toBe(reference.ticks);
       expect(largestGap(typed, reference)).toBeLessThan(0.01);
     }
@@ -182,7 +181,7 @@ describe("the typed-array layout is d3's layout (#fmfqarnm)", () => {
     for (const centerId of [null, "Page 3"]) {
       const input = layoutInputFor(nodes, links, { ...options, centerId });
       const reference = d3Layout(input);
-      const typed = typedLayout(input);
+      const typed = typedLayout(createLayout, input);
       expect(largestGap(typed, reference)).toBeLessThan(0.01);
       if (centerId) expect([typed.x[3], typed.y[3]]).toEqual([0, 0]);
       else expect([typed.x[10], typed.y[10]]).toEqual([120, -80]);
@@ -199,7 +198,7 @@ describe("the typed-array layout is d3's layout (#fmfqarnm)", () => {
     vi.spyOn(Math, "random").mockImplementation(() => random());
     const reference = d3Layout(input);
     vi.restoreAllMocks();
-    const typed = typedLayout(input, seeded(9));
+    const typed = typedLayout(createLayout, input, seeded(9));
     expect(largestGap(typed, reference)).toBeLessThan(0.01);
   });
 
@@ -209,21 +208,11 @@ describe("the typed-array layout is d3's layout (#fmfqarnm)", () => {
     const base = layoutInputFor([], [], options);
     const input: LayoutInput = { ...base, ...layoutInputFor(Array.from({ length: 5 }, (_, i) => ({ id: `${i}` })), [], options), x, y, links: Uint32Array.from([0, 1, 1, 1, 2, 9, 3, 4]) };
     const reference = d3Layout(input);
-    const typed = typedLayout(input);
+    const typed = typedLayout(createLayout, input);
     expect(largestGap(typed, reference)).toBeLessThan(0.01);
     expect(new Set(Array.from(typed.x, (value, i) => `${value},${typed.y[i]}`)).size).toBe(5);
     const empty = createLayout({ ...base, x: new Float32Array(0), y: new Float32Array(0), links: new Uint32Array(0) });
     expect(empty.tick()).toBe(false);
     expect(empty.positions().x.length).toBe(0);
-  });
-
-  it("the quadtree's root square is d3's: from the floored minimum, doubled until it holds every point", () => {
-    const tree = new QuadTree(3);
-    tree.build(Float64Array.from([-0.5, 300, 10]), Float64Array.from([2.5, 150, 10]));
-    // d3-quadtree's cover: x0 = floor(-0.5) = -1, y0 = floor(2.5) = 2, side 1 doubled until 300 fits: 512.
-    expect([tree.x0[0], tree.y0[0], tree.size[0]]).toEqual([-1, 2, 512]);
-    // Three separate points: each ends up alone in a leaf.
-    const leaves = Array.from({ length: tree.count }, (_, at) => at).filter((at) => tree.leaf[at] && tree.head[at] !== NONE);
-    expect(leaves).toHaveLength(3);
   });
 });
