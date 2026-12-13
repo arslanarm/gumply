@@ -663,4 +663,49 @@ describe("Autosave reads the text when it saves, not on every key (#acx8dmzx)", 
     await autosave.flush();
     expect(gone.reads.count).toBe(0);
   });
+
+  // Batch 155 (rename-while-typing e2e): a write is out (held for a rename); typing meanwhile only
+  // leaves a reader. When the write lands, what was typed is taken at once, as a scheduled text was
+  // (never left for a later quiet), and a text that turns out to be the one just written ends "saved".
+  it("typing during a write is taken when the write lands; the same text as written ends saved (#eibntgju)", async () => {
+    vi.useFakeTimers();
+    let land: (written: string | undefined) => void = () => undefined;
+    const save = vi.fn(() => new Promise<string | undefined>((resolve) => { land = resolve; }));
+    const states: SaveState[] = [];
+    const autosave = new Autosave({ save, delay: 100, onState: (state) => states.push(state) });
+    autosave.reset("base");
+    autosave.schedule("typed");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(save).toHaveBeenCalledTimes(1);
+    // While it is out, the editor takes the server's rewrite in place: the text is now the merged one.
+    autosave.scheduleRead(() => "merged");
+    // The server answers with that merged text as written (a rename's link change kept in it).
+    land("merged");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(autosave.isDirty()).toBe(false);
+    expect(autosave.state).toBe("saved");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(autosave.state).toBe("saved");
+  });
+
+  it("typing during a write that differs is written right after it, not after another quiet (#eibntgju)", async () => {
+    vi.useFakeTimers();
+    const lands: Array<() => void> = [];
+    const save = vi.fn(() => new Promise<undefined>((resolve) => { lands.push(() => resolve(undefined)); }));
+    const autosave = new Autosave({ save, delay: 10_000 });
+    autosave.reset("base");
+    autosave.schedule("one");
+    void autosave.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save).toHaveBeenLastCalledWith("one");
+    autosave.scheduleRead(() => "one two");
+    lands.shift()!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith("one two");
+    lands.shift()!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(autosave.state).toBe("saved");
+  });
 });
