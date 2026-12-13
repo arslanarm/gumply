@@ -7,7 +7,7 @@
  */
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { Page } from "@gumply/core";
 import type { Editor as TipTapEditor } from "@tiptap/core";
 import { setupDom } from "./support/editor.js";
@@ -34,7 +34,18 @@ vi.mock("../src/components/PageInk.js", () => ({ PageInk: () => null }));
 
 let root: ReturnType<typeof createRoot> | null;
 let typing: TipTapEditor;
-let removeGuards: () => void;
+let removeGuards: (() => void) | null = null;
+let Editor: typeof import("../src/components/Editor.js").Editor;
+let installUnloadGuards: typeof import("../src/lib/pending-saves.js").installUnloadGuards;
+
+// #dzvty329: loading the editor's modules takes seconds while another full run shares the machine
+// (past the 10 s hook default); load them once, with room to spare.
+const SETUP_TIMEOUT = 60_000;
+beforeAll(async () => {
+  setupDom();
+  ({ Editor } = await import("../src/components/Editor.js"));
+  ({ installUnloadGuards } = await import("../src/lib/pending-saves.js"));
+}, SETUP_TIMEOUT);
 let controls: { isDirty(): boolean } | undefined;
 
 const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
@@ -61,8 +72,6 @@ beforeEach(async () => {
 
   controls = undefined;
   Object.assign(disk, { version: "2026-01-01T00:01", content: "Base", writes: [], exitWrites: [] });
-  const { Editor } = await import("../src/components/Editor.js");
-  const { installUnloadGuards } = await import("../src/lib/pending-saves.js");
   removeGuards = installUnloadGuards();
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -76,14 +85,15 @@ beforeEach(async () => {
   typing = (container.querySelector(".ProseMirror") as unknown as { editor: TipTapEditor }).editor;
   // The open itself writes nothing.
   expect(disk.writes).toEqual([]);
-});
+}, SETUP_TIMEOUT);
 
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());
   root = null;
-  removeGuards();
+  removeGuards?.();
+  removeGuards = null;
   vi.useRealTimers();
-});
+}, SETUP_TIMEOUT);
 
 it("Cmd+S writes the key typed just before it", async () => {
   await typeKey("!");
