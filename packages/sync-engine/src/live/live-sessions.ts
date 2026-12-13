@@ -696,7 +696,9 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     recvChain = recvChain
       .then(async () => {
         const { header, body, deviceName } = await decrypt(frame, kind);
-        if (header.sender.device !== identity.device) heard.set(header.sender.device, clock.now());
+        // #82nmu3ma: a frame late from a device that left doesn't make it present again; only its
+        // `peer joined` brings it back.
+        if (header.sender.device !== identity.device && !awayPeers.has(header.sender.device)) heard.set(header.sender.device, clock.now());
         if (kind === LIVE_KIND_AWARENESS) {
           deps.onAwareness?.({ device: header.sender.device, deviceName, update: body });
           return;

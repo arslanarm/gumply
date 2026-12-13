@@ -13,7 +13,7 @@ import { createLiveExtension, LIVE_WAIT_MS, liveUndo, type LiveBridge, type Live
 import { TextSelection } from "@tiptap/pm/state";
 import { deviceColor } from "../src/editor/live/live-presence-core.js";
 import { RESCUE_MAX_WAIT_MS } from "../src/editor/live/live-rescue.js";
-import { Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
+import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 const unb64 = (value: string) => new Uint8Array(Buffer.from(value, "base64"));
@@ -527,6 +527,89 @@ describe("L-U1 presence and carets", () => {
     } finally {
       window.removeEventListener("gumply:live-peers", onPresence);
       editor.destroy();
+    }
+  });
+
+  it("#82nmu3ma: a device joining a page others are in sees them at once, not at the next 15 s renewal", async () => {
+    // Real timers, against a 15 s renewal: under fake ones, carets of later tests in this file break.
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    // Three devices' editors (each on its own path: one path twice in this process would be a split
+    // view) over a relay that, like the server, names the sender of an awareness and tells the room
+    // when a device joins. A joiner gets no `peer joined` for who is already there.
+    const listeners = new Map<string, (event: LiveEvent) => void>();
+    const sent = new Map<string, Uint8Array[]>();
+    const names: Record<string, string> = { dA: "Laptop A", dB: "Desktop B", dC: "Tablet C" };
+    const count = (device: string) => sent.get(device)?.length ?? 0;
+    const bridgeFor = (device: string): LiveBridge => ({
+      open: async () => ({ sessionId: device, role: "seed" }),
+      update: () => undefined,
+      awareness: (_path, awareness) => {
+        sent.set(device, [...(sent.get(device) ?? []), unb64(awareness)]);
+        for (const [other, listener] of listeners) if (other !== device) listener({ event: "awareness", awareness, device, deviceName: names[device]! });
+      },
+      close: () => { listeners.delete(device); },
+      subscribe: (_id, _path, next) => { listeners.set(device, next); return () => listeners.delete(device); },
+    });
+    const open = (device: string) => makeEditor("one", [createLiveExtension({ pageId: device, path: `${device}/page.md`, kind: "page", bridge: bridgeFor(device), user: { name: names[device]! } })]);
+    const join = (device: string) => {
+      for (const [other, listener] of listeners) if (other !== device) listener({ event: "peer", peer: "joined", device });
+      listeners.get(device)!({ event: "joined" });
+    };
+    /** How many devices' states one awareness frame carries. */
+    const clientsIn = (frame: Uint8Array) => {
+      const probe = new Awareness(new Y.Doc());
+      probe.setLocalState(null);
+      applyAwarenessUpdate(probe, frame, "probe");
+      const size = probe.getStates().size;
+      probe.destroy();
+      return size;
+    };
+    const seen: Array<{ pageId?: string; names: string[] }> = [];
+    const onPresence = (event: Event) => {
+      const detail = (event as CustomEvent<{ pageId?: string; peers?: Array<{ name: string }> }>).detail;
+      seen.push({ pageId: detail?.pageId, names: (detail?.peers ?? []).map((peer) => peer.name) });
+    };
+    const shownOn = (device: string) => [...(seen.filter((entry) => entry.pageId === device).at(-1)?.names ?? [])].sort();
+    window.addEventListener("gumply:live-peers", onPresence);
+    const editors: Editor[] = [];
+    try {
+      editors.push(open("dB"));
+      await wait(10);
+      join("dB");
+      await wait(10);
+      editors.push(open("dC"));
+      await wait(10);
+      join("dC");
+      await wait(10);
+      // B and C are in the room, and B knows C's state. A opens the page only now: what they said
+      // on their joins went by before A was there.
+      editors.push(open("dA"));
+      await wait(10);
+      // Another device's arrival before A's own room answered: A says nothing yet.
+      listeners.get("dA")!({ event: "peer", peer: "joined", device: "dD" });
+      await wait(10);
+      expect(count("dA")).toBe(0);
+      listeners.get("dA")!({ event: "peer", peer: "left", device: "dD" });
+      expect(shownOn("dA")).toEqual([]);
+      const fromB = count("dB");
+      const fromC = count("dC");
+      join("dA");
+      await wait(500);
+      expect(shownOn("dA")).toEqual(["Desktop B", "Tablet C"]);
+      // Each answered A's arrival once, with its own state only (B doesn't speak for C).
+      expect(count("dB") - fromB).toBe(1);
+      expect(count("dC") - fromC).toBe(1);
+      expect(clientsIn(sent.get("dB")!.at(-1)!)).toBe(1);
+      expect(clientsIn(sent.get("dC")!.at(-1)!)).toBe(1);
+      // A's own join said its state once; nobody's answer is answered back.
+      const after = ["dA", "dB", "dC"].map(count);
+      // A leave isn't answered either.
+      listeners.get("dB")!({ event: "peer", peer: "left", device: "dC" });
+      await wait(500);
+      expect(["dA", "dB", "dC"].map(count)).toEqual(after);
+    } finally {
+      window.removeEventListener("gumply:live-peers", onPresence);
+      for (const editor of editors) editor.destroy();
     }
   });
 

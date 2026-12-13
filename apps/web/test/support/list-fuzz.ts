@@ -5,8 +5,9 @@
  * (a duplicate is allowed: when it can't tell, a device brings an item back rather than lose it),
  * and every typed word must survive.
  *
- * Fixed seeds (600 per clientID order), so a failure is repeatable: FUZZ_SEED=<n> runs one,
- * FUZZ_FROM / FUZZ_N a range. Each delivery order of the devices' edits is drawn from the seed too.
+ * Fixed seeds (by default 600 per clientID order, 150 in the rejoin and wait modes), so a failure
+ * is repeatable: FUZZ_SEED=<n> runs one, FUZZ_FROM / FUZZ_N / FUZZ_SEEDS a range (see `seeds`).
+ * Each delivery order of the devices' edits is drawn from the seed too.
  * Used by live-list-moves-fuzz*.test.ts, one file per kind of text so they run side by side.
  */
 import { beforeAll, describe, expect, it } from "vitest";
@@ -181,14 +182,24 @@ function counts(md: string): Map<string, number> {
   return found;
 }
 
-/** The seeds a normal run checks (seed 197 of the review's first fuzz found R3, a lost nested item). */
-const SEEDS = Array.from({ length: 600 }, (_, i) => i + 1);
+/**
+ * How many seeds a normal run checks per clientID order (seed 197 of the review's first fuzz found
+ * R3, a lost nested item). The rejoin and wait modes cost several times a live seed: fewer of them
+ * by default keeps the unit suite quick; reviewers run fresh ranges with the variables below.
+ */
+const DEFAULT_SEEDS = { live: 600, rejoin: 150, wait: 150 } as const;
 
-function seeds(): number[] {
-  if (process.env.FUZZ_SEED) return [Number(process.env.FUZZ_SEED)];
-  if (!process.env.FUZZ_N) return SEEDS;
-  const from = Number(process.env.FUZZ_FROM ?? 1);
-  return Array.from({ length: Number(process.env.FUZZ_N) - from + 1 }, (_, i) => from + i);
+/**
+ * FUZZ_SEED=<n> runs one seed; FUZZ_FROM=<first> FUZZ_N=<last> a range; FUZZ_SEEDS=<count> that
+ * many from FUZZ_FROM (1 if unset). FUZZ_FROM alone runs the mode's default count from there.
+ */
+function seeds(mode: keyof typeof DEFAULT_SEEDS): number[] {
+  const env = process.env;
+  if (env.FUZZ_SEED) return [Number(env.FUZZ_SEED)];
+  const from = Number(env.FUZZ_FROM ?? 1);
+  const count = env.FUZZ_N ? Number(env.FUZZ_N) - from + 1 : env.FUZZ_SEEDS ? Number(env.FUZZ_SEEDS) : DEFAULT_SEEDS[mode];
+  if (!Number.isInteger(from) || !Number.isInteger(count) || count < 1) throw new Error("list fuzz: FUZZ_FROM/FUZZ_N/FUZZ_SEEDS must give at least one whole seed");
+  return Array.from({ length: count }, (_, i) => from + i);
 }
 
 /**
@@ -230,7 +241,7 @@ export function defineListFuzz(
 
     it("Tab, Shift+Tab and typing on both devices", async () => {
       const failures: string[] = [];
-      for (const seed of fixed ?? seeds()) {
+      for (const seed of fixed ?? seeds(mode)) {
         // Let the test runner's worker answer now and then (a minute of work in one go times it out).
         if (seed % 20 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
         const r = rng(seed * (which === "A lower" ? 7 : 13) + (mode === "rejoin" ? 5 : mode === "wait" ? 11 : 0));
