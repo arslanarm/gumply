@@ -5,6 +5,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 ## Unreleased
 
 **Improved**
+- **Very long pages open and can be edited.** A 1 MB page (about 25,000 paragraphs) used to run out of memory in the browser and took about 40 s to open in the desktop app. In the browser it now opens in about 8.5 s, using about 120 MB, and each key takes about 0.2 s to show (it was close to a second once the page could open). Typing on any page also does less work: the page is written out for saving when it saves, not on every key.
 - **Big graphs are arranged faster.** The layout of graphs with more than 1,500 pages now runs as compiled code (Rust, as WebAssembly) instead of JavaScript: on a 10,000-page vault the layout itself takes about 2.4 s instead of 3.9 s in Chrome and 5.3 s in Firefox, with the same picture, and the whole wait for the global graph to settle is about a quarter shorter. A big graph is now also arranged the same way in every browser and in the desktop app; before, Chrome and Firefox each laid it out a little differently. If the layout can't load, the graph says so (with the code `graph_layout_wasm_failed` or `graph_layout_worker_failed`) and shows the pages where they started, instead of arranging forever.
 
 **Fixed**
