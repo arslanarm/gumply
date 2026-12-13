@@ -41,6 +41,10 @@ function bigPage(): string {
   return lines.join("\n");
 }
 
+// #dzvty329: these check what happens, not how fast; opening a 1 MB page takes ~2-3 s quiet and
+// longer while another full run shares the machine, past the 5 s default.
+const BIG_PAGE_TIMEOUT = 60_000;
+
 describe("opening a big page (#acx8dmzx)", () => {
   it("after the view exists (the fallback): every block's source in one step, the selection kept, the same bytes", () => {
     const page = bigPage();
@@ -77,7 +81,7 @@ describe("opening a big page (#acx8dmzx)", () => {
     // The same bytes (the harness's serializer leaves the file's final newline to the save).
     expect(readMarkdown(editor)).toBe(page.replace(/\n$/, ""));
     editor.destroy();
-  });
+  }, BIG_PAGE_TIMEOUT);
 
   it("before the view draws: the page opens stamped, with no dispatch, no update and the same bytes", () => {
     const page = bigPage();
@@ -106,7 +110,7 @@ describe("opening a big page (#acx8dmzx)", () => {
     expect(editor.can().undo()).toBe(false);
     expect(readMarkdown(editor)).toBe(page.replace(/\n$/, ""));
     editor.destroy();
-  });
+  }, BIG_PAGE_TIMEOUT);
 
   it("hashes a block once, however often the page is saved", () => {
     const page = bigPage();
@@ -128,7 +132,7 @@ describe("opening a big page (#acx8dmzx)", () => {
     const node = editor.state.doc.child(3);
     expect(nodeFingerprint(node)).toBe(nodeFingerprint(node));
     editor.destroy();
-  });
+  }, BIG_PAGE_TIMEOUT);
 });
 
 describe("AttrsStep (#acx8dmzx)", () => {
