@@ -15,6 +15,7 @@
 import { Extension, type Editor } from "@tiptap/core";
 import * as Y from "yjs";
 import { parseFrontmatter } from "@gumply/core";
+import { liveStoredMarks, liveStoredMarksKey } from "./live-stored-marks.js";
 import { defaultCursorBuilder, prosemirrorToYDoc, yDocToProsemirrorJSON, yCursorPlugin, ySyncPlugin, yUndoPlugin, ySyncPluginKey, yCursorPluginKey, yUndoPluginKey } from "y-prosemirror";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import { DOMParser as PMDOMParser, type Node as PMNode } from "@tiptap/pm/model";
@@ -399,7 +400,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       /** Reconfigure once with all three: adding them one by one makes
        * ProseMirror destroy the freshly created undo manager's view. */
       const setLivePlugins = (plugins: import("@tiptap/pm/state").Plugin[]) => {
-        editor.unregisterPlugin([ySyncPluginKey, yCursorPluginKey, yUndoPluginKey]);
+        editor.unregisterPlugin([ySyncPluginKey, yCursorPluginKey, yUndoPluginKey, liveStoredMarksKey]);
         if (plugins.length === 0) return;
         editor.view.updateState(editor.state.reconfigure({ plugins: [...editor.state.plugins, ...plugins] }));
       };
@@ -449,6 +450,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           ySyncPlugin(doc.getXmlFragment("prosemirror")),
           yCursorPlugin(awareness, { cursorBuilder }),
           yUndoPlugin({ undoManager }),
+          liveStoredMarks(),
         ]);
         if (!options.user) {
           void syncCommand<{ deviceName?: unknown }>("sync.state").then((current) => {
@@ -459,6 +461,17 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         state();
       };
 
+      /**
+       * #9rmus68w: a remote change redraws the page with the selection ProseMirror holds. A caret the
+       * browser has just moved (End, an arrow, a click) is read only on its next selectionchange: a
+       * remote update in between would put the old selection back, and the next key would type over
+       * it (a word, or a whole line, after a double or triple click). Read the DOM first; not while an
+       * input method composes, where ProseMirror reads it when the composition ends.
+       */
+      const readDomFirst = () => {
+        if (editor.view.composing) return;
+        (editor.view as unknown as { domObserver?: { forceFlush?: (always?: boolean) => void } }).domObserver?.forceFlush?.(true);
+      };
       const onEvent = (event: LiveEvent) => {
         if (disposed || sessionEnded) return;
         if (event.event === "reset" && event.update) {
@@ -509,6 +522,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         }
         if (event.event === "update" && event.update) {
           const bytes = base64Bytes(event.update);
+          if (doc) readDomFirst();
           if (doc && rescuer) rescuer.apply(bytes);
           else if (doc) Y.applyUpdate(doc, bytes, REMOTE);
           else {
