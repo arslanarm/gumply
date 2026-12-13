@@ -9,6 +9,8 @@
  * `base` is what the next outside write is compared with: the last bytes of the file the session
  * has accounted for (Gumply's own write, or an outside write already mapped or copied).
  */
+import { errorCode } from "../log-place.js";
+
 export interface LiveFileRead {
   bytes: Uint8Array;
   hash: string;
@@ -104,7 +106,7 @@ export function createLiveOutside(deps: LiveOutsideDeps): LiveOutside {
         while (state.again && pages.get(path) === state) {
           state.again = false;
           await handle(path, state).catch((error) =>
-            deps.log?.(`live_outside_failed:${String((error as Error)?.message ?? error)}`),
+            deps.log?.(`live_outside_failed:${errorCode(error)}`),
           );
         }
         state.running = false;

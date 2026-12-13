@@ -12,6 +12,7 @@ import type { DeviceSocket } from "./device-socket.js";
 import type { LiveOutbox } from "./live-outbox.js";
 import { base64ToBytes, bytesToBase64 } from "../encoding.js";
 import { parseLeftReport, type LeftRoom } from "./live-stamp.js";
+import { errorCode } from "../log-place.js";
 
 /** Every event carries `path` too: the renderer subscribes by path **before** it calls `open`. */
 export type LiveBridgeEvent = {
@@ -172,7 +173,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
     if (!deps.onLeft || !sessionId || !entry.compared()) return Promise.resolve();
     const note = async (): Promise<void> => deps.onLeft!({ path: entry.path, fileId: entry.fileId, sessionId });
     const done: Promise<void> = (saved ? saved.then(note) : note())
-      .catch((error) => deps.log?.(`live_left_failed:${String((error as Error)?.message ?? error)}`))
+      .catch((error) => deps.log?.(`live_left_failed:${errorCode(error)}`))
       .then(() => { if (leaving.get(entry.path) === done) leaving.delete(entry.path); });
     leaving.set(entry.path, done);
     return done;
@@ -185,7 +186,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
     if (peers.length === 0) return;
     void Promise.resolve()
       .then(() => deps.onSessionEnd!({ path: entry.path, fileId: entry.fileId, peers }))
-      .catch((error) => deps.log?.(`live_history_failed:${String((error as Error)?.message ?? error)}`));
+      .catch((error) => deps.log?.(`live_history_failed:${errorCode(error)}`));
   };
 
   /**
@@ -198,7 +199,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
       if (!sessions.has(entry.path)) deps.onPageClose?.(entry.path);
       void Promise.resolve()
         .then(() => deps.onReleased?.())
-        .catch((error) => deps.log?.(`live_release_round_failed:${String((error as Error)?.message ?? error)}`));
+        .catch((error) => deps.log?.(`live_release_round_failed:${errorCode(error)}`));
     };
     if (!deps.flush) {
       if (roomEnded || !deps.onLeft) return free();
