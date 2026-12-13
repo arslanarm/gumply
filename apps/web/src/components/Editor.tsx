@@ -1135,13 +1135,10 @@ export function Editor({
     },
     onUpdate: ({ editor: instance }) => {
       if (readOnly) return;
-      try {
-        autosave.schedule(readMarkdown(instance));
-      } catch (error) {
-        // #tzw8mjnd: an unreadable/unwritable text (lone surrogate) must show the normal save
-        // error, not throw into ProseMirror's dispatch and leave "Saved" while edits are unsaved.
-        autosave.fail(error);
-      }
+      // #acx8dmzx: the text is read when the save needs it, not on every key (a whole-page
+      // serialisation: ~50 ms per key on a 1 MB page). #tzw8mjnd: a read that is refused (a lone
+      // surrogate) still shows the normal save error, via `fail`, never "Saved".
+      autosave.scheduleRead(() => readMarkdown(instance));
     },
   });
 

@@ -72,6 +72,12 @@ export class Autosave {
   private retired = false;
   /** #4qkzg8zp: quiet doesn't write while held; an explicit flush (leaving, Cmd+S, quit) still does. */
   private held = false;
+  /**
+   * #acx8dmzx: the newest text, not read yet (`scheduleRead`). Reading a big page on every key
+   * (serialising the whole document) cost ~50 ms per key on a 1 MB page; it is read once, when a
+   * write or a flush needs it. While set, the page is dirty.
+   */
+  private reader: (() => string) | null = null;
 
   constructor(options: AutosaveOptions) {
     this.saveValue = options.save;
@@ -97,6 +103,7 @@ export class Autosave {
     this.exiting = null;
     this.retired = false;
     this.refused = false;
+    this.reader = null;
     this.lastSaved = value;
     this.setStatus("idle");
   }
@@ -104,16 +111,56 @@ export class Autosave {
   /** Queue `value`; writes happen after `delay` of quiet. */
   schedule(value: string): void {
     if (this.retired) return;
-    // Every caller passes a value from a successful readMarkdown: the text is no longer refused.
+    // `value` is at least as new as a text not read yet.
+    this.reader = null;
+    if (!this.accept(value)) return;
+    this.clearTimer();
+    this.queue();
+  }
+
+  /**
+   * #acx8dmzx: like `schedule`, but the text is read only when it is needed: when the quiet ends
+   * (the write), on `flush` (Cmd+S, leaving the page, unmount) and on `flushOnExit`, always
+   * synchronously at that call. A read that throws fails as a refused read does (`fail`).
+   */
+  scheduleRead(read: () => string): void {
+    if (this.retired) return;
+    this.reader = read;
+    this.clearTimer();
+    this.queue();
+  }
+
+  /** Take `value` as the newest text. False when it is already the saved one (nothing to write). */
+  private accept(value: string): boolean {
+    // Every caller passes a value from a successful read: the text is no longer refused.
     this.refused = false;
     if (value === this.lastSaved && this.pending === null) {
       this.clearTimer();
       if (this.status === "error") this.setStatus("idle");
-      return;
+      return false;
     }
-
     this.pending = value;
-    this.clearTimer();
+    return true;
+  }
+
+  /** Read a text scheduled with `scheduleRead`, now. False when the read was refused. */
+  private takeRead(): boolean {
+    const read = this.reader;
+    if (read === null) return true;
+    this.reader = null;
+    let value: string;
+    try {
+      value = read();
+    } catch (error) {
+      this.fail(error);
+      return false;
+    }
+    this.accept(value);
+    return true;
+  }
+
+  /** Show the edit and start the quiet before a write. */
+  private queue(): void {
     // Stay in conflict until the user chooses Reload / Keep mine.
     if (this.status === "conflict") return;
     // Typing hides a stale "Saved" label, but a write already in flight keeps
@@ -138,12 +185,16 @@ export class Autosave {
 
   release(): void {
     this.held = false;
-    if (this.pending !== null) this.schedule(this.pending);
+    if (this.reader !== null) {
+      this.clearTimer();
+      this.queue();
+    } else if (this.pending !== null) this.schedule(this.pending);
   }
 
   /** Write immediately (page switch, Cmd+S, unmount). Safe to call anytime. */
   flush(): Promise<void> {
     this.clearTimer();
+    this.takeRead();
     this.chain = this.chain.then(() => this.drain());
     return this.chain;
   }
@@ -194,6 +245,7 @@ export class Autosave {
   retire(): void {
     this.retired = true;
     this.refused = false;
+    this.reader = null;
     this.clearTimer();
     this.clearIndicatorTimer();
     this.pending = null;
@@ -216,7 +268,7 @@ export class Autosave {
 
   /** True while local edits are newer than the last successful save. */
   isDirty(): boolean {
-    return this.pending !== null || this.writing || this.exiting !== null;
+    return this.reader !== null || this.pending !== null || this.writing || this.exiting !== null;
   }
 
   /** The last write failed or conflicted: these edits are not on disk. */
@@ -231,6 +283,7 @@ export class Autosave {
    */
   flushOnExit(): boolean {
     this.clearTimer();
+    if (!this.takeRead()) return false;
     if (this.status === "conflict") return false;
     // A refused text cannot be sent, and an older snapshot must not be sent in its place.
     if (this.refused) return false;
