@@ -180,6 +180,40 @@ describe("#5tuxvscu: a closed editor's saver", () => {
     return state;
   };
 
+  it("#7d6eqecd: a closed page whose text couldn't even be read (failed, nothing pending) is still unsaved work", async () => {
+    // A refused read (a lone surrogate): `fail()` sets the error with nothing pending, so the saver is
+    // failed but not dirty. A closed page can't read its text again, so it asks at every quit or
+    // vault switch until the window reloads: honest, as nothing of it is on disk.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const value: PendingSaver = { kind: "page", isDirty: () => false, hasFailed: () => true, flush: async () => {}, flushOnExit: () => false };
+    const unregister = registerSaver(value);
+    cleanups.push(unregister);
+    let registered = true;
+    retireSaver({ dispose: () => undefined, flush: async () => {} }, value, () => { registered = false; unregister(); }, 50);
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith("[saves] page_save_failed_closed"));
+    expect(hasUnsavedChanges()).toBe(true);
+    expect(await flushAllSavesReport(1_000)).toMatchObject({ saved: false, unsaved: [{ kind: "page", dirty: false, failed: true }] });
+    expect(registered).toBe(true);
+    warn.mockRestore();
+  });
+
+  it("#7d6eqecd: a write that fails after the bound is logged as such, not as a saver still asked about", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let fail: () => void = () => undefined;
+    let dirty = true;
+    const write = new Promise<void>((resolve) => { fail = () => { dirty = true; resolve(); }; });
+    const value: PendingSaver = { kind: "page", isDirty: () => dirty, hasFailed: () => false, flush: () => write, flushOnExit: () => true };
+    const unregister = registerSaver(value);
+    cleanups.push(unregister);
+    retireSaver({ dispose: () => undefined, flush: () => write }, value, unregister, 30);
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith("[saves] page_save_unsettled"));
+    fail();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith("[saves] page_save_failed_after_bound"));
+    expect(warn).not.toHaveBeenCalledWith("[saves] page_save_failed_closed");
+    expect(hasUnsavedChanges()).toBe(false);
+    warn.mockRestore();
+  });
+
   it("#pwr9v7dx: a last write that fails is still unsaved work: logged, asked about, retried by the next flush", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const page = failingPage();

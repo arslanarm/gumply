@@ -33,7 +33,7 @@ import {
 } from "./settings.js";
 import { isAppDownload, isPrintDownload, pdfName, suggestedName } from "./downloads.js";
 import { windowArguments } from "./e2e-seams.js";
-import { describeFlushes, flushAllSaved, flushSaved, NO_ANSWER, unsavedWindowNames, type WindowFlush } from "./flush-report.js";
+import { describeFlushes, flushAllSaved, flushLogCode, flushSaved, NO_ANSWER, unsavedWindowNames, type WindowFlush } from "./flush-report.js";
 import { desktopT, resolveDesktopLanguage } from "./i18n.js";
 import { spellcheckLanguages } from "./spellcheck.js";
 import { appFrameUrl, classifyNavigation, embedFrameUrl, isEmbedFrameName, mayReadClipboard, nestedFrameUrl, userGuideUrl, vaultFileAction, webEmbedFailureKind, newWindowUrl } from "./urls.js";
@@ -706,6 +706,9 @@ async function flushRendererBody(only?: BrowserWindow): Promise<boolean> {
   unsavedDialog.windows = unsavedWindowNames(results);
   // Counts only: window titles (which hold page names) must not reach the log.
   logLine(`flush windows=${results.length} unsaved=${unsavedDialog.windows.length}`);
+  // #7d6eqecd: and why, as codes, so a close that waits on the dialog says which saver held it.
+  const why = flushLogCode(results);
+  if (why) logLine(`flush_unsaved ${why}`);
   if (unsavedDialog.reason) console.warn(`Not everything is saved (${unsavedDialog.windows.length} window(s))`);
   lastFlush = new Map(outcomes.map(({ win, result }) => [win, flushSaved(result.result)]));
   stalledAtFlush.clear();
