@@ -386,6 +386,8 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   let pendingUpdates: Array<{ update: Uint8Array; full: boolean }> = [];
   /** When the oldest of `pendingUpdates` was made. */
   let pendingSince = 0;
+  /** #ibh3fiyu: a local update came before `joined` (logged once). */
+  let toldBeforeJoin = false;
   /** #ew4nn2je: per-end lags on this device's clock, logged every 10 s while frames flow. */
   const lag = liveLagStats({ log: (code) => deps.log?.(code), clock });
   /** How many entries the outbox holds, as this session last knew. */
@@ -441,6 +443,13 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
    * resume's whole session state (see `compact`).
    */
   const sendLocalUpdate = (update: Uint8Array, full = false): void => {
+    // #ibh3fiyu: before `joined` there is no room to send to, and the room's state is about to
+    // replace the page's: the page keeps what was typed meanwhile and hands it over once joined
+    // (the editor's `typedWhileWaiting`). Not silently, though: say it happened, once.
+    if (!session && !stopped && !deps.readOnly && !toldBeforeJoin) {
+      toldBeforeJoin = true;
+      deps.log?.("live_update_before_join");
+    }
     if (stopped || !session || deps.readOnly) return;
     noteEdit(identity.device);
     try {
@@ -455,9 +464,15 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       .then(async () => {
         await joinDone;
         // Everything typed until this step starts goes in it; a later step may find nothing left.
-        const batch = pendingUpdates;
+        // #ibh3fiyu: but a whole state (a resume's) always goes alone, and what was typed before it
+        // goes first: merged, the keys would travel with every delete this device knows (the
+        // #qbhjkdc5 order). Each update queued a step, so the later ones send what is left.
+        const firstFull = pendingUpdates.findIndex((item) => item.full);
+        const take = firstFull === 0 ? 1 : firstFull > 0 ? firstFull : pendingUpdates.length;
+        const batch = pendingUpdates.slice(0, take);
         const typedAt = pendingSince;
-        pendingUpdates = [];
+        pendingUpdates = pendingUpdates.slice(take);
+        if (pendingUpdates.length > 0) pendingSince = clock.now();
         if (stopped || !session || batch.length === 0) return;
         // A frame with a whole state in it is saved as one: compaction never merges it.
         const isFull = batch.some((item) => item.full);
