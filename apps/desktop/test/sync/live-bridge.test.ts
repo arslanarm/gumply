@@ -31,10 +31,17 @@ class FakeSocket implements DeviceSocket {
   /** #k45ep9f4: the answer to a rejoin (a join naming its session), as the server's `live.error`. */
   rejoinError: { error: string; status: number } | null = null;
   private binary = new Set<(data: Uint8Array) => void>();
+  private sentWaiters: Array<{ type: number; resolve: () => void }> = [];
+  /** #agr5un7e: resolves once a message of this type is sent, however long that takes. */
+  whenSent(type: number): Promise<void> {
+    if (this.sent.includes(type)) return Promise.resolve();
+    return new Promise((resolve) => this.sentWaiters.push({ type, resolve }));
+  }
   sendBinary(data: Uint8Array): boolean {
     if (!this.up) return false;
     const message = decodeLiveMessage(data);
     this.sent.push(message.type);
+    for (const waiter of this.sentWaiters.filter((item) => item.type === message.type)) waiter.resolve();
     this.headers.push(message.header);
     if (message.type === LIVE_JOIN) {
       const { id, fileId, sessionId } = message.header as { id?: string; fileId?: string; sessionId?: string };
@@ -344,6 +351,10 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     it(`notes what the file holds when a page is left (${how})`, async () => {
       const socket = new FakeSocket();
       const order: string[] = [];
+      // #agr5un7e: awaited, not polled with a time limit: a loaded machine took more than
+      // vi.waitFor's 1 s to save, note, release and start the round.
+      let roundStarted!: () => void;
+      const round = new Promise<void>((resolve) => { roundStarted = resolve; });
       const bridge = createLiveBridge({
         socket,
         identity: { account: "a", device: "d", deviceName: "A" },
@@ -362,18 +373,18 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
           order.push("flush");
         },
         commit: async () => { order.push("commit"); return { seq: 5 }; },
-        onReleased: () => { order.push("round"); },
+        onReleased: () => { order.push("round"); roundStarted(); },
       });
       await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
       const note = ["note:Note.md:f:s1", "noted"];
       if (how === "leaves") {
         bridge.close("Note.md");
-        await vi.waitFor(() => expect(order).toContain("round"));
+        await round;
         expect(order).toEqual(["flush", ...note, "release", "round"]);
       } else if (how === "ends") {
         bridge.update("Note.md", b64(Y.encodeStateAsUpdate(new Y.Doc())));
         bridge.close("Note.md");
-        await vi.waitFor(() => expect(socket.sent).toContain(LIVE_END));
+        await socket.whenSent(LIVE_END);
         expect(order).toEqual(["flush", ...note, "release", "commit"]);
       } else if (how === "quits") {
         await bridge.closeAll();
@@ -381,7 +392,7 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
         expect(order).toEqual([note[0], "release", "noted"]);
       } else {
         socket.deliver(encodeLiveMessage(LIVE_ENDED, { vault: "v", fileId: "f", sessionId: "s1", seq: 5 }));
-        await vi.waitFor(() => expect(order).toContain("round"));
+        await round;
         expect(order).toEqual(["flush", "release", "round"]);
       }
     }, 10000);
