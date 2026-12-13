@@ -9,7 +9,7 @@ import { startDeviceSocket, type DeviceSocket } from "../../src/sync/device-sock
 import { createLiveOutbox, type LiveOutbox } from "@gumply/sync-engine/live/live-outbox";
 import { inOutboxTurn, startLiveSession, type LiveJoinCompare, type LivePage, type LiveSession } from "@gumply/sync-engine/live/live-sessions";
 import type { LiveClock } from "@gumply/sync-engine/live/live-lag";
-import { decodeLiveMessage, encodeLiveMessage, LIVE_JOIN, LIVE_JOINED, LIVE_UPDATE, LIVE_UPDATE_OUT } from "@gumply/sync-engine/live/live-wire";
+import { decodeLiveMessage, encodeLiveMessage, LIVE_AWARENESS_OUT, LIVE_JOIN, LIVE_JOINED, LIVE_UPDATE, LIVE_UPDATE_OUT } from "@gumply/sync-engine/live/live-wire";
 
 const accountId = "00000000-0000-4000-8000-000000000001";
 const token = "token";
@@ -207,6 +207,8 @@ async function peer(
     /** Time for presence and the idle end (a fake clock the test moves). */
     clock?: LiveClock;
     onAwareness?: (info: { device: string }) => void;
+    /** Sees the session's own frame listeners (to hand it a frame again, as a late one). */
+    onFrameListener?: (listener: (data: Uint8Array) => void) => void;
     readOnly?: boolean;
     seedAllowed?: boolean;
     onIdleEnd?: () => void;
@@ -229,8 +231,11 @@ async function peer(
   });
   await open(socket);
   const page = new YTextPage(initial);
+  const tap = options.onFrameListener;
   const session = startLiveSession({
-    socket,
+    socket: tap
+      ? Object.assign(Object.create(socket) as DeviceSocket, { onBinary: (listener: (data: Uint8Array) => void) => { tap(listener); return socket.onBinary(listener); } })
+      : socket,
     identity: { account: accountId, device: device.deviceId, deviceName: name },
     vaultId,
     fileId,
@@ -881,6 +886,53 @@ describe("LiveSessions relay (L-W1)", () => {
     expect(presence.at(-1)).toBe("live_presence:idle_end:present=0:away=1");
     expect(logs.join("\n")).not.toContain(bDevice.deviceId);
     expect(logs.join("\n")).not.toContain("page-open");
+
+    a.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 30000);
+
+  it("#82nmu3ma (fake clock, default times): a late awareness from a device that left doesn't make it present again; the room still ends at grace plus idle", async () => {
+    const { clock, advance, now } = presenceClock();
+    const aEnds: number[] = [];
+    const peerEvents: string[] = [];
+    const logs: string[] = [];
+    const listeners: Array<(data: Uint8Array) => void> = [];
+    const a = await peer(aDevice, "A", "Late", "page-late-aw", {
+      clock,
+      log: (code) => logs.push(code),
+      onIdleEnd: () => aEnds.push(now()),
+      onPeer: (info) => { if (info.device === bDevice.deviceId) peerEvents.push(info.event); },
+      onFrameListener: (listener) => listeners.push(listener),
+    });
+    // What reaches A's connection: B's awareness frames, as the server relays them.
+    let fromB: Uint8Array | null = null;
+    a.socket.onBinary((data) => { if (decodeLiveMessage(data).type === LIVE_AWARENESS_OUT) fromB = data; });
+    await a.session.start();
+    await roomHas("page-late-aw", "Late");
+    const b = await peer(bDevice, "B", "Late", "page-late-aw");
+    await b.session.start();
+    await waitFor(() => peerEvents.includes("joined"));
+    a.page.text.insert(a.page.text.length, " a");
+    await waitFor(() => b.page.value() === "Late a");
+    b.session.awareness(new Uint8Array([1]));
+    await waitFor(() => fromB !== null);
+
+    b.session.stop();
+    await waitFor(() => peerEvents.includes("left"));
+    const leftAt = now();
+    // 100 s after B left, its awareness comes in late (as one sent just before the leave, held up).
+    await advance(100_000);
+    expect(aEnds).toEqual([]);
+    for (const listener of listeners) listener(fromB!);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Without the guard, B would count as here until 190 s and the room would wait past it.
+    await advance(60_000);
+    expect(aEnds).toHaveLength(1);
+    expect(aEnds[0]! - leftAt).toBeLessThanOrEqual(120_000 + 30_000);
+    const presence = logs.filter((code) => code.startsWith("live_presence:"));
+    expect(presence).not.toContain("live_presence:idle_wait_present:present=1:away=1");
+    expect(presence.at(-1)).toBe("live_presence:idle_end:present=0:away=1");
 
     a.session.stop();
     a.socket.stop();
