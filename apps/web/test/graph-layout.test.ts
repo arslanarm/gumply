@@ -9,7 +9,7 @@ import {
   postInterval,
   type LayoutInput,
 } from "../src/graph/layout-forces";
-import { createLayout } from "../src/graph/layout-sim";
+import { LAYOUTS } from "./layout-impls";
 
 /**
  * #g95wkd9y: big graphs are laid out in a worker. Counted, never timed: the
@@ -34,7 +34,7 @@ function input(count: number, overrides: Partial<LayoutInput> = {}): LayoutInput
   return { ...layoutInputFor(nodes, links, { centerId: null, width: 1200, height: 800, reducedMotion: false }), ...overrides };
 }
 
-describe("graph layout off the main thread (#g95wkd9y)", () => {
+describe.each(LAYOUTS)("graph layout off the main thread (#g95wkd9y; %s, #tjyfch6t)", (_, createLayout) => {
   it("force-graph runs no ticks at all for a big graph; small graphs keep today's engine", () => {
     for (const count of [2000, 8000, 10_020]) {
       expect(engineTicks(count, false)).toEqual({ warmupTicks: 0, cooldownTicks: 0, worker: true });
