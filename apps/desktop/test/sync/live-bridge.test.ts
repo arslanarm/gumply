@@ -31,10 +31,17 @@ class FakeSocket implements DeviceSocket {
   /** #k45ep9f4: the answer to a rejoin (a join naming its session), as the server's `live.error`. */
   rejoinError: { error: string; status: number } | null = null;
   private binary = new Set<(data: Uint8Array) => void>();
+  private sentWaiters: Array<{ type: number; resolve: () => void }> = [];
+  /** #agr5un7e: resolves once a message of this type is sent, however long that takes. */
+  whenSent(type: number): Promise<void> {
+    if (this.sent.includes(type)) return Promise.resolve();
+    return new Promise((resolve) => this.sentWaiters.push({ type, resolve }));
+  }
   sendBinary(data: Uint8Array): boolean {
     if (!this.up) return false;
     const message = decodeLiveMessage(data);
     this.sent.push(message.type);
+    for (const waiter of this.sentWaiters.filter((item) => item.type === message.type)) waiter.resolve();
     this.headers.push(message.header);
     if (message.type === LIVE_JOIN) {
       const { id, fileId, sessionId } = message.header as { id?: string; fileId?: string; sessionId?: string };
@@ -344,6 +351,10 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     it(`notes what the file holds when a page is left (${how})`, async () => {
       const socket = new FakeSocket();
       const order: string[] = [];
+      // #agr5un7e: awaited, not polled with a time limit: a loaded machine took more than
+      // vi.waitFor's 1 s to save, note, release and start the round.
+      let roundStarted!: () => void;
+      const round = new Promise<void>((resolve) => { roundStarted = resolve; });
       const bridge = createLiveBridge({
         socket,
         identity: { account: "a", device: "d", deviceName: "A" },
@@ -362,18 +373,18 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
           order.push("flush");
         },
         commit: async () => { order.push("commit"); return { seq: 5 }; },
-        onReleased: () => { order.push("round"); },
+        onReleased: () => { order.push("round"); roundStarted(); },
       });
       await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
       const note = ["note:Note.md:f:s1", "noted"];
       if (how === "leaves") {
         bridge.close("Note.md");
-        await vi.waitFor(() => expect(order).toContain("round"));
+        await round;
         expect(order).toEqual(["flush", ...note, "release", "round"]);
       } else if (how === "ends") {
         bridge.update("Note.md", b64(Y.encodeStateAsUpdate(new Y.Doc())));
         bridge.close("Note.md");
-        await vi.waitFor(() => expect(socket.sent).toContain(LIVE_END));
+        await socket.whenSent(LIVE_END);
         expect(order).toEqual(["flush", ...note, "release", "commit"]);
       } else if (how === "quits") {
         await bridge.closeAll();
@@ -381,7 +392,7 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
         expect(order).toEqual([note[0], "release", "noted"]);
       } else {
         socket.deliver(encodeLiveMessage(LIVE_ENDED, { vault: "v", fileId: "f", sessionId: "s1", seq: 5 }));
-        await vi.waitFor(() => expect(order).toContain("round"));
+        await round;
         expect(order).toEqual(["flush", "release", "round"]);
       }
     }, 10000);
@@ -1222,5 +1233,47 @@ describe("#5tuxvscu: a closed page whose file is its room doc's text has that ro
     bridge.close("Note.md", { v: 1, sv: "AA==", hash: H });
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(hashed).toBe(1);
+  });
+});
+
+describe("#qh4q9byk: the server's error string is logged only when it is a code", () => {
+  const pathText = "open '/home/someone/Notes/Secret plan.md'";
+  const expectNoPaths = (logs: string[]) => expect(logs.filter((line) => /Secret|someone|\/|\s/.test(line))).toEqual([]);
+  const opened = async () => {
+    const socket = new FakeSocket();
+    const logs: string[] = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "acct-a", device: "dev-a", deviceName: "Laptop" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId: `server-error-${fileId}-${Math.random()}`, keyForEpoch: async () => key }),
+      emit: () => undefined,
+      log: (code) => logs.push(code),
+    });
+    await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+    const joinId = (socket.headers.find((_header, index) => socket.sent[index] === LIVE_JOIN) as { id: string }).id;
+    return { socket, logs, joinId };
+  };
+
+  it("live_error: another error from the server", async () => {
+    const { socket, logs } = await opened();
+    socket.deliver(encodeLiveMessage(LIVE_ERROR, { status: 500, error: pathText, type: LIVE_UPDATE, id: "other" }));
+    socket.deliver(encodeLiveMessage(LIVE_ERROR, { status: 500, error: "bad_live_frame", type: LIVE_UPDATE, id: "other" }));
+    await until(() => expect(logs.filter((line) => line.startsWith("live_error:"))).toEqual(["live_error:unknown", "live_error:bad_live_frame"]));
+    expectNoPaths(logs);
+  });
+
+  it("live_rejoin_refused: the server refuses this page's join after it started", async () => {
+    const { socket, logs, joinId } = await opened();
+    socket.deliver(encodeLiveMessage(LIVE_ERROR, { status: 403, error: pathText, type: LIVE_JOIN, id: joinId }));
+    await until(() => expect(logs).toContain("live_rejoin_refused:unknown"));
+    expectNoPaths(logs);
+  });
+
+  it("live_rejoin_refused: a code from the server is kept", async () => {
+    const { socket, logs, joinId } = await opened();
+    socket.deliver(encodeLiveMessage(LIVE_ERROR, { status: 404, error: "session_gone", type: LIVE_JOIN, id: joinId }));
+    await until(() => expect(logs).toContain("live_rejoin_refused:session_gone"));
   });
 });

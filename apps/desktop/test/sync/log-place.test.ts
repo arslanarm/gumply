@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { errorCode, logPlace } from "@gumply/sync-engine/log-place";
+import { errorCode, logCode, logPlace } from "@gumply/sync-engine/log-place";
 
 describe("a path in a round log line (#952e56mm)", () => {
   it("a note, a copy or a Trash entry is its kind and a short hash, never its name", () => {
@@ -43,5 +43,15 @@ describe("an error in a round log line (#952e56mm)", () => {
     expect(errorCode("Secret")).toBe("Error");
     expect(errorCode(Object.assign(new Error("x"), { name: "/home/someone/Secret.md" }))).toBe("Error");
     expect(errorCode(null)).toBe("Error");
+  });
+});
+
+describe("a code from elsewhere in a log line (#qh4q9byk)", () => {
+  it("is kept only when it is a code", () => {
+    expect(logCode("session_gone", "unknown")).toBe("session_gone");
+    expect(logCode("open '/home/someone/Secret.md'", "unknown")).toBe("unknown");
+    expect(logCode("x".repeat(41), "unknown")).toBe("unknown");
+    expect(logCode(5, "internal")).toBe("internal");
+    expect(logCode(undefined, "internal")).toBe("internal");
   });
 });
