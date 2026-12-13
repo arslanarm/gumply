@@ -28,7 +28,8 @@ function paragraph(editor: ReturnType<typeof createEditor>, text: string): PMNod
 describe("opening a page with carried sources", () => {
   it("dispatches the stamp without an update event or an undo step", () => {
     const updates: number[] = [];
-    const editor = createEditor(PAGE, () => updates.push(1));
+    // The fallback path: sources stamped after the view exists (#acx8dmzx stamps them before).
+    const editor = createEditor(PAGE, () => updates.push(1), [], { stampBeforeView: false });
     registerSources(editor, PAGE);
 
     // The parse normalizes a tab to spaces: a save here would rewrite the file.

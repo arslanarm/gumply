@@ -42,9 +42,9 @@ function bigPage(): string {
 }
 
 describe("opening a big page (#acx8dmzx)", () => {
-  it("stamps every block's source in one step, keeps the selection, and saves the same bytes", () => {
+  it("after the view exists (the fallback): every block's source in one step, the selection kept, the same bytes", () => {
     const page = bigPage();
-    const editor = createEditor(page);
+    const editor = createEditor(page, undefined, [], { stampBeforeView: false });
     registerSources(editor, page);
     editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 30)));
     const before = editor.state.selection.toJSON();
@@ -75,6 +75,35 @@ describe("opening a big page (#acx8dmzx)", () => {
     expect(tables).toBe(1);
     expect(editor.state.selection.toJSON()).toEqual(before);
     // The same bytes (the harness's serializer leaves the file's final newline to the save).
+    expect(readMarkdown(editor)).toBe(page.replace(/\n$/, ""));
+    editor.destroy();
+  });
+
+  it("before the view draws: the page opens stamped, with no dispatch, no update and the same bytes", () => {
+    const page = bigPage();
+    const updates: number[] = [];
+    const editor = createEditor(page, () => updates.push(1));
+    let blocks = 0;
+    let stamped = 0;
+    editor.state.doc.forEach((node) => {
+      if (node.type.name !== "paragraph" && node.type.name !== "heading") return;
+      blocks += 1;
+      if (typeof node.attrs.blockSource === "string" && typeof node.attrs.blockSourceHash === "string") stamped += 1;
+    });
+    expect(blocks).toBeGreaterThan(2000);
+    expect(stamped).toBe(blocks);
+    // onCreate's wiring then finds nothing left to stamp: no transaction, so no redraw.
+    registerSources(editor, page);
+    const dispatched: Transaction[] = [];
+    const dispatch = editor.view.dispatch.bind(editor.view);
+    editor.view.dispatch = (tr: Transaction) => {
+      dispatched.push(tr);
+      dispatch(tr);
+    };
+    carrySourcesOnLoad(editor);
+    expect(dispatched).toHaveLength(0);
+    expect(updates).toHaveLength(0);
+    expect(editor.can().undo()).toBe(false);
     expect(readMarkdown(editor)).toBe(page.replace(/\n$/, ""));
     editor.destroy();
   });
