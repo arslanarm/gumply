@@ -21,6 +21,7 @@ import type { Node as PMNode } from "@tiptap/pm/model";
 import { TextSelection, type Transaction } from "@tiptap/pm/state";
 import { TableMap, addRow, findTable } from "@tiptap/pm/tables";
 import { changedRanges, nodeFingerprint } from "../raw-markdown/block-source.js";
+import type { AttrBatch } from "../raw-markdown/attr-batch.js";
 
 export type Align = "left" | "center" | "right" | null;
 
@@ -109,10 +110,10 @@ function carriedTableSource(node: PMNode): string | null {
  * Stamped only from the current parse's WeakMap; a table with a partial carried pair is cleared,
  * never re-hashed (see `stampBlockSources`).
  */
-export function stampTableSources(tr: Transaction): boolean {
+export function stampTableSources(batch: AttrBatch): boolean {
   const stamp: Array<[number, PMNode, string]> = [];
   const clear: Array<[number, PMNode]> = [];
-  tr.doc.descendants((node, pos) => {
+  batch.doc.descendants((node, pos) => {
     if (node.type.name !== "table") return true;
     const hasSource = typeof node.attrs.source === "string";
     const hasHash = typeof node.attrs.sourceHash === "string";
@@ -125,16 +126,8 @@ export function stampTableSources(tr: Transaction): boolean {
     }
     return false;
   });
-  for (const [pos, node, source] of stamp) {
-    tr.setNodeMarkup(pos, undefined, {
-      ...node.attrs,
-      source,
-      sourceHash: nodeFingerprint(node),
-    });
-  }
-  for (const [pos, node] of clear) {
-    tr.setNodeMarkup(pos, undefined, { ...node.attrs, source: null, sourceHash: null });
-  }
+  for (const [pos, node, source] of stamp) batch.set(pos, { source, sourceHash: nodeFingerprint(node) });
+  for (const [pos] of clear) batch.set(pos, { source: null, sourceHash: null });
   return stamp.length > 0 || clear.length > 0;
 }
 

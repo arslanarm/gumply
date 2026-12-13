@@ -19,6 +19,7 @@ import type { EditorView } from "@tiptap/pm/view";
 import { changedRanges, clearStaleBlockSourcesAtRanges, stampBlockSources } from "./block-source.js";
 import { clearStaleTableSourcesAtRanges, stampTableSources } from "../table/table.js";
 import { stampQuoteLines } from "./block-joins.js";
+import { AttrBatch } from "./attr-batch.js";
 
 const carryKey = new PluginKey("markdownSourceCarry");
 
@@ -83,10 +84,12 @@ export const MarkdownSourceCarry = Extension.create({
  */
 export function carrySourcesOnLoad(editor: Editor): void {
   const tr = editor.state.tr;
-  const blocks = stampBlockSources(tr);
-  const tables = stampTableSources(tr);
-  const quotes = stampQuoteLines(tr);
-  if (!blocks && !tables && !quotes) return;
+  // #acx8dmzx: every stamp in one step (one step per node was quadratic on a big page).
+  const batch = new AttrBatch(tr.doc);
+  stampBlockSources(batch);
+  stampTableSources(batch);
+  stampQuoteLines(batch);
+  if (!batch.apply(tr)) return;
   tr.setMeta("addToHistory", false);
   tr.setMeta("preventUpdate", true);
   editor.view.dispatch(tr);
