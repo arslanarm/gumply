@@ -920,6 +920,10 @@ export function Editor({
 
   const editor = useEditor({
     immediatelyRender: false,
+    // #acx8dmzx: don't re-render this whole component on every transaction (every key). The parts
+    // that show editor state (selection toolbar, gutter, table controls, page ink) listen to the
+    // editor themselves; this component only reads it in effects and handlers.
+    shouldRerenderOnTransaction: false,
     editable: !readOnly,
     extensions: [
       StarterKit.configure({
