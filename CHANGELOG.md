@@ -4,6 +4,8 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 ## Unreleased
 
+**Fixed**
+- **Live editing: a space typed at the end of a line while a page reconnected no longer disappears.** A space, tab or other blank typed at the start or end of a line while a page was getting back into its live session could be dropped, so the next word ran into the previous one. What you type then is now kept exactly. If it can't be combined with the other device's changes exactly, the page goes on as a normal page with your text and says live editing is unavailable for it.
 - **Live editing: opening a page someone is already editing shows "Live with" at once.** It used to take up to 15 seconds: a device already on the page only said it was there when it joined itself or at its next 15-second renewal. It now says so again each time another device joins.
 
 ## 1.1.0-rc.13: faster Backspace in live editing, a faster graph and safer list edits (2026-12-12)

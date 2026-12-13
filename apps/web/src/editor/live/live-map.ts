@@ -40,22 +40,74 @@ function updateFragment(target: Y.Doc, pmDoc: PMNode): void {
 }
 
 /**
+ * A page body as compared here: only the final line breaks don't count. Spaces and tabs at the end
+ * of the last block are text the person typed (#3x9jnvwb), so they count like any other.
+ */
+const body = (text: string): string => text.replace(/\n+$/, "");
+
+/** The same fence as `parseFrontmatter`'s. */
+const FENCE = /^---\s*$/;
+
+/**
+ * A page's text after its properties, exactly as written. `parseFrontmatter(…).content` drops
+ * trailing whitespace, which here is text the person typed (#3x9jnvwb); the properties are still
+ * read with `parseFrontmatter`.
+ */
+function exactBody(raw: string): string {
+  const text = raw.replace(/^﻿/, "").replace(/\r\n/g, "\n");
+  const lines = text.split("\n");
+  if (!FENCE.test(lines[0] ?? "")) return text;
+  const end = lines.findIndex((line, index) => index > 0 && FENCE.test(line));
+  if (end === -1) return text;
+  return lines.slice(end + 1).join("\n").replace(/^\n+/, "");
+}
+
+/** A body's last line, and the whitespace at its end (which `mergePage` doesn't see). */
+function lastLine(text: string): { line: string; tail: string } {
+  const all = body(exactBody(text));
+  const trimmed = all.replace(/\s+$/, "");
+  return { line: trimmed.slice(trimmed.lastIndexOf("\n") + 1), tail: all.slice(trimmed.length) };
+}
+
+/**
+ * The whitespace that ends the merged body (#3x9jnvwb). `mergePage` merges bodies with their end
+ * trimmed, so a space typed at the end of the last line is invisible to it: decide it here, as a
+ * merge of its own. The side that changed it wins; both changing it differently, or the merged last
+ * line not being that side's, is no mapping (never a space dropped or moved).
+ */
+function mergedTail(base: string, current: string, other: string, merged: string): string | null {
+  const [b, c, o, m] = [lastLine(base), lastLine(current), lastLine(other), lastLine(merged)];
+  if (o.tail === b.tail) return c.tail === "" || m.line === c.line ? c.tail : null;
+  if (c.tail !== b.tail && c.tail !== o.tail) return null;
+  return m.line === o.line ? o.tail : null;
+}
+
+/**
  * `base` = the bytes Gumply last wrote/committed; `current` = the session text
  * now; `other` = the differing/outside bytes. Unmapped means: write the copy
  * and emit `diverged`; the session document is untouched.
+ *
+ * `otherDoc`, when given, is the editor document `other` was written from. When the merge comes out
+ * as exactly that text, the document itself goes into the session, not `other` parsed back:
+ * markdown drops whitespace at a block's start and end, which the person typed (#3x9jnvwb).
+ * Otherwise the parsed merge must reproduce the merged text exactly, whitespace included, or
+ * nothing is mapped.
  */
-export function mapLiveEdit(doc: Y.Doc, base: string, current: string, other: string, options: LiveMapOptions): LiveMapResult {
+export function mapLiveEdit(doc: Y.Doc, base: string, current: string, other: string, options: LiveMapOptions, otherDoc?: PMNode): LiveMapResult {
   const currentNote = parseFrontmatter(current);
   // The caller's `current` must describe the live doc right now; a stale
   // snapshot would erase newer live typing.
-  if (options.serializeYDoc(doc).trimEnd() !== currentNote.content.trimEnd()) return { mapped: false };
+  const currentBody = exactBody(current);
+  if (body(options.serializeYDoc(doc)) !== body(currentBody)) return { mapped: false };
   const merged = mergePage(encoder.encode(base), encoder.encode(current), encoder.encode(other));
   if (!merged.ok) return { mapped: false };
   const mergedText = decoder.decode(merged.bytes);
-  const mergedBody = parseFrontmatter(mergedText).content;
+  const tail = mergedTail(base, current, other, mergedText);
+  if (tail === null) return { mapped: false };
+  const mergedBody = body(exactBody(mergedText)).replace(/\s+$/, "") + tail;
   const mergedNote = parseFrontmatter(mergedText);
   const frontmatterChanged = JSON.stringify(mergedNote.frontmatter) !== JSON.stringify(currentNote.frontmatter);
-  if (frontmatterChanged && mergedNote.content.trimEnd() !== currentNote.content.trimEnd()) {
+  if (frontmatterChanged && body(mergedBody) !== body(currentBody)) {
     // Both body and frontmatter changed: leave the whole file to History + copy.
     return { mapped: false };
   }
@@ -69,27 +121,31 @@ export function mapLiveEdit(doc: Y.Doc, base: string, current: string, other: st
     // A body-only `current` cannot describe a page that has frontmatter.
     return { mapped: false };
   }
-  if (mergedNote.content.trimEnd() === currentNote.content.trimEnd()) {
+  if (body(mergedBody) === body(currentBody)) {
     // No body change: do not broadcast an update or schedule autosave.
     return { mapped: true, merged: currentNote.content };
   }
 
   let pmDoc: PMNode;
-  try {
-    pmDoc = options.parse(mergedBody);
-  } catch {
-    return { mapped: false };
+  if (otherDoc && body(options.serialize(otherDoc)) === body(mergedBody)) {
+    pmDoc = otherDoc;
+  } else {
+    try {
+      pmDoc = options.parse(mergedBody);
+    } catch {
+      return { mapped: false };
+    }
   }
   const expected = options.serialize(pmDoc);
-  // The parsed document must reproduce mergePage's merged body exactly.
-  if (expected.trimEnd() !== mergedBody.trimEnd()) return { mapped: false };
+  // The document must reproduce mergePage's merged body exactly.
+  if (body(expected) !== body(mergedBody)) return { mapped: false };
 
   const shadow = new Y.Doc();
   Y.applyUpdate(shadow, Y.encodeStateAsUpdate(doc), "live-map-shadow");
   updateFragment(shadow, pmDoc);
   const actual = options.serializeYDoc(shadow);
   shadow.destroy();
-  if (actual.trimEnd() !== expected.trimEnd()) return { mapped: false };
+  if (body(actual) !== body(expected)) return { mapped: false };
 
   updateFragment(doc, pmDoc);
   return { mapped: true, merged: expected };
