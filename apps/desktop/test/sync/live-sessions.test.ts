@@ -1852,11 +1852,20 @@ describe("LiveSessions relay (L-W1)", () => {
     await waitFor(() => compactions.length > 0, 5_000);
     // (The earlier entry is a separate document: its text may land on either side.)
     await waitFor(() => a.page.value().includes("-5"), 5_000);
-    // Wait for the last saves and merges to settle.
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    const entries = await load();
+    // #ryag78hi: saves trail sends, and a save merges after it appends. Wait for the stored state:
+    // the resume's entry and what follows it hold every key, merged into fewer entries than keys.
+    const storedAfter = async () => {
+      const entries = await load();
+      const at = entries.findIndex((entry) => entry.id === full.id);
+      const text = new Y.Doc();
+      Y.applyUpdate(text, full.update);
+      for (const entry of entries.slice(at + 1)) Y.applyUpdate(text, entry.update);
+      return { entries, at, text: text.getText("t").toString() };
+    };
+    await expect.poll(async () => (await storedAfter()).text, { timeout: 10_000 }).toContain("-5");
+    await expect.poll(async () => { const { entries, at } = await storedAfter(); return entries.length - at - 1; }, { timeout: 10_000 }).toBeLessThan(6);
+    const { entries, at } = await storedAfter();
     // This resume's entry is still there, unchanged, before everything typed after it.
-    const at = entries.findIndex((entry) => entry.id === full.id);
     // And what was there before it stays as it was, in order (resent in that order).
     expect(entries.slice(0, at).map((entry) => entry.id)).toEqual([before!.id, older!.id]);
     expect(entries.filter((entry) => entry.full).map((entry) => entry.id)).toEqual([older!.id, full.id]);
