@@ -12,8 +12,9 @@
 import * as Y from "yjs";
 import { prosemirrorToYXmlFragment, yDocToProsemirrorJSON } from "y-prosemirror";
 import { parseFrontmatter } from "@gumply/core";
-import type { Node as PMNode } from "@tiptap/pm/model";
+import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
 import { mergePage } from "@gumply/sync-engine/merge-page";
+import { withoutBlockSourceMarkers } from "../raw-markdown/block-source.js";
 
 export interface LiveMapOptions {
   /** Parse markdown body into the editor's ProseMirror document. */
@@ -22,6 +23,16 @@ export interface LiveMapOptions {
   serialize(doc: PMNode): string;
   /** Serialize the live Y document's body (same serializer). */
   serializeYDoc(doc: Y.Doc): string;
+  /** The live Y document as the editor's document (for the exact path, #ifm8nta3). */
+  readYDoc?(doc: Y.Doc): PMNode;
+}
+
+/** The editor documents a `mapLiveEdit` text side was written from. */
+export interface LiveMapDocs {
+  /** The document `other` was written from. */
+  other: PMNode;
+  /** The document `base` was written from. */
+  base?: PMNode;
 }
 
 export type LiveMapResult =
@@ -62,6 +73,46 @@ function exactBody(raw: string): string {
   return lines.slice(end + 1).join("\n").replace(/^\n+/, "");
 }
 
+/** Where `side` differs from `base` in top-level blocks: base's `[from, to)` became side's `[from, sideTo)`. */
+function changedBlocks(base: PMNode, side: PMNode): { from: number; to: number; sideTo: number } {
+  const b = base.childCount;
+  const s = side.childCount;
+  // Each parse marks its blocks with its own generation: not content (see withoutBlockSourceMarkers).
+  const eq = (i: number, j: number) => withoutBlockSourceMarkers(base.child(i)).eq(withoutBlockSourceMarkers(side.child(j)));
+  let from = 0;
+  while (from < b && from < s && eq(from, from)) from += 1;
+  let same = 0;
+  while (same < b - from && same < s - from && eq(b - 1 - same, s - 1 - same)) same += 1;
+  return { from, to: b - same, sideTo: s - same };
+}
+
+/**
+ * #ifm8nta3: `own`'s changed blocks, as the editor holds them, put into the room's document. Only
+ * when each side changed one run of blocks and the runs don't overlap: otherwise null, and the
+ * caller reads the merge back from markdown. `mergePage` decides what merges: the result must
+ * write exactly its merge, or nothing is mapped.
+ */
+function mergeBlocks(base: PMNode, room: PMNode, own: PMNode): PMNode | null {
+  const r = changedBlocks(base, room);
+  const o = changedBlocks(base, own);
+  const blocks = (node: PMNode, from: number, to: number) => {
+    const out: PMNode[] = [];
+    for (let i = from; i < to; i += 1) out.push(node.child(i));
+    return out;
+  };
+  const apart = (first: typeof r, second: typeof r) => first.to <= second.from;
+  const shift = room.childCount - base.childCount;
+  let children: PMNode[];
+  if (apart(o, r)) {
+    children = [...blocks(room, 0, o.from), ...blocks(own, o.from, o.sideTo), ...blocks(room, o.to, room.childCount)];
+  } else if (apart(r, o)) {
+    children = [...blocks(room, 0, o.from + shift), ...blocks(own, o.from, o.sideTo), ...blocks(room, o.to + shift, room.childCount)];
+  } else {
+    return null;
+  }
+  return room.copy(Fragment.fromArray(children));
+}
+
 /** A body's last line, and the whitespace at its end (which `mergePage` doesn't see). */
 function lastLine(text: string): { line: string; tail: string } {
   const all = body(exactBody(text));
@@ -87,13 +138,15 @@ function mergedTail(base: string, current: string, other: string, merged: string
  * now; `other` = the differing/outside bytes. Unmapped means: write the copy
  * and emit `diverged`; the session document is untouched.
  *
- * `otherDoc`, when given, is the editor document `other` was written from. When the merge comes out
- * as exactly that text, the document itself goes into the session, not `other` parsed back:
- * markdown drops whitespace at a block's start and end, which the person typed (#3x9jnvwb).
- * Otherwise the parsed merge must reproduce the merged text exactly, whitespace included, or
- * nothing is mapped.
+ * `docs`, when given, are the editor documents `other` (and `base`) were written from. When the merge
+ * comes out as exactly `other`, that document itself goes into the session, not `other` parsed back:
+ * markdown drops whitespace at a block's start and end, which the person typed (#3x9jnvwb). When it
+ * doesn't, `other`'s changed blocks go into the session's document as they are (#ifm8nta3), when
+ * each side changed one run of blocks apart from the other's. Only otherwise is the merge parsed
+ * from markdown. Whichever document is used must reproduce the merged text exactly, whitespace
+ * included, or nothing is mapped.
  */
-export function mapLiveEdit(doc: Y.Doc, base: string, current: string, other: string, options: LiveMapOptions, otherDoc?: PMNode): LiveMapResult {
+export function mapLiveEdit(doc: Y.Doc, base: string, current: string, other: string, options: LiveMapOptions, docs?: LiveMapDocs): LiveMapResult {
   const currentNote = parseFrontmatter(current);
   // The caller's `current` must describe the live doc right now; a stale
   // snapshot would erase newer live typing.
@@ -126,9 +179,13 @@ export function mapLiveEdit(doc: Y.Doc, base: string, current: string, other: st
     return { mapped: true, merged: currentNote.content };
   }
 
+  const blockMerge = () => docs?.base && options.readYDoc ? mergeBlocks(docs.base, options.readYDoc(doc), docs.other) : null;
   let pmDoc: PMNode;
-  if (otherDoc && body(options.serialize(otherDoc)) === body(mergedBody)) {
-    pmDoc = otherDoc;
+  let merge: PMNode | null = null;
+  if (docs && body(options.serialize(docs.other)) === body(mergedBody)) {
+    pmDoc = docs.other;
+  } else if ((merge = blockMerge()) !== null) {
+    pmDoc = merge;
   } else {
     try {
       pmDoc = options.parse(mergedBody);
@@ -229,9 +286,11 @@ export function mapJoin(doc: Y.Doc, join: LiveJoin, options: LiveMapOptions): "s
 /** Build the options from an editor-like schema + serializer (used by tests and the renderer). */
 export function liveMapOptions(schema: { nodeFromJSON(json: unknown): PMNode }, parser: { parse(markdown: string): PMNode } | ((markdown: string) => PMNode), serialize: (doc: PMNode) => string): LiveMapOptions {
   const parse = typeof parser === "function" ? parser : (markdown: string) => parser.parse(markdown);
+  const readYDoc = (doc: Y.Doc) => schema.nodeFromJSON(yDocToProsemirrorJSON(doc, "prosemirror"));
   return {
     parse,
     serialize,
-    serializeYDoc: (doc) => serialize(schema.nodeFromJSON(yDocToProsemirrorJSON(doc, "prosemirror"))),
+    serializeYDoc: (doc) => serialize(readYDoc(doc)),
+    readYDoc,
   };
 }
