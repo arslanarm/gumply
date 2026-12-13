@@ -13,7 +13,8 @@
 import { linkTargetFor, newBlockId } from "@gumply/core";
 import { Extension, type Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
+import { changedRanges } from "../raw-markdown/block-source.js";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { t } from "../../i18n/index.js";
 import type { BlockRef } from "../../lib/blocks.js";
@@ -99,28 +100,58 @@ export function copyBlockLink(editor: Editor, block: BlockRef, embed: boolean): 
 
 const chipKey = new PluginKey("blockIdChips");
 
-function decorate(doc: ProseMirrorNode): DecorationSet {
+/** The chip of one text block, if it ends with a ` ^id` in plain text. */
+function chipOf(node: ProseMirrorNode, pos: number): Decoration | null {
+  const text = node.textContent;
+  const match = /\^[A-Za-z0-9-]+\s*$/.exec(text);
+  if (!match || (match.index !== 0 && !/\s/.test(text[match.index - 1] ?? ""))) return null;
+  // Only plain text children: positions map 1:1 to the text.
+  let plain = true;
+  node.forEach((child) => {
+    if (!child.isText) plain = false;
+  });
+  if (!plain) return null;
+  const from = pos + 1 + match.index;
+  const to = pos + 1 + match.index + match[0].trimEnd().length;
+  return Decoration.inline(from, to, { class: "block-id-chip", "data-testid": "block-id-chip" });
+}
+
+/** Every chip of `doc` (the page as opened). */
+export function blockIdChipDecorations(doc: ProseMirrorNode): DecorationSet {
   const decorations: Decoration[] = [];
   doc.descendants((node, pos) => {
     if (node.type.spec.code) return false;
     if (!node.isTextblock) return true;
-    const text = node.textContent;
-    const match = /\^[A-Za-z0-9-]+\s*$/.exec(text);
-    if (match && (match.index === 0 || /\s/.test(text[match.index - 1] ?? ""))) {
-      // Only plain text children: positions map 1:1 to the text.
-      let plain = true;
-      node.forEach((child) => {
-        if (!child.isText) plain = false;
-      });
-      if (plain) {
-        const from = pos + 1 + match.index;
-        const to = pos + 1 + match.index + match[0].trimEnd().length;
-        decorations.push(Decoration.inline(from, to, { class: "block-id-chip", "data-testid": "block-id-chip" }));
-      }
-    }
+    const chip = chipOf(node, pos);
+    if (chip) decorations.push(chip);
     return false;
   });
   return DecorationSet.create(doc, decorations);
+}
+
+/**
+ * #acx8dmzx: after an edit, only the text blocks it touched are looked at again (the rest of the
+ * chips are mapped): a whole-page scan on every key cost ~11 ms on a 1 MB page.
+ */
+function updateChips(tr: Transaction, previous: DecorationSet): DecorationSet {
+  let set = previous.map(tr.mapping, tr.doc);
+  const size = tr.doc.content.size;
+  for (const [from, to] of changedRanges([tr])) {
+    const start = Math.max(0, Math.min(from, size) - 1);
+    const end = Math.min(size, Math.max(to, from) + 1);
+    tr.doc.nodesBetween(start, end, (node, pos) => {
+      if (node.type.spec.code) {
+        set = set.remove(set.find(pos, pos + node.nodeSize));
+        return false;
+      }
+      if (!node.isTextblock) return true;
+      set = set.remove(set.find(pos, pos + node.nodeSize));
+      const chip = chipOf(node, pos);
+      if (chip) set = set.add(tr.doc, [chip]);
+      return false;
+    });
+  }
+  return set;
 }
 
 /** The faint ` ^id` chip (decoration only; see the module comment). */
@@ -131,8 +162,8 @@ export const BlockIdChips = Extension.create({
       new Plugin({
         key: chipKey,
         state: {
-          init: (_config, state) => decorate(state.doc),
-          apply: (tr, previous) => (tr.docChanged ? decorate(tr.doc) : previous),
+          init: (_config, state) => blockIdChipDecorations(state.doc),
+          apply: (tr, previous: DecorationSet) => (tr.docChanged ? updateChips(tr, previous) : previous),
         },
         props: {
           decorations(state) {

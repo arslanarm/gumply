@@ -547,3 +547,120 @@ describe("Autosave held while a live page waits for its room (#4qkzg8zp)", () =>
     expect(save).not.toHaveBeenCalled();
   });
 });
+
+describe("Autosave reads the text when it saves, not on every key (#acx8dmzx)", () => {
+  const counting = (texts: string[]) => {
+    const reads = { count: 0 };
+    let at = 0;
+    const read = () => {
+      reads.count += 1;
+      return texts[Math.min(at, texts.length - 1)]!;
+    };
+    return { reads, read, next: () => (at += 1) };
+  };
+
+  it("reads once per write, however many keys, and writes the newest text", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn(async () => undefined);
+    const autosave = new Autosave({ save, delay: 100 });
+    autosave.reset("base");
+    const text = counting(["a", "ab", "abc"]);
+    for (let key = 0; key < 3; key += 1) {
+      autosave.scheduleRead(text.read);
+      text.next();
+      await vi.advanceTimersByTimeAsync(50);
+    }
+    expect(text.reads.count).toBe(0);
+    expect(autosave.isDirty()).toBe(true);
+    expect(autosave.state).toBe("idle");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(text.reads.count).toBe(1);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenLastCalledWith("abc");
+    expect(autosave.isDirty()).toBe(false);
+    expect(autosave.state).toBe("saved");
+  });
+
+  it("flush (Cmd+S, leaving, unmount) reads at the call, before it returns", async () => {
+    const save = vi.fn(async () => undefined);
+    const autosave = new Autosave({ save, delay: 10_000 });
+    autosave.reset("base");
+    const text = counting(["typed"]);
+    autosave.scheduleRead(text.read);
+    const done = autosave.flush();
+    expect(text.reads.count).toBe(1);
+    await done;
+    expect(save).toHaveBeenCalledWith("typed");
+    // dispose (unmount) reads too.
+    const later = counting(["typed more"]);
+    autosave.scheduleRead(later.read);
+    autosave.dispose();
+    expect(later.reads.count).toBe(1);
+  });
+
+  it("flushOnExit reads and sends the newest text with exitSave", () => {
+    const exitSave = vi.fn(() => Promise.resolve());
+    const autosave = new Autosave({ save: vi.fn(async () => undefined), delay: 10_000, exitSave });
+    autosave.reset("base");
+    autosave.scheduleRead(() => "typed just before quitting");
+    expect(autosave.flushOnExit()).toBe(true);
+    expect(exitSave).toHaveBeenCalledWith("typed just before quitting", false);
+  });
+
+  it("a refused read shows the error and writes nothing older; a clean read later writes", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn(async () => undefined);
+    const autosave = new Autosave({ save, delay: 100 });
+    autosave.reset("base");
+    autosave.schedule("older snapshot");
+    autosave.scheduleRead(() => {
+      throw new Error("lone surrogate");
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(autosave.state).toBe("error");
+    expect(save).not.toHaveBeenCalled();
+    expect(autosave.flushOnExit()).toBe(false);
+    autosave.scheduleRead(() => "fixed");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(save).toHaveBeenCalledWith("fixed");
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it("held: nothing is read or written until release, but Cmd+S still writes", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn(async () => undefined);
+    const autosave = new Autosave({ save, delay: 100 });
+    autosave.reset("base");
+    autosave.hold();
+    const text = counting(["held text"]);
+    autosave.scheduleRead(text.read);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(text.reads.count).toBe(0);
+    autosave.release();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(save).toHaveBeenCalledWith("held text");
+    autosave.hold();
+    autosave.scheduleRead(() => "saved with Cmd+S");
+    await autosave.flush();
+    expect(save).toHaveBeenLastCalledWith("saved with Cmd+S");
+  });
+
+  it("a value scheduled later replaces a text not read yet; retire drops it", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn(async () => undefined);
+    const autosave = new Autosave({ save, delay: 100 });
+    autosave.reset("base");
+    const stale = counting(["never read"]);
+    autosave.scheduleRead(stale.read);
+    autosave.schedule("fresh");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(stale.reads.count).toBe(0);
+    expect(save).toHaveBeenCalledWith("fresh");
+    const gone = counting(["typed before delete"]);
+    autosave.scheduleRead(gone.read);
+    autosave.retire();
+    expect(autosave.isDirty()).toBe(false);
+    await autosave.flush();
+    expect(gone.reads.count).toBe(0);
+  });
+});

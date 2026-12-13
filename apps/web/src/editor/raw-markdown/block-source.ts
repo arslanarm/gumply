@@ -21,6 +21,7 @@ import { Fragment, Slice, type Node as PMNode } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
 import { BLOCK_SOURCE_ATTR, blockSourcesForGeneration, type ParsedBlockSource } from "./markdown-plugin.js";
 import { sha256_128Hex } from "./sha256.js";
+import type { AttrBatch } from "./attr-batch.js";
 
 const blockSources = new WeakMap<PMNode, string>();
 
@@ -63,7 +64,22 @@ function stripNestedCarry(value: unknown): unknown {
   return out;
 }
 
+/**
+ * #acx8dmzx: fingerprints by node. A ProseMirror node never changes, and an untouched block
+ * keeps its node from one state to the next, so each block is hashed once, not on every
+ * save of the page (which hashed every block of a 1 MB page on every keystroke).
+ */
+const fingerprints = new WeakMap<PMNode, string>();
+
 export function nodeFingerprint(node: PMNode): string {
+  const known = fingerprints.get(node);
+  if (known !== undefined) return known;
+  const fingerprint = computeFingerprint(node);
+  fingerprints.set(node, fingerprint);
+  return fingerprint;
+}
+
+function computeFingerprint(node: PMNode): string {
   const json = JSON.stringify(
     stripNestedCarry({
       type: node.type.name,
@@ -289,10 +305,10 @@ export function keptBlockSource(node: PMNode): string | null {
  * source but not a full source+hash pair is unverifiable (it may have come from Yjs); re-hashing
  * its current content would turn a possibly stale source into a trusted one, so it is cleared.
  */
-export function stampBlockSources(tr: Transaction): boolean {
+export function stampBlockSources(batch: AttrBatch): boolean {
   const stamp: Array<[number, PMNode, string]> = [];
   const clear: Array<[number, PMNode]> = [];
-  tr.doc.descendants((node, pos) => {
+  batch.doc.descendants((node, pos) => {
     if (node.type.name !== "paragraph" && node.type.name !== "heading") return true;
     const hasSource = typeof node.attrs.blockSource === "string";
     const hasHash = typeof node.attrs.blockSourceHash === "string";
@@ -306,16 +322,10 @@ export function stampBlockSources(tr: Transaction): boolean {
     return true;
   });
   for (const [pos, node, source] of stamp) {
-    tr.setNodeMarkup(pos, undefined, {
-      ...node.attrs,
-      blockSource: source,
-      // Fingerprint the node without the source attrs, so the value is stable.
-      blockSourceHash: nodeFingerprint(node),
-    });
+    // Fingerprint the node without the source attrs, so the value is stable.
+    batch.set(pos, { blockSource: source, blockSourceHash: nodeFingerprint(node) });
   }
-  for (const [pos, node] of clear) {
-    tr.setNodeMarkup(pos, undefined, { ...node.attrs, blockSource: null, blockSourceHash: null });
-  }
+  for (const [pos] of clear) batch.set(pos, { blockSource: null, blockSourceHash: null });
   return stamp.length > 0 || clear.length > 0;
 }
 

@@ -29,6 +29,7 @@ import { MarkdownSerializerState } from "@tiptap/pm/markdown";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { keptBlockSource, nodeFingerprint, protectSliceEscapes } from "./block-source.js";
 import type { Transaction } from "@tiptap/pm/state";
+import type { AttrBatch } from "./attr-batch.js";
 
 export const JOIN_ATTR = "data-md-join";
 
@@ -290,15 +291,15 @@ interface QuoteState {
  * right after the page is read (like `stampBlockSources`). The spacing is then used only while the
  * quote still matches it: an edited quote is written canonically.
  */
-export function stampQuoteLines(tr: Transaction): boolean {
+export function stampQuoteLines(batch: AttrBatch): boolean {
   const stamp: Array<[number, PMNode]> = [];
-  tr.doc.descendants((node, pos) => {
+  batch.doc.descendants((node, pos) => {
     if (node.type.name === "blockquote" && quoteLines(node.attrs.markdownQuoteLines) && typeof node.attrs.markdownQuoteHash !== "string") {
       stamp.push([pos, node]);
     }
     return true;
   });
-  for (const [pos, node] of stamp) tr.setNodeMarkup(pos, undefined, { ...node.attrs, markdownQuoteHash: nodeFingerprint(node) });
+  for (const [pos, node] of stamp) batch.set(pos, { markdownQuoteHash: nodeFingerprint(node) });
   return stamp.length > 0;
 }
 

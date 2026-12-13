@@ -28,6 +28,9 @@
  *   with a marker line (TYPICAL-END, RICH-END, LONG-END) that measure-web
  *   waits for. With #idmfvvkg, also "Perf Markdown links": 200 `[x](Note.md)` links,
  *   written last the same way.
+ * - with `--huge 1` (#acx8dmzx), also "Perf Huge": ~1 MB, 25,000 blocks (paragraphs with a mark and a
+ *   link, a list item every 7th, a heading every 250th), ending with HUGE-END. Opt-in and written last
+ *   without the random source, so the default vault stays byte-identical.
  */
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -41,8 +44,9 @@ const option = (name, fallback) => {
 const NOTES = option("notes", 10_000);
 const SEED = option("seed", 1);
 const BOARD = option("board", 1000);
+const HUGE = option("huge", 0);
 if (!dir || !Number.isInteger(NOTES) || NOTES < 10 || !Number.isInteger(BOARD) || BOARD < 10) {
-  console.error("usage: node scripts/perf/make-vault.mjs <dir> [--notes 10000] [--seed 1] [--board 1000]");
+  console.error("usage: node scripts/perf/make-vault.mjs <dir> [--notes 10000] [--seed 1] [--board 1000] [--huge 1]");
   process.exit(2);
 }
 if (existsSync(dir)) {
@@ -282,6 +286,16 @@ write(
   "Perf Markdown links.md",
   ["# Perf Markdown links", "", ...notes.slice(1, 201).map((note) => `- [${note.title}](${encodeURI(`${note.folder}/${note.title}.md`)})`), "", "MDLINKS-END", ""].join("\n"),
 );
+
+if (HUGE) {
+  const hugeLines = [];
+  for (let i = 0; i < 25_000; i++) {
+    if (i % 250 === 0) hugeLines.push(`## Part ${i / 250}`, "");
+    else if (i % 7 === 0) hugeLines.push(`- item ${i} with [[Hub]]`, "");
+    else hugeLines.push(`Paragraph ${i} with **bold** and [[Hub]].`, "");
+  }
+  write("Perf Huge.md", ["# Perf Huge", "", ...hugeLines, "HUGE-END", ""].join("\n"));
+}
 
 console.log(
   JSON.stringify({ dir, seed: SEED, notes: NOTES, links, dangling, tags: TAGS.length, images: IMAGES.length, bases: 5, boards: 5, bigBoard: BOARD }),

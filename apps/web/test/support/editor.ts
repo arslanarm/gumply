@@ -57,7 +57,7 @@ import { WikiLink } from "../../src/editor/wikilink/node.js";
 import { KeepTabInPage, ListTabKeys } from "../../src/editor/list-keys.js";
 import { MarkdownTaskListFix, TaskListTight } from "../../src/editor/markdown-task-list-fix.js";
 import { MarkdownBlockSource, registerBlockSources } from "../../src/editor/raw-markdown/block-source.js";
-import { carrySourcesOnLoad, MarkdownSourceCarry } from "../../src/editor/raw-markdown/source-carry.js";
+import { carrySourcesOnLoad, CarrySourcesBeforeView, MarkdownSourceCarry } from "../../src/editor/raw-markdown/source-carry.js";
 import { lastParsedTableSources } from "../../src/editor/raw-markdown/markdown-plugin.js";
 import { normalizeEditorMarkdown } from "../../src/lib/markdown.js";
 import { restoreSliceEscapes } from "../../src/editor/raw-markdown/block-source.js";
@@ -94,7 +94,8 @@ export function setupDom(): void {
   define("DataTransfer", dom.window.DataTransfer);
 }
 
-export function editorExtensions() {
+/** `stampBeforeView: false` leaves the sources to `carrySourcesOnLoad` (the fallback path), for its own tests. */
+export function editorExtensions(options: { stampBeforeView?: boolean } = {}) {
   return [
     StarterKit.configure({
       heading: false,
@@ -129,6 +130,7 @@ export function editorExtensions() {
     MarkdownBlockJoins,
     MarkdownBlockSource,
     MarkdownSourceCarry,
+    ...(options.stampBeforeView === false ? [] : [CarrySourcesBeforeView]),
     MarkdownBlockquote,
     EmptyLineParagraph,
     MarkdownText,
@@ -172,10 +174,15 @@ export function editorExtensions() {
   ];
 }
 
-export function createEditor(content: string, onUpdate?: () => void, extra: import("@tiptap/core").AnyExtension[] = []): Editor {
+export function createEditor(
+  content: string,
+  onUpdate?: () => void,
+  extra: import("@tiptap/core").AnyExtension[] = [],
+  options: { stampBeforeView?: boolean } = {},
+): Editor {
   return new Editor({
     element: document.createElement("div"),
-    extensions: [...editorExtensions(), ...extra],
+    extensions: [...editorExtensions(options), ...extra],
     content,
     // A defined `onUpdate` only: tiptap registers every `on*` option as a handler.
     ...(onUpdate ? { onUpdate } : {}),

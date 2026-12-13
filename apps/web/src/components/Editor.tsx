@@ -76,7 +76,7 @@ import { Column, Columns } from "../editor/columns/columns.js";
 import { Carousel, Gallery } from "../editor/image-blocks/nodes.js";
 import { lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.js";
 import { MarkdownBlockSource, registerBlockSources, restoreSliceEscapes, stripBlockSourceMarkers } from "../editor/raw-markdown/block-source.js";
-import { carrySourcesOnLoad, MarkdownSourceCarry } from "../editor/raw-markdown/source-carry.js";
+import { carrySourcesOnLoad, CarrySourcesBeforeView, MarkdownSourceCarry } from "../editor/raw-markdown/source-carry.js";
 import { createLiveExtension } from "../editor/live/live-extension.js";
 import { rememberedLivePageState } from "../editor/live/live-presence-core.js";
 import { liveSaveState } from "../lib/live-save-state.js";
@@ -920,6 +920,10 @@ export function Editor({
 
   const editor = useEditor({
     immediatelyRender: false,
+    // #acx8dmzx: don't re-render this whole component on every transaction (every key). The parts
+    // that show editor state (selection toolbar, gutter, table controls, page ink) listen to the
+    // editor themselves; this component only reads it in effects and handlers.
+    shouldRerenderOnTransaction: false,
     editable: !readOnly,
     extensions: [
       StarterKit.configure({
@@ -960,6 +964,7 @@ export function Editor({
       MarkdownBlockJoins,
       MarkdownBlockSource,
       MarkdownSourceCarry,
+      CarrySourcesBeforeView,
       MarkdownBlockquote,
       EmptyLineParagraph,
       MarkdownText,
@@ -1130,13 +1135,10 @@ export function Editor({
     },
     onUpdate: ({ editor: instance }) => {
       if (readOnly) return;
-      try {
-        autosave.schedule(readMarkdown(instance));
-      } catch (error) {
-        // #tzw8mjnd: an unreadable/unwritable text (lone surrogate) must show the normal save
-        // error, not throw into ProseMirror's dispatch and leave "Saved" while edits are unsaved.
-        autosave.fail(error);
-      }
+      // #acx8dmzx: the text is read when the save needs it, not on every key (a whole-page
+      // serialisation: ~50 ms per key on a 1 MB page). #tzw8mjnd: a read that is refused (a lone
+      // surrogate) still shows the normal save error, via `fail`, never "Saved".
+      autosave.scheduleRead(() => readMarkdown(instance));
     },
   });
 
