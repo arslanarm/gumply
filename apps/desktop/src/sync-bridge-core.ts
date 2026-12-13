@@ -109,8 +109,16 @@ const NO_ARGS = new Set<SyncCommandName>([
   "sync.invites.list",
   "sync.shared.resume",
 ]);
-const LIVE_LOG_CODE = /^live_[a-z_]+(?::[a-z_]+(?:=[a-z0-9_]+)?)*$/;
+const LIVE_LOG_CODE = /^live_[a-z_]+(?::[a-z0-9_]+(?:=[a-z0-9_]+)?)*$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The log line for a command that failed validation. #n44wbb6y: a live code the page sent that isn't
+ * a code is never logged as it is, but its loss is (§1.2).
+ */
+export function syncBadCommandLog(name: unknown): string {
+  return name === "sync.live.log" ? "live_log_refused" : "sync_bridge_bad_command";
+}
 
 /** A failed sync command's log line: name, code and HTTP status (no secrets). */
 export function syncCommandFailureLog(command: string, error: unknown): string {

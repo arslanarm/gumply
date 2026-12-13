@@ -1,6 +1,6 @@
 /** Electron wiring for the dev-only sync bridge. Pure validation lives in sync-bridge-core. */
 import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
-import { isTrustedSyncSender, syncCommandFailureLog, validateSyncCommand } from "./sync-bridge-core.js";
+import { isTrustedSyncSender, syncBadCommandLog, syncCommandFailureLog, validateSyncCommand } from "./sync-bridge-core.js";
 
 export type SyncCommandHandler = (args: Record<string, unknown>) => Promise<unknown> | unknown;
 
@@ -26,7 +26,7 @@ export function installSyncBridge(options: SyncBridgeOptions): void {
     try {
       parsed = validateSyncCommand(name, args);
     } catch {
-      options.log("sync_bridge_bad_command");
+      options.log(syncBadCommandLog(name));
       return { error: "bad_command" };
     }
     const handler = options.handlers[parsed.command];

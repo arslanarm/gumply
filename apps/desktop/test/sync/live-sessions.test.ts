@@ -922,6 +922,59 @@ describe("LiveSessions relay (L-W1)", () => {
     d.socket.stop();
   }, 20000);
 
+  for (const [name, typedMeanwhile] of [["with nothing new in the room", false], ["after the other device typed", true]] as const) {
+    it(`#n44wbb6y: a rejoin logs rejoin, never empty or compared (${name})`, async () => {
+      const fileId = `page-rejoin-state-${typedMeanwhile ? "typed" : "quiet"}`;
+      const logs: string[] = [];
+      const a = await peer(aDevice, "A", "RJ", fileId, { log: (code) => logs.push(code) });
+      await a.session.start();
+      await roomHas(fileId, "RJ");
+      const b = await peer(bDevice, "B", "RJ", fileId);
+      await b.session.start();
+      const joins = () => logs.filter((code) => code.startsWith("live_join_state:"));
+      a.socket.drop();
+      if (typedMeanwhile) {
+        b.page.text.insert(b.page.text.length, "!");
+        await waitFor(() => a.page.value() === "RJ!");
+      }
+      await waitFor(() => joins().length === 2);
+      expect(joins()).toEqual(["live_join_state:seed", "live_join_state:rejoin"]);
+      a.session.stop();
+      b.session.stop();
+      a.socket.stop();
+      b.socket.stop();
+    }, 15000);
+  }
+
+  it("#n44wbb6y: a rejoin to a room that still has no state logs rejoin, not empty", async () => {
+    // A rejoin is sent the room's whole stored state, so it is empty only when the room never had
+    // one: here A opened it and may not seed.
+    const logs: string[] = [];
+    const a = await peer(aDevice, "A", "Never", "page-rejoin-empty", { seedAllowed: false, log: (code) => logs.push(code) });
+    await a.session.start();
+    const joins = () => logs.filter((code) => code.startsWith("live_join_state:"));
+    a.socket.drop();
+    await waitFor(() => joins().length === 2);
+    expect(joins()).toEqual(["live_join_state:seed", "live_join_state:rejoin"]);
+    a.session.stop();
+    a.socket.stop();
+  }, 15000);
+
+  it("#n44wbb6y: a resume from another session logs stale", async () => {
+    const { a, b, fixture } = await offlineJoiner("page-stale-state-src", "BASE", "UNSENT");
+    const logs: string[] = [];
+    const doc = {
+      load: async () => ({ state: fixture.state, sessionId: fixture.sessionId }),
+      write: async () => undefined,
+      delete: async () => undefined,
+    };
+    const c = await peer(aDevice, "C", "OTHER", "page-stale-state-dst", { doc, log: (code) => logs.push(code), onBeforeBind: async () => "copy.md" });
+    await c.session.start();
+    expect(logs.filter((code) => code.startsWith("live_join_state:"))).toEqual(["live_join_state:stale"]);
+    a.session.stop(); b.session.stop(); c.session.stop();
+    a.socket.stop(); b.socket.stop(); c.socket.stop();
+  }, 15000);
+
   it("#n44wbb6y: a join that fails after the room answered logs a code before it stops", async () => {
     const a = await peer(aDevice, "A", "Fails", "page-join-fails");
     await a.session.start();
