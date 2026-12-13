@@ -5,7 +5,7 @@
  */
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { Page } from "@gumply/core";
 import type { Editor as TipTapEditor } from "@tiptap/core";
 import { setupDom } from "./support/editor.js";
@@ -35,6 +35,8 @@ let root: ReturnType<typeof createRoot>;
 let states: string[];
 let adopted: string[][];
 let typing: TipTapEditor;
+let Editor: typeof import("../src/components/Editor.js").Editor;
+let rememberedLivePageState: typeof import("../src/editor/live/live-presence-core.js").rememberedLivePageState;
 
 const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const type = (text: string) => act(async () => { typing.commands.insertContentAt(typing.state.doc.content.size - 1, text); });
@@ -42,6 +44,15 @@ const type = (text: string) => act(async () => { typing.commands.insertContentAt
 const copied = (version: string, content = "Outside") => act(async () => {
   await (window as unknown as { __gumplyLiveMap: (request: unknown) => Promise<unknown> }).__gumplyLiveMap({ mode: "copied", pageId: "Note.md", version, text: content });
 });
+
+// #dfnytm9t: loading the editor takes seconds while another full run shares the machine (past the
+// 10 s hook default). Load it once, before the first test, with room to spare.
+const SETUP_TIMEOUT = 60_000;
+beforeAll(async () => {
+  setupDom();
+  ({ Editor } = await import("../src/components/Editor.js"));
+  ({ rememberedLivePageState } = await import("../src/editor/live/live-presence-core.js"));
+}, SETUP_TIMEOUT);
 
 beforeEach(async () => {
   setupDom();
@@ -66,8 +77,6 @@ beforeEach(async () => {
   Object.assign(disk, { version: "2026-01-01T00:01", content: "Base", refused: 0 });
   states = [];
   adopted = [];
-  const { Editor } = await import("../src/components/Editor.js");
-  const { rememberedLivePageState } = await import("../src/editor/live/live-presence-core.js");
   const container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -79,12 +88,12 @@ beforeEach(async () => {
   typing = (container.querySelector(".ProseMirror") as unknown as { editor: TipTapEditor }).editor;
   expect(rememberedLivePageState("Note").active).toBe(true);
   states.length = 0;
-});
+}, SETUP_TIMEOUT);
 
 afterEach(async () => {
   await act(async () => root.unmount());
   vi.useRealTimers();
-});
+}, SETUP_TIMEOUT);
 
 it("a save refused while the outside write is being copied asks nothing, and goes through after the copy", async () => {
   disk.version = "2026-01-01T00:02";

@@ -6,7 +6,7 @@
  */
 import { act, createElement, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Page, PageMeta } from "@gumply/core";
 import { setupDom } from "./support/editor.js";
 
@@ -63,6 +63,7 @@ const page = (id: string, content: string, minute: number): Page => ({
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 let live: typeof import("../src/editor/live/live-presence-core.js");
+let App: typeof import("../src/App.js").App;
 
 const settle = () => act(async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0)); });
 /** One round of the app's 2 s poll. */
@@ -71,6 +72,15 @@ const poll = async () => {
   await settle();
 };
 const body = () => container.querySelector('[data-testid="editor-stub"]')?.textContent ?? null;
+
+// #dfnytm9t: loading the whole app takes seconds while another full run shares the machine (past the
+// 10 s hook default). Load it once, before the first test, with room to spare.
+const SETUP_TIMEOUT = 60_000;
+beforeAll(async () => {
+  setupDom();
+  live = await import("../src/editor/live/live-presence-core.js");
+  ({ App } = await import("../src/App.js"));
+}, SETUP_TIMEOUT);
 
 beforeEach(async () => {
   setupDom();
@@ -97,21 +107,19 @@ beforeEach(async () => {
   window.setInterval = globalThis.setInterval as unknown as typeof window.setInterval;
   window.clearInterval = globalThis.clearInterval as unknown as typeof window.clearInterval;
 
-  live = await import("../src/editor/live/live-presence-core.js");
-  const { App } = await import("../src/App.js");
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => root.render(createElement(App)));
   await settle();
   expect(body()).toBe("before");
-});
+}, SETUP_TIMEOUT);
 
 afterEach(async () => {
   await act(async () => root.unmount());
   live.rememberLivePageState("Note", { active: false, offline: false, readOnly: false });
   vi.useRealTimers();
-});
+}, SETUP_TIMEOUT);
 
 const goLive = () => live.rememberLivePageState("Note", { active: true, offline: false, readOnly: false });
 
