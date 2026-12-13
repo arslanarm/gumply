@@ -56,7 +56,11 @@ function bigPage(): string {
 
 type CpuUsage = { user: number; system: number };
 const proc = process as typeof process & { threadCpuUsage?: () => CpuUsage };
-/** This thread's CPU time in ms (user + system); the whole process where Node lacks the per-thread call. */
+/**
+ * This thread's CPU time in ms (user + system). On a Node without `process.threadCpuUsage` it falls
+ * back to `process.cpuUsage()`, which counts every thread of the process (V8's compiler and GC
+ * helpers too): a keystroke then reads at least as long, so the gate gets stricter, never looser.
+ */
 function cpuMs(): number {
   const usage = proc.threadCpuUsage ? proc.threadCpuUsage() : process.cpuUsage();
   return (usage.user + usage.system) / 1000;

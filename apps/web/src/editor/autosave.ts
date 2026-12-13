@@ -331,8 +331,9 @@ export class Autosave {
       // #eibntgju: typing while a write was out left only a reader. Take it now, as a
       // scheduled text was taken: written right after, never left for another quiet. A text that is
       // the one just written ends "saved" here instead of waiting idle (the editor took a rename's
-      // rewrite in place while the save was held).
-      if (this.pending === null && this.reader !== null && wrote) {
+      // rewrite in place while the save was held). A live page waiting for its room (`hold`) keeps it
+      // for `release`, as a quiet does.
+      if (this.pending === null && this.reader !== null && wrote && !this.held) {
         this.clearTimer();
         if (!this.takeRead()) return;
       }

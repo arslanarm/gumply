@@ -640,5 +640,7 @@ describe("no English in the Russian UI", () => {
         expect(texts.flatMap(foreign), `${phase}/${vault}`).toEqual([]);
       }
     }
-  });
+    // #dfnytm9t: 56 states, each rendering both dialogs and the sidebar: ~1.7 s quiet, past the 5 s
+    // default while another full run shares the machine.
+  }, 60_000);
 });

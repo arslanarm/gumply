@@ -612,5 +612,6 @@ describe("#u6nptk5q: the declared moves stay small", () => {
       expect(map.size, `keepOld ${keepOld}`).toBeGreaterThan(0);
       if (keepOld) expect(fragment.length).toBe(1001);
     }
-  });
+    // #dfnytm9t: 2 × 1000 sessions, ~1.5 s quiet; past the 5 s default under a parallel full run.
+  }, 60_000);
 });

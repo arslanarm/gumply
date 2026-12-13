@@ -708,4 +708,32 @@ describe("Autosave reads the text when it saves, not on every key (#acx8dmzx)", 
     await vi.advanceTimersByTimeAsync(0);
     expect(autosave.state).toBe("saved");
   });
+
+  it("typing during a write that lands while held (a live page waiting for its room) waits for release", async () => {
+    vi.useFakeTimers();
+    const lands: Array<() => void> = [];
+    const save = vi.fn(() => new Promise<undefined>((resolve) => { lands.push(() => resolve(undefined)); }));
+    const autosave = new Autosave({ save, delay: 100 });
+    autosave.reset("base");
+    autosave.schedule("one");
+    void autosave.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save).toHaveBeenLastCalledWith("one");
+    autosave.hold();
+    const typed = counting(["one two"]);
+    autosave.scheduleRead(typed.read);
+    lands.shift()!();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(typed.reads.count).toBe(0);
+    expect(autosave.isDirty()).toBe(true);
+    expect(autosave.state).not.toBe("saved");
+    autosave.release();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith("one two");
+    lands.shift()!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(autosave.state).toBe("saved");
+  });
 });

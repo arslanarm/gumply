@@ -19,6 +19,8 @@ npm run test:e2e     # end-to-end tests (Playwright) against a throwaway vault
 npm run build        # core, server and web
 ```
 
+`npm test -- <path>` runs only the test files that match, in either step. The keystroke-budget tests time work on a large page, so they run on their own, after the other files: run one alone with `npm test -- apps/web/test/block-source.budget.test.ts`, on a machine where nothing else heavy is running.
+
 ### Rust
 
 Parts of Gumply are written in Rust (`crates/`) and run as WebAssembly in the web and desktop apps, so the build needs a Rust toolchain too. Install [rustup](https://rustup.rs) for your user (no admin rights needed); on Windows, rustup also asks for the Visual Studio C++ build tools, and Linux and macOS need the system C linker (`cc`). Nothing else: the first `cargo` command in the repo installs the exact Rust version in `rust-toolchain.toml`, with the `wasm32-unknown-unknown` target.
