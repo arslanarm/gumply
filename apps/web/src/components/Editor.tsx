@@ -18,6 +18,7 @@ import { SlashMenu } from "./SlashMenu.js";
 import { TableControls } from "./TableControls.js";
 import { Autosave, type SaveState } from "../editor/autosave.js";
 import { newWriterId, registerSaver } from "../lib/pending-saves.js";
+import { testSaveDelay } from "../lib/e2e-seams.js";
 import { syncBridge } from "../lib/sync-bridge.js";
 import {
   findUploadNode,
@@ -296,16 +297,6 @@ const renameMergeIo: RenameMergeIo = {
 function menuRect(props: { clientRect?: (() => DOMRect | null) | null }) {
   const rect = props.clientRect?.() ?? null;
   return { left: rect?.left ?? 0, top: (rect?.bottom ?? 0) + 6 };
-}
-
-/**
- * E2E seam (#5tuxvscu): `window.__gumplySaveDelayMs`, read when a page opens, makes that page's
- * autosave wait longer, so a test can end the app between the live outbox write and the save
- * without racing it. Unset (always, outside tests) keeps the usual delay.
- */
-function testSaveDelay(): { delay?: number } {
-  const delay = (window as unknown as { __gumplySaveDelayMs?: unknown }).__gumplySaveDelayMs;
-  return typeof delay === "number" && delay > 0 ? { delay } : {};
 }
 
 /** TipTap block editor with `/`, `[[` menus and debounced autosave. */

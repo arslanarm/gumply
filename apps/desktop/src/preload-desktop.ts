@@ -18,6 +18,9 @@ contextBridge.exposeInMainWorld("gumplyVaults", {
   },
 });
 
+// #5tuxvscu: the renderer's e2e-only seams (see e2e-seams.ts: never in a packaged build).
+if (process.argv.includes("--gumply-e2e-seams")) contextBridge.exposeInMainWorld("gumplyE2eSeams", true);
+
 if (process.argv.includes("--gumply-sync-bridge")) {
   contextBridge.exposeInMainWorld("gumplySync", {
     onState(callback: (state: unknown) => void): () => void {

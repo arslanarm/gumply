@@ -32,6 +32,7 @@ import {
   type WindowState,
 } from "./settings.js";
 import { isAppDownload, isPrintDownload, pdfName, suggestedName } from "./downloads.js";
+import { windowArguments } from "./e2e-seams.js";
 import { describeFlushes, flushAllSaved, flushSaved, NO_ANSWER, unsavedWindowNames, type WindowFlush } from "./flush-report.js";
 import { desktopT, resolveDesktopLanguage } from "./i18n.js";
 import { spellcheckLanguages } from "./spellcheck.js";
@@ -1513,9 +1514,10 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
       spellcheck: true,
       devTools: isDev,
       // The rail needs main-process vaults; the sync bridge rides the same
-      // preload only when sync is configured (a launch argument gates it).
+      // preload only when sync is configured (a launch argument gates it), and the e2e
+      // seams only in an unpackaged e2e launch.
       preload: join(here, "preload-desktop.cjs"),
-      ...(syncEnabled ? { additionalArguments: ["--gumply-sync-bridge"] } : {}),
+      additionalArguments: windowArguments({ syncEnabled, isDev, env: process.env }),
     },
   });
   windows.add(window);
