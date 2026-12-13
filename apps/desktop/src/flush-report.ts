@@ -36,6 +36,27 @@ export function describeFlush(result: unknown, waitMs: number): string | null {
   return `${savers.length > 0 ? savers.join(", ") : "unsaved changes"} (flush took ${took})`;
 }
 
+/**
+ * #7d6eqecd: why a flush isn't saved, as codes for the log (§1.3), or null when it is. A window is
+ * named by its place in the flush, never by its title (a page's name); a saver by its kind and
+ * state. A kind the page sent that isn't a plain word is logged as `other`.
+ * Example: `w1:no_answer w2:page=still_saving,board=failed:timed_out`.
+ */
+export function flushLogCode(results: readonly WindowFlush[]): string | null {
+  const parts = results.flatMap((window, index) => {
+    if (flushSaved(window.result)) return [];
+    const result = window.result;
+    if (result === NO_ANSWER) return [`w${index}:no_answer`];
+    if (!isReport(result) || result.unsaved.length === 0) return [`w${index}:unsaved`];
+    const savers = result.unsaved.map((saver) => {
+      const kind = typeof saver.kind === "string" && /^[a-z][a-z-]{0,23}$/.test(saver.kind) ? saver.kind : "other";
+      return `${kind}=${saver.failed ? "failed" : "still_saving"}`;
+    });
+    return [`w${index}:${savers.join(",")}${result.timedOut ? ":timed_out" : ""}`];
+  });
+  return parts.length > 0 ? parts.join(" ") : null;
+}
+
 /** #vhdp68sm (N8): one window's answer to the flush, with the name it shows (its page's title). */
 export interface WindowFlush {
   name: string;

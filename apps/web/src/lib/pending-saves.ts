@@ -65,7 +65,8 @@ export function registerSaver(saver: PendingSaver): () => void {
  *   fails; the saver goes once a retry lands.
  * - Never settled: the wait is bounded; after `timeoutMs` the saver goes, logged as
  *   `page_save_unsettled`. A live page's room is then not proven to be in the file, and its text is
- *   kept as a copy.
+ *   kept as a copy. If it fails after that, nothing asks any more; that is logged as
+ *   `page_save_failed_after_bound` (#7d6eqecd), not as a saver still asked about.
  */
 export function retireSaver(
   autosave: { dispose(): void; flush(): Promise<unknown> },
@@ -75,12 +76,18 @@ export function retireSaver(
 ): void {
   saver.bestEffort = true;
   const unsaved = () => saver.isDirty() || saver.hasFailed();
+  let gone = false;
   const timer = setTimeout(() => {
+    gone = true;
     console.warn("[saves] page_save_unsettled");
     unregister();
   }, timeoutMs);
   autosave.dispose();
   void autosave.flush().catch(() => undefined).finally(() => {
+    if (gone) {
+      if (unsaved()) console.warn("[saves] page_save_failed_after_bound");
+      return;
+    }
     clearTimeout(timer);
     if (!unsaved()) {
       unregister();
