@@ -1842,6 +1842,68 @@ describe("#7igefiqq: a concurrent list move doesn't lose the other device's item
   });
 });
 
+describe("#9rmus68w: a remote change never puts back a selection the person already moved away from", () => {
+  /**
+   * A and B live on one page. A selected the word it just typed (a double click), then pressed End:
+   * the browser moved the caret to the line's end, and ProseMirror reads that only on its next
+   * selectionchange. Something of B's arrives in between. Before the fix, the redraw put the word
+   * back as the selection, and A's next key typed over it (hunt 5: "a0", or a whole line).
+   */
+  async function wordThenEnd() {
+    const hub = new Hub();
+    const content = "Top line.\n\nMiddle line. a0\n\nBottom line.\n";
+    const a = liveEditor(content, hub, "Laptop A");
+    await settle();
+    const b = liveEditor(content, hub, "Laptop B");
+    await settle();
+    // The browser keeps a selection only in an attached, focused editor.
+    document.body.appendChild(a.editor.view.dom);
+    Object.defineProperty(a.editor.view, "hasFocus", { configurable: true, value: () => true });
+    let end = -1;
+    a.editor.state.doc.descendants((node, pos) => {
+      if (end < 0 && node.isTextblock && node.textContent === "Middle line. a0") end = pos + 1 + node.content.size;
+      return end < 0;
+    });
+    a.editor.view.dispatch(a.editor.state.tr.setSelection(TextSelection.create(a.editor.state.doc, end - 2, end)));
+    const at = a.editor.view.domAtPos(end);
+    window.getSelection()!.collapse(at.node, at.offset);
+    const caretKept = () => {
+      const dom = window.getSelection()!;
+      return { domCollapsed: dom.isCollapsed, editor: [a.editor.state.selection.from, a.editor.state.selection.to], end };
+    };
+    const done = () => { a.editor.view.dom.remove(); a.editor.destroy(); b.editor.destroy(); };
+    return { hub, a, b, end, caretKept, done };
+  }
+
+  it("B's keystroke on another line arrives before ProseMirror read the caret", async () => {
+    const { hub, b, end, caretKept, done } = await wordThenEnd();
+    hub.hold = true;
+    b.editor.view.dispatch(b.editor.state.tr.insertText(" b", b.editor.state.doc.content.size - 1));
+    hub.release();
+    expect(caretKept()).toEqual({ domCollapsed: true, editor: [end, end], end });
+    done();
+  });
+
+  it("mid-composition (an input method), the DOM isn't read early: ProseMirror reads it when the composition ends", async () => {
+    const { hub, a, b, done } = await wordThenEnd();
+    const input = (a.editor.view as unknown as { input: { composing: boolean } }).input;
+    const observer = (a.editor.view as unknown as { domObserver: { forceFlush: (always?: boolean) => void } }).domObserver;
+    let reads = 0;
+    const real = observer.forceFlush.bind(observer);
+    observer.forceFlush = (always?: boolean) => { reads += 1; real(always); };
+    input.composing = true;
+    hub.hold = true;
+    b.editor.view.dispatch(b.editor.state.tr.insertText(" b", b.editor.state.doc.content.size - 1));
+    hub.release();
+    expect(reads).toBe(0);
+    input.composing = false;
+    b.editor.view.dispatch(b.editor.state.tr.insertText("c", b.editor.state.doc.content.size - 1));
+    hub.release();
+    expect(reads).toBe(1);
+    done();
+  });
+});
+
 /** Real typing: each character through the editor's text input handlers (input rules), as a keypress. */
 function typeKeys(editor: Editor, text: string) {
   const view = editor.view;
