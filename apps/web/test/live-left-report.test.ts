@@ -3,7 +3,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { parseLeftReport, roomTextKey } from "@gumply/sync-engine/live/live-stamp";
+import { pageTextHash, parseLeftReport, roomTextKey } from "@gumply/sync-engine/live/live-stamp";
 import { leftReportOf } from "../src/editor/live/left-report.js";
 import { sha256Hex } from "../src/editor/raw-markdown/sha256.js";
 
@@ -27,5 +27,16 @@ describe("leftReportOf", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe("#5tuxvscu: main's hash of the page file", () => {
+  it("is the left report's hash when the file is the text the editor wrote (with its properties)", () => {
+    const doc = new Y.Doc();
+    doc.getText("t").insert(0, "One.\n\nTwo.");
+    const report = leftReportOf(doc, text, b64)!;
+    const file = new TextEncoder().encode("---\ntags: [a]\n---\n\r\nOne.\r\n\r\nTwo.\n");
+    expect(pageTextHash(file)).toBe(report.hash);
+    expect(pageTextHash(new TextEncoder().encode("---\ntags: [a]\n---\nOne.\n\nTwo, changed.\n"))).not.toBe(report.hash);
   });
 });

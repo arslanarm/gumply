@@ -52,6 +52,16 @@ export function registerSaver(saver: PendingSaver): () => void {
   };
 }
 
+/**
+ * #5tuxvscu: a closed editor's saver. Its last write (`dispose` sends it) still counts until it
+ * settles, so a flush asked for meanwhile waits for it; then the saver goes, saved or not, as it
+ * went at once before (a failed write of a closed page can't be retried from here).
+ */
+export function retireSaver(autosave: { dispose(): void; flush(): Promise<unknown> }, unregister: () => void): void {
+  autosave.dispose();
+  void autosave.flush().catch(() => undefined).finally(unregister);
+}
+
 /** Savers holding work that isn't on disk (best-effort ones never count). */
 function unsavedSavers(): PendingSaver[] {
   return [...savers].filter((saver) => !saver.bestEffort && (saver.isDirty() || saver.hasFailed()));

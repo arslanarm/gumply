@@ -1509,6 +1509,92 @@ describe("LiveSessions relay (L-W1)", () => {
       a.socket.stop();
     }, 20000);
 
+    it("an earlier room whose entries are all proven in the file (saved) needs no copy: they go", async () => {
+      await oldEntry("page-saved-room", aDevice, "A");
+      const box = outbox("A", "page-saved-room");
+      await box.markSaved(await box.ids("an-earlier-room"));
+      const kept: Uint8Array[] = [];
+      const logs: string[] = [];
+      const a = await peer(aDevice, "A", "File text", "page-saved-room", { keepState: async (state) => { kept.push(state); return "copy.md"; }, log: (code) => logs.push(code) });
+      await a.session.start();
+      expect(kept).toEqual([]);
+      expect(logs).toContain("live_earlier_saved:1");
+      expect(logs).toContain("live_outbox_dropped:counter=0:state=0:other=1");
+      expect((await box.load()).entries.map((entry) => entry.sessionId)).not.toContain("an-earlier-room");
+      a.session.stop();
+      a.socket.stop();
+    }, 20000);
+
+    it("an earlier room with one entry not proven in the file is kept whole, as a copy", async () => {
+      await oldEntry("page-half-saved", aDevice, "A", "an-earlier-room", "saved part");
+      const box = outbox("A", "page-half-saved");
+      await box.markSaved(await box.ids("an-earlier-room"));
+      await oldEntry("page-half-saved", aDevice, "A", "an-earlier-room", "unsaved part");
+      const kept: Uint8Array[] = [];
+      const a = await peer(aDevice, "A", "File text", "page-half-saved", { keepState: async (state) => { kept.push(state); return "copy.md"; } });
+      await a.session.start();
+      expect(kept).toHaveLength(1);
+      expect(keptIn(kept)[0]).toContain("unsaved part");
+      a.session.stop();
+      a.socket.stop();
+    }, 20000);
+
+    it("a stopped session marks saved only the entries it had when it stopped, never a later one", async () => {
+      const logs: string[] = [];
+      const a = await peer(aDevice, "A", "File text", "page-mark-stop", { log: (code) => logs.push(code) });
+      await a.session.start();
+      const room = a.session.sessionId()!;
+      a.socket.drop();
+      a.page.text.insert(a.page.text.length, " typed while cut off");
+      const box = outbox("A", "page-mark-stop");
+      await expect.poll(async () => (await box.ids(room)).length, { timeout: 3_000 }).toBeGreaterThan(0);
+      // Nothing to mark before the session stops.
+      await a.session.markSaved();
+      expect((await box.load()).entries.some((entry) => entry.saved)).toBe(false);
+      expect(logs.filter((code) => code.startsWith("live_outbox_saved"))).toEqual([]);
+      a.session.stop();
+      // Written after the stop (another visit to the room, its turn after the stop's).
+      const later = await inOutboxTurn(box.path(), async () => {
+        const frame = await encryptLiveFrame({
+          frameKey, epoch: 1, sender: { account: accountId, device: aDevice.deviceId }, counter: 99, vaultId, fileId: "page-mark-stop", sessionId: room,
+          kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("A", (() => { const doc = new Y.Doc(); doc.getText("t").insert(0, "later visit"); return Y.encodeStateAsUpdate(doc); })()),
+        });
+        return box.append(frame, room);
+      });
+      // Stopped again (the page closed after its room ended): what it had at the first stop counts.
+      a.session.stop();
+      await a.session.markSaved();
+      const entries = (await box.load()).entries.filter((entry) => entry.sessionId === room);
+      expect(entries.filter((entry) => entry.id !== later.id).every((entry) => entry.saved === true)).toBe(true);
+      expect(entries.find((entry) => entry.id === later.id)?.saved).toBeUndefined();
+      expect(logs).toContain(`live_outbox_saved:${entries.length - 1}`);
+      a.socket.stop();
+    }, 20000);
+
+    it("a frame still being saved when the session stops is among the entries it marks", async () => {
+      let slow = true;
+      const a = await peer(aDevice, "A", "File text", "page-mark-inflight", {
+        outboxWrap: (inner) => ({
+          ...inner,
+          async appendAll(frames) {
+            if (slow) await new Promise((resolve) => setTimeout(resolve, 300));
+            return inner.appendAll(frames);
+          },
+        }),
+      });
+      await a.session.start();
+      const room = a.session.sessionId()!;
+      a.page.text.insert(a.page.text.length, " typed just before closing");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      a.session.stop();
+      slow = false;
+      await a.session.markSaved();
+      const entries = (await outbox("A", "page-mark-inflight").load()).entries.filter((entry) => entry.sessionId === room);
+      expect(entries.length).toBeGreaterThan(0);
+      expect(entries.every((entry) => entry.saved === true)).toBe(true);
+      a.socket.stop();
+    }, 20000);
+
     it("each join logs what it took out of the outbox and why (counts only)", async () => {
       await oldEntry("page-drop-counts", aDevice, "A");
       const logs: string[] = [];

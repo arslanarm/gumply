@@ -16,7 +16,8 @@
  */
 import * as Y from "yjs";
 import { parseFrontmatter } from "@gumply/core";
-import { base64ToBytes, bytesToBase64 } from "../encoding.js";
+import { base64ToBytes, bytesToBase64, utf8Decode, utf8Encode } from "../encoding.js";
+import { createHash } from "../platform-crypto.js";
 
 /** The stamp's format version. */
 export const LIVE_STAMP_VERSION = 1;
@@ -63,6 +64,11 @@ export function roomTextKey(text: string): string {
 /** A page file's text (its properties left out), as `roomTextKey` gives it. */
 export function pageTextKey(file: string): string {
   return roomTextKey(parseFrontmatter(file).content);
+}
+
+/** #5tuxvscu: SHA-256 hex of a page file's text, as an editor's left report hashes its room text. */
+export function pageTextHash(file: Uint8Array): string {
+  return createHash("sha256").update(utf8Encode(pageTextKey(utf8Decode(file)))).digest("hex");
 }
 
 /** A well-formed left room report from an editor (`{ v, sv, hash }`), or null. */

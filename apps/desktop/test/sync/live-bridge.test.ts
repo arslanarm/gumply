@@ -1121,3 +1121,106 @@ describe("#uhmjfuj8: a live failure is logged as a code, never the error's messa
     expectNoPaths(logs);
   });
 });
+
+describe("#5tuxvscu: a closed page whose file is its room doc's text has that room's entries marked saved", () => {
+  const H = "b".repeat(64);
+  const ownUpdate = () => {
+    const doc = new Y.Doc();
+    doc.getText("t").insert(0, "typed here");
+    return Y.encodeStateAsUpdate(doc);
+  };
+  const peerFrameFor = async (fileId: string, counter: number) => {
+    const doc = new Y.Doc();
+    doc.getText("t").insert(0, "from B");
+    const frame = await encryptLiveFrame({
+      frameKey: key, epoch: 1, sender: { account: "acct-b", device: "dev-b" }, counter, vaultId: "v", fileId, sessionId: "s1",
+      kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("Desktop", Y.encodeStateAsUpdate(doc)),
+    });
+    return encodeLiveMessage(LIVE_UPDATE_OUT, { vault: "v", sessionId: "s1", index: counter }, frame);
+  };
+  const setup = (fileId: string, extra: Partial<Parameters<typeof createLiveBridge>[0]> = {}) => {
+    const socket = new FakeSocket();
+    const logs: string[] = [];
+    const box = createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key });
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "acct-a", device: "dev-a", deviceName: "Laptop" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (id) => createLiveOutbox({ dir, vaultId: "v", fileId: id, keyForEpoch: async () => key }),
+      emit: () => undefined,
+      log: (code) => logs.push(code),
+      flush: async () => undefined,
+      ...extra,
+    });
+    return { socket, logs, box, bridge };
+  };
+  /** Opens the page, types one key (saved in the outbox), then the other device edits last. */
+  const typedThenPeer = async (fileId: string, extra: Partial<Parameters<typeof createLiveBridge>[0]> = {}) => {
+    const parts = setup(fileId, extra);
+    await parts.bridge.open({ path: "Note.md", fileId, readOnly: false });
+    parts.bridge.update("Note.md", b64(ownUpdate()));
+    await until(async () => expect((await parts.box.load()).entries).toHaveLength(1));
+    parts.socket.deliver(await peerFrameFor(fileId, 1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return parts;
+  };
+  const savedFlags = async (box: ReturnType<typeof createLiveOutbox>) => (await box.load()).entries.map((entry) => entry.saved === true);
+
+  it("left with the file being the editor's text: the room's entries are marked saved", async () => {
+    const { bridge, box, logs } = await typedThenPeer("f-saved-left", { fileTextHash: async () => H });
+    bridge.close("Note.md", { v: 1, sv: "AA==", hash: H });
+    await until(async () => expect(await savedFlags(box)).toEqual([true]));
+    expect(logs).toContain("live_outbox_saved:1");
+  });
+
+  it("the file is another text (not saved yet, or changed): nothing is marked", async () => {
+    const { bridge, box, logs } = await typedThenPeer("f-saved-other", { fileTextHash: async () => "c".repeat(64) });
+    bridge.close("Note.md", { v: 1, sv: "AA==", hash: H });
+    await until(() => expect(logs).toContain("live_saved_unproven"));
+    expect(await savedFlags(box)).toEqual([false]);
+  });
+
+  it("no report from the editor, or no file hash: nothing is checked or marked", async () => {
+    const hashes: string[] = [];
+    const { bridge, box } = await typedThenPeer("f-saved-none", { fileTextHash: async (path) => { hashes.push(path); return H; } });
+    bridge.close("Note.md");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(hashes).toEqual([]);
+    expect(await savedFlags(box)).toEqual([false]);
+    const second = await typedThenPeer("f-saved-nohash");
+    second.bridge.close("Note.md", { v: 1, sv: "AA==", hash: H });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(await savedFlags(second.box)).toEqual([false]);
+    expect(second.logs.filter((code) => code.startsWith("live_saved"))).toEqual([]);
+  });
+
+  it("the file is read once the page's saves are in, not before", async () => {
+    let saved: () => void = () => undefined;
+    const order: string[] = [];
+    const { bridge, box } = await typedThenPeer("f-saved-order", {
+      flush: () => new Promise<void>((resolve) => { saved = () => { order.push("saved"); resolve(); }; }),
+      fileTextHash: async () => { order.push("hashed"); return H; },
+    });
+    bridge.close("Note.md", { v: 1, sv: "AA==", hash: H });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(order).toEqual([]);
+    saved();
+    await until(async () => expect(await savedFlags(box)).toEqual([true]));
+    expect(order).toEqual(["saved", "hashed"]);
+  });
+
+  it("the room ended while the page was open: its report on close marks that room's entries", async () => {
+    let hashed = 0;
+    const { bridge, box, socket } = await typedThenPeer("f-saved-ended", { fileTextHash: async () => { hashed += 1; return H; } });
+    socket.deliver(encodeLiveMessage(LIVE_ENDED, { vault: "v", sessionId: "s1", seq: 7 }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await savedFlags(box)).toEqual([false]);
+    bridge.close("Note.md", { v: 1, sv: "AA==", hash: H });
+    await until(async () => expect(await savedFlags(box)).toEqual([true]));
+    // Once: a second close of the page has no room left to check.
+    bridge.close("Note.md", { v: 1, sv: "AA==", hash: H });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(hashed).toBe(1);
+  });
+});

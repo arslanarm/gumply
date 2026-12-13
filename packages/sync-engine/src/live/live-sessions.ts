@@ -186,6 +186,12 @@ export interface LiveSession {
   /** Compact the room up to `upTo` (absolute index) with a snapshot of the current state. */
   snapshot(upTo: number, state?: Uint8Array): Promise<void>;
   sessionId(): string | undefined;
+  /**
+   * #5tuxvscu: this device's page file is proven to hold the text of this stopped session's room
+   * doc: the entries it had in the outbox when it stopped are marked `saved` (never a later one).
+   * Nothing before `stop()`.
+   */
+  markSaved(): Promise<void>;
   /** The absolute index of the last stored update applied. */
   lastApplied(): number;
   /** #8f59xcxa: the other devices seen in this session (from decrypted frames), for History. */
@@ -217,6 +223,8 @@ function b64(value: string): Uint8Array {
 export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   const { socket, identity, vaultId, fileId, page, outbox } = deps;
   let stopped = false;
+  /** #5tuxvscu: the ids of this session's outbox entries when it stopped (see `markSaved`). */
+  let stoppedEntries: Promise<string[]> | null = null;
   let session: string | undefined;
   let counter = 0;
   let applied = -1;
@@ -527,13 +535,19 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
    * (its `.ydoc` when it is that room's, then the entries) goes to `keepState` as a copy. Returns the
    * rooms kept: only their entries go; any other room's stay in the outbox for the next join.
    */
-  const keepEarlier = async (entries: Array<{ sessionId: string; update: Uint8Array }>, staleRoom: string | null): Promise<Set<string>> => {
+  const keepEarlier = async (entries: Array<{ sessionId: string; update: Uint8Array; saved?: true }>, staleRoom: string | null): Promise<Set<string>> => {
     const rooms = new Map<string, Uint8Array[]>();
     // A stale `.ydoc` is that room's state even with no entry left: it is kept with them, once.
     if (staleRoom) rooms.set(staleRoom, []);
     for (const entry of entries) rooms.set(entry.sessionId, [...(rooms.get(entry.sessionId) ?? []), entry.update]);
     const kept = new Set<string>();
     for (const [room, updates] of rooms) {
+      // Every entry of the room is proven to be in the page file (`saved`): nothing to keep.
+      if (room !== staleRoom && entries.every((entry) => entry.sessionId !== room || entry.saved === true)) {
+        deps.log?.(`live_earlier_saved:${updates.length}`);
+        kept.add(room);
+        continue;
+      }
       const doc = new Y.Doc();
       try {
         if (resumeState && resumeSessionId === room) Y.applyUpdate(doc, resumeState, "earlier");
@@ -955,8 +969,23 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       const frame = await buildFrame(LIVE_KIND_SNAPSHOT, nextCounter(), body);
       sendBinary(encodeLiveMessage(LIVE_SNAPSHOT, { vault: vaultId, sessionId: session, upTo, id: joinId }, frame));
     },
+    async markSaved() {
+      const ids = await stoppedEntries;
+      if (!ids) return;
+      const marked = await inTurn(() => outbox.markSaved(ids));
+      deps.log?.(`live_outbox_saved:${marked}`);
+    },
     stop() {
       if (!stopped && session) presence("left");
+      // #5tuxvscu: the entries this session has now, its turn taken at once: every frame sent so
+      // far is saved before it, and nothing written later (another visit to the room) is in it.
+      if (!stopped && session) {
+        const ending = session;
+        stoppedEntries = inTurn(() => outbox.ids(ending)).catch((error) => {
+          deps.log?.(`live_outbox_read_failed:${errorName(error)}`);
+          return [];
+        });
+      }
       stopped = true;
       lag.stop();
       // An open still waiting for the room ends with it.

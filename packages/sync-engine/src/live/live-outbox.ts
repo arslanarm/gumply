@@ -11,6 +11,12 @@
  * rule), or once the session's end commit is stored. A file that cannot be
  * decrypted (rotated key, corruption) is kept; the caller logs it and takes the
  * page's normal conflict path — never a silent drop.
+ * #5tuxvscu: an entry may carry `saved: true`: this device's page file was proven, after the
+ * entry's session stopped here, to hold the text of the room doc the entry came from (the file
+ * hashes to the editor's left report, `live-stamp.ts`). Only entries that were in the outbox when
+ * the session stopped are marked; a later one never is. A later join of another room drops a room
+ * whose entries are all saved, and keeps any other earlier room as a copy. The field is optional:
+ * an older reader ignores it and drops an earlier room's entries as it always did.
  *
  * Rotation (R1) is not handled here yet: the frame is stored under the epoch it
  * was sent in, and `frameForSend`-style re-encryption belongs to R1.
@@ -34,6 +40,8 @@ export interface LiveOutboxEntry {
   epoch: number;
   /** #ew4nn2je: a resume's whole session state, not this device's own edits; never merged by compaction. */
   full?: true;
+  /** #5tuxvscu: the page file is proven to hold this entry's text (see the file comment). */
+  saved?: true;
 }
 
 /** One sent frame to save. */
@@ -75,6 +83,10 @@ export interface LiveOutbox {
   appendAll(frames: readonly LiveOutboxSent[]): Promise<LiveOutboxEntry[]>;
   /** Remove acknowledged entries by id. */
   remove(ids: readonly string[]): Promise<void>;
+  /** #5tuxvscu: the ids of a session's entries, without decrypting them. */
+  ids(sessionId: string): Promise<string[]>;
+  /** #5tuxvscu: mark these entries `saved` (those still there); returns how many were marked. */
+  markSaved(ids: readonly string[]): Promise<number>;
   /** #ew4nn2je: drop every entry of a session (its text is stored). */
   removeSession(sessionId: string): Promise<void>;
   /** #ew4nn2je: put one frame in place of the entries `ids` (compaction), in one write. */
@@ -92,6 +104,8 @@ interface StoredEntry {
   frame: string; // base64 of one L-C1 live frame
   /** Optional, so a file stays readable both ways across versions. */
   full?: true;
+  /** #5tuxvscu: optional too; an older reader ignores it. */
+  saved?: true;
 }
 
 interface StoredFile {
@@ -171,7 +185,7 @@ export function createLiveOutbox(deps: LiveOutboxDeps): LiveOutbox {
           kind: LIVE_KIND_Y_UPDATE,
         });
         const { body } = decodeLivePayload(payload);
-        entries.push({ id: stored.id, sessionId: stored.sessionId, counter, epoch, frame, update: body, ...(stored.full === true ? { full: true as const } : {}) });
+        entries.push({ id: stored.id, sessionId: stored.sessionId, counter, epoch, frame, update: body, ...(stored.full === true ? { full: true as const } : {}), ...(stored.saved === true ? { saved: true as const } : {}) });
       } catch {
         undecryptable += 1;
       }
@@ -219,6 +233,21 @@ export function createLiveOutbox(deps: LiveOutboxDeps): LiveOutbox {
         return;
       }
       await writeAtomic(file);
+    },
+    async ids(sessionId: string) {
+      return (await readStored(path)).entries.filter((entry) => entry.sessionId === sessionId).map((entry) => entry.id);
+    },
+    async markSaved(ids: readonly string[]) {
+      const mark = new Set(ids);
+      const file = await readStored(path);
+      let marked = 0;
+      for (const entry of file.entries) {
+        if (!mark.has(entry.id) || entry.saved === true) continue;
+        entry.saved = true;
+        marked += 1;
+      }
+      if (marked > 0) await writeAtomic(file);
+      return marked;
     },
     async removeSession(sessionId: string) {
       const file = await readStored(path);

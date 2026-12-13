@@ -24,7 +24,7 @@ import { createLiveOutside } from "./live-outside.js";
 import { manifestBaseFor } from "./live-map-base.js";
 import { keepEarlierText, snapshotDifferingJoiner } from "./live-bind-snapshot.js";
 import { recordLiveSession } from "./live-history.js";
-import { LeftRooms, type LeftRoom } from "./live-stamp.js";
+import { LeftRooms, pageTextHash, type LeftRoom } from "./live-stamp.js";
 
 /** The slice of the server's `VaultStore` the live wiring uses. */
 export interface LiveVaultStore {
@@ -208,6 +208,10 @@ export function startVaultLive(deps: VaultLiveDeps): VaultLive {
     onPageClose: (path) => { outside.close(path); deps.round.release(path); },
     onLeft: (info) => left.save(info),
     onLeftRoom: (path, room) => leftRooms.set(path, room),
+    fileTextHash: async (path) => {
+      const file = await store.readWithOwnHash(path);
+      return file ? pageTextHash(file.bytes) : null;
+    },
     mapBeforeReset: async ({ path, fileId, sessionId, serverState, history, rejoin }) => {
       ownChanges.delete(path);
       if (rejoin) return undefined;
