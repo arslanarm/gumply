@@ -327,7 +327,16 @@ export class Autosave {
     if (this.refused) return;
     let wrote = false;
 
-    while (this.pending !== null && !this.refused) {
+    while (!this.refused) {
+      // #eibntgju: typing while a write was out left only a reader. Take it now, as a
+      // scheduled text was taken: written right after, never left for another quiet. A text that is
+      // the one just written ends "saved" here instead of waiting idle (the editor took a rename's
+      // rewrite in place while the save was held).
+      if (this.pending === null && this.reader !== null && wrote) {
+        this.clearTimer();
+        if (!this.takeRead()) return;
+      }
+      if (this.pending === null) break;
       const value = this.pending;
       this.pending = null;
 
