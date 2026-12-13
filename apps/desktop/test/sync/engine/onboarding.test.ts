@@ -1,7 +1,9 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it as vitestIt } from "vitest";
 import { decryptCommit, exportAccountPublicKey, generateAccountKeyPair, generateVaultKeyBytes, unwrapVaultKey, wrapVaultKey } from "@gumply/sync-crypto";
 import { VaultStore } from "../../../../server/src/vault-store.js";
 import { startTestSyncServer, type TestSyncServer } from "../../../../../packages/sync-test-server/src/index.js";
@@ -9,28 +11,57 @@ import { createHttpRemote, type Remote } from "../../../src/sync/engine/remote.j
 import { addBinding, previewLink, saveBindings, startFirstDevice } from "../../../src/sync/engine/onboarding.js";
 import { VaultSync } from "../../../src/sync/engine/loop.js";
 
-let server: TestSyncServer | null = null;
-let dir = "";
 const accountId = "00000000-0000-4000-8000-000000000001";
 const deviceId = "00000000-0000-4000-8000-000000000002";
 
+/**
+ * #v8vg5fbc: the vaults live on tmpfs where there is one. A link here makes about a hundred fsync'd
+ * writes per test; on a disk shared with a parallel run's other files they queue on the file system's
+ * journal (a fsync took 19 times as long next to 40 other writers), and these tests timed out. On
+ * tmpfs every write still runs, fsync included, only without that queue.
+ */
+const scratch = existsSync("/dev/shm") ? "/dev/shm" : tmpdir();
+
+/**
+ * #v8vg5fbc: each test's folder and server, read through the test's own async context. A test that
+ * timed out goes on running; once its test has ended, `here()` throws for it, so it can never write
+ * into the next test's folder or post to its server (a timeout once failed the next test this way).
+ */
+interface Place { dir: string; server: TestSyncServer; ended: boolean }
+const places = new AsyncLocalStorage<Place>();
+let current: Place | null = null;
+function here(): Place {
+  const place = places.getStore();
+  if (!place) throw new Error("outside_a_test");
+  if (place.ended) throw new Error("test_ended");
+  return place;
+}
+const inPlace = (body: () => Promise<unknown>) => () => places.run(current!, body);
+const it = Object.assign(
+  (name: string, body: () => Promise<unknown>, timeout?: number) => vitestIt(name, inPlace(body), timeout),
+  { fails: (name: string, body: () => Promise<unknown>, timeout?: number) => vitestIt.fails(name, inPlace(body), timeout) },
+);
+
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), "gumply-onboarding-"));
-  server = await startTestSyncServer({ accountId, deviceSession: () => deviceId });
+  const dir = await mkdtemp(join(scratch, "gumply-onboarding-"));
+  current = { dir, server: await startTestSyncServer({ accountId, deviceSession: () => deviceId }), ended: false };
 });
 afterEach(async () => {
-  await server?.close();
-  server = null;
-  await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  const place = current;
+  current = null;
+  if (!place) return;
+  place.ended = true;
+  await place.server.close();
+  await rm(place.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 const remote = () => {
-  const base = createHttpRemote({ baseUrl: () => server!.baseUrl, getAccessToken: async () => "token", getDeviceSession: async () => "session" });
+  const base = createHttpRemote({ baseUrl: () => here().server.baseUrl, getAccessToken: async () => "token", getDeviceSession: async () => "session" });
   return { ...base, putWrapping: async () => undefined };
 };
 
 async function vault(name: string, files: Record<string, string>): Promise<{ root: string; store: VaultStore }> {
-  const root = join(dir, name, "vault");
+  const root = join(here().dir, name, "vault");
   await mkdir(root, { recursive: true });
   for (const [path, text] of Object.entries(files)) {
     await mkdir(join(root, path, ".."), { recursive: true });
@@ -48,7 +79,7 @@ describe("E10b: first device and linking", () => {
     await mkdir(join(a.root, "Empty"));
     const account = await generateAccountKeyPair();
     const first = await startFirstDevice({ env: {},
-      syncDir: join(dir, "A", "appdata"),
+      syncDir: join(here().dir, "A", "appdata"),
       root: a.root,
       remote: remote(),
       store: a.store,
@@ -59,9 +90,9 @@ describe("E10b: first device and linking", () => {
 
     const b = await vault("B", {});
     const binding = { localFolder: b.root, vaultId: first.binding.vaultId, accountId, bindingId: "b-binding" };
-    await addBinding(join(dir, "B", "appdata"), binding);
+    await addBinding(join(here().dir, "B", "appdata"), binding);
     const params = { env: {},
-      syncDir: join(dir, "B", "appdata"),
+      syncDir: join(here().dir, "B", "appdata"),
       root: b.root,
       bindingId: binding.bindingId,
       remote: remote(),
@@ -81,17 +112,17 @@ describe("E10b: first device and linking", () => {
     expect(downloaded).toHaveLength(30);
     expect(await readFile(join(b.root, "p0.md"), "utf8")).toBe("page 0\n");
     expect((await (await import("node:fs/promises")).stat(join(b.root, "Empty"))).isDirectory()).toBe(true);
-    const bindings = JSON.parse(await readFile(join(dir, "B", "appdata", "vaults.json"), "utf8")) as { bindings: unknown[] };
+    const bindings = JSON.parse(await readFile(join(here().dir, "B", "appdata", "vaults.json"), "utf8")) as { bindings: unknown[] };
     expect(bindings.bindings).toHaveLength(1);
   });
 
   it("refuses to link a folder that already has a binding, until it is turned off", async () => {
     const b = await vault("B", {});
     const binding = { localFolder: b.root, vaultId: "11111111-1111-4111-8111-111111111111", accountId, bindingId: "b-binding" };
-    await addBinding(join(dir, "B", "appdata"), binding);
+    await addBinding(join(here().dir, "B", "appdata"), binding);
     const link = () => previewLink({
       env: {},
-      syncDir: join(dir, "B", "appdata"),
+      syncDir: join(here().dir, "B", "appdata"),
       root: b.root,
       bindingId: binding.bindingId,
       remote: remote(),
@@ -104,7 +135,7 @@ describe("E10b: first device and linking", () => {
       author: { account: accountId, device: deviceId, deviceName: "B" },
     });
     await expect(link()).rejects.toThrow(/folder_already_linked/);
-    await saveBindings(join(dir, "B", "appdata"), []);
+    await saveBindings(join(here().dir, "B", "appdata"), []);
     // Gets past the check; this vault just doesn't exist on the server.
     await expect(link()).rejects.not.toThrow(/folder_already_linked/);
   });
@@ -128,17 +159,17 @@ describe("E10b: first device and linking", () => {
       },
     };
     await expect(startFirstDevice({ env: {},
-      syncDir: join(dir, "A", "appdata"), root: a.root, remote: crashing, store: a.store, accountId, account,
+      syncDir: join(here().dir, "A", "appdata"), root: a.root, remote: crashing, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" }, vaultId, vaultKey,
     })).rejects.toThrow("lost ack");
-    expect(server!.commits(vaultId)).toHaveLength(1);
-    const bindingFile = JSON.parse(await readFile(join(dir, "A", "appdata", "vaults.json"), "utf8")) as { bindings: Array<{ bindingId: string; pending?: boolean }> };
+    expect(here().server.commits(vaultId)).toHaveLength(1);
+    const bindingFile = JSON.parse(await readFile(join(here().dir, "A", "appdata", "vaults.json"), "utf8")) as { bindings: Array<{ bindingId: string; pending?: boolean }> };
     const binding = bindingFile.bindings[0]!;
     expect(binding.pending).toBe(true);
     const resumes = new VaultSync({
       root: a.root,
-      bindingDir: join(dir, "A", "appdata", binding.bindingId),
-      syncDir: join(dir, "A", "appdata"),
+      bindingDir: join(here().dir, "A", "appdata", binding.bindingId),
+      syncDir: join(here().dir, "A", "appdata"),
       bindingId: binding.bindingId,
       vaultId,
       remote: remote(),
@@ -149,8 +180,8 @@ describe("E10b: first device and linking", () => {
       author: { account: accountId, device: deviceId, deviceName: "A" },
     });
     await resumes.run();
-    expect(server!.commits(vaultId)).toHaveLength(1);
-    const cleared = JSON.parse(await readFile(join(dir, "A", "appdata", "vaults.json"), "utf8")) as { bindings: Array<{ pending?: boolean }> };
+    expect(here().server.commits(vaultId)).toHaveLength(1);
+    const cleared = JSON.parse(await readFile(join(here().dir, "A", "appdata", "vaults.json"), "utf8")) as { bindings: Array<{ pending?: boolean }> };
     expect(cleared.bindings[0]!.pending).toBe(false);
   });
 
@@ -183,11 +214,11 @@ describe("E10b: first device and linking", () => {
       },
     };
     await expect(startFirstDevice({ env: {},
-      syncDir: join(dir, "A", "appdata"), root: a.root, remote: crashing, store: a.store, accountId, account,
+      syncDir: join(here().dir, "A", "appdata"), root: a.root, remote: crashing, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" },
     })).rejects.toThrow("lost ack");
     const retry = await startFirstDevice({ env: {},
-      syncDir: join(dir, "A", "appdata"), root: a.root, remote: base, store: a.store, accountId, account,
+      syncDir: join(here().dir, "A", "appdata"), root: a.root, remote: base, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" },
     });
     const wrapping = await base.getWrapping!(vaultId, 1);
@@ -235,14 +266,14 @@ describe("E10b: first device and linking", () => {
       },
     };
     await expect(startFirstDevice({ env: {},
-      syncDir: join(dir, "A", "appdata"), root: a.root, remote: crashing, store: a.store, accountId, account,
+      syncDir: join(here().dir, "A", "appdata"), root: a.root, remote: crashing, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" },
     })).rejects.toThrow("lost ack");
     const before = wrappings.get(`${vaultId}:1`)!;
     const { getWrapping: _drop, ...noRead } = base;
     void _drop;
     await expect(startFirstDevice({ env: {},
-      syncDir: join(dir, "A", "appdata"), root: a.root, remote: noRead as typeof base, store: a.store, accountId, account,
+      syncDir: join(here().dir, "A", "appdata"), root: a.root, remote: noRead as typeof base, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" },
     })).rejects.toThrow("no_wrapping_read");
     expect(Array.from(wrappings.get(`${vaultId}:1`)!)).toEqual(Array.from(before));
@@ -264,7 +295,7 @@ describe("E10b: first device and linking", () => {
       getWrapping: async (id: string, epoch: number) => wrappings.get(`${id}:${epoch}`) ?? null,
     };
     await expect(startFirstDevice({ env: {},
-      syncDir: join(dir, "A", "appdata"), root: a.root, remote: base, store: a.store, accountId, account,
+      syncDir: join(here().dir, "A", "appdata"), root: a.root, remote: base, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" }, vaultId: undefined,
     })).resolves.toBeTruthy();
     const forged = await wrapVaultKey({
@@ -275,11 +306,11 @@ describe("E10b: first device and linking", () => {
       epoch: 1,
     });
     wrappings.set(`${vaultId}:1`, forged);
-    const bindings = JSON.parse(await readFile(join(dir, "A", "appdata", "vaults.json"), "utf8")) as { bindings: Array<Record<string, unknown>> };
+    const bindings = JSON.parse(await readFile(join(here().dir, "A", "appdata", "vaults.json"), "utf8")) as { bindings: Array<Record<string, unknown>> };
     bindings.bindings[0]!.pending = true;
-    await writeFile(join(dir, "A", "appdata", "vaults.json"), JSON.stringify(bindings));
+    await writeFile(join(here().dir, "A", "appdata", "vaults.json"), JSON.stringify(bindings));
     await expect(startFirstDevice({ env: {},
-      syncDir: join(dir, "A", "appdata"), root: a.root, remote: base, store: a.store, accountId, account,
+      syncDir: join(here().dir, "A", "appdata"), root: a.root, remote: base, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" },
     })).rejects.toThrow();
     expect(Array.from(wrappings.get(`${vaultId}:1`)!)).toEqual(Array.from(forged));
@@ -289,7 +320,7 @@ describe("E10b: first device and linking", () => {
     const a = await vault("A", { "Plan.md": "one\n" });
     await mkdir(join(a.root, ".stfolder"));
     await expect(startFirstDevice({ env: {},
-      syncDir: join(dir, "A", "appdata"),
+      syncDir: join(here().dir, "A", "appdata"),
       root: a.root,
       remote: remote(),
       store: a.store,
@@ -301,9 +332,9 @@ describe("E10b: first device and linking", () => {
 
   it("refuses a folder that is already bound", async () => {
     const a = await vault("A", { "Plan.md": "one\n" });
-    await addBinding(join(dir, "A", "appdata"), { localFolder: a.root, vaultId: "v", accountId, bindingId: "b", pending: false });
+    await addBinding(join(here().dir, "A", "appdata"), { localFolder: a.root, vaultId: "v", accountId, bindingId: "b", pending: false });
     await expect(startFirstDevice({ env: {},
-      syncDir: join(dir, "A", "appdata"), root: a.root, remote: remote(), store: a.store, accountId,
+      syncDir: join(here().dir, "A", "appdata"), root: a.root, remote: remote(), store: a.store, accountId,
       account: await generateAccountKeyPair(), author: { account: accountId, device: deviceId, deviceName: "A" },
     })).rejects.toThrow("folder_already_linked");
   });
@@ -327,11 +358,11 @@ describe("E10b: first device and linking", () => {
       },
     };
     await expect(startFirstDevice({ env: {},
-      syncDir: join(dir, "A", "appdata"), root: a.root, remote: flaky, store: a.store, accountId, account,
+      syncDir: join(here().dir, "A", "appdata"), root: a.root, remote: flaky, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" },
     })).rejects.toThrow("wrap failed");
     await startFirstDevice({ env: {},
-      syncDir: join(dir, "A", "appdata"), root: a.root, remote: flaky, store: a.store, accountId, account,
+      syncDir: join(here().dir, "A", "appdata"), root: a.root, remote: flaky, store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" },
     });
     expect(creates).toBe(1);
@@ -341,12 +372,12 @@ describe("E10b: first device and linking", () => {
     const account = await generateAccountKeyPair();
     const a = await vault("A", { "p0.md": "same\n", "p1.md": "remote\n" });
     const first = await startFirstDevice({ env: {},
-      syncDir: join(dir, "A", "appdata"), root: a.root, remote: remote(), store: a.store, accountId, account,
+      syncDir: join(here().dir, "A", "appdata"), root: a.root, remote: remote(), store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" },
     });
     const b = await vault("B", { "p0.md": "same\n", "p1.md": "local\n" });
     const binding = { localFolder: b.root, vaultId: first.binding.vaultId, accountId, bindingId: "b-binding" };
-    await addBinding(join(dir, "B", "appdata"), binding);
+    await addBinding(join(here().dir, "B", "appdata"), binding);
     const base = remote();
     let fail = true;
     const flaky = {
@@ -360,7 +391,7 @@ describe("E10b: first device and linking", () => {
       },
     };
     const params = { env: {},
-      syncDir: join(dir, "B", "appdata"), root: b.root, bindingId: binding.bindingId, remote: flaky, store: b.store,
+      syncDir: join(here().dir, "B", "appdata"), root: b.root, bindingId: binding.bindingId, remote: flaky, store: b.store,
       vaultId: first.binding.vaultId, accountId, vaultKey: first.vaultKey,
       keysByEpoch: new Map([[first.epoch, first.vaultKey]]), epoch: first.epoch,
       author: { account: accountId, device: deviceId, deviceName: "B" },
@@ -369,8 +400,8 @@ describe("E10b: first device and linking", () => {
     await expect(execute()).rejects.toThrow("upload failed");
     const resumes = new VaultSync({
       root: b.root,
-      bindingDir: join(dir, "B", "appdata", binding.bindingId),
-      syncDir: join(dir, "B", "appdata"),
+      bindingDir: join(here().dir, "B", "appdata", binding.bindingId),
+      syncDir: join(here().dir, "B", "appdata"),
       bindingId: binding.bindingId,
       vaultId: first.binding.vaultId,
       remote: remote(),
@@ -384,7 +415,7 @@ describe("E10b: first device and linking", () => {
     const names = await readdir(b.root);
     expect(names.filter((name) => name.includes("Gumply sync conflict"))).toHaveLength(1);
     expect(names).toContain("p1.md");
-    const cleared = JSON.parse(await readFile(join(dir, "B", "appdata", "vaults.json"), "utf8")) as { bindings: Array<{ pending?: boolean }> };
+    const cleared = JSON.parse(await readFile(join(here().dir, "B", "appdata", "vaults.json"), "utf8")) as { bindings: Array<{ pending?: boolean }> };
     expect(cleared.bindings.find((item) => item.pending === true)).toBeUndefined();
   });
 
@@ -395,7 +426,7 @@ describe("E10b: first device and linking", () => {
     async function previewed(remoteFiles: Record<string, string>, localFiles: Record<string, string>, localFolder?: string, linkRemote = remote(), maxCommitBytes?: number) {
       const a = await vault("A", remoteFiles);
       const first = await startFirstDevice({ env: {},
-        syncDir: join(dir, "A", "appdata"), root: a.root, remote: remote(), store: a.store, accountId,
+        syncDir: join(here().dir, "A", "appdata"), root: a.root, remote: remote(), store: a.store, accountId,
         account: await generateAccountKeyPair(), author: author("A"),
       });
       const b = await vault("B", localFiles);
@@ -406,14 +437,14 @@ describe("E10b: first device and linking", () => {
         ...keys,
         root: who === "A" ? a.root : b.root,
         store: who === "A" ? a.store : b.store,
-        syncDir: join(dir, who, "appdata"),
+        syncDir: join(here().dir, who, "appdata"),
         bindingId: who === "A" ? first.binding.bindingId : "b-binding",
-        bindingDir: join(dir, who, "appdata", who === "A" ? first.binding.bindingId : "b-binding"),
+        bindingDir: join(here().dir, who, "appdata", who === "A" ? first.binding.bindingId : "b-binding"),
         remote: remote(),
         author: author(who),
       });
       const { execute } = await previewLink({ ...shared, env: {},
-        syncDir: join(dir, "B", "appdata"), root: b.root, bindingId: "b-binding", remote: linkRemote, store: b.store, accountId, author: author("B"),
+        syncDir: join(here().dir, "B", "appdata"), root: b.root, bindingId: "b-binding", remote: linkRemote, store: b.store, accountId, author: author("B"),
         ...(maxCommitBytes ? { maxCommitBytes } : {}),
       });
       return { a, b, shared, sync, execute };
@@ -432,7 +463,7 @@ describe("E10b: first device and linking", () => {
     }
 
     const pending = async () =>
-      (JSON.parse(await readFile(join(dir, "B", "appdata", "vaults.json"), "utf8")) as { bindings: Array<{ pending?: boolean }> }).bindings.map((item) => item.pending);
+      (JSON.parse(await readFile(join(here().dir, "B", "appdata", "vaults.json"), "utf8")) as { bindings: Array<{ pending?: boolean }> }).bindings.map((item) => item.pending);
 
     it("finishes the link with both sides' files and no strays", async () => {
       const w = await previewed(
@@ -725,7 +756,7 @@ describe("E10b: first device and linking", () => {
 
     it("leaves a resumable link when the vault's key changed, and the next round finishes it", async () => {
       const w = await previewed({ "p.md": "p\n" }, { "mine.md": "mine\n" });
-      server!.setVaultEpoch(w.shared.vaultId, 2);
+      here().server.setVaultEpoch(w.shared.vaultId, 2);
 
       await w.execute();
       expect(await pending()).toEqual([true]);
@@ -734,7 +765,7 @@ describe("E10b: first device and linking", () => {
       await w.sync("B", { vaultKey: key, keysByEpoch: new Map([[1, w.shared.vaultKey], [2, key]]), epoch: 2 }).run();
       expect(await pending()).toEqual([false]);
       expect(await tree(w.b.root)).toEqual({ "p.md": "p\n", "mine.md": "mine\n" });
-      expect(server!.commits(w.shared.vaultId)).toHaveLength(2);
+      expect(here().server.commits(w.shared.vaultId)).toHaveLength(2);
     });
 
     it("a real upload failure is still reported", async () => {
@@ -750,14 +781,14 @@ describe("E10b: first device and linking", () => {
     const account = await generateAccountKeyPair();
     const a = await vault("A", { "p0.md": "same\n", "p1.md": "remote\n", "p2.md": "download\n" });
     const first = await startFirstDevice({ env: {},
-      syncDir: join(dir, "A", "appdata"), root: a.root, remote: remote(), store: a.store, accountId, account,
+      syncDir: join(here().dir, "A", "appdata"), root: a.root, remote: remote(), store: a.store, accountId, account,
       author: { account: accountId, device: deviceId, deviceName: "A" },
     });
     const b = await vault("B", { "p0.md": "same\n", "p1.md": "local\n", "extra.md": "extra\n" });
     const binding = { localFolder: b.root, vaultId: first.binding.vaultId, accountId, bindingId: "b-binding" };
-    await addBinding(join(dir, "B", "appdata"), binding);
+    await addBinding(join(here().dir, "B", "appdata"), binding);
     const params = { env: {},
-      syncDir: join(dir, "B", "appdata"), root: b.root, bindingId: binding.bindingId, remote: remote(), store: b.store,
+      syncDir: join(here().dir, "B", "appdata"), root: b.root, bindingId: binding.bindingId, remote: remote(), store: b.store,
       vaultId: first.binding.vaultId, accountId, vaultKey: first.vaultKey,
       keysByEpoch: new Map([[first.epoch, first.vaultKey]]), epoch: first.epoch,
       author: { account: accountId, device: deviceId, deviceName: "B" },
@@ -772,7 +803,7 @@ describe("E10b: first device and linking", () => {
 
     const aSync = new VaultSync({
       root: a.root,
-      bindingDir: join(dir, "A", "appdata", first.binding.bindingId),
+      bindingDir: join(here().dir, "A", "appdata", first.binding.bindingId),
       vaultId: first.binding.vaultId,
       remote: remote(),
       store: a.store,
@@ -787,5 +818,26 @@ describe("E10b: first device and linking", () => {
     expect(aCopy).toBeTruthy();
     expect(await readFile(join(a.root, aCopy!), "utf8")).toBe("remote\n");
     expect(aNames).toContain("extra.md");
+  });
+});
+
+describe("a test that ran out of time can't touch the next one (#v8vg5fbc)", () => {
+  let resume: () => void = () => undefined;
+  let leftover: Promise<unknown> = Promise.resolve();
+
+  it.fails("times out and goes on running", async () => {
+    leftover = new Promise<void>((resolve) => { resume = resolve; }).then(async () => {
+      await mkdir(join(here().dir, "late"), { recursive: true });
+      await writeFile(join(here().dir, "late", "p.md"), "late\n");
+    });
+    await leftover;
+  }, 50);
+
+  it("the next test's folder and server stay its own", async () => {
+    const mine = here();
+    resume();
+    await expect(leftover).rejects.toThrow("test_ended");
+    expect(await readdir(mine.dir)).toEqual([]);
+    expect(here()).toBe(mine);
   });
 });
