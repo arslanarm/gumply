@@ -43,6 +43,10 @@ interface Pair {
   send(to: "A" | "B", update: Uint8Array): void;
   /** Drop what is queued for `to`: it went by another way. */
   drop(to: "A" | "B"): void;
+  /** How many edits are queued for `to`. */
+  queued(to: "A" | "B"): number;
+  /** Drop the edits queued for `to` from index `from` on (#ibh3fiyu: they go only inside a whole state). */
+  dropFrom(to: "A" | "B", from: number): void;
   doc(who: "A" | "B"): Y.Doc;
   flush(): void;
   /** A few more rounds, as in a live room, until both have each other's put-backs. */
@@ -91,6 +95,10 @@ function pair(content: string): Pair {
     },
     drop(to) {
       (to === "A" ? toA : toB).length = 0;
+    },
+    queued: (to) => (to === "A" ? toA : toB).length,
+    dropFrom(to, from) {
+      (to === "A" ? toA : toB).length = from;
     },
     doc: (who) => (who === "A" ? docA : docB),
     flush() {
@@ -193,11 +201,28 @@ function seeds(): number[] {
  * Both whole updates carry every delete the device knows, including of what reached it only after
  * it had deleted the element around it: they must come after its own edits, or the other device
  * takes those as deleted on purpose.
+ *
+ * `wait` (#ibh3fiyu): as `rejoin`, and the device also edits while it waits for the room to answer.
+ * Those edits go out one by one after the outbox and before the whole state, as the session sends
+ * them. `merged` is the order before #ibh3fiyu: they reach the room only inside the whole state;
+ * with it, `expectLoss` asserts that some seed does lose something (the fuzz sees the difference).
  */
-export function defineListFuzz(unique: boolean, mode: "live" | "rejoin" = "live", fixed?: number[]): void {
+export function defineListFuzz(
+  unique: boolean,
+  mode: "live" | "rejoin" | "wait" = "live",
+  fixed?: number[],
+  options: { merged?: boolean; expectLoss?: boolean } = {},
+): void {
   beforeAll(() => setupDom());
 
-  const title = `${mode === "live" ? "#7igefiqq: random concurrent list edits lose nothing" : "#qbhjkdc5: a device back after a dropped connection loses nothing"}${fixed ? ` (seeds ${fixed.join(", ")})` : ""}`;
+  const what = mode === "live"
+    ? "#7igefiqq: random concurrent list edits lose nothing"
+    : mode === "rejoin"
+      ? "#qbhjkdc5: a device back after a dropped connection loses nothing"
+      : options.expectLoss
+        ? "#ibh3fiyu: edits made while waiting for the room, merged into the whole state, do lose something"
+        : "#ibh3fiyu: a device back after a dropped connection, editing while it waits for the room, loses nothing";
+  const title = `${what}${fixed ? ` (seeds ${fixed.join(", ")})` : ""}`;
   describe.each(["A lower", "B lower"] as const)(`${title} (${unique ? "unique" : "repeated"} texts, %s)`, (which) => {
     beforeAll(() => {
       order = which;
@@ -208,7 +233,7 @@ export function defineListFuzz(unique: boolean, mode: "live" | "rejoin" = "live"
       for (const seed of fixed ?? seeds()) {
         // Let the test runner's worker answer now and then (a minute of work in one go times it out).
         if (seed % 20 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
-        const r = rng(seed * (which === "A lower" ? 7 : 13) + (mode === "rejoin" ? 5 : 0));
+        const r = rng(seed * (which === "A lower" ? 7 : 13) + (mode === "rejoin" ? 5 : mode === "wait" ? 11 : 0));
         const pool = ["dup", "dup", "x", "y"];
         const drawn = Array.from({ length: 6 + Math.floor(r() * 3) }, () => pool[Math.floor(r() * pool.length)]!);
         const texts = unique ? drawn.map((t, i) => `${t}${i}`) : drawn;
@@ -256,6 +281,15 @@ export function defineListFuzz(unique: boolean, mode: "live" | "rejoin" = "live"
             // The connection is gone: both edit, nothing crosses.
             edit(editorOf(other), other, 1 + Math.floor(r() * 3));
             edit(editorOf(back), back, total - online);
+            if (mode === "wait") {
+              // Back, before the room has answered: more edits, which wait in the session's queue.
+              const outbox = devices.queued(other);
+              const waiting = 1 + Math.floor(r() * 2);
+              ops.push(`${back} waits with ${waiting}${options.merged ? " (merged)" : ""}`);
+              edit(editorOf(back), back, waiting);
+              // Before #ibh3fiyu: they went only inside the whole state.
+              if (options.merged) devices.dropFrom(other, outbox);
+            }
             // While joined, the renderer marks every local edit sent (main keeps it in the outbox).
             const sentSv = Y.encodeStateVector(devices.doc(back));
             // Back: the room's edits are replayed to it first, then its own go out.
@@ -283,7 +317,8 @@ export function defineListFuzz(unique: boolean, mode: "live" | "rejoin" = "live"
           devices.destroy();
         }
       }
-      expect(failures.slice(0, 3).join("\n=====\n")).toBe("");
+      if (options.expectLoss) expect(failures.length).toBeGreaterThan(0);
+      else expect(failures.slice(0, 3).join("\n=====\n")).toBe("");
     }, 600_000);
   });
 }
