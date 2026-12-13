@@ -5,6 +5,7 @@ import {
   flushAllSavesReport,
   hasUnsavedChanges,
   registerSaver,
+  retireSaver,
   type PendingSaver,
 } from "../src/lib/pending-saves";
 
@@ -92,5 +93,71 @@ describe("pending saves (#3t6v62cb)", () => {
   it("a quick, complete flush reports saved and no timeout", async () => {
     saver({ kind: "page" });
     expect(await flushAllSavesReport(10_000)).toMatchObject({ saved: true, timedOut: false, unsaved: [] });
+  });
+});
+
+describe("#5tuxvscu: a closed editor's saver", () => {
+  /** A closed page's autosave: its last write is in flight until `land` is called. */
+  const closing = (outcome: "lands" | "fails") => {
+    let land: () => void = () => undefined;
+    let dirty = true;
+    const write = new Promise<void>((resolve, reject) => {
+      land = () => {
+        dirty = outcome === "fails";
+        if (outcome === "lands") resolve();
+        else reject(new Error("save failed"));
+      };
+    });
+    const autosave = { dispose: vi.fn(() => { void write.catch(() => undefined); }), flush: vi.fn(() => write) };
+    let unregister: () => void = () => undefined;
+    const value: PendingSaver = { isDirty: () => dirty, hasFailed: () => false, flush: () => write.catch(() => undefined), flushOnExit: () => true };
+    unregister = registerSaver(value);
+    cleanups.push(unregister);
+    return { autosave, unregister: () => unregister(), land };
+  };
+
+  it("still counts until its last write lands: a flush meanwhile waits for it", async () => {
+    const page = closing("lands");
+    retireSaver(page.autosave, page.unregister);
+    expect(page.autosave.dispose).toHaveBeenCalledTimes(1);
+    expect(hasUnsavedChanges()).toBe(true);
+    let done = false;
+    const flushed = flushAllSaves(5_000).then((saved) => { done = true; return saved; });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(done).toBe(false);
+    page.land();
+    expect(await flushed).toBe(true);
+    await vi.waitFor(() => expect(hasUnsavedChanges()).toBe(false));
+  });
+
+  it("a last write that never settles holds nothing up for long: the saver goes after the bound, and says so", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const never = new Promise<void>(() => undefined);
+    let registered = true;
+    const unregister = registerSaver({ isDirty: () => true, hasFailed: () => false, flush: () => never, flushOnExit: () => true });
+    cleanups.push(unregister);
+    retireSaver({ dispose: () => undefined, flush: () => never }, () => { registered = false; unregister(); }, 50);
+    expect(hasUnsavedChanges()).toBe(true);
+    await vi.waitFor(() => expect(registered).toBe(false));
+    expect(hasUnsavedChanges()).toBe(false);
+    expect(warn).toHaveBeenCalledWith("[saves] page_save_unsettled");
+    warn.mockRestore();
+  });
+
+  it("a write that settles in time goes quietly, once", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let unregistered = 0;
+    retireSaver({ dispose: () => undefined, flush: async () => undefined }, () => { unregistered += 1; }, 30);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(unregistered).toBe(1);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("goes once its last write fails, as it went at once before", async () => {
+    const page = closing("fails");
+    retireSaver(page.autosave, page.unregister);
+    page.land();
+    await vi.waitFor(() => expect(hasUnsavedChanges()).toBe(false));
   });
 });

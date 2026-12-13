@@ -70,6 +70,12 @@ export interface LiveBridgeDeps {
    * none that can be used. Given before the page is released, so the round that follows has it.
    */
   onLeftRoom?: (path: string, room: LeftRoom | null) => void;
+  /**
+   * #5tuxvscu: the hash of the page file's text, as the editor's left report hashes the text it
+   * wrote (`pageTextHash`); null when there is no file. With it, a closed page whose file is that
+   * text has its room's outbox entries marked saved: a later room then needs no copy of them.
+   */
+  fileTextHash?: (path: string) => Promise<string | null>;
   /** §3.2.3: end a session after this long with no local edit (default 30 s). */
   endIdleMs?: number;
   /**
@@ -102,6 +108,8 @@ export interface LiveBridgeDeps {
   onReleased?: () => Promise<unknown> | void;
   /** A fresh joiner's local file differs: History `before-sync` + a conflict copy, then bind. */
   onBeforeBind?: (info: { path: string; fileId: string; serverState: Uint8Array }) => Promise<string | null | void>;
+  /** #5tuxvscu: keep a room state's own text as a conflict copy (the page's earlier, unstored typing). */
+  keepState?: (info: { path: string; fileId: string; state: Uint8Array }) => Promise<string | null | void>;
 }
 
 export interface LiveBridge {
@@ -161,6 +169,24 @@ interface Entry {
 
 export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
   const sessions = new Map<string, Entry>();
+  /** #5tuxvscu: a page whose room ended while it was open: its editor's report comes on close. */
+  const endedSessions = new Map<string, LiveSession>();
+
+  /**
+   * #5tuxvscu: once the page's saves are in, if the file's text is what the editor serialized from
+   * its doc (its left report), the stopped room's entries that doc holds are in the file: mark them.
+   * Anything else (no report, another text, the file not there yet) marks nothing: a copy is kept.
+   */
+  const confirmSaved = (path: string, session: LiveSession, report: { sv: Uint8Array; hash: string }): void => {
+    void Promise.resolve()
+      .then(() => deps.flush?.())
+      .then(() => deps.fileTextHash!(path))
+      .then((now) => {
+        if (now !== report.hash) return deps.log?.("live_saved_unproven");
+        return session.markSaved(report.sv);
+      })
+      .catch((error) => deps.log?.(`live_saved_check_failed:${errorCode(error)}`));
+  };
   let ending: (path: string) => Promise<void>; // key: path
   /** #4qkzg8zp: opens still waiting for the room; closing the page ends one. */
   const opening = new Map<string, LiveSession>();
@@ -307,6 +333,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
           if (!entry) return;
           entry.session.stop();
           sessions.delete(path);
+          endedSessions.set(path, entry.session);
           deps.emit({ kind: "live", path, sessionId: sid, event: "closed" });
           release(entry, true);
           concluded(entry);
@@ -324,6 +351,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         },
         ...(deps.commit ? { commit: deps.commit } : {}),
         ...(deps.onBeforeBind ? { onBeforeBind: (serverState: Uint8Array) => deps.onBeforeBind!({ path, fileId, serverState }) } : {}),
+        ...(deps.keepState ? { keepState: (state: Uint8Array) => deps.keepState!({ path, fileId, state }) } : {}),
         onDiverged: (copyPath) => deps.emit({ kind: "live", path, sessionId: sid, event: "diverged", copyPath }),
       });
       opening.set(path, session);
@@ -363,6 +391,9 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
       const report = parseLeftReport(left);
       const room = entry?.session.sessionId();
       deps.onLeftRoom?.(path, report && room ? { room, ...report } : null);
+      const stopped = entry?.session ?? endedSessions.get(path);
+      endedSessions.delete(path);
+      if (report && stopped && deps.fileTextHash) confirmSaved(path, stopped, report);
       if (!entry) {
         // The page was closed, or gave up waiting, before the room answered.
         opening.get(path)?.stop();

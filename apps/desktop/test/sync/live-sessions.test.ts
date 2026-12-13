@@ -190,6 +190,7 @@ async function peer(
     onPeer?: (info: { device: string; event: "joined" | "left" }) => void;
     retryMs?: number;
     onBeforeBind?: (serverState: Uint8Array) => Promise<string | null | void>;
+    keepState?: (state: Uint8Array) => Promise<string | null | void>;
     mapBeforeReset?: (info: LiveJoinCompare) => "mapped" | "unmapped" | undefined | Promise<"mapped" | "unmapped" | undefined>;
     onDiverged?: (copyPath: string) => void;
     endIdleMs?: number;
@@ -248,6 +249,7 @@ async function peer(
     },
     onPeer: options.onPeer,
     onBeforeBind: options.onBeforeBind,
+    ...(options.keepState ? { keepState: options.keepState } : {}),
     onDiverged: options.onDiverged,
     ...(options.mapBeforeReset ? { mapBeforeReset: options.mapBeforeReset } : {}),
     ...(options.endIdleMs !== undefined ? { endIdleMs: options.endIdleMs } : {}),
@@ -1400,7 +1402,10 @@ describe("LiveSessions relay (L-W1)", () => {
     await outbox("A", "page-drop").append(old, "an-old-room");
     let commits = 0;
     let failCommit = true;
+    const kept: Uint8Array[] = [];
     const a = await peer(aDevice, "A", "Drop", "page-drop", {
+      // #5tuxvscu: the old room's entry goes only once its text is kept.
+      keepState: async (state) => { kept.push(state); return "copy.md"; },
       flush: async () => undefined,
       commit: async () => {
         commits += 1;
@@ -1412,6 +1417,9 @@ describe("LiveSessions relay (L-W1)", () => {
     await roomHas("page-drop", "Drop");
     const sessions = async () => (await outbox("A", "page-drop").load()).entries.map((entry) => entry.sessionId);
     expect(await sessions()).not.toContain("an-old-room");
+    const keptText = new YTextPage();
+    Y.applyUpdate(keptText.doc, kept[0]!, REMOTE);
+    expect(keptText.value()).toBe("old room text");
 
     // The room's first text (A's seed) is saved first; then the key typed.
     await expect.poll(sessions, { timeout: 3_000 }).toHaveLength(1);
@@ -1429,6 +1437,350 @@ describe("LiveSessions relay (L-W1)", () => {
     a.session.stop();
     a.socket.stop();
   }, 20000);
+
+  describe("#5tuxvscu: text typed in an earlier room that never reached the file or the room is kept on the next join", () => {
+    /** An entry of an earlier room: text the server never got, and (here) not in the page's file. */
+    const oldEntry = async (fileId: string, device: { deviceId: string }, name: string, room = "an-earlier-room", text = "typed before the app quit") => {
+      const frame = await encryptLiveFrame({
+        frameKey,
+        epoch: 1,
+        sender: { account: accountId, device: device.deviceId },
+        counter: 0,
+        vaultId,
+        fileId,
+        sessionId: room,
+        kind: LIVE_KIND_Y_UPDATE,
+        payload: encodeLivePayload(name, (() => { const doc = new Y.Doc(); doc.getText("t").insert(0, text); return Y.encodeStateAsUpdate(doc); })()),
+      });
+      await outbox(name, fileId).append(frame, room);
+    };
+    const keptIn = (bytes: Uint8Array[]) => bytes.map((state) => {
+      const page = new YTextPage();
+      Y.applyUpdate(page.doc, state, REMOTE);
+      return page.value();
+    });
+
+    it("the device opens a new room (seed): the text is on the page or kept", async () => {
+      await oldEntry("page-kept-seed", aDevice, "A");
+      const kept: Uint8Array[] = [];
+      const a = await peer(aDevice, "A", "File text", "page-kept-seed", { keepState: async (state) => { kept.push(state); return "copy.md"; } });
+      await a.session.start();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const anywhere = [a.page.value(), ...keptIn(kept)].join("\n");
+      expect(anywhere).toContain("typed before the app quit");
+      a.session.stop();
+      a.socket.stop();
+    }, 20000);
+
+    it("the device joins another device's new room (bind): the text is on the page or kept", async () => {
+      const a = await peer(aDevice, "A", "File text", "page-kept-bind");
+      await a.session.start();
+      await roomHas("page-kept-bind", "File text");
+      await oldEntry("page-kept-bind", bDevice, "B");
+      const kept: Uint8Array[] = [];
+      const b = await peer(bDevice, "B", "File text", "page-kept-bind", { keepState: async (state) => { kept.push(state); return "copy.md"; } });
+      await b.session.start();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const anywhere = [b.page.value(), ...keptIn(kept)].join("\n");
+      expect(anywhere).toContain("typed before the app quit");
+      a.session.stop();
+      b.session.stop();
+      a.socket.stop();
+      b.socket.stop();
+    }, 20000);
+
+    it("kept once, the entries go: the next join keeps nothing again", async () => {
+      await oldEntry("page-kept-once", aDevice, "A");
+      const kept: Uint8Array[] = [];
+      const keepState = async (state: Uint8Array) => { kept.push(state); return "copy.md"; };
+      const diverged: string[] = [];
+      const a = await peer(aDevice, "A", "File text", "page-kept-once", { keepState, onDiverged: (copyPath) => diverged.push(copyPath) });
+      await a.session.start();
+      expect(kept).toHaveLength(1);
+      expect(diverged).toEqual(["copy.md"]);
+      const sessions = async () => (await outbox("A", "page-kept-once").load()).entries.map((entry) => entry.sessionId);
+      expect(await sessions()).not.toContain("an-earlier-room");
+      a.socket.drop();
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect(kept).toHaveLength(1);
+      a.session.stop();
+      a.socket.stop();
+    }, 20000);
+
+    it("two earlier rooms, one kept and one not: only the kept room's entries go", async () => {
+      await oldEntry("page-two-rooms", aDevice, "A", "room-one", "first room text");
+      await oldEntry("page-two-rooms", aDevice, "A", "room-two", "second room text");
+      const keptTexts: string[] = [];
+      const keepState = async (state: Uint8Array) => {
+        const text = keptIn([state])[0]!;
+        if (text.includes("second")) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+        keptTexts.push(text);
+        return "copy.md";
+      };
+      const a = await peer(aDevice, "A", "File text", "page-two-rooms", { keepState });
+      await a.session.start();
+      expect(keptTexts).toEqual(["first room text"]);
+      const left = (await outbox("A", "page-two-rooms").load()).entries.map((entry) => entry.sessionId);
+      expect(left).toContain("room-two");
+      expect(left).not.toContain("room-one");
+      a.session.stop();
+      a.socket.stop();
+    }, 20000);
+
+    for (const kind of ["typed", "deleted"] as const) it(`an earlier room whose entries can't be read without its state (no .ydoc, ${kind}) is held, never dropped`, async () => {
+      // The room's text before this device typed: never stored here (the .ydoc didn't land).
+      const base = new Y.Doc();
+      base.getText("t").insert(0, "room text");
+      const before = Y.encodeStateVector(base);
+      if (kind === "typed") base.getText("t").insert(9, " typed after");
+      else base.getText("t").delete(0, 5);
+      // A delete adds nothing to the state vector: encoded against it, the update is its delete set alone.
+      const typed = Y.encodeStateAsUpdate(base, kind === "typed" ? before : Y.encodeStateVector(base));
+      const fileId = `page-held-pending-${kind}`;
+      const frame = await encryptLiveFrame({
+        frameKey, epoch: 1, sender: { account: accountId, device: aDevice.deviceId }, counter: 0, vaultId, fileId, sessionId: "an-earlier-room",
+        kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("A", typed),
+      });
+      await outbox("A", fileId).append(frame, "an-earlier-room");
+      const kept: Uint8Array[] = [];
+      const logs: string[] = [];
+      const a = await peer(aDevice, "A", "File text", fileId, { keepState: async (state) => { kept.push(state); return null; }, log: (code) => logs.push(code) });
+      await a.session.start();
+      expect(kept).toEqual([]);
+      expect(logs).toContain("live_earlier_held:1:incomplete");
+      expect((await outbox("A", fileId).load()).entries.map((entry) => entry.sessionId)).toContain("an-earlier-room");
+      a.session.stop();
+      a.socket.stop();
+    }, 20000);
+
+    it("an earlier room whose entries are all proven in the file (saved) needs no copy: they go", async () => {
+      await oldEntry("page-saved-room", aDevice, "A");
+      const box = outbox("A", "page-saved-room");
+      await box.markSaved(await box.ids("an-earlier-room"));
+      const kept: Uint8Array[] = [];
+      const logs: string[] = [];
+      const a = await peer(aDevice, "A", "File text", "page-saved-room", { keepState: async (state) => { kept.push(state); return "copy.md"; }, log: (code) => logs.push(code) });
+      await a.session.start();
+      expect(kept).toEqual([]);
+      expect(logs).toContain("live_earlier_saved:1");
+      expect(logs).toContain("live_outbox_dropped:counter=0:state=0:other=1");
+      expect((await box.load()).entries.map((entry) => entry.sessionId)).not.toContain("an-earlier-room");
+      a.session.stop();
+      a.socket.stop();
+    }, 20000);
+
+    it("an earlier room with one entry not proven in the file is kept whole, as a copy", async () => {
+      await oldEntry("page-half-saved", aDevice, "A", "an-earlier-room", "saved part");
+      const box = outbox("A", "page-half-saved");
+      await box.markSaved(await box.ids("an-earlier-room"));
+      await oldEntry("page-half-saved", aDevice, "A", "an-earlier-room", "unsaved part");
+      const kept: Uint8Array[] = [];
+      const a = await peer(aDevice, "A", "File text", "page-half-saved", { keepState: async (state) => { kept.push(state); return "copy.md"; } });
+      await a.session.start();
+      expect(kept).toHaveLength(1);
+      expect(keptIn(kept)[0]).toContain("unsaved part");
+      a.session.stop();
+      a.socket.stop();
+    }, 20000);
+
+    it("a stopped session marks saved only the entries it had when it stopped, never a later one", async () => {
+      const logs: string[] = [];
+      const a = await peer(aDevice, "A", "File text", "page-mark-stop", { log: (code) => logs.push(code) });
+      await a.session.start();
+      const room = a.session.sessionId()!;
+      a.socket.drop();
+      a.page.text.insert(a.page.text.length, " typed while cut off");
+      const box = outbox("A", "page-mark-stop");
+      await expect.poll(async () => (await box.ids(room)).length, { timeout: 3_000 }).toBeGreaterThan(0);
+      // Nothing to mark before the session stops.
+      await a.session.markSaved(Y.encodeStateVector(a.page.doc));
+      expect((await box.load()).entries.some((entry) => entry.saved)).toBe(false);
+      expect(logs.filter((code) => code.startsWith("live_outbox_saved"))).toEqual([]);
+      a.session.stop();
+      // Written after the stop (another visit to the room, its turn after the stop's).
+      const later = await inOutboxTurn(box.path(), async () => {
+        const frame = await encryptLiveFrame({
+          frameKey, epoch: 1, sender: { account: accountId, device: aDevice.deviceId }, counter: 99, vaultId, fileId: "page-mark-stop", sessionId: room,
+          // What the reported doc holds, so only the stop's turn keeps it out.
+          kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("A", Y.encodeStateAsUpdate(a.page.doc)),
+        });
+        return box.append(frame, room);
+      });
+      // Stopped again (the page closed after its room ended): what it had at the first stop counts.
+      a.session.stop();
+      await a.session.markSaved(Y.encodeStateVector(a.page.doc));
+      const entries = (await box.load()).entries.filter((entry) => entry.sessionId === room);
+      expect(entries.filter((entry) => entry.id !== later.id).every((entry) => entry.saved === true)).toBe(true);
+      expect(entries.find((entry) => entry.id === later.id)?.saved).toBeUndefined();
+      expect(logs).toContain(`live_outbox_saved:${entries.length - 1}`);
+      a.socket.stop();
+    }, 20000);
+
+    it("an entry of the room the editor's doc never took in (another visit's, a resent one) is not marked", async () => {
+      const a = await peer(aDevice, "A", "File text", "page-mark-foreign");
+      await a.session.start();
+      const room = a.session.sessionId()!;
+      a.socket.drop();
+      a.page.text.insert(a.page.text.length, " typed here");
+      const box = outbox("A", "page-mark-foreign");
+      await expect.poll(async () => (await box.ids(room)).length, { timeout: 3_000 }).toBeGreaterThan(0);
+      // Before the stop, in the outbox under this room, but from a doc the page never had.
+      const foreign = await inOutboxTurn(box.path(), async () => {
+        const frame = await encryptLiveFrame({
+          frameKey, epoch: 1, sender: { account: accountId, device: aDevice.deviceId }, counter: 98, vaultId, fileId: "page-mark-foreign", sessionId: room,
+          // Not that client's first update: the update's own range starts past clock 0.
+          kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("A", (() => {
+            const doc = new Y.Doc();
+            doc.getText("t").insert(0, "first");
+            const sv = Y.encodeStateVector(doc);
+            doc.getText("t").insert(5, " an earlier process typed this");
+            return Y.encodeStateAsUpdate(doc, sv);
+          })()),
+        });
+        return box.append(frame, room);
+      });
+      a.session.stop();
+      await a.session.markSaved(Y.encodeStateVector(a.page.doc));
+      const entries = (await box.load()).entries.filter((entry) => entry.sessionId === room);
+      expect(entries.find((entry) => entry.id === foreign.id)?.saved).toBeUndefined();
+      expect(entries.filter((entry) => entry.id !== foreign.id).every((entry) => entry.saved === true)).toBe(true);
+      // A room with an entry not marked is kept whole on the next join of another room (see
+      // "an earlier room with one entry not proven in the file is kept whole").
+      a.socket.stop();
+    }, 20000);
+
+    it("the resume case: an entry resent into the same room but not taken into the page is not marked", async () => {
+      const b = await peer(bDevice, "B", "File text", "page-mark-resume");
+      await b.session.start();
+      await roomHas("page-mark-resume", "File text");
+      const room = b.session.sessionId()!;
+      // A's `.ydoc` of the room, from before it typed E1; E1's own `.ydoc` write never landed.
+      const before = Y.encodeStateAsUpdate(b.page.doc);
+      const local = new Y.Doc();
+      Y.applyUpdate(local, before);
+      // A's client already has items before E1 (as on any page it typed on): E1 isn't its first update.
+      local.getText("t").insert(local.getText("t").length, " earlier");
+      const typedBefore = Y.encodeStateAsUpdate(local);
+      const sv = Y.encodeStateVector(local);
+      local.getText("t").insert(local.getText("t").length, " E1 typed while cut off");
+      const e1 = await encryptLiveFrame({
+        frameKey, epoch: 1, sender: { account: accountId, device: aDevice.deviceId }, counter: 0, vaultId, fileId: "page-mark-resume", sessionId: room,
+        kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("A", Y.encodeStateAsUpdate(local, sv)),
+      });
+      const box = outbox("A", "page-mark-resume");
+      const entry = await box.append(e1, room);
+      const a = await peer(aDevice, "A", "File text", "page-mark-resume", {
+        doc: { load: async () => ({ state: typedBefore, sessionId: room }), write: async () => undefined, delete: async () => undefined },
+      });
+      await a.session.start();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      a.session.stop();
+      await a.session.markSaved(Y.encodeStateVector(a.page.doc));
+      const saved = (await box.load()).entries.find((loaded) => loaded.id === entry.id)?.saved === true;
+      // Marked only if the editor's doc (what the file was written from) has E1's text.
+      expect(saved).toBe(a.page.value().includes("E1 typed while cut off"));
+      b.session.stop();
+      a.socket.stop();
+      b.socket.stop();
+    }, 20000);
+
+    it("a frame still being saved when the session stops is among the entries it marks", async () => {
+      let slow = true;
+      const a = await peer(aDevice, "A", "File text", "page-mark-inflight", {
+        outboxWrap: (inner) => ({
+          ...inner,
+          async appendAll(frames) {
+            if (slow) await new Promise((resolve) => setTimeout(resolve, 300));
+            return inner.appendAll(frames);
+          },
+        }),
+      });
+      await a.session.start();
+      const room = a.session.sessionId()!;
+      a.page.text.insert(a.page.text.length, " typed just before closing");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      a.session.stop();
+      slow = false;
+      await a.session.markSaved(Y.encodeStateVector(a.page.doc));
+      const entries = (await outbox("A", "page-mark-inflight").load()).entries.filter((entry) => entry.sessionId === room);
+      expect(entries.length).toBeGreaterThan(0);
+      expect(entries.every((entry) => entry.saved === true)).toBe(true);
+      a.socket.stop();
+    }, 20000);
+
+    it("each join logs what it took out of the outbox and why (counts only)", async () => {
+      await oldEntry("page-drop-counts", aDevice, "A");
+      const logs: string[] = [];
+      const a = await peer(aDevice, "A", "File text", "page-drop-counts", { log: (code) => logs.push(code), keepState: async () => "copy.md" });
+      await a.session.start();
+      const dropped = () => logs.filter((code) => code.startsWith("live_outbox_dropped:"));
+      expect(dropped()).toEqual(["live_outbox_dropped:counter=0:state=0:other=1"]);
+      // Typed, sent and stored by the room: a rejoin takes it out as stored, never as another room's.
+      a.page.text.insert(a.page.text.length, " typed");
+      await expect.poll(async () => (await outbox("A", "page-drop-counts").load()).entries.length, { timeout: 3_000 }).toBeGreaterThan(0);
+      a.socket.drop();
+      await waitFor(() => dropped().length === 2);
+      const [, counter, state, other] = /^live_outbox_dropped:counter=(\d+):state=(\d+):other=(\d+)$/.exec(dropped()[1]!)!.map(Number);
+      expect(counter! + state!).toBeGreaterThan(0);
+      expect(other).toBe(0);
+      expect(logs.join("\n")).not.toContain("typed");
+      a.session.stop();
+      a.socket.stop();
+    }, 20000);
+
+    it("the join's removal waits its turn: a save that started while the join kept an earlier room lands first", async () => {
+      await oldEntry("page-drop-turn", aDevice, "A");
+      const order: string[] = [];
+      let open: () => void = () => undefined;
+      let gate: Promise<void> | null = null;
+      const turned = (inner: LiveOutbox): LiveOutbox => ({
+        ...inner,
+        async remove(ids) {
+          order.push("remove");
+          return inner.remove(ids);
+        },
+      });
+      const a = await peer(aDevice, "A", "File text", "page-drop-turn", {
+        outboxWrap: turned,
+        keepState: async () => {
+          // A key typed while the join is keeping the earlier room: its save is held.
+          gate = new Promise<void>((resolve) => { open = resolve; });
+          inOutboxTurn(outbox("A", "page-drop-turn").path(), async () => {
+            order.push("save-start");
+            await gate;
+            order.push("save-end");
+          }).catch(() => undefined);
+          setTimeout(() => open(), 200);
+          return "copy.md";
+        },
+      });
+      await a.session.start();
+      await waitFor(() => order.includes("remove") && order.includes("save-end"), 3_000);
+      expect(order.indexOf("save-end")).toBeLessThan(order.indexOf("remove"));
+      a.session.stop();
+      a.socket.stop();
+    }, 20000);
+
+    for (const [name, keepState, logged] of [
+      ["with nothing to keep them", undefined, "live_earlier_held:1:no_keeper"],
+      ["when keeping them fails", async () => { throw Object.assign(new Error("disk full"), { code: "ENOSPC" }); }, "live_earlier_held:1:ENOSPC"],
+      // §1.3: a code that isn't one (here a path) is never logged.
+      ["when keeping them fails with a code holding a path", async () => { throw Object.assign(new Error("x"), { code: "/home/someone/Notes" }); }, "live_earlier_held:1:internal"],
+    ] as const) {
+      it(`${name}, the entries stay in the outbox (never dropped unkept), and the log says so`, async () => {
+        const fileId = `page-held-${name.length}`;
+        await oldEntry(fileId, aDevice, "A");
+        const logs: string[] = [];
+        const a = await peer(aDevice, "A", "File text", fileId, { log: (code) => logs.push(code), ...(keepState ? { keepState } : {}) });
+        await a.session.start();
+        const entries = await outbox("A", fileId).load();
+        expect(entries.entries.map((entry) => entry.sessionId)).toContain("an-earlier-room");
+        expect(logs.filter((code) => code.startsWith("live_earlier_"))).toEqual([logged]);
+        a.session.stop();
+        a.socket.stop();
+      }, 20000);
+    }
+  });
 
   it("the end commit waits for pending saves: a save landing after the removal can't bring the session's entries back", async () => {
     let open: () => void = () => undefined;
@@ -2260,6 +2612,31 @@ describe("LiveSessions relay (L-W1)", () => {
     const saved = new YTextPage();
     Y.applyUpdate(saved.doc, preserved!, REMOTE);
     expect(saved.value()).toContain("UNSENT");
+    a.session.stop(); b.session.stop(); c.session.stop();
+    a.socket.stop(); b.socket.stop(); c.socket.stop();
+  }, 15000);
+
+  it("#5tuxvscu: with a host that keeps a state's text, a stale resume's .ydoc is kept as that text (not the file's)", async () => {
+    const { a, b, fixture } = await offlineJoiner("page-stale-keep-src", "BASE", "UNSENT");
+    const doc = {
+      load: async () => ({ state: fixture.state, sessionId: fixture.sessionId }),
+      write: async () => undefined,
+      delete: async () => undefined,
+    };
+    const kept: Uint8Array[] = [];
+    let fileCopies = 0;
+    const c = await peer(aDevice, "C", "B-COMMITTED", "page-stale-keep-dst", {
+      doc,
+      keepState: async (state) => { kept.push(state); return "copy.md"; },
+      onBeforeBind: async () => { fileCopies += 1; return "file-copy.md"; },
+    });
+    await c.session.start();
+    await waitFor(() => kept.length > 0);
+    const saved = new YTextPage();
+    Y.applyUpdate(saved.doc, kept[0]!, REMOTE);
+    expect(saved.value()).toContain("UNSENT");
+    expect(kept).toHaveLength(1);
+    expect(fileCopies).toBe(0);
     a.session.stop(); b.session.stop(); c.session.stop();
     a.socket.stop(); b.socket.stop(); c.socket.stop();
   }, 15000);

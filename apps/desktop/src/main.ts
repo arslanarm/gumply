@@ -32,6 +32,7 @@ import {
   type WindowState,
 } from "./settings.js";
 import { isAppDownload, isPrintDownload, pdfName, suggestedName } from "./downloads.js";
+import { windowArguments } from "./e2e-seams.js";
 import { describeFlushes, flushAllSaved, flushSaved, NO_ANSWER, unsavedWindowNames, type WindowFlush } from "./flush-report.js";
 import { desktopT, resolveDesktopLanguage } from "./i18n.js";
 import { spellcheckLanguages } from "./spellcheck.js";
@@ -1154,13 +1155,13 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
     );
   };
   // Without the editor's mapper a join is "gone" (nothing compared), anything else unmapped.
-  const askEditor = async (request: LiveMapRequest): Promise<{ mapped?: boolean; gone?: boolean } | undefined> => {
+  const askEditor = async (request: LiveMapRequest): Promise<{ mapped?: boolean; gone?: boolean; text?: string } | undefined> => {
     const win = mainWindow;
     if (!win) return undefined;
     const missing = request.mode === "join" ? "{mapped:false,gone:true}" : "{mapped:false}";
     return win.webContents.executeJavaScript(
       `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify(request)}) : Promise.resolve(${missing})`,
-    ) as Promise<{ mapped?: boolean; gone?: boolean } | undefined>;
+    ) as Promise<{ mapped?: boolean; gone?: boolean; text?: string } | undefined>;
   };
   const live = startVaultLive({
     socket,
@@ -1513,9 +1514,10 @@ function createWindow({ main }: { main: boolean }): BrowserWindow {
       spellcheck: true,
       devTools: isDev,
       // The rail needs main-process vaults; the sync bridge rides the same
-      // preload only when sync is configured (a launch argument gates it).
+      // preload only when sync is configured (a launch argument gates it), and the e2e
+      // seams only in an unpackaged e2e launch.
       preload: join(here, "preload-desktop.cjs"),
-      ...(syncEnabled ? { additionalArguments: ["--gumply-sync-bridge"] } : {}),
+      additionalArguments: windowArguments({ syncEnabled, isDev, env: process.env }),
     },
   });
   windows.add(window);

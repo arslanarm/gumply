@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { generateVaultKeyBytes, importVaultKeyBase } from "@gumply/sync-crypto";
+import { encodeLivePayload, encryptLiveFrame, frameKeyFor, generateVaultKeyBytes, importVaultKeyBase, LIVE_KIND_Y_UPDATE } from "@gumply/sync-crypto";
+import { createLiveOutbox } from "@gumply/sync-engine/live/live-outbox";
 import { saveIndex } from "@gumply/sync-engine/local-index";
 import type { DeviceSocket } from "@gumply/sync-engine/live/device-socket";
 import { decodeLiveMessage, encodeLiveMessage, LIVE_END, LIVE_JOIN, LIVE_JOINED } from "@gumply/sync-engine/live/live-wire";
@@ -102,7 +103,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-function tab(options: { socket?: FakeSocket; locks?: LiveLocks | null; readOnly?: () => boolean; posted?: unknown[]; answer?: boolean; runRound?: () => Promise<void> } = {}) {
+function tab(options: { socket?: FakeSocket; locks?: LiveLocks | null; readOnly?: () => boolean; posted?: unknown[]; answer?: boolean; runRound?: () => Promise<void>; store?: LiveVaultStore; answerWith?: (ask: { kind?: string; request?: { mode?: string } }) => unknown } = {}) {
   const socket = options.socket ?? new FakeSocket();
   const posted = options.posted ?? [];
   let rounds = 0;
@@ -116,7 +117,7 @@ function tab(options: { socket?: FakeSocket; locks?: LiveLocks | null; readOnly?
     vaultKeys: new Map([[1, vaultKey]]),
     epoch: 1,
     readOnly: options.readOnly ?? (() => false),
-    store,
+    store: options.store ?? store,
     runRound: async () => { rounds += 1; await options.runRound?.(); },
     post: (message) => posted.push(message),
     locks: options.locks === undefined ? new FakeLocks() : options.locks,
@@ -128,7 +129,7 @@ function tab(options: { socket?: FakeSocket; locks?: LiveLocks | null; readOnly?
       const ask = message as { type?: string; id?: number; answered?: boolean };
       if (ask.type === "live-ask" && !ask.answered) {
         ask.answered = true;
-        live.answer(ask.id!, undefined);
+        live.answer(ask.id!, options.answerWith ? options.answerWith(ask as never) : undefined);
       }
     }
   }, 1);
@@ -373,6 +374,53 @@ describe("live editing in the browser Worker (#rhvuk939)", () => {
     const one = tab();
     await expect(one.live.command("sync.live.log", { code: "live_wait_gave_up:open=done:joined=1" })).resolves.toEqual({ ok: true });
     await one.done();
+  });
+
+  describe("#5tuxvscu: what was typed in an earlier room the room never stored is kept as a copy on the next join", () => {
+    const earlierEntry = async () => {
+      const frameKey = await frameKeyFor(vaultKey, VAULT);
+      const payload = (() => { const doc = new Y.Doc(); doc.getXmlFragment("prosemirror").insert(0, [new Y.XmlText("typed offline")]); return Y.encodeStateAsUpdate(doc); })();
+      const frame = await encryptLiveFrame({ frameKey, epoch: 1, sender: { account: "acc", device: "dev" }, counter: 0, vaultId: VAULT, fileId: "f-plan", sessionId: "an-earlier-room", kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("Browser", payload) });
+      const outbox = createLiveOutbox({ dir: join(dir, "live"), vaultId: VAULT, fileId: "f-plan", keyForEpoch: async () => frameKey });
+      await outbox.append(frame, "an-earlier-room");
+      return outbox;
+    };
+    const copying = () => {
+      const copies: Array<{ path: string; text: string }> = [];
+      const recording: LiveVaultStore = { ...store, syncWriteConflictCopy: async (path, bytes) => { copies.push({ path, text: new TextDecoder().decode(bytes) }); } };
+      return { copies, recording };
+    };
+
+    it("the page says the room's text; main writes it beside the page and the entry goes", async () => {
+      const outbox = await earlierEntry();
+      const { copies, recording } = copying();
+      const asked: string[] = [];
+      const one = tab({
+        store: recording,
+        answerWith: (ask) => {
+          if (ask.kind === "map" && ask.request?.mode) asked.push(ask.request.mode);
+          return ask.request?.mode === "kept" ? { mapped: true, text: "typed offline\n" } : undefined;
+        },
+      });
+      await one.live.command("sync.live.open", { path: PAGE });
+      expect(asked).toContain("kept");
+      expect(copies).toHaveLength(1);
+      expect(copies[0]!.path.startsWith("Notes/Plan (Gumply sync conflict ")).toBe(true);
+      expect(copies[0]!.text).toBe("typed offline\n");
+      expect(liveEvents(one.posted)).toContain("diverged");
+      expect((await outbox.load()).entries.map((entry) => entry.sessionId)).not.toContain("an-earlier-room");
+      await one.done();
+    });
+
+    it("no page to say the text: nothing is written and the entry stays for the next join", async () => {
+      const outbox = await earlierEntry();
+      const { copies, recording } = copying();
+      const one = tab({ store: recording });
+      await one.live.command("sync.live.open", { path: PAGE });
+      expect(copies).toEqual([]);
+      expect((await outbox.load()).entries.map((entry) => entry.sessionId)).toContain("an-earlier-room");
+      await one.done();
+    });
   });
 
   it("refuses commands once closed", async () => {

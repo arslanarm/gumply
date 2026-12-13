@@ -4,7 +4,7 @@ import { removeScratch, saveFailureState } from './support/teardown';
  * the open test server and the issuer double. Run via `npm run desktop:test`.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1250,4 +1250,58 @@ test("#pqr5yrq9: after sleep (a frozen network, then dead connections) the page 
     for (const word of ["A-before-sleep", "A-while-B-sleeps", "B-after-wake", "A-after-wake"]) expect(text).toContain(word);
     expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
   });
+});
+
+/** Bytes in every live outbox under a device's app data. */
+function outboxBytes(dir: string): number {
+  let total = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) total += outboxBytes(path);
+    else if (entry.name.endsWith(".outbox")) total += statSync(path).size;
+  }
+  return total;
+}
+
+test("#5tuxvscu: text typed while the room is unreachable, with the app killed before it saves, is kept after the room ends", async () => {
+  test.setTimeout(480_000);
+  const marker = "typed-before-the-crash";
+  const { a, b, file } = await openLivePage("Crash");
+  // A's next open of the page saves only after ten minutes, so the kill always comes first.
+  await a.window.evaluate(() => { (window as unknown as { __gumplySaveDelayMs?: number }).__gumplySaveDelayMs = 600_000; });
+  await openPage(a.window, "Crash 1");
+  await openLive(a.window, "Crash 0");
+
+  // The room can't be reached: what A types goes to its outbox only.
+  await holdSocket(a.app, true);
+  const before = outboxBytes(a.userData);
+  await typeInto(a.window, ` ${marker}`);
+  await expect.poll(() => outboxBytes(a.userData), { timeout: 20_000 }).toBeGreaterThan(before);
+  // The page's live state (`.ydoc`) is written 250 ms after an edit: let it land.
+  await a.window.waitForTimeout(1_000);
+  expect(readFileSync(file, "utf8")).not.toContain(marker);
+  const killed = a.app.process();
+  killed.kill("SIGKILL");
+  await expect.poll(() => killed.exitCode !== null || killed.signalCode !== null, { timeout: 20_000 }).toBe(true);
+  expect(readFileSync(file, "utf8")).not.toContain(marker);
+
+  // B types and leaves: the last editor to leave ends the room.
+  const bLog = join(b.userData, "logs", "main.log");
+  const ends = () => (readFileSync(bLog, "utf8").match(/live_presence:end_sent/g) ?? []).length;
+  const endsBefore = ends();
+  await typeInto(b.window, " fromB");
+  await openPage(b.window, "Crash 1");
+  await expect.poll(ends, { timeout: 30_000 }).toBeGreaterThan(endsBefore);
+
+  // A starts again, gets B's text by the usual sync, and opens the page: a new room.
+  const a2 = await launch("a");
+  await expect.poll(() => readFileSync(file, "utf8").includes("fromB"), { timeout: 120_000 }).toBe(true);
+  await expect.poll(() => syncStateOf(a2.window), { timeout: 120_000 }).toBe("idle");
+  await openLive(a2.window, "Crash 0");
+  const body = a2.window.getByTestId("editor").locator(".ProseMirror");
+  // The typed text is on the page or in a copy beside it, never gone.
+  const kept = async () => ((await body.textContent()) ?? "").includes(marker)
+    || readdirSync(a.vault).some((name) => name.endsWith(".md") && readFileSync(join(a.vault, name), "utf8").includes(marker));
+  await expect.poll(kept, { timeout: 60_000 }).toBe(true);
+  expect(readFileSync(join(a.userData, "logs", "main.log"), "utf8")).toMatch(/live_earlier_kept:\d+/);
 });

@@ -57,3 +57,47 @@ export async function snapshotDifferingJoiner(deps: BindSnapshotDeps): Promise<s
   deps.log?.(`live_bind_diverged:${deps.fileId}`);
   return copyPath;
 }
+
+export interface KeepEarlierDeps {
+  path: string;
+  fileId: string;
+  deviceName: string;
+  now?: () => Date;
+  /** The page's text of a room state (the editor's markdown), or null when no editor can say. */
+  textOf: (state: Uint8Array) => Promise<string | null>;
+  /** The page's file now, for its properties (frontmatter); null when it is gone. */
+  readFile: () => Promise<Uint8Array | null>;
+  listTaken: (folder: string) => Promise<string[]>;
+  writeCopy: (copyPath: string, bytes: Uint8Array) => Promise<void>;
+  log?: (code: string) => void;
+}
+
+/**
+ * #5tuxvscu: what this device typed in an earlier room that the room never stored, as a conflict
+ * copy of that room's text beside the page (with the file's properties), so it is never only in an
+ * outbox about to be cleared. Not compared with the file: a copy of text the file has already is a
+ * duplicate, never a loss (§1.1). Throws (a code) when the text can't be had: the caller keeps the
+ * entries then. An empty state keeps nothing.
+ */
+export async function keepEarlierText(deps: KeepEarlierDeps, state: Uint8Array): Promise<string | null> {
+  const text = await deps.textOf(state);
+  if (text === null) throw Object.assign(new Error("no_editor"), { code: "no_editor" });
+  if (text.trim() === "") {
+    deps.log?.(`live_earlier_empty:${deps.fileId}`);
+    return null;
+  }
+  const file = await deps.readFile();
+  const prefix = file ? frontmatterOf(new TextDecoder().decode(file)) : "";
+  const folder = dirname(deps.path) === "." ? "" : dirname(deps.path);
+  const taken = await deps.listTaken(folder).catch(() => []);
+  const copyPath = conflictCopyName(deps.path, deps.deviceName, deps.now?.() ?? new Date(), taken);
+  await deps.writeCopy(copyPath, new TextEncoder().encode(prefix + text));
+  deps.log?.(`live_earlier_copied:${deps.fileId}`);
+  return copyPath;
+}
+
+function frontmatterOf(text: string): string {
+  if (!text.startsWith("---\n")) return "";
+  const close = text.indexOf("\n---\n", 4);
+  return close < 0 ? "" : text.slice(0, close + 5);
+}

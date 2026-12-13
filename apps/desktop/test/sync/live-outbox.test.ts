@@ -281,3 +281,48 @@ describe("#ew4nn2je: a bounded outbox", () => {
   });
 });
 
+
+describe("#5tuxvscu: entries proven to be in the page file (`saved`)", () => {
+  it("marks only the ids given, still there, once; the flag survives a reload", async () => {
+    const path = join(dir, "saved.outbox");
+    const outbox = createLiveOutbox(deps({ path }));
+    const a = await outbox.append(await frame({ counter: 1 }), "sess-1");
+    const b = await outbox.append(await frame({ counter: 2 }), "sess-1");
+    const other = await outbox.append(await frame({ counter: 3, sessionId: "sess-2" }), "sess-2");
+    expect(await outbox.ids("sess-1")).toEqual([a.id, b.id]);
+    expect(await outbox.markSaved([a.id, "gone"])).toBe(1);
+    expect(await outbox.markSaved([a.id])).toBe(0);
+    const loaded = (await createLiveOutbox(deps({ path })).load()).entries;
+    expect(loaded.map((entry) => [entry.id, entry.saved ?? false])).toEqual([[a.id, true], [b.id, false], [other.id, false]]);
+  });
+
+  it("writes nothing when there is nothing to mark", async () => {
+    const path = join(dir, "saved-none.outbox");
+    const outbox = createLiveOutbox(deps({ path }));
+    await outbox.append(await frame({ counter: 1 }), "sess-1");
+    const before = (await stat(path)).mtimeMs;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await outbox.markSaved(["gone"])).toBe(0);
+    expect((await stat(path)).mtimeMs).toBe(before);
+  });
+
+  it("is an optional field an older reader can skip: the file keeps version 1", async () => {
+    const path = join(dir, "saved-format.outbox");
+    const outbox = createLiveOutbox(deps({ path }));
+    const a = await outbox.append(await frame({ counter: 1 }), "sess-1");
+    await outbox.markSaved([a.id]);
+    const stored = JSON.parse(await readFile(path, "utf8")) as { version: number; entries: Array<Record<string, unknown>> };
+    expect(stored.version).toBe(1);
+    expect(stored.entries[0]).toEqual({ id: a.id, sessionId: "sess-1", frame: expect.any(String), saved: true });
+  });
+
+  it("a compacted entry is a new one, never marked: what it merges may not all be in the file", async () => {
+    const path = join(dir, "saved-compact.outbox");
+    const outbox = createLiveOutbox(deps({ path }));
+    const a = await outbox.append(await frame({ counter: 1 }), "sess-1");
+    const b = await outbox.append(await frame({ counter: 2 }), "sess-1");
+    await outbox.markSaved([a.id]);
+    await outbox.replace([a.id, b.id], await frame({ counter: 2 }), "sess-1");
+    expect((await outbox.load()).entries.map((entry) => entry.saved ?? false)).toEqual([false]);
+  });
+});

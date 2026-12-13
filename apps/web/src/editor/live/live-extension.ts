@@ -223,9 +223,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       /** #2cfkvgw7: the room doc's state and text, for the round, leaving. */
       const leftReport = (): LeftReport | undefined =>
         doc && mapOptions ? leftReportOf(doc, (target) => mapOptions.serializeYDoc(target), bytesBase64) : undefined;
-      type LiveMapFn = (request: unknown) => Promise<{ mapped: boolean; gone?: boolean }>;
+      type LiveMapFn = (request: unknown) => Promise<{ mapped: boolean; gone?: boolean; text?: string }>;
       const liveMaps = ((window as unknown as { __gumplyLiveMaps?: Map<string, Set<LiveMapFn>> }).__gumplyLiveMaps ??= new Map());
-      const liveMap = async (request: { mode: "join" | "outside" | "copied"; pageId?: string; serverState?: string; base?: string; text?: string; frontmatter?: string; version?: string | null; history?: string[]; synced?: string }) => {
+      const liveMap = async (request: { mode: "join" | "outside" | "copied" | "kept"; state?: string; pageId?: string; serverState?: string; base?: string; text?: string; frontmatter?: string; version?: string | null; history?: string[]; synced?: string }) => {
         // Main keys map requests by the vault-relative path (the same key as sync.live.*).
         if (request.pageId !== options.path) return { mapped: false };
         if (request.mode === "copied") {
@@ -235,6 +235,16 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           return { mapped: false };
         }
         if (!mapOptions) return { mapped: false };
+        if (request.mode === "kept" && typeof request.state === "string") {
+          // #5tuxvscu: an earlier room's state, as this page's text, for main to keep as a copy.
+          const earlier = new Y.Doc();
+          try {
+            Y.applyUpdate(earlier, base64Bytes(request.state), "map-request");
+            return { mapped: true, text: mapOptions.serializeYDoc(earlier) };
+          } finally {
+            earlier.destroy();
+          }
+        }
         if (request.mode === "join" && typeof request.serverState === "string" && typeof request.text === "string") {
           const server = new Y.Doc();
           Y.applyUpdate(server, base64Bytes(request.serverState), "map-request");

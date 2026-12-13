@@ -17,7 +17,8 @@ import { LinkMenu } from "./LinkMenu.js";
 import { SlashMenu } from "./SlashMenu.js";
 import { TableControls } from "./TableControls.js";
 import { Autosave, type SaveState } from "../editor/autosave.js";
-import { newWriterId, registerSaver } from "../lib/pending-saves.js";
+import { newWriterId, registerSaver, retireSaver } from "../lib/pending-saves.js";
+import { testSaveDelay } from "../lib/e2e-seams.js";
 import { syncBridge } from "../lib/sync-bridge.js";
 import {
   findUploadNode,
@@ -487,6 +488,7 @@ export function Editor({
       isConflict: (error) => error instanceof ApiRequestError && error.status === 409,
       onError: (error) => onSaveErrorRef.current?.(error),
       onState: saveState.onState,
+      ...testSaveDelay(),
     });
     instance.reset(page.content);
     return instance;
@@ -1162,10 +1164,9 @@ export function Editor({
       flush: () => autosave.flush(),
       flushOnExit: () => autosave.flushOnExit(),
     });
-    return () => {
-      unregister();
-      autosave.dispose();
-    };
+    // #5tuxvscu: a closed page's last write still counts until it lands, so a flush asked for
+    // right after the page closed (quit, a live page's release) waits for it too.
+    return () => retireSaver(autosave, unregister);
   }, [autosave]);
 
   useEffect(() => {

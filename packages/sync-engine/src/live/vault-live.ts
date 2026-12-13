@@ -22,9 +22,9 @@ import { LiveDocStore } from "./live-doc.js";
 import { createLiveLeft } from "./live-left.js";
 import { createLiveOutside } from "./live-outside.js";
 import { manifestBaseFor } from "./live-map-base.js";
-import { snapshotDifferingJoiner } from "./live-bind-snapshot.js";
+import { keepEarlierText, snapshotDifferingJoiner } from "./live-bind-snapshot.js";
 import { recordLiveSession } from "./live-history.js";
-import { LeftRooms, type LeftRoom } from "./live-stamp.js";
+import { LeftRooms, pageTextHash, type LeftRoom } from "./live-stamp.js";
 
 /** The slice of the server's `VaultStore` the live wiring uses. */
 export interface LiveVaultStore {
@@ -40,7 +40,9 @@ export interface LiveVaultStore {
 export type LiveMapRequest =
   | { mode: "join"; pageId: string; serverState: string; history?: string[]; base?: string; text: string; synced?: string }
   | { mode: "outside"; pageId: string; base: string; text: string; version: string | null; frontmatter: string }
-  | { mode: "copied"; pageId: string; version: string; text?: string };
+  | { mode: "copied"; pageId: string; version: string; text?: string }
+  /** #5tuxvscu: the page's text of a room state (base64), to keep as a copy. */
+  | { mode: "kept"; pageId: string; state: string };
 
 export interface VaultLiveDeps {
   socket: DeviceSocket;
@@ -71,7 +73,7 @@ export interface VaultLiveDeps {
     /** The autosave's pending writes have landed. */
     flush(): Promise<void>;
     /** The editor's answer; `undefined` when it couldn't be asked. */
-    map(request: LiveMapRequest): Promise<{ mapped?: boolean; gone?: boolean } | undefined>;
+    map(request: LiveMapRequest): Promise<{ mapped?: boolean; gone?: boolean; text?: string } | undefined>;
   };
   emit: (event: LiveBridgeEvent) => void;
   log: (code: string) => void;
@@ -206,6 +208,10 @@ export function startVaultLive(deps: VaultLiveDeps): VaultLive {
     onPageClose: (path) => { outside.close(path); deps.round.release(path); },
     onLeft: (info) => left.save(info),
     onLeftRoom: (path, room) => leftRooms.set(path, room),
+    fileTextHash: async (path) => {
+      const file = await store.readWithOwnHash(path);
+      return file ? pageTextHash(file.bytes) : null;
+    },
     mapBeforeReset: async ({ path, fileId, sessionId, serverState, history, rejoin }) => {
       ownChanges.delete(path);
       if (rejoin) return undefined;
@@ -280,6 +286,21 @@ export function startVaultLive(deps: VaultLiveDeps): VaultLive {
       }
       return copyPath;
     },
+    keepState: ({ path, fileId, state }) =>
+      keepEarlierText({
+        path,
+        fileId,
+        deviceName: identity.deviceName,
+        // No editor (a closed page or window) answers nothing: the entries are kept for the next join.
+        textOf: async (bytes) => {
+          const answer = await deps.page.map({ mode: "kept", pageId: path, state: bytesToBase64(bytes) }).catch(() => undefined);
+          return typeof answer?.text === "string" ? answer.text : null;
+        },
+        readFile: async () => (await store.readWithOwnHash(path))?.bytes ?? null,
+        listTaken,
+        writeCopy: (copyPath, bytes) => store.syncWriteConflictCopy(copyPath, bytes),
+        log: deps.log,
+      }, state),
     onBeforeBind: async ({ path, fileId }) =>
       snapshotDifferingJoiner({
         bindingDir,
