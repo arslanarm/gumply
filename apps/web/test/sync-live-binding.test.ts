@@ -1379,6 +1379,138 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
       page.done();
     }
   });
+
+  describe("#3x9jnvwb: whitespace typed while waiting is kept exactly", () => {
+    /** Each textblock's text, in order: what the person sees, whitespace included. */
+    const blocks = (doc: import("@tiptap/pm/model").Node) => {
+      const out: string[] = [];
+      doc.descendants((node) => { if (node.isTextblock) { out.push(node.textContent); return false; } return true; });
+      return out;
+    };
+    const roomBlocks = (editor: Editor, room: Y.Doc, sent: Uint8Array[]) => {
+      const copy = new Y.Doc();
+      Y.applyUpdate(copy, Y.encodeStateAsUpdate(room));
+      for (const update of sent) Y.applyUpdate(copy, update);
+      const node = editor.schema.nodeFromJSON(yDocToProsemirrorJSON(copy, "prosemirror"));
+      copy.destroy();
+      return blocks(node);
+    };
+    const caretAtEnd = (editor: Editor) => {
+      editor.view.dispatch(editor.state.tr.setSelection(TextSelection.atEnd(editor.state.doc)));
+    };
+    const caretAtStartOfLast = (editor: Editor) => {
+      const end = TextSelection.atEnd(editor.state.doc).$from;
+      editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, end.start())));
+    };
+    const type = (editor: Editor, text: string) => editor.view.dispatch(editor.state.tr.insertText(text));
+
+    for (const [name, content, where, typed, expected] of [
+      ["a space at the end of the last paragraph", "Alpha\n\nBeta", "end", " ", ["Alpha", "Beta x"]],
+      ["several spaces at the end", "Alpha\n\nBeta", "end", "   ", ["Alpha", "Beta   x"]],
+      ["a tab at the end", "Alpha\n\nBeta", "end", "\t", ["Alpha", "Beta\tx"]],
+      ["a space at the end of a list item", "- one\n- two", "end", " ", ["one", "two x"]],
+      ["a space at the end of a heading", "Alpha\n\n# Title", "end", " ", ["Alpha", "Title x"]],
+      ["a space after bold text", "Alpha **bold**", "end", " ", ["Alpha bold x"]],
+      ["a space at the start of a paragraph", "Alpha\n\nBeta", "start", " ", ["Alpha", " xBeta"]],
+    ] as const) {
+      it(`${name}: the page and the room have exactly what was typed`, async () => {
+        const page = waitingPage(content);
+        const room = roomOf(content);
+        try {
+          await settle();
+          if (where === "end") caretAtEnd(page.editor);
+          else caretAtStartOfLast(page.editor);
+          type(page.editor, typed);
+          page.emit({ event: "reset", update: b64(Y.encodeStateAsUpdate(room)) });
+          // The person goes on typing at the caret, now live.
+          type(page.editor, "x");
+          // The contract with the session (#ibh3fiyu): nothing typed in the wait is sent before `joined`.
+          expect(page.sent).toEqual([]);
+          page.emit({ event: "joined" });
+          expect(blocks(page.editor.state.doc)).toEqual(expected);
+          expect(roomBlocks(page.editor, room, page.sent)).toEqual(expected);
+          expect(page.unavailable).toEqual([]);
+          expect(page.closed).toEqual([]);
+        } finally {
+          page.done();
+          room.destroy();
+        }
+      });
+    }
+
+    it("a space that can't be merged exactly with a room that changed keeps the person's text on a normal page, and says so", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const page = waitingPage("Alpha\n\nBeta");
+      const room = roomOf("Alpha peer\n\nBeta");
+      try {
+        await settle();
+        caretAtEnd(page.editor);
+        type(page.editor, " ");
+        page.emit({ event: "reset", update: b64(Y.encodeStateAsUpdate(room)) });
+        type(page.editor, "x");
+        page.emit({ event: "joined" });
+        // Never "Betax": the person's text as typed, or the room merged with every character of it.
+        const text = blocks(page.editor.state.doc);
+        expect(text[1]).toBe("Beta x");
+        if (page.unavailable.length > 0) {
+          expect(page.sent).toEqual([]);
+          expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_typed_unmerged");
+        } else {
+          expect(roomBlocks(page.editor, room, page.sent)).toEqual(["Alpha peer", "Beta x"]);
+        }
+      } finally {
+        warn.mockRestore();
+        page.done();
+        room.destroy();
+      }
+    });
+
+    it("a space typed at the start of a paragraph, with a room that changed another line: never \"xBeta\"", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const page = waitingPage("Alpha\n\nBeta");
+      const room = roomOf("Alpha peer\n\nBeta");
+      try {
+        await settle();
+        caretAtStartOfLast(page.editor);
+        type(page.editor, " ");
+        page.emit({ event: "reset", update: b64(Y.encodeStateAsUpdate(room)) });
+        type(page.editor, "x");
+        page.emit({ event: "joined" });
+        // Markdown reads a paragraph's leading space away while the block's kept source still has
+        // it: the merge must not be taken for exact then.
+        expect(blocks(page.editor.state.doc)[1]).toBe(" xBeta");
+        if (page.unavailable.length === 0) expect(roomBlocks(page.editor, room, page.sent)).toEqual(["Alpha peer", " xBeta"]);
+        else expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_typed_unmerged");
+      } finally {
+        warn.mockRestore();
+        page.done();
+        room.destroy();
+      }
+    });
+
+    it("a space typed at the end of a line the room changed too: a normal page with the person's text, the app says so, and a code is logged", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const page = waitingPage("Alpha\n\nBeta");
+      const room = roomOf("Alpha\n\nBeta peer");
+      try {
+        await settle();
+        caretAtEnd(page.editor);
+        type(page.editor, " ");
+        page.emit({ event: "reset", update: b64(Y.encodeStateAsUpdate(room)) });
+        type(page.editor, "x");
+        page.emit({ event: "joined" });
+        expect(blocks(page.editor.state.doc)).toEqual(["Alpha", "Beta x"]);
+        expect(page.unavailable).toEqual([{ pageId: "p" }]);
+        expect(page.closed).toEqual(["p.md"]);
+        expect(page.sent).toEqual([]);
+        expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_typed_unmerged");
+      } finally {
+        warn.mockRestore();
+        page.done();
+        room.destroy();
+      }
+    });
+  });
 });
 
 describe("#4qkzg8zp: with live editing off, a page is never locked and never waits", () => {
