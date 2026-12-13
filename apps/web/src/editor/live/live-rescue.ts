@@ -142,6 +142,20 @@ function deletedAround(item: Y.Item): string[] {
   return out;
 }
 
+/**
+ * #yhhzq4i4: the anchor as it is now. A rescue waits for the remote updates to go quiet, and one of
+ * them can delete the live parent it noted (the other device's next Tab of that very item): then the
+ * place is that parent's, one level up, at the place of the parent that went.
+ */
+function current(anchor: Anchor): Anchor {
+  let { parent, child } = anchor;
+  for (let item = parent._item; item && item.deleted; item = parent._item) {
+    child = item.id;
+    parent = item.parent as YParent;
+  }
+  return { parent, child };
+}
+
 /** Where the anchor's child is now among its parent's live children (null: it isn't there). */
 function indexOf(anchor: Anchor): number | null {
   const { client, clock } = anchor.child;
@@ -627,8 +641,9 @@ export function placeLost(view: EditorView, rescues: Rescue[], keep: Keep = () =
       node = null;
     }
     const text = rescue.text;
-    const parent = located(view, rescue.anchor.parent);
-    const index = parent ? indexOf(rescue.anchor) : null;
+    const anchor = current(rescue.anchor);
+    const parent = located(view, anchor.parent);
+    const index = parent ? indexOf(anchor) : null;
     const content = node && parent && index !== null ? fitting(parent.node, index, node, rescue.kind === "block" ? rescue.within : undefined) : null;
     if (parent && index !== null && content && dispatch(view, (tr) => {
       tr.insert(childPos(parent, index), content);
