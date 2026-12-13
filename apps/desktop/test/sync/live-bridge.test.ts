@@ -1182,7 +1182,8 @@ describe("#5tuxvscu: a closed page whose file is its room doc's text has that ro
     const { bridge, box, logs } = await typedThenPeer("f-saved-left", { fileTextHash: async () => H });
     bridge.close("Note.md", { v: 1, sv: "AA==", hash: H });
     await until(async () => expect(await savedFlags(box)).toEqual([true]));
-    expect(logs).toContain("live_outbox_saved:1");
+    // The line follows the write: wait for it, not for a moment after it.
+    await until(() => expect(logs).toContain("live_outbox_saved:1"));
   });
 
   it("the file is another text (not saved yet, or changed): nothing is marked", async () => {
