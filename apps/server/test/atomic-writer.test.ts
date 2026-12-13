@@ -1,8 +1,9 @@
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setAtomicWriter, setRenameRetryWait, writeAtomic } from "../src/temp-files";
+import { describeAtomicWriteMatrix } from "../../../test-support/atomic-write-matrix";
+import { isGumplyTempName, setAtomicWriter, setRenameRetryWait, writeAtomic } from "../src/temp-files";
 
 /**
  * #q528r8s4: the server's one whole-file replace, Node's steps. Each step can fail; whichever does,
@@ -62,6 +63,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 let dir = "";
 let file = "";
+const matrixDirs: string[] = [];
 const waits: number[] = [];
 
 beforeEach(async () => {
@@ -78,6 +80,7 @@ afterEach(async () => {
   setRenameRetryWait(null);
   setAtomicWriter(null);
   await rm(dir, { recursive: true, force: true });
+  for (const made of matrixDirs.splice(0)) await rm(made, { recursive: true, force: true });
 });
 
 const leftovers = async () => (await readdir(dir)).filter((name) => name !== "Note.md");
@@ -97,22 +100,6 @@ describe("writeAtomic, Node's steps (#q528r8s4)", () => {
     expect(await leftovers()).toEqual([]);
   });
 
-  for (const at of ["open", "write", "sync", "rename"] as const) {
-    it(`a failure at ${at} leaves the old file and no temp, and is thrown`, async () => {
-      fault.at = at;
-      await expect(writeAtomic(file, "new\n")).rejects.toMatchObject({ code: "EIO" });
-      expect(await readFile(file, "utf8")).toBe("old\n");
-      expect(await leftovers()).toEqual([]);
-    });
-  }
-
-  it("a throw in beforeRename cancels the write: the old file and no temp", async () => {
-    await expect(writeAtomic(file, "new\n", { beforeRename: async () => { throw new Error("no"); } })).rejects.toThrow("no");
-    expect(await readFile(file, "utf8")).toBe("old\n");
-    expect(await leftovers()).toEqual([]);
-    expect(fault.steps).not.toContain("rename");
-  });
-
   it("a rename Windows refuses for a moment is tried again, then the folder is flushed", async () => {
     fault.at = "rename-locked";
     fault.code = "EPERM";
@@ -121,16 +108,6 @@ describe("writeAtomic, Node's steps (#q528r8s4)", () => {
     expect(waits).toEqual([100, 200]);
     expect(fault.steps.slice(-5)).toEqual(["rename refused", "rename refused", "rename", "open folder", "sync folder"]);
     expect(await readFile(file, "utf8")).toBe("new\n");
-  });
-
-  it("a rename refused every time gives up after five tries, with no temp left", async () => {
-    fault.at = "rename-locked";
-    fault.code = "EBUSY";
-    fault.locked = 99;
-    await expect(writeAtomic(file, "new\n")).rejects.toMatchObject({ code: "EBUSY" });
-    expect(waits).toEqual([100, 200, 300, 500]);
-    expect(await readFile(file, "utf8")).toBe("old\n");
-    expect(await leftovers()).toEqual([]);
   });
 
   it("another rename failure isn't retried", async () => {
@@ -155,11 +132,21 @@ describe("writeAtomic, Node's steps (#q528r8s4)", () => {
     await expect(writeAtomic(file, "new\n")).rejects.toMatchObject({ code: "EIO" });
   });
 
-  it("a vault file keeps a plain write's permissions; a mode can be asked for", async () => {
+  it("a new file gets a plain write's permissions; a replaced one keeps its own, exactly", async () => {
+    const fresh = join(dir, "New.md");
+    await writeAtomic(fresh, "new\n");
+    expect((await stat(fresh)).mode & 0o777).toBe(0o666 & ~process.umask());
+    await chmod(file, 0o640);
     await writeAtomic(file, "new\n");
-    const umask = process.umask();
-    expect((await stat(file)).mode & 0o777).toBe(0o666 & ~umask);
-    await writeAtomic(file, "newer\n", { mode: 0o600 });
+    expect((await stat(file)).mode & 0o777).toBe(0o640);
+    // Past the umask too: a file the person made group-writable stays so.
+    await chmod(file, 0o666);
+    await writeAtomic(file, "newer\n");
+    expect((await stat(file)).mode & 0o777).toBe(0o666);
+  });
+
+  it("a mode asked for wins over the file's", async () => {
+    await writeAtomic(file, "new\n", { mode: 0o600 });
     expect((await stat(file)).mode & 0o777).toBe(0o600);
   });
 
@@ -170,4 +157,33 @@ describe("writeAtomic, Node's steps (#q528r8s4)", () => {
     expect(calls).toEqual([`${file}=new\n`]);
     expect(await readFile(file, "utf8")).toBe("old\n");
   });
+});
+
+describeAtomicWriteMatrix("the server's writeAtomic, Node", { steps: ["open", "write", "sync", "rename"], retriesLockedRename: true }, () => {
+  Object.assign(fault, { at: null, code: "EIO", locked: 0, steps: [] });
+  waits.length = 0;
+  return {
+    write: (target, data, options) => writeAtomic(target, data, options),
+    folder: async () => {
+      const made = await mkdtemp(join(tmpdir(), "gumply-atomic-matrix-"));
+      matrixDirs.push(made);
+      return made;
+    },
+    seed: (target, text) => writeFile(target, text),
+    read: (target) => readFile(target, "utf8"),
+    temps: async (at) => (await readdir(at)).filter((name) => isGumplyTempName(name)),
+    failAt: (step) => {
+      fault.at = step;
+      fault.code = "EIO";
+    },
+    lockedRename: {
+      refuse: (times) => {
+        fault.at = "rename-locked";
+        fault.code = "EPERM";
+        fault.locked = times;
+      },
+      waits: () => waits,
+    },
+    folderFlushedAfterRename: () => fault.steps.lastIndexOf("sync folder") > fault.steps.lastIndexOf("rename"),
+  };
 });

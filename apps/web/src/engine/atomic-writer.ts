@@ -4,7 +4,8 @@
  * the steps here are the temp's write, the site's `beforeRename`, then the rename: one backend write
  * and one backend move, as before. There is no fsync to make: memfs has none, and the backend
  * persists in order. Any failure up to and including the rename removes the temp and leaves the old
- * file as it was, as on Node.
+ * file as it was, as on Node. Node's steps: `nodeAtomicWriter` (`apps/server/src/temp-files.ts`);
+ * one failure matrix for both and the sync engine's `atomicWrite`: `test-support/atomic-write-matrix.ts`.
  */
 import { tempPathBeside, type AtomicWriter } from "../../../server/src/temp-files.js";
 import { rename, rm, writeFile } from "./storage/fs-promises.js";

@@ -1,4 +1,4 @@
-import { lstat, open, readdir, rename, rm } from "node:fs/promises";
+import { lstat, open, readdir, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 /**
@@ -33,14 +33,18 @@ export interface AtomicWriteOptions {
    * cancels the write: the temp is removed and the old file stays.
    */
   beforeRename?: (temp: string) => Promise<void>;
-  /** The new file's permissions (default 0o666, less the umask: a plain write's). */
+  /**
+   * The file's permissions. By default a replaced file keeps the ones it has, and a new file gets a
+   * plain write's (0o666, less the umask).
+   */
   mode?: number;
 }
 
 /**
  * #q528r8s4 (docs/engineering.md §6, §2): how this host replaces a file in one step. The server runs
  * on Node and inside the browser Worker (memfs over `VaultStorageBackend`), so the steps are a port:
- * Node's are below; the browser engine sets its own at boot (`setAtomicWriter`).
+ * Node's are below; the browser engine sets its own at boot (`setAtomicWriter`,
+ * `apps/web/src/engine/atomic-writer.ts`).
  */
 export interface AtomicWriter {
   write(file: string, data: string | Uint8Array, options: AtomicWriteOptions): Promise<void>;
@@ -93,16 +97,21 @@ async function syncFolder(dir: string): Promise<void> {
 }
 
 /**
- * Node's steps, as the sync engine's `atomicWrite`: a new temp beside the file (`wx`), the bytes,
- * fsync, `beforeRename`, the rename (again while Windows holds the file), then the folder's fsync.
- * Any failure up to and including the rename removes the temp and leaves the old file as it was.
+ * Node's steps, as the sync engine's `atomicWrite` (`packages/sync-engine/src/fs-retry.ts`; one failure
+ * matrix for both, `test-support/atomic-write-matrix.ts`): a new temp beside the file (`wx`), with
+ * the replaced file's permissions, the bytes, fsync, `beforeRename`, the rename (again while Windows
+ * holds the file), then the folder's fsync. Any failure up to and including the rename removes the
+ * temp and leaves the old file as it was.
  */
 export const nodeAtomicWriter: AtomicWriter = {
   async write(file, data, options) {
     const temp = tempPathBeside(file);
+    // A replaced file keeps its permissions exactly (past the umask); only a new one gets the default.
+    const mode = options.mode ?? (await stat(file).then((info) => info.mode & 0o7777, () => undefined));
     try {
-      const handle = await open(temp, "wx", options.mode ?? 0o666);
+      const handle = await open(temp, "wx", mode ?? 0o666);
       try {
+        if (mode !== undefined) await handle.chmod(mode);
         await handle.writeFile(data);
         await handle.sync();
       } finally {

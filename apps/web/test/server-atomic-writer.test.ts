@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describeAtomicWriteMatrix } from "../../../test-support/atomic-write-matrix";
+import { isGumplyTempName } from "../../server/src/temp-files.js";
 import { browserAtomicWriter } from "../src/engine/atomic-writer.js";
 import type { StoredFile } from "../src/engine/storage/backend.js";
 import { MemoryBackend } from "../src/engine/storage/memory-backend.js";
@@ -7,7 +9,8 @@ import * as memfs from "../src/engine/storage/memfs.js";
 /**
  * #q528r8s4: the server's whole-file replace in the browser Worker (memfs over a
  * `VaultStorageBackend`). One replace is one backend write of the temp and one move onto the file;
- * a failure at any step leaves the old file, in memory and in the backend, and no temp.
+ * a failure at any step leaves the old file, in memory and in the backend, and no temp (the shared
+ * matrix, `test-support/atomic-write-matrix.ts`).
  */
 
 const fault = vi.hoisted(() => ({ at: null as null | "write" | "rename" }));
@@ -47,7 +50,6 @@ async function persisted(): Promise<Map<string, string>> {
   return new Map((await backend.loadAll()).map((entry) => [entry.path, new TextDecoder().decode(entry.file.data)]));
 }
 const inMemory = async () => String(await memfs.readFile(file, "utf8"));
-const tempsInMemory = async () => (await memfs.readdir("/vault")).filter((name) => String(name).endsWith(".tmp"));
 
 beforeEach(async () => {
   fault.at = null;
@@ -79,23 +81,32 @@ describe("the server's atomic replace in the browser (#q528r8s4)", () => {
     expect((await persisted()).get(file)).toBe("new\n");
     expect([...(await persisted()).keys()].filter((path) => path.endsWith(".tmp"))).toEqual([]);
   });
+});
 
-  for (const at of ["write", "rename"] as const) {
-    it(`a failure at ${at} leaves the old file, in memory and in the backend, and no temp`, async () => {
-      fault.at = at;
-      await expect(browserAtomicWriter.write(file, "new\n", {})).rejects.toMatchObject({ code: "EIO" });
-      expect(await inMemory()).toBe("old\n");
-      expect((await persisted()).get(file)).toBe("old\n");
-      expect(await tempsInMemory()).toEqual([]);
-      expect([...(await persisted()).keys()].filter((path) => path.endsWith(".tmp"))).toEqual([]);
-    });
-  }
-
-  it("a throw in beforeRename cancels the write: the old file and no temp", async () => {
-    await expect(browserAtomicWriter.write(file, "new\n", { beforeRename: async () => { throw new Error("no"); } })).rejects.toThrow("no");
-    expect(await inMemory()).toBe("old\n");
-    expect((await persisted()).get(file)).toBe("old\n");
-    expect(await tempsInMemory()).toEqual([]);
-    expect(backend.moves).toEqual([]);
-  });
+describeAtomicWriteMatrix("the server's writeAtomic, browser Worker (memfs over the backend)", { steps: ["write", "rename"], retriesLockedRename: false }, () => {
+  fault.at = null;
+  let folders = 0;
+  return {
+    write: (target, data, options) => browserAtomicWriter.write(target, data, options ?? {}),
+    folder: async () => {
+      const made = `/vault/matrix-${(folders += 1)}`;
+      await memfs.mkdir(made, { recursive: true });
+      return made;
+    },
+    seed: (target, text) => memfs.writeFile(target, text),
+    // What the page sees (memory) must be what a reload sees (the backend).
+    read: async (target) => {
+      const shown = String(await memfs.readFile(target, "utf8"));
+      expect((await persisted()).get(target)).toBe(shown);
+      return shown;
+    },
+    temps: async (at) => {
+      const inMemoryTemps = (await memfs.readdir(at)).map(String).filter((name) => isGumplyTempName(name));
+      const stored = [...(await persisted()).keys()].filter((path) => path.startsWith(`${at}/`) && isGumplyTempName(path));
+      return [...inMemoryTemps, ...stored];
+    },
+    failAt: (step) => {
+      fault.at = step === "write" || step === "rename" ? step : null;
+    },
+  };
 });

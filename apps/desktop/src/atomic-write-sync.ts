@@ -4,7 +4,9 @@
  * that return at once, the window's close included). The same steps: a new temp beside the file
  * (`wx`), the bytes, fsync, the rename (again for a moment while Windows holds the file), then the
  * folder's fsync where the system can. Any failure up to and including the rename removes the temp
- * and leaves the old file as it was.
+ * and leaves the old file as it was. Its async twins: `atomicWrite` (`packages/sync-engine/src/fs-retry.ts`)
+ * and the server's `writeAtomic` (`apps/server/src/temp-files.ts`); the steps and their failures are the
+ * same, tested in `apps/desktop/test/atomic-write-sync.test.ts` (it can't run the async matrix).
  */
 import * as nodeFs from "node:fs";
 import { randomBytes } from "node:crypto";
