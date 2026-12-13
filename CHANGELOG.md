@@ -5,7 +5,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 ## Unreleased
 
 **Improved**
-- **Big graphs are arranged about three times faster.** The layout of graphs with more than 1,500 pages now runs as compiled code (Rust, as WebAssembly) instead of JavaScript: on a 10,000-page vault the layout itself takes about 2.4 s instead of 7 s, with the same picture. If the layout can't load, the graph says so (with the code `graph_layout_wasm_failed` or `graph_layout_worker_failed`) and shows the pages where they started, instead of arranging forever.
+- **Big graphs are arranged faster.** The layout of graphs with more than 1,500 pages now runs as compiled code (Rust, as WebAssembly) instead of JavaScript: on a 10,000-page vault the layout itself takes about 2.4 s instead of 3.9 s in Chrome and 5.3 s in Firefox, with the same picture, and the whole wait for the global graph to settle is about a quarter shorter. A big graph is now also arranged the same way in every browser and in the desktop app; before, Chrome and Firefox each laid it out a little differently. If the layout can't load, the graph says so (with the code `graph_layout_wasm_failed` or `graph_layout_worker_failed`) and shows the pages where they started, instead of arranging forever.
 
 **Fixed**
 - **Live editing: a space typed at the end of a line while a page reconnected no longer disappears.** A space, tab or other blank typed at the start or end of a line while a page was getting back into its live session could be dropped, so the next word ran into the previous one. What you type then is now kept exactly. If it can't be combined with the other device's changes exactly, the page goes on as a normal page with your text and says live editing is unavailable for it.
