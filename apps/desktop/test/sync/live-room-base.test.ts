@@ -188,6 +188,8 @@ describe("anything else merges from the old base, or makes a copy", () => {
     expect(await copiesIn(b.root)).toHaveLength(1);
   }, 30000);
 
+  // The old base on purpose, not the stamped version: with that as base B's restore would silently win over
+  // the room's text; the old base gives a merge or a copy (§1.1, @lead on #2cfkvgw7).
   it("B's own file isn't its room's text (a History restore): A's version merges from the old base", async () => {
     const bFile = stamped("2026-12-13T10:00:09.000Z", "Two. restored from History");
     const { b } = await leaveOneAfterTheOther({ bFile });
