@@ -506,6 +506,12 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           if (event.peer === "left") peers.delete(id);
           else peers.set(id, { id, name: event.deviceName ?? "" });
           emitPresence();
+          // #82nmu3ma: the newcomer gets no `peer joined` for who is already here, and what this
+          // device said on its own join went by before it came: say it again, only this device's
+          // own state, once per arrival (a remote awareness is never answered, so no echo).
+          if (event.peer === "joined" && joined && awareness) {
+            void bridge.awareness(options.path, bytesBase64(encodeAwarenessUpdate(awareness, [awareness.clientID])));
+          }
           return;
         }
         if (event.event === "offline") {

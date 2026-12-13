@@ -4,6 +4,8 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 ## Unreleased
 
+- **Live editing: opening a page someone is already editing shows "Live with" at once.** It used to take up to 15 seconds: a device already on the page only said it was there when it joined itself or at its next 15-second renewal. It now says so again each time another device joins.
+
 ## 1.1.0-rc.13: faster Backspace in live editing, a faster graph and safer list edits (2026-12-12)
 
 The thirteenth test version of Gumply 1.1.
