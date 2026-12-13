@@ -744,3 +744,19 @@ describe("#2cfkvgw7: the rooms pages were left in reach the round", () => {
     expect(taken).toEqual(["P.md"]);
   });
 });
+
+describe("#952e56mm: the round writes to the app's log", () => {
+  it("passes the host's log to every round", async () => {
+    const logged: string[] = [];
+    const { host: engine } = host({
+      log: (code: string) => logged.push(code),
+      runRound: async (params: { log?: (code: string) => void }) => {
+        params.log?.("download_failed:id:EIO");
+        params.log?.("merge:page:clash:1");
+        return outcome();
+      },
+    });
+    await engine.run(binding);
+    expect(logged).toEqual(expect.arrayContaining(["download_failed:id:EIO", "merge:page:clash:1"]));
+  });
+});

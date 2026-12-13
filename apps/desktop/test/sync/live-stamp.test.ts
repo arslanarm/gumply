@@ -91,13 +91,10 @@ describe("the stamp", () => {
 
   it("is not given when its room id or state vector would be too long to read back", () => {
     expect(stampFor({ ...room(1), room: "r".repeat(MAX_ROOM_ID_CHARS + 1) }, hash(1))).toBeUndefined();
-    const many = new Y.Doc();
-    // One client per update: a state vector past the limit.
-    for (let i = 0; i < 3_000; i += 1) {
-      const other = docWith("x");
-      Y.applyUpdate(many, Y.encodeStateAsUpdate(other));
-    }
-    const sv = Y.encodeStateVector(many);
+    // One client per update: a state vector past the limit. Read from the merged updates, not a doc
+    // they are applied to one by one, which took seconds (a timeout under a full run's load).
+    const updates = Array.from({ length: 3_000 }, () => Y.encodeStateAsUpdate(docWith("x")));
+    const sv = Y.encodeStateVectorFromUpdate(Y.mergeUpdates(updates));
     expect(b64(sv).length).toBeGreaterThan(MAX_STATE_VECTOR_CHARS);
     expect(stampFor({ ...room(1), sv }, hash(1))).toBeUndefined();
   });

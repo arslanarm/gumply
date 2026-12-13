@@ -328,6 +328,8 @@ export class SyncEngineHost {
         take: (path: string) => this.liveRooms.get(binding.vaultId)?.take(path),
       },
       onProgress: (done, total) => this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "syncing", progress: { done, total } }),
+      // #952e56mm: the round's codes (failed downloads, merges, copies kept once) go to the app's log.
+      log: (code: string) => this.deps.log?.(code),
       ...(this.deps.now ? { now: this.deps.now } : {}),
     };
   }

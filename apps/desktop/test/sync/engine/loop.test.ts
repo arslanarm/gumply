@@ -12,6 +12,7 @@ import { fetchRemoteManifest } from "@gumply/sync-engine";
 import { createHttpRemote, type Remote } from "../../../src/sync/engine/remote.js";
 import { uploadRound } from "../../../src/sync/engine/outgoing.js";
 import type { Change } from "../../../src/sync/engine/types.js";
+import { logPlace } from "@gumply/sync-engine/log-place";
 import { assertCommitRevives, cameBackApplies, PART_WAIT_CAP_MS, answerHeldBack, isHeldBack, markReader, VaultSync } from "../../../src/sync/engine/loop.js";
 
 let server: TestSyncServer | null = null;
@@ -972,7 +973,9 @@ describe("E7 two-device outcomes", () => {
       expect(await copiesIn(b.root)).toEqual([COPY]);
       expect(await readFile(join(b.root, COPY), "utf8")).toBe("from A\n");
       expect(outcome.conflictCopies).toEqual([]);
-      expect(logs.some((line) => line.startsWith("conflict_copy_skipped:") && line.endsWith(COPY))).toBe(true);
+      // #952e56mm: the copy as its kind and a hash, never its name.
+      expect(logs.some((line) => line.startsWith("conflict_copy_skipped:") && line.endsWith(`:${logPlace(COPY)}`))).toBe(true);
+      expect(logs.filter((line) => line.includes("Plan"))).toEqual([]);
       await a.sync.run();
       expect(await copiesIn(a.root)).toEqual([COPY]);
       expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe("from B\n");
@@ -1123,11 +1126,12 @@ describe("E7 two-device outcomes", () => {
       expect(await copiesIn(b.root)).toEqual([COPY]);
       expect(await readFile(join(b.root, COPY), "utf8")).toBe("from A\n");
       // B's own went to Trash, where it can be got back.
-      const dropped = logs.find((line) => line.startsWith(`conflict_copy_dropped:${own[0]}:${COPY}:.trash/`));
-      expect(dropped).toBeDefined();
-      const trashed = dropped!.slice(`conflict_copy_dropped:${own[0]}:${COPY}:`.length);
-      expect(trashed.endsWith(`/${own[0]}`)).toBe(true);
+      const [trashFolder] = await readdir(join(b.root, ".trash"));
+      const trashed = `.trash/${trashFolder}/${own[0]}`;
       expect(await readFile(join(b.root, trashed), "utf8")).toBe("from A\n");
+      // #952e56mm: the log names the three as their kind and a hash, never their paths.
+      expect(logs).toContain(`conflict_copy_dropped:${logPlace(own[0]!)}:${logPlace(COPY)}:${logPlace(trashed)}`);
+      expect(logs.filter((line) => line.includes("Plan"))).toEqual([]);
       await a.sync.run();
       expect(await copiesIn(a.root)).toEqual([COPY]);
       expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe(await readFile(join(b.root, "Plan.md"), "utf8"));
@@ -2823,5 +2827,105 @@ describe("a server file this version doesn't sync is left alone (#ygwdqiwm)", { 
     for (let round = 0; round < 2; round += 1) { await b.sync.run(); await a.sync.run(); }
     expect(await readFile(join(b.root, ".gumply/graph.json"), "utf8")).toBe("{\"v\":1}\n");
     expect(Object.keys(await serverFiles()).sort()).toEqual([".gumply/graph.json", "Plan.md"]);
+  });
+});
+
+describe("the round's log (#952e56mm)", { timeout: 60_000 }, () => {
+  /** An error as the file system gives it: its message holds the absolute path. */
+  const fsError = (path: string) => Object.assign(new Error(`EIO: i/o error, open '${path}'`), { code: "EIO" });
+  /** No line may carry a note's name or a path on this machine (docs/engineering.md §1.3). */
+  const expectNoPaths = (logs: string[]) =>
+    expect(logs.filter((line) => /Plan|Secret|\.md\b/.test(line) || line.replace(/vault:\.gumply\/[a-z-]+\.json/g, "").includes("/"))).toEqual([]);
+
+  it("a download that fails is logged as the file's id and the error's code, never its message", async () => {
+    let fail = false;
+    const logs: string[] = [];
+    const a = await device("A", { "Secret plan.md": "one\n" });
+    const b = await device("B", {}, (base) => ({
+      ...base,
+      getBlob: async (...args: Parameters<NonNullable<Remote["getBlob"]>>) => {
+        if (fail) throw fsError(join(dir, "B", "vault", "Secret plan.md"));
+        return base.getBlob!(...args);
+      },
+    }), { log: (line: string) => logs.push(line) });
+    await a.sync.run();
+    fail = true;
+    await expect(b.sync.run()).rejects.toThrow("EIO");
+    expect(logs.some((line) => /^download_failed:[A-Za-z0-9_-]+:EIO$/.test(line))).toBe(true);
+    expect(logs.filter((line) => line.includes("Secret") || line.includes(dir))).toEqual([]);
+    expectNoPaths(logs);
+  });
+
+  it("a streamed download (a large file) that fails is logged the same way, never with its message", { timeout: 120_000 }, async () => {
+    let fail = false;
+    const logs: string[] = [];
+    const a = await device("A", {});
+    const b = await device("B", {}, (base) => ({
+      ...base,
+      getBlobStream: async (...args: Parameters<NonNullable<Remote["getBlobStream"]>>) => {
+        if (fail) throw fsError(join(dir, "B", "vault", ".gumply", "tmp", "Secret big.bin.tmp"));
+        return base.getBlobStream!(...args);
+      },
+    }), { log: (line: string) => logs.push(line) });
+    // Past the size a download is streamed at (8 MB).
+    await writeFile(join(a.root, "Secret big.bin"), Buffer.alloc(9 * 1024 * 1024, 7));
+    await a.sync.run();
+    fail = true;
+    await expect(b.sync.run()).rejects.toThrow("EIO");
+    expect(logs.some((line) => /^download_failed:[A-Za-z0-9_-]+:EIO$/.test(line))).toBe(true);
+    expect(logs.filter((line) => line.includes("Secret") || line.includes(dir))).toEqual([]);
+    expectNoPaths(logs);
+  });
+
+  it("each merge is counted by kind and outcome, so a conflict copy can be traced", async () => {
+    const logs: string[] = [];
+    const a = await device("A", { "Plan.md": "one\n\ntwo\n\nthree\n" });
+    const b = await device("B", { "Plan.md": "one\n\ntwo\n\nthree\n" }, undefined, { log: (line: string) => logs.push(line) });
+    await a.sync.run();
+    await b.sync.run();
+    // Different lines: merged.
+    await writeFile(join(a.root, "Plan.md"), "one A\n\ntwo\n\nthree\n");
+    await writeFile(join(b.root, "Plan.md"), "one\n\ntwo\n\nthree B\n");
+    await a.sync.run();
+    await b.sync.run();
+    expect(logs).toContain("merge:page:ok:1");
+    expect(logs.filter((line) => line.startsWith("merge:"))).toEqual(["merge:page:ok:1"]);
+    await a.sync.run();
+    // The same line: a copy.
+    logs.length = 0;
+    await writeFile(join(a.root, "Plan.md"), "one A again\n\ntwo\n\nthree B\n");
+    await writeFile(join(b.root, "Plan.md"), "one B\n\ntwo\n\nthree B\n");
+    await a.sync.run();
+    const outcome = await b.sync.run();
+    expect(outcome.conflictCopies).toHaveLength(1);
+    expect(logs.filter((line) => line.startsWith("merge:"))).toEqual(["merge:page:clash:1"]);
+    expectNoPaths(logs);
+  });
+
+  it("a merge without its base is logged, and so is the base that couldn't be fetched", async () => {
+    let fail = false;
+    const logs: string[] = [];
+    const a = await device("A", { "Plan.md": "one\n\ntwo\n" });
+    const b = await device("B", { "Plan.md": "one\n\ntwo\n" }, (base) => ({
+      ...base,
+      getBlob: async (...args: Parameters<NonNullable<Remote["getBlob"]>>) => {
+        const [, blobId] = args;
+        if (fail && blobId === baseBlob) throw fsError(join(dir, "B", "appdata", "base"));
+        return base.getBlob!(...args);
+      },
+    }), { log: (line: string) => logs.push(line) });
+    await a.sync.run();
+    await b.sync.run();
+    const rows = JSON.parse(await readFile(join(b.binding, "index.json"), "utf8")) as { rows: Array<{ path: string; blobId: string }> };
+    const baseBlob = rows.rows.find((row) => row.path === "Plan.md")!.blobId;
+    await rm(join(b.binding, "base"), { recursive: true, force: true });
+    await writeFile(join(a.root, "Plan.md"), "one A\n\ntwo\n");
+    await writeFile(join(b.root, "Plan.md"), "one\n\ntwo B\n");
+    await a.sync.run();
+    fail = true;
+    await b.sync.run();
+    expect(logs).toContain("base_fetch_failed:EIO:1");
+    expect(logs).toContain("merge:page:no_base:1");
+    expectNoPaths(logs);
   });
 });
