@@ -553,6 +553,9 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         if (resumeState && resumeSessionId === room) Y.applyUpdate(doc, resumeState, "earlier");
         // An unreadable update throws: the room's entries stay in the outbox (held, with a code).
         for (const update of updates) Y.applyUpdate(doc, update, "earlier");
+        // Updates that need a state this device no longer has (the `.ydoc` didn't land) stay
+        // pending in Yjs: their text isn't in the doc, so a copy of it would be without it.
+        if (doc.store.pendingStructs || doc.store.pendingDs) throw Object.assign(new Error("incomplete"), { code: "incomplete" });
         if (!deps.keepState) {
           deps.log?.(`live_earlier_held:${updates.length}:no_keeper`);
           continue;

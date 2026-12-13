@@ -1527,6 +1527,32 @@ describe("LiveSessions relay (L-W1)", () => {
       a.socket.stop();
     }, 20000);
 
+    for (const kind of ["typed", "deleted"] as const) it(`an earlier room whose entries can't be read without its state (no .ydoc, ${kind}) is held, never dropped`, async () => {
+      // The room's text before this device typed: never stored here (the .ydoc didn't land).
+      const base = new Y.Doc();
+      base.getText("t").insert(0, "room text");
+      const before = Y.encodeStateVector(base);
+      if (kind === "typed") base.getText("t").insert(9, " typed after");
+      else base.getText("t").delete(0, 5);
+      // A delete adds nothing to the state vector: encoded against it, the update is its delete set alone.
+      const typed = Y.encodeStateAsUpdate(base, kind === "typed" ? before : Y.encodeStateVector(base));
+      const fileId = `page-held-pending-${kind}`;
+      const frame = await encryptLiveFrame({
+        frameKey, epoch: 1, sender: { account: accountId, device: aDevice.deviceId }, counter: 0, vaultId, fileId, sessionId: "an-earlier-room",
+        kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("A", typed),
+      });
+      await outbox("A", fileId).append(frame, "an-earlier-room");
+      const kept: Uint8Array[] = [];
+      const logs: string[] = [];
+      const a = await peer(aDevice, "A", "File text", fileId, { keepState: async (state) => { kept.push(state); return null; }, log: (code) => logs.push(code) });
+      await a.session.start();
+      expect(kept).toEqual([]);
+      expect(logs).toContain("live_earlier_held:1:incomplete");
+      expect((await outbox("A", fileId).load()).entries.map((entry) => entry.sessionId)).toContain("an-earlier-room");
+      a.session.stop();
+      a.socket.stop();
+    }, 20000);
+
     it("an earlier room whose entries are all proven in the file (saved) needs no copy: they go", async () => {
       await oldEntry("page-saved-room", aDevice, "A");
       const box = outbox("A", "page-saved-room");
