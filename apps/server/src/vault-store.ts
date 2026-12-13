@@ -1498,6 +1498,9 @@ export class VaultStore {
    * steady-state reuse right after writing their files pass 0; the rule itself is tested in outside-edit-coarse-ctime.
    */
   private readonly racyStatMs: number;
+  /** #93p4x8pk: ECHO_QUIET_MS and ECHO_MAX_WAIT_MS unless a test sets them (#agr5un7e). */
+  private readonly echoQuietMs: number;
+  private readonly echoMaxWaitMs: number;
   /** Files the watcher reported since the last refresh (absolute paths). */
   private readonly pendingPaths = new Set<string>();
   /** The watcher saw something a path list can't describe (a directory, an unknown name, an error). */
@@ -1555,6 +1558,12 @@ export class VaultStore {
       racyStatMs?: number;
       syncBurstEvents?: number;
       /**
+       * #agr5un7e, tests only: how long a path a sync write left waits for quiet, and at most, before
+       * its events are judged. A test that must not depend on how fast a loaded machine writes sets
+       * these long and judges the waiting events itself.
+       */
+      echoQuiet?: { quietMs: number; maxWaitMs: number };
+      /**
        * B2: build the derived search/mention caches on demand instead of
        * warming every page at boot, and cache nothing per page for search. The
        * browser engine sets this to keep a 10k vault's index off the heap;
@@ -1573,6 +1582,8 @@ export class VaultStore {
     this.sessionBytesCap = options.sessionBytesCap ?? SESSION_BYTES_CAP;
     this.racyStatMs = options.racyStatMs ?? RACY_STAT_MS;
     this.syncBurstEvents = options.syncBurstEvents ?? SYNC_BURST_EVENTS;
+    this.echoQuietMs = options.echoQuiet?.quietMs ?? ECHO_QUIET_MS;
+    this.echoMaxWaitMs = options.echoQuiet?.maxWaitMs ?? ECHO_MAX_WAIT_MS;
   }
 
   /**
@@ -1770,7 +1781,7 @@ export class VaultStore {
         this.echoChecks.delete(key);
         this.judge(path);
       },
-      Math.max(0, Math.min(ECHO_QUIET_MS, first + ECHO_MAX_WAIT_MS - now)),
+      Math.max(0, Math.min(this.echoQuietMs, first + this.echoMaxWaitMs - now)),
     );
     timer.unref?.();
     this.echoChecks.set(key, { timer, first, path });
