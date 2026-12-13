@@ -1452,12 +1452,10 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
         // Never "Betax": the person's text as typed, or the room merged with every character of it.
         const text = blocks(page.editor.state.doc);
         expect(text[1]).toBe("Beta x");
-        if (page.unavailable.length > 0) {
-          expect(page.sent).toEqual([]);
-          expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_typed_unmerged");
-        } else {
-          expect(roomBlocks(page.editor, room, page.sent)).toEqual(["Alpha peer", "Beta x"]);
-        }
+        // Pinned (#ifm8nta3): today the merge reads the space away, so the page leaves live editing.
+        expect(page.unavailable).toEqual([{ pageId: "p" }]);
+        expect(page.sent).toEqual([]);
+        expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_typed_unmerged");
       } finally {
         warn.mockRestore();
         page.done();
@@ -1479,8 +1477,10 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
         // Markdown reads a paragraph's leading space away while the block's kept source still has
         // it: the merge must not be taken for exact then.
         expect(blocks(page.editor.state.doc)[1]).toBe(" xBeta");
-        if (page.unavailable.length === 0) expect(roomBlocks(page.editor, room, page.sent)).toEqual(["Alpha peer", " xBeta"]);
-        else expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_typed_unmerged");
+        // Pinned (#ifm8nta3): today the merge reads the space away, so the page leaves live editing.
+        expect(page.unavailable).toEqual([{ pageId: "p" }]);
+        expect(page.sent).toEqual([]);
+        expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_typed_unmerged");
       } finally {
         warn.mockRestore();
         page.done();
