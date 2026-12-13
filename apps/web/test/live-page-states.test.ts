@@ -5,6 +5,7 @@ import { act } from "react-dom/test-utils";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setupDom } from "./support/editor.js";
 import { LivePageStates } from "../src/editor/live/LivePageStates.js";
+import { LiveUnavailable } from "../src/editor/live/LiveUnavailable.js";
 import { liveCompareTarget } from "../src/editor/live/live-compare.js";
 import { rememberLivePageState } from "../src/editor/live/live-presence-core.js";
 import { setLanguage } from "../src/i18n/index.js";
@@ -102,5 +103,25 @@ describe("L-U2 Compare target", () => {
     expect(liveCompareTarget(pages, pages[0]!, { copyId: "page (conflict copy 2026-12-10)" })?.id).toBe("page (conflict copy 2026-12-10)");
     expect(liveCompareTarget(pages, pages[0]!, { copyPath: "notes/Plan.md" })?.id).toBe("notes/Plan");
     expect(liveCompareTarget(pages, pages[0]!, {})?.id).toBe("page");
+  });
+});
+
+describe("#5tuxvscu: the \"unavailable\" notice", () => {
+  const unavailable = (pageId: string) => window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId } }));
+
+  it("shows for its page only, and goes once the page is live again", async () => {
+    await act(async () => root.render(createElement(LiveUnavailable, { pageId: "p" })));
+    expect(container.querySelector('[data-testid="live-unavailable"]')).toBeNull();
+    await act(async () => unavailable("other"));
+    expect(container.querySelector('[data-testid="live-unavailable"]')).toBeNull();
+    await act(async () => unavailable("p"));
+    expect(container.querySelector('[data-testid="live-unavailable"]')?.textContent).toBe("Live editing is unavailable for this page. Your edits are saved normally.");
+    // Another page going live changes nothing here; this page's does.
+    await act(async () => state("other", { active: true }));
+    expect(container.querySelector('[data-testid="live-unavailable"]')).not.toBeNull();
+    await act(async () => state("p", { active: false, offline: true }));
+    expect(container.querySelector('[data-testid="live-unavailable"]')).not.toBeNull();
+    await act(async () => state("p", { active: true }));
+    expect(container.querySelector('[data-testid="live-unavailable"]')).toBeNull();
   });
 });

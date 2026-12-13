@@ -1826,6 +1826,278 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
     });
   });
 
+  describe("#5tuxvscu: a page that couldn't open for want of a connection opens by itself once there is one", () => {
+    /** A page whose opens answer from `answers` in turn; `ready()` is main saying live editing can open now. */
+    const retryingPage = (content: string, answers: Array<{ error: string } | { sessionId: string; role: "seed" | "bind" }>, flushSaves: () => Promise<boolean> = async () => true) => {
+      const opens: number[] = [];
+      const order: string[] = [];
+      const readyListeners = new Set<() => void>();
+      const sent: Uint8Array[] = [];
+      const waits: boolean[] = [];
+      const bridge: LiveBridge = {
+        open: async () => { opens.push(opens.length); order.push("open"); return answers[Math.min(opens.length - 1, answers.length - 1)]!; },
+        update: (_path, update) => { sent.push(unb64(update)); },
+        awareness: () => undefined,
+        close: () => undefined,
+        subscribe: () => () => undefined,
+        onReady: (listener) => { readyListeners.add(listener); return () => readyListeners.delete(listener); },
+      };
+      const editor = makeEditor(content, [
+        createLiveExtension({ pageId: "r", path: "r.md", kind: "page", bridge, onWaiting: (waiting) => waits.push(waiting), flushSaves: async () => { order.push("flush"); return flushSaves(); } }),
+      ]);
+      return {
+        editor, opens, order, sent, waits,
+        listening: () => readyListeners.size,
+        ready: () => { for (const listener of [...readyListeners]) listener(); },
+        done: () => editor.destroy(),
+      };
+    };
+
+    for (const code of ["offline", "not_ready", "not_live"]) {
+      it(`an open that failed with ${code} opens again when main is ready, and the page goes live`, async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        const page = retryingPage("Alpha", [{ error: code }, { sessionId: "s2", role: "seed" }]);
+        try {
+          await settle();
+          expect(page.opens).toHaveLength(1);
+          expect(page.listening()).toBe(1);
+          page.ready();
+          await settle();
+          expect(page.opens).toHaveLength(2);
+          // It opened the room with the page's text (seed), and is live now.
+          expect(page.sent.length).toBeGreaterThan(0);
+          expect(page.listening()).toBe(0);
+          expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_reopen");
+          expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_reopen_ok");
+        } finally {
+          page.done();
+          warn.mockRestore();
+        }
+      });
+    }
+
+    it("a refusal that a connection won't change (another tab has it, the role) never reopens", async () => {
+      const page = retryingPage("Alpha", [{ error: "live_elsewhere" }, { sessionId: "s2", role: "seed" }]);
+      try {
+        await settle();
+        expect(page.listening()).toBe(0);
+        page.ready();
+        await settle();
+        expect(page.opens).toHaveLength(1);
+      } finally {
+        page.done();
+      }
+    });
+
+    it("what was typed meanwhile is saved first: the autosave is flushed before the open", async () => {
+      const page = retryingPage("Alpha", [{ error: "offline" }, { sessionId: "s2", role: "bind" }]);
+      try {
+        await settle();
+        typeAtEnd(page.editor, " typed while offline");
+        page.ready();
+        await settle();
+        expect(page.order).toEqual(["open", "flush", "open"]);
+      } finally {
+        page.done();
+      }
+    });
+
+    it("a save that fails keeps the page as it is (no reopen), and the next ready tries again", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      let saves = 0;
+      const page = retryingPage("Alpha", [{ error: "offline" }, { sessionId: "s2", role: "seed" }], async () => (saves += 1) > 1);
+      try {
+        await settle();
+        page.ready();
+        await settle();
+        expect(page.opens).toHaveLength(1);
+        expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_reopen_unsaved");
+        expect(page.listening()).toBe(1);
+        page.ready();
+        await settle();
+        expect(page.opens).toHaveLength(2);
+      } finally {
+        page.done();
+        warn.mockRestore();
+      }
+    });
+
+    it("a page closed while its open was still out never waits for ready", async () => {
+      let answer!: (value: { error: string }) => void;
+      const readyListeners = new Set<() => void>();
+      const bridge: LiveBridge = {
+        open: () => new Promise((resolve) => { answer = resolve; }),
+        update: () => undefined,
+        awareness: () => undefined,
+        close: () => undefined,
+        subscribe: () => () => undefined,
+        onReady: (listener) => { readyListeners.add(listener); return () => readyListeners.delete(listener); },
+      };
+      const editor = makeEditor("Alpha", [createLiveExtension({ pageId: "r", path: "r.md", kind: "page", bridge, flushSaves: async () => true })]);
+      await settle();
+      editor.destroy();
+      answer({ error: "offline" });
+      await settle();
+      expect(readyListeners.size).toBe(0);
+    });
+
+    it("a page closed while its saves land before the reopen doesn't open", async () => {
+      let saved!: (value: boolean) => void;
+      const page = retryingPage("Alpha", [{ error: "offline" }, { sessionId: "s2", role: "seed" }], () => new Promise((resolve) => { saved = resolve; }));
+      await settle();
+      page.ready();
+      await settle();
+      page.done();
+      const waitsBefore = page.waits.length;
+      saved(true);
+      await settle();
+      expect(page.opens).toHaveLength(1);
+      // Nor does it wait for a room again.
+      expect(page.waits.slice(waitsBefore)).toEqual([]);
+    });
+
+    it("a page that gave up waiting (15 s) before its open failed doesn't reopen", async () => {
+      vi.useFakeTimers();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      let answer!: (value: { error: string }) => void;
+      const readyListeners = new Set<() => void>();
+      const bridge: LiveBridge = {
+        open: () => new Promise((resolve) => { answer = resolve; }),
+        update: () => undefined,
+        awareness: () => undefined,
+        close: () => undefined,
+        subscribe: () => () => undefined,
+        onReady: (listener) => { readyListeners.add(listener); return () => readyListeners.delete(listener); },
+      };
+      const editor = makeEditor("Alpha", [createLiveExtension({ pageId: "r", path: "r.md", kind: "page", bridge, flushSaves: async () => true })]);
+      try {
+        await vi.advanceTimersByTimeAsync(LIVE_OPEN_WAIT_MS);
+        answer({ error: "offline" });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(readyListeners.size).toBe(0);
+      } finally {
+        editor.destroy();
+        warn.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("#icrzufn7: the next edit reopens a page whose open failed, without waiting for ready", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const page = retryingPage("Alpha", [{ error: "offline" }, { sessionId: "s2", role: "seed" }]);
+      try {
+        await settle();
+        expect(page.opens).toHaveLength(1);
+        typeAtEnd(page.editor, " typed");
+        await settle();
+        await settle();
+        expect(page.opens).toHaveLength(2);
+        expect(page.order).toEqual(["open", "flush", "open"]);
+        expect(readMarkdown(page.editor)).toBe("Alpha typed");
+        const logs = warn.mock.calls.map((call) => String(call[0]));
+        expect(logs).toContain("[live] live_reopen");
+        expect(logs).toContain("[live] live_reopen_ok");
+      } finally {
+        page.done();
+        warn.mockRestore();
+      }
+    });
+
+    it("#icrzufn7: the next focus reopens a page whose open failed", async () => {
+      const page = retryingPage("Alpha", [{ error: "not_ready" }, { sessionId: "s2", role: "seed" }]);
+      try {
+        await settle();
+        expect(page.opens).toHaveLength(1);
+        window.dispatchEvent(new window.Event("focus"));
+        await settle();
+        expect(page.opens).toHaveLength(2);
+        expect(page.order).toEqual(["open", "flush", "open"]);
+      } finally {
+        page.done();
+      }
+    });
+
+    it("#icrzufn7: a failed retry logs its outcome and waits for another trigger", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const page = retryingPage("Alpha", [{ error: "offline" }, { error: "offline" }, { sessionId: "s3", role: "seed" }]);
+      try {
+        await settle();
+        page.ready();
+        await settle();
+        expect(page.opens).toHaveLength(2);
+        const logs = warn.mock.calls.map((call) => String(call[0]));
+        expect(logs).toContain("[live] live_reopen_failed:offline");
+        expect(page.listening()).toBe(1);
+        page.ready();
+        await settle();
+        expect(page.opens).toHaveLength(3);
+      } finally {
+        page.done();
+        warn.mockRestore();
+      }
+    });
+
+    it("#icrzufn7: after its room ended, the page rejoins on the next edit", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      let listener: ((event: LiveEvent) => void) | null = null;
+      const opens: number[] = [];
+      const sent: Uint8Array[] = [];
+      const closed: string[] = [];
+      const bridge: LiveBridge = {
+        open: async () => ({ sessionId: `s${opens.push(opens.length)}`, role: "seed" }),
+        update: (_path, update) => { sent.push(unb64(update)); },
+        awareness: () => undefined,
+        close: (path) => { closed.push(path); },
+        subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+        onReady: () => () => undefined,
+      };
+      const editor = makeEditor("Alpha", [
+        createLiveExtension({ pageId: "r", path: "r.md", kind: "page", bridge, flushSaves: async () => true }),
+      ]);
+      try {
+        await settle();
+        expect(opens).toHaveLength(1);
+        listener!({ event: "ended" });
+        await settle();
+        expect(listener).toBeNull();
+        expect(closed).toEqual(["r.md"]);
+        expect(editor.getText().trim()).toBe("Alpha");
+        typeAtEnd(editor, " typed");
+        await settle();
+        await settle();
+        expect(opens).toHaveLength(2);
+        expect(sent.length).toBeGreaterThan(0);
+        expect(readMarkdown(editor)).toBe("Alpha typed");
+        const logs = warn.mock.calls.map((call) => String(call[0]));
+        expect(logs).toContain("[live] live_reopen");
+        expect(logs).toContain("[live] live_reopen_ok");
+      } finally {
+        editor.destroy();
+        warn.mockRestore();
+      }
+    });
+
+    it("ready twice opens once; a page closed before it doesn't open at all", async () => {
+      const page = retryingPage("Alpha", [{ error: "offline" }, { sessionId: "s2", role: "seed" }]);
+      try {
+        await settle();
+        page.ready();
+        page.ready();
+        await settle();
+        expect(page.opens).toHaveLength(2);
+      } finally {
+        page.done();
+      }
+      const closed = retryingPage("Alpha", [{ error: "offline" }, { sessionId: "s2", role: "seed" }]);
+      await settle();
+      closed.done();
+      expect(closed.listening()).toBe(0);
+      closed.ready();
+      await settle();
+      expect(closed.opens).toHaveLength(1);
+    });
+  });
+
   it("with no connection the page is a normal one at once, and says so", async () => {
     const page = waitingPage("Alpha", async () => ({ error: "offline" }));
     try {
