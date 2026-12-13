@@ -150,6 +150,12 @@ export interface LiveSessionsDeps {
    * into the Y doc is L-E3; this is the safe first-slice rule.)
    */
   onBeforeBind?: (serverState: Uint8Array) => Promise<string | null | void>;
+  /**
+   * #5tuxvscu: keep a room state's text as a conflict copy (its path back), for what this device
+   * typed in an earlier room that the room never stored. Without it, or when it fails, those entries
+   * stay in the outbox: they are never dropped unkept.
+   */
+  keepState?: (state: Uint8Array) => Promise<string | null | void>;
   /** The vault-relative path of the conflict copy holding this device's bytes (L-U2 `diverged`). */
   onDiverged?: (copyPath: string) => void;
   log?: (code: string) => void;
@@ -515,6 +521,41 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     if (mapping !== "mapped" && !info.rejoin) await keepCopy(info.serverState);
   };
 
+  /**
+   * #5tuxvscu: what this device typed in earlier rooms, which they never stored: each room's state
+   * (its `.ydoc` when it is that room's, then the entries) goes to `keepState` as a copy. Returns the
+   * rooms kept: only their entries go; any other room's stay in the outbox for the next join.
+   */
+  const keepEarlier = async (entries: Array<{ sessionId: string; update: Uint8Array }>, staleRoom: string | null): Promise<Set<string>> => {
+    const rooms = new Map<string, Uint8Array[]>();
+    // A stale `.ydoc` is that room's state even with no entry left: it is kept with them, once.
+    if (staleRoom) rooms.set(staleRoom, []);
+    for (const entry of entries) rooms.set(entry.sessionId, [...(rooms.get(entry.sessionId) ?? []), entry.update]);
+    const kept = new Set<string>();
+    for (const [room, updates] of rooms) {
+      const doc = new Y.Doc();
+      try {
+        if (resumeState && resumeSessionId === room) Y.applyUpdate(doc, resumeState, "earlier");
+        // An unreadable update throws: the room's entries stay in the outbox (held, with a code).
+        for (const update of updates) Y.applyUpdate(doc, update, "earlier");
+        if (!deps.keepState) {
+          deps.log?.(`live_earlier_held:${updates.length}:no_keeper`);
+          continue;
+        }
+        const copyPath = await deps.keepState(Y.encodeStateAsUpdate(doc));
+        if (typeof copyPath === "string") deps.onDiverged?.(copyPath);
+        deps.log?.(`live_earlier_kept:${updates.length}`);
+        kept.add(room);
+      } catch (error) {
+        const code = (error as { code?: unknown } | null)?.code;
+        deps.log?.(`live_earlier_held:${updates.length}:${typeof code === "string" ? code : "internal"}`);
+      } finally {
+        doc.destroy();
+      }
+    }
+    return kept;
+  };
+
   /** Apply the server's snapshot + updates, then prune and resend the outbox. */
   const applyServerState = async (header: JoinedHeader): Promise<void> => {
     // After every save asked for before it: a key sent into a dead socket is in the file by then.
@@ -570,8 +611,9 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     // #n44wbb6y: what the join found, so a page that then waits says which wait it was (a code only).
     deps.log?.(`live_join_state:${staleResume ? "stale" : header.seed ? "seed" : empty && !rejoin ? "empty" : rejoin ? "rejoin" : "compared"}`);
     if (staleResume) {
-      // A stale resume's unsent bytes are what must be preserved; a fresh joiner's file is.
-      if (resumeState && resumeState.length > 0) await keepCopy(resumeState);
+      // A stale resume's unsent bytes are what must be preserved; a fresh joiner's file is. With a
+      // host that keeps a state's own text (#5tuxvscu), they go with that room's entries below.
+      if (resumeState && resumeState.length > 0 && !deps.keepState) await keepCopy(resumeState);
     } else if (header.seed) {
       // The room starts from this device's text: nothing replaces it.
     } else if (empty && !rejoin) {
@@ -625,9 +667,13 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     );
     if (maxOwn + 1 > counter) counter = maxOwn + 1;
 
-    // #ew4nn2je: another session's entries are never resent. Their text is in the file, which the
-    // join's `prepare` synced first (stored), so they go too: the outbox doesn't grow for good.
-    const otherSessions = loaded.entries.filter((entry) => entry.sessionId !== header.sessionId).map((entry) => entry.id);
+    // #ew4nn2je: another session's entries are never resent: that room is gone. #5tuxvscu: their text
+    // may be in no file (typed while the room was unreachable, then the app quit or the vault switched
+    // before the autosave), so each earlier room's state is kept as a copy first. They go only once kept.
+    const earlier = loaded.entries.filter((entry) => entry.sessionId !== header.sessionId);
+    const staleRoom = staleResume && deps.keepState && resumeState && resumeState.length > 0 ? resumeSessionId : null;
+    const keptRooms = earlier.length > 0 || staleRoom ? await keepEarlier(earlier, staleRoom) : new Set<string>();
+    const otherSessions = earlier.filter((entry) => keptRooms.has(entry.sessionId)).map((entry) => entry.id);
     const drop = [...new Set([...byCounter, ...byState, ...otherSessions])];
     if (drop.length > 0) await inTurn(() => outbox.remove(drop));
     outboxEntries = loaded.entries.length + loaded.undecryptable - drop.length;

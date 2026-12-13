@@ -101,6 +101,8 @@ export interface LiveBridgeDeps {
   onReleased?: () => Promise<unknown> | void;
   /** A fresh joiner's local file differs: History `before-sync` + a conflict copy, then bind. */
   onBeforeBind?: (info: { path: string; fileId: string; serverState: Uint8Array }) => Promise<string | null | void>;
+  /** #5tuxvscu: keep a room state's own text as a conflict copy (the page's earlier, unstored typing). */
+  keepState?: (info: { path: string; fileId: string; state: Uint8Array }) => Promise<string | null | void>;
 }
 
 export interface LiveBridge {
@@ -323,6 +325,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         },
         ...(deps.commit ? { commit: deps.commit } : {}),
         ...(deps.onBeforeBind ? { onBeforeBind: (serverState: Uint8Array) => deps.onBeforeBind!({ path, fileId, serverState }) } : {}),
+        ...(deps.keepState ? { keepState: (state: Uint8Array) => deps.keepState!({ path, fileId, state }) } : {}),
         onDiverged: (copyPath) => deps.emit({ kind: "live", path, sessionId: sid, event: "diverged", copyPath }),
       });
       opening.set(path, session);

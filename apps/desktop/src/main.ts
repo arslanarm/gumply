@@ -1154,13 +1154,13 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
     );
   };
   // Without the editor's mapper a join is "gone" (nothing compared), anything else unmapped.
-  const askEditor = async (request: LiveMapRequest): Promise<{ mapped?: boolean; gone?: boolean } | undefined> => {
+  const askEditor = async (request: LiveMapRequest): Promise<{ mapped?: boolean; gone?: boolean; text?: string } | undefined> => {
     const win = mainWindow;
     if (!win) return undefined;
     const missing = request.mode === "join" ? "{mapped:false,gone:true}" : "{mapped:false}";
     return win.webContents.executeJavaScript(
       `window.__gumplyLiveMap ? window.__gumplyLiveMap(${JSON.stringify(request)}) : Promise.resolve(${missing})`,
-    ) as Promise<{ mapped?: boolean; gone?: boolean } | undefined>;
+    ) as Promise<{ mapped?: boolean; gone?: boolean; text?: string } | undefined>;
   };
   const live = startVaultLive({
     socket,

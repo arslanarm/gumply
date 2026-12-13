@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { snapshotDifferingJoiner, type BindSnapshotDeps } from "@gumply/sync-engine/live/live-bind-snapshot";
+import { keepEarlierText, snapshotDifferingJoiner, type BindSnapshotDeps, type KeepEarlierDeps } from "@gumply/sync-engine/live/live-bind-snapshot";
 
 const BYTES = new TextEncoder().encode("local bytes");
 
@@ -116,5 +116,61 @@ describe("L-E3b: two outside copies in the same second do not collide", () => {
     expect(paths).toHaveLength(2);
     expect(paths[0]).not.toBe(paths[1]);
     expect(taken[0]).toMatch(/\.md$/);
+  });
+});
+describe("#5tuxvscu: an earlier room's text is kept as a copy beside the page", () => {
+  const STATE = new Uint8Array([1, 2, 3]);
+  const keep = (overrides: Partial<KeepEarlierDeps> = {}) => {
+    const copies: Array<{ path: string; text: string }> = [];
+    const logs: string[] = [];
+    const deps: KeepEarlierDeps = {
+      path: "Folder/Note.md",
+      fileId: "f1",
+      deviceName: "Laptop",
+      now: () => new Date("2026-12-13T09:00:00Z"),
+      textOf: async (state) => (state === STATE ? "typed in the earlier room\n" : null),
+      readFile: async () => new TextEncoder().encode("---\ntags: [a]\n---\nthe file's text\n"),
+      listTaken: async () => [],
+      writeCopy: async (path, bytes) => { copies.push({ path, text: new TextDecoder().decode(bytes) }); },
+      log: (code) => logs.push(code),
+      ...overrides,
+    };
+    return { deps, copies, logs };
+  };
+
+  it("writes the room's text (with the file's properties), not the file's text, and names the copy", async () => {
+    const { deps, copies, logs } = keep();
+    const copyPath = await keepEarlierText(deps, STATE);
+    expect(copyPath).toBe("Folder/Note (Gumply sync conflict 2026-12-13 090000 Laptop).md");
+    expect(copies).toEqual([{ path: copyPath, text: "---\ntags: [a]\n---\ntyped in the earlier room\n" }]);
+    expect(logs).toEqual(["live_earlier_copied:f1"]);
+  });
+
+  it("a file without properties (or gone) gives the text alone; a rule in the text isn't taken for properties", async () => {
+    const plain = keep({ readFile: async () => new TextEncoder().encode("intro\n---\nafter a rule\n---\n") });
+    await keepEarlierText(plain.deps, STATE);
+    expect(plain.copies[0]!.text).toBe("typed in the earlier room\n");
+    const gone = keep({ readFile: async () => null });
+    await keepEarlierText(gone.deps, STATE);
+    expect(gone.copies[0]!.text).toBe("typed in the earlier room\n");
+  });
+
+  it("a name already taken in the folder gets another", async () => {
+    const { deps, copies } = keep({ listTaken: async (folder) => (folder === "Folder" ? ["Note (Gumply sync conflict 2026-12-13 090000 Laptop).md"] : []) });
+    await keepEarlierText(deps, STATE);
+    expect(copies[0]!.path).not.toBe("Folder/Note (Gumply sync conflict 2026-12-13 090000 Laptop).md");
+  });
+
+  it("no editor to say the text: it throws a code (the caller keeps the entries) and writes nothing", async () => {
+    const { deps, copies } = keep({ textOf: async () => null });
+    await expect(keepEarlierText(deps, STATE)).rejects.toMatchObject({ code: "no_editor" });
+    expect(copies).toEqual([]);
+  });
+
+  it("a state with no text keeps nothing, and says so", async () => {
+    const { deps, copies, logs } = keep({ textOf: async () => "  \n" });
+    expect(await keepEarlierText(deps, STATE)).toBeNull();
+    expect(copies).toEqual([]);
+    expect(logs).toEqual(["live_earlier_empty:f1"]);
   });
 });

@@ -1003,6 +1003,34 @@ describe("L-E3b renderer mapping seam", () => {
     }
   });
 
+  it("#5tuxvscu: says an earlier room's state as this page's text, for main to keep as a copy (the page itself unchanged)", async () => {
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: () => () => undefined,
+    };
+    const editor = makeEditor("The file's text.", [
+      createLiveExtension({ pageId: "kept", path: "kept.md", kind: "page", bridge }),
+    ]);
+    const earlierEditor = makeEditor("Typed in the **earlier** room.\n\n- an item");
+    const earlier = prosemirrorToYDoc(earlierEditor.state.doc, "prosemirror");
+    earlierEditor.destroy();
+    try {
+      await settle();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean; text?: string }> }).__gumplyLiveMap;
+      await expect(map!({ mode: "kept", pageId: "kept.md", state: b64(Y.encodeStateAsUpdate(earlier)) }))
+        .resolves.toEqual({ mapped: true, text: "Typed in the **earlier** room.\n\n- an item" });
+      expect(readMarkdown(editor)).toBe("The file's text.");
+      // Another page's request is not this editor's to answer.
+      await expect(map!({ mode: "kept", pageId: "other.md", state: b64(Y.encodeStateAsUpdate(earlier)) })).resolves.toEqual({ mapped: false, gone: true });
+    } finally {
+      editor.destroy();
+      earlier.destroy();
+    }
+  });
+
   it("maps a two-line local edit against a peer-changed server state (Must 1)", async () => {
     let listener: ((event: LiveEvent) => void) | null = null;
     const updates: string[] = [];
