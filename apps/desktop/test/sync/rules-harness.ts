@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { startTestSyncServer, type TestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
 import { VaultStore } from "../../../server/src/vault-store.js";
 import { createHttpRemote, type Remote } from "../../src/sync/engine/remote.js";
-import { VaultSync } from "../../src/sync/engine/loop.js";
+import { VaultSync, type LoopParams } from "../../src/sync/engine/loop.js";
 import type { CommitPlaintext } from "../../src/sync/engine/types.js";
 
 export const accountId = "00000000-0000-4000-8000-000000000001";
@@ -22,7 +22,7 @@ export interface RuleHarness {
   head(): number;
   pruneCommitsBeforeSnapshot(): void;
   remote(): Remote;
-  device(name: string, files?: Record<string, string>, options?: { now?: () => Date; wrapRemote?: (base: Remote) => Remote; excludePaths?: () => ReadonlySet<string> }): Promise<Device>;
+  device(name: string, files?: Record<string, string>, options?: { now?: () => Date; wrapRemote?: (base: Remote) => Remote; excludePaths?: () => ReadonlySet<string>; liveRooms?: LoopParams["liveRooms"]; log?: (event: string) => void }): Promise<Device>;
   close(): Promise<void>;
 }
 
@@ -88,6 +88,8 @@ export async function createRuleHarness(): Promise<RuleHarness> {
         } satisfies CommitPlaintext["author"],
         now: options.now ?? (() => new Date()),
         ...(options.excludePaths ? { excludePaths: options.excludePaths } : {}),
+        ...(options.liveRooms ? { liveRooms: options.liveRooms } : {}),
+        ...(options.log ? { log: options.log } : {}),
       };
       return { name, root, binding, store, sync: new VaultSync(params) };
     },

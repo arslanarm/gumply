@@ -13,7 +13,7 @@ import { isHeldBack } from "@gumply/sync-engine/loop";
 import type { VaultKey } from "@gumply/sync-crypto";
 import type { DeviceSocket } from "@gumply/sync-engine/live/device-socket";
 import type { LiveBridge, LiveBridgeEvent } from "@gumply/sync-engine/live/live-bridge";
-import { startVaultLive, type LiveMapRequest, type LiveVaultStore } from "@gumply/sync-engine/live/vault-live";
+import { startVaultLive, type LiveMapRequest, type LiveVaultStore, type VaultLive } from "@gumply/sync-engine/live/vault-live";
 
 /** The build's kill switch, as `GUMPLY_LIVE_EDITING=0` on the desktop. */
 declare const __GUMPLY_LIVE_EDITING__: boolean | undefined;
@@ -66,6 +66,8 @@ export class BrowserLive {
   private readonly asks = new Map<number, (answer: unknown) => void>();
   private nextAsk = 1;
   private closed = false;
+  /** #2cfkvgw7: the rooms pages were left in here, as their editors reported them, for the round. */
+  readonly liveRooms: VaultLive["liveRooms"];
 
   constructor(private readonly deps: BrowserLiveDeps) {
     const live = startVaultLive({
@@ -100,6 +102,7 @@ export class BrowserLive {
       log: (code) => deps.log?.(code),
     });
     this.bridge = live.bridge;
+    this.liveRooms = live.liveRooms;
   }
 
   /**
@@ -137,9 +140,11 @@ export class BrowserLive {
       case "sync.live.awareness":
         this.bridge.awareness(path, String((args as { bytes?: unknown }).bytes ?? ""));
         return { ok: true };
-      case "sync.live.close":
-        this.bridge.close(path);
+      case "sync.live.close": {
+        // #2cfkvgw7: the editor's report of its room doc; the engine reads only a well-formed one.
+        this.bridge.close(path, (args as { left?: unknown }).left);
         return { ok: true };
+      }
       case "sync.live.end":
         await this.bridge.end(path);
         return { ok: true };

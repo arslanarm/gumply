@@ -18,7 +18,7 @@ import {
 } from "@gumply/sync-crypto";
 import type { EngineVaultStore } from "@gumply/sync-engine/vault-port";
 import type { Remote } from "@gumply/sync-engine/remote";
-import { loadState, saveState, type RoundOutcome } from "@gumply/sync-engine/loop";
+import { loadState, saveState, type LoopParams, type RoundOutcome } from "@gumply/sync-engine/loop";
 import { loadBindings, saveBindings, type Binding } from "@gumply/sync-engine/onboarding";
 import { BrowserSyncService, SYNC_DIR, type BrowserSyncConfig, type BrowserSyncDeps, type SyncAuth } from "../src/engine/sync/service.js";
 import type { BrowserKeyMaterial } from "../src/lib/browser-keys.js";
@@ -816,6 +816,7 @@ describe("live editing in the browser sync service (#rhvuk939)", () => {
   it("has a round leave alone a page live in another tab", async () => {
     const parts = await fixture();
     let excluded: string[] = [];
+    let liveRooms: LoopParams["liveRooms"];
     const sync = service(parts, {
       trigger: undefined,
       liveStore,
@@ -827,6 +828,7 @@ describe("live editing in the browser sync service (#rhvuk939)", () => {
       },
       runRound: async (params) => {
         excluded = [...(params.excludePaths?.() ?? [])];
+        liveRooms = params.liveRooms;
         return OUTCOME;
       },
     });
@@ -835,6 +837,17 @@ describe("live editing in the browser sync service (#rhvuk939)", () => {
     await (sync as unknown as Internals).activateBinding();
     await (sync as unknown as Internals).runRound();
     expect(excluded).toEqual(["Notes/Plan.md"]);
+    // #2cfkvgw7: the round asks this tab's live wiring for the rooms pages were left in here.
+    expect(liveRooms!.get("Page.md")).toBeUndefined();
+    const left = { room: "r", sv: new Uint8Array([0]), hash: "a".repeat(64) };
+    const asked: string[] = [];
+    (sync as unknown as { live: { liveRooms: unknown } }).live.liveRooms = {
+      get: (path: string) => { asked.push(`get:${path}`); return left; },
+      take: (path: string) => { asked.push(`take:${path}`); return left; },
+    };
+    expect(liveRooms!.get("Page.md")).toBe(left);
+    expect(liveRooms!.take("Page.md")).toBe(left);
+    expect(asked).toEqual(["get:Page.md", "take:Page.md"]);
   });
 
   it("waits for another tab's round before the round a join needs, instead of skipping it", async () => {

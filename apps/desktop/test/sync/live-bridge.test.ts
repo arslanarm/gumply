@@ -954,3 +954,29 @@ describe("#4qkzg8zp: a page opened with no connection, or one the room never ans
     await expect(open).resolves.toMatchObject({ sessionId: "s1", role: "seed" });
   });
 });
+
+describe("#2cfkvgw7: what a closing page's editor reports of its room doc", () => {
+  it("reaches main with the room's id before the page is released, so the round that follows has it", async () => {
+    const socket = new FakeSocket();
+    const order: string[] = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "A" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: () => undefined,
+      onLeftRoom: (path, room) => order.push(`left:${path}:${room ? `${room.room}:${room.sv.length}:${room.hash.slice(0, 4)}` : "none"}`),
+      onPageClose: (path) => order.push(`release:${path}`),
+      onReleased: () => { order.push("round"); },
+    });
+    const { sessionId } = await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+    bridge.close("Note.md", { v: 1, sv: "AA==", hash: "a".repeat(64) });
+    await until(() => expect(order).toEqual([`left:Note.md:${sessionId}:1:aaaa`, "release:Note.md", "round"]));
+    // A report that isn't well formed, or none, leaves no room for the page.
+    order.length = 0;
+    await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+    bridge.close("Note.md", { v: 1, sv: "AA==", hash: "x" });
+    await until(() => expect(order).toEqual(["left:Note.md:none", "release:Note.md", "round"]));
+  });
+});

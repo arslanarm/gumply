@@ -11,6 +11,7 @@ import { startLiveSession, type LiveJoinCompare, type LiveKey, type LivePage, ty
 import type { DeviceSocket } from "./device-socket.js";
 import type { LiveOutbox } from "./live-outbox.js";
 import { base64ToBytes, bytesToBase64 } from "../encoding.js";
+import { parseLeftReport, type LeftRoom } from "./live-stamp.js";
 
 /** Every event carries `path` too: the renderer subscribes by path **before** it calls `open`. */
 export type LiveBridgeEvent = {
@@ -62,6 +63,12 @@ export interface LiveBridgeDeps {
    * file holds. Coming back, only a file that differs from that has changes of its own.
    */
   onLeft?: (info: { path: string; fileId: string; sessionId: string }) => Promise<void> | void;
+  /**
+   * #2cfkvgw7: the page's editor, closing it, reported its room doc's state vector and the hash of
+   * the text it wrote from it (`live/live-stamp.ts`), here with the room's id; null when it reported
+   * none that can be used. Given before the page is released, so the round that follows has it.
+   */
+  onLeftRoom?: (path: string, room: LeftRoom | null) => void;
   /** §3.2.3: end a session after this long with no local edit (default 30 s). */
   endIdleMs?: number;
   /**
@@ -103,8 +110,8 @@ export interface LiveBridge {
   update(path: string, update: string): void;
   /** A local awareness/cursor update. */
   awareness(path: string, awareness: string): void;
-  /** Leave the room (page closed). */
-  close(path: string): void;
+  /** Leave the room (page closed); `left`: the editor's `{ v, sv, hash }` report of its room doc. */
+  close(path: string, left?: unknown): void;
   /** L-E3b seam: report an outside edit to the session's mapper (byte event). */
   outsideWrite(path: string, bytes: Uint8Array): Promise<void>;
   /** The last editor settles: flush, one engine round, then `live.end`. */
@@ -350,8 +357,11 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
       // L-E3b seam: main's watcher calls this when the file changes outside a live session.
       await sessions.get(path)?.session.outsideWrite(bytes);
     },
-    close(path) {
+    close(path, left) {
       const entry = sessions.get(path);
+      const report = parseLeftReport(left);
+      const room = entry?.session.sessionId();
+      deps.onLeftRoom?.(path, report && room ? { room, ...report } : null);
       if (!entry) {
         // The page was closed, or gave up waiting, before the room answered.
         opening.get(path)?.stop();
