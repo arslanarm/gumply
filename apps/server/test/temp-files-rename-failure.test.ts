@@ -2,7 +2,7 @@ import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prune, saveVersion } from "../src/history";
-import { writeAtomic } from "../src/temp-files";
+import { setRenameRetryWait, writeAtomic } from "../src/temp-files";
 import { cleanupVaults, createTestServer, getJson, jsonRequest } from "./helpers";
 
 /**
@@ -24,9 +24,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 beforeEach(() => {
   failing.code = null;
+  // #q528r8s4: EACCES is also Windows' "held for a moment", which writeAtomic tries again; no real waits here.
+  setRenameRetryWait(async () => undefined);
 });
 afterEach(async () => {
   failing.code = null;
+  setRenameRetryWait(null);
   await cleanupVaults();
 });
 

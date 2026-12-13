@@ -9,7 +9,8 @@
  * 30 days are pruned on save. Nothing here writes into the vault.
  */
 import { createHash } from "node:crypto";
-import { mkdir, open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, stat } from "node:fs/promises";
+import { writeAtomic } from "./temp-files.js";
 import { join } from "node:path";
 import { imageDimensions } from "@gumply/core";
 import { serverStateDir } from "./instance-id.js";
@@ -168,14 +169,12 @@ export class GalleryFiles {
 
   private async save(): Promise<void> {
     const data: CacheFile = { version: CACHE_VERSION, vault: this.vault, entries: Object.fromEntries(this.entries) };
-    const temp = `${this.file}.${process.pid}.${Date.now()}.tmp`;
     try {
       await mkdir(join(this.stateDir, "gallery"), { recursive: true });
-      await writeFile(temp, JSON.stringify(data));
-      await rename(temp, this.file);
+      await writeAtomic(this.file, JSON.stringify(data));
       this.dirty = false;
     } catch {
-      await unlink(temp).catch(() => {});
+      // A cache: the next save tries again (writeAtomic left no temp behind).
     }
   }
 }

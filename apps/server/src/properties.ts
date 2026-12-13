@@ -3,7 +3,7 @@
  * read from a page's frontmatter, and the vault's property types, shared
  * with Obsidian through `.obsidian/types.json` when the vault has one.
  */
-import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   frontmatterKey,
@@ -17,7 +17,7 @@ import {
   propertyLinkSpans,
 } from "@gumply/core";
 import { isMap, isScalar, isSeq, parseDocument, type Node } from "yaml";
-import { tempPathBeside } from "./temp-files.js";
+import { writeAtomic } from "./temp-files.js";
 
 /** A frontmatter key and its value, before a type is attached. */
 export interface RawProperty {
@@ -243,14 +243,7 @@ export class PropertyTypesStore {
     const next = addMissingTypes(text, types);
     if (next === null) return [];
     if (file.startsWith(join(this.root, ".gumply"))) await mkdir(join(this.root, ".gumply"), { recursive: true });
-    const temporary = tempPathBeside(file);
-    try {
-      await writeFile(temporary, next, "utf8");
-      await rename(temporary, file);
-    } catch (error) {
-      await rm(temporary, { force: true }).catch(() => undefined);
-      throw error;
-    }
+    await writeAtomic(file, next);
     this.cache = null;
     const had = new Set(Object.keys(before).map((key) => key.toLowerCase()));
     return Object.keys(types).filter((key) => !had.has(key.toLowerCase()));
@@ -287,14 +280,7 @@ export class PropertyTypesStore {
     const next = JSON.stringify(data, null, indent) + (finalNewline ? "\n" : "");
     // `.gumply/` is ours to create; `.obsidian/` exists already (see `file()`).
     if (file.startsWith(join(this.root, ".gumply"))) await mkdir(join(this.root, ".gumply"), { recursive: true });
-    const temporary = tempPathBeside(file);
-    try {
-      await writeFile(temporary, next, "utf8");
-      await rename(temporary, file);
-    } catch (error) {
-      await rm(temporary, { force: true }).catch(() => undefined);
-      throw error;
-    }
+    await writeAtomic(file, next);
     this.cache = null;
   }
 }

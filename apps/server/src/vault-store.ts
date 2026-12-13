@@ -254,7 +254,7 @@ const SESSION_BYTES_CAP = 64 * 1024 * 1024;
 const HISTORY_SESSION_MS = 10 * 60_000;
 import { PropertyTypesStore, readRawProperties, rewritePropertyLinks, typedProperties, type RawProperty } from "./properties.js";
 import { readDailySettings, readTemplateSettings } from "./note-settings.js";
-import { sweepTempFiles, tempPathBeside, writeAtomic } from "./temp-files.js";
+import { sweepTempFiles, writeAtomic } from "./temp-files.js";
 import { appendDeleteLog, deleteSource } from "./delete-log.js";
 import { RenameJournal, RESUME_ANY_AFTER_MS, type PendingRename } from "./rename-journal.js";
 import { fixedInstanceId, type InstanceId } from "./instance-id.js";
@@ -4529,25 +4529,21 @@ export class VaultStore {
       repairBackup = await this.backupConflict(record);
       record.boardRepaired = false;
     }
-    const temporary = tempPathBeside(record.filePath);
-    let stats: import("node:fs").Stats;
+    let stats!: import("node:fs").Stats;
     const next = text ?? serializeCanvas(board);
-    try {
-      await mkdir(dirname(record.filePath), { recursive: true });
-      await writeFile(temporary, next, "utf8");
-      // Stat the temp before the rename: the path's stat after it could be
-      // another program's file (see statAfterRename, #a76d3php).
-      stats = await stat(temporary);
-      const previous = await readFile(record.filePath).catch(() => null);
-      if (previous !== null && !previous.equals(Buffer.from(next, "utf8"))) await this.versionBeforeWrite(record.filePath, previous);
-      if (previous === null) await this.freshHistory(record.filePath);
-      this.markOwnWrite(record.filePath);
-      await rename(temporary, record.filePath);
-      await this.rememberWrite(record.filePath, next);
-    } catch (error) {
-      await rm(temporary, { force: true }).catch(() => undefined);
-      throw error;
-    }
+    await mkdir(dirname(record.filePath), { recursive: true });
+    await writeAtomic(record.filePath, next, {
+      beforeRename: async (temporary) => {
+        // Stat the temp before the rename: the path's stat after it could be
+        // another program's file (see statAfterRename, #a76d3php).
+        stats = await stat(temporary);
+        const previous = await readFile(record.filePath).catch(() => null);
+        if (previous !== null && !previous.equals(Buffer.from(next, "utf8"))) await this.versionBeforeWrite(record.filePath, previous);
+        if (previous === null) await this.freshHistory(record.filePath);
+        this.markOwnWrite(record.filePath);
+      },
+    });
+    await this.rememberWrite(record.filePath, next);
     stats = await statAfterRename(record.filePath, stats, next);
     this.noteBytes(record.filePath, stats.mtimeMs, next, true);
     const meta = canvasMeta(board);
@@ -4934,15 +4930,7 @@ export class VaultStore {
     if (!record || record.updated !== version) return false;
     if (await this.changedOnDiskSince(record, await stat(record.filePath).catch(() => null))) return false;
     await assertWritable(record.filePath);
-    const temporary = tempPathBeside(record.filePath);
-    try {
-      await writeFile(temporary, bytes);
-      this.markOwnWrite(record.filePath);
-      await rename(temporary, record.filePath);
-    } catch (error) {
-      await rm(temporary, { force: true }).catch(() => undefined);
-      throw error;
-    }
+    await writeAtomic(record.filePath, bytes, { beforeRename: async () => this.markOwnWrite(record.filePath) });
     const fresh = await this.readRecord(record.filePath, record.id);
     fresh.parentId = record.parentId;
     this.pages.set(record.id, fresh);
@@ -5298,24 +5286,20 @@ export class VaultStore {
 
   private async writeBaseFile(record: PageRecord, text: string): Promise<void> {
     await assertWritable(record.filePath);
-    const temporary = tempPathBeside(record.filePath);
-    let stats: import("node:fs").Stats;
-    try {
-      await writeFile(temporary, text, "utf8");
-      // Stat the temp before the rename: the path's stat after it could be
-      // another program's file (see statAfterRename, #a76d3php).
-      stats = await stat(temporary);
-      // N1 (#kw8th869): D41's pre-write rule, as for pages and boards.
-      const previous = await readFile(record.filePath).catch(() => null);
-      if (previous !== null && !previous.equals(Buffer.from(text, "utf8"))) await this.versionBeforeWrite(record.filePath, previous);
-      if (previous === null) await this.freshHistory(record.filePath);
-      this.markOwnWrite(record.filePath);
-      await rename(temporary, record.filePath);
-      await this.rememberWrite(record.filePath, text);
-    } catch (error) {
-      await rm(temporary, { force: true }).catch(() => undefined);
-      throw error;
-    }
+    let stats!: import("node:fs").Stats;
+    await writeAtomic(record.filePath, text, {
+      beforeRename: async (temporary) => {
+        // Stat the temp before the rename: the path's stat after it could be
+        // another program's file (see statAfterRename, #a76d3php).
+        stats = await stat(temporary);
+        // N1 (#kw8th869): D41's pre-write rule, as for pages and boards.
+        const previous = await readFile(record.filePath).catch(() => null);
+        if (previous !== null && !previous.equals(Buffer.from(text, "utf8"))) await this.versionBeforeWrite(record.filePath, previous);
+        if (previous === null) await this.freshHistory(record.filePath);
+        this.markOwnWrite(record.filePath);
+      },
+    });
+    await this.rememberWrite(record.filePath, text);
     stats = await statAfterRename(record.filePath, stats, text);
     this.noteBytes(record.filePath, stats.mtimeMs, text, true);
     record.baseSource = text;
@@ -8481,15 +8465,11 @@ export class VaultStore {
       }
     }
 
-    const temporary = tempPathBeside(filePath);
-    try {
-      await writeFile(temporary, input.bytes);
-      this.markOwnWrite(filePath); this.markSyncWrite(filePath);
-      await rename(temporary, filePath);
-    } catch (error) {
-      await rm(temporary, { force: true }).catch(() => undefined);
-      throw error;
-    }
+    await writeAtomic(filePath, input.bytes, {
+      beforeRename: async () => {
+        this.markOwnWrite(filePath); this.markSyncWrite(filePath);
+      },
+    });
     // The new bytes are ours (not an outside edit), and the index/links/serve
     // path see them now rather than on the next watcher tick.
     const stats = await stat(filePath);
@@ -8818,15 +8798,7 @@ export class VaultStore {
         // and nothing is recorded first (no before-restore version).
         await assertWritable(record.filePath);
         await saveVersion(this.root, { id: record.id, ext, bytes: current, version: record.updated, source: "restore", reason: "before-restore" });
-        const temporary = tempPathBeside(record.filePath);
-        try {
-          await writeFile(temporary, bytes);
-          this.markOwnWrite(record.filePath);
-          await rename(temporary, record.filePath);
-        } catch (error) {
-          await rm(temporary, { force: true }).catch(() => undefined);
-          throw error;
-        }
+        await writeAtomic(record.filePath, bytes, { beforeRename: async () => this.markOwnWrite(record.filePath) });
         const fresh = await this.readRecord(record.filePath, record.id);
         // #eq2ug2vr: a re-read record has no parent (that comes from the tree); keep its place.
         fresh.parentId = record.parentId;
@@ -9778,32 +9750,29 @@ export class VaultStore {
       }
       text = serializeNoteLike(template, frontmatter, content, [...managed, ...asked], properties?.renames ?? []);
     }
-    const temporary = tempPathBeside(filePath);
-    try {
-      await writeFile(temporary, text, "utf8");
-      // Stat the temp before the rename: the path's stat after it could be
-      // another program's file (see statAfterRename, #a76d3php).
-      const written = await stat(temporary);
-      if (previous !== null && !previous.equals(Buffer.from(text, "utf8"))) await this.versionBeforeWrite(filePath, previous);
-      if (previous === null) await this.freshHistory(filePath);
-      this.markOwnWrite(filePath);
-      await rename(temporary, filePath);
-      await this.rememberWrite(filePath, text);
-      const { mtimeMs } = await statAfterRename(filePath, written, text);
-      this.noteBytes(filePath, mtimeMs, text, true);
-      return {
-        mtimeMs,
-        // True when the version is the `updated:` just written; otherwise the
-        // caller uses the file time (`mtimeVersion`), as for plain notes.
-        frontmatter: !plain && versionKey,
-        // A new block always has `title:`; an edited one only if it was written.
-        titleKey: !plain && titleWritten,
-        text,
-      };
-    } catch (error) {
-      await rm(temporary, { force: true }).catch(() => undefined);
-      throw error;
-    }
+    let written!: import("node:fs").Stats;
+    await writeAtomic(filePath, text, {
+      beforeRename: async (temporary) => {
+        // Stat the temp before the rename: the path's stat after it could be
+        // another program's file (see statAfterRename, #a76d3php).
+        written = await stat(temporary);
+        if (previous !== null && !previous.equals(Buffer.from(text, "utf8"))) await this.versionBeforeWrite(filePath, previous);
+        if (previous === null) await this.freshHistory(filePath);
+        this.markOwnWrite(filePath);
+      },
+    });
+    await this.rememberWrite(filePath, text);
+    const { mtimeMs } = await statAfterRename(filePath, written, text);
+    this.noteBytes(filePath, mtimeMs, text, true);
+    return {
+      mtimeMs,
+      // True when the version is the `updated:` just written; otherwise the
+      // caller uses the file time (`mtimeVersion`), as for plain notes.
+      frontmatter: !plain && versionKey,
+      // A new block always has `title:`; an edited one only if it was written.
+      titleKey: !plain && titleWritten,
+      text,
+    };
   }
 
   /**

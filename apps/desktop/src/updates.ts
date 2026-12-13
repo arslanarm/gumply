@@ -22,6 +22,7 @@ import * as nodeFs from "node:fs";
 import { basename, dirname, join, resolve, sep, win32 } from "node:path";
 import type { DesktopUpdatesState, UpdateInstallKind, UpdateMode, UpdateStatus } from "@gumply/core";
 import { errorCode } from "@gumply/sync-engine/log-place";
+import { syncFolderSync } from "./atomic-write-sync.js";
 import type { UpdateSettings } from "./settings.js";
 import { sha256FileSync, type VerifyOutcome } from "./update-signature.js";
 
@@ -82,7 +83,7 @@ export type ReplaceFs = Pick<
 /**
  * Put the verified download at `target` (the AppImage's own path): copy it
  * next to `target` (same filesystem), make it executable, flush it, then
- * rename it over `target`, which is atomic. A crash leaves either the old or
+ * rename it over `target`, which is atomic, and flush the folder. A crash leaves either the old or
  * the new image, never neither. A folder we can't write to → "read-only".
  */
 export function replaceAppImage(downloaded: string, target: string, fs: ReplaceFs = nodeFs): "installed" | "read-only" {
@@ -109,6 +110,9 @@ export function replaceAppImage(downloaded: string, target: string, fs: ReplaceF
     if (code === "EACCES" || code === "EPERM" || code === "EROFS") return "read-only";
     throw error;
   }
+  // #q528r8s4: the rename is made durable too, where the system can (a crash right after it must not
+  // bring back the old image's directory entry).
+  syncFolderSync(folder, fs);
   // #acbwryxf: the download was copied, not moved (the cache can be on another filesystem), so the
   // updater's pending/ kept a second full image (~121 MB) for good. Installed now: it's spent. Only
   // after the rename, so a failure above leaves it for the next quit; failing to remove it is harmless.

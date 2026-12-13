@@ -5,7 +5,9 @@
  */
 
 import { createBrowserApp } from "../../../server/src/browser-app.js";
+import { setAtomicWriter } from "../../../server/src/temp-files.js";
 import { VaultStore } from "../../../server/src/vault-store.js";
+import { browserAtomicWriter } from "./atomic-writer.js";
 import type { VaultStorageBackend } from "./storage/backend.js";
 import { cspFixtureFiles, fixtureFiles, largeFixtureFiles, mediaFixtureFiles, realisticFixtureFiles, type FixtureKind } from "./storage/fixtures.js";
 import { backendKind, fileCount, loadFromBackend, persistAll, seedFiles, useBackend } from "./storage/memfs.js";
@@ -37,6 +39,8 @@ export interface EngineHandle {
 
 export async function bootEngine(options: BootOptions): Promise<EngineHandle> {
   const started = performance.now();
+  // #q528r8s4: the server's whole-file replaces go through memfs's own steps here.
+  setAtomicWriter(browserAtomicWriter);
   useBackend(options.backend);
   await options.backend.init();
   const loaded = await loadFromBackend();
