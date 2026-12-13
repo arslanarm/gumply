@@ -1422,6 +1422,101 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
     }
   });
 
+  describe("#n44wbb6y: a page that stops being live says why (a code only)", () => {
+    const giveUpCodes = (warn: { mock: { calls: unknown[][] } }) =>
+      warn.mock.calls.map((call) => String(call[0])).filter((line) => line.startsWith("[live] live_wait_gave_up"));
+
+    it("joined, but the room's state never came: the 15 s give-up names that stage", async () => {
+      vi.useFakeTimers();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const page = waitingPage("Alpha");
+      try {
+        await vi.advanceTimersByTimeAsync(10);
+        page.emit({ event: "joined" });
+        await vi.advanceTimersByTimeAsync(LIVE_WAIT_MS);
+        expect(page.unavailable).toEqual([{ pageId: "p" }]);
+        expect(giveUpCodes(warn)).toEqual(["[live] live_wait_gave_up:open=done:joined=1"]);
+      } finally {
+        page.done();
+        warn.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("the open never answered: the 15 s give-up names that stage", async () => {
+      vi.useFakeTimers();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const page = waitingPage("Alpha", () => new Promise(() => undefined));
+      try {
+        await vi.advanceTimersByTimeAsync(LIVE_WAIT_MS);
+        expect(page.unavailable).toEqual([{ pageId: "p" }]);
+        expect(giveUpCodes(warn)).toEqual(["[live] live_wait_gave_up:open=pending:joined=0"]);
+      } finally {
+        page.done();
+        warn.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("on the desktop, the give-up's code goes to main's log too", async () => {
+      vi.useFakeTimers();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const commands: Array<[string, unknown]> = [];
+      const host = window as unknown as { gumplySync?: unknown };
+      host.gumplySync = {
+        command: async (name: string, args: unknown) => {
+          commands.push([name, args]);
+          return { ok: true, result: name === "sync.state" ? { vaultId: "v", role: "edit" } : { ok: true } };
+        },
+      };
+      const page = waitingPage("Alpha");
+      try {
+        await vi.advanceTimersByTimeAsync(10);
+        page.emit({ event: "joined" });
+        await vi.advanceTimersByTimeAsync(LIVE_WAIT_MS);
+        expect(commands.filter(([name]) => name === "sync.live.log")).toEqual([
+          ["sync.live.log", { code: "live_wait_gave_up:open=done:joined=1" }],
+        ]);
+      } finally {
+        page.done();
+        delete host.gumplySync;
+        warn.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("an open that fails logs its code", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const page = waitingPage("Alpha", async () => ({ error: "vault_not_found" }));
+      try {
+        await settle();
+        expect(warn.mock.calls.map((call) => String(call[0]))).toContain("[live] live_open_failed:vault_not_found");
+      } finally {
+        page.done();
+        warn.mockRestore();
+      }
+    });
+
+    it("once the room's state is in, nothing is logged as given up", async () => {
+      vi.useFakeTimers();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const page = waitingPage("Alpha");
+      const room = roomOf("Alpha");
+      try {
+        await vi.advanceTimersByTimeAsync(10);
+        page.emit({ event: "reset", update: b64(Y.encodeStateAsUpdate(room)) });
+        page.emit({ event: "joined" });
+        await vi.advanceTimersByTimeAsync(LIVE_WAIT_MS * 2);
+        expect(giveUpCodes(warn)).toEqual([]);
+      } finally {
+        page.done();
+        room.destroy();
+        warn.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it("with no connection the page is a normal one at once, and says so", async () => {
     const page = waitingPage("Alpha", async () => ({ error: "offline" }));
     try {

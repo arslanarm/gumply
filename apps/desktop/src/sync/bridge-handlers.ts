@@ -15,7 +15,7 @@ import type { InviteListItem, ShareController } from "./share.js";
 import type { SharedVaults } from "./shared-vaults.js";
 import type { LiveBridge } from "@gumply/sync-engine/live/live-bridge";
 
-export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void; shared?: Pick<SharedVaults, "accept" | "location" | "choose" | "pendingFor"> & Partial<Pick<SharedVaults, "notConnected" | "downloadOf" | "download" | "openLocal" | "localFolder">>; resumeShared?: () => Promise<void>; live?: () => LiveBridge | null; liveFileId?: (path: string) => Promise<string | null>; liveReadOnly?: () => Promise<boolean> | boolean; liveEnabled?: () => boolean; bindingAtPath?: (root: string) => Promise<{ vaultId: string; role?: string; folderReplaced?: true } | undefined>; emailOf?: (accountId: string) => Promise<string | undefined> }): Record<string, SyncCommandHandler> {
+export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void; shared?: Pick<SharedVaults, "accept" | "location" | "choose" | "pendingFor"> & Partial<Pick<SharedVaults, "notConnected" | "downloadOf" | "download" | "openLocal" | "localFolder">>; resumeShared?: () => Promise<void>; live?: () => LiveBridge | null; liveFileId?: (path: string) => Promise<string | null>; liveReadOnly?: () => Promise<boolean> | boolean; liveEnabled?: () => boolean; liveLog?: (code: string) => void; bindingAtPath?: (root: string) => Promise<{ vaultId: string; role?: string; folderReplaced?: true } | undefined>; emailOf?: (accountId: string) => Promise<string | undefined> }): Record<string, SyncCommandHandler> {
   const state = async () => {
     const next = await deps.setup.state();
     deps.publish(next);
@@ -100,6 +100,11 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
     "sync.live.close": (args) => {
       const { path, left } = args as { path: string; left?: LiveLeftReport };
       liveOrThrow().close(path, left);
+      return { ok: true };
+    },
+    // #n44wbb6y: the page's live codes (a give-up, a failed open) in main's log too. Validated as a code.
+    "sync.live.log": (args) => {
+      deps.liveLog?.((args as { code: string }).code);
       return { ok: true };
     },
     "sync.live.end": async (args) => {

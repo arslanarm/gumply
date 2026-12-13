@@ -369,6 +369,12 @@ describe("live editing in the browser Worker (#rhvuk939)", () => {
     await one.done();
   });
 
+  it("#n44wbb6y: takes the page's live code without an error (the page's console has it already)", async () => {
+    const one = tab();
+    await expect(one.live.command("sync.live.log", { code: "live_wait_gave_up:open=done:joined=1" })).resolves.toEqual({ ok: true });
+    await one.done();
+  });
+
   it("refuses commands once closed", async () => {
     const one = tab();
     await one.done();

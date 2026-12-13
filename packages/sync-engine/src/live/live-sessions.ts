@@ -510,6 +510,8 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
   /** Before the room's text replaces the file's: map the file's own changes into it, or keep a copy. */
   const compareFile = async (info: LiveJoinCompare): Promise<void> => {
     const mapping = await deps.mapBeforeReset?.(info);
+    // #n44wbb6y: the compare is done (a `compared` with no line after it is a compare that hung).
+    deps.log?.(`live_join_mapped:${mapping ?? "none"}`);
     if (mapping !== "mapped" && !info.rejoin) await keepCopy(info.serverState);
   };
 
@@ -565,6 +567,8 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     }
 
     const empty = !snapshotBody && updateBodies.length === 0 && unsent.length === 0;
+    // #n44wbb6y: what the join found, so a page that then waits says which wait it was (a code only).
+    deps.log?.(`live_join_state:${staleResume ? "stale" : header.seed ? "seed" : empty && !rejoin ? "empty" : rejoin ? "rejoin" : "compared"}`);
     if (staleResume) {
       // A stale resume's unsent bytes are what must be preserved; a fresh joiner's file is.
       if (resumeState && resumeState.length > 0) await keepCopy(resumeState);
@@ -688,6 +692,9 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       .catch((error) => {
         joining = false;
         startSettled = true;
+        // #n44wbb6y: the join stops here; never silently (a code only, §1.3).
+        const code = (error as { code?: unknown } | null)?.code;
+        deps.log?.(`live_start_failed:${typeof code === "string" ? code : "internal"}`);
         rejectStart?.(error as Error);
       });
   };

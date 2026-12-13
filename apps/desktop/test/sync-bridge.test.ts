@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { isTrustedSyncSender, LIVE_CLOSE_MAX_SV, syncCommandFailureLog, validateSyncCommand } from "../src/sync-bridge-core.js";
+import { isTrustedSyncSender, LIVE_CLOSE_MAX_SV, syncBadCommandLog, syncCommandFailureLog, validateSyncCommand } from "../src/sync-bridge-core.js";
 import { MAX_STATE_VECTOR_CHARS } from "@gumply/sync-engine/live/live-stamp";
 import { createC3Handlers } from "../src/sync/bridge-handlers.js";
 
@@ -457,6 +457,27 @@ describe("L-W1 live bridge commands", () => {
     handlers["sync.live.close"]!({ path: "N.md", left: { v: 1, sv: "AA==", hash: "a".repeat(64) } });
     await handlers["sync.live.end"]!({ path: "N.md" });
     expect(calls).toEqual(["open:N.md:f:false", "update:N.md:u", "awareness:N.md:a", "close:N.md", "close:N.md:aaaa", "end:N.md"]);
+  });
+
+  it("#n44wbb6y: a live code from the page reaches main's log; anything but a code is refused", async () => {
+    for (const code of ["live_wait_gave_up:open=done:joined=1", "live_open_failed:vault_not_found", "live_typed_unmerged", "live_open_failed:e2big_409"]) {
+      expect(validateSyncCommand("sync.live.log", { code })).toEqual({ command: "sync.live.log", args: { code } });
+    }
+    for (const code of ["", "live_open_failed:Some note text", "live_x:/home/me/notes/Secret.md", "sync_x", "live_x:a b", `live_${"x".repeat(120)}`, 1, ["live_x"]]) {
+      expect(() => validateSyncCommand("sync.live.log", { code })).toThrow();
+    }
+    expect(() => validateSyncCommand("sync.live.log", { code: "live_x", path: "N.md" })).toThrow();
+    // A code that isn't one is never logged as it is; that it was refused is (§1.2).
+    expect(syncBadCommandLog("sync.live.log")).toBe("live_log_refused");
+    expect(syncBadCommandLog("sync.live.open")).toBe("sync_bridge_bad_command");
+    const logged: string[] = [];
+    const handlers = createC3Handlers({
+      setup: { state: async () => ({}) } as never,
+      publish: () => undefined,
+      liveLog: (code) => logged.push(code),
+    });
+    expect(await handlers["sync.live.log"]!({ code: "live_wait_gave_up:open=pending:joined=0" })).toEqual({ ok: true });
+    expect(logged).toEqual(["live_wait_gave_up:open=pending:joined=0"]);
   });
 
   it("refuses an unsynced/unknown path as not_live", async () => {

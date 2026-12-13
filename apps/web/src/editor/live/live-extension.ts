@@ -183,6 +183,15 @@ let knownRole: unknown;
 /** How long a page waits for the room's state before it goes on as a normal page. */
 export const LIVE_WAIT_MS = 15_000;
 
+/**
+ * #n44wbb6y: a live code (counts only, never text, §1.3) in the page's console and, on the desktop,
+ * in main's log, so a report says why a page stopped being live.
+ */
+function liveLog(code: string): void {
+  console.warn(`[live] ${code}`);
+  void syncCommand("sync.live.log", { code }).catch(() => undefined);
+}
+
 export function createLiveExtension(options: LiveExtensionOptions): Extension {
   return Extension.create({
     name: "gumplyLive",
@@ -356,7 +365,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
        * never text (§1.3).
        */
       const typedUnmerged = () => {
-        console.warn("[live] live_typed_unmerged");
+        liveLog("live_typed_unmerged");
         giveUp();
       };
       /**
@@ -659,8 +668,12 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         emitPresence();
         window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: options.pageId } }));
       };
-      // Any wait for the room ends here: a lost join, a slow round, no answer at all.
-      bindTimer = setTimeout(giveUp, LIVE_WAIT_MS);
+      // Any wait for the room ends here: a lost join, a slow round, no answer at all. #n44wbb6y: the
+      // code says which stage it stopped at (the open still pending, or joined with no room state).
+      bindTimer = setTimeout(() => {
+        liveLog(`live_wait_gave_up:open=${opened ? "done" : opening ? "pending" : "none"}:joined=${joined ? 1 : 0}`);
+        giveUp();
+      }, LIVE_WAIT_MS);
 
       void (async () => {
         try {
@@ -706,6 +719,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           opening = true;
           const result = await bridge.open({ path: options.path }).finally(() => { opening = false; });
           if ("error" in result) {
+            // #n44wbb6y: a code only (§1.3), so a report says why the page isn't live.
+            liveLog(`live_open_failed:${result.error}`);
             buffering = false;
             buffered.length = 0;
             unsubscribe?.();

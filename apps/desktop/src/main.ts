@@ -1465,6 +1465,7 @@ function setUpSyncBridge(): void {
             liveFileId: resolveLiveFileId,
             liveReadOnly: currentReadOnly,
             liveEnabled: () => liveEditingEnabled,
+            liveLog: (code) => logLine(code),
             emailOf: (accountId) => accountEmail(join(app.getPath("userData"), "sync"), accountId),
             bindingAtPath: async (root) => {
               const { bindings } = await loadBindings(join(app.getPath("userData"), "sync")).catch(() => ({ v: 1 as const, bindings: [] }));

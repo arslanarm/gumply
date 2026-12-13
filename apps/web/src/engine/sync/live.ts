@@ -148,6 +148,9 @@ export class BrowserLive {
       case "sync.live.end":
         await this.bridge.end(path);
         return { ok: true };
+      case "sync.live.log":
+        // The page's own console has the code already (#n44wbb6y); only the desktop keeps a log file.
+        return { ok: true };
       default:
         throw coded("unsupported_command");
     }

@@ -892,6 +892,106 @@ describe("LiveSessions relay (L-W1)", () => {
     b.socket.stop();
   }, 30000);
 
+  it("#n44wbb6y: a join logs what it found (the room empty, or its state compared with the file)", async () => {
+    const logsA: string[] = [];
+    const logsB: string[] = [];
+    // A may not seed: the room it opens stays without a state.
+    const a = await peer(aDevice, "A", "Empty", "page-join-empty", { seedAllowed: false, log: (code) => logsA.push(code) });
+    await a.session.start();
+    const b = await peer(bDevice, "B", "Empty", "page-join-empty", { log: (code) => logsB.push(code) });
+    await b.session.start();
+    expect(logsA.filter((code) => code.startsWith("live_join_state:"))).toEqual(["live_join_state:seed"]);
+    expect(logsB.filter((code) => code.startsWith("live_join_state:"))).toEqual(["live_join_state:empty"]);
+    a.session.stop();
+    b.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+
+    const logsC: string[] = [];
+    const c = await peer(aDevice, "A", "Full", "page-join-full");
+    await c.session.start();
+    await roomHas("page-join-full", "Full");
+    const d = await peer(bDevice, "B", "Full", "page-join-full", { log: (code) => logsC.push(code) });
+    await d.session.start();
+    expect(logsC.filter((code) => code.startsWith("live_join_state:") || code.startsWith("live_join_mapped:")))
+      .toEqual(["live_join_state:compared", "live_join_mapped:none"]);
+    expect(logsB.filter((code) => code.startsWith("live_join_mapped:"))).toEqual([]);
+    c.session.stop();
+    d.session.stop();
+    c.socket.stop();
+    d.socket.stop();
+  }, 20000);
+
+  for (const [name, typedMeanwhile] of [["with nothing new in the room", false], ["after the other device typed", true]] as const) {
+    it(`#n44wbb6y: a rejoin logs rejoin, never empty or compared (${name})`, async () => {
+      const fileId = `page-rejoin-state-${typedMeanwhile ? "typed" : "quiet"}`;
+      const logs: string[] = [];
+      const a = await peer(aDevice, "A", "RJ", fileId, { log: (code) => logs.push(code) });
+      await a.session.start();
+      await roomHas(fileId, "RJ");
+      const b = await peer(bDevice, "B", "RJ", fileId);
+      await b.session.start();
+      const joins = () => logs.filter((code) => code.startsWith("live_join_state:"));
+      a.socket.drop();
+      if (typedMeanwhile) {
+        b.page.text.insert(b.page.text.length, "!");
+        await waitFor(() => a.page.value() === "RJ!");
+      }
+      await waitFor(() => joins().length === 2);
+      expect(joins()).toEqual(["live_join_state:seed", "live_join_state:rejoin"]);
+      a.session.stop();
+      b.session.stop();
+      a.socket.stop();
+      b.socket.stop();
+    }, 15000);
+  }
+
+  it("#n44wbb6y: a rejoin to a room that still has no state logs rejoin, not empty", async () => {
+    // A rejoin is sent the room's whole stored state, so it is empty only when the room never had
+    // one: here A opened it and may not seed.
+    const logs: string[] = [];
+    const a = await peer(aDevice, "A", "Never", "page-rejoin-empty", { seedAllowed: false, log: (code) => logs.push(code) });
+    await a.session.start();
+    const joins = () => logs.filter((code) => code.startsWith("live_join_state:"));
+    a.socket.drop();
+    await waitFor(() => joins().length === 2);
+    expect(joins()).toEqual(["live_join_state:seed", "live_join_state:rejoin"]);
+    a.session.stop();
+    a.socket.stop();
+  }, 15000);
+
+  it("#n44wbb6y: a resume from another session logs stale", async () => {
+    const { a, b, fixture } = await offlineJoiner("page-stale-state-src", "BASE", "UNSENT");
+    const logs: string[] = [];
+    const doc = {
+      load: async () => ({ state: fixture.state, sessionId: fixture.sessionId }),
+      write: async () => undefined,
+      delete: async () => undefined,
+    };
+    const c = await peer(aDevice, "C", "OTHER", "page-stale-state-dst", { doc, log: (code) => logs.push(code), onBeforeBind: async () => "copy.md" });
+    await c.session.start();
+    expect(logs.filter((code) => code.startsWith("live_join_state:"))).toEqual(["live_join_state:stale"]);
+    a.session.stop(); b.session.stop(); c.session.stop();
+    a.socket.stop(); b.socket.stop(); c.socket.stop();
+  }, 15000);
+
+  it("#n44wbb6y: a join that fails after the room answered logs a code before it stops", async () => {
+    const a = await peer(aDevice, "A", "Fails", "page-join-fails");
+    await a.session.start();
+    await roomHas("page-join-fails", "Fails");
+    const logs: string[] = [];
+    const b = await peer(bDevice, "B", "Fails", "page-join-fails", {
+      log: (code) => logs.push(code),
+      mapBeforeReset: () => { throw Object.assign(new Error("compare broke"), { code: "compare_broke" }); },
+    });
+    await expect(b.session.start()).rejects.toThrow();
+    expect(logs).toContain("live_start_failed:compare_broke");
+    b.session.stop();
+    a.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 20000);
+
   it("#82nmu3ma (fake clock, default times): a late awareness from a device that left doesn't make it present again; the room still ends at grace plus idle", async () => {
     const { clock, advance, now } = presenceClock();
     const aEnds: number[] = [];
