@@ -1908,6 +1908,73 @@ describe("#vmuzmae2 typed marks while another device is in the page", () => {
     b.editor.destroy();
   });
 
+  // Each guard of the plugin, with what it stops (red under that guard's mutant).
+  async function twoDevices() {
+    const hub = new Hub();
+    const a = liveEditor("top\n\nbottom\n", hub, "Laptop A");
+    await settle();
+    const b = liveEditor("top\n\nbottom\n", hub, "Laptop B");
+    await settle();
+    const done = () => { a.editor.destroy(); b.editor.destroy(); };
+    return { a: a.editor, b: b.editor, done };
+  }
+  const peerTypesAtBottom = async (b: Editor) => {
+    b.commands.setTextSelection(b.state.doc.content.size - 1);
+    typeKeys(b, "b");
+    await settle();
+  };
+
+  it("remote only: Mod-B, a click at the same spot, then a key: not bold, as alone", async () => {
+    const { a, b, done } = await twoDevices();
+    a.commands.setTextSelection(endOfFirstParagraph(a));
+    a.commands.toggleBold();
+    await peerTypesAtBottom(b);
+    a.commands.setTextSelection(endOfFirstParagraph(a));
+    typeKeys(a, "x");
+    expect(readMarkdown(a).split("\n")[0]).toBe("topx");
+    done();
+  });
+
+  it("an undo of an edit elsewhere drops Mod-B, as ProseMirror's own undo does", async () => {
+    const { a, b, done } = await twoDevices();
+    a.commands.setTextSelection(a.state.doc.content.size - 1);
+    typeKeys(a, "zzz");
+    await settle();
+    a.commands.setTextSelection(endOfFirstParagraph(a));
+    a.commands.toggleBold();
+    expect(liveUndo(a)).toBe(true);
+    await settle();
+    expect(readMarkdown(a)).not.toContain("zzz");
+    typeKeys(a, "x");
+    expect(readMarkdown(a).split("\n")[0]).toBe("topx");
+    void b;
+    done();
+  });
+
+  it("a peer deleting the caret's paragraph: what was stored there isn't put on the new spot", async () => {
+    const { a, b, done } = await twoDevices();
+    a.commands.setTextSelection(endOfFirstParagraph(a));
+    a.commands.toggleBold();
+    b.view.dispatch(b.state.tr.delete(0, b.state.doc.child(0).nodeSize));
+    await settle();
+    typeKeys(a, "x");
+    expect(readMarkdown(a)).not.toContain("**");
+    expect(readMarkdown(a)).toContain("x");
+    done();
+  });
+
+  it("a peer changing the marks at the caret: the peer's marks win, Mod-B is dropped (conservative, as before)", async () => {
+    const { a, b, done } = await twoDevices();
+    a.commands.setTextSelection(endOfFirstParagraph(a));
+    a.commands.toggleBold();
+    b.commands.setTextSelection({ from: 1, to: 4 });
+    b.commands.toggleItalic();
+    await settle();
+    typeKeys(a, "x");
+    expect(readMarkdown(a).split("\n")[0]).toBe("*topx*");
+    done();
+  });
+
   it("with a peer typing elsewhere in the page, the marks close as alone", async () => {
     const { first, mine } = await typeOnA("typing");
     expect(first).toBe(`top${alone}`);
