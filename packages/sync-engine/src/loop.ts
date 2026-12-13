@@ -41,6 +41,7 @@ import { newerVaultName, VAULT_NAME_PATH } from "./vault-name.js";
 import { isSyncedPath, scanVault, type ScannedFile, type ScanCacheEntry } from "./scan.js";
 import type { Remote } from "./remote.js";
 import { base64ToBytes, bytesToBase64Url, bytesToHex, utf8Decode, utf8Encode } from "./encoding.js";
+import { errorCode, logPlace } from "./log-place.js";
 import { includesState, pageTextKey, readStamp, stampFor, type LeftRoom, type StampIgnored } from "./live/live-stamp.js";
 
 /** A split-round part group the receiver has seen but not yet applied (§8.1). */
@@ -350,7 +351,7 @@ async function dropSentCopies(params: LoopParams, files: ScannedFile[], rows: re
     }
     const to = `.trash/${bytesToHex(randomBytes(16))}/${file.path}`;
     await params.store.syncTrash({ from: file.path, to, fileId: newFileId(), client: params.author.deviceName, source: "sync" });
-    params.log?.(`conflict_copy_dropped:${file.path}:${same.path}:${to}`);
+    params.log?.(`conflict_copy_dropped:${logPlace(file.path)}:${logPlace(same.path)}:${logPlace(to)}`);
   }
   return kept;
 }
@@ -1199,6 +1200,12 @@ export class VaultSync {
     }
 
     const baseCache = new BaseCache(join(params.bindingDir, "base"));
+    /** #952e56mm: counted, then logged once at the end of the round (§1.2), codes only (§1.3). */
+    const count = (counts: Map<string, number>, key: string): void => void counts.set(key, (counts.get(key) ?? 0) + 1);
+    const baseFetchFailed = new Map<string, number>();
+    const merges = new Map<string, number>();
+    /** A blob that couldn't be read for a file: its id and the error's code; the round then stops. */
+    const downloadFailed = (id: string, error: unknown): void => params.log?.(`download_failed:${id}:${errorCode(error)}`);
     const recoverBytes = async (row: IndexRow | undefined): Promise<Uint8Array | null> => {
       let bytes = row?.base ? await baseCache.get(row.base) : null;
       if (!bytes && row?.blobId && params.remote.getBlob) {
@@ -1211,7 +1218,8 @@ export class VaultSync {
             blobId: row.blobId,
             container: blob.container,
           });
-        } catch {
+        } catch (error) {
+          count(baseFetchFailed, errorCode(error));
           bytes = null;
         }
       }
@@ -1230,6 +1238,10 @@ export class VaultSync {
      * #2cfkvgw7: is the put-off `remote` an earlier state of the room this device left the page in?
      * Its stamp names that room, its text is the stamp's, this device's doc had all of its state, and
      * this device's file is still the text that doc wrote.
+     * If this device's file changed outside the room (a History restore, another app), the base stays
+     * the old one, not the stamped version: with that as base a restore to older text would win
+     * silently over the room's text. The old base gives a merge or a copy, and a copy is allowed
+     * (docs/engineering.md §1.1; @lead's ruling on #2cfkvgw7). Don't "fix" this to the stamped base.
      */
     const fromOwnRoom = (path: string, localBytes: Uint8Array, remote: ManifestEntry, remoteBytes: Uint8Array): boolean => {
       const read = readStamp(remote.live);
@@ -1312,7 +1324,10 @@ export class VaultSync {
         // a split action would fetch the same blob twice (harmless for now).
         const remoteBytes =
           remote && !streamThis && !(largeFile && action.action === "record-base") && ["download", "fast-forward", "merge", "conflict-copy", "remote-wins-keep-local", "restore-remote", "record-base"].includes(action.action)
-            ? await remoteBytesFor(remote)
+            ? await remoteBytesFor(remote).catch((error: unknown) => {
+              downloadFailed(id, error);
+              throw error;
+            })
             : undefined;
         if (action.action === "merge" && remote?.path === VAULT_NAME_PATH && localBytes) {
           if (newerVaultName(localBytes, remoteBytes!) === "local") {
@@ -1338,10 +1353,14 @@ export class VaultSync {
               : null;
             if (roomBase) roomBases += 1;
             const result = mergeByKind(remote.kind, remote.path, roomBase ?? baseBytes, localNow!, remoteBytes!);
+            count(merges, `${remote.kind}:${result.ok ? "ok" : "clash"}`);
             if (result.ok) {
               mergedBytes = result.bytes;
               mergedById.set(id, result.bytes);
             }
+          } else {
+            // Neither the base cache nor the server had the base: the version is kept as a copy.
+            count(merges, `${remote.kind}:no_base`);
           }
         }
         if ((action.action === "apply-move" || action.action === "apply-delete") && local) {
@@ -1355,7 +1374,7 @@ export class VaultSync {
           } catch (error) {
             // A-4: the target is untouched and the temp is gone; the round
             // aborts before recording the head so the next round retries.
-            params.log?.(`download_failed:${id}:${(error as Error).message}`);
+            downloadFailed(id, error);
             throw error;
           }
         }
@@ -1393,7 +1412,7 @@ export class VaultSync {
             }
           }
         }
-        if (result.sameCopy) params.log?.(`conflict_copy_skipped:${id}:${result.sameCopy}`);
+        if (result.sameCopy) params.log?.(`conflict_copy_skipped:${id}:${logPlace(result.sameCopy)}`);
         if (result.conflictCopy) {
           conflictCopies.push(result.conflictCopy);
           if (heldBack.ids.has(id) && remote) {
@@ -1568,6 +1587,10 @@ export class VaultSync {
     // Counts only (§1.3): how many put-off versions were the room's own earlier state, and stamps
     // this version can't read (a newer version's, or broken): those merge as without one.
     if (roomBases > 0) params.log?.(`live_round_base_from_room:${roomBases}`);
+    // A round that throws before here (a download that fails later on) writes none of these counts.
+    // That's accepted: the next round redoes those merges and fetches, and counts them then.
+    for (const [reason, n] of baseFetchFailed) params.log?.(`base_fetch_failed:${reason}:${n}`);
+    for (const [what, n] of merges) params.log?.(`merge:${what}:${n}`);
     for (const [reason, count] of stampsIgnored) params.log?.(`live_stamp_ignored:${reason}:${count}`);
     // The head is past these changes, so the index keeps what the server has for them.
     const deferred: DeferredChange[] = [];
