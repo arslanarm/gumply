@@ -113,14 +113,13 @@ describe("#5tuxvscu: a closed editor's saver", () => {
     const value: PendingSaver = { isDirty: () => dirty, hasFailed: () => false, flush: () => write.catch(() => undefined), flushOnExit: () => true };
     unregister = registerSaver(value);
     cleanups.push(unregister);
-    return { autosave, unregister: () => unregister(), land };
+    return { autosave, saver: value, unregister: () => unregister(), land };
   };
 
-  it("still counts until its last write lands: a flush meanwhile waits for it", async () => {
+  it("is waited for until its last write lands: a flush meanwhile waits for it", async () => {
     const page = closing("lands");
-    retireSaver(page.autosave, page.unregister);
+    retireSaver(page.autosave, page.saver, page.unregister);
     expect(page.autosave.dispose).toHaveBeenCalledTimes(1);
-    expect(hasUnsavedChanges()).toBe(true);
     let done = false;
     const flushed = flushAllSaves(5_000).then((saved) => { done = true; return saved; });
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -130,16 +129,27 @@ describe("#5tuxvscu: a closed editor's saver", () => {
     await vi.waitFor(() => expect(hasUnsavedChanges()).toBe(false));
   });
 
+  it("#be38en24: is never counted as unsaved work, so closing the app doesn't ask about it", async () => {
+    // Before #5tuxvscu a closed page's saver went at once, and nothing asked about its last write.
+    // Kept registered for the wait, it must not make quit or an unload ask instead: a modal nobody
+    // answers holds the app open.
+    const page = closing("fails");
+    retireSaver(page.autosave, page.saver, page.unregister);
+    expect(hasUnsavedChanges()).toBe(false);
+    expect(flushAllOnExit()).toBe(true);
+    expect(await flushAllSavesReport(30)).toMatchObject({ saved: true, unsaved: [] });
+    page.land();
+  });
+
   it("a last write that never settles holds nothing up for long: the saver goes after the bound, and says so", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const never = new Promise<void>(() => undefined);
     let registered = true;
-    const unregister = registerSaver({ isDirty: () => true, hasFailed: () => false, flush: () => never, flushOnExit: () => true });
+    const value: PendingSaver = { isDirty: () => true, hasFailed: () => false, flush: () => never, flushOnExit: () => true };
+    const unregister = registerSaver(value);
     cleanups.push(unregister);
-    retireSaver({ dispose: () => undefined, flush: () => never }, () => { registered = false; unregister(); }, 50);
-    expect(hasUnsavedChanges()).toBe(true);
+    retireSaver({ dispose: () => undefined, flush: () => never }, value, () => { registered = false; unregister(); }, 50);
     await vi.waitFor(() => expect(registered).toBe(false));
-    expect(hasUnsavedChanges()).toBe(false);
     expect(warn).toHaveBeenCalledWith("[saves] page_save_unsettled");
     warn.mockRestore();
   });
@@ -147,17 +157,44 @@ describe("#5tuxvscu: a closed editor's saver", () => {
   it("a write that settles in time goes quietly, once", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     let unregistered = 0;
-    retireSaver({ dispose: () => undefined, flush: async () => undefined }, () => { unregistered += 1; }, 30);
+    retireSaver({ dispose: () => undefined, flush: async () => undefined }, saver(), () => { unregistered += 1; }, 30);
     await new Promise((resolve) => setTimeout(resolve, 80));
     expect(unregistered).toBe(1);
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 
-  it("goes once its last write fails, as it went at once before", async () => {
-    const page = closing("fails");
-    retireSaver(page.autosave, page.unregister);
-    page.land();
-    await vi.waitFor(() => expect(hasUnsavedChanges()).toBe(false));
+  /** A closed page's saver whose writes fail while `failing` is set (its text stays unsaved). */
+  const failingPage = () => {
+    const state = { dirty: true, failing: true, registered: true };
+    const value: PendingSaver = {
+      kind: "page",
+      isDirty: () => state.dirty,
+      hasFailed: () => false,
+      flush: async () => { state.dirty = state.failing; },
+      flushOnExit: () => true,
+    };
+    const unregister = registerSaver(value);
+    cleanups.push(unregister);
+    retireSaver({ dispose: () => undefined, flush: () => value.flush() }, value, () => { state.registered = false; unregister(); }, 50);
+    return state;
+  };
+
+  it("#pwr9v7dx: a last write that fails is still unsaved work: logged, asked about, retried by the next flush", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const page = failingPage();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith("[saves] page_save_failed_closed"));
+    expect(hasUnsavedChanges()).toBe(true);
+    // Past the bound it stays: the bound is for a write that never settles, not for one that failed.
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(page.registered).toBe(true);
+    expect(warn).not.toHaveBeenCalledWith("[saves] page_save_unsettled");
+    // Quit or a vault switch flushes it again: still failing, it is reported.
+    expect(await flushAllSavesReport(1_000)).toMatchObject({ saved: false, unsaved: [{ kind: "page", dirty: true }] });
+    // Once a retry lands it goes.
+    page.failing = false;
+    expect(await flushAllSavesReport(1_000)).toMatchObject({ saved: true, unsaved: [] });
+    expect(page.registered).toBe(false);
+    warn.mockRestore();
   });
 });
