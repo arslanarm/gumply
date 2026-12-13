@@ -981,9 +981,12 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
         const stopped = new Set(ids);
         const held = (await outbox.load()).entries.filter((entry) => {
           if (!stopped.has(entry.id)) return false;
-          // Every item the update inserts is in the doc. A delete adds nothing to a state vector: one
-          // the doc didn't take leaves its text in the file, so it is never text that goes missing.
-          for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVectorFromUpdate(entry.update))) {
+          // Every item the update inserts is in the doc: per client, its structs end (`to`) at or
+          // before the doc's clock. (`encodeStateVectorFromUpdate` leaves out a client whose structs
+          // don't start at 0, which is every keystroke after a client's first.) A delete adds nothing
+          // to a state vector: one the doc didn't take leaves its text in the file, so it is never
+          // text that goes missing.
+          for (const [client, clock] of Y.parseUpdateMeta(entry.update).to) {
             if ((have.get(client) ?? 0) < clock) return false;
           }
           return true;

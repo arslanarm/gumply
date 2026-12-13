@@ -1628,7 +1628,14 @@ describe("LiveSessions relay (L-W1)", () => {
       const foreign = await inOutboxTurn(box.path(), async () => {
         const frame = await encryptLiveFrame({
           frameKey, epoch: 1, sender: { account: accountId, device: aDevice.deviceId }, counter: 98, vaultId, fileId: "page-mark-foreign", sessionId: room,
-          kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("A", (() => { const doc = new Y.Doc(); doc.getText("t").insert(0, "an earlier process typed this"); return Y.encodeStateAsUpdate(doc); })()),
+          // Not that client's first update: the update's own range starts past clock 0.
+          kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("A", (() => {
+            const doc = new Y.Doc();
+            doc.getText("t").insert(0, "first");
+            const sv = Y.encodeStateVector(doc);
+            doc.getText("t").insert(5, " an earlier process typed this");
+            return Y.encodeStateAsUpdate(doc, sv);
+          })()),
         });
         return box.append(frame, room);
       });
@@ -1651,6 +1658,9 @@ describe("LiveSessions relay (L-W1)", () => {
       const before = Y.encodeStateAsUpdate(b.page.doc);
       const local = new Y.Doc();
       Y.applyUpdate(local, before);
+      // A's client already has items before E1 (as on any page it typed on): E1 isn't its first update.
+      local.getText("t").insert(local.getText("t").length, " earlier");
+      const typedBefore = Y.encodeStateAsUpdate(local);
       const sv = Y.encodeStateVector(local);
       local.getText("t").insert(local.getText("t").length, " E1 typed while cut off");
       const e1 = await encryptLiveFrame({
@@ -1660,7 +1670,7 @@ describe("LiveSessions relay (L-W1)", () => {
       const box = outbox("A", "page-mark-resume");
       const entry = await box.append(e1, room);
       const a = await peer(aDevice, "A", "File text", "page-mark-resume", {
-        doc: { load: async () => ({ state: before, sessionId: room }), write: async () => undefined, delete: async () => undefined },
+        doc: { load: async () => ({ state: typedBefore, sessionId: room }), write: async () => undefined, delete: async () => undefined },
       });
       await a.session.start();
       await new Promise((resolve) => setTimeout(resolve, 200));
