@@ -1238,6 +1238,10 @@ export class VaultSync {
      * #2cfkvgw7: is the put-off `remote` an earlier state of the room this device left the page in?
      * Its stamp names that room, its text is the stamp's, this device's doc had all of its state, and
      * this device's file is still the text that doc wrote.
+     * If this device's file changed outside the room (a History restore, another app), the base stays
+     * the old one, not the stamped version: with that as base a restore to older text would win
+     * silently over the room's text. The old base gives a merge or a copy, and a copy is allowed
+     * (docs/engineering.md §1.1; @lead's ruling on #2cfkvgw7). Don't "fix" this to the stamped base.
      */
     const fromOwnRoom = (path: string, localBytes: Uint8Array, remote: ManifestEntry, remoteBytes: Uint8Array): boolean => {
       const read = readStamp(remote.live);
