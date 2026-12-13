@@ -55,11 +55,23 @@ export function registerSaver(saver: PendingSaver): () => void {
 /**
  * #5tuxvscu: a closed editor's saver. Its last write (`dispose` sends it) still counts until it
  * settles, so a flush asked for meanwhile waits for it; then the saver goes, saved or not, as it
- * went at once before (a failed write of a closed page can't be retried from here).
+ * went at once before (a failed write of a closed page can't be retried from here). The wait is
+ * bounded: a write that never settles must not hold up quit, close or a vault switch, so after
+ * `timeoutMs` the saver goes anyway (logged as `page_save_unsettled`). A live page's room is then
+ * not proven to be in the file, and its text is kept as a copy.
  */
-export function retireSaver(autosave: { dispose(): void; flush(): Promise<unknown> }, unregister: () => void): void {
+export function retireSaver(autosave: { dispose(): void; flush(): Promise<unknown> }, unregister: () => void, timeoutMs = EXIT_FLUSH_TIMEOUT): void {
+  // Either way it goes (unregistering twice is harmless): in time, or at the bound.
+  const go = () => {
+    clearTimeout(timer);
+    unregister();
+  };
+  const timer = setTimeout(() => {
+    console.warn("[saves] page_save_unsettled");
+    go();
+  }, timeoutMs);
   autosave.dispose();
-  void autosave.flush().catch(() => undefined).finally(unregister);
+  void autosave.flush().catch(() => undefined).finally(go);
 }
 
 /** Savers holding work that isn't on disk (best-effort ones never count). */

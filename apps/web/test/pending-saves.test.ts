@@ -130,6 +130,30 @@ describe("#5tuxvscu: a closed editor's saver", () => {
     await vi.waitFor(() => expect(hasUnsavedChanges()).toBe(false));
   });
 
+  it("a last write that never settles holds nothing up for long: the saver goes after the bound, and says so", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const never = new Promise<void>(() => undefined);
+    let registered = true;
+    const unregister = registerSaver({ isDirty: () => true, hasFailed: () => false, flush: () => never, flushOnExit: () => true });
+    cleanups.push(unregister);
+    retireSaver({ dispose: () => undefined, flush: () => never }, () => { registered = false; unregister(); }, 50);
+    expect(hasUnsavedChanges()).toBe(true);
+    await vi.waitFor(() => expect(registered).toBe(false));
+    expect(hasUnsavedChanges()).toBe(false);
+    expect(warn).toHaveBeenCalledWith("[saves] page_save_unsettled");
+    warn.mockRestore();
+  });
+
+  it("a write that settles in time goes quietly, once", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let unregistered = 0;
+    retireSaver({ dispose: () => undefined, flush: async () => undefined }, () => { unregistered += 1; }, 30);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(unregistered).toBe(1);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it("goes once its last write fails, as it went at once before", async () => {
     const page = closing("fails");
     retireSaver(page.autosave, page.unregister);
