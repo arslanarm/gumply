@@ -17,7 +17,7 @@ import { LinkMenu } from "./LinkMenu.js";
 import { SlashMenu } from "./SlashMenu.js";
 import { TableControls } from "./TableControls.js";
 import { Autosave, type SaveState } from "../editor/autosave.js";
-import { newWriterId, registerSaver, retireSaver } from "../lib/pending-saves.js";
+import { newWriterId, registerSaver, retireSaver, type PendingSaver } from "../lib/pending-saves.js";
 import { testSaveDelay } from "../lib/e2e-seams.js";
 import { syncBridge } from "../lib/sync-bridge.js";
 import {
@@ -1157,16 +1157,17 @@ export function Editor({
 
   useEffect(() => {
     // Reload, close and quit flush this page too (#3t6v62cb).
-    const unregister = registerSaver({
+    const saver: PendingSaver = {
       kind: "page",
       isDirty: () => autosave.isDirty(),
       hasFailed: () => autosave.hasFailed(),
       flush: () => autosave.flush(),
       flushOnExit: () => autosave.flushOnExit(),
-    });
-    // #5tuxvscu: a closed page's last write still counts until it lands, so a flush asked for
+    };
+    const unregister = registerSaver(saver);
+    // #5tuxvscu: a closed page's last write is waited for until it lands, so a flush asked for
     // right after the page closed (quit, a live page's release) waits for it too.
-    return () => retireSaver(autosave, unregister);
+    return () => retireSaver(autosave, saver, unregister);
   }, [autosave]);
 
   useEffect(() => {
