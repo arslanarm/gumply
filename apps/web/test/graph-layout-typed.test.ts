@@ -1,7 +1,6 @@
 import { forceLink, forceManyBody, forceSimulation, forceX, forceY } from "d3-force-3d";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boundaryForce, chargeTheta, driftForce, LAYOUT_SETTINGS, layoutInputFor, type LayoutInput } from "../src/graph/layout-forces";
-import { NONE, QuadTree } from "../src/graph/layout-quadtree";
 import { LAYOUTS, type CreateLayout } from "./layout-impls";
 
 /**
@@ -215,15 +214,5 @@ describe.each(LAYOUTS)("the %s layout is d3's layout (#fmfqarnm, #tjyfch6t)", (_
     const empty = createLayout({ ...base, x: new Float32Array(0), y: new Float32Array(0), links: new Uint32Array(0) });
     expect(empty.tick()).toBe(false);
     expect(empty.positions().x.length).toBe(0);
-  });
-
-  it("the quadtree's root square is d3's: from the floored minimum, doubled until it holds every point", () => {
-    const tree = new QuadTree(3);
-    tree.build(Float64Array.from([-0.5, 300, 10]), Float64Array.from([2.5, 150, 10]));
-    // d3-quadtree's cover: x0 = floor(-0.5) = -1, y0 = floor(2.5) = 2, side 1 doubled until 300 fits: 512.
-    expect([tree.x0[0], tree.y0[0], tree.size[0]]).toEqual([-1, 2, 512]);
-    // Three separate points: each ends up alone in a leaf.
-    const leaves = Array.from({ length: tree.count }, (_, at) => at).filter((at) => tree.leaf[at] && tree.head[at] !== NONE);
-    expect(leaves).toHaveLength(3);
   });
 });

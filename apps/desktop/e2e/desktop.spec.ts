@@ -576,6 +576,8 @@ test('vault files: documents open in their app, scripts and programs are only re
 test('a big graph is laid out by the worker under the app\'s CSP and settles (#g95wkd9y)', async () => {
   // 2,000 linked notes: over the worker threshold (1,500), so the graph's
   // layout runs in a Web Worker served under the packaged app's strict CSP.
+  // #tjyfch6t: the layout there is the Rust crate as WASM, so this is also the
+  // check that the module ships in the app and compiles under its CSP.
   mkdirSync(vault, { recursive: true });
   for (let i = 0; i < 2000; i += 1) {
     const base = Math.floor(i / 20) * 20;
@@ -585,7 +587,7 @@ test('a big graph is laid out by the worker under the app\'s CSP and settles (#g
   const refused: string[] = [];
   window.on('console', (message) => {
     const text = message.text();
-    if (/Content Security Policy|Refused to|graph layout worker/i.test(text)) refused.push(text);
+    if (/Content Security Policy|Refused to|graph layout worker|graph_layout_|WebAssembly/i.test(text)) refused.push(text);
   });
   try {
     await expect(window.getByTestId('page-item-Note 0')).toBeVisible({ timeout: 60_000 });
@@ -599,27 +601,7 @@ test('a big graph is laid out by the worker under the app\'s CSP and settles (#g
     // (the fallback timer marks the view ready, never the engine stopped).
     await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 120_000 });
     await expect(canvas).toHaveAttribute('data-graph-ready', 'true');
-    expect(refused).toEqual([]);
-  } finally {
-    await app.close();
-  }
-});
-
-test('the Rust smoke module loads as WASM under the desktop app\'s CSP (#w7jv4dwx)', async () => {
-  mkdirSync(vault, { recursive: true });
-  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault });
-  const refused: string[] = [];
-  window.on('console', (message) => {
-    const text = message.text();
-    if (/Content Security Policy|Refused to|WebAssembly/i.test(text)) refused.push(text);
-  });
-  try {
-    await window.waitForFunction(() => typeof (window as unknown as { __gumplyWasmSmoke?: unknown }).__gumplyWasmSmoke === 'function');
-    const hashes = await window.evaluate(async () => {
-      const smoke = await (window as unknown as { __gumplyWasmSmoke: () => Promise<{ fnv1a32(bytes: Uint8Array): number }> }).__gumplyWasmSmoke();
-      return [smoke.fnv1a32(new Uint8Array()), smoke.fnv1a32(new TextEncoder().encode('foobar'))];
-    });
-    expect(hashes).toEqual([0x811c9dc5, 0xbf9cf968]);
+    await expect(window.getByTestId('graph-layout-failed')).toHaveCount(0);
     expect(refused).toEqual([]);
   } finally {
     await app.close();

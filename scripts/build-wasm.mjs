@@ -24,7 +24,6 @@ const TARGET = "wasm32-unknown-unknown";
 
 /** Crates that ship as WASM modules: the crate, and the file name its bindings get. */
 const MODULES = [
-  { crate: "gumply-wasm-smoke", file: "gumply_wasm_smoke" },
   { crate: "gumply-graph-layout-wasm", file: "gumply_graph_layout_wasm" },
 ];
 

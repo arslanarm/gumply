@@ -48,7 +48,15 @@ function layoutWorker(): Worker {
   worker = new Worker(new URL("./layout-worker.ts", import.meta.url), { type: "module" });
   // A worker that can't load (a CSP, a missing chunk) or throws is reported,
   // never silent: the graph would otherwise wait for a layout that never comes.
-  worker.onerror = (event) => console.error("[gumply] graph layout worker failed:", event.message || event);
+  // #tjyfch6t: and the runs waiting on it are told, so the graph can say so instead of arranging forever.
+  worker.onerror = (event) => {
+    console.error("[gumply] graph_layout_worker_failed");
+    event.preventDefault();
+    // A fresh worker for the next run: this one may not have loaded at all.
+    worker?.terminate();
+    worker = null;
+    for (const id of [...listeners.keys()]) deliver({ type: "failed", id, code: "graph_layout_worker_failed", done: true });
+  };
   worker.onmessageerror = () => console.error("[gumply] graph layout worker sent a message that couldn't be read");
   worker.onmessage = (event: MessageEvent<LayoutUpdate>) => {
     if (layoutHold?.holding && event.data.done && listeners.has(event.data.id)) {

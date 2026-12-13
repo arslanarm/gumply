@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Browser, type BrowserContext } from '@playwright/test';
 
 /**
  * B7: the static browser build runs under the shipped CSP with zero violations.
@@ -7,10 +7,10 @@ import { expect, test } from '@playwright/test';
 
 const SEED = '?engine-seed=1&engine-fixture=csp';
 
-test('the built app boots, saves, and renders KaTeX/Mermaid with zero CSP violations', async ({ browser }) => {
+/** A context that records every CSP violation in sessionStorage (it survives the test's reloads). */
+async function recordingContext(browser: Browser): Promise<BrowserContext> {
   const context = await browser.newContext();
   await context.addInitScript(() => {
-    // sessionStorage survives the reloads/navigations of this test.
     document.addEventListener('securitypolicyviolation', (event) => {
       const cspEvent = event as SecurityPolicyViolationEvent;
       const list = JSON.parse(sessionStorage.getItem('__gumplyCsp') ?? '[]') as unknown[];
@@ -23,6 +23,11 @@ test('the built app boots, saves, and renders KaTeX/Mermaid with zero CSP violat
       sessionStorage.setItem('__gumplyCsp', JSON.stringify(list));
     });
   });
+  return context;
+}
+
+test('the built app boots, saves, and renders KaTeX/Mermaid with zero CSP violations', async ({ browser }) => {
+  const context = await recordingContext(browser);
   const page = await context.newPage();
 
   await page.goto(`/${SEED}#/Math`, { waitUntil: 'load' });
@@ -55,14 +60,6 @@ test('the built app boots, saves, and renders KaTeX/Mermaid with zero CSP violat
   });
   expect(controlled).toBe(true);
 
-  // #w7jv4dwx: the Rust smoke module ships in the build and compiles under
-  // 'wasm-unsafe-eval' (no violation is logged below).
-  const hashes = await page.evaluate(async () => {
-    const smoke = (await (window as unknown as { __gumplyWasmSmoke: () => Promise<{ fnv1a32(bytes: Uint8Array): number }> }).__gumplyWasmSmoke());
-    return [smoke.fnv1a32(new Uint8Array()), smoke.fnv1a32(new TextEncoder().encode('foobar'))];
-  });
-  expect(hashes).toEqual([0x811c9dc5, 0xbf9cf968]);
-
   // The index carries the shipped policy.
   const response = await context.request.get('/');
   const csp = response.headers()['content-security-policy'] ?? '';
@@ -71,6 +68,31 @@ test('the built app boots, saves, and renders KaTeX/Mermaid with zero CSP violat
   expect(response.headers()['cross-origin-opener-policy']).toBe('same-origin');
   expect(response.headers()['referrer-policy']).toBe('no-referrer');
 
+  const violations = await page.evaluate(() => JSON.parse(sessionStorage.getItem('__gumplyCsp') ?? '[]'));
+  expect(violations).toEqual([]);
+  await context.close();
+});
+
+test('a big graph is laid out by the Rust layout (WASM, in its worker) under the shipped CSP (#tjyfch6t)', async ({ browser }) => {
+  // 1,601 linked pages: over the worker threshold (1,500), so the layout runs as WASM in the
+  // layout worker, which needs 'wasm-unsafe-eval' in the worker's policy too.
+  test.setTimeout(180_000);
+  const context = await recordingContext(browser);
+  const page = await context.newPage();
+  const failures: string[] = [];
+  page.on('console', (message) => {
+    if (/graph_layout_/.test(message.text())) failures.push(message.text());
+  });
+  await page.goto('/?engine-seed=1600', { waitUntil: 'load' });
+  await page.getByTestId('page-tree').waitFor({ state: 'attached', timeout: 60_000 });
+  await page.getByTestId('sidebar-graph').click();
+  const canvas = page.getByTestId('graph-canvas');
+  await canvas.waitFor({ state: 'attached', timeout: 60_000 });
+  await expect(canvas).toHaveAttribute('data-graph-layout', 'worker', { timeout: 60_000 });
+  // "stopped" on the worker path comes only from the worker's own "done".
+  await expect(canvas).toHaveAttribute('data-graph-engine', 'stopped', { timeout: 120_000 });
+  await expect(page.getByTestId('graph-layout-failed')).toHaveCount(0);
+  expect(failures).toEqual([]);
   const violations = await page.evaluate(() => JSON.parse(sessionStorage.getItem('__gumplyCsp') ?? '[]'));
   expect(violations).toEqual([]);
   await context.close();
