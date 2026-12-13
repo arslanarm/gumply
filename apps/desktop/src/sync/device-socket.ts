@@ -8,6 +8,7 @@
  */
 import WebSocket from "ws";
 import type { DeviceSocket } from "@gumply/sync-engine/live/device-socket";
+import { errorCode } from "@gumply/sync-engine/log-place";
 
 export type AuthError = "signed_out" | "not_allowlisted" | "device_removed";
 
@@ -210,8 +211,8 @@ export function startDeviceSocket(deps: DeviceSocketDeps): DesktopDeviceSocket {
         down();
         schedule();
       });
-      // The reason (a code such as ECONNRESET, or the ws library's own text), for the logs.
-      ws.on("error", (error: Error & { code?: string }) => deps.log(`sync_triggers_socket_error:${(error.code ?? error.message).replace(/[^\w .-]/g, "").slice(0, 60)}`));
+      // The reason as a code (ECONNRESET, WS_ERR_…) or the error's name, never its text (#qh4q9byk, §1.3).
+      ws.on("error", (error: Error & { code?: string }) => deps.log(`sync_triggers_socket_error:${errorCode(error)}`));
       ws.on("unexpected-response", (_req, res) => {
         deps.log(`sync_triggers_rejected_${res.statusCode ?? 0}`);
         socket = null;

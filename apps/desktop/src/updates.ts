@@ -21,6 +21,7 @@ import { spawnSync } from "node:child_process";
 import * as nodeFs from "node:fs";
 import { basename, dirname, join, resolve, sep, win32 } from "node:path";
 import type { DesktopUpdatesState, UpdateInstallKind, UpdateMode, UpdateStatus } from "@gumply/core";
+import { errorCode } from "@gumply/sync-engine/log-place";
 import type { UpdateSettings } from "./settings.js";
 import { sha256FileSync, type VerifyOutcome } from "./update-signature.js";
 
@@ -326,7 +327,8 @@ export class UpdateController {
       void this.verifyDownload(info);
     }) as (arg: never) => void);
     updater.on("error", ((error: Error) => {
-      this.deps.log?.(`[gumply] update: ${error?.message ?? String(error)}`);
+      // #qh4q9byk: a code only; the message can name the download's path (§1.3).
+      this.deps.log?.(`[gumply] update: ${errorCode(error)}`);
       // A failed download leaves the update on offer; a failed check is an error.
       if (this.state.status === "downloading") this.downloadDidFail(error?.message ?? String(error));
       else if (this.state.status !== "ready") this.set({ status: "error", error: error?.message ?? String(error) });
@@ -462,7 +464,7 @@ export class UpdateController {
         return "installed";
       }
     } catch (error) {
-      this.deps.log?.(`[gumply] update install failed: ${error instanceof Error ? error.message : String(error)}`);
+      this.deps.log?.(`[gumply] update install failed: ${errorCode(error)}`);
       this.set({ status: "install-failed", error: error instanceof Error ? error.message : String(error) });
       return "failed";
     }

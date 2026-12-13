@@ -19,6 +19,15 @@ export function logPlace(path: string): string {
   return `vault:${kindOf(path)}#${hash}`;
 }
 
+/**
+ * #qh4q9byk: a code from elsewhere (an error's `code`, a server's error string) for a log line, if it
+ * is one: letters, digits and `_`, at most 40. Anything else, which could be text with a path in it,
+ * is `fallback`.
+ */
+export function logCode(value: unknown, fallback: string): string {
+  return typeof value === "string" && /^[A-Za-z0-9_]{1,40}$/.test(value) ? value : fallback;
+}
+
 /** An error for a log code: its `code` (`ENOENT`, `EACCES`, …) or its name, never its message (it may hold a path). */
 export function errorCode(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
