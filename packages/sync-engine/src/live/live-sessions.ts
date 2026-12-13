@@ -187,11 +187,12 @@ export interface LiveSession {
   snapshot(upTo: number, state?: Uint8Array): Promise<void>;
   sessionId(): string | undefined;
   /**
-   * #5tuxvscu: this device's page file is proven to hold the text of this stopped session's room
-   * doc: the entries it had in the outbox when it stopped are marked `saved` (never a later one).
-   * Nothing before `stop()`.
+   * #5tuxvscu: this device's page file is proven to hold the text of the editor's doc whose state
+   * vector is `sv`. Of the entries this session had in the outbox when it stopped (never a later
+   * one), those whose update that doc holds are marked `saved`. An entry of the same room the doc
+   * never took in (an earlier visit's, a resent one) is not. Nothing before `stop()`.
    */
-  markSaved(): Promise<void>;
+  markSaved(sv: Uint8Array): Promise<void>;
   /** The absolute index of the last stored update applied. */
   lastApplied(): number;
   /** #8f59xcxa: the other devices seen in this session (from decrypted frames), for History. */
@@ -972,10 +973,23 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
       const frame = await buildFrame(LIVE_KIND_SNAPSHOT, nextCounter(), body);
       sendBinary(encodeLiveMessage(LIVE_SNAPSHOT, { vault: vaultId, sessionId: session, upTo, id: joinId }, frame));
     },
-    async markSaved() {
+    async markSaved(sv: Uint8Array) {
       const ids = await stoppedEntries;
       if (!ids) return;
-      const marked = await inTurn(() => outbox.markSaved(ids));
+      const have = Y.decodeStateVector(sv);
+      const marked = await inTurn(async () => {
+        const stopped = new Set(ids);
+        const held = (await outbox.load()).entries.filter((entry) => {
+          if (!stopped.has(entry.id)) return false;
+          // Every item the update inserts is in the doc. A delete adds nothing to a state vector: one
+          // the doc didn't take leaves its text in the file, so it is never text that goes missing.
+          for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVectorFromUpdate(entry.update))) {
+            if ((have.get(client) ?? 0) < clock) return false;
+          }
+          return true;
+        });
+        return outbox.markSaved(held.map((entry) => entry.id));
+      });
       deps.log?.(`live_outbox_saved:${marked}`);
     },
     stop() {

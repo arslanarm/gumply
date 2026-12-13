@@ -1593,7 +1593,7 @@ describe("LiveSessions relay (L-W1)", () => {
       const box = outbox("A", "page-mark-stop");
       await expect.poll(async () => (await box.ids(room)).length, { timeout: 3_000 }).toBeGreaterThan(0);
       // Nothing to mark before the session stops.
-      await a.session.markSaved();
+      await a.session.markSaved(Y.encodeStateVector(a.page.doc));
       expect((await box.load()).entries.some((entry) => entry.saved)).toBe(false);
       expect(logs.filter((code) => code.startsWith("live_outbox_saved"))).toEqual([]);
       a.session.stop();
@@ -1601,18 +1601,77 @@ describe("LiveSessions relay (L-W1)", () => {
       const later = await inOutboxTurn(box.path(), async () => {
         const frame = await encryptLiveFrame({
           frameKey, epoch: 1, sender: { account: accountId, device: aDevice.deviceId }, counter: 99, vaultId, fileId: "page-mark-stop", sessionId: room,
-          kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("A", (() => { const doc = new Y.Doc(); doc.getText("t").insert(0, "later visit"); return Y.encodeStateAsUpdate(doc); })()),
+          // What the reported doc holds, so only the stop's turn keeps it out.
+          kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("A", Y.encodeStateAsUpdate(a.page.doc)),
         });
         return box.append(frame, room);
       });
       // Stopped again (the page closed after its room ended): what it had at the first stop counts.
       a.session.stop();
-      await a.session.markSaved();
+      await a.session.markSaved(Y.encodeStateVector(a.page.doc));
       const entries = (await box.load()).entries.filter((entry) => entry.sessionId === room);
       expect(entries.filter((entry) => entry.id !== later.id).every((entry) => entry.saved === true)).toBe(true);
       expect(entries.find((entry) => entry.id === later.id)?.saved).toBeUndefined();
       expect(logs).toContain(`live_outbox_saved:${entries.length - 1}`);
       a.socket.stop();
+    }, 20000);
+
+    it("an entry of the room the editor's doc never took in (another visit's, a resent one) is not marked", async () => {
+      const a = await peer(aDevice, "A", "File text", "page-mark-foreign");
+      await a.session.start();
+      const room = a.session.sessionId()!;
+      a.socket.drop();
+      a.page.text.insert(a.page.text.length, " typed here");
+      const box = outbox("A", "page-mark-foreign");
+      await expect.poll(async () => (await box.ids(room)).length, { timeout: 3_000 }).toBeGreaterThan(0);
+      // Before the stop, in the outbox under this room, but from a doc the page never had.
+      const foreign = await inOutboxTurn(box.path(), async () => {
+        const frame = await encryptLiveFrame({
+          frameKey, epoch: 1, sender: { account: accountId, device: aDevice.deviceId }, counter: 98, vaultId, fileId: "page-mark-foreign", sessionId: room,
+          kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("A", (() => { const doc = new Y.Doc(); doc.getText("t").insert(0, "an earlier process typed this"); return Y.encodeStateAsUpdate(doc); })()),
+        });
+        return box.append(frame, room);
+      });
+      a.session.stop();
+      await a.session.markSaved(Y.encodeStateVector(a.page.doc));
+      const entries = (await box.load()).entries.filter((entry) => entry.sessionId === room);
+      expect(entries.find((entry) => entry.id === foreign.id)?.saved).toBeUndefined();
+      expect(entries.filter((entry) => entry.id !== foreign.id).every((entry) => entry.saved === true)).toBe(true);
+      // A room with an entry not marked is kept whole on the next join of another room (see
+      // "an earlier room with one entry not proven in the file is kept whole").
+      a.socket.stop();
+    }, 20000);
+
+    it("the resume case: an entry resent into the same room but not taken into the page is not marked", async () => {
+      const b = await peer(bDevice, "B", "File text", "page-mark-resume");
+      await b.session.start();
+      await roomHas("page-mark-resume", "File text");
+      const room = b.session.sessionId()!;
+      // A's `.ydoc` of the room, from before it typed E1; E1's own `.ydoc` write never landed.
+      const before = Y.encodeStateAsUpdate(b.page.doc);
+      const local = new Y.Doc();
+      Y.applyUpdate(local, before);
+      const sv = Y.encodeStateVector(local);
+      local.getText("t").insert(local.getText("t").length, " E1 typed while cut off");
+      const e1 = await encryptLiveFrame({
+        frameKey, epoch: 1, sender: { account: accountId, device: aDevice.deviceId }, counter: 0, vaultId, fileId: "page-mark-resume", sessionId: room,
+        kind: LIVE_KIND_Y_UPDATE, payload: encodeLivePayload("A", Y.encodeStateAsUpdate(local, sv)),
+      });
+      const box = outbox("A", "page-mark-resume");
+      const entry = await box.append(e1, room);
+      const a = await peer(aDevice, "A", "File text", "page-mark-resume", {
+        doc: { load: async () => ({ state: before, sessionId: room }), write: async () => undefined, delete: async () => undefined },
+      });
+      await a.session.start();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      a.session.stop();
+      await a.session.markSaved(Y.encodeStateVector(a.page.doc));
+      const saved = (await box.load()).entries.find((loaded) => loaded.id === entry.id)?.saved === true;
+      // Marked only if the editor's doc (what the file was written from) has E1's text.
+      expect(saved).toBe(a.page.value().includes("E1 typed while cut off"));
+      b.session.stop();
+      a.socket.stop();
+      b.socket.stop();
     }, 20000);
 
     it("a frame still being saved when the session stops is among the entries it marks", async () => {
@@ -1632,7 +1691,7 @@ describe("LiveSessions relay (L-W1)", () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
       a.session.stop();
       slow = false;
-      await a.session.markSaved();
+      await a.session.markSaved(Y.encodeStateVector(a.page.doc));
       const entries = (await outbox("A", "page-mark-inflight").load()).entries.filter((entry) => entry.sessionId === room);
       expect(entries.length).toBeGreaterThan(0);
       expect(entries.every((entry) => entry.saved === true)).toBe(true);

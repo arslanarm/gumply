@@ -174,16 +174,16 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
 
   /**
    * #5tuxvscu: once the page's saves are in, if the file's text is what the editor serialized from
-   * the stopped room's doc (its left report), that room's entries are in the file: mark them saved.
+   * its doc (its left report), the stopped room's entries that doc holds are in the file: mark them.
    * Anything else (no report, another text, the file not there yet) marks nothing: a copy is kept.
    */
-  const confirmSaved = (path: string, session: LiveSession, hash: string): void => {
+  const confirmSaved = (path: string, session: LiveSession, report: { sv: Uint8Array; hash: string }): void => {
     void Promise.resolve()
       .then(() => deps.flush?.())
       .then(() => deps.fileTextHash!(path))
       .then((now) => {
-        if (now !== hash) return deps.log?.("live_saved_unproven");
-        return session.markSaved();
+        if (now !== report.hash) return deps.log?.("live_saved_unproven");
+        return session.markSaved(report.sv);
       })
       .catch((error) => deps.log?.(`live_saved_check_failed:${errorCode(error)}`));
   };
@@ -393,7 +393,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
       deps.onLeftRoom?.(path, report && room ? { room, ...report } : null);
       const stopped = entry?.session ?? endedSessions.get(path);
       endedSessions.delete(path);
-      if (report && stopped && deps.fileTextHash) confirmSaved(path, stopped, report.hash);
+      if (report && stopped && deps.fileTextHash) confirmSaved(path, stopped, report);
       if (!entry) {
         // The page was closed, or gave up waiting, before the room answered.
         opening.get(path)?.stop();

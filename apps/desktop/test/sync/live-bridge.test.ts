@@ -1135,11 +1135,11 @@ describe("#uhmjfuj8: a live failure is logged as a code, never the error's messa
 
 describe("#5tuxvscu: a closed page whose file is its room doc's text has that room's entries marked saved", () => {
   const H = "b".repeat(64);
-  const ownUpdate = () => {
-    const doc = new Y.Doc();
-    doc.getText("t").insert(0, "typed here");
-    return Y.encodeStateAsUpdate(doc);
-  };
+  /** The editor's doc: what it typed, and the state vector its left report gives. */
+  const editorDoc = new Y.Doc();
+  editorDoc.getText("t").insert(0, "typed here");
+  const ownUpdate = () => Y.encodeStateAsUpdate(editorDoc);
+  const SV = b64(Y.encodeStateVector(editorDoc));
   const peerFrameFor = async (fileId: string, counter: number) => {
     const doc = new Y.Doc();
     doc.getText("t").insert(0, "from B");
@@ -1180,15 +1180,22 @@ describe("#5tuxvscu: a closed page whose file is its room doc's text has that ro
 
   it("left with the file being the editor's text: the room's entries are marked saved", async () => {
     const { bridge, box, logs } = await typedThenPeer("f-saved-left", { fileTextHash: async () => H });
-    bridge.close("Note.md", { v: 1, sv: "AA==", hash: H });
+    bridge.close("Note.md", { v: 1, sv: SV, hash: H });
     await until(async () => expect(await savedFlags(box)).toEqual([true]));
     // The line follows the write: wait for it, not for a moment after it.
     await until(() => expect(logs).toContain("live_outbox_saved:1"));
   });
 
+  it("a report whose doc doesn't hold the room's entry marks nothing", async () => {
+    const { bridge, box, logs } = await typedThenPeer("f-saved-notheld", { fileTextHash: async () => H });
+    bridge.close("Note.md", { v: 1, sv: "AA==", hash: H });
+    await until(() => expect(logs).toContain("live_outbox_saved:0"));
+    expect(await savedFlags(box)).toEqual([false]);
+  });
+
   it("the file is another text (not saved yet, or changed): nothing is marked", async () => {
     const { bridge, box, logs } = await typedThenPeer("f-saved-other", { fileTextHash: async () => "c".repeat(64) });
-    bridge.close("Note.md", { v: 1, sv: "AA==", hash: H });
+    bridge.close("Note.md", { v: 1, sv: SV, hash: H });
     await until(() => expect(logs).toContain("live_saved_unproven"));
     expect(await savedFlags(box)).toEqual([false]);
   });
@@ -1201,7 +1208,7 @@ describe("#5tuxvscu: a closed page whose file is its room doc's text has that ro
     expect(hashes).toEqual([]);
     expect(await savedFlags(box)).toEqual([false]);
     const second = await typedThenPeer("f-saved-nohash");
-    second.bridge.close("Note.md", { v: 1, sv: "AA==", hash: H });
+    second.bridge.close("Note.md", { v: 1, sv: SV, hash: H });
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(await savedFlags(second.box)).toEqual([false]);
     expect(second.logs.filter((code) => code.startsWith("live_saved"))).toEqual([]);
@@ -1214,7 +1221,7 @@ describe("#5tuxvscu: a closed page whose file is its room doc's text has that ro
       flush: () => new Promise<void>((resolve) => { saved = () => { order.push("saved"); resolve(); }; }),
       fileTextHash: async () => { order.push("hashed"); return H; },
     });
-    bridge.close("Note.md", { v: 1, sv: "AA==", hash: H });
+    bridge.close("Note.md", { v: 1, sv: SV, hash: H });
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(order).toEqual([]);
     saved();
@@ -1228,10 +1235,10 @@ describe("#5tuxvscu: a closed page whose file is its room doc's text has that ro
     socket.deliver(encodeLiveMessage(LIVE_ENDED, { vault: "v", sessionId: "s1", seq: 7 }));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(await savedFlags(box)).toEqual([false]);
-    bridge.close("Note.md", { v: 1, sv: "AA==", hash: H });
+    bridge.close("Note.md", { v: 1, sv: SV, hash: H });
     await until(async () => expect(await savedFlags(box)).toEqual([true]));
     // Once: a second close of the page has no room left to check.
-    bridge.close("Note.md", { v: 1, sv: "AA==", hash: H });
+    bridge.close("Note.md", { v: 1, sv: SV, hash: H });
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(hashed).toBe(1);
   });
