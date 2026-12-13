@@ -675,6 +675,9 @@ export function startLiveSession(deps: LiveSessionsDeps): LiveSession {
     const keptRooms = earlier.length > 0 || staleRoom ? await keepEarlier(earlier, staleRoom) : new Set<string>();
     const otherSessions = earlier.filter((entry) => keptRooms.has(entry.sessionId)).map((entry) => entry.id);
     const drop = [...new Set([...byCounter, ...byState, ...otherSessions])];
+    // #5tuxvscu: what each join takes out of the outbox, and why (counts only): stored by the room
+    // (counter or state), or an earlier room's, kept as a copy.
+    deps.log?.(`live_outbox_dropped:counter=${byCounter.length}:state=${byState.length}:other=${otherSessions.length}`);
     if (drop.length > 0) await inTurn(() => outbox.remove(drop));
     outboxEntries = loaded.entries.length + loaded.undecryptable - drop.length;
 

@@ -1509,6 +1509,59 @@ describe("LiveSessions relay (L-W1)", () => {
       a.socket.stop();
     }, 20000);
 
+    it("each join logs what it took out of the outbox and why (counts only)", async () => {
+      await oldEntry("page-drop-counts", aDevice, "A");
+      const logs: string[] = [];
+      const a = await peer(aDevice, "A", "File text", "page-drop-counts", { log: (code) => logs.push(code), keepState: async () => "copy.md" });
+      await a.session.start();
+      const dropped = () => logs.filter((code) => code.startsWith("live_outbox_dropped:"));
+      expect(dropped()).toEqual(["live_outbox_dropped:counter=0:state=0:other=1"]);
+      // Typed, sent and stored by the room: a rejoin takes it out as stored, never as another room's.
+      a.page.text.insert(a.page.text.length, " typed");
+      await expect.poll(async () => (await outbox("A", "page-drop-counts").load()).entries.length, { timeout: 3_000 }).toBeGreaterThan(0);
+      a.socket.drop();
+      await waitFor(() => dropped().length === 2);
+      const [, counter, state, other] = /^live_outbox_dropped:counter=(\d+):state=(\d+):other=(\d+)$/.exec(dropped()[1]!)!.map(Number);
+      expect(counter! + state!).toBeGreaterThan(0);
+      expect(other).toBe(0);
+      expect(logs.join("\n")).not.toContain("typed");
+      a.session.stop();
+      a.socket.stop();
+    }, 20000);
+
+    it("the join's removal waits its turn: a save that started while the join kept an earlier room lands first", async () => {
+      await oldEntry("page-drop-turn", aDevice, "A");
+      const order: string[] = [];
+      let open: () => void = () => undefined;
+      let gate: Promise<void> | null = null;
+      const turned = (inner: LiveOutbox): LiveOutbox => ({
+        ...inner,
+        async remove(ids) {
+          order.push("remove");
+          return inner.remove(ids);
+        },
+      });
+      const a = await peer(aDevice, "A", "File text", "page-drop-turn", {
+        outboxWrap: turned,
+        keepState: async () => {
+          // A key typed while the join is keeping the earlier room: its save is held.
+          gate = new Promise<void>((resolve) => { open = resolve; });
+          inOutboxTurn(outbox("A", "page-drop-turn").path(), async () => {
+            order.push("save-start");
+            await gate;
+            order.push("save-end");
+          }).catch(() => undefined);
+          setTimeout(() => open(), 200);
+          return "copy.md";
+        },
+      });
+      await a.session.start();
+      await waitFor(() => order.includes("remove") && order.includes("save-end"), 3_000);
+      expect(order.indexOf("save-end")).toBeLessThan(order.indexOf("remove"));
+      a.session.stop();
+      a.socket.stop();
+    }, 20000);
+
     for (const [name, keepState] of [
       ["with nothing to keep them", undefined],
       ["when keeping them fails", async () => { throw Object.assign(new Error("disk full"), { code: "ENOSPC" }); }],
