@@ -1344,7 +1344,7 @@ describe("Continue with a new file that Gumply didn't write (#nuekzcis)", () => 
       const names = (await readdir(root)).filter((name) => name.startsWith("mine"));
       expect((await Promise.all(names.map((name) => readFile(join(root, name), "utf8")))).sort()).toEqual(["from A\n", "mine\n"]);
     }
-  });
+  }, 30_000); // a held review plus four rounds of fsync'd writes timed out at the default 5 s in a busy run (#cmeg2q6x)
 });
 
 describe("a device's own mass change next to a first upload (#x2vtjxhc)", () => {

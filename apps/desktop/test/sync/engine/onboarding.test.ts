@@ -532,7 +532,7 @@ describe("E10b: first device and linking", () => {
       expect(a).toMatchObject({ ...files("mine"), "edited.md": "v2\n" });
       expect(Object.keys(a).filter((name) => name.includes("Gumply sync conflict"))).toHaveLength(12);
       expect(await tree(w.b.root)).toEqual(a);
-    });
+    }, 30_000); // a link, a race and four rounds of fsync'd writes outgrow the default 5 s in a busy run, like its neighbours (#cmeg2q6x)
 
     it("still asks before applying a mass change from the other device", async () => {
       const files = Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`p${index}.md`, `v1 ${index}\n`]));

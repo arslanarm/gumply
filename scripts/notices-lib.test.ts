@@ -55,6 +55,22 @@ describe("licences", () => {
     expect(lib.licenseIds("(MPL-2.0 OR Apache-2.0)")).toEqual(["MPL-2.0", "Apache-2.0"]);
   });
 
+  it("reads SPDX expressions with parentheses and AND binding tighter than OR (#w7jv4dwx)", () => {
+    // The AND part applies whichever of MIT/Apache is chosen.
+    expect(lib.isAllowed("(MIT OR Apache-2.0) AND GPL-3.0")).toBe(false);
+    // unicode-ident's licence; Unicode-3.0 is allowed (@lead, #w7jv4dwx).
+    expect(lib.isAllowed("(MIT OR Apache-2.0) AND Unicode-3.0")).toBe(true);
+    expect(lib.isAllowed("(MIT OR Apache-2.0) AND Unicode-3.0", new Set(["MIT"]))).toBe(false);
+    // Without parentheses AND binds first: MIT alone is a valid choice.
+    expect(lib.isAllowed("MIT OR Apache-2.0 AND GPL-3.0")).toBe(true);
+    expect(lib.isAllowed("GPL-3.0 OR (MIT AND Apache-2.0)")).toBe(true);
+    expect(lib.isAllowed("(GPL-3.0 OR MIT) AND (LGPL-2.1 OR Apache-2.0)")).toBe(true);
+    expect(lib.isAllowed("(GPL-3.0 OR MIT) AND (LGPL-2.1 OR EPL-2.0)")).toBe(false);
+    expect(lib.isAllowed("Apache-2.0 WITH LLVM-exception")).toBe(false);
+    expect(lib.isAllowed("(MIT OR Apache-2.0")).toBe(false);
+    expect(lib.isAllowed("MIT AND")).toBe(false);
+  });
+
   it("disallowed lists what needs an OK, minus approved exceptions", () => {
     const packages = [
       { name: "a", version: "1.0.0", license: "MIT" },

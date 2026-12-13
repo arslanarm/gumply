@@ -20,6 +20,11 @@ import { installBrowserSyncBridge } from "./lib/browser-sync-bridge.js";
 // B10b: the browser's Sync UI talks to the Worker, not an Electron preload.
 installBrowserSyncBridge();
 
+// #w7jv4dwx: tests prove the Rust smoke module ships and loads in every build
+// (web, browser, desktop) through this hook. Its chunk loads only when called.
+(window as unknown as { __gumplyWasmSmoke?: () => Promise<unknown> }).__gumplyWasmSmoke = () =>
+  import("./wasm/smoke.js").then((module) => module.loadWasmSmoke());
+
 function Root() {
   // B8: the OIDC redirect lands on a real path, not a hash. Keep the app
   // mounted in place after the callback so a shared-computer session (memory

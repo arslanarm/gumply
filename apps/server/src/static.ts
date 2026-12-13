@@ -27,6 +27,7 @@ const TYPES: Record<string, string> = {
   ".woff": "font/woff",
   ".txt": "text/plain; charset=utf-8",
   ".map": "application/json; charset=utf-8",
+  ".wasm": "application/wasm",
 };
 
 /** sha256 CSP sources for every inline `<script>` in an HTML document. */
@@ -48,7 +49,10 @@ export function inlineScriptHashes(html: string): string[] {
 export function appContentSecurityPolicy(scriptHashes: readonly string[]): string {
   return [
     "default-src 'self'",
-    `script-src 'self' ${scriptHashes.join(" ")}`.trim(),
+    // 'wasm-unsafe-eval' lets the app compile its own WebAssembly (the Rust
+    // crates, #w7jv4dwx); it does not allow JS eval. The browser build's
+    // _headers has the same exception.
+    `script-src 'self' 'wasm-unsafe-eval' ${scriptHashes.join(" ")}`.trim(),
     // React writes style attributes; TipTap/React Flow inject style tags.
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https: http:",

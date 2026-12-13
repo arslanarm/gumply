@@ -1,0 +1,28 @@
+# The Rust toolchain and caches for any job that builds the app (#w7jv4dwx).
+# GitHub's runners have rustup; this installs the version pinned in
+# rust-toolchain.toml (with the WASM target) and restores cargo's downloads,
+# crates/target and the wasm-bindgen CLI that scripts/build-wasm.mjs installs.
+name: Rust
+description: Pinned Rust toolchain plus the cargo and tool caches.
+runs:
+  using: composite
+  steps:
+    - name: Rust toolchain (rust-toolchain.toml)
+      shell: bash
+      run: |
+        rustup toolchain install
+        rustc --version
+        cargo --version
+
+    - name: Cache cargo, crates/target and tools
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          ~/.cache/gumply/tools
+          crates/target
+        key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'crates/Cargo.lock') }}
+        restore-keys: |
+          rust-${{ runner.os }}-

@@ -19,6 +19,22 @@ npm run test:e2e     # end-to-end tests (Playwright) against a throwaway vault
 npm run build        # core, server and web
 ```
 
+### Rust
+
+Parts of Gumply are written in Rust (`crates/`) and run as WebAssembly in the web and desktop apps, so the build needs a Rust toolchain too. Install [rustup](https://rustup.rs) for your user (no admin rights needed); on Windows, rustup also asks for the Visual Studio C++ build tools, and Linux and macOS need the system C linker (`cc`). Nothing else: the first `cargo` command in the repo installs the exact Rust version in `rust-toolchain.toml`, with the `wasm32-unknown-unknown` target.
+
+`npm run build`, `npm run dev`, `npm run typecheck` and `npm test` build the WebAssembly first (`npm run build:wasm`, `scripts/build-wasm.mjs`). The first run also installs the matching `wasm-bindgen` CLI once into `~/.cache/gumply/tools`, which takes a few minutes. The generated bindings land in `apps/web/src/wasm/generated/` and are not committed.
+
+For the Rust code itself, from `crates/`:
+
+```bash
+cargo fmt --all            # CI checks the formatting
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+The rules for Rust code are in [docs/engineering.md](docs/engineering.md) §5.
+
 `GUMPLY_VAULT=/path/to/notes` points the app at another folder. **Use a copy of your notes, or a throwaway folder, while developing.** The desktop app lives in `apps/desktop` (Electron); see the README's "Desktop app" section.
 
 CI runs the type check, unit tests and build on Node 22 and 24, and the full end-to-end suite, on every push to `main` and on release tags. A change should keep all of them green.

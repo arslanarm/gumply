@@ -22,6 +22,7 @@ function webRoot(): string {
   mkdirSync(join(root, "assets"));
   writeFileSync(join(root, "index.html"), `<!doctype html><script>${INLINE}</script><script type="module" src="/assets/app.js"></script>`);
   writeFileSync(join(root, "assets", "app.js"), "console.log('app')");
+  writeFileSync(join(root, "assets", "module.wasm"), new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
   writeFileSync(join(root, ".secret"), "nope");
   return root;
 }
@@ -31,7 +32,9 @@ describe("serving the built web app (desktop, D26)", () => {
     const hash = createHash("sha256").update(INLINE).digest("base64");
     expect(inlineScriptHashes(`<script>${INLINE}</script><script src="/x.js"></script><script> </script>`)).toEqual([`'sha256-${hash}'`]);
     const csp = appContentSecurityPolicy([`'sha256-${hash}'`]);
-    expect(csp).toContain(`script-src 'self' 'sha256-${hash}'`);
+    expect(csp).toContain(`script-src 'self' 'wasm-unsafe-eval' 'sha256-${hash}'`);
+    // #w7jv4dwx: WebAssembly may compile; JS eval stays forbidden.
+    expect(csp).not.toContain("'unsafe-eval'");
     expect(csp).toContain("object-src 'none'");
     expect(csp).toContain("connect-src 'self'");
     // Web embeds (spec/web-embeds §2.2): only https, never the app itself.
@@ -58,6 +61,11 @@ describe("serving the built web app (desktop, D26)", () => {
       const asset = await fetch(`${server.url}/assets/app.js`);
       expect(asset.headers.get("content-type")).toContain("javascript");
       expect(asset.headers.get("cache-control")).toContain("immutable");
+
+      // #w7jv4dwx: WASM is served as such (streaming compile needs the type).
+      const wasm = await fetch(`${server.url}/assets/module.wasm`);
+      expect(wasm.status).toBe(200);
+      expect(wasm.headers.get("content-type")).toBe("application/wasm");
 
       // Unknown paths fall back to the app; dot files and traversal never leak.
       for (const path of ["/some/route", "/.secret", "/..%2F..%2Fetc%2Fpasswd", "/assets/../.secret"]) {
