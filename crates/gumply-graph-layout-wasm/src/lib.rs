@@ -104,3 +104,17 @@ impl Layout {
         self.inner.positions(x, y);
     }
 }
+
+/// The layout's `sin` (fdlibm), for the test that holds it to `Math.sin` bit for bit.
+#[wasm_bindgen(js_name = layoutSin)]
+#[must_use]
+pub fn layout_sin(x: f64) -> f64 {
+    gumply_graph_layout::math::sin(x)
+}
+
+/// The layout's `cos` (fdlibm), for the test that holds it to `Math.cos` bit for bit.
+#[wasm_bindgen(js_name = layoutCos)]
+#[must_use]
+pub fn layout_cos(x: f64) -> f64 {
+    gumply_graph_layout::math::cos(x)
+}

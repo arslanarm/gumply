@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 /** Licences Gumply may ship without asking (one option of an `OR` is enough). */
 // Unicode-3.0 (#w7jv4dwx, @lead): permissive, keep the notice; nearly every Rust crate graph has it (unicode-ident).
-export const ALLOWED = new Set(["MIT", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "0BSD", "OFL-1.1", "BlueOak-1.0.0", "Unicode-3.0"]);
+export const ALLOWED = new Set(["MIT", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "0BSD", "OFL-1.1", "BlueOak-1.0.0", "Unicode-3.0", "SunPro"]);
 
 /**
  * The package directory and name of a bundled file, from its path: the part

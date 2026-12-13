@@ -11,7 +11,7 @@
 //! Host-neutral: no I/O, no clock. The drift's randomness comes in through
 //! [`Input::random`] (docs/engineering.md §2).
 
-mod math;
+pub mod math;
 mod quadtree;
 
 pub use quadtree::{MAX_DEPTH, NONE, QuadTree};
