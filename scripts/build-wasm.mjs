@@ -99,6 +99,11 @@ const targetDir = join(crates, "target");
 const staging = `${OUT}.tmp-${process.pid}`;
 rmSync(staging, { recursive: true, force: true });
 for (const module of MODULES) {
+  // The inputs changed, but cargo judges freshness by mtime: a source put back with an
+  // older mtime (a restored backup, cp -p, tar -x) looks older than the last output, and
+  // the stale module would be stamped as current. Cleaning just this crate makes cargo
+  // compile it again; its dependencies stay cached.
+  run(cargo, ["clean", "--release", "--target", TARGET, "-p", module.crate]);
   run(cargo, ["build", "--release", "--locked", "--target", TARGET, "-p", module.crate]);
   const wasm = join(targetDir, TARGET, "release", `${module.file}.wasm`);
   if (!existsSync(wasm)) {
