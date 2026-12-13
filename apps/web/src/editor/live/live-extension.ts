@@ -336,7 +336,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         const trial = new Y.Doc();
         try {
           Y.applyUpdate(trial, bytes, REMOTE);
-          if (!mapLiveEdit(trial, page(typed.base), page(yText(trial)), page(typed.own), mapOptions, typed.ownDoc).mapped) return false;
+          if (!mapLiveEdit(trial, page(typed.base), page(yText(trial)), page(typed.own), mapOptions, { other: typed.ownDoc, base: typed.baseDoc }).mapped) return false;
           return keepsTyped(typed, editor.schema.nodeFromJSON(yDocToProsemirrorJSON(trial, "prosemirror")));
         } catch {
           return false;
@@ -359,7 +359,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
        */
       const mergeTyped = (typed: Typed, before: PMNode, selection: Selection) => {
         if (!doc || !mapOptions) return;
-        mapLiveEdit(doc, page(typed.base), page(yText(doc)), page(typed.own), mapOptions, typed.ownDoc);
+        mapLiveEdit(doc, page(typed.base), page(yText(doc)), page(typed.own), mapOptions, { other: typed.ownDoc, base: typed.baseDoc });
         // A caret before the first difference from what the person saw stays; one after it moves by
         // what the page grew. (With changes on both sides of it, by both: rare, and it stays close.)
         const after = editor.state.doc;

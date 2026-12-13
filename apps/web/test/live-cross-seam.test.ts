@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { TextSelection } from "@tiptap/pm/state";
 import { prosemirrorToYDoc } from "y-prosemirror";
 import { decodeLivePayload, decryptLiveFrame, deriveFrameKey, encodeLivePayload, encryptLiveFrame, generateVaultKeyBytes } from "@gumply/sync-crypto";
 import { makeEditor, setupDom } from "./support/editor.js";
@@ -312,4 +313,124 @@ describe("L-W1 ⇄ L-E2 cross-seam ordering", () => {
       delete (window as unknown as { gumplySync?: unknown }).gumplySync;
     }
   }, 15000);
+
+  describe("#ifm8nta3: whitespace typed while the resumed page waits reaches the room exactly", () => {
+    /** Each textblock's text, whitespace included: what the person sees and types into. */
+    const blocksOf = (json: unknown) => {
+      const out: string[] = [];
+      const walk = (node: { type?: string; text?: string; content?: unknown[] }): string => {
+        if (node.type === "text") return node.text ?? "";
+        const inner = (node.content ?? []).map((child) => walk(child as typeof node)).join("");
+        const isTextblock = (node.content ?? []).every((child) => (child as typeof node).type === "text" || (child as typeof node).type === "hardBreak");
+        if (node.type !== "doc" && isTextblock) out.push(inner);
+        return inner;
+      };
+      walk(json as Parameters<typeof walk>[0]);
+      return out;
+    };
+    /** Where in the page `text`'s block starts, or ends. */
+    const at = (editor: ReturnType<typeof makeEditor>, text: string, where: "start" | "end") => {
+      let pos = -1;
+      editor.state.doc.descendants((node, offset) => {
+        if (pos < 0 && node.isTextblock && node.textContent === text) pos = where === "start" ? offset + 1 : offset + node.nodeSize - 1;
+        return pos < 0;
+      });
+      if (pos < 0) throw new Error("no such block");
+      return pos;
+    };
+
+    // The room holds `room`; the saved session adds this device's "offline" line at the end.
+    for (const [name, room, block, where, typed, expectedBlocks, expectedMarkdown] of [
+      ["a space at the end of the last line", "server", "offline", "end", " ", ["server", "offline x"], "server\n\noffline x"],
+      ["several spaces at the end of the last line", "server", "offline", "end", "   ", ["server", "offline   x"], "server\n\noffline   x"],
+      ["a tab at the end of the last line", "server", "offline", "end", "\t", ["server", "offline\tx"], "server\n\noffline\tx"],
+      ["a space at the end of a paragraph that isn't the last", "server", "server", "end", " ", ["server x", "offline"], "server x\n\noffline"],
+      ["a space at the end of a list item", "server\n\n- one\n- two", "two", "end", " ", ["server", "one", "two x", "offline"], "server\n\n- one\n- two x\n\noffline"],
+      ["a space at the end of a heading", "# server", "server", "end", " ", ["server x", "offline"], "# server x\n\noffline"],
+      ["a space at the start of a paragraph", "server", "offline", "start", " ", ["server", " xoffline"], null],
+    ] as const) {
+      it(`${name}: the room's markdown and its blocks are exactly what was typed`, async () => {
+        const source = makeEditor(room);
+        const roomDoc = prosemirrorToYDoc(source.state.doc, "prosemirror");
+        const roomState = Y.encodeStateAsUpdate(roomDoc);
+        source.destroy();
+        const socket = new FakeSocket(frameKey, vaultId, "f", { account: "a", device: "other" }, roomState);
+        let release: () => void = () => undefined;
+        socket.holdJoin = new Promise<void>((resolve) => { release = resolve; });
+        const savedFrag = roomDoc.getXmlFragment("prosemirror");
+        const line = new Y.XmlElement("paragraph");
+        line.insert(0, [new Y.XmlText("offline")]);
+        savedFrag.insert(savedFrag.length, [line]);
+        const savedState = Y.encodeStateAsUpdate(roomDoc);
+        roomDoc.destroy();
+        const logs: string[] = [];
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        let emitSink: ((state: unknown) => void) | null = null;
+        const bridge = createLiveBridge({
+          socket,
+          identity: { account: "a", device: "d", deviceName: "Laptop" },
+          vaultId,
+          frameKey: async () => ({ epoch: 1, key: frameKey }),
+          outboxFor: (fileId) => createLiveOutbox({ dir: join(dir, "resume-space", name.replace(/\W+/g, "-"), fileId), vaultId, fileId, keyForEpoch: async () => frameKey }),
+          docFor: () => ({
+            load: async () => ({ state: savedState, sessionId: "s1" }),
+            write: async () => undefined,
+            delete: async () => undefined,
+          }),
+          emit: (event: LiveBridgeEvent) => emitSink?.(event),
+          log: (code) => logs.push(code),
+        });
+        (window as unknown as { gumplySync: unknown }).gumplySync = {
+          onState: (callback: (state: unknown) => void) => { emitSink = callback; return () => { emitSink = null; }; },
+          command: async (command: string, args: Record<string, unknown>) => {
+            if (command === "sync.state") return { ok: true, result: { phase: "ready", vaultId, role: "edit", deviceName: "Laptop" } };
+            if (command === "sync.live.open") return { ok: true, result: await bridge.open({ path: String(args.path), fileId: "f", readOnly: false }) };
+            if (command === "sync.live.update") { bridge.update(String(args.path), String(args.bytes)); return { ok: true, result: null }; }
+            if (command === "sync.live.awareness") { bridge.awareness(String(args.path), String(args.bytes)); return { ok: true, result: null }; }
+            if (command === "sync.live.close") { bridge.close(String(args.path)); return { ok: true, result: null }; }
+            return { ok: false, error: "unknown" };
+          },
+        };
+        // The file as the restart left it.
+        const editor = makeEditor(`${room}\n\noffline`, [createLiveExtension({ pageId: "resume-space", path: "resume-space.md", kind: "page" })]);
+        try {
+          await until(() => expect(socket.sent).toContain(LIVE_JOIN));
+          // The person puts the caret there and types.
+          editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, at(editor, block, where))));
+          editor.view.dispatch(editor.state.tr.insertText(typed));
+          release();
+          await until(() => expect(socket.updateFrames.length).toBeGreaterThan(0));
+          // The person goes on typing at the caret, now live: a space read away would give "offlinex".
+          editor.view.dispatch(editor.state.tr.insertText("x"));
+          const roomNow = async () => {
+            const doc = new Y.Doc();
+            Y.applyUpdate(doc, roomState);
+            for (const frame of socket.updateFrames) {
+              const { payload } = await decryptLiveFrame({ frameKey, epoch: 1, frame, vaultId, fileId: "f", sessionId: "s1", kind: 0 });
+              Y.applyUpdate(doc, decodeLivePayload(payload).body);
+            }
+            const json = (await import("y-prosemirror")).yDocToProsemirrorJSON(doc, "prosemirror");
+            doc.destroy();
+            const view = makeEditor("");
+            view.commands.setContent(json);
+            const markdown = readMarkdown(view);
+            view.destroy();
+            return { blocks: blocksOf(json), markdown };
+          };
+          await vi.waitFor(async () => expect((await roomNow()).blocks).toEqual(expectedBlocks), { timeout: 5_000, interval: 50 });
+          const final = await roomNow();
+          expect(blocksOf(editor.getJSON())).toEqual(expectedBlocks);
+          // The room's markdown is the page's, exactly.
+          expect(final.markdown).toBe(readMarkdown(editor));
+          if (expectedMarkdown !== null) expect(final.markdown).toBe(expectedMarkdown);
+          expect(logs.filter((code) => code === "live_update_before_join")).toEqual([]);
+          expect(warn.mock.calls.map((call) => String(call[0]))).not.toContain("[live] live_typed_unmerged");
+        } finally {
+          warn.mockRestore();
+          editor.destroy();
+          delete (window as unknown as { gumplySync?: unknown }).gumplySync;
+        }
+      }, 15000);
+    }
+  });
 });
