@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeFlush, describeFlushes, flushAllSaved, flushLogCode, flushSaved, NO_ANSWER, unsavedWindowNames } from "../src/flush-report";
+import { describeFlush, describeFlushes, flushAllSaved, flushSaved, NO_ANSWER, unsavedDialogCode, unsavedWindowNames } from "../src/flush-report";
 
 describe("why the couldn't-be-saved dialog shows (#ms44vnit)", () => {
   it("reads the page's report, a bare boolean, or no answer", () => {
@@ -63,39 +63,43 @@ describe("the flush over every window (#vhdp68sm, N8)", () => {
   });
 });
 
-describe("#7d6eqecd: why a flush isn't saved, for the log (codes only)", () => {
+describe("#7d6eqecd: why the unsaved dialog shows, for the log (codes and counts only)", () => {
   const saved = { saved: true, ms: 4, timedOut: false, unsaved: [] };
+  const report = (unsaved: Array<{ kind: string; dirty: boolean; failed: boolean; conflict?: boolean }>) =>
+    ({ saved: false, ms: 10_002, timedOut: true, unsaved });
+  const saving = { kind: "page", dirty: true, failed: false, conflict: false };
+  const failed = { kind: "/home/someone/Plan.md", dirty: true, failed: true, conflict: false };
+  const conflict = { kind: "page", dirty: true, failed: true, conflict: true };
 
-  it("says nothing when every window is saved", () => {
-    expect(flushLogCode([{ name: "Notes", result: saved }, { name: "Board", result: true }])).toBeNull();
-    expect(flushLogCode([])).toBeNull();
+  it("says nothing when every window is saved, for any caller", () => {
+    for (const caller of ["quit", "close", "switch_vaults", "second_instance"] as const) {
+      expect(unsavedDialogCode(caller, [{ name: "Notes", result: saved }, { name: "Board", result: true }])).toBeNull();
+      expect(unsavedDialogCode(caller, [])).toBeNull();
+    }
   });
 
-  it("names each unsaved window by its place, each saver by kind and state, and a timeout, never a title", () => {
-    const code = flushLogCode([
+  it.each(["quit", "close", "switch_vaults", "second_instance"] as const)("names the caller: %s", (caller) => {
+    expect(unsavedDialogCode(caller, [{ name: "Notes", result: report([saving]) }])).toBe(
+      `unsaved_dialog:${caller}:saving=1:failed=0:conflict=0:no_answer=0:other=0`,
+    );
+  });
+
+  it("counts savers still saving, failed and in conflict over every window, and windows without an answer or a report", () => {
+    const code = unsavedDialogCode("quit", [
       { name: "Roadmap", result: saved },
       { name: "Diary: \"my secret\"", result: NO_ANSWER },
-      {
-        name: "Plan",
-        result: {
-          saved: false,
-          ms: 10_002,
-          timedOut: true,
-          unsaved: [
-            { kind: "page", dirty: true, failed: false },
-            { kind: "board", dirty: false, failed: true },
-            { kind: "page", dirty: true, failed: true },
-          ],
-        },
-      },
+      { name: "Plan", result: report([saving, failed, conflict, saving]) },
+      { name: "Board", result: report([failed]) },
       { name: "Old", result: false },
+      { name: "Quiet", result: { saved: false, ms: 5, timedOut: false, unsaved: [] } },
     ]);
-    expect(code).toBe("w1:no_answer w2:page=still_saving,board=failed,page=failed:timed_out w3:unsaved");
-    expect(code).not.toMatch(/Diary|secret|Plan|Old|Roadmap/);
+    expect(code).toBe("unsaved_dialog:quit:saving=2:failed=2:conflict=1:no_answer=1:other=2");
+    // No titles, kinds or paths.
+    expect(code).not.toMatch(/Diary|secret|Plan|Old|Roadmap|Board|Quiet|page|home/);
   });
 
-  it("a kind the page sent that isn't a plain word is logged as other", () => {
-    const result = { saved: false, ms: 5, timedOut: false, unsaved: [{ kind: "/home/someone/Plan.md", dirty: true, failed: false }] };
-    expect(flushLogCode([{ name: "A", result }])).toBe("w0:other=still_saving");
+  it("a page from before the conflict field counts its conflict as failed (§6)", () => {
+    const old = report([{ kind: "page", dirty: true, failed: true }]);
+    expect(unsavedDialogCode("close", [{ name: "A", result: old }])).toBe("unsaved_dialog:close:saving=0:failed=1:conflict=0:no_answer=0:other=0");
   });
 });

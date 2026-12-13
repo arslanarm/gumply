@@ -1142,6 +1142,10 @@ export function App() {
         setReloadNotKept(true);
         return false;
       }
+      // #7d6eqecd: the old editor's text is in History now (or, for a database view, dropped by
+      // this Reload, as it always was), and the page comes back from disk: its pending or
+      // conflicted save is moot. Retired, it doesn't count as unsaved once the editor goes (N8).
+      controls?.retire?.();
     }
     requestPageReload();
     return kept;
