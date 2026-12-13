@@ -653,25 +653,37 @@ describe("E7 two-device outcomes", () => {
       const usage = process.memoryUsage();
       return usage.heapUsed + usage.external;
     };
-    const measure = async (run: () => Promise<unknown>): Promise<number> => {
+    // Paced by its own cost (#nb4szqib): each sample is two full GCs, ~13 ms here but much more
+    // on CI, where a fixed 20 ms interval ran samples back to back and the test took 100 s of its
+    // 180 s. Waiting max(20 ms, 3 × the last sample's cost) keeps sampling at ≤ 25% of the run on
+    // any machine. A buffered download holds its memory for the whole run, so it is still seen:
+    // streamed peaks ~17 MB, the buffered control ~272 MB, a plaintext-holding mutant ~97 MB.
+    const measure = async (phase: string, run: () => Promise<unknown>): Promise<number> => {
       const baseline = settled();
       let peak = 0;
+      let samples = 0;
+      let sampling = 0;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const sample = () => {
+        const t = performance.now();
         peak = Math.max(peak, settled() - baseline);
+        const cost = performance.now() - t;
+        samples += 1;
+        sampling += cost;
+        timer = setTimeout(sample, Math.max(20, 3 * cost));
       };
-      // Every 20 ms, not 2 (#7azjdm6g): each sample is two full GCs (~13 ms with this heap), so
-      // at 2 ms the sampler took ~95% of the time and the test ~100 s locally, past 180 s on CI.
-      // At 20 ms a 90 MB download still gets ~160 samples, and the peaks are the same: ~13 MB
-      // streamed, ~188 MB for the buffered control below. The test takes ~21 s.
-      const timer = setInterval(sample, 20);
+      const t0 = performance.now();
+      timer = setTimeout(sample, 20);
       try {
         await run();
       } finally {
-        clearInterval(timer);
+        clearTimeout(timer);
       }
+      // Counts only, so a slow CI run shows whether the time went to sampling (GC) or the work.
+      console.log(`[A-2] ${phase}: ${Math.round(performance.now() - t0)} ms, ${samples} samples, ${Math.round(sampling)} ms sampling`);
       return peak;
     };
-    const download = await measure(() => b.sync.run());
+    const download = await measure("download", () => b.sync.run());
     expect(Buffer.from(await readFile(join(b.root, "big.bin"))).equals(bytes!)).toBe(true);
     expect(streamed).toBeGreaterThan(0);
     expect(download).toBeLessThan(bound);
@@ -679,14 +691,14 @@ describe("E7 two-device outcomes", () => {
     let next: Buffer | null = Buffer.alloc(size, 8);
     await writeFile(join(a.root, "big.bin"), next);
     await a.sync.run();
-    const fastForward = await measure(() => b.sync.run());
+    const fastForward = await measure("fast-forward", () => b.sync.run());
     expect(Buffer.from(await readFile(join(b.root, "big.bin"))).equals(next!)).toBe(true);
     next = null;
     expect(fastForward).toBeLessThan(bound);
     // Control: the same 90 MB through getBlob/openBlob must exceed the bound,
     // otherwise this measurement cannot see a buffered body.
     const buffered = await device("C", {}, (base) => ({ ...base, getBlobStream: undefined as never }));
-    const control = await measure(() => buffered.sync.run());
+    const control = await measure("buffered control", () => buffered.sync.run());
     expect(control).toBeGreaterThan(bound);
     // Fast-forward store path in isolation: old attachment bytes must not be read.
     const ffRoot = join(dir, "A2ff");
@@ -696,7 +708,7 @@ describe("E7 two-device outcomes", () => {
     await writeFile(join(ffRoot, "big.bin"), Buffer.alloc(size, 1));
     const source = join(ffRoot, "source.bin");
     await writeFile(source, Buffer.alloc(size, 2));
-    const storePeak = await measure(() => ffStore.syncWriteFromFile({ path: "big.bin", sourcePath: source, kind: "file", history: "sync-before", client: "A" }));
+    const storePeak = await measure("store fast-forward", () => ffStore.syncWriteFromFile({ path: "big.bin", sourcePath: source, kind: "file", history: "sync-before", client: "A" }));
     expect(storePeak).toBeLessThan(bound);
     expect(ffStore.syncReadOldBytes).toBe(0);
   });
