@@ -370,6 +370,27 @@ describe.each(["A lower", "B lower"] as const)("#7igefiqq: concurrent list struc
     expect(readMarkdown(editor)).toBe("Some text.\n\n(kept from a live edit) kept anyway");
   });
 
+  it("#yhhzq4i4: when the item a lost one was in goes too before it's put back, it goes back in the list, not to the end", () => {
+    const { a, b, docA, docB, rescueB, exchange } = pair("Before.\n\n1. item 1\n2. item 2\n   1. item 3\n3. item 4\n\nAfter.\n");
+    const fromA = () => Y.encodeStateAsUpdate(docA, Y.encodeStateVector(docB));
+    // B moves item 4 into item 2's sublist; A, meanwhile, takes item 3 out of it, so the sublist
+    // goes, and B's item 4 with it. B notes item 2's item as the place to put it back.
+    caret(b, "item 4");
+    expect(press(b, "Tab")).toBe(true);
+    caret(a, "item 3");
+    expect(press(a, "Tab", true)).toBe(true);
+    rescueB.apply(fromA());
+    // Before the updates go quiet, A's next edit moves item 2 too: the item B noted is gone.
+    caret(a, "item 2");
+    expect(press(a, "Tab")).toBe(true);
+    rescueB.apply(fromA());
+    const reports = rescueB.flush();
+    expect(reports.map((r) => [r.rescue.text, r.placed])).toEqual([["item 4", "place"]]);
+    exchange();
+    expectWords(a, b, items(4));
+    expect(readMarkdown(a)).not.toContain("(kept from a live edit)");
+  });
+
   it("the note at the end of the page is Russian on a Russian page", () => {
     const editor = makeEditor("Немного текста.\n");
     const detached = new Y.XmlElement("bulletList");
