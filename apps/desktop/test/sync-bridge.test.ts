@@ -436,6 +436,24 @@ describe("L-W1 live bridge commands", () => {
     expect(calls).toEqual(["open:N.md:f:false", "update:N.md:u", "awareness:N.md:a", "close:N.md", "end:N.md"]);
   });
 
+  it("#n44wbb6y: a live code from the page reaches main's log; anything but a code is refused", async () => {
+    for (const code of ["live_wait_gave_up:open=done:joined=1", "live_open_failed:vault_not_found", "live_typed_unmerged"]) {
+      expect(validateSyncCommand("sync.live.log", { code })).toEqual({ command: "sync.live.log", args: { code } });
+    }
+    for (const code of ["", "live_open_failed:Some note text", "live_x:/home/me/notes/Secret.md", "sync_x", "live_x:a b", `live_${"x".repeat(120)}`, 1, ["live_x"]]) {
+      expect(() => validateSyncCommand("sync.live.log", { code })).toThrow();
+    }
+    expect(() => validateSyncCommand("sync.live.log", { code: "live_x", path: "N.md" })).toThrow();
+    const logged: string[] = [];
+    const handlers = createC3Handlers({
+      setup: { state: async () => ({}) } as never,
+      publish: () => undefined,
+      liveLog: (code) => logged.push(code),
+    });
+    expect(await handlers["sync.live.log"]!({ code: "live_wait_gave_up:open=pending:joined=0" })).toEqual({ ok: true });
+    expect(logged).toEqual(["live_wait_gave_up:open=pending:joined=0"]);
+  });
+
   it("refuses an unsynced/unknown path as not_live", async () => {
     let opened = false;
     const handlers = createC3Handlers({

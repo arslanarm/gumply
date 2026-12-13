@@ -55,7 +55,8 @@ export type SyncCommandName =
   | "sync.live.update"
   | "sync.live.awareness"
   | "sync.live.close"
-  | "sync.live.end";
+  | "sync.live.end"
+  | "sync.live.log";
 
 export type SyncCommandArgs =
   | Record<string, never>
@@ -108,6 +109,7 @@ const NO_ARGS = new Set<SyncCommandName>([
   "sync.invites.list",
   "sync.shared.resume",
 ]);
+const LIVE_LOG_CODE = /^live_[a-z_]+(?::[a-z_]+(?:=[a-z0-9_]+)?)*$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** A failed sync command's log line: name, code and HTTP status (no secrets). */
@@ -120,7 +122,7 @@ export function syncCommandFailureLog(command: string, error: unknown): string {
 export function validateSyncCommand(name: unknown, args: unknown): { command: SyncCommandName; args: SyncCommandArgs } {
   if (typeof name !== "string") throw bad("command name must be a string");
   const SHARING: readonly string[] = ["sync.share.lookup", "sync.share.invite", "sync.invites.accept", "sync.invites.decline", "sync.shared.folder", "sync.shared.choose", "sync.members.list", "sync.members.revoke", "sync.members.setRole", "sync.members.remove", "sync.members.leave", "sync.vault.place", "sync.vault.choosePlace", "sync.vault.download", "sync.vault.openLocal"];
-  const LIVE: readonly string[] = ["sync.live.open", "sync.live.update", "sync.live.awareness", "sync.live.close", "sync.live.end"];
+  const LIVE: readonly string[] = ["sync.live.open", "sync.live.update", "sync.live.awareness", "sync.live.close", "sync.live.end", "sync.live.log"];
   if (name !== "link.typeCode" && name !== "sync.confirmWords" && name !== "sync.recovery.confirm" && name !== "sync.recover" && name !== "sync.revokeDevice" && name !== "sync.vault.detect" && name !== "sync.vault.turnOn" && name !== "sync.vault.previewLink" && name !== "sync.vault.confirmLink" && name !== "sync.vault.rename" && name !== "sync.heldBack.answer" && !SHARING.includes(name) && !LIVE.includes(name) && !NO_ARGS.has(name as SyncCommandName)) {
     throw bad(`unknown command ${name}`);
   }
@@ -143,6 +145,14 @@ export function validateSyncCommand(name: unknown, args: unknown): { command: Sy
     if (typeof path !== "string" || path.length === 0) throw bad("path must be a non-empty string");
     if (typeof bytes !== "string" || bytes.length === 0) throw bad("bytes must be a non-empty base64 string");
     return { command, args: { path, bytes } };
+  }
+  if (command === "sync.live.log") {
+    // #n44wbb6y: a live code from the page for main's log. A code and counts only (§1.3): never
+    // text, a path or a key, so nothing but lowercase words, digits, `_`, `=` and `:`.
+    const code = (record as { code?: unknown }).code;
+    if (typeof code !== "string" || code.length > 120 || !LIVE_LOG_CODE.test(code)) throw bad("code must be a live code");
+    if (Object.keys(record as object).some((key) => key !== "code")) throw bad("sync.live.log takes only code");
+    return { command, args: { code } };
   }
   if (command === "sync.live.close" || command === "sync.live.end") {
     const path = (record as { path?: unknown }).path;
