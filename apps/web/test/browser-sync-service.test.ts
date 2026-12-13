@@ -265,6 +265,33 @@ describe("B10 browser sync service", () => {
     }
   });
 
+  it("the round writes its codes to the console (#952e56mm)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-browser-log-"));
+    const fs = platform().fs as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const inDir = (arg: unknown) => (typeof arg === "string" && arg.startsWith("/vault") ? join(dir, arg) : arg);
+    for (const name of ["readFile", "mkdir", "open", "rename"]) {
+      const real = fs[name]!.bind(fs);
+      vi.spyOn(fs, name).mockImplementation((...args: unknown[]) => real(...args.map(inDir)));
+    }
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    try {
+      const parts = await fixture();
+      const sync = service(parts, {
+        currentBinding: async () => parts.binding,
+        runRound: async (params) => {
+          params.log?.("merge:page:clash:1");
+          return OUTCOME;
+        },
+      });
+      Object.assign(sync as unknown as object, { remote: parts.remote, binding: parts.binding });
+      await sync.command("sync.retry", {});
+      await vi.waitFor(() => expect(info).toHaveBeenCalledWith("[gumply sync] merge:page:clash:1"));
+    } finally {
+      vi.restoreAllMocks();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("a reader who becomes an editor is asked, and the answer is written before the next round (#v6nns3e8)", async () => {
     const dir = await mkdtemp(join(tmpdir(), "gumply-browser-held-"));
     const fs = platform().fs as unknown as Record<string, (...args: unknown[]) => unknown>;

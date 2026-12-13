@@ -470,6 +470,8 @@ export class BrowserSyncService {
       excludePaths: () => new Set([...excluded, ...(live?.heldPaths() ?? [])]),
       liveRooms: { get: (path: string) => live?.liveRooms.get(path), take: (path: string) => live?.liveRooms.take(path) },
       onProgress: (done, total) => this.publishVault({ state: "syncing", progress: { done, total } }),
+      // #952e56mm: the round's codes, never a path (§1.3).
+      log: (code: string) => console.info(`[gumply sync] ${code}`),
     };
   }
 
