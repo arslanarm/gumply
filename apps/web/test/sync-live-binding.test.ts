@@ -824,6 +824,59 @@ describe("L-U2 ruled diverged and gating", () => {
     }
   });
 
+  it("#zcd4ejnt: an event with no session yet reaches only the page whose path it names", async () => {
+    setupDom();
+    // Main emits sessionId "" for a page whose room isn't joined yet (offline, online, closed).
+    const listeners = new Set<(state: unknown) => void>();
+    const emit = (state: unknown) => { for (const listener of [...listeners]) listener(state); };
+    (window as unknown as { gumplySync: unknown }).gumplySync = {
+      onState: (callback: (state: unknown) => void) => { listeners.add(callback); return () => { listeners.delete(callback); }; },
+      command: async (name: string, input?: { path?: string }) => name === "sync.state"
+        ? ({ ok: true, result: { phase: "ready", vaultId: "v", role: "edit", deviceName: "Laptop" } })
+        : ({ ok: true, result: { sessionId: input?.path === "a.md" ? "sa" : "sb", role: "seed" } }),
+    };
+    const { windowLiveBridge } = await import("../src/editor/live/live-extension.js");
+    const states = new Map<string, Array<{ offline?: boolean }>>([["a", []], ["b", []]]);
+    const onState = (event: Event) => {
+      const detail = (event as CustomEvent<{ pageId?: string }>).detail;
+      states.get(detail?.pageId ?? "")?.push(detail as never);
+    };
+    window.addEventListener("gumply:live-page-state", onState);
+    const a = makeEditor("one", [createLiveExtension({ pageId: "a", path: "a.md", kind: "page", bridge: windowLiveBridge() })]);
+    const b = makeEditor("two", [createLiveExtension({ pageId: "b", path: "b.md", kind: "page", bridge: windowLiveBridge() })]);
+    try {
+      await settle();
+      expect(states.get("a")!.at(-1)?.offline).toBeFalsy();
+      expect(states.get("b")!.at(-1)?.offline).toBeFalsy();
+      emit({ kind: "live", path: "a.md", sessionId: "", event: "offline" });
+      expect(states.get("a")!.at(-1)?.offline).toBe(true);
+      expect(states.get("b")!.at(-1)?.offline).toBeFalsy();
+    } finally {
+      window.removeEventListener("gumply:live-page-state", onState);
+      a.destroy();
+      b.destroy();
+      delete (window as unknown as { gumplySync?: unknown }).gumplySync;
+    }
+  });
+
+  it("#zcd4ejnt: the bridge's filter matches an empty session id by path only", async () => {
+    setupDom();
+    let emit: ((state: unknown) => void) | null = null;
+    (window as unknown as { gumplySync: unknown }).gumplySync = {
+      onState: (callback: (state: unknown) => void) => { emit = callback; return () => { emit = null; }; },
+      command: async () => ({ ok: true, result: {} }),
+    };
+    const { windowLiveBridge } = await import("../src/editor/live/live-extension.js");
+    const events: LiveEvent[] = [];
+    windowLiveBridge()!.subscribe("", "b.md", (event) => events.push(event));
+    emit!({ kind: "live", path: "a.md", sessionId: "", event: "closed" });
+    emit!({ kind: "live", sessionId: "", event: "closed" });
+    expect(events).toEqual([]);
+    emit!({ kind: "live", path: "b.md", sessionId: "", event: "closed" });
+    expect(events).toEqual([expect.objectContaining({ event: "closed" })]);
+    delete (window as unknown as { gumplySync?: unknown }).gumplySync;
+  });
+
   it("#k45ep9f4: a refused rejoin makes a normal page that says live is unavailable; a room that ended doesn't", async () => {
     for (const reason of ["refused", undefined]) {
       setupDom();
