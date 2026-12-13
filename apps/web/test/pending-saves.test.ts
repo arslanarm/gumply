@@ -10,6 +10,7 @@ import {
   type PendingSaver,
 } from "../src/lib/pending-saves";
 import { setupDom } from "./support/editor.js";
+import { Autosave } from "../src/editor/autosave";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -164,6 +165,37 @@ describe("#5tuxvscu: a closed editor's saver", () => {
     } finally {
       remove();
     }
+  });
+
+  it("#7d6eqecd (N8): a page in conflict that was reloaded (retired first) goes quietly; one closed without a choice still asks", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const conflicted = async (reloaded: boolean) => {
+      const conflictError = new Error("changed on disk");
+      const autosave = new Autosave({ save: async () => { throw conflictError; }, isConflict: (error) => error === conflictError, delay: 1 });
+      const value: PendingSaver = {
+        kind: "page",
+        isDirty: () => autosave.isDirty(),
+        hasFailed: () => autosave.hasFailed(),
+        hasConflict: () => autosave.state === "conflict",
+        flush: () => autosave.flush(),
+        flushOnExit: () => autosave.flushOnExit(),
+      };
+      const unregister = registerSaver(value);
+      cleanups.push(unregister);
+      autosave.schedule("mine");
+      await autosave.flush();
+      expect(autosave.state).toBe("conflict");
+      // Reload: the text went to History first, then the app retires the old editor's saver.
+      if (reloaded) autosave.retire();
+      retireSaver(autosave, value, unregister, 1_000);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return flushAllSavesReport(1_000);
+    };
+    expect(await conflicted(true)).toMatchObject({ saved: true, unsaved: [] });
+    expect(warn).not.toHaveBeenCalledWith("[saves] page_save_failed_closed");
+    // Without a Reload its text isn't on disk anywhere: still asked about, as a conflict.
+    expect(await conflicted(false)).toMatchObject({ saved: false, unsaved: [{ kind: "page", failed: true, conflict: true }] });
+    warn.mockRestore();
   });
 
   it("a last write that never settles holds nothing up for long: the saver goes after the bound, and says so", async () => {
