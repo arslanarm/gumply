@@ -975,6 +975,24 @@ describe("LiveSessions relay (L-W1)", () => {
     a.socket.stop(); b.socket.stop(); c.socket.stop();
   }, 15000);
 
+  it("#qh4q9byk: a join that fails with a code that isn't one logs internal, never its text", async () => {
+    const a = await peer(aDevice, "A", "Fails", "page-join-fails-text");
+    await a.session.start();
+    await roomHas("page-join-fails-text", "Fails");
+    const logs: string[] = [];
+    const b = await peer(bDevice, "B", "Fails", "page-join-fails-text", {
+      log: (code) => logs.push(code),
+      mapBeforeReset: () => { throw Object.assign(new Error("compare broke"), { code: "open '/home/someone/Notes/Secret plan.md'" }); },
+    });
+    await expect(b.session.start()).rejects.toThrow();
+    expect(logs).toContain("live_start_failed:internal");
+    expect(logs.filter((line) => /Secret|someone|\//.test(line))).toEqual([]);
+    b.session.stop();
+    a.session.stop();
+    a.socket.stop();
+    b.socket.stop();
+  }, 15000);
+
   it("#n44wbb6y: a join that fails after the room answered logs a code before it stops", async () => {
     const a = await peer(aDevice, "A", "Fails", "page-join-fails");
     await a.session.start();

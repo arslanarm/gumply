@@ -325,6 +325,23 @@ describe("device socket", () => {
       }
     });
 
+    it("a socket error is logged as its code or name, never the library's text (#qh4q9byk)", async () => {
+      // The handshake times out: ws's error is a plain Error("Opening handshake has timed out").
+      const held: Socket[] = [];
+      const mute = createServer((client) => { held.push(client); client.on("error", () => undefined); });
+      await new Promise<void>((resolve) => mute.listen(0, "127.0.0.1", resolve));
+      const port = (mute.address() as { port: number }).port;
+      const { socket, logs } = start(port);
+      try {
+        await vi.waitFor(() => expect(logs.some((line) => line.startsWith("sync_triggers_socket_error:"))).toBe(true), { timeout: 3_000, interval: 20 });
+        expect(new Set(logs.filter((line) => line.startsWith("sync_triggers_socket_error:")))).toEqual(new Set(["sync_triggers_socket_error:Error"]));
+      } finally {
+        socket.stop();
+        for (const client of held) client.destroy();
+        await new Promise<void>((resolve) => mute.close(() => resolve()));
+      }
+    });
+
     it("wake: a silent open socket is dropped within the wake probe, without waiting for the heartbeat", async () => {
       const { wss, port, close } = await server();
       let connections = 0;

@@ -432,7 +432,9 @@ describe("UpdateController policy", () => {
     await instance.check(true);
     await vi.waitFor(() => expect(instance.getState().status).toBe("available"));
     expect(instance.getState().error).toContain("sha512 checksum mismatch");
-    expect(log.mock.calls.filter(([line]) => String(line).includes("sha512")).length).toBe(1);
+    // Logged once, as a code (#qh4q9byk): the message stays out of the log.
+    expect(log.mock.calls.filter(([line]) => line === "[gumply] update: Error").length).toBe(1);
+    expect(log.mock.calls.filter(([line]) => String(line).includes("sha512"))).toEqual([]);
   });
 
   it("notify (and .deb/macOS): tells, never downloads", async () => {
@@ -637,5 +639,31 @@ describe("UpdateController: signed files that couldn't be fetched", () => {
     made.updater.emit("update-downloaded", { version: "0.9.1", downloadedFile: "/cache/Gumply-0.9.1-x86_64.AppImage" });
     await vi.waitFor(() => expect(made.instance.getState().status).toBe("ready"));
     expect(made.instance.installOnQuit()).toBe("installed");
+  });
+});
+
+describe("an update's error in the log is a code, never its text (#qh4q9byk)", () => {
+  const pathError = () => Object.assign(new Error("EIO: i/o error, open '/home/someone/.cache/gumply-updater/Gumply-0.9.1.AppImage'"), { code: "EIO" });
+  const expectNoPaths = (logs: string[]) => expect(logs.filter((line) => /someone|AppImage|\//.test(line))).toEqual([]);
+
+  it("an updater error", () => {
+    const logs: string[] = [];
+    const { updater } = controller("appimage", undefined, { log: (line) => logs.push(line) });
+    updater.emit("error", pathError());
+    expect(logs).toContain("[gumply] update: EIO");
+    expectNoPaths(logs);
+  });
+
+  it("an install that fails", () => {
+    const logs: string[] = [];
+    const { instance, updater } = controller("appimage", undefined, {
+      log: (line) => logs.push(line),
+      appImagePath: "/apps/Gumply.AppImage",
+      replace: () => { throw pathError(); },
+    });
+    updater.emit("update-downloaded", { version: "0.9.1", downloadedFile: "/home/someone/.cache/Gumply-0.9.1.AppImage" });
+    expect(instance.installOnQuit()).toBe("failed");
+    expect(logs).toContain("[gumply] update install failed: EIO");
+    expectNoPaths(logs);
   });
 });

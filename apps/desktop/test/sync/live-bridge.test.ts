@@ -1132,3 +1132,45 @@ describe("#uhmjfuj8: a live failure is logged as a code, never the error's messa
     expectNoPaths(logs);
   });
 });
+
+describe("#qh4q9byk: the server's error string is logged only when it is a code", () => {
+  const pathText = "open '/home/someone/Notes/Secret plan.md'";
+  const expectNoPaths = (logs: string[]) => expect(logs.filter((line) => /Secret|someone|\/|\s/.test(line))).toEqual([]);
+  const opened = async () => {
+    const socket = new FakeSocket();
+    const logs: string[] = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "acct-a", device: "dev-a", deviceName: "Laptop" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId: `server-error-${fileId}-${Math.random()}`, keyForEpoch: async () => key }),
+      emit: () => undefined,
+      log: (code) => logs.push(code),
+    });
+    await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+    const joinId = (socket.headers.find((_header, index) => socket.sent[index] === LIVE_JOIN) as { id: string }).id;
+    return { socket, logs, joinId };
+  };
+
+  it("live_error: another error from the server", async () => {
+    const { socket, logs } = await opened();
+    socket.deliver(encodeLiveMessage(LIVE_ERROR, { status: 500, error: pathText, type: LIVE_UPDATE, id: "other" }));
+    socket.deliver(encodeLiveMessage(LIVE_ERROR, { status: 500, error: "bad_live_frame", type: LIVE_UPDATE, id: "other" }));
+    await until(() => expect(logs.filter((line) => line.startsWith("live_error:"))).toEqual(["live_error:unknown", "live_error:bad_live_frame"]));
+    expectNoPaths(logs);
+  });
+
+  it("live_rejoin_refused: the server refuses this page's join after it started", async () => {
+    const { socket, logs, joinId } = await opened();
+    socket.deliver(encodeLiveMessage(LIVE_ERROR, { status: 403, error: pathText, type: LIVE_JOIN, id: joinId }));
+    await until(() => expect(logs).toContain("live_rejoin_refused:unknown"));
+    expectNoPaths(logs);
+  });
+
+  it("live_rejoin_refused: a code from the server is kept", async () => {
+    const { socket, logs, joinId } = await opened();
+    socket.deliver(encodeLiveMessage(LIVE_ERROR, { status: 404, error: "session_gone", type: LIVE_JOIN, id: joinId }));
+    await until(() => expect(logs).toContain("live_rejoin_refused:session_gone"));
+  });
+});
