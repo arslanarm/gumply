@@ -60,6 +60,10 @@ describe("Rust build helpers (#w7jv4dwx)", () => {
     });
   });
 
+  it("names the workspace's own crates, the ones a rebuild cleans, and no dependency (#tjyfch6t)", () => {
+    expect(rust.workspaceMembers(metadata())).toEqual(["app", "tool"]);
+  });
+
   it("a shipped crate with a licence we don't allow fails the notices check", () => {
     const data = metadata();
     data.packages.find((item) => item.name === "runtime-dep")!.license = "GPL-3.0";

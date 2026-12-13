@@ -61,6 +61,9 @@ describe("licences", () => {
     // unicode-ident's licence; Unicode-3.0 is allowed (@lead, #w7jv4dwx).
     expect(lib.isAllowed("(MIT OR Apache-2.0) AND Unicode-3.0")).toBe(true);
     expect(lib.isAllowed("(MIT OR Apache-2.0) AND Unicode-3.0", new Set(["MIT"]))).toBe(false);
+    // fdlibm's notice, ported into the layout crate; SunPro is allowed (@lead, #tjyfch6t).
+    expect(lib.isAllowed("SunPro")).toBe(true);
+    expect(lib.isAllowed("SunPro", new Set(["MIT"]))).toBe(false);
     // Without parentheses AND binds first: MIT alone is a valid choice.
     expect(lib.isAllowed("MIT OR Apache-2.0 AND GPL-3.0")).toBe(true);
     expect(lib.isAllowed("GPL-3.0 OR (MIT AND Apache-2.0)")).toBe(true);

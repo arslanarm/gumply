@@ -120,6 +120,7 @@ const TITLES = {
   "MPL-2.0": "Mozilla Public License 2.0",
   "OFL-1.1": "SIL Open Font License 1.1",
   "Unicode-3.0": "Unicode License v3",
+  SunPro: "SunPro License (fdlibm)",
 };
 
 async function collect() {
@@ -184,6 +185,18 @@ async function collect() {
       texts: [],
     });
   }
+
+  // #tjyfch6t: code ported into Gumply's own Rust crate (not a dependency, so cargo can't
+  // list it): fdlibm's sin and cos, which keep the graph layout on JavaScript's Math.
+  byKey.set("fdlibm (sin, cos)@5.3", {
+    name: "fdlibm (sin, cos)",
+    version: "5.3",
+    license: "SunPro",
+    copyright: ["Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved."],
+    usedBy: new Set(["web", "desktop"]),
+    note: "Ported to Rust in crates/gumply-graph-layout/src/math.rs (k_sin.c, k_cos.c, e_rem_pio2.c, k_rem_pio2.c), compiled into the app's WebAssembly.",
+    texts: [],
+  });
 
   // Rust crates compiled into the app's WebAssembly (#w7jv4dwx). The WASM is
   // part of the web build, which the desktop app ships too.

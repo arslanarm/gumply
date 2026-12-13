@@ -223,6 +223,14 @@
   pointer-events: none;
 }
 
+/* #tjyfch6t: the layout couldn't run: the same pill, but it wraps, and it can be selected (the code). */
+.graph-layout-failed {
+  max-width: min(32rem, calc(100% - 2rem));
+  border-radius: 8px;
+  text-align: center;
+  pointer-events: auto;
+}
+
 /* Node tooltip (positioned by GraphCanvas next to the pointer). */
 .graph-tooltip {
   position: absolute;

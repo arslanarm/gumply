@@ -2,7 +2,7 @@
 # Library crates are host-neutral: they build natively and for wasm32-unknown-unknown.
 [workspace]
 resolver = "3"
-members = ["gumply-wasm-smoke"]
+members = ["gumply-graph-layout", "gumply-graph-layout-wasm"]
 
 [workspace.package]
 version = "0.0.0"

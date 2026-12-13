@@ -101,3 +101,9 @@ export function shippedCrates(metadata) {
     }))
     .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
 }
+
+/** The names of the workspace's own crates, from `cargo metadata`, sorted. */
+export function workspaceMembers(metadata) {
+  const members = new Set(metadata.workspace_members);
+  return metadata.packages.filter((pkg) => members.has(pkg.id)).map((pkg) => pkg.name).sort();
+}

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { layoutInputFor } from "../src/graph/layout-forces";
 
@@ -20,6 +21,9 @@ async function worker() {
     postMessage: (message) => posted.push(message),
   };
   vi.stubGlobal("self", fake);
+  // #tjyfch6t: the worker's layout is WASM; Node loads it from the file (the worker fetches it).
+  const { loadLayoutSync } = await import("../src/graph/layout-wasm");
+  loadLayoutSync(readFileSync(new URL("../src/wasm/generated/gumply_graph_layout_wasm_bg.wasm", import.meta.url)));
   await import("../src/graph/layout-worker");
   return { posted, send: (data: unknown) => fake.onmessage!({ data }) };
 }
@@ -55,4 +59,26 @@ describe("the layout worker's stop (#3jep576p)", () => {
     await vi.waitFor(() => expect(posted.some((message) => message.id === 2 && message.done)).toBe(true), { timeout: 30_000, interval: 50 });
     expect(posted.some((message) => message.id === 1 && message.done)).toBe(false);
   }, 40_000);
+});
+
+describe("a layout module that can't load (#tjyfch6t)", () => {
+  it("every run is answered with `failed` and the log code, and the error is logged by code only", async () => {
+    const posted: Array<Posted & { code?: string }> = [];
+    vi.stubGlobal("self", { postMessage: (message: Posted) => posted.push(message) });
+    vi.doMock("../src/graph/layout-wasm", () => ({
+      loadLayout: () => Promise.reject(Object.assign(new Error("https://example.test/private/path.wasm: 404"), { name: "CompileError" })),
+      createLayout: () => {
+        throw new Error("not loaded");
+      },
+    }));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await import("../src/graph/layout-worker");
+    const fake = (globalThis as unknown as { self: { onmessage: (event: { data: unknown }) => void } }).self;
+    fake.onmessage({ data: { type: "start", id: 3, input: input() } });
+    fake.onmessage({ data: { type: "start", id: 4, input: input() } });
+    await vi.waitFor(() => expect(posted).toEqual([{ type: "failed", id: 4, code: "graph_layout_wasm_failed", done: true }]));
+    // Run 3 was superseded before the module settled: nothing is posted for it.
+    expect(logged.mock.calls.map((call) => String(call[0]))).toEqual(["[gumply] graph_layout_wasm_failed: CompileError"]);
+    vi.doUnmock("../src/graph/layout-wasm");
+  });
 });

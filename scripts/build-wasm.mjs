@@ -15,7 +15,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cargoCommand, lockedVersion, rustInputsHash, toolsDir } from "./rust-lib.mjs";
+import { cargoCommand, lockedVersion, rustInputsHash, toolsDir, workspaceMembers } from "./rust-lib.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
 const crates = join(repo, "crates");
@@ -23,7 +23,9 @@ const OUT = join(repo, "apps/web/src/wasm/generated");
 const TARGET = "wasm32-unknown-unknown";
 
 /** Crates that ship as WASM modules: the crate, and the file name its bindings get. */
-const MODULES = [{ crate: "gumply-wasm-smoke", file: "gumply_wasm_smoke" }];
+const MODULES = [
+  { crate: "gumply-graph-layout-wasm", file: "gumply_graph_layout_wasm" },
+];
 
 const cargo = cargoCommand();
 const exe = (name) => (process.platform === "win32" ? `${name}.exe` : name);
@@ -84,6 +86,20 @@ function requireWasmTarget() {
   }
 }
 
+/** The workspace's member crates, by name (cargo metadata). */
+function workspaceCrates() {
+  const result = spawnSync(cargo, ["metadata", "--no-deps", "--format-version", "1", "--locked"], { cwd: crates, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"] });
+  if (result.error?.code === "ENOENT") {
+    console.error(`[wasm] ${cargo} not found. Gumply's build needs Rust: see CONTRIBUTING.md ("Rust").`);
+    process.exit(1);
+  }
+  if (result.status !== 0) {
+    console.error("[wasm] failed: cargo metadata");
+    process.exit(result.status ?? 1);
+  }
+  return workspaceMembers(JSON.parse(result.stdout));
+}
+
 // Up to date: same inputs as the last successful build, and every output there.
 const STAMP = join(OUT, ".inputs-sha256");
 const inputs = rustInputsHash(repo, [join(repo, "rust-toolchain.toml"), fileURLToPath(import.meta.url)]);
@@ -98,12 +114,13 @@ const bindgen = wasmBindgen();
 const targetDir = join(crates, "target");
 const staging = `${OUT}.tmp-${process.pid}`;
 rmSync(staging, { recursive: true, force: true });
+// The inputs changed, but cargo judges freshness by mtime: a source put back with an
+// older mtime (a restored backup, cp -p, tar -x) looks older than the last output, and
+// the stale module would be stamped as current. Cleaning the workspace's own crates
+// (every member: a module's core crate too) makes cargo compile them again; the
+// registry dependencies stay cached.
+run(cargo, ["clean", "--release", "--target", TARGET, ...workspaceCrates().flatMap((name) => ["-p", name])]);
 for (const module of MODULES) {
-  // The inputs changed, but cargo judges freshness by mtime: a source put back with an
-  // older mtime (a restored backup, cp -p, tar -x) looks older than the last output, and
-  // the stale module would be stamped as current. Cleaning just this crate makes cargo
-  // compile it again; its dependencies stay cached.
-  run(cargo, ["clean", "--release", "--target", TARGET, "-p", module.crate]);
   run(cargo, ["build", "--release", "--locked", "--target", TARGET, "-p", module.crate]);
   const wasm = join(targetDir, TARGET, "release", `${module.file}.wasm`);
   if (!existsSync(wasm)) {

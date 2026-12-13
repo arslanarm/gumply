@@ -110,6 +110,7 @@
     "loading": "Loading graph…",
     "arranging": "Arranging the graph…",
     "arrangingProgress": "Arranging the graph… {{percent}}%",
+    "layoutFailed": "The graph couldn't be arranged: its layout didn't load. Pages are shown where they started. Reload Gumply to try again. ({{code}})",
     "indexing": "Indexing links…",
     "empty": "Your graph is empty.",
     "emptyHintBefore": "Create a page and link it with ",
