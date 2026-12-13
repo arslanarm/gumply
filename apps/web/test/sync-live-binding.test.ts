@@ -1841,3 +1841,76 @@ describe("#7igefiqq: a concurrent list move doesn't lose the other device's item
     for (let i = 1; i <= 8; i += 1) expect(left.split(`item ${i}\n`).length - 1, `item ${i} once in:\n${left}`).toBe(1);
   });
 });
+
+/** Real typing: each character through the editor's text input handlers (input rules), as a keypress. */
+function typeKeys(editor: Editor, text: string) {
+  const view = editor.view;
+  for (const character of text) {
+    const { from, to } = view.state.selection;
+    const handled = view.someProp("handleTextInput", (handler) => handler(view, from, to, character, () => view.state.tr.insertText(character, from, to)));
+    if (!handled) view.dispatch(view.state.tr.insertText(character, from, to));
+  }
+}
+
+const endOfFirstParagraph = (editor: Editor) => editor.state.doc.child(0).nodeSize - 1;
+
+describe("#vmuzmae2 typed marks while another device is in the page", () => {
+  const typed = "Paragraph A1 with **bold** and _it_ text.";
+  const alone = "Paragraph A1 with **bold** and *it* text.";
+
+  async function typeOnA(peer: "none" | "idle" | "typing") {
+    const hub = new Hub();
+    const a = liveEditor("top\n\nbottom\n", hub, "Laptop A");
+    await settle();
+    const b = peer === "none" ? null : liveEditor("top\n\nbottom\n", hub, "Laptop B");
+    await settle();
+    a.editor.commands.setTextSelection(endOfFirstParagraph(a.editor));
+    for (const character of typed) {
+      typeKeys(a.editor, character);
+      if (b && peer === "typing") {
+        b.editor.commands.setTextSelection(b.editor.state.doc.content.size - 1);
+        typeKeys(b.editor, "b");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    await settle();
+    const first = readMarkdown(a.editor).split("\n")[0];
+    const other = b ? readMarkdown(b.editor) : null;
+    a.editor.destroy();
+    b?.editor.destroy();
+    return { first, mine: other === null || other.split("\n")[0] === first };
+  }
+
+  it("alone, the closing ** and _ close the marks", async () => {
+    expect((await typeOnA("none")).first).toBe(`top${alone}`);
+  });
+
+  it("with a peer in the page, idle, the marks close as alone", async () => {
+    const { first, mine } = await typeOnA("idle");
+    expect(first).toBe(`top${alone}`);
+    expect(mine).toBe(true);
+  });
+
+  it("Mod-B with nothing selected still holds after a peer's edit arrives", async () => {
+    const hub = new Hub();
+    const a = liveEditor("top\n\nbottom\n", hub, "Laptop A");
+    await settle();
+    const b = liveEditor("top\n\nbottom\n", hub, "Laptop B");
+    await settle();
+    a.editor.commands.setTextSelection(endOfFirstParagraph(a.editor));
+    a.editor.commands.toggleBold();
+    b.editor.commands.setTextSelection(b.editor.state.doc.content.size - 1);
+    typeKeys(b.editor, "b");
+    await settle();
+    typeKeys(a.editor, "x");
+    expect(readMarkdown(a.editor).split("\n")[0]).toBe("top**x**");
+    a.editor.destroy();
+    b.editor.destroy();
+  });
+
+  it("with a peer typing elsewhere in the page, the marks close as alone", async () => {
+    const { first, mine } = await typeOnA("typing");
+    expect(first).toBe(`top${alone}`);
+    expect(mine).toBe(true);
+  });
+});
