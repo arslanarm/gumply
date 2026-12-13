@@ -722,20 +722,25 @@ describe("A1: names reach the round from start and from a cache re-read", () => 
   });
 });
 
-describe("#2cfkvgw7: the room states of pages left live reach the round", () => {
-  it("passes the vault's live wiring to every round, and nothing once it stops", async () => {
-    const seen: Array<ReadonlySet<string> | undefined> = [];
+describe("#2cfkvgw7: the rooms pages were left in reach the round", () => {
+  it("passes the vault's live wiring to every round: what it has, and taking it", async () => {
+    type Rooms = { get(path: string): unknown; take(path: string): unknown };
+    const seen: unknown[] = [];
     const { host: engine } = host({
-      runRound: async (params: { roomStates?: (path: string) => ReadonlySet<string> | undefined }) => {
-        seen.push(params.roomStates?.("P.md"));
+      runRound: async (params: { liveRooms?: Rooms }) => {
+        seen.push(params.liveRooms?.get("P.md"), params.liveRooms?.take("P.md"), params.liveRooms?.get("Q.md"));
         return outcome();
       },
     });
-    const states = new Set(["a".repeat(64)]);
-    engine.setRoomStates("v", (path) => (path === "P.md" ? states : undefined));
     await engine.run(binding);
-    engine.setRoomStates("v", null);
+    const left = { room: "r", sv: new Uint8Array([0]), hash: "a".repeat(64) };
+    const taken: string[] = [];
+    engine.setLiveRooms("v", {
+      get: (path) => (path === "P.md" ? left : undefined),
+      take: (path) => { taken.push(path); return path === "P.md" ? left : undefined; },
+    });
     await engine.run(binding);
-    expect(seen).toEqual([states, undefined]);
+    expect(seen).toEqual([undefined, undefined, undefined, left, left, undefined]);
+    expect(taken).toEqual(["P.md"]);
   });
 });

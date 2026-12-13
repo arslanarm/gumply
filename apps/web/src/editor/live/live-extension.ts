@@ -25,7 +25,7 @@ import { liveMapOptions, mapJoin, mapLiveEdit } from "./live-map.js";
 import { normalizeEditorMarkdown } from "../../lib/markdown.js";
 import { restoreSliceEscapes } from "../raw-markdown/block-source.js";
 import { createRescuer, type Rescuer } from "./live-rescue.js";
-import { RoomTrail } from "./room-trail.js";
+import { leftReportOf, type LeftReport } from "./left-report.js";
 
 const REMOTE = Symbol("live-remote");
 
@@ -55,8 +55,8 @@ export interface LiveBridge {
   open(input: { path: string }): Promise<LiveOpenResult | { error: string }>;
   update(path: string, update: string): void | Promise<void>;
   awareness(path: string, awareness: string): void | Promise<void>;
-  /** `states`: #2cfkvgw7, the hashes of the room's texts this page went through. */
-  close(path: string, states?: string[]): void | Promise<void>;
+  /** `left`: #2cfkvgw7, the editor's report of its room doc, for the sync round. */
+  close(path: string, left?: LeftReport): void | Promise<void>;
   end?(path: string): void | Promise<void>;
   subscribe(sessionId: string, path: string, listener: (event: LiveEvent) => void): () => void;
 }
@@ -113,7 +113,7 @@ export function windowLiveBridge(): LiveBridge | null {
     },
     update(path, update) { void syncCommand("sync.live.update", { path, bytes: update }); },
     awareness(path, awareness) { void syncCommand("sync.live.awareness", { path, bytes: awareness }); },
-    close(path, states) { void syncCommand("sync.live.close", states && states.length > 0 ? { path, states } : { path }); },
+    close(path, left) { void syncCommand("sync.live.close", left ? { path, left } : { path }); },
     end(path) { void syncCommand("sync.live.end", { path }); },
     subscribe(sessionId, path, listener) {
       return bridge.onState((next: SyncEvent) => {
@@ -210,11 +210,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         return restoreSliceEscapes(normalizeEditorMarkdown(storage.markdown.serializer.serialize(editor.state.doc)));
       };
       const yText = (target: Y.Doc) => mapOptions ? mapOptions.serializeYDoc(target) : "";
-      /** #2cfkvgw7: the room's states for the round, leaving. */
-      const leftStates = (): string[] | undefined => {
-        const current = trail();
-        return current && mapOptions ? current.states((target) => mapOptions.serializeYDoc(target)) : undefined;
-      };
+      /** #2cfkvgw7: the room doc's state and text, for the round, leaving. */
+      const leftReport = (): LeftReport | undefined =>
+        doc && mapOptions ? leftReportOf(doc, (target) => mapOptions.serializeYDoc(target), bytesBase64) : undefined;
       type LiveMapFn = (request: unknown) => Promise<{ mapped: boolean; gone?: boolean }>;
       const liveMaps = ((window as unknown as { __gumplyLiveMaps?: Map<string, Set<LiveMapFn>> }).__gumplyLiveMaps ??= new Map());
       const liveMap = async (request: { mode: "join" | "outside" | "copied"; pageId?: string; serverState?: string; base?: string; text?: string; frontmatter?: string; version?: string | null; history?: string[]; synced?: string }) => {
@@ -270,8 +268,6 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         return { mapped: false };
       };
       let doc: Y.Doc | null = null;
-      /** #2cfkvgw7: the room's texts the current doc went through, for the round when leaving. */
-      let trail: () => RoomTrail | null = () => null;
       let rescuer: Rescuer | null = null;
       let awareness: Awareness | null = null;
       let sessionId: string | null = null;
@@ -424,13 +420,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         doc = new Y.Doc();
         // #7igefiqq: puts back what of this device's own a remote structure change took.
         rescuer = createRescuer(doc, () => (disposed ? null : editor.view), { origin: REMOTE });
-        // Each doc has its own trail: a reset starts the room's texts over.
-        const own = doc;
-        let ownTrail: RoomTrail | null = null;
-        trail = () => ownTrail;
         doc.on("update", (update: Uint8Array, origin: unknown) => {
-          if (ownTrail) ownTrail.record(own, update);
-          else ownTrail = new RoomTrail(update);
           if (origin !== REMOTE && joined && sessionId) {
             send(update);
             markSent();
@@ -650,7 +640,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         if (wasEditable && !readOnly) editor.setEditable(true);
         unsubscribe?.();
         unsubscribe = null;
-        if (opened || opening) void bridge.close(options.path, leftStates());
+        if (opened || opening) void bridge.close(options.path, leftReport());
         opened = false;
         emitPresence();
         window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: options.pageId } }));
@@ -759,7 +749,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         if (liveMaps.size === 0) delete (window as unknown as { __gumplyLiveMap?: unknown }).__gumplyLiveMap;
         stopWaiting();
         unsubscribe?.();
-        if (opened || opening) void bridge.close(options.path, leftStates());
+        if (opened || opening) void bridge.close(options.path, leftReport());
         if (doc || awareness) unbind();
         peers.clear();
         peerNames.clear();

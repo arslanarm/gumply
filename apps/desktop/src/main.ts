@@ -1195,7 +1195,7 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
   liveOutsideWatchOff.push(store.onFileActivity((changed) =>
     live.fileChanged(relative(resolve(binding.localFolder), resolve(changed)).split(sep).join("/"))));
   liveBridge = live.bridge;
-  host.setRoomStates(binding.vaultId, (path) => live.roomStates(path));
+  host.setLiveRooms(binding.vaultId, live.liveRooms);
   liveFolderGuard.opened(binding.vaultId);
 }
 

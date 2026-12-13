@@ -202,17 +202,22 @@ describe("live editing in the browser Worker (#rhvuk939)", () => {
     await one.done();
   });
 
-  it("#2cfkvgw7: keeps the room's states a closed page reported, for this tab's rounds", async () => {
+  it("#2cfkvgw7: keeps the room a closed page reported, for this tab's rounds", async () => {
     const one = tab();
     await one.live.command("sync.live.open", { path: PAGE });
     const hash = "c".repeat(64);
-    await one.live.command("sync.live.close", { path: PAGE, states: [hash, 7, "not-a-hash"] });
-    expect([...(one.live.roomStates(PAGE) ?? [])]).toEqual([hash]);
-    expect(one.live.roomStates("Other.md")).toBeUndefined();
-    // A close with something else than a list leaves them as they were.
+    await one.live.command("sync.live.close", { path: PAGE, left: { v: 1, sv: "AA==", hash } });
+    expect(one.live.liveRooms.get(PAGE)).toMatchObject({ sv: new Uint8Array([0]), hash });
+    expect(one.live.liveRooms.get("Other.md")).toBeUndefined();
+    // One commit of the page takes it.
+    expect(one.live.liveRooms.take(PAGE)?.hash).toBe(hash);
+    expect(one.live.liveRooms.get(PAGE)).toBeUndefined();
     await one.live.command("sync.live.open", { path: PAGE });
-    await one.live.command("sync.live.close", { path: PAGE, states: "c".repeat(64) });
-    expect([...(one.live.roomStates(PAGE) ?? [])]).toEqual([hash]);
+    await one.live.command("sync.live.close", { path: PAGE, left: { v: 1, sv: "AA==", hash } });
+    // A close with a report that isn't well formed leaves none.
+    await one.live.command("sync.live.open", { path: PAGE });
+    await one.live.command("sync.live.close", { path: PAGE, left: { v: 1, sv: "AA==", hash: "x" } });
+    expect(one.live.liveRooms.get(PAGE)).toBeUndefined();
     await one.done();
   });
 

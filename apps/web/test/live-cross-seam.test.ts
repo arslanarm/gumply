@@ -435,10 +435,10 @@ describe("L-W1 ⇄ L-E2 cross-seam ordering", () => {
   });
 });
 
-describe("#2cfkvgw7: leaving a live page reports the room's texts for the round", () => {
-  it("a page file written at an earlier moment of the room is among the states the page reports when it leaves", async () => {
+describe("#2cfkvgw7: leaving a live page reports its room doc for the round", () => {
+  it("the text's hash is the round's hash of the file the page writes, and main gets it with the room", async () => {
     const { createHash } = await import("node:crypto");
-    const { pageTextKey } = await import("@gumply/sync-engine/live/room-states");
+    const { pageTextKey } = await import("@gumply/sync-engine/live/live-stamp");
     const socket = new FakeSocket(frameKey, vaultId, "f", { account: "a", device: "d" }, serverState);
     socket.seedRole = true;
     socket.sendUpdates = false;
@@ -450,7 +450,9 @@ describe("#2cfkvgw7: leaving a live page reports the room's texts for the round"
       frameKey: async () => ({ epoch: 1, key: frameKey }),
       outboxFor: (fileId) => createLiveOutbox({ dir: join(dir, `trail-${fileId}`), vaultId, fileId, keyForEpoch: async () => frameKey }),
       emit: (event: LiveBridgeEvent) => emitSink?.(event),
+      onLeftRoom: (_path, room) => { leftRoom = room; },
     });
+    let leftRoom: { room: string; sv: Uint8Array; hash: string } | null | undefined;
     let closedWith: unknown = undefined;
     (window as unknown as { gumplySync: unknown }).gumplySync = {
       onState: (callback: (state: unknown) => void) => { emitSink = callback; return () => { emitSink = null; }; },
@@ -459,7 +461,7 @@ describe("#2cfkvgw7: leaving a live page reports the room's texts for the round"
         if (name === "sync.live.open") return { ok: true, result: await bridge.open({ path: String(args.path), fileId: "f", readOnly: false }) };
         if (name === "sync.live.update") { bridge.update(String(args.path), String(args.bytes)); return { ok: true, result: null }; }
         if (name === "sync.live.awareness") { bridge.awareness(String(args.path), String(args.bytes)); return { ok: true, result: null }; }
-        if (name === "sync.live.close") { closedWith = args.states; bridge.close(String(args.path)); return { ok: true, result: null }; }
+        if (name === "sync.live.close") { closedWith = args.left; bridge.close(String(args.path), args.left); return { ok: true, result: null }; }
         return { ok: false, error: "unknown" };
       },
     };
@@ -476,13 +478,18 @@ describe("#2cfkvgw7: leaving a live page reports the room's texts for the round"
       editor.commands.insertContent({ type: "paragraph", content: [{ type: "text", text: "Third." }] });
       const latest = `---\ntags: []\n---\n\n${readMarkdown(editor)}\n`;
       editor.destroy();
-      await until(() => expect(Array.isArray(closedWith)).toBe(true));
-      const states = closedWith as string[];
+      await until(() => expect(closedWith).toBeDefined());
+      const report = closedWith as { v: number; sv: string; hash: string };
       // The round's side: the hash of a page file's text, as `loop.ts` takes it.
       const roundHash = (file: string) => createHash("sha256").update(pageTextKey(file)).digest("hex");
-      expect(states).toContain(roundHash(earlier));
-      expect(states).toContain(roundHash(latest));
-      expect(states).not.toContain(roundHash(`---\ntags: []\n---\n\nFirst line. gamma\n`));
+      expect(report.v).toBe(1);
+      expect(report.hash).toBe(roundHash(latest));
+      expect(report.hash).not.toBe(roundHash(earlier));
+      // Main reads it, with the room's id: what the round stamps and compares with.
+      await until(() => expect(leftRoom).toBeTruthy());
+      expect(leftRoom!.room).toBe("s1");
+      expect(leftRoom!.hash).toBe(report.hash);
+      expect(Buffer.from(leftRoom!.sv).toString("base64")).toBe(report.sv);
     } finally {
       if (!editor.isDestroyed) editor.destroy();
       delete (window as unknown as { gumplySync?: unknown }).gumplySync;

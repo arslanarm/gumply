@@ -24,7 +24,7 @@ import { createLiveOutside } from "./live-outside.js";
 import { manifestBaseFor } from "./live-map-base.js";
 import { snapshotDifferingJoiner } from "./live-bind-snapshot.js";
 import { recordLiveSession } from "./live-history.js";
-import { RoomStates } from "./room-states.js";
+import { LeftRooms, type LeftRoom } from "./live-stamp.js";
 
 /** The slice of the server's `VaultStore` the live wiring uses. */
 export interface LiveVaultStore {
@@ -83,8 +83,8 @@ export interface VaultLive {
   bridge: LiveBridge;
   /** An outside write to a vault-relative path (the store's file activity). */
   fileChanged(path: string): void;
-  /** #2cfkvgw7: the room's states a page left here went through (hashes), for the round. */
-  roomStates(path: string): ReadonlySet<string> | undefined;
+  /** #2cfkvgw7: the room each page was left in here, as its editor reported it, for the round. */
+  liveRooms: { get(path: string): LeftRoom | undefined; take(path: string): LeftRoom | undefined };
 }
 
 function frontmatterPrefix(text: string): string {
@@ -125,7 +125,7 @@ export function startVaultLive(deps: VaultLiveDeps): VaultLive {
     read: (path) => store.readWithOwnHash(path),
     accounted: (path) => outside.base(path),
   });
-  const roomStates = new RoomStates();
+  const leftRooms = new LeftRooms();
   /** Pages joined with a file that has changes the room doesn't, and that couldn't be mapped. */
   const ownChanges = new Set<string>();
   /** The index with this page marked as differing, so the shared snapshot path keeps its bytes. */
@@ -205,7 +205,7 @@ export function startVaultLive(deps: VaultLiveDeps): VaultLive {
     onPageOpen: (path) => { outside.open(path); deps.round.hold(path); },
     onPageClose: (path) => { outside.close(path); deps.round.release(path); },
     onLeft: (info) => left.save(info),
-    onRoomStates: (path, hashes) => roomStates.set(path, hashes),
+    onLeftRoom: (path, room) => leftRooms.set(path, room),
     mapBeforeReset: async ({ path, fileId, sessionId, serverState, history, rejoin }) => {
       ownChanges.delete(path);
       if (rejoin) return undefined;
@@ -299,6 +299,6 @@ export function startVaultLive(deps: VaultLiveDeps): VaultLive {
   return {
     bridge,
     fileChanged: (path) => outside.changed(path),
-    roomStates: (path) => roomStates.get(path),
+    liveRooms: { get: (path) => leftRooms.get(path), take: (path) => leftRooms.take(path) },
   };
 }

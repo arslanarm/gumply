@@ -41,7 +41,7 @@ import { newerVaultName, VAULT_NAME_PATH } from "./vault-name.js";
 import { isSyncedPath, scanVault, type ScannedFile, type ScanCacheEntry } from "./scan.js";
 import type { Remote } from "./remote.js";
 import { base64ToBytes, bytesToBase64Url, bytesToHex, utf8Decode, utf8Encode } from "./encoding.js";
-import { pageTextKey } from "./live/room-states.js";
+import { includesState, pageTextKey, readStamp, stampFor, type LeftRoom, type StampIgnored } from "./live/live-stamp.js";
 
 /** A split-round part group the receiver has seen but not yet applied (§8.1). */
 export interface WaitingState {
@@ -96,11 +96,11 @@ export interface LoopParams {
   /** L-W1-6: paths a live session holds; the round leaves them alone entirely. */
   excludePaths?: () => ReadonlySet<string>;
   /**
-   * #2cfkvgw7: for a page this device left, the hashes of the room's texts it went through
-   * (`live/room-states.ts`). A version put off while the page was held whose text is one of them is
-   * an earlier state of the same room, so it is the merge base, not a side.
+   * #2cfkvgw7: what the editor reported when this device left a live page (`live/live-stamp.ts`).
+   * `get` decides whether a stamped version put off while the page was held is an earlier state of
+   * this device's room (its merge base); `take` stamps this device's next commit of the page.
    */
-  roomStates?: (path: string) => ReadonlySet<string> | undefined;
+  liveRooms?: { get(path: string): LeftRoom | undefined; take(path: string): LeftRoom | undefined };
   /**
    * Finishing a link whose upload lost a race (`executeLink`): the local files
    * (`linkPathKey` → hash) the person already chose to upload. They don't count
@@ -1223,10 +1223,27 @@ export class VaultSync {
     const conflictCopies: string[] = [];
     const backups: string[] = [];
     const mergedById = new Map<string, Uint8Array>();
-    /** #2cfkvgw7: is this page file's text one the room went through on this device? */
-    const roomState = (path: string, bytes: Uint8Array): boolean => {
-      const states = params.roomStates?.(path);
-      return states !== undefined && states.has(sha(utf8Encode(pageTextKey(utf8Decode(bytes)))));
+    /** #2cfkvgw7: the hash of a page file's text, as the editor's room text is hashed. */
+    const textHash = (bytes: Uint8Array): string => sha(utf8Encode(pageTextKey(utf8Decode(bytes))));
+    const stampsIgnored = new Map<StampIgnored, number>();
+    /**
+     * #2cfkvgw7: is the put-off `remote` an earlier state of the room this device left the page in?
+     * Its stamp names that room, its text is the stamp's, this device's doc had all of its state, and
+     * this device's file is still the text that doc wrote.
+     */
+    const fromOwnRoom = (path: string, localBytes: Uint8Array, remote: ManifestEntry, remoteBytes: Uint8Array): boolean => {
+      const read = readStamp(remote.live);
+      if (!read) return false;
+      if ("ignored" in read) {
+        stampsIgnored.set(read.ignored, (stampsIgnored.get(read.ignored) ?? 0) + 1);
+        return false;
+      }
+      const mine = params.liveRooms?.get(path);
+      return mine !== undefined &&
+        read.stamp.room === mine.room &&
+        read.stamp.text === textHash(remoteBytes) &&
+        textHash(localBytes) === mine.hash &&
+        includesState(mine.sv, read.stamp.sv);
     };
     let roomBases = 0;
     let applied = 0;
@@ -1312,10 +1329,11 @@ export class VaultSync {
           if (baseBytes) {
             // Kept for a retry: if the upload fails, the row names this base but no longer its blob.
             await baseCache.put(remote.kind, baseBytes).catch(() => undefined);
-            // #2cfkvgw7: a version put off while the page was live, whose text the room went through
-            // here, is where this side's text came from. Its text is the base of the text (the room's
-            // later text wins, its deletions too); the properties still merge from the old base.
-            const roomBase = putOff.has(id) && roomState(local.file.path, remoteBytes!)
+            // #2cfkvgw7: a version stamped with a state of the room this device left the page in, and
+            // this file still that room's text: that version is where this side's text came from. Its
+            // text is the base of the text (the room's later text wins, its deletions too); the
+            // properties still merge from the old base.
+            const roomBase = fromOwnRoom(local.file.path, localNow!, remote, remoteBytes!)
               ? withTextOf(baseBytes, remoteBytes!)
               : null;
             if (roomBase) roomBases += 1;
@@ -1547,8 +1565,10 @@ export class VaultSync {
       }
     }
 
-    // Counts only (§1.3): how many put-off versions were the room's own earlier text.
+    // Counts only (§1.3): how many put-off versions were the room's own earlier state, and stamps
+    // this version can't read (a newer version's, or broken): those merge as without one.
     if (roomBases > 0) params.log?.(`live_round_base_from_room:${roomBases}`);
+    for (const [reason, count] of stampsIgnored) params.log?.(`live_stamp_ignored:${reason}:${count}`);
     // The head is past these changes, so the index keeps what the server has for them.
     const deferred: DeferredChange[] = [];
     for (const id of new Set([...held, ...renamedThere])) {
@@ -1570,6 +1590,21 @@ export class VaultSync {
 
     index = withScan(index, scanned);
     await saveIndex(indexFile(params.bindingDir), index);
+
+    // #2cfkvgw7: a page this device left goes out with its room state, while its text is still the
+    // text the room wrote. Its left room is used up either way: a later commit is not the room's.
+    if (params.liveRooms) {
+      let stamped = 0;
+      for (const item of outgoing) {
+        const change = item.change;
+        if (change.op !== "put" || !item.bytes || !item.file) continue;
+        const stamp = stampFor(params.liveRooms.take(item.file.path), textHash(item.bytes));
+        if (!stamp) continue;
+        item.change = { ...change, live: stamp };
+        stamped += 1;
+      }
+      if (stamped > 0) params.log?.(`live_stamped:${stamped}`);
+    }
 
     // Names first: rename local files before the POST (§6.3/E6).
     const existingPaths = new Map([...manifest.files.values()].map((entry) => [entry.path.normalize("NFC").toLowerCase(), entry.fileId]));
@@ -1720,6 +1755,12 @@ export class VaultSync {
  * §8: changes put off by a live session count in the round that handles them. Their commits
  * were read earlier, so each is counted here as the one change it amounts to now.
  */
+/** An entry without its `live` stamp (only for counting it, here). */
+function withoutStamp(entry: ManifestEntry): Omit<ManifestEntry, "live"> {
+  const { live: _stamp, ...rest } = entry;
+  return rest;
+}
+
 function releasedCommits(
   putOff: ReadonlyMap<string, DeferredChange>,
   held: ReadonlySet<string>,
@@ -1740,7 +1781,7 @@ function releasedCommits(
       ? { op: "remove", fileId }
       : row && !samePath(row.path, entry.path)
         ? { op: "move", fileId, path: entry.path }
-        : { op: "put", ...entry, base: row?.base ?? null };
+        : { op: "put", ...withoutStamp(entry), base: row?.base ?? null };
     result.push({ intent: "edit", author: { deviceName: deviceOf(item) }, changes: [change] });
   }
   return result;

@@ -78,7 +78,7 @@ export type SyncCommandArgs =
   | { name: string }
   | { path: string }
   | { path: string; bytes: string }
-  | { path: string; states: string[] };
+  | { path: string; left: LiveLeftReport };
 
 export interface SyncCommandError {
   error: "unknown_command" | "bad_arguments";
@@ -118,8 +118,26 @@ export function syncCommandFailureLog(command: string, error: unknown): string {
   return `sync_command_failed:${command}:${code}${typeof status === "number" ? `:${status}` : ""}`;
 }
 
-/** #2cfkvgw7: at most this many room states come with a close (`MAX_ROOM_STATES` in the engine; kept dependency-free here). */
-export const LIVE_CLOSE_MAX_STATES = 4_096;
+/**
+ * #2cfkvgw7: closing a live page, the editor reports its room doc (`parseLeftReport` in the engine
+ * reads it; this only checks its shape, dependency-free): `v`, the state vector as base64 (at most
+ * `LIVE_CLOSE_MAX_SV` characters, `MAX_STATE_VECTOR_CHARS` in the engine) and the text's SHA-256 hex.
+ */
+export interface LiveLeftReport {
+  v: 1;
+  sv: string;
+  hash: string;
+}
+
+export const LIVE_CLOSE_MAX_SV = 16_384;
+
+function liveLeftReport(value: unknown): LiveLeftReport | null {
+  if (!value || typeof value !== "object") return null;
+  const { v, sv, hash } = value as { v?: unknown; sv?: unknown; hash?: unknown };
+  if (v !== 1 || typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash)) return null;
+  if (typeof sv !== "string" || sv.length > LIVE_CLOSE_MAX_SV || !/^[A-Za-z0-9+/]*={0,2}$/.test(sv)) return null;
+  return { v, sv, hash };
+}
 
 export function validateSyncCommand(name: unknown, args: unknown): { command: SyncCommandName; args: SyncCommandArgs } {
   if (typeof name !== "string") throw bad("command name must be a string");
@@ -151,12 +169,10 @@ export function validateSyncCommand(name: unknown, args: unknown): { command: Sy
   if (command === "sync.live.close" || command === "sync.live.end") {
     const path = (record as { path?: unknown }).path;
     if (typeof path !== "string" || path.length === 0) throw bad("path must be a non-empty string");
-    // #2cfkvgw7: closing, the editor may report the room's states it went through (sha256 hex).
-    // A list that isn't that is dropped, never the close: a page must always be released.
-    const states = (record as { states?: unknown }).states;
-    if (command === "sync.live.close" && Array.isArray(states) && states.length <= LIVE_CLOSE_MAX_STATES && states.every((hash) => typeof hash === "string" && /^[0-9a-f]{64}$/.test(hash))) {
-      return { command, args: { path, states: states as string[] } };
-    }
+    // #2cfkvgw7: closing, the editor may report its room doc. One that isn't well formed is
+    // dropped, never the close: a page must always be released.
+    const left = command === "sync.live.close" ? liveLeftReport((record as { left?: unknown }).left) : null;
+    if (left) return { command, args: { path, left } };
     return { command, args: { path } };
   }
   if (command === "link.typeCode") {

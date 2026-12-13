@@ -1,4 +1,5 @@
 /** E2 engine types (`spec/sync-manifest` §4, §7.1, §9). Pure data; no vault I/O. */
+import { keptStamp, type LiveStamp } from "./live/live-stamp.js";
 
 export type FileKind = "page" | "board" | "base" | "ink" | "settings" | "obsidian" | "file";
 
@@ -13,6 +14,8 @@ export interface ManifestEntry {
   blobId: string;
   /** Blob's vault-key epoch. */
   epoch: number;
+  /** #2cfkvgw7: a page's put from a live room names its room state (`LiveStamp`, read with `readStamp`). */
+  live?: object;
 }
 
 export interface Manifest {
@@ -34,6 +37,8 @@ export type Change =
       base: string | null;
       /** New-id put only: the file id whose Trash delete this put undoes. */
       revives?: string;
+      /** #2cfkvgw7: a page committed from a live room, as that room's state (older versions ignore it). */
+      live?: LiveStamp;
     }
   | { op: "move"; fileId: string; path: string }
   | { op: "remove"; fileId: string }
@@ -128,5 +133,12 @@ export function entryFromPut(change: Extract<Change, { op: "put" }>): ManifestEn
     size: change.size,
     blobId: change.blobId,
     epoch: change.epoch,
+    ...live(change.live),
   };
+}
+
+/** The put's `live` field, if it is one to keep. */
+function live(value: unknown): { live?: object } {
+  const kept = keptStamp(value);
+  return kept ? { live: kept } : {};
 }
