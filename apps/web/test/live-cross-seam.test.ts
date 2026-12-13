@@ -434,3 +434,58 @@ describe("L-W1 ⇄ L-E2 cross-seam ordering", () => {
     }
   });
 });
+
+describe("#2cfkvgw7: leaving a live page reports the room's texts for the round", () => {
+  it("a page file written at an earlier moment of the room is among the states the page reports when it leaves", async () => {
+    const { createHash } = await import("node:crypto");
+    const { pageTextKey } = await import("@gumply/sync-engine/live/room-states");
+    const socket = new FakeSocket(frameKey, vaultId, "f", { account: "a", device: "d" }, serverState);
+    socket.seedRole = true;
+    socket.sendUpdates = false;
+    let emitSink: ((state: unknown) => void) | null = null;
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "Server" },
+      vaultId,
+      frameKey: async () => ({ epoch: 1, key: frameKey }),
+      outboxFor: (fileId) => createLiveOutbox({ dir: join(dir, `trail-${fileId}`), vaultId, fileId, keyForEpoch: async () => frameKey }),
+      emit: (event: LiveBridgeEvent) => emitSink?.(event),
+    });
+    let closedWith: unknown = undefined;
+    (window as unknown as { gumplySync: unknown }).gumplySync = {
+      onState: (callback: (state: unknown) => void) => { emitSink = callback; return () => { emitSink = null; }; },
+      command: async (name: string, args: Record<string, unknown>) => {
+        if (name === "sync.state") return { ok: true, result: { phase: "ready", vaultId, role: "edit", deviceName: "Laptop" } };
+        if (name === "sync.live.open") return { ok: true, result: await bridge.open({ path: String(args.path), fileId: "f", readOnly: false }) };
+        if (name === "sync.live.update") { bridge.update(String(args.path), String(args.bytes)); return { ok: true, result: null }; }
+        if (name === "sync.live.awareness") { bridge.awareness(String(args.path), String(args.bytes)); return { ok: true, result: null }; }
+        if (name === "sync.live.close") { closedWith = args.states; bridge.close(String(args.path)); return { ok: true, result: null }; }
+        return { ok: false, error: "unknown" };
+      },
+    };
+    const editor = makeEditor("First line.", [createLiveExtension({ pageId: "trail", path: "trail.md", kind: "page" })]);
+    try {
+      await until(() => expect(socket.sent.filter((type) => type === LIVE_UPDATE).length).toBeGreaterThan(0));
+      const end = () => editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+      end();
+      editor.commands.insertContent(" alpha");
+      // What another device in the room writes when it leaves now: its properties, then this text.
+      const earlier = `---\ntags: []\nupdated: 2026-12-13T10:00:05.000Z\n---\n\n${readMarkdown(editor)}\n`;
+      end();
+      editor.commands.insertContent(" beta");
+      editor.commands.insertContent({ type: "paragraph", content: [{ type: "text", text: "Third." }] });
+      const latest = `---\ntags: []\n---\n\n${readMarkdown(editor)}\n`;
+      editor.destroy();
+      await until(() => expect(Array.isArray(closedWith)).toBe(true));
+      const states = closedWith as string[];
+      // The round's side: the hash of a page file's text, as `loop.ts` takes it.
+      const roundHash = (file: string) => createHash("sha256").update(pageTextKey(file)).digest("hex");
+      expect(states).toContain(roundHash(earlier));
+      expect(states).toContain(roundHash(latest));
+      expect(states).not.toContain(roundHash(`---\ntags: []\n---\n\nFirst line. gamma\n`));
+    } finally {
+      if (!editor.isDestroyed) editor.destroy();
+      delete (window as unknown as { gumplySync?: unknown }).gumplySync;
+    }
+  }, 15000);
+});

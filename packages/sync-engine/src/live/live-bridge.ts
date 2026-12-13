@@ -62,6 +62,11 @@ export interface LiveBridgeDeps {
    * file holds. Coming back, only a file that differs from that has changes of its own.
    */
   onLeft?: (info: { path: string; fileId: string; sessionId: string }) => Promise<void> | void;
+  /**
+   * #2cfkvgw7: the page's editor, closing it, reported the room's states it went through (hashes of
+   * their texts). Given before the page is released, so the round that follows has them.
+   */
+  onRoomStates?: (path: string, hashes: readonly string[]) => void;
   /** §3.2.3: end a session after this long with no local edit (default 30 s). */
   endIdleMs?: number;
   /**
@@ -103,8 +108,8 @@ export interface LiveBridge {
   update(path: string, update: string): void;
   /** A local awareness/cursor update. */
   awareness(path: string, awareness: string): void;
-  /** Leave the room (page closed). */
-  close(path: string): void;
+  /** Leave the room (page closed); `states`: the hashes of the room's texts the editor went through. */
+  close(path: string, states?: readonly string[]): void;
   /** L-E3b seam: report an outside edit to the session's mapper (byte event). */
   outsideWrite(path: string, bytes: Uint8Array): Promise<void>;
   /** The last editor settles: flush, one engine round, then `live.end`. */
@@ -350,7 +355,8 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
       // L-E3b seam: main's watcher calls this when the file changes outside a live session.
       await sessions.get(path)?.session.outsideWrite(bytes);
     },
-    close(path) {
+    close(path, states) {
+      if (states) deps.onRoomStates?.(path, states);
       const entry = sessions.get(path);
       if (!entry) {
         // The page was closed, or gave up waiting, before the room answered.

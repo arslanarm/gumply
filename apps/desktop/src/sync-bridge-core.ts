@@ -77,7 +77,8 @@ export type SyncCommandArgs =
   | { vaultId: string; accountId: string }
   | { name: string }
   | { path: string }
-  | { path: string; bytes: string };
+  | { path: string; bytes: string }
+  | { path: string; states: string[] };
 
 export interface SyncCommandError {
   error: "unknown_command" | "bad_arguments";
@@ -117,6 +118,9 @@ export function syncCommandFailureLog(command: string, error: unknown): string {
   return `sync_command_failed:${command}:${code}${typeof status === "number" ? `:${status}` : ""}`;
 }
 
+/** #2cfkvgw7: at most this many room states come with a close (`MAX_ROOM_STATES` in the engine; kept dependency-free here). */
+export const LIVE_CLOSE_MAX_STATES = 4_096;
+
 export function validateSyncCommand(name: unknown, args: unknown): { command: SyncCommandName; args: SyncCommandArgs } {
   if (typeof name !== "string") throw bad("command name must be a string");
   const SHARING: readonly string[] = ["sync.share.lookup", "sync.share.invite", "sync.invites.accept", "sync.invites.decline", "sync.shared.folder", "sync.shared.choose", "sync.members.list", "sync.members.revoke", "sync.members.setRole", "sync.members.remove", "sync.members.leave", "sync.vault.place", "sync.vault.choosePlace", "sync.vault.download", "sync.vault.openLocal"];
@@ -147,6 +151,12 @@ export function validateSyncCommand(name: unknown, args: unknown): { command: Sy
   if (command === "sync.live.close" || command === "sync.live.end") {
     const path = (record as { path?: unknown }).path;
     if (typeof path !== "string" || path.length === 0) throw bad("path must be a non-empty string");
+    // #2cfkvgw7: closing, the editor may report the room's states it went through (sha256 hex).
+    // A list that isn't that is dropped, never the close: a page must always be released.
+    const states = (record as { states?: unknown }).states;
+    if (command === "sync.live.close" && Array.isArray(states) && states.length <= LIVE_CLOSE_MAX_STATES && states.every((hash) => typeof hash === "string" && /^[0-9a-f]{64}$/.test(hash))) {
+      return { command, args: { path, states: states as string[] } };
+    }
     return { command, args: { path } };
   }
   if (command === "link.typeCode") {

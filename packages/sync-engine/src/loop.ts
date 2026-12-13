@@ -27,6 +27,7 @@ import { createVaultStoreSyncPort, type EngineVaultStore } from "./vault-port.js
 import { platform } from "./platform.js";
 import { assessRound, pendingState, resume, stopRound, type BrakeRound, type BrakeState, type IncomingCommit, type OutgoingChange, type PendingBrakeRound } from "./brake.js";
 import { mergeByKind } from "./merge-by-kind.js";
+import { withTextOf } from "./merge-page.js";
 import { decodeSnapshot, foldCommits, manifestFromSnapshot, snapshotOf } from "./manifest.js";
 import { verifyCommit, verifyHead, verifySnapshot } from "./log.js";
 import { BaseCache, emptyIndex, loadIndex, removeRow, saveIndex, setDeferred, setHead, upsertRow, type DeferredChange, type IndexRow, type LocalIndexData } from "./local-index.js";
@@ -39,7 +40,8 @@ import { clearOutbox } from "./outbox.js";
 import { newerVaultName, VAULT_NAME_PATH } from "./vault-name.js";
 import { isSyncedPath, scanVault, type ScannedFile, type ScanCacheEntry } from "./scan.js";
 import type { Remote } from "./remote.js";
-import { base64ToBytes, bytesToBase64Url, bytesToHex, utf8Decode } from "./encoding.js";
+import { base64ToBytes, bytesToBase64Url, bytesToHex, utf8Decode, utf8Encode } from "./encoding.js";
+import { pageTextKey } from "./live/room-states.js";
 
 /** A split-round part group the receiver has seen but not yet applied (§8.1). */
 export interface WaitingState {
@@ -93,6 +95,12 @@ export interface LoopParams {
   onProgress?: (done: number, total: number) => void;
   /** L-W1-6: paths a live session holds; the round leaves them alone entirely. */
   excludePaths?: () => ReadonlySet<string>;
+  /**
+   * #2cfkvgw7: for a page this device left, the hashes of the room's texts it went through
+   * (`live/room-states.ts`). A version put off while the page was held whose text is one of them is
+   * an earlier state of the same room, so it is the merge base, not a side.
+   */
+  roomStates?: (path: string) => ReadonlySet<string> | undefined;
   /**
    * Finishing a link whose upload lost a race (`executeLink`): the local files
    * (`linkPathKey` → hash) the person already chose to upload. They don't count
@@ -1215,6 +1223,12 @@ export class VaultSync {
     const conflictCopies: string[] = [];
     const backups: string[] = [];
     const mergedById = new Map<string, Uint8Array>();
+    /** #2cfkvgw7: is this page file's text one the room went through on this device? */
+    const roomState = (path: string, bytes: Uint8Array): boolean => {
+      const states = params.roomStates?.(path);
+      return states !== undefined && states.has(sha(utf8Encode(pageTextKey(utf8Decode(bytes)))));
+    };
+    let roomBases = 0;
     let applied = 0;
     const notSynced: string[] = [];
     if (readOnly) {
@@ -1298,7 +1312,14 @@ export class VaultSync {
           if (baseBytes) {
             // Kept for a retry: if the upload fails, the row names this base but no longer its blob.
             await baseCache.put(remote.kind, baseBytes).catch(() => undefined);
-            const result = mergeByKind(remote.kind, remote.path, baseBytes, localNow!, remoteBytes!);
+            // #2cfkvgw7: a version put off while the page was live, whose text the room went through
+            // here, is where this side's text came from. Its text is the base of the text (the room's
+            // later text wins, its deletions too); the properties still merge from the old base.
+            const roomBase = putOff.has(id) && roomState(local.file.path, remoteBytes!)
+              ? withTextOf(baseBytes, remoteBytes!)
+              : null;
+            if (roomBase) roomBases += 1;
+            const result = mergeByKind(remote.kind, remote.path, roomBase ?? baseBytes, localNow!, remoteBytes!);
             if (result.ok) {
               mergedBytes = result.bytes;
               mergedById.set(id, result.bytes);
@@ -1526,6 +1547,8 @@ export class VaultSync {
       }
     }
 
+    // Counts only (§1.3): how many put-off versions were the room's own earlier text.
+    if (roomBases > 0) params.log?.(`live_round_base_from_room:${roomBases}`);
     // The head is past these changes, so the index keeps what the server has for them.
     const deferred: DeferredChange[] = [];
     for (const id of new Set([...held, ...renamedThere])) {

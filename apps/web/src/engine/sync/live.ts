@@ -66,6 +66,7 @@ export class BrowserLive {
   private readonly asks = new Map<number, (answer: unknown) => void>();
   private nextAsk = 1;
   private closed = false;
+  private readonly roomStatesOf: (path: string) => ReadonlySet<string> | undefined;
 
   constructor(private readonly deps: BrowserLiveDeps) {
     const live = startVaultLive({
@@ -100,6 +101,12 @@ export class BrowserLive {
       log: (code) => deps.log?.(code),
     });
     this.bridge = live.bridge;
+    this.roomStatesOf = (path) => live.roomStates(path);
+  }
+
+  /** #2cfkvgw7: the room states a page this tab left went through, for the round. */
+  roomStates(path: string): ReadonlySet<string> | undefined {
+    return this.roomStatesOf(path);
   }
 
   /**
@@ -137,9 +144,12 @@ export class BrowserLive {
       case "sync.live.awareness":
         this.bridge.awareness(path, String((args as { bytes?: unknown }).bytes ?? ""));
         return { ok: true };
-      case "sync.live.close":
-        this.bridge.close(path);
+      case "sync.live.close": {
+        // #2cfkvgw7: the hashes the editor reports; the engine keeps only well-formed ones.
+        const states = (args as { states?: unknown }).states;
+        this.bridge.close(path, Array.isArray(states) ? states.filter((hash): hash is string => typeof hash === "string") : undefined);
         return { ok: true };
+      }
       case "sync.live.end":
         await this.bridge.end(path);
         return { ok: true };

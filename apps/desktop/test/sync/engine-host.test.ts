@@ -721,3 +721,21 @@ describe("A1: names reach the round from start and from a cache re-read", () => 
     }
   });
 });
+
+describe("#2cfkvgw7: the room states of pages left live reach the round", () => {
+  it("passes the vault's live wiring to every round, and nothing once it stops", async () => {
+    const seen: Array<ReadonlySet<string> | undefined> = [];
+    const { host: engine } = host({
+      runRound: async (params: { roomStates?: (path: string) => ReadonlySet<string> | undefined }) => {
+        seen.push(params.roomStates?.("P.md"));
+        return outcome();
+      },
+    });
+    const states = new Set(["a".repeat(64)]);
+    engine.setRoomStates("v", (path) => (path === "P.md" ? states : undefined));
+    await engine.run(binding);
+    engine.setRoomStates("v", null);
+    await engine.run(binding);
+    expect(seen).toEqual([states, undefined]);
+  });
+});

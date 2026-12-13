@@ -96,6 +96,8 @@ export class SyncEngineHost {
   private readonly waits = new Map<string, ReturnType<typeof setTimeout>>();
   /** L-W1-6: the page a live session holds per vault; rounds leave it alone. */
   private readonly livePages = new Map<string, Set<string>>();
+  /** #2cfkvgw7: per vault, the room states its live pages went through (from the vault's live wiring). */
+  private readonly roomStates = new Map<string, (path: string) => ReadonlySet<string> | undefined>();
 
   constructor(private readonly deps: EngineHostDeps) {}
 
@@ -130,6 +132,12 @@ export class SyncEngineHost {
       this.livePages.set(vaultId, set);
     }
     set.add(path);
+  }
+
+  /** #2cfkvgw7: where rounds of this vault read the room states of pages left live; null stops it. */
+  setRoomStates(vaultId: string, source: ((path: string) => ReadonlySet<string> | undefined) | null): void {
+    if (source) this.roomStates.set(vaultId, source);
+    else this.roomStates.delete(vaultId);
   }
 
   /** L-W1-6: release one page; other live pages in the vault stay excluded. */
@@ -316,6 +324,7 @@ export class SyncEngineHost {
       author: this.deps.author,
       shouldStop: () => this.locks.get(binding.vaultId)?.stopped === "closed",
       excludePaths: () => this.livePages.get(binding.vaultId) ?? new Set<string>(),
+      roomStates: (path: string) => this.roomStates.get(binding.vaultId)?.(path),
       onProgress: (done, total) => this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "syncing", progress: { done, total } }),
       ...(this.deps.now ? { now: this.deps.now } : {}),
     };

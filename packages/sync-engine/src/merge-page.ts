@@ -237,6 +237,30 @@ function writeNoteLike(envelope: NoteEnvelope, yaml: string | null, body: string
   return `${block}${gap}${bodyText}${envelope.finalNewline ? eol : ""}`;
 }
 
+/**
+ * #2cfkvgw7: `page` with its own properties, file ending and BOM, but the text of `text`. A merge
+ * base built this way merges the properties from `page` and the text from `text`. Null when either
+ * isn't valid UTF-8.
+ */
+export function withTextOf(page: Uint8Array, text: Uint8Array): Uint8Array | null {
+  let pageText: string;
+  let textText: string;
+  try {
+    pageText = decoder.decode(page);
+    textText = decoder.decode(text);
+  } catch {
+    return null;
+  }
+  const template = parseNoteTemplate(pageText);
+  const envelope: NoteEnvelope = {
+    bom: template.bom,
+    eol: template.eol,
+    finalNewline: template.finalNewline,
+    ...(template.blankLinesAfterFrontmatter !== undefined ? { blankLinesAfterFrontmatter: template.blankLinesAfterFrontmatter } : {}),
+  };
+  return encoder.encode(writeNoteLike(envelope, template.yaml, parseFrontmatter(textText).content));
+}
+
 /** Merge one page. Exact byte equality shortcuts keep both properties. */
 export function mergePage(base: Uint8Array, local: Uint8Array, remote: Uint8Array): MergeResult {
   if (equalBytes(local, remote)) return { ok: true, bytes: local.slice() };

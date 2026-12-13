@@ -468,6 +468,7 @@ export class BrowserSyncService {
       shouldStop: () => this.closed,
       // Live pages (here or in another tab) belong to their session until it lets them go.
       excludePaths: () => new Set([...excluded, ...(live?.heldPaths() ?? [])]),
+      roomStates: (path: string) => live?.roomStates(path),
       onProgress: (done, total) => this.publishVault({ state: "syncing", progress: { done, total } }),
     };
   }

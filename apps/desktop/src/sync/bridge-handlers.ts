@@ -97,7 +97,8 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       return { ok: true };
     },
     "sync.live.close": (args) => {
-      liveOrThrow().close((args as { path: string }).path);
+      const { path, states } = args as { path: string; states?: string[] };
+      liveOrThrow().close(path, states);
       return { ok: true };
     },
     "sync.live.end": async (args) => {

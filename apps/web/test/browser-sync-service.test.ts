@@ -816,6 +816,7 @@ describe("live editing in the browser sync service (#rhvuk939)", () => {
   it("has a round leave alone a page live in another tab", async () => {
     const parts = await fixture();
     let excluded: string[] = [];
+    let roomStates: ((path: string) => ReadonlySet<string> | undefined) | undefined;
     const sync = service(parts, {
       trigger: undefined,
       liveStore,
@@ -827,6 +828,7 @@ describe("live editing in the browser sync service (#rhvuk939)", () => {
       },
       runRound: async (params) => {
         excluded = [...(params.excludePaths?.() ?? [])];
+        roomStates = params.roomStates;
         return OUTCOME;
       },
     });
@@ -835,6 +837,12 @@ describe("live editing in the browser sync service (#rhvuk939)", () => {
     await (sync as unknown as Internals).activateBinding();
     await (sync as unknown as Internals).runRound();
     expect(excluded).toEqual(["Notes/Plan.md"]);
+    // #2cfkvgw7: the round asks this tab's live wiring for the room states of pages left here.
+    expect(typeof roomStates).toBe("function");
+    expect(roomStates!("Page.md")).toBeUndefined();
+    const hash = "a".repeat(64);
+    await sync.command("sync.live.close", { path: "Page.md", states: [hash] });
+    expect([...(roomStates!("Page.md") ?? [])]).toEqual([hash]);
   });
 
   it("waits for another tab's round before the round a join needs, instead of skipping it", async () => {

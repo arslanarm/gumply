@@ -954,3 +954,24 @@ describe("#4qkzg8zp: a page opened with no connection, or one the room never ans
     await expect(open).resolves.toMatchObject({ sessionId: "s1", role: "seed" });
   });
 });
+
+describe("#2cfkvgw7: the room's states a closing page reports", () => {
+  it("reach main before the page is released, so the round that follows has them", async () => {
+    const socket = new FakeSocket();
+    const order: string[] = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "A" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: () => undefined,
+      onRoomStates: (path, hashes) => order.push(`states:${path}:${hashes.length}`),
+      onPageClose: (path) => order.push(`release:${path}`),
+      onReleased: () => { order.push("round"); },
+    });
+    await bridge.open({ path: "Note.md", fileId: "f", readOnly: false });
+    bridge.close("Note.md", ["a".repeat(64), "b".repeat(64)]);
+    await until(() => expect(order).toEqual(["states:Note.md:2", "release:Note.md", "round"]));
+  });
+});
