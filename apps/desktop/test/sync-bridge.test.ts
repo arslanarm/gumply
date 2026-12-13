@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { isTrustedSyncSender, syncBadCommandLog, syncCommandFailureLog, validateSyncCommand } from "../src/sync-bridge-core.js";
+import { isTrustedSyncSender, LIVE_CLOSE_MAX_SV, syncBadCommandLog, syncCommandFailureLog, validateSyncCommand } from "../src/sync-bridge-core.js";
+import { MAX_STATE_VECTOR_CHARS } from "@gumply/sync-engine/live/live-stamp";
 import { createC3Handlers } from "../src/sync/bridge-handlers.js";
 
 describe("sync bridge command allowlist", () => {
@@ -401,6 +402,27 @@ describe("L-W1 live bridge commands", () => {
     expect(() => validateSyncCommand("sync.live.update", { path: "N.md" })).toThrow();
     expect(() => validateSyncCommand("sync.live.awareness", { path: "N.md", bytes: 1 })).toThrow();
     expect(() => validateSyncCommand("sync.live.close", {})).toThrow();
+    // #2cfkvgw7: closing, the editor's report of its room doc (its shape only; the engine reads it).
+    const left = { v: 1, sv: "AA==", hash: "a".repeat(64) };
+    expect(validateSyncCommand("sync.live.close", { path: "N.md", left })).toEqual({ command: "sync.live.close", args: { path: "N.md", left } });
+    const longest = { ...left, sv: "A".repeat(LIVE_CLOSE_MAX_SV) };
+    expect(validateSyncCommand("sync.live.close", { path: "N.md", left: longest }).args).toEqual({ path: "N.md", left: longest });
+    expect(LIVE_CLOSE_MAX_SV).toBe(MAX_STATE_VECTOR_CHARS);
+    // One that isn't that is dropped, and the page is still closed.
+    const closeOnly = { command: "sync.live.close", args: { path: "N.md" } };
+    for (const bad of [
+      "x",
+      { ...left, v: 2 },
+      { ...left, hash: "A".repeat(64) },
+      { ...left, hash: "a".repeat(63) },
+      { ...left, sv: 5 },
+      { ...left, sv: "not base64!" },
+      { ...left, sv: "A".repeat(LIVE_CLOSE_MAX_SV + 1) },
+    ]) {
+      expect(validateSyncCommand("sync.live.close", { path: "N.md", left: bad })).toEqual(closeOnly);
+    }
+    // `end` takes none.
+    expect(validateSyncCommand("sync.live.end", { path: "N.md", left })).toEqual({ command: "sync.live.end", args: { path: "N.md" } });
     expect(() => validateSyncCommand("sync.live.end", { path: "" })).toThrow();
   });
 
@@ -413,7 +435,7 @@ describe("L-W1 live bridge commands", () => {
       },
       update: (path: string, update: string) => calls.push(`update:${path}:${update}`),
       awareness: (path: string, awareness: string) => calls.push(`awareness:${path}:${awareness}`),
-      close: (path: string) => calls.push(`close:${path}`),
+      close: (path: string, left?: { hash: string }) => calls.push(`close:${path}${left ? `:${left.hash.slice(0, 4)}` : ""}`),
       outsideWrite: async () => undefined,
       end: async (path: string) => {
         calls.push(`end:${path}`);
@@ -432,8 +454,9 @@ describe("L-W1 live bridge commands", () => {
     await handlers["sync.live.update"]!({ path: "N.md", bytes: "u" });
     await handlers["sync.live.awareness"]!({ path: "N.md", bytes: "a" });
     handlers["sync.live.close"]!({ path: "N.md" });
+    handlers["sync.live.close"]!({ path: "N.md", left: { v: 1, sv: "AA==", hash: "a".repeat(64) } });
     await handlers["sync.live.end"]!({ path: "N.md" });
-    expect(calls).toEqual(["open:N.md:f:false", "update:N.md:u", "awareness:N.md:a", "close:N.md", "end:N.md"]);
+    expect(calls).toEqual(["open:N.md:f:false", "update:N.md:u", "awareness:N.md:a", "close:N.md", "close:N.md:aaaa", "end:N.md"]);
   });
 
   it("#n44wbb6y: a live code from the page reaches main's log; anything but a code is refused", async () => {

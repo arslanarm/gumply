@@ -4,6 +4,7 @@ import { readFile, readdir, rm } from "./platform-fs.js";
 import { atomicWrite } from "./fs-retry.js";
 import { join } from "./platform-path.js";
 import { EngineError, localPath, manifestPath, type FileKind, type ManifestEntry, type StoredHead } from "./types.js";
+import { keptStamp } from "./live/live-stamp.js";
 
 export interface IndexRow {
   fileId: string;
@@ -105,6 +106,7 @@ function parseDeferred(value: unknown): DeferredChange {
       size: entry.size,
       blobId: entry.blobId,
       epoch: entry.epoch,
+      ...(keptStamp(entry.live) ? { live: keptStamp(entry.live) } : {}),
     },
     ...(typeof item.device === "string" ? { device: item.device } : {}),
     ...(typeof item.account === "string" ? { account: item.account } : {}),

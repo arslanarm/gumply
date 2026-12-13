@@ -7,6 +7,7 @@ import { FOLDER_REPLACED } from "./engine/folder-id.js";
 import { readLocalVaultName } from "./engine/vault-name.js";
 import { randomBytes } from "node:crypto";
 import type { SyncCommandHandler } from "../sync-bridge.js";
+import type { LiveLeftReport } from "../sync-bridge-core.js";
 import type { SyncSetup } from "./setup.js";
 import type { SyncEngineHost } from "./engine-host.js";
 import type { SyncState } from "./types.js";
@@ -97,7 +98,8 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       return { ok: true };
     },
     "sync.live.close": (args) => {
-      liveOrThrow().close((args as { path: string }).path);
+      const { path, left } = args as { path: string; left?: LiveLeftReport };
+      liveOrThrow().close(path, left);
       return { ok: true };
     },
     // #n44wbb6y: the page's live codes (a give-up, a failed open) in main's log too. Validated as a code.
