@@ -204,6 +204,8 @@ interface DocumentControls {
   keepMine: () => Promise<void>;
   /** The document was deleted: drop pending/failed saves so nothing retries it. */
   retire?: () => void;
+  /** #2dkakces: how many edits the document has taken; it moves whenever something is typed. */
+  editCount?: () => number;
 }
 
 interface PendingHeading {
@@ -1125,18 +1127,31 @@ export function App() {
     if (decision === "keep-then-reload" && id !== null) {
       const board = isBoardId(id) ? (boardControls.current?.getBoard() ?? null) : null;
       // A database view has no "Before reload" version (no history until N1): Reload drops its change.
+      // #2dkakces: keys typed while a keep is out aren't in it. The editor counts its edits; while
+      // the count moved during a keep, keep again (a duplicate version is better than a loss, and no
+      // text is compared to decide, §1.1). Typing that never stops for KEEP_ROUNDS keeps is left
+      // with the old saver: not retired, it still counts, so quit asks rather than drops it.
+      const KEEP_ROUNDS = 3;
+      let settled = true;
       try {
-        // Inside the try: getMarkdown can refuse (throw) rather than write a lone surrogate.
-        const input = isBoardId(id)
-          ? (board ? { board } : null)
-          : isBaseId(id)
-            ? null
-            : editorControls.current
-              ? { content: editorControls.current.getMarkdown() }
-              : null;
-        if (input) {
+        for (let round = 1; ; round += 1) {
+          const edits = controls?.editCount?.();
+          // Inside the try: getMarkdown can refuse (throw) rather than write a lone surrogate.
+          const input = isBoardId(id)
+            ? (board ? { board } : null)
+            : isBaseId(id)
+              ? null
+              : editorControls.current
+                ? { content: editorControls.current.getMarkdown() }
+                : null;
+          if (!input) break;
           await api.keepUnsaved(id, input);
           kept = true;
+          if (controls?.editCount?.() === edits) break;
+          if (round >= KEEP_ROUNDS) {
+            settled = false;
+            break;
+          }
         }
       } catch {
         setReloadNotKept(true);
@@ -1145,7 +1160,8 @@ export function App() {
       // #7d6eqecd: the old editor's text is in History now (or, for a database view, dropped by
       // this Reload, as it always was), and the page comes back from disk: its pending or
       // conflicted save is moot. Retired, it doesn't count as unsaved once the editor goes (N8).
-      controls?.retire?.();
+      if (settled) controls?.retire?.();
+      else console.warn("[reload] reload_typing_unkept");
     }
     requestPageReload();
     return kept;

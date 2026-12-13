@@ -11,7 +11,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Page, PageMeta } from "@gumply/core";
 import { setupDom } from "./support/editor.js";
 
-const calls = vi.hoisted(() => ({ order: [] as string[], kept: [] as unknown[] }));
+const calls = vi.hoisted(() => ({
+  order: [] as string[],
+  kept: [] as unknown[],
+  /** The editor's text and its edit count (#2dkakces). */
+  text: "mine",
+  edits: 0,
+  /** Typing that arrives while each keep request is out, by call (#2dkakces). */
+  typedDuringKeep: [] as string[],
+}));
 
 vi.mock("../src/api/client.js", async (original) => {
   const actual = await original<typeof import("../src/api/client.js")>();
@@ -37,6 +45,12 @@ vi.mock("../src/api/client.js", async (original) => {
     keepUnsaved: async (_id: never, input: never) => {
       calls.order.push("keep");
       calls.kept.push(input);
+      // The person types while the request is out.
+      const typed = calls.typedDuringKeep.shift();
+      if (typed !== undefined) {
+        calls.text += typed;
+        calls.edits += 1;
+      }
       return {};
     },
   };
@@ -56,7 +70,8 @@ vi.mock("../src/components/Editor.js", () => ({
         getSelection: () => null,
         focusAt: () => undefined,
         focusBody: () => undefined,
-        getMarkdown: () => "mine",
+        getMarkdown: () => calls.text,
+        editCount: () => calls.edits,
         outline: () => [],
         subscribeOutline: () => () => undefined,
         retire: () => calls.order.push("retire"),
@@ -90,6 +105,9 @@ beforeEach(async () => {
   shared.sessionStorage = window.sessionStorage;
   calls.order.length = 0;
   calls.kept.length = 0;
+  calls.text = "mine";
+  calls.edits = 0;
+  calls.typedDuringKeep.length = 0;
   window.location.hash = "#/Note";
   const { App } = await import("../src/App.js");
   container = document.createElement("div");
@@ -115,5 +133,31 @@ describe("#7d6eqecd: Reload after a save conflict", () => {
     expect(order.slice(0, 2)).toEqual(["keep", "retire"]);
     expect(order).toContain("unmount");
     expect(order.indexOf("retire")).toBeLessThan(order.indexOf("unmount"));
+  });
+
+  const clickReload = async () => {
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-testid="conflict-reload"]')!.click(); });
+    await settle();
+  };
+
+  it("#2dkakces: keys typed while the text is being kept are kept too, before the saver is retired", async () => {
+    calls.typedDuringKeep.push(" and more");
+    await clickReload();
+    // The second keep has what came in during the first; nothing typed is in neither place.
+    expect(calls.kept).toEqual([{ content: "mine" }, { content: "mine and more" }]);
+    const order = calls.order.slice(calls.order.indexOf("keep"));
+    expect(order.slice(0, 3)).toEqual(["keep", "keep", "retire"]);
+  });
+
+  it("#2dkakces: typing that keeps coming in is never retired: the old saver stays, so its text still counts", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    calls.typedDuringKeep.push(" a", " b", " c", " d", " e");
+    await clickReload();
+    expect(calls.order).not.toContain("retire");
+    // Never silent (§1.2): a code says the newest typing wasn't kept by the Reload.
+    expect(warn).toHaveBeenCalledWith("[reload] reload_typing_unkept");
+    warn.mockRestore();
+    // It still reloads (the person chose Reload); every keep it made holds the text of its time.
+    expect(calls.kept.length).toBeGreaterThan(1);
   });
 });

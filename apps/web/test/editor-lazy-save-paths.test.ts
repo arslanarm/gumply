@@ -12,7 +12,7 @@ import type { Page } from "@gumply/core";
 import type { Editor as TipTapEditor } from "@tiptap/core";
 import { setupDom } from "./support/editor.js";
 
-const disk = vi.hoisted(() => ({ version: "", content: "", writes: [] as string[], exitWrites: [] as string[] }));
+const disk = vi.hoisted(() => ({ version: "", content: "", writes: [] as string[], exitWrites: [] as string[], conflict: false }));
 
 vi.mock("../src/api/client.js", async (original) => {
   const actual = await original<typeof import("../src/api/client.js")>();
@@ -23,7 +23,11 @@ vi.mock("../src/api/client.js", async (original) => {
     return { id, title: id, content: input.content, updated: disk.version };
   };
   const known: Record<string, (...args: never[]) => unknown> = {
-    updatePage: async (id: string, input: { content: string }) => write(id, input, disk.writes),
+    updatePage: async (id: string, input: { content: string }) => {
+      // #2dkakces: the page changed on disk since this editor loaded it.
+      if (disk.conflict) throw new actual.ApiRequestError(409, "Page changed on disk");
+      return write(id, input, disk.writes);
+    },
     updatePageOnExit: (id: string, input: { content: string }) => Promise.resolve(write(id, input, disk.exitWrites)),
   };
   const api = new Proxy({}, { get: (_target, name: string) => known[name] ?? (async () => []) });
@@ -46,7 +50,7 @@ beforeAll(async () => {
   ({ Editor } = await import("../src/components/Editor.js"));
   ({ installUnloadGuards } = await import("../src/lib/pending-saves.js"));
 }, SETUP_TIMEOUT);
-let controls: { isDirty(): boolean } | undefined;
+let controls: { isDirty(): boolean; editCount(): number } | undefined;
 
 const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
 /** One key at the end of the page, then nothing: the autosave quiet never ends in these tests. */
@@ -71,7 +75,7 @@ beforeEach(async () => {
   vi.useFakeTimers();
 
   controls = undefined;
-  Object.assign(disk, { version: "2026-01-01T00:01", content: "Base", writes: [], exitWrites: [] });
+  Object.assign(disk, { version: "2026-01-01T00:01", content: "Base", writes: [], exitWrites: [], conflict: false });
   removeGuards = installUnloadGuards();
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -79,7 +83,7 @@ beforeEach(async () => {
   const page = { id: "Note", title: "Note", icon: null, parentId: null, tags: [], created: disk.version, updated: disk.version, content: "Base" } as unknown as Page;
   await act(async () => root!.render(createElement(Editor, {
     page, pages: [], onSaveState: () => undefined, onOpenLink: () => undefined, onCreateLink: () => undefined,
-    onReady: (ready: { isDirty(): boolean }) => { controls = ready; },
+    onReady: (ready: { isDirty(): boolean; editCount(): number }) => { controls = ready; },
   })));
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   typing = (container.querySelector(".ProseMirror") as unknown as { editor: TipTapEditor }).editor;
@@ -94,6 +98,26 @@ afterEach(async () => {
   removeGuards = null;
   vi.useRealTimers();
 }, SETUP_TIMEOUT);
+
+it("#2dkakces: every key moves the editor's edit count (what a Reload's keep checks)", async () => {
+  const before = controls!.editCount();
+  await typeKey("!");
+  expect(controls!.editCount()).toBe(before + 1);
+  await typeKey("?");
+  expect(controls!.editCount()).toBe(before + 2);
+});
+
+it("#2dkakces: a save that conflicts is reported as a conflict, not only as failed", async () => {
+  disk.conflict = true;
+  await typeKey("!");
+  let report: unknown;
+  await act(async () => { report = await window.__gumplyFlush!(); });
+  expect(report).toMatchObject({ saved: false, unsaved: [{ kind: "page", failed: true, conflict: true }] });
+  // Resolved (the next write lands), so no conflicted saver outlives this test.
+  disk.conflict = false;
+  await act(async () => { report = await window.__gumplyFlush!(); });
+  expect(report).toMatchObject({ saved: true });
+});
 
 it("Cmd+S writes the key typed just before it", async () => {
   await typeKey("!");
