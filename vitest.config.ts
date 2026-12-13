@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 import { markdownItAlias } from "./apps/web/markdown-it-path";
 
 export default defineConfig({
@@ -31,6 +31,8 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["packages/*/test/**/*.test.ts", "apps/*/test/**/*.test.ts", "e2e/support/*.test.ts", "scripts/*.test.ts"],
+    // #dzvty329: the keystroke-budget tests run on their own after this run (vitest.budget.config.ts).
+    exclude: [...configDefaults.exclude, "**/*.budget.test.ts"],
     // Install the Node platform once per test file before any engine call. A
     // missing install is loud: `platform()` throws instead of silently working.
     setupFiles: [fileURLToPath(new URL("./packages/sync-engine/src/node-platform.ts", import.meta.url))],

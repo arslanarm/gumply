@@ -13,6 +13,10 @@
  * code) is timed just before and after each keystroke. Under load the CPU time of the work itself
  * grows too (shared cores, lower clocks), and the reference grows with it. The scale is never
  * below 1: on a quiet machine, or a faster one, this is exactly the 16 ms gate.
+ *
+ * `*.budget.test.ts` files are not part of the parallel unit run: `npm test` runs them after it,
+ * one file at a time (vitest.budget.config.ts), so they never share the machine with the other
+ * test files. Run alone: `npx vitest run --config vitest.budget.config.ts`.
  */
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Node as PMNode } from "@tiptap/pm/model";
@@ -94,7 +98,17 @@ function keystrokeMeter(doc: PMNode) {
     }
     return cpuMs() - start;
   };
-  for (let warm = 0; warm < WARM_UP; warm += 1) reference();
+  // Cold-reference guard: a reference still running unoptimised code reads slow and would scale a
+  // keystroke down for no reason. Warm it up, then go on until three readings in a row agree
+  // within one clock step (~1 ms); if they never do, nothing is scaled (the plain 16 ms gate).
+  const readings: number[] = [];
+  for (let warm = 0; warm < WARM_UP; warm += 1) readings.push(reference());
+  const settled = (): boolean => {
+    const last = readings.slice(-3);
+    return Math.max(...last) - Math.min(...last) <= 1.5;
+  };
+  for (let extra = 0; extra < 3 * WARM_UP && !settled(); extra += 1) readings.push(reference());
+  const scaling = settled();
   const costs: number[] = [];
   const cpus: number[] = [];
   const walls: number[] = [];
@@ -105,7 +119,8 @@ function keystrokeMeter(doc: PMNode) {
       const before = reference();
       const { cpu, wall } = timed(work);
       // The smaller of the two references: the least slowdown seen around this keystroke.
-      const slowdown = Math.max(1, Math.min(before, reference()) / REFERENCE_QUIET_MS);
+      const after = reference();
+      const slowdown = scaling ? Math.max(1, Math.min(before, after) / REFERENCE_QUIET_MS) : 1;
       costs.push(cpu / slowdown);
       cpus.push(cpu);
       walls.push(wall);
@@ -116,7 +131,7 @@ function keystrokeMeter(doc: PMNode) {
     median: (from = 0): number => median(costs.slice(from)),
     report: (from = 0): string =>
       `${median(costs.slice(from)).toFixed(2)} ms scaled (CPU ${median(cpus.slice(from)).toFixed(2)} ms, wall ` +
-      `${median(walls.slice(from)).toFixed(2)} ms, slowdown ×${median(slowdowns.slice(from)).toFixed(2)})`,
+      `${median(walls.slice(from)).toFixed(2)} ms, slowdown ×${median(slowdowns.slice(from)).toFixed(2)}${scaling ? "" : ", reference never settled: not scaled"})`,
   };
 }
 

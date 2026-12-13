@@ -14,7 +14,7 @@ Use the Node version in `.nvmrc` (24 LTS; 22 is also tested).
 npm install
 npm run dev          # web app on http://localhost:5173, API on :8787, vault in ./vault
 npm run typecheck    # every workspace; must be clean
-npm test             # unit tests (Vitest)
+npm test             # unit tests (Vitest); the keystroke-budget tests (*.budget.test.ts) run after them, one file at a time
 npm run test:e2e     # end-to-end tests (Playwright) against a throwaway vault
 npm run build        # core, server and web
 ```
