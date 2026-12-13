@@ -1587,6 +1587,8 @@ export class VaultSync {
     // Counts only (§1.3): how many put-off versions were the room's own earlier state, and stamps
     // this version can't read (a newer version's, or broken): those merge as without one.
     if (roomBases > 0) params.log?.(`live_round_base_from_room:${roomBases}`);
+    // A round that throws before here (a download that fails later on) writes none of these counts.
+    // That's accepted: the next round redoes those merges and fetches, and counts them then.
     for (const [reason, n] of baseFetchFailed) params.log?.(`base_fetch_failed:${reason}:${n}`);
     for (const [what, n] of merges) params.log?.(`merge:${what}:${n}`);
     for (const [reason, count] of stampsIgnored) params.log?.(`live_stamp_ignored:${reason}:${count}`);

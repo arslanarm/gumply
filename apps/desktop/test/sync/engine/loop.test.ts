@@ -2856,6 +2856,27 @@ describe("the round's log (#952e56mm)", { timeout: 60_000 }, () => {
     expectNoPaths(logs);
   });
 
+  it("a streamed download (a large file) that fails is logged the same way, never with its message", { timeout: 120_000 }, async () => {
+    let fail = false;
+    const logs: string[] = [];
+    const a = await device("A", {});
+    const b = await device("B", {}, (base) => ({
+      ...base,
+      getBlobStream: async (...args: Parameters<NonNullable<Remote["getBlobStream"]>>) => {
+        if (fail) throw fsError(join(dir, "B", "vault", ".gumply", "tmp", "Secret big.bin.tmp"));
+        return base.getBlobStream!(...args);
+      },
+    }), { log: (line: string) => logs.push(line) });
+    // Past the size a download is streamed at (8 MB).
+    await writeFile(join(a.root, "Secret big.bin"), Buffer.alloc(9 * 1024 * 1024, 7));
+    await a.sync.run();
+    fail = true;
+    await expect(b.sync.run()).rejects.toThrow("EIO");
+    expect(logs.some((line) => /^download_failed:[A-Za-z0-9_-]+:EIO$/.test(line))).toBe(true);
+    expect(logs.filter((line) => line.includes("Secret") || line.includes(dir))).toEqual([]);
+    expectNoPaths(logs);
+  });
+
   it("each merge is counted by kind and outcome, so a conflict copy can be traced", async () => {
     const logs: string[] = [];
     const a = await device("A", { "Plan.md": "one\n\ntwo\n\nthree\n" });
