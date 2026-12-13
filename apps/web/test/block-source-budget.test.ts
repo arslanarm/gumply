@@ -6,6 +6,11 @@
  * O(changed blocks), not O(page). Each sample is the **first** edit of an untouched block, which
  * is the expensive case: after that edit the block's source is cleared and later keystrokes in it
  * are cheaper. Measured on the real headless editor pipeline.
+ *
+ * #dzvty329: a keystroke is measured as this thread's CPU time, not wall-clock. Wall-clock also
+ * counts the time the OS gives other processes, so the test failed whenever another full run
+ * shared the machine; the CPU time of the work itself barely moves under load. The 16 ms budget
+ * is unchanged, and any real work added to a keystroke still counts in full.
  */
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Node as PMNode } from "@tiptap/pm/model";
@@ -27,6 +32,23 @@ function bigPage(): string {
   const blocks: string[] = [];
   for (let i = 0; i < PARAGRAPHS; i += 1) blocks.push(`-${i}- ${line}`);
   return blocks.join("\n\n");
+}
+
+type CpuUsage = { user: number; system: number };
+const proc = process as typeof process & { threadCpuUsage?: () => CpuUsage };
+/** This thread's CPU time in ms (user + system); the whole process where Node lacks the per-thread call. */
+function cpuMs(): number {
+  const usage = proc.threadCpuUsage ? proc.threadCpuUsage() : process.cpuUsage();
+  return (usage.user + usage.system) / 1000;
+}
+
+/** Run `work` and report both clocks: CPU time is gated, wall-clock is only logged. */
+function timed(work: () => void): { cpu: number; wall: number } {
+  const wallStart = performance.now();
+  const cpuStart = cpuMs();
+  work();
+  const cpu = cpuMs() - cpuStart;
+  return { cpu, wall: performance.now() - wallStart };
 }
 
 function median(values: number[]): number {
@@ -66,20 +88,21 @@ describe("carried-source keystroke budget", () => {
     for (const index of [1, 2, 3]) editor.view.dispatch(editor.state.tr.insertText("w", posOf(index)));
 
     const samples: number[] = [];
+    const walls: number[] = [];
     for (const index of [200, 900, 1600, 2300, 3000, 3700, 3950]) {
       // The block must carry its source before the edit and lose it after, or this would
       // measure nothing (the clear is the expensive part).
       expect(typeof nodeAt(index).attrs.blockSource).toBe("string");
       const tr = editor.state.tr.insertText("x", posOf(index));
-      const start = performance.now();
-      editor.view.dispatch(tr);
-      samples.push(performance.now() - start);
+      const { cpu, wall } = timed(() => editor.view.dispatch(tr));
+      samples.push(cpu);
+      walls.push(wall);
       expect(nodeAt(index).attrs.blockSource).toBeNull();
     }
 
     const ms = median(samples);
     // eslint-disable-next-line no-console
-    console.log(`carried-source keystroke median: ${ms.toFixed(2)} ms over ${samples.length} samples`);
+    console.log(`carried-source keystroke median: ${ms.toFixed(2)} ms CPU (wall ${median(walls).toFixed(2)} ms) over ${samples.length} samples`);
     expect(ms).toBeLessThanOrEqual(LIMIT_MS);
   }, 120_000);
 
@@ -109,15 +132,15 @@ describe("carried-source keystroke budget", () => {
 
     // One composition-sweep cycle on a fresh block: compose in A (untimed), then time the edit
     // in B that triggers A's deferred clear.
+    const walls: number[] = [];
     const cycle = (a: number, b: number): number => {
       expect(typeof nodeAt(a).attrs.blockSource).toBe("string");
       editor.view.dispatch(editor.state.tr.insertText("に", endOf(a)).setMeta("composition", 1));
       expect(typeof nodeAt(a).attrs.blockSource).toBe("string");
-      const start = performance.now();
-      editor.view.dispatch(editor.state.tr.insertText("x", endOf(b)));
-      const elapsed = performance.now() - start;
+      const { cpu, wall } = timed(() => editor.view.dispatch(editor.state.tr.insertText("x", endOf(b))));
+      walls.push(wall);
       expect(nodeAt(a).attrs.blockSource).toBeNull();
-      return elapsed;
+      return cpu;
     };
 
     // Warm up ProseMirror and the deferred sweep on blocks we do not measure.
@@ -140,7 +163,7 @@ describe("carried-source keystroke budget", () => {
     // 16 ms is unchanged; this only removes a loaded-runner flake.
     if (ms > BUDGET_MS) ms = measure(900);
     // eslint-disable-next-line no-console
-    console.log(`composition-sweep keystroke median: ${ms.toFixed(2)} ms over 15 samples`);
+    console.log(`composition-sweep keystroke median: ${ms.toFixed(2)} ms CPU (wall ${median(walls).toFixed(2)} ms) over 15 samples`);
     expect(ms).toBeLessThanOrEqual(LIMIT_MS);
   }, 180_000);
 });
