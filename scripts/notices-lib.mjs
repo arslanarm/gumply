@@ -5,7 +5,8 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** Licences Gumply may ship without asking (one option of an `OR` is enough). */
-export const ALLOWED = new Set(["MIT", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "0BSD", "OFL-1.1", "BlueOak-1.0.0"]);
+// Unicode-3.0 (#w7jv4dwx, @lead): permissive, keep the notice; nearly every Rust crate graph has it (unicode-ident).
+export const ALLOWED = new Set(["MIT", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "0BSD", "OFL-1.1", "BlueOak-1.0.0", "Unicode-3.0"]);
 
 /**
  * The package directory and name of a bundled file, from its path: the part
@@ -54,14 +55,58 @@ export function licenseIds(expression) {
 }
 
 /**
- * Whether an SPDX expression may ship: some `OR` alternative whose `AND`
- * parts are all allowed. (No nesting deeper than `(A OR B) AND C` occurs in
- * practice; parentheses are flattened, which errs on the strict side for AND.)
+ * Whether an SPDX expression may ship: we may pick, at every `OR`, an option
+ * whose licences are all allowed. Parentheses group, `AND` binds tighter than
+ * `OR`, and `X WITH exception` passes only if allowed as that whole phrase.
+ * A malformed expression is not allowed.
  */
 export function isAllowed(expression, allowed = ALLOWED) {
   if (!expression) return false;
-  const flat = String(expression).replace(/[()]/g, " ").trim();
-  return flat.split(/\s+OR\s+/).some((alternative) => alternative.split(/\s+AND\s+/).every((id) => allowed.has(id.trim())));
+  const tokens = String(expression).match(/\(|\)|[^\s()]+/g) ?? [];
+  let at = 0;
+  const peek = () => tokens[at];
+  const isWord = (token, word) => typeof token === "string" && token.toUpperCase() === word;
+  const fail = () => {
+    throw new Error("malformed");
+  };
+  const atom = () => {
+    const token = tokens[at++];
+    if (token === undefined || token === ")" || isWord(token, "AND") || isWord(token, "OR") || isWord(token, "WITH")) fail();
+    if (token === "(") {
+      const inner = or();
+      if (tokens[at++] !== ")") fail();
+      return inner;
+    }
+    if (isWord(peek(), "WITH")) {
+      at += 1;
+      const exception = tokens[at++];
+      if (exception === undefined || exception === "(" || exception === ")") fail();
+      return allowed.has(`${token} WITH ${exception}`);
+    }
+    return allowed.has(token);
+  };
+  const and = () => {
+    let result = atom();
+    while (isWord(peek(), "AND")) {
+      at += 1;
+      result = atom() && result;
+    }
+    return result;
+  };
+  const or = () => {
+    let result = and();
+    while (isWord(peek(), "OR")) {
+      at += 1;
+      result = and() || result;
+    }
+    return result;
+  };
+  try {
+    const result = or();
+    return at === tokens.length && result;
+  } catch {
+    return false;
+  }
 }
 
 const LICENSE_FILE = /^(licen[cs]e|copying|notice)([.-].*)?$/i;

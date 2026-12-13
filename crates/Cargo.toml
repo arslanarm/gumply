@@ -1,0 +1,33 @@
+# Gumply's Rust workspace (docs/engineering.md §5, plan/rust-tauri).
+# Library crates are host-neutral: they build natively and for wasm32-unknown-unknown.
+[workspace]
+resolver = "3"
+members = ["gumply-wasm-smoke"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+# Pinned exactly: scripts/build-wasm.mjs installs the wasm-bindgen CLI of the
+# version Cargo.lock resolves, and the two must match.
+wasm-bindgen = "=0.2.130"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"

@@ -605,6 +605,27 @@ test('a big graph is laid out by the worker under the app\'s CSP and settles (#g
   }
 });
 
+test('the Rust smoke module loads as WASM under the desktop app\'s CSP (#w7jv4dwx)', async () => {
+  mkdirSync(vault, { recursive: true });
+  const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault });
+  const refused: string[] = [];
+  window.on('console', (message) => {
+    const text = message.text();
+    if (/Content Security Policy|Refused to|WebAssembly/i.test(text)) refused.push(text);
+  });
+  try {
+    await window.waitForFunction(() => typeof (window as unknown as { __gumplyWasmSmoke?: unknown }).__gumplyWasmSmoke === 'function');
+    const hashes = await window.evaluate(async () => {
+      const smoke = await (window as unknown as { __gumplyWasmSmoke: () => Promise<{ fnv1a32(bytes: Uint8Array): number }> }).__gumplyWasmSmoke();
+      return [smoke.fnv1a32(new Uint8Array()), smoke.fnv1a32(new TextEncoder().encode('foobar'))];
+    });
+    expect(hashes).toEqual([0x811c9dc5, 0xbf9cf968]);
+    expect(refused).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
 test('opening a folder that already has files writes nothing into it (#pc3wvc2u)', async () => {
   mkdirSync(vault, { recursive: true });
   writeFileSync(join(vault, 'report.pdf'), '%PDF-1.4');

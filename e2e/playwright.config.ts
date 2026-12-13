@@ -66,7 +66,7 @@ export default defineConfig({
   // The web app imports @gumply/sync-crypto (browser sign-in, B8), which
   // resolves to its built dist/, so build it too: a fresh CI checkout has none.
   webServer: {
-    command: `npm run build -w @gumply/core && npm run build -w @gumply/sync-crypto && npx concurrently -k -n server,web "npm run dev:server" "npx vite apps/web --port ${WEB_PORT} --strictPort"`,
+    command: `npm run build -w @gumply/core && npm run build -w @gumply/sync-crypto && node scripts/build-wasm.mjs && npx concurrently -k -n server,web "npm run dev:server" "npx vite apps/web --port ${WEB_PORT} --strictPort"`,
     cwd: repoRoot,
     url: BASE_URL,
     reuseExistingServer: false,

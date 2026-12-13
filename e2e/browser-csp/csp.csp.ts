@@ -55,6 +55,14 @@ test('the built app boots, saves, and renders KaTeX/Mermaid with zero CSP violat
   });
   expect(controlled).toBe(true);
 
+  // #w7jv4dwx: the Rust smoke module ships in the build and compiles under
+  // 'wasm-unsafe-eval' (no violation is logged below).
+  const hashes = await page.evaluate(async () => {
+    const smoke = (await (window as unknown as { __gumplyWasmSmoke: () => Promise<{ fnv1a32(bytes: Uint8Array): number }> }).__gumplyWasmSmoke());
+    return [smoke.fnv1a32(new Uint8Array()), smoke.fnv1a32(new TextEncoder().encode('foobar'))];
+  });
+  expect(hashes).toEqual([0x811c9dc5, 0xbf9cf968]);
+
   // The index carries the shipped policy.
   const response = await context.request.get('/');
   const csp = response.headers()['content-security-policy'] ?? '';

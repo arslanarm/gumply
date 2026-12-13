@@ -38,6 +38,8 @@ function walk(dir) {
 const files = walk(dist);
 
 if (files.some((file) => file.endsWith("sync-engine-worker.js"))) fail("the e2e-only sync test Worker is in the build");
+// #w7jv4dwx: the Rust crates' WebAssembly is part of every build.
+if (!files.some((file) => /[\\/]assets[\\/]gumply_wasm_smoke_bg-[\w-]+\.wasm$/.test(file))) fail("the Rust WASM module (gumply_wasm_smoke) is missing");
 for (const file of files.filter((f) => f.endsWith(".js"))) {
   const source = readFileSync(file, "utf8");
   if (source.includes("__gumplyEngineFetch")) fail(`test fetch hook leaked into ${file.slice(dist.length + 1)}`);
