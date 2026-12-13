@@ -1921,6 +1921,98 @@ describe("LiveSessions relay (L-W1)", () => {
     a.socket.stop(); back.socket.stop();
   }, 15000);
 
+  it("a local update before the room answers isn't sent into nothing, and says so once (#ibh3fiyu)", async () => {
+    const logs: string[] = [];
+    const a = await peer(aDevice, "A", "Early", "page-early", { log: (code) => logs.push(code) });
+    // Before `start`: no room yet.
+    a.page.text.insert(a.page.text.length, " x");
+    a.page.text.insert(a.page.text.length, " y");
+    expect(logs.filter((code) => code === "live_update_before_join")).toHaveLength(1);
+    await a.session.start();
+    await roomHas("page-early", "Early x y");
+    // Once in the room, typing is sent as usual and nothing more is logged.
+    a.page.text.insert(a.page.text.length, " z");
+    await roomHas("page-early", "Early x y z");
+    expect(logs.filter((code) => code === "live_update_before_join")).toHaveLength(1);
+    a.session.stop();
+    a.socket.stop();
+  }, 20000);
+
+  it("a key typed while a resumed page joins leaves in a frame of its own, before the whole state (#ibh3fiyu)", async () => {
+    // Merged into the resume's frame, the key would travel with every delete this device knows,
+    // the very thing #qbhjkdc5 keeps the offline edits apart from.
+    const { a, b, fixture } = await offlineJoiner("page-resume-key", "BASE", "UNSENT");
+    await expect.poll(() => outboxEntries("B", "page-resume-key"), { timeout: 6_000, interval: 25 }).toBeGreaterThan(0);
+    b.session.stop();
+    b.socket.stop();
+    const seen: Uint8Array[] = [];
+    const apply = a.page.applyUpdate.bind(a.page);
+    a.page.applyUpdate = (update: Uint8Array) => {
+      seen.push(update);
+      apply(update);
+    };
+    const doc = {
+      load: async () => ({ state: fixture.state, sessionId: fixture.sessionId }),
+      write: async () => undefined,
+      delete: async () => undefined,
+    };
+    // The key is typed while the join reads the outbox: in the room, before the resume is sent.
+    let typeDuringJoin: (() => void) | null = null;
+    let typeAfterResume: (() => void) | null = null;
+    const back = await peer(bDevice, "B", "", "page-resume-key", {
+      doc,
+      // Sealing takes a while, so the resume waits behind the key's frame, and a key typed then waits too.
+      frameKeyDelayMs: 150,
+      // Logged right before the resume's whole state is queued: the next key comes after it.
+      log: (code) => {
+        if (!code.startsWith("live_outbox_resend:")) return;
+        const run = typeAfterResume;
+        typeAfterResume = null;
+        if (run) setTimeout(run, 0);
+      },
+      outboxWrap: (inner) => ({
+        ...inner,
+        async load() {
+          const run = typeDuringJoin;
+          typeDuringJoin = null;
+          run?.();
+          return inner.load();
+        },
+      }),
+    });
+    let key: Y.ID | null = null;
+    let later: Y.ID | null = null;
+    const next = () => Y.createID(back.page.doc.clientID, Y.getState(back.page.doc.store, back.page.doc.clientID));
+    typeDuringJoin = () => {
+      key = next();
+      back.page.text.insert(back.page.text.length, "K");
+    };
+    typeAfterResume = () => {
+      later = next();
+      back.page.text.insert(back.page.text.length, "L");
+    };
+    await back.session.start();
+    await waitFor(() => a.page.value().includes("K") && a.page.value().includes("L"), 10_000);
+    expect(key).not.toBeNull();
+    expect(later).not.toBeNull();
+    const seeder = a.page.doc.clientID;
+    const carries = (update: Uint8Array, client: number) => Y.decodeUpdate(update).structs.some((struct) => struct.id.client === client);
+    const has = (id: Y.ID) => (update: Uint8Array) => Y.decodeUpdate(update).structs.some((struct) =>
+      struct.id.client === id.client && struct.id.clock <= id.clock && id.clock < struct.id.clock + struct.length);
+    const first = seen.findIndex(has(key!));
+    expect(first).toBeGreaterThanOrEqual(0);
+    // The key's frame is the key alone, not the resume's whole state (which holds A's text).
+    expect(carries(seen[first]!, seeder)).toBe(false);
+    // And the whole state comes after it.
+    await expect.poll(() => seen.slice(first + 1).some((update) => carries(update, seeder)), { timeout: 10_000, interval: 25 }).toBe(true);
+    // A key typed once the whole state was queued, while it still waited: not in it either.
+    const firstLater = seen.findIndex(has(later!));
+    expect(firstLater).toBeGreaterThan(first);
+    expect(carries(seen[firstLater]!, seeder)).toBe(false);
+    a.session.stop(); back.session.stop();
+    a.socket.stop(); back.socket.stop();
+  }, 20000);
+
   it("never reverts a stale .ydoc; the conflict copy keeps the unsent edit (M3)", async () => {
     const { a, b, fixture } = await offlineJoiner("page-real-src", "BASE", "UNSENT");
     let preserved: Uint8Array | null = null;
