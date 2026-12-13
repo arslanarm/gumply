@@ -113,6 +113,12 @@ export class AttrBatch {
     this.patches.set(pos, { ...this.patches.get(pos), ...patch });
   }
 
+  /** `doc` with every change applied, without a transaction (before a view exists); null if nothing changes or the step fails. */
+  stamped(): PMNode | null {
+    if (this.patches.size === 0) return null;
+    return new AttrsStep([...this.patches].sort((a, b) => a[0] - b[0])).apply(this.doc).doc;
+  }
+
   /** Apply every change to `tr` in one step; `tr.doc` must still be `doc`. False when there is nothing to do. */
   apply(tr: Transaction): boolean {
     if (this.patches.size === 0) return false;

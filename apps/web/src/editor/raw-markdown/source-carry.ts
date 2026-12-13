@@ -13,11 +13,12 @@
  * accumulated and mapped through later transactions, then cleared on the first transaction that
  * arrives after the composition ends — O(changed), never a whole-document sweep.
  */
-import { Extension, type Editor } from "@tiptap/core";
+import { createDocument, Extension, type Editor } from "@tiptap/core";
 import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
-import { changedRanges, clearStaleBlockSourcesAtRanges, stampBlockSources } from "./block-source.js";
-import { clearStaleTableSourcesAtRanges, stampTableSources } from "../table/table.js";
+import { changedRanges, clearStaleBlockSourcesAtRanges, registerBlockSources, stampBlockSources } from "./block-source.js";
+import { clearStaleTableSourcesAtRanges, registerTableSources, stampTableSources } from "../table/table.js";
+import { lastParsedTableSources } from "./markdown-plugin.js";
 import { stampQuoteLines } from "./block-joins.js";
 import { AttrBatch } from "./attr-batch.js";
 
@@ -94,3 +95,37 @@ export function carrySourcesOnLoad(editor: Editor): void {
   tr.setMeta("preventUpdate", true);
   editor.view.dispatch(tr);
 }
+
+/**
+ * #acx8dmzx: stamp the sources on the parsed page before the editor first draws it.
+ *
+ * Stamped after the view exists (`carrySourcesOnLoad`), every block gets a new node, and
+ * ProseMirror redraws the whole page: ~3.5 s for a 1 MB page. Here the page is parsed once from
+ * the HTML tiptap-markdown made of it (in its own `onBeforeCreate`, priority 50; this runs after
+ * it), registered and stamped exactly as `onCreate` does, and handed to tiptap as the document.
+ * `carrySourcesOnLoad` in `onCreate` then finds every block stamped and does nothing. If anything
+ * here fails, the page opens as before and `onCreate` stamps it (logged, never silent).
+ */
+export const CarrySourcesBeforeView = Extension.create({
+  name: "carrySourcesBeforeView",
+  priority: 40,
+  onBeforeCreate() {
+    const content = this.editor.options.content;
+    if (typeof content !== "string") return;
+    try {
+      const doc = createDocument(content, this.editor.schema, this.editor.options.parseOptions);
+      registerTableSources(doc, lastParsedTableSources());
+      registerBlockSources(doc);
+      const batch = new AttrBatch(doc);
+      stampBlockSources(batch);
+      stampTableSources(batch);
+      stampQuoteLines(batch);
+      const stamped = batch.stamped();
+      // tiptap takes a ProseMirror node as is (createNodeFromContent); its `Content` type doesn't
+      // list it. tiptap-markdown puts the page's text back in `onCreate`.
+      if (stamped) this.editor.options.content = stamped as unknown as typeof this.editor.options.content;
+    } catch (error) {
+      console.warn(`[gumply] editor_presource_failed: ${error instanceof Error ? error.name : "unknown"}`);
+    }
+  },
+});

@@ -76,7 +76,7 @@ import { Column, Columns } from "../editor/columns/columns.js";
 import { Carousel, Gallery } from "../editor/image-blocks/nodes.js";
 import { lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.js";
 import { MarkdownBlockSource, registerBlockSources, restoreSliceEscapes, stripBlockSourceMarkers } from "../editor/raw-markdown/block-source.js";
-import { carrySourcesOnLoad, MarkdownSourceCarry } from "../editor/raw-markdown/source-carry.js";
+import { carrySourcesOnLoad, CarrySourcesBeforeView, MarkdownSourceCarry } from "../editor/raw-markdown/source-carry.js";
 import { createLiveExtension } from "../editor/live/live-extension.js";
 import { rememberedLivePageState } from "../editor/live/live-presence-core.js";
 import { liveSaveState } from "../lib/live-save-state.js";
@@ -964,6 +964,7 @@ export function Editor({
       MarkdownBlockJoins,
       MarkdownBlockSource,
       MarkdownSourceCarry,
+      CarrySourcesBeforeView,
       MarkdownBlockquote,
       EmptyLineParagraph,
       MarkdownText,
