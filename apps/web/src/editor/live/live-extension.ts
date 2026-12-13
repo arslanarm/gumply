@@ -121,7 +121,9 @@ export function windowLiveBridge(): LiveBridge | null {
         if (!next || typeof next !== "object") return;
         const event = next as { kind?: string; sessionId?: unknown; filePath?: unknown; path?: unknown; event?: unknown; peer?: unknown; peerEvent?: unknown; subevent?: unknown; state?: unknown; update?: unknown; awareness?: unknown; device?: unknown; deviceName?: unknown; seq?: unknown; code?: unknown; reason?: unknown; copyPath?: unknown };
         if (event.kind !== "live" || typeof event.event !== "string") return;
-        const sameSession = event.sessionId === sessionId;
+        // #zcd4ejnt: an empty id is "no session yet", the same for every page, so it never
+        // matches by itself; such an event goes only to the page its path names.
+        const sameSession = sessionId !== "" && event.sessionId === sessionId;
         const samePath = event.filePath === path || event.path === path;
         if (!sameSession && !samePath) return;
         let name = event.event;
