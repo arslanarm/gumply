@@ -33,7 +33,7 @@ import {
 } from "./settings.js";
 import { isAppDownload, isPrintDownload, pdfName, suggestedName } from "./downloads.js";
 import { windowArguments } from "./e2e-seams.js";
-import { describeFlushes, flushAllSaved, flushLogCode, flushSaved, NO_ANSWER, unsavedWindowNames, type WindowFlush } from "./flush-report.js";
+import { describeFlushes, flushAllSaved, flushSaved, NO_ANSWER, unsavedDialogCode, unsavedWindowNames, type FlushCaller, type WindowFlush } from "./flush-report.js";
 import { desktopT, resolveDesktopLanguage } from "./i18n.js";
 import { spellcheckLanguages } from "./spellcheck.js";
 import { appFrameUrl, classifyNavigation, embedFrameUrl, isEmbedFrameName, mayReadClipboard, nestedFrameUrl, userGuideUrl, vaultFileAction, webEmbedFailureKind, newWindowUrl } from "./urls.js";
@@ -556,7 +556,7 @@ const vaultSwitcher = new VaultSwitcher<RunningServer>({
   discard: (late) => late.close(),
   log: (code) => logLine(code),
   // Save what the page still holds before switching (#3t6v62cb).
-  beforeClose: async () => (await flushRenderer()) || (await confirmUnsaved("switchVaults")),
+  beforeClose: async () => (await flushRenderer("switch_vaults")) || (await confirmUnsaved("switchVaults")),
   opened: (opened, target) => onVaultOpened(opened, target),
 });
 
@@ -677,16 +677,16 @@ let lastFlush = new Map<BrowserWindow, boolean>();
  * (#3t6v62cb). True when everything is on disk. Quitting and a vault switch ask every window;
  * closing one window asks only it.
  */
-async function flushRenderer(only?: BrowserWindow): Promise<boolean> {
+async function flushRenderer(caller: FlushCaller, only?: BrowserWindow): Promise<boolean> {
   lifecycleFlush = true;
   try {
-    return await flushRendererBody(only);
+    return await flushRendererBody(caller, only);
   } finally {
     lifecycleFlush = false;
   }
 }
 
-async function flushRendererBody(only?: BrowserWindow): Promise<boolean> {
+async function flushRendererBody(caller: FlushCaller, only?: BrowserWindow): Promise<boolean> {
   const targets = only ? [only] : liveWindows();
   // The ping runs next to the flush, so the decision below has it without a
   // second wait. The full flush wait stays: a slow page must get its chance.
@@ -706,9 +706,9 @@ async function flushRendererBody(only?: BrowserWindow): Promise<boolean> {
   unsavedDialog.windows = unsavedWindowNames(results);
   // Counts only: window titles (which hold page names) must not reach the log.
   logLine(`flush windows=${results.length} unsaved=${unsavedDialog.windows.length}`);
-  // #7d6eqecd: and why, as codes, so a close that waits on the dialog says which saver held it.
-  const why = flushLogCode(results);
-  if (why) logLine(`flush_unsaved ${why}`);
+  // #7d6eqecd: and why, as counts, so a close that waits on the dialog says what held it.
+  const why = unsavedDialogCode(caller, results);
+  if (why) logLine(why);
   if (unsavedDialog.reason) console.warn(`Not everything is saved (${unsavedDialog.windows.length} window(s))`);
   lastFlush = new Map(outcomes.map(({ win, result }) => [win, flushSaved(result.result)]));
   stalledAtFlush.clear();
@@ -764,12 +764,12 @@ async function waitForRecovery(windows: Iterable<BrowserWindow>, timeoutMs = HAN
  * silent windows so it really can exit (the installer's case).
  */
 async function settleBeforeExit(action: "quit" | "close", only?: BrowserWindow): Promise<"proceed" | "cancel" | "destroy"> {
-  let saved = await flushRenderer(only);
+  let saved = await flushRenderer(action, only);
   if (saved) return "proceed";
   const hung = only ? hungAtFlush.has(only) : unsavedIsOnlyHung();
   if (hung) {
     if (await waitForRecovery(hungAtFlush)) {
-      saved = await flushRenderer(only);
+      saved = await flushRenderer(action, only);
       if (saved) return "proceed";
     } else {
       logLine(`unsaved: page didn't answer after ${Math.round(HANG_RECOVERY_MS / 1000)} s; not waiting for it`);
@@ -2403,7 +2403,7 @@ if (mcpMode) {
         // save it and leave it, instead of destroying the page and its text.
         if (await waitForRecovery([target])) {
           logLine("second-instance: page answered again; saving it, not reloading");
-          await flushRenderer(target).catch(() => undefined);
+          await flushRenderer("second_instance", target).catch(() => undefined);
         } else {
           logLine("second-instance: reloading a hung window");
           windowRevive.get(target)?.(true);

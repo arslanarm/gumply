@@ -10,7 +10,8 @@ export interface PageFlushReport {
   saved: boolean;
   ms: number;
   timedOut: boolean;
-  unsaved: Array<{ kind: string; dirty: boolean; failed: boolean }>;
+  /** `conflict` (#7d6eqecd) is optional: pages from before it send only `failed`. */
+  unsaved: Array<{ kind: string; dirty: boolean; failed: boolean; conflict?: boolean }>;
 }
 
 /** The main process stopped waiting for the page. */
@@ -36,25 +37,34 @@ export function describeFlush(result: unknown, waitMs: number): string | null {
   return `${savers.length > 0 ? savers.join(", ") : "unsaved changes"} (flush took ${took})`;
 }
 
+/** #7d6eqecd: who asked for the flush (main's lifecycle callers). */
+export type FlushCaller = "quit" | "close" | "switch_vaults" | "second_instance";
+
 /**
- * #7d6eqecd: why a flush isn't saved, as codes for the log (§1.3), or null when it is. A window is
- * named by its place in the flush, never by its title (a page's name); a saver by its kind and
- * state. A kind the page sent that isn't a plain word is logged as `other`.
- * Example: `w1:no_answer w2:page=still_saving,board=failed:timed_out`.
+ * #7d6eqecd: why a flush isn't saved, as one code with counts for the log (§1.3), or null when it
+ * is: `unsaved_dialog:<caller>:saving=<n>:failed=<n>:conflict=<n>:no_answer=<n>:other=<n>`.
+ * Savers are counted over every window: still saving, failed, or in conflict (a page from before
+ * the `conflict` field counts a conflict as failed). `no_answer`: windows that didn't answer in
+ * time; `other`: windows that said "not saved" without a report. No titles, kinds or paths.
  */
-export function flushLogCode(results: readonly WindowFlush[]): string | null {
-  const parts = results.flatMap((window, index) => {
-    if (flushSaved(window.result)) return [];
-    const result = window.result;
-    if (result === NO_ANSWER) return [`w${index}:no_answer`];
-    if (!isReport(result) || result.unsaved.length === 0) return [`w${index}:unsaved`];
-    const savers = result.unsaved.map((saver) => {
-      const kind = typeof saver.kind === "string" && /^[a-z][a-z-]{0,23}$/.test(saver.kind) ? saver.kind : "other";
-      return `${kind}=${saver.failed ? "failed" : "still_saving"}`;
-    });
-    return [`w${index}:${savers.join(",")}${result.timedOut ? ":timed_out" : ""}`];
-  });
-  return parts.length > 0 ? parts.join(" ") : null;
+export function unsavedDialogCode(caller: FlushCaller, results: readonly WindowFlush[]): string | null {
+  const count = { saving: 0, failed: 0, conflict: 0, noAnswer: 0, other: 0 };
+  let unsaved = false;
+  for (const { result } of results) {
+    if (flushSaved(result)) continue;
+    unsaved = true;
+    if (result === NO_ANSWER) count.noAnswer += 1;
+    else if (!isReport(result) || result.unsaved.length === 0) count.other += 1;
+    else {
+      for (const saver of result.unsaved) {
+        if (saver.conflict === true) count.conflict += 1;
+        else if (saver.failed) count.failed += 1;
+        else count.saving += 1;
+      }
+    }
+  }
+  if (!unsaved) return null;
+  return `unsaved_dialog:${caller}:saving=${count.saving}:failed=${count.failed}:conflict=${count.conflict}:no_answer=${count.noAnswer}:other=${count.other}`;
 }
 
 /** #vhdp68sm (N8): one window's answer to the flush, with the name it shows (its page's title). */

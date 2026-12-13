@@ -4,10 +4,12 @@ import {
   flushAllSaves,
   flushAllSavesReport,
   hasUnsavedChanges,
+  installUnloadGuards,
   registerSaver,
   retireSaver,
   type PendingSaver,
 } from "../src/lib/pending-saves";
+import { setupDom } from "./support/editor.js";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -76,6 +78,8 @@ describe("pending saves (#3t6v62cb)", () => {
     saver({ kind: "page", hasFailed: () => true });
     saver({ kind: "board", isDirty: () => true, flush: () => new Promise(() => {}) });
     saver({ kind: "ui-state", bestEffort: true, isDirty: () => true });
+    // #7d6eqecd: a failure that is a conflict says so; a saver without `hasConflict` never does.
+    saver({ kind: "page", hasFailed: () => true, hasConflict: () => true });
     const result = flushAllSavesReport(10_000);
     await vi.advanceTimersByTimeAsync(10_000);
     const report = await result;
@@ -83,8 +87,9 @@ describe("pending saves (#3t6v62cb)", () => {
       saved: false,
       timedOut: true,
       unsaved: [
-        { kind: "page", dirty: false, failed: true },
-        { kind: "board", dirty: true, failed: false },
+        { kind: "page", dirty: false, failed: true, conflict: false },
+        { kind: "board", dirty: true, failed: false, conflict: false },
+        { kind: "page", dirty: false, failed: true, conflict: true },
       ],
     });
     expect(report.ms).toBeGreaterThanOrEqual(10_000);
@@ -139,6 +144,26 @@ describe("#5tuxvscu: a closed editor's saver", () => {
     expect(flushAllOnExit()).toBe(true);
     expect(await flushAllSavesReport(30)).toMatchObject({ saved: true, unsaved: [] });
     page.land();
+  });
+
+  it("#7d6eqecd: through window.__gumplyFlush (the one entry for quit, close, a vault switch, a second instance): waited for while out, reported once failed", async () => {
+    setupDom();
+    const remove = installUnloadGuards();
+    try {
+      const page = closing("fails");
+      retireSaver(page.autosave, page.saver, page.unregister);
+      // What every main-process caller asks the page; it waits up to EXIT_FLUSH_TIMEOUT.
+      let answer: unknown;
+      void window.__gumplyFlush!().then((report) => { answer = report; });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      // Waited for while out...
+      expect(answer).toBeUndefined();
+      page.land();
+      // ...and once settled (failed), it is reported as unsaved work.
+      await vi.waitFor(() => expect(answer).toMatchObject({ saved: false, unsaved: [{ kind: "editor", failed: false, dirty: true }] }));
+    } finally {
+      remove();
+    }
   });
 
   it("a last write that never settles holds nothing up for long: the saver goes after the bound, and says so", async () => {

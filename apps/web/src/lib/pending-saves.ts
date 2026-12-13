@@ -26,6 +26,8 @@ export interface PendingSaver {
   isDirty(): boolean;
   /** The last save failed or conflicted. */
   hasFailed(): boolean;
+  /** #7d6eqecd: the failure is a conflict (someone else changed it); optional, absent means no. */
+  hasConflict?(): boolean;
   /** Write now; resolves when done (failures are reported by the saver). */
   flush(): Promise<void>;
   /** Synchronous keepalive send; false when it couldn't be sent. */
@@ -124,7 +126,8 @@ export interface FlushReport {
   /** The wait ran out before every saver finished. */
   timedOut: boolean;
   /** The savers still holding unsaved work. */
-  unsaved: Array<{ kind: string; dirty: boolean; failed: boolean }>;
+  /** `conflict` (#7d6eqecd) is new; the desktop app reads a report without it as before. */
+  unsaved: Array<{ kind: string; dirty: boolean; failed: boolean; conflict: boolean }>;
 }
 
 /** Flush everything and wait (at most `timeout`); report what isn't saved. */
@@ -143,6 +146,7 @@ export async function flushAllSavesReport(timeout = 3000): Promise<FlushReport> 
     kind: saver.kind ?? "editor",
     dirty: saver.isDirty(),
     failed: saver.hasFailed(),
+    conflict: saver.hasConflict?.() === true,
   }));
   return { saved: unsaved.length === 0, ms: Math.round(performance.now() - started), timedOut: !finished, unsaved };
 }

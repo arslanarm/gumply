@@ -1161,6 +1161,7 @@ export function Editor({
       kind: "page",
       isDirty: () => autosave.isDirty(),
       hasFailed: () => autosave.hasFailed(),
+      hasConflict: () => autosave.state === "conflict",
       flush: () => autosave.flush(),
       flushOnExit: () => autosave.flushOnExit(),
     };
