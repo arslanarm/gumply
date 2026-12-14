@@ -7,6 +7,7 @@
  * so for now the layer follows the fixed content width.
  */
 import type { Editor as TipTapEditor } from "@tiptap/react";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
 import {
   emptyPageInk,
@@ -32,8 +33,8 @@ import { registerSaver } from "../lib/pending-saves.js";
 import {
   anchorDelta,
   anchorLineIndex,
-  matchBlock,
-  matchBlockIndex,
+  anchorText,
+  matchBlockIndexInDoc,
   plainOffsetOf,
   pmPosForOffset,
   remapRange,
@@ -91,8 +92,27 @@ const pushCapped = (stack: PageInkDocument[], doc: PageInkDocument): void => {
   if (stack.length > MAX_INK_UNDO) stack.shift();
 };
 
-const sameBlocks = (a: readonly InkBlock[], b: readonly InkBlock[]): boolean =>
-  a.length === b.length && a.every((block, index) => block.left === b[index]?.left && block.top === b[index]?.top && block.text === b[index]?.text);
+const sameStrokeBlocks = (a: ReadonlyMap<string, InkBlock>, b: ReadonlyMap<string, InkBlock>): boolean => {
+  if (a.size !== b.size) return false;
+  for (const [id, block] of a) {
+    const other = b.get(id);
+    if (!other || other.left !== block.left || other.top !== block.top || other.text !== block.text) return false;
+  }
+  return true;
+};
+
+/** The start positions of the given top-level children, in one pass up to the last of them. */
+function startsOfChildren(doc: ProseMirrorNode, indices: ReadonlySet<number>): Map<number, number> {
+  const starts = new Map<number, number>();
+  if (indices.size === 0) return starts;
+  const last = Math.min(Math.max(...indices), doc.childCount - 1);
+  let pos = 0;
+  for (let index = 0; index <= last; index += 1) {
+    if (indices.has(index)) starts.set(index, pos);
+    pos += doc.child(index).nodeSize;
+  }
+  return starts;
+}
 
 const sameDeltas = (a: ReadonlyMap<string, [number, number]>, b: ReadonlyMap<string, [number, number]>): boolean => {
   if (a.size !== b.size) return false;
@@ -120,7 +140,8 @@ export function PageInk({ pageId, editor, readOnly = false }: {
   const liveRef = useRef<PageInkPoint[] | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [blocks, setBlocks] = useState<InkBlock[]>([]);
+  // The measured block of each block-anchored stroke (#eps9wgvi: only those blocks are measured).
+  const [strokeBlocks, setStrokeBlocks] = useState<ReadonlyMap<string, InkBlock>>(() => new Map());
   /** Where a text-range stroke's first character is now, per stroke. */
   const [rangeDeltas, setRangeDeltas] = useState<Map<string, [number, number]>>(() => new Map());
   const measureFrame = useRef<number | null>(null);
@@ -289,44 +310,58 @@ export function PageInk({ pageId, editor, readOnly = false }: {
     return () => window.removeEventListener("gumply:ink-restored", onInkRestored);
   }, [pageId]);
 
-  // Where the note's top-level blocks are right now: block anchoring moves a
+  // Where the blocks strokes belong to are right now: block anchoring moves a
   // stroke when its block moves (an edit above it, a resize).
   const measureBlocks = useCallback(() => {
     const current = editor;
     const layer = layerRef.current;
     if (!current || !layer) return;
-    // Only a page with block-anchored ink pays for laying out every block.
+    // Only a page with block-anchored ink pays for laying out its blocks.
     if (!inkRef.current.strokes.some((stroke) => stroke.range?.blockIndex !== undefined)) return;
     const layerRect = layer.getBoundingClientRect();
     const doc = current.state.doc;
-    const next: InkBlock[] = [];
-    let pos = 0;
-    for (let index = 0; index < doc.childCount; index += 1) {
-      const node = doc.child(index);
+    // #eps9wgvi: each stroke's block is found from the document (no layout) and only those blocks
+    // are measured, not every block on each update (a forced layout of the whole page per key).
+    const indices = new Map<string, number>();
+    for (const stroke of inkRef.current.strokes) {
+      const index = matchBlockIndexInDoc(doc, stroke.range);
+      if (index !== null) indices.set(stroke.id, index);
+    }
+    const starts = startsOfChildren(doc, new Set(indices.values()));
+    const measured = new Map<number, InkBlock | null>();
+    const measure = (index: number): InkBlock | null => {
+      if (measured.has(index)) return measured.get(index) ?? null;
       let dom: Node | null = null;
       try {
-        dom = current.view.nodeDOM(pos);
+        dom = current.view.nodeDOM(starts.get(index) ?? 0);
       } catch {
         dom = null;
       }
+      let block: InkBlock | null = null;
       if (dom instanceof HTMLElement) {
         const rect = dom.getBoundingClientRect();
         // The saved anchor caps block text at 200: compare the same thing.
-        next.push({ left: rect.left - layerRect.left, top: rect.top - layerRect.top, text: (node.textContent ?? "").slice(0, 200) });
+        block = { left: rect.left - layerRect.left, top: rect.top - layerRect.top, text: anchorText(doc.child(index)) };
       }
-      pos += node.nodeSize;
+      measured.set(index, block);
+      return block;
+    };
+    const next = new Map<string, InkBlock>();
+    for (const [id, index] of indices) {
+      const block = measure(index);
+      if (block) next.set(id, block);
     }
-    setBlocks((previous) => (sameBlocks(previous, next) ? previous : next));
+    setStrokeBlocks((previous) => (sameStrokeBlocks(previous, next) ? previous : next));
 
     // Text-range strokes follow their first character's line box.
     const deltas = new Map<string, [number, number]>();
     for (const stroke of inkRef.current.strokes) {
       const range = stroke.range;
       if (!range || range.from === undefined || range.to === undefined || range.charX === undefined || range.charY === undefined) continue;
-      const index = matchBlockIndex(next, range);
-      if (index === null) continue;
+      const index = indices.get(stroke.id);
+      if (index === undefined) continue;
       try {
-        const start = startOfChild(doc, index);
+        const start = starts.get(index) ?? startOfChild(doc, index);
         const coords = current.view.coordsAtPos(pmPosForOffset(doc, start, range.from));
         deltas.set(stroke.id, [round(coords.left - layerRect.left - range.charX), round(coords.top - layerRect.top - range.charY)]);
       } catch {
@@ -545,7 +580,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
   const eraseAt = (point: PageInkPoint, record = true): void => {
     const [x, y] = point;
     const hits = inkRef.current.strokes.filter((stroke) => {
-      const [dx, dy] = rangeDeltas.get(stroke.id) ?? anchorDelta(stroke.range, matchBlock(blocks, stroke.range));
+      const [dx, dy] = rangeDeltas.get(stroke.id) ?? anchorDelta(stroke.range, strokeBlocks.get(stroke.id) ?? null);
       if (stroke.kind === "shape" && stroke.shape && PAGE_SHAPE_SET.has(stroke.shape)) return shapeHit(stroke, x, y, dx, dy);
       return stroke.points.some(([px, py]) => Math.hypot(px + dx - x, py + dy - y) <= stroke.width / 2 + 5);
     });
@@ -1165,7 +1200,7 @@ export function PageInk({ pageId, editor, readOnly = false }: {
       >
         <svg className="page-ink-svg" width="100%" height="100%" aria-hidden="true">
           {ink.strokes.map((stroke) => {
-            const [dx, dy] = rangeDeltas.get(stroke.id) ?? anchorDelta(stroke.range, matchBlock(blocks, stroke.range));
+            const [dx, dy] = rangeDeltas.get(stroke.id) ?? anchorDelta(stroke.range, strokeBlocks.get(stroke.id) ?? null);
             const transform = dx === 0 && dy === 0 ? undefined : `translate(${dx} ${dy})`;
             if (stroke.kind === "shape" && stroke.shape && PAGE_SHAPE_SET.has(stroke.shape)) {
               const color = inkColor(stroke.color);

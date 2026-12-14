@@ -40,6 +40,40 @@ export function matchBlockIndex(blocks: readonly InkBlock[], range: PageInkRange
   return null;
 }
 
+/** A top-level block's text as an anchor stores it (capped at 200). Nodes are immutable: cached. */
+const anchorTexts = new WeakMap<ProseMirrorNode, string>();
+export function anchorText(node: ProseMirrorNode): string {
+  let text = anchorTexts.get(node);
+  if (text === undefined) {
+    text = (node.textContent ?? "").slice(0, 200);
+    anchorTexts.set(node, text);
+  }
+  return text;
+}
+
+/**
+ * #eps9wgvi: `matchBlockIndex` over the document's top-level blocks, without measuring them: the
+ * stored index while its text matches, else the nearest block with the same text (the lower index
+ * on a tie). It searches outward from the stored index, so it reads only the blocks it passes; a
+ * page measures just the blocks its strokes belong to, not every block on each update.
+ */
+export function matchBlockIndexInDoc(doc: ProseMirrorNode, range: PageInkRange | undefined): number | null {
+  if (!range || range.blockIndex === undefined) return null;
+  const count = doc.childCount;
+  const stored = range.blockIndex;
+  const text = range.blockText;
+  if (stored < count && (text === undefined || anchorText(doc.child(stored)) === text)) return stored;
+  if (text === undefined) return null;
+  const reach = Math.max(stored, count - 1 - stored);
+  for (let distance = 1; distance <= reach; distance += 1) {
+    const below = stored - distance;
+    if (below >= 0 && below < count && anchorText(doc.child(below)) === text) return below;
+    const above = stored + distance;
+    if (above < count && anchorText(doc.child(above)) === text) return above;
+  }
+  return null;
+}
+
 /** The block a stroke belongs to. */
 export function matchBlock(blocks: readonly InkBlock[], range: PageInkRange | undefined): InkBlock | null {
   const index = matchBlockIndex(blocks, range);
