@@ -5,7 +5,11 @@ What changed in each Gumply release, newest first. Installers and full release n
 ## Unreleased
 
 **Improved**
+- **Typing on very long pages is quicker.** On each key, parts of the editor went through the whole page again: hidden spoilers, code colouring, numbered lists, columns, tag chips and the hint on an empty line. Now they look only at what the key changed, and the same goes for edits that arrive from another device in a live page. On a 1 MB page (about 25,000 paragraphs) a key now takes about 0.17 s to show instead of about 0.2 s, and the editor's own work per key went from about 27 ms to about 7 ms. On a page with drawings tied to its paragraphs, only those paragraphs are measured after each key, not every one.
 - **Linking a big vault to a new device is much faster.** The desktop app re-checked the whole vault, and every link in it, after each file it downloaded, so linking took longer and longer the more notes there were. Now it adds each new note on its own and works out the links once. In our tests, linking a 1,000-note vault took about 20 s instead of about 100 s, and a 10,000-note vault about 4 minutes instead of well over an hour (after 30 minutes it had downloaded fewer than half of the notes).
+
+**Fixed**
+- **A tag in a line you turn into a code block no longer stays styled as a tag.** The `#tag` chip kept its look inside the new code block until the page was reopened.
 
 ## 1.1.0-rc.14: very long pages, safer saving and live-editing fixes (2026-12-14)
 
