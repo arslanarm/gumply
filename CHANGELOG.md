@@ -10,6 +10,7 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 **Fixed**
 - **A tag in a line you turn into a code block no longer stays styled as a tag.** The `#tag` chip kept its look inside the new code block until the page was reopened.
+- **Live editing: no conflict copy when the other device's leaving ends the live session while you type.** If the other device made the last edit and left, the live session ended for you too, and your next sync could still save a "Gumply sync conflict" copy of the page. The page now reports where its live session stood when it ended, as it does when you close it, so the sync recognises the other device's version and merges without a copy. A real clash still gets a copy.
 
 ## 1.1.0-rc.14: very long pages, safer saving and live-editing fixes (2026-12-14)
 

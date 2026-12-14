@@ -22,7 +22,7 @@ import { DOMParser as PMDOMParser, type Node as PMNode } from "@tiptap/pm/model"
 import { TextSelection, type Selection } from "@tiptap/pm/state";
 import { syncBridge, syncCommand, type SyncEvent } from "../../lib/sync-bridge.js";
 import { learnAwarenessPeers, rememberLivePageState, rememberPeers, type LivePeer } from "./live-presence-core.js";
-import { liveMapOptions, mapJoin, mapLiveEdit } from "./live-map.js";
+import { liveMapOptions, mapJoin, mapLiveEdit, outsideDocs } from "./live-map.js";
 import { normalizeEditorMarkdown } from "../../lib/markdown.js";
 import { restoreSliceEscapes } from "../raw-markdown/block-source.js";
 import { createRescuer, type Rescuer } from "./live-rescue.js";
@@ -263,7 +263,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         if (request.mode === "outside" && typeof request.text === "string" && typeof request.base === "string" && doc) {
           const prefix = typeof request.frontmatter === "string" ? request.frontmatter : "";
           const current = prefix + mapOptions.serializeYDoc(doc);
-          const result = mapLiveEdit(doc, request.base, current, request.text, mapOptions);
+          const result = mapLiveEdit(doc, request.base, current, request.text, mapOptions, outsideDocs(request.base, request.text, mapOptions));
           if (result.mapped && typeof request.version === "string") {
             // Only the properties changed: they are in the file already, and the session holds none,
             // so there is nothing to write unless the page's text is newer than the file's.
@@ -498,6 +498,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         if (event.event === "reset" && event.update) {
           // `reset` is authoritative and replaces local state, never merges: a
           // rejoin must not keep a second history (duplicated text).
+          // #y5vqbz24: the whole page is redrawn; the caret the browser moved is read first, as for an update.
+          readDomFirst();
           const mapped = pendingMapped;
           const bytes = mapped ?? base64Bytes(event.update);
           const typed = typedWhileWaiting();
@@ -622,6 +624,13 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           outside = typeof event.copyPath === "string" ? { copyPath: event.copyPath } : null;
           emitPageState();
           return;
+        }
+        // #78f6j9t9: the room ended under the page (another device left last, or a rejoin was
+        // refused): main releases the page itself and waits for this report of the room doc first,
+        // so the round that follows has it, as on a close. Sent once: the page has no room after.
+        if (event.event === "ended" && opened) {
+          opened = false;
+          void bridge.close(options.path, leftReport());
         }
         if (event.event === "closed" || event.event === "error" || event.event === "ended") {
           active = false;

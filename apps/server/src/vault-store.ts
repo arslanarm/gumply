@@ -254,7 +254,7 @@ const SESSION_BYTES_CAP = 64 * 1024 * 1024;
 const HISTORY_SESSION_MS = 10 * 60_000;
 import { PropertyTypesStore, readRawProperties, rewritePropertyLinks, typedProperties, type RawProperty } from "./properties.js";
 import { readDailySettings, readTemplateSettings } from "./note-settings.js";
-import { sweepTempFiles, writeAtomic } from "./temp-files.js";
+import { FolderSyncs, sweepTempFiles, writeAtomic } from "./temp-files.js";
 import { appendDeleteLog, deleteSource } from "./delete-log.js";
 import { RenameJournal, RESUME_ANY_AFTER_MS, type PendingRename } from "./rename-journal.js";
 import { fixedInstanceId, type InstanceId } from "./instance-id.js";
@@ -4569,7 +4569,8 @@ export class VaultStore {
   private async saveBoardRecord(
     record: PageRecord,
     board: CanvasBoard,
-    options: { minimal?: boolean; base?: string } = {},
+    /** `folders` (#gnfwib93): the batch that syncs the folder (see `AtomicWriteOptions.folders`). */
+    options: { minimal?: boolean; base?: string; folders?: FolderSyncs } = {},
   ): Promise<string | undefined> {
     await assertWritable(record.filePath);
     let repairBackup: string | undefined;
@@ -4595,6 +4596,7 @@ export class VaultStore {
         if (previous === null) await this.freshHistory(record.filePath);
         this.markOwnWrite(record.filePath);
       },
+      folders: options.folders,
     });
     await this.rememberWrite(record.filePath, next);
     stats = await statAfterRename(record.filePath, stats, next);
@@ -5852,7 +5854,10 @@ export class VaultStore {
     const reason = this.historyReason;
     this.historyReason = reason ?? "rename";
     try {
-      await this.rewriteEach(skip, rewriteText, boardNodes, options, rewritten);
+      await this.inFolderBatch(async (folders) => {
+        await this.rewriteEach(skip, rewriteText, boardNodes, options, rewritten, folders);
+        return rewritten;
+      });
     } finally {
       this.historyReason = reason;
     }
@@ -5865,6 +5870,7 @@ export class VaultStore {
     boardNodes: Omit<CanvasRewrite, "text">,
     options: { frontmatter?: boolean },
     rewritten: PageId[],
+    folders: FolderSyncs,
   ): Promise<void> {
     // D37/D43: a conflict copy is never rewritten; nothing is written until the user resolves it.
     const copies = this.copyIds();
@@ -5884,7 +5890,7 @@ export class VaultStore {
         if (!apply) continue;
       }
       try {
-        await apply();
+        await apply(folders);
       } catch (error) {
         // #bajn9rna: a read-only page keeps its link (it's never replaced); the others still get theirs,
         // as N9's batches skip a page whose write fails. Any other error stops the pass as before.
@@ -5905,14 +5911,14 @@ export class VaultStore {
     rewriteText: (markdown: string, source: PageId) => { content: string; count: number },
     boardNodes: Omit<CanvasRewrite, "text">,
     options: { frontmatter?: boolean },
-  ): Promise<(() => Promise<void>) | null> {
+  ): Promise<((folders?: FolderSyncs) => Promise<void>) | null> {
     if (other.board) {
       const result = rewriteCanvas(other.board, { ...boardNodes, text: (markdown) => rewriteText(markdown, other.id).content });
       if (result.count === 0) return null;
       // A match whose new form is what's already there writes nothing (D37).
       if (JSON.stringify(result.board) === JSON.stringify(other.board)) return null;
-      return async () => {
-        await this.saveBoardRecord(other, result.board, { minimal: true });
+      return async (folders) => {
+        await this.saveBoardRecord(other, result.board, { minimal: true, folders });
       };
     }
     const result = rewriteText(other.content, other.id);
@@ -5920,15 +5926,23 @@ export class VaultStore {
     if (result.count === 0 && yaml === null) return null;
     // Links matched but their new form is what's already written: nothing to write (D37).
     if (result.content === other.content && yaml === null) return null;
-    return () => this.writeRewrittenBody(other, result.content, yaml ?? undefined);
+    return (folders) => this.writeRewrittenBody(other, result.content, yaml ?? undefined, folders);
   }
 
-  /** #xgnvipyd: one page's rename rewrite; a write error is logged and skipped, so the other pages still get theirs. */
-  private async applyRenameRewrite(job: RenameRewrite, other: PageRecord, apply: () => Promise<void>): Promise<boolean> {
+  /**
+   * #xgnvipyd: one page's rename rewrite; a write error is logged and skipped, so the other pages still
+   * get theirs. #gnfwib93: the folder's sync is left to the batch's `folders` (`flushRenameFolders`).
+   */
+  private async applyRenameRewrite(
+    job: RenameRewrite,
+    other: PageRecord,
+    apply: (folders?: FolderSyncs) => Promise<void>,
+    folders: FolderSyncs,
+  ): Promise<boolean> {
     const before = other.kind === "page" ? other.content : null;
     const versionBefore = other.updated;
     try {
-      await apply();
+      await apply(folders);
       const after = this.pages.get(other.id);
       if (before !== null && after && after.content !== before) this.rememberRenameRewrite(other.id, before, after.content, versionBefore, after.updated, job.newTitle);
       return true;
@@ -6017,6 +6031,7 @@ export class VaultStore {
     const skip = new Set([...job.skip, renamedId].map((id) => this.resolveId(id)));
     const copies = this.copyIds();
     const late = job.rewriteWith(this.linkMetas(), new Set([job.oldId]));
+    const folders = new FolderSyncs();
     const reason = this.historyReason;
     this.historyReason = reason ?? "rename";
     this.inRenameRewrite += 1;
@@ -6024,12 +6039,59 @@ export class VaultStore {
       for (const other of [...this.pages.values()]) {
         if (known.has(other.id) || skip.has(other.id) || copies.has(other.id)) continue;
         const apply = await this.planRewrite(other, late, {}, { frontmatter: true });
-        if (apply && (await this.applyRenameRewrite(job, other, apply)) && !rewritten.includes(other.id)) rewritten.push(other.id);
+        if (apply && (await this.applyRenameRewrite(job, other, apply, folders)) && !rewritten.includes(other.id)) rewritten.push(other.id);
       }
     } finally {
+      await this.flushRenameFolders(job, folders, rewritten);
       this.inRenameRewrite -= 1;
       this.historyReason = reason;
     }
+  }
+
+  /**
+   * #gnfwib93: a rename batch's folder syncs, once per folder, before the batch counts as done (the
+   * next batch, the rename's answer). A page in a folder that couldn't be synced is named as not
+   * rewritten, as when its own write's folder sync failed (§1.2); `flush` logs the code.
+   */
+  private async flushRenameFolders(job: RenameRewrite, folders: FolderSyncs, rewritten: PageId[]): Promise<void> {
+    const dropped = await this.flushFolders(folders, rewritten);
+    job.failed.push(...dropped);
+  }
+
+  /**
+   * #gnfwib93/#dqdr487c: sync the folders a pass wrote into, once each; the pages in a folder that
+   * couldn't be synced are taken out of `written` and returned (`flush` logs the code).
+   */
+  private async flushFolders(folders: FolderSyncs, written: PageId[]): Promise<PageId[]> {
+    const failed = new Set(await folders.flush());
+    if (failed.size === 0) return [];
+    const dropped = new Set([...this.pages.values()].filter((record) => failed.has(record.filePath)).map((record) => record.id));
+    written.splice(0, written.length, ...written.filter((id) => !dropped.has(id)));
+    return [...dropped];
+  }
+
+  /**
+   * #dqdr487c: a multi-file pass (`run`, its writes given `folders`) whose folders are synced once
+   * each before it counts as done. A page in a folder that couldn't be synced is named as not
+   * rewritten in the operation's answer (`linksNotRewritten`, as a read-only page is); an operation
+   * with no such list fails, as the write's own folder sync failing did before (§1.2). If `run`
+   * throws, its folders are still synced and its error is the one thrown.
+   */
+  private async inFolderBatch(run: (folders: FolderSyncs) => Promise<PageId[]>): Promise<PageId[]> {
+    const folders = new FolderSyncs();
+    let written: PageId[];
+    try {
+      written = await run(folders);
+    } catch (error) {
+      await folders.flush();
+      throw error;
+    }
+    const dropped = await this.flushFolders(folders, written);
+    if (dropped.length > 0) {
+      if (!this.notRewritten) throw new Error(`fs_folder_sync: ${dropped.length} written file(s) not made durable`);
+      this.notRewritten.push(...dropped);
+    }
+    return written;
   }
 
   /**
@@ -6056,6 +6118,7 @@ export class VaultStore {
     const takenOver = this.oldIdTakenOver(job);
     const touched = takenOver ? new Set([...job.touched].map((id) => this.resolveId(id))) : null;
     let at = start;
+    const folders = new FolderSyncs();
     this.inRenameRewrite += 1;
     try {
       for (let visited = 0; at < job.ids.length; at++, visited++) {
@@ -6078,9 +6141,10 @@ export class VaultStore {
           apply = await this.planRewrite(other, job.rewriteText, {}, { frontmatter: true });
           if (!apply) continue;
         }
-        if (await this.applyRenameRewrite(job, other, apply) && !rewritten.includes(other.id)) rewritten.push(other.id);
+        if (await this.applyRenameRewrite(job, other, apply, folders) && !rewritten.includes(other.id)) rewritten.push(other.id);
       }
     } finally {
+      await this.flushRenameFolders(job, folders, rewritten);
       this.inRenameRewrite -= 1;
       this.historyReason = reason;
     }
@@ -6112,7 +6176,7 @@ export class VaultStore {
   }
 
   /** Write a page body changed by a rewrite (D12, C1, C2): header keys and every untouched byte kept. */
-  private async writeRewrittenBody(other: PageRecord, content: string, frontmatterYaml?: string): Promise<void> {
+  private async writeRewrittenBody(other: PageRecord, content: string, frontmatterYaml?: string, folders?: FolderSyncs): Promise<void> {
     const rewrittenAt = new Date().toISOString();
     const otherWritten = await this.writePage(
       other.filePath,
@@ -6129,6 +6193,7 @@ export class VaultStore {
       undefined,
       undefined,
       frontmatterYaml,
+      folders,
     );
     other.content = noteBody(content);
     other.updated = otherWritten.frontmatter
@@ -6566,7 +6631,7 @@ export class VaultStore {
     const reason = this.historyReason;
     this.historyReason = reason ?? "move";
     try {
-      return await this.relinkEach(relevant, options);
+      return await this.inFolderBatch((folders) => this.relinkEach(relevant, options, folders));
     } finally {
       this.historyReason = reason;
     }
@@ -6575,6 +6640,7 @@ export class VaultStore {
   private async relinkEach(
     relevant: ReadonlyArray<{ from: PageId; to: PageId }>,
     options: RelinkOptions,
+    folders: FolderSyncs,
   ): Promise<PageId[]> {
     const files = await this.attachmentFiles();
     // #sj5a2trb: relative links to any vault file follow the note, so `exists` sees the whole vault.
@@ -6600,6 +6666,10 @@ export class VaultStore {
         next,
         ["updated"],
         titleFromId(record.id),
+        undefined,
+        undefined,
+        undefined,
+        folders,
       );
       record.content = noteBody(next);
       record.updated = written.frontmatter ? writtenVersion(at, written.mtimeMs) : mtimeVersion(written.mtimeMs);
@@ -7689,56 +7759,65 @@ export class VaultStore {
     const rewrittenPages: PageId[] = [];
     const skippedPages: PageId[] = [];
     const copies = this.copyIds();
-    for (const record of [...this.pages.values()]) {
-      // D37/D43: a conflict copy keeps its tags as written until the user resolves it.
-      if (copies.has(record.id)) continue;
-      const changed = record.board ? this.boardWithTagRenamed(record.board, from, to) : null;
-      const fmTags = record.board ? null : renameTagList(record.fmTags, from, to);
-      const body = record.board ? null : renameInlineTag(record.content, from, to);
-      if (!changed && !fmTags && !(body && body.count > 0)) continue;
+    // #dqdr487c: each folder written is synced once, before the rename answers.
+    await this.inFolderBatch(async (folders) => {
+      for (const record of [...this.pages.values()]) {
+        // D37/D43: a conflict copy keeps its tags as written until the user resolves it.
+        if (copies.has(record.id)) continue;
+        const changed = record.board ? this.boardWithTagRenamed(record.board, from, to) : null;
+        const fmTags = record.board ? null : renameTagList(record.fmTags, from, to);
+        const body = record.board ? null : renameInlineTag(record.content, from, to);
+        if (!changed && !fmTags && !(body && body.count > 0)) continue;
 
-      // An open editor with unsaved edits: its file is left alone, never overwritten.
-      if (skip.includes(record.id)) {
-        skippedPages.push(record.id);
-        continue;
-      }
-      // D22: never write over a change this store hasn't seen (#y5k39njn: other bytes under the same file time too).
-      const info = await stat(record.filePath).catch(() => null);
-      if (await this.changedOnDiskSince(record, info)) {
-        skippedPages.push(record.id);
-        continue;
-      }
+        // An open editor with unsaved edits: its file is left alone, never overwritten.
+        if (skip.includes(record.id)) {
+          skippedPages.push(record.id);
+          continue;
+        }
+        // D22: never write over a change this store hasn't seen (#y5k39njn: other bytes under the same file time too).
+        const info = await stat(record.filePath).catch(() => null);
+        if (await this.changedOnDiskSince(record, info)) {
+          skippedPages.push(record.id);
+          continue;
+        }
 
-      if (changed) {
-        await this.saveBoardRecord(record, changed);
-      } else {
-        const at = new Date().toISOString();
-        const content = body?.content ?? record.content;
-        const tags = fmTags ?? record.fmTags;
-        // Only what the rename changes: the `tags` line when the list
-        // changed, and `updated:` only in a file that already has it. An
-        // Obsidian note never gains Gumply's keys; a plain note changes only
-        // its body bytes (#9bx3aznb, @opus-hunter's P2).
-        const raw = await readFile(record.filePath, "utf8").catch(() => null);
-        const hasUpdated = raw !== null && frontmatterKeys(parseNoteTemplate(raw).yaml).includes("updated");
-        const written = await this.writePage(
-          record.filePath,
-          { title: record.title, ...(record.icon ? { icon: record.icon } : {}), tags, created: record.created, updated: at },
-          content,
-          [...(fmTags ? ["tags"] : []), ...(hasUpdated ? ["updated"] : [])],
-          titleFromId(record.id),
-        );
-        record.content = content;
-        record.fmTags = tags;
-        record.updated = hasUpdated && written.frontmatter ? writtenVersion(at, written.mtimeMs) : mtimeVersion(written.mtimeMs);
-        record.fileMtimeMs = written.mtimeMs;
-        this.refreshTags(record);
+        if (changed) {
+          await this.saveBoardRecord(record, changed, { folders });
+        } else {
+          const at = new Date().toISOString();
+          const content = body?.content ?? record.content;
+          const tags = fmTags ?? record.fmTags;
+          // Only what the rename changes: the `tags` line when the list
+          // changed, and `updated:` only in a file that already has it. An
+          // Obsidian note never gains Gumply's keys; a plain note changes only
+          // its body bytes (#9bx3aznb, @opus-hunter's P2).
+          const raw = await readFile(record.filePath, "utf8").catch(() => null);
+          const hasUpdated = raw !== null && frontmatterKeys(parseNoteTemplate(raw).yaml).includes("updated");
+          const written = await this.writePage(
+            record.filePath,
+            { title: record.title, ...(record.icon ? { icon: record.icon } : {}), tags, created: record.created, updated: at },
+            content,
+            [...(fmTags ? ["tags"] : []), ...(hasUpdated ? ["updated"] : [])],
+            titleFromId(record.id),
+            undefined,
+            undefined,
+            undefined,
+            folders,
+          );
+          record.content = content;
+          record.fmTags = tags;
+          record.updated = hasUpdated && written.frontmatter ? writtenVersion(at, written.mtimeMs) : mtimeVersion(written.mtimeMs);
+          record.fileMtimeMs = written.mtimeMs;
+          this.refreshTags(record);
+        }
+        rewrittenPages.push(record.id);
       }
-      rewrittenPages.push(record.id);
-    }
-    // #6iqdzmnp: a tag rename edits page bodies and frontmatter in place
-    // (neither `updateNow` nor the watcher runs), so move the gallery's version.
-    if (rewrittenPages.length > 0) this.pageRevision += 1;
+      // #6iqdzmnp: a tag rename edits page bodies and frontmatter in place
+      // (neither `updateNow` nor the watcher runs), so move the gallery's version
+      // (here, before the folder syncs: the records changed even if one fails).
+      if (rewrittenPages.length > 0) this.pageRevision += 1;
+      return rewrittenPages;
+    });
     return { renamed: rewrittenPages.length, rewrittenPages, skippedPages };
   }
 
@@ -8126,18 +8205,20 @@ export class VaultStore {
       const suffix = newFile.slice(to.length);
       byOldFile.set(`${from}${suffix}`.toLowerCase(), newFile);
     }
-    const changed: PageId[] = [];
     const copies = this.copyIds();
-    for (const board of [...this.pages.values()]) {
-      if (!board.board || copies.has(board.id)) continue;
-      const result = rewriteCanvas(board.board, {
-        file: (path) => byOldFile.get(path.replace(/^\/+/, "").toLowerCase()) ?? null,
-      });
-      if (result.count === 0) continue;
-      await this.saveBoardRecord(board, result.board, { minimal: true });
-      changed.push(board.id);
-    }
-    return changed;
+    return this.inFolderBatch(async (folders) => {
+      const changed: PageId[] = [];
+      for (const board of [...this.pages.values()]) {
+        if (!board.board || copies.has(board.id)) continue;
+        const result = rewriteCanvas(board.board, {
+          file: (path) => byOldFile.get(path.replace(/^\/+/, "").toLowerCase()) ?? null,
+        });
+        if (result.count === 0) continue;
+        await this.saveBoardRecord(board, result.board, { minimal: true, folders });
+        changed.push(board.id);
+      }
+      return changed;
+    });
   }
 
   private allEdges(): LinkEdge[] {
@@ -9732,6 +9813,8 @@ export class VaultStore {
     properties?: { values: Record<string, unknown>; changed: string[]; renames: Array<{ from: string; to: string }> },
     /** #3c86ify2: the existing frontmatter YAML with rewritten link values (used as the template's YAML). */
     frontmatterYaml?: string,
+    /** #gnfwib93: the batch that syncs the folder (see `AtomicWriteOptions.folders`). */
+    folders?: FolderSyncs,
   ): Promise<{ mtimeMs: number; frontmatter: boolean; titleKey: boolean; text: string }> {
     await assertWritable(filePath);
     await mkdir(dirname(filePath), { recursive: true });
@@ -9829,6 +9912,7 @@ export class VaultStore {
         if (previous === null) await this.freshHistory(filePath);
         this.markOwnWrite(filePath);
       },
+      folders,
     });
     await this.rememberWrite(filePath, text);
     const { mtimeMs } = await statAfterRename(filePath, written, text);

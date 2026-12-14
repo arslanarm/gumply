@@ -1,6 +1,6 @@
 import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { describeAtomicWriteMatrix } from "../../../test-support/atomic-write-matrix";
 import { isGumplyTempName, setAtomicWriter, setRenameRetryWait, writeAtomic } from "../src/temp-files";
@@ -152,9 +152,12 @@ describe("writeAtomic, Node's steps (#q528r8s4)", () => {
 
   it("a host's own steps replace Node's (the browser engine sets memfs's)", async () => {
     const calls: string[] = [];
-    setAtomicWriter({ write: async (target, data) => { calls.push(`${target}=${String(data)}`); } });
+    setAtomicWriter({
+      write: async (target, data) => { calls.push(`${target}=${String(data)}`); },
+      syncFolder: async (at) => { calls.push(`sync ${at}`); },
+    });
     await writeAtomic(file, "new\n");
-    expect(calls).toEqual([`${file}=new\n`]);
+    expect(calls).toEqual([`${file}=new\n`, `sync ${dirname(file)}`]);
     expect(await readFile(file, "utf8")).toBe("old\n");
   });
 });
