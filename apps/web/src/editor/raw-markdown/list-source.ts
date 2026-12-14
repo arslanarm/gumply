@@ -35,6 +35,7 @@ import { Extension } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
 import { Mapping } from "@tiptap/pm/transform";
+import { changedBlocks } from "../changed-blocks.js";
 
 export const NUMBER_ATTR = "data-md-number";
 export const CHECK_ATTR = "data-md-check";
@@ -146,11 +147,14 @@ function inSequence(numbers: number[]): boolean {
  */
 export function renumberAfterEdit(transactions: readonly Transaction[], oldDoc: PMNode, newDoc: PMNode, tr: Transaction): boolean {
   if (!transactions.some((step) => step.docChanged) || transactions.some((step) => step.getMeta("y-sync$"))) return false;
+  // #eps9wgvi: only the top-level blocks the edit changed (a list it didn't reach is the same node).
+  const change = changedBlocks(oldDoc, newDoc);
+  if (!change) return false;
   const back = new Mapping();
   for (const step of transactions) back.appendMapping(step.mapping);
   const inverted = back.invert();
   let changed = false;
-  newDoc.descendants((node, pos) => {
+  newDoc.nodesBetween(change.from, change.toNew, (node, pos) => {
     if (node.type.name !== "orderedList") return true;
     const now = writtenNumbers(node);
     if (!now || inSequence(now)) return true;
