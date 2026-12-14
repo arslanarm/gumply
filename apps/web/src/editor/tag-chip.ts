@@ -12,6 +12,7 @@ import { Extension } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import { changedBlocks, changedBlocksMapping } from "./changed-blocks.js";
 
 let opener: (tag: string) => void = () => {};
 
@@ -63,32 +64,17 @@ function decorate(doc: ProseMirrorNode): DecorationSet {
 
 /**
  * After an edit, only the textblocks the transaction touched are scanned
- * again (a long page stays cheap to type in, #evh35bn7).
+ * again (a long page stays cheap to type in, #evh35bn7). #eps9wgvi: the
+ * touched top-level blocks come from comparing the documents, not the step
+ * maps, which cover the whole page for a remote edit.
  */
-function update(tr: Transaction, previous: DecorationSet): DecorationSet {
-  let set = previous.map(tr.mapping, tr.doc);
-  const ranges: Array<[number, number]> = [];
-  tr.mapping.maps.forEach((map, index) => {
-    map.forEach((_oldStart, _oldEnd, newStart, newEnd) => {
-      // Later steps move earlier ranges: map them to the final document.
-      const rest = tr.mapping.slice(index + 1);
-      ranges.push([rest.map(newStart, -1), rest.map(newEnd, 1)]);
-    });
-  });
-  const doc = tr.doc;
-  for (const [rawFrom, rawTo] of ranges) {
-    const from = Math.max(0, Math.min(rawFrom, doc.content.size));
-    const to = Math.max(from, Math.min(rawTo, doc.content.size));
-    const fresh: Decoration[] = [];
-    // A block that became code keeps no chips.
-    set = set.remove(set.find(from, to));
-    eachTextblock(doc, from, to, (node, pos) => {
-      set = set.remove(set.find(pos, pos + node.nodeSize));
-      decorateBlock(node, pos, fresh);
-    });
-    if (fresh.length > 0) set = set.add(doc, fresh);
-  }
-  return set;
+function update(tr: Transaction, previous: DecorationSet, oldDoc: ProseMirrorNode): DecorationSet {
+  const change = changedBlocks(oldDoc, tr.doc);
+  if (!change) return previous;
+  const fresh: Decoration[] = [];
+  // A block that became code keeps no chips: the mapping drops every chip inside the changed blocks.
+  eachTextblock(tr.doc, change.from, change.toNew, (node, pos) => decorateBlock(node, pos, fresh));
+  return previous.map(changedBlocksMapping(change), tr.doc).add(tr.doc, fresh);
 }
 
 const key = new PluginKey<DecorationSet>("tagChips");
@@ -105,7 +91,7 @@ export const TagChips = Extension.create({
         key,
         state: {
           init: (_config, state) => decorate(state.doc),
-          apply: (tr, previous) => (tr.docChanged ? update(tr, previous) : previous),
+          apply: (tr, previous, old) => (tr.docChanged ? update(tr, previous, old.doc) : previous),
         },
         props: {
           decorations: (state) => key.getState(state),
