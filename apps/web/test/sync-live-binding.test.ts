@@ -1291,6 +1291,54 @@ describe("L-E3b renderer mapping seam", () => {
     }
   });
 
+  // #y5vqbz24 (hunt 5, edit 1): someone is typing " a1" on the middle line, and has just typed its
+  // space, when another app changes only the top line.
+  // The page with and without properties, as main asks (`frontmatter` is the file's properties).
+  describe.each([
+    ["no properties", ""],
+    ["properties", "---\ntitle: Out 0\ntags: []\n---\n"],
+  ])("an outside write to another line while a line ends in a typed space (%s)", (_name, frontmatter) => {
+    const page = "Top line.\n\nMiddle line. a0\n\nBottom line. b0";
+    const file = (body: string) => (frontmatter ? `${frontmatter}\n${body}` : body);
+    async function typingSpace() {
+      const hub = new Hub();
+      const a = liveEditor(page, hub, "Laptop A");
+      const b = liveEditor(page, hub, "Laptop B");
+      await until("B joined", () => hasJoined(b));
+      let end = -1;
+      a.editor.state.doc.descendants((node, pos) => {
+        if (end < 0 && node.isTextblock && node.textContent === "Middle line. a0") end = pos + 1 + node.content.size;
+        return end < 0;
+      });
+      a.editor.view.dispatch(a.editor.state.tr.insertText(" ", end));
+      const map = (window as unknown as { __gumplyLiveMap: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
+      const done = () => { a.editor.destroy(); b.editor.destroy(); };
+      return { a: a.editor, b: b.editor, map, done };
+    }
+
+    it("is merged into the page, the typed space kept, on both devices", async () => {
+      const { a, b, map, done } = await typingSpace();
+      try {
+        await expect(map({ mode: "outside", pageId: "page.md", base: file(page), text: file(page.replace("Top line.", "Top line edited by another app.")), frontmatter })).resolves.toEqual({ mapped: true });
+        const merged = "Top line edited by another app.\n\nMiddle line. a0 \n\nBottom line. b0";
+        expect(readMarkdown(a)).toBe(merged);
+        expect(readMarkdown(b)).toBe(merged);
+      } finally {
+        done();
+      }
+    });
+
+    it("one that changes the typed line too still isn't merged: the page keeps its text", async () => {
+      const { a, map, done } = await typingSpace();
+      try {
+        await expect(map({ mode: "outside", pageId: "page.md", base: file(page), text: file(page.replace("Middle line. a0", "Middle line. a0, edited")), frontmatter })).resolves.toEqual({ mapped: false });
+        expect(readMarkdown(a)).toBe("Top line.\n\nMiddle line. a0 \n\nBottom line. b0");
+      } finally {
+        done();
+      }
+    });
+  });
+
   it("hands on the version of exactly the outside bytes it mapped, after the edit is in, or main copied, and none otherwise", async () => {
     const hub = new Hub();
     const seen: Array<[string, string]> = [];
@@ -2059,6 +2107,14 @@ describe("#9rmus68w: a remote change never puts back a selection the person alre
     hub.hold = true;
     b.editor.view.dispatch(b.editor.state.tr.insertText(" b", b.editor.state.doc.content.size - 1));
     hub.release();
+    expect(caretKept()).toEqual({ domCollapsed: true, editor: [end, end], end });
+    done();
+  });
+
+  // #y5vqbz24 (from the #9rmus68w review): a reset redraws the whole page from the room's state.
+  it("a reset arriving before ProseMirror read the caret keeps the caret where the browser put it", async () => {
+    const { hub, end, caretKept, done } = await wordThenEnd();
+    hub.reset("Top line.\n\nMiddle line. a0\n\nBottom line, reset.\n");
     expect(caretKept()).toEqual({ domCollapsed: true, editor: [end, end], end });
     done();
   });

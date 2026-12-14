@@ -208,6 +208,20 @@ export function mapLiveEdit(doc: Y.Doc, base: string, current: string, other: st
   return { mapped: true, merged: expected };
 }
 
+/**
+ * #y5vqbz24: an outside write comes as text only, so its documents are the editor's reading of the
+ * base and the outside text. With them the merge puts only the outside change's blocks into the
+ * room's document: a block someone is typing in keeps what markdown can't say (a space typed at a
+ * line's end). Undefined when either doesn't parse: the merge is then read from markdown, as before.
+ */
+export function outsideDocs(base: string, other: string, options: LiveMapOptions): LiveMapDocs | undefined {
+  try {
+    return { base: options.parse(exactBody(base)), other: options.parse(exactBody(other)) };
+  } catch {
+    return undefined;
+  }
+}
+
 export interface LiveJoin {
   /** The joiner's file. */
   text: string;
