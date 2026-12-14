@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { VaultStore } from "../src/vault-store";
+import { scratchDir } from "../../../test-support/scratch-dir";
 
 /**
  * #g95wkd9y: backlinks, mentions, search and the base index build one meta
@@ -13,7 +13,7 @@ import { VaultStore } from "../src/vault-store";
 
 let dir: string;
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), "gumply-counts-"));
+  dir = await scratchDir("gumply-counts-");
 });
 afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
@@ -81,7 +81,7 @@ describe("child counts once per call (#g95wkd9y)", () => {
     it(`${name}: walks the vault a few times, not once per result`, async () => {
       for (const notes of [100, 800]) {
         await rm(dir, { recursive: true, force: true });
-        dir = await mkdtemp(join(tmpdir(), "gumply-counts-"));
+        dir = await scratchDir("gumply-counts-");
         const store = await vaultOf(notes);
         await call(store); // Warm caches (mention index, search text), then count.
         const records = notes + 2;

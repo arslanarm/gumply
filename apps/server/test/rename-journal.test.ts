@@ -1,9 +1,9 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RENAME_JOURNAL } from "../src/rename-journal";
 import { VaultStore } from "../src/vault-store";
+import { scratchDir } from "../../../test-support/scratch-dir";
 
 /**
  * D47 (#xhdjpaev): a rename survives a crash. The link rewrite runs in batches
@@ -23,7 +23,7 @@ const LINKERS = 450; // three batches (200 pages per batch)
 const ME = "install-a";
 
 async function vault() {
-  const dir = await mkdtemp(join(tmpdir(), "gumply-rename-journal-"));
+  const dir = await scratchDir("gumply-rename-journal-");
   dirs.push(dir);
   await writeFile(join(dir, "Hub.md"), "The hub.\n");
   await writeFile(join(dir, "Other.md"), "Other page, see [[Hub]].\n");
@@ -189,7 +189,7 @@ describe("a rename survives a crash (D47, #xhdjpaev)", { timeout: 60_000 }, () =
   it("a title-only rename (the file keeps its id): resumed, and every [[Old title]] rewritten", async () => {
     // As @opus-hunter's n9-3c: Hub.md is titled "Central" and linked as [[Central]]; renamed to "Hub", its file stays.
     const make = async () => {
-      const dir = await mkdtemp(join(tmpdir(), "gumply-rename-journal-"));
+      const dir = await scratchDir("gumply-rename-journal-");
       dirs.push(dir);
       await writeFile(join(dir, "Hub.md"), "---\ntitle: Central\n---\nThe hub.\n");
       await mkdir(join(dir, "L"));

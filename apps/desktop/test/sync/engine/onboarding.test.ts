@@ -1,7 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it as vitestIt } from "vitest";
 import { decryptCommit, exportAccountPublicKey, generateAccountKeyPair, generateVaultKeyBytes, unwrapVaultKey, wrapVaultKey } from "@gumply/sync-crypto";
@@ -10,17 +8,10 @@ import { startTestSyncServer, type TestSyncServer } from "../../../../../package
 import { createHttpRemote, type Remote } from "../../../src/sync/engine/remote.js";
 import { addBinding, previewLink, saveBindings, startFirstDevice } from "../../../src/sync/engine/onboarding.js";
 import { VaultSync } from "../../../src/sync/engine/loop.js";
+import { scratchDir } from "../../../../../test-support/scratch-dir";
 
 const accountId = "00000000-0000-4000-8000-000000000001";
 const deviceId = "00000000-0000-4000-8000-000000000002";
-
-/**
- * #v8vg5fbc: the vaults live on tmpfs where there is one. A link here makes about a hundred fsync'd
- * writes per test; on a disk shared with a parallel run's other files they queue on the file system's
- * journal (a fsync took 19 times as long next to 40 other writers), and these tests timed out. On
- * tmpfs every write still runs, fsync included, only without that queue.
- */
-const scratch = existsSync("/dev/shm") ? "/dev/shm" : tmpdir();
 
 /**
  * #v8vg5fbc: each test's folder and server, read through the test's own async context. A test that
@@ -43,7 +34,7 @@ const it = Object.assign(
 );
 
 beforeEach(async () => {
-  const dir = await mkdtemp(join(scratch, "gumply-onboarding-"));
+  const dir = await scratchDir("gumply-onboarding-");
   current = { dir, server: await startTestSyncServer({ accountId, deviceSession: () => deviceId }), ended: false };
 });
 afterEach(async () => {
