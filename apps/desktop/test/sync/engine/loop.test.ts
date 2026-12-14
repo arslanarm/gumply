@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +13,7 @@ import { uploadRound } from "../../../src/sync/engine/outgoing.js";
 import type { Change } from "../../../src/sync/engine/types.js";
 import { logPlace } from "@gumply/sync-engine/log-place";
 import { assertCommitRevives, cameBackApplies, PART_WAIT_CAP_MS, answerHeldBack, isHeldBack, markReader, VaultSync } from "../../../src/sync/engine/loop.js";
+import { scratchDir } from "../../../../../test-support/scratch-dir";
 
 let server: TestSyncServer | null = null;
 let vaultId = "";
@@ -23,7 +23,7 @@ const deviceId = "00000000-0000-4000-8000-000000000002";
 const vaultKey = new Uint8Array(32).map((_, index) => index + 1);
 
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), "gumply-loop-"));
+  dir = await scratchDir("gumply-loop-");
   server = await startTestSyncServer({ accountId, deviceSession: () => deviceId });
   vaultId = server.createVault(accountId);
 });

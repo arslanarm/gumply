@@ -1,10 +1,10 @@
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app";
 import { historyDir, readHistory } from "../src/history";
 import { VaultStore } from "../src/vault-store";
+import { scratchDir } from "../../../test-support/scratch-dir";
 
 /**
  * #xgnvipyd (1.0 gap N9): a title rename rewrites the links to it in batches,
@@ -19,7 +19,7 @@ afterEach(async () => {
 });
 
 async function vault(linkers: number, extra: Record<string, string> = {}) {
-  const dir = await mkdtemp(join(tmpdir(), "gumply-rename-yield-"));
+  const dir = await scratchDir("gumply-rename-yield-");
   dirs.push(dir);
   await writeFile(join(dir, "Hub.md"), "The hub.\n");
   await writeFile(join(dir, "Other.md"), "Other page.\n");
@@ -41,23 +41,30 @@ const lastLinker = (store: VaultStore) => [...(store as unknown as { pages: Map<
 
 // Each builds hundreds of files: generous under a parallel full run.
 describe("a rename lets other saves through (#xgnvipyd)", { timeout: 60_000 }, () => {
-  it("a save to another page sent during a 1,500-link rename answers in under a second, before the rename ends", async () => {
+  // #q8rkz2ac: by order, not wall time (it failed under load with a 1 s limit).
+  it("a save to another page sent during a 1,500-link rename answers before the rename ends", async () => {
     const { dir, store } = await vault(1500);
-    const started = Date.now();
-    let renameEnded = 0;
-    const rename = store.update("Hub", { title: "Hub renamed" }).then((page) => {
-      renameEnded = Date.now();
+    const order: string[] = [];
+    let save: Promise<void> | null = null;
+    let lastLinkerAtAnswer = "";
+    store.afterRenameBatch = async () => {
+      // Once the rename has started rewriting (its first batch is done), save another page. Not
+      // awaited here: the rename goes on queueing its batches while the save waits its turn.
+      if (save) return;
+      save = store.update("Other", { content: "Edited during the rename." }).then(() => {
+        order.push("save answered");
+        lastLinkerAtAnswer = store.get(lastLinker(store)).content;
+      });
+    };
+    const renamed = await store.update("Hub", { title: "Hub renamed" }).then((page) => {
+      order.push("rename ended");
       return page;
     });
-    // Once the rename has started rewriting (its first batch is done), save another page.
-    await vi.waitFor(() => expect(store.renameBatchesRun).toBeGreaterThan(0), { timeout: 10_000, interval: 5 });
-    const sent = Date.now();
-    await store.update("Other", { content: "Edited during the rename." });
-    const saved = Date.now();
-    const renamed = await rename;
+    await save;
 
-    expect(saved - sent, "the save waited at most one batch").toBeLessThan(1000);
-    expect(saved).toBeLessThan(renameEnded);
+    expect(order).toEqual(["save answered", "rename ended"]);
+    // Answered while the rename still had pages to rewrite, not after one long pass.
+    expect(lastLinkerAtAnswer).toContain("[[Hub]]");
     expect(store.renameBatchesRun).toBeGreaterThan(1);
     expect(renamed.rewrittenPages).toHaveLength(1500);
     expect(await readFile(join(dir, "L", "Linker 1499.md"), "utf8")).toContain("[[Hub renamed]]");
@@ -65,7 +72,6 @@ describe("a rename lets other saves through (#xgnvipyd)", { timeout: 60_000 }, (
     // The interleaved save is an ordinary edit in history, not part of the rename.
     const otherHistory = await readHistory(historyDir(dir, "Other"));
     expect(otherHistory.entries.map((entry) => entry.reason)).not.toContain("rename");
-    expect(Date.now() - started).toBeLessThan(30_000);
   }, 60_000);
 
   it("a linking page saved between batches keeps the user's text and gets the new link", async () => {
@@ -189,7 +195,7 @@ describe("while the batches run, the old name still means the renamed page (#xgn
 // Each builds hundreds of files: generous under a parallel full run.
 describe("@opus-editor's review cases (#xgnvipyd)", { timeout: 60_000 }, () => {
   it("moving the renamed page's parent waits for the rename; links end on its final id, its own body untouched", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "gumply-rename-yield-"));
+    const dir = await scratchDir("gumply-rename-yield-");
     dirs.push(dir);
     await mkdir(join(dir, "Area"));
     await writeFile(join(dir, "Area.md"), "The area.\n");
@@ -240,7 +246,7 @@ describe("@opus-editor's review cases (#xgnvipyd)", { timeout: 60_000 }, () => {
   });
 
   it("the last pass leaves a link to a real page that took the old id", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "gumply-rename-yield-"));
+    const dir = await scratchDir("gumply-rename-yield-");
     dirs.push(dir);
     await mkdir(join(dir, "Area"));
     await writeFile(join(dir, "Area.md"), "The area.\n");
@@ -266,7 +272,7 @@ describe("@opus-editor's review cases (#xgnvipyd)", { timeout: 60_000 }, () => {
   });
 
   it("a path-form link to the old id counts as a backlink during the window", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "gumply-rename-yield-"));
+    const dir = await scratchDir("gumply-rename-yield-");
     dirs.push(dir);
     await mkdir(join(dir, "Area"));
     await writeFile(join(dir, "Area", "Hub.md"), "The hub.\n");

@@ -1,9 +1,9 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RENAME_JOURNAL } from "../src/rename-journal";
 import { VaultStore } from "../src/vault-store";
+import { scratchDir } from "../../../test-support/scratch-dir";
 
 /**
  * #ber4hvce: renaming a page that has sub-pages moves its folder too (`Hub/` → `Hub 2/`), and other
@@ -25,7 +25,7 @@ const ME = "install-a";
 const linker = (i: number) => `See [[Hub]] (${i}), its [[Hub/Sub]], ![[Hub/a.png]] and ![pic](Hub/a.png).\n`;
 
 async function vault() {
-  const dir = await mkdtemp(join(tmpdir(), "gumply-rename-folder-"));
+  const dir = await scratchDir("gumply-rename-folder-");
   dirs.push(dir);
   await writeFile(join(dir, "Hub.md"), "The hub.\nIts own sub-page: [[Hub/Sub]].\n");
   await mkdir(join(dir, "Hub"));

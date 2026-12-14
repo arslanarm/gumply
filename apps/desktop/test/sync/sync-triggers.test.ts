@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { appendFile, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { appendFile, open, readFile, rm, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { VaultStore } from "../../../server/src/vault-store.js";
 import { WebSocketServer } from "ws";
@@ -8,6 +7,7 @@ import { startTestSyncServer } from "../../../../packages/sync-test-server/src/i
 import { createServer } from "node:http";
 import { startSyncTriggers } from "../../src/sync/sync-triggers.js";
 import { createRuleHarness } from "./rules-harness.js";
+import { scratchDir } from "../../../../test-support/scratch-dir";
 
 function fakeStore() {
   const listeners = new Set<(path: string) => void>();
@@ -75,7 +75,7 @@ describe("W2 watcher trigger", () => {
   });
 
   it("a sync write is not a trigger but an outside write is", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "gumply-w2-watch-"));
+    const dir = await scratchDir("gumply-w2-watch-");
     const store = new VaultStore(dir, { syncBurstEvents: 10 });
     const seen: string[] = [];
     const off = store.onExternalActivity((path) => seen.push(path));
@@ -103,7 +103,7 @@ describe("W2 watcher trigger", () => {
   describe("#huc7dtwk: an edit right after a sync write still counts", () => {
     const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
     const watched = async (options: ConstructorParameters<typeof VaultStore>[1] = {}) => {
-      const dir = await mkdtemp(join(tmpdir(), "gumply-huc7dtwk-"));
+      const dir = await scratchDir("gumply-huc7dtwk-");
       const store = new VaultStore(dir, { syncBurstEvents: 1000, ...options });
       await store.init();
       const seen: string[] = [];
@@ -183,7 +183,7 @@ describe("W2 watcher trigger", () => {
     });
 
     it("what a sync write left decides, and only within its 5 s", async () => {
-      const dir = await mkdtemp(join(tmpdir(), "gumply-huc7dtwk-"));
+      const dir = await scratchDir("gumply-huc7dtwk-");
       const store = new VaultStore(dir);
       const echo = (path: string) => (store as unknown as { isSyncEcho(path: string): Promise<boolean> }).isSyncEcho(join(dir, path));
       try {
@@ -367,7 +367,7 @@ describe("W2 watcher trigger", () => {
   });
 
   it("syncRemoveTrash refuses paths outside .trash", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "gumply-w2c-trash-"));
+    const dir = await scratchDir("gumply-w2c-trash-");
     const store = new VaultStore(dir);
     try {
       await store.init();
@@ -381,7 +381,7 @@ describe("W2 watcher trigger", () => {
   });
 
   it("an in-app page save is a trigger", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "gumply-w2-appwrite-"));
+    const dir = await scratchDir("gumply-w2-appwrite-");
     const store = new VaultStore(dir);
     const seen: string[] = [];
     const off = store.onExternalActivity((path) => seen.push(path));

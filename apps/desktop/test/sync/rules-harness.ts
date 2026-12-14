@@ -1,12 +1,12 @@
 /** Shared two-device harness for the T1 rule suite (E7's loop, open test server). */
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { startTestSyncServer, type TestSyncServer } from "../../../../packages/sync-test-server/src/index.js";
 import { VaultStore } from "../../../server/src/vault-store.js";
 import { createHttpRemote, type Remote } from "../../src/sync/engine/remote.js";
 import { VaultSync, type LoopParams } from "../../src/sync/engine/loop.js";
 import type { CommitPlaintext } from "../../src/sync/engine/types.js";
+import { scratchDir } from "../../../../test-support/scratch-dir";
 
 export const accountId = "00000000-0000-4000-8000-000000000001";
 export const vaultKey = new Uint8Array(32).map((_, index) => index + 1);
@@ -35,7 +35,7 @@ export interface Device {
 }
 
 export async function createRuleHarness(): Promise<RuleHarness> {
-  const dir = await mkdtemp(join(tmpdir(), "gumply-rules-"));
+  const dir = await scratchDir("gumply-rules-");
   const server = await startTestSyncServer({
     accountId,
     deviceSession: (req) => {
