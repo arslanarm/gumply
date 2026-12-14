@@ -24,8 +24,21 @@ export interface ChangedBlocks {
   toNew: number;
 }
 
+// Several plugins ask about the same pair of documents in one transaction: answer once. Keyed by
+// the old document; documents are immutable, so a pair's answer never changes.
+const lastAnswer = new WeakMap<PMNode, { newDoc: PMNode; change: ChangedBlocks | null }>();
+
 /** `null` when the documents' top-level blocks are the same objects. */
 export function changedBlocks(oldDoc: PMNode, newDoc: PMNode): ChangedBlocks | null {
+  const known = lastAnswer.get(oldDoc);
+  if (known && known.newDoc === newDoc) return known.change;
+  const found = compare(oldDoc, newDoc);
+  const change = found && Object.freeze(found);
+  lastAnswer.set(oldDoc, { newDoc, change });
+  return change;
+}
+
+function compare(oldDoc: PMNode, newDoc: PMNode): ChangedBlocks | null {
   const a = oldDoc.content;
   const b = newDoc.content;
   if (a === b) return null;

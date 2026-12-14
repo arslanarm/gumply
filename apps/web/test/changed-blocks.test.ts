@@ -71,6 +71,17 @@ describe("changedBlocks: the top-level blocks a change touched, from the documen
     expect([change.from, change.toOld]).toEqual([0, 10]);
   });
 
+  it("answers a pair of documents once: plugins asking in the same transaction share the answer", () => {
+    const state = stateOf("one", "two", "three");
+    const next = state.apply(state.tr.insertText("X", at(state, 1) + 2));
+    const first = changedBlocks(state.doc, next.doc);
+    expect(changedBlocks(state.doc, next.doc)).toBe(first);
+    expect(Object.isFrozen(first)).toBe(true);
+    // Another new document from the same old one is answered afresh.
+    const other = state.apply(state.tr.insertText("Y", at(state, 2) + 2));
+    expect(changedBlocks(state.doc, other.doc)).toEqual({ from: at(state, 2), toOld: at(state, 3), toNew: at(state, 3) + 1 });
+  });
+
   it("its mapping drops positions inside the changed blocks and shifts the ones after", () => {
     const state = stateOf("one", "two", "three");
     const next = state.apply(wholeDocReplace(state, 1, p("twoXX")));
