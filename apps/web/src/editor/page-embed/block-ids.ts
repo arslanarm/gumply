@@ -14,11 +14,11 @@ import { linkTargetFor, newBlockId } from "@gumply/core";
 import { Extension, type Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
-import { changedRanges } from "../raw-markdown/block-source.js";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { t } from "../../i18n/index.js";
 import type { BlockRef } from "../../lib/blocks.js";
 import { getWikiLinkEnvironment } from "../wikilink/link-store.js";
+import { changedBlocks, changedBlocksMapping } from "../changed-blocks.js";
 
 const ID_AT_END = /(?:^|\s)\^([A-Za-z0-9-]+)\s*$/;
 /** Blocks whose id goes on its own line after them. */
@@ -131,27 +131,22 @@ export function blockIdChipDecorations(doc: ProseMirrorNode): DecorationSet {
 
 /**
  * #acx8dmzx: after an edit, only the text blocks it touched are looked at again (the rest of the
- * chips are mapped): a whole-page scan on every key cost ~11 ms on a 1 MB page.
+ * chips are mapped): a whole-page scan on every key cost ~11 ms on a 1 MB page. #eps9wgvi: the
+ * touched top-level blocks come from comparing the documents, not the step maps, which cover the
+ * whole page for a remote edit.
  */
-function updateChips(tr: Transaction, previous: DecorationSet): DecorationSet {
-  let set = previous.map(tr.mapping, tr.doc);
-  const size = tr.doc.content.size;
-  for (const [from, to] of changedRanges([tr])) {
-    const start = Math.max(0, Math.min(from, size) - 1);
-    const end = Math.min(size, Math.max(to, from) + 1);
-    tr.doc.nodesBetween(start, end, (node, pos) => {
-      if (node.type.spec.code) {
-        set = set.remove(set.find(pos, pos + node.nodeSize));
-        return false;
-      }
-      if (!node.isTextblock) return true;
-      set = set.remove(set.find(pos, pos + node.nodeSize));
-      const chip = chipOf(node, pos);
-      if (chip) set = set.add(tr.doc, [chip]);
-      return false;
-    });
-  }
-  return set;
+function updateChips(tr: Transaction, previous: DecorationSet, oldDoc: ProseMirrorNode): DecorationSet {
+  const change = changedBlocks(oldDoc, tr.doc);
+  if (!change) return previous;
+  const fresh: Decoration[] = [];
+  tr.doc.nodesBetween(change.from, change.toNew, (node, pos) => {
+    if (node.type.spec.code) return false;
+    if (!node.isTextblock) return true;
+    const chip = chipOf(node, pos);
+    if (chip) fresh.push(chip);
+    return false;
+  });
+  return previous.map(changedBlocksMapping(change), tr.doc).add(tr.doc, fresh);
 }
 
 /** The faint ` ^id` chip (decoration only; see the module comment). */
@@ -163,7 +158,7 @@ export const BlockIdChips = Extension.create({
         key: chipKey,
         state: {
           init: (_config, state) => blockIdChipDecorations(state.doc),
-          apply: (tr, previous: DecorationSet) => (tr.docChanged ? updateChips(tr, previous) : previous),
+          apply: (tr, previous: DecorationSet, old) => (tr.docChanged ? updateChips(tr, previous, old.doc) : previous),
         },
         props: {
           decorations(state) {
