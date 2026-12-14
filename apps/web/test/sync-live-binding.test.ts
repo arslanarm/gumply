@@ -134,9 +134,8 @@ describe("L-E2 live binding", () => {
     const hub = new Hub();
     hub.hold = true;
     const a = liveEditor("base\n", hub, "Laptop A");
-    await settle();
     const b = liveEditor("base\n", hub, "Laptop B");
-    await settle();
+    await until("B joined", () => hasJoined(b));
     expect(a.states.some((state) => state.joined)).toBe(true);
     expect(b.states.some((state) => state.joined)).toBe(true);
 
@@ -162,7 +161,7 @@ describe("L-E2 live binding", () => {
     await until("A's open", () => hasOpened(a));
     a.editor.view.dispatch(a.editor.state.tr.insertText("EARLY", a.editor.state.doc.content.size - 1));
     hub.joinAll();
-    await until("A joined", () => hasJoined(a));
+    expect(hasJoined(a)).toBe(true);
     a.editor.view.dispatch(a.editor.state.tr.insertText("LATE", a.editor.state.doc.content.size - 1));
 
     hub.manualJoin = false;
@@ -180,14 +179,15 @@ describe("L-E2 live binding", () => {
     const hub = new Hub();
     hub.manualJoin = true;
     const a = liveEditor("server state\n", hub, "Laptop A");
-    await settle();
+    await until("A's open", () => hasOpened(a));
     hub.joinAll();
-    await settle();
+    expect(hasJoined(a)).toBe(true);
 
     const b = liveEditor("local file\n", hub, "Laptop B");
-    await settle();
+    await until("B's open", () => hasOpened(b));
     expect(b.editor.isEditable).toBe(true);
     ;(hub as unknown as { joinAll(): void }).joinAll();
+    // joinAll delivers at once; a quiet stretch before the negative below.
     await settle();
     expect(b.editor.isEditable).toBe(true);
     expect(readMarkdown(b.editor)).toContain("server state");
@@ -199,9 +199,8 @@ describe("L-E2 live binding", () => {
   it("cursors appear with the device name from main's awareness metadata", async () => {
     const hub = new Hub();
     const a = liveEditor("one\n", hub, "Laptop A", { announceName: "Laptop A" });
-    await settle();
     const b = liveEditor("one\n", hub, "Laptop B", { announceName: "Laptop B" });
-    await settle();
+    await until("B joined", () => hasJoined(b));
     Object.defineProperty(b.editor.view, "hasFocus", { configurable: true, value: () => true });
     b.editor.commands.selectAll();
     await settle();
@@ -274,9 +273,8 @@ describe("L-E2 reset and undo", () => {
   it("A's undo reverts only A's edit, never B's", async () => {
     const hub = new Hub();
     const a = liveEditor("base\n", hub, "Laptop A");
-    await settle();
     const b = liveEditor("base\n", hub, "Laptop B");
-    await settle();
+    await until("B joined", () => hasJoined(b));
     a.editor.view.dispatch(a.editor.state.tr.insertText("AAA", a.editor.state.doc.content.size - 1));
     await settle();
     b.editor.view.dispatch(b.editor.state.tr.insertText("BBB", b.editor.state.doc.content.size - 1));
@@ -447,9 +445,8 @@ describe("L-E2 keyboard undo and reset", () => {
   it("Mod-Z from the keyboard uses Yjs undo while live", async () => {
     const hub = new Hub();
     const a = liveEditor("base\n", hub, "Laptop A");
-    await settle();
     const b = liveEditor("base\n", hub, "Laptop B");
-    await settle();
+    await until("B joined", () => hasJoined(b));
     a.editor.view.dispatch(a.editor.state.tr.insertText("AAA", a.editor.state.doc.content.size - 1));
     await settle();
     b.editor.view.dispatch(b.editor.state.tr.insertText("BBB", b.editor.state.doc.content.size - 1));
@@ -471,14 +468,14 @@ describe("L-E2 keyboard undo and reset", () => {
   it("a reset after joined replaces the text and sync keeps working", async () => {
     const hub = new Hub();
     const a = liveEditor("original state\n", hub, "Laptop A");
-    await settle();
+    await until("A joined", () => hasJoined(a));
     hub.reset("replaced state\n");
     await settle();
     expect(readMarkdown(a.editor)).toContain("replaced state");
     expect(readMarkdown(a.editor)).not.toContain("original state");
 
     const b = liveEditor("local copy\n", hub, "Laptop B");
-    await settle();
+    await until("B joined", () => hasJoined(b));
     a.editor.view.dispatch(a.editor.state.tr.insertText("MORE", a.editor.state.doc.content.size - 1));
     await settle();
     expect(readMarkdown(b.editor)).toContain("replaced state");
@@ -656,11 +653,9 @@ describe("L-U1 presence and carets", () => {
   it("a third device's awareness does not relabel an existing caret", async () => {
     const hub = new Hub();
     const a = liveEditor("one\n", hub, "Laptop A", { announceName: "Laptop A" });
-    await settle();
     const b = liveEditor("one\n", hub, "Laptop B", { announceName: "Laptop B" });
-    await settle();
     const c = liveEditor("one\n", hub, "Laptop C", { announceName: "Laptop C" });
-    await settle();
+    await until("C joined", () => hasJoined(c));
     const select = (editor: typeof a.editor) => {
       Object.defineProperty(editor.view, "hasFocus", { configurable: true, value: () => true });
       editor.commands.selectAll();
@@ -680,9 +675,8 @@ describe("L-U1 presence and carets", () => {
   it("keeps a peer caret's label and colour across a reset", async () => {
     const hub = new Hub();
     const a = liveEditor("one\n", hub, "Laptop A", { announceName: "Laptop A" });
-    await settle();
     const b = liveEditor("one\n", hub, "Laptop B", { announceName: "Laptop B" });
-    await settle();
+    await until("B joined", () => hasJoined(b));
     const select = () => {
       Object.defineProperty(b.editor.view, "hasFocus", { configurable: true, value: () => true });
       b.editor.commands.selectAll();
@@ -1195,9 +1189,10 @@ describe("L-E3b renderer mapping seam", () => {
   it("an outside change of only the properties is taken as it is: the text stays, the version and the file's text are handed on", async () => {
     const hub = new Hub();
     const seen: unknown[][] = [];
-    const editor = liveEditor("Alpha typed", hub, "Laptop A", { onOutsideAccounted: (...args) => seen.push(args) }).editor;
+    const live = liveEditor("Alpha typed", hub, "Laptop A", { onOutsideAccounted: (...args) => seen.push(args) });
+    const editor = live.editor;
     try {
-      await settle();
+      await until("A joined", () => hasJoined(live));
       const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap!;
       const request = { mode: "outside", pageId: "page.md", base: "---\ntags: []\n---\n\nAlpha\n", frontmatter: "---\ntags: []\n---\n" };
       await expect(map({ ...request, text: "---\ntags:\n  - new\n---\n\nAlpha\n", version: "v2" })).resolves.toEqual({ mapped: true });
@@ -1260,10 +1255,12 @@ describe("L-E3b renderer mapping seam", () => {
 
   it("an outside write merges against the older base and keeps peer edits (Must 2)", async () => {
     const hub = new Hub();
-    const editor = liveEditor("Alpha\n\nBeta peer", hub, "Laptop A").editor;
-    const peer = liveEditor("Alpha\n\nBeta peer", hub, "Laptop B").editor;
+    const a = liveEditor("Alpha\n\nBeta peer", hub, "Laptop A");
+    const b = liveEditor("Alpha\n\nBeta peer", hub, "Laptop B");
+    const editor = a.editor;
+    const peer = b.editor;
     try {
-      await settle();
+      await until("A and B joined", () => hasJoined(a) && hasJoined(b));
       const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
       await expect(map!({ mode: "outside", pageId: "page.md", base: "Alpha\n\nBeta", text: "Alpha outside\n\nBeta" })).resolves.toEqual({ mapped: true });
       await settle();
@@ -1281,9 +1278,10 @@ describe("L-E3b renderer mapping seam", () => {
 
   it("maps an outside write against the live doc and applies it", async () => {
     const hub = new Hub();
-    const editor = liveEditor("Base line.", hub, "Laptop A").editor;
+    const live = liveEditor("Base line.", hub, "Laptop A");
+    const editor = live.editor;
     try {
-      await settle();
+      await until("A joined", () => hasJoined(live));
       const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap;
       await expect(map!({ mode: "outside", pageId: "page.md", base: "Base line.", text: "Base line, outside." })).resolves.toEqual({ mapped: true });
       await settle();
@@ -1296,9 +1294,10 @@ describe("L-E3b renderer mapping seam", () => {
   it("hands on the version of exactly the outside bytes it mapped, after the edit is in, or main copied, and none otherwise", async () => {
     const hub = new Hub();
     const seen: Array<[string, string]> = [];
-    const editor: Editor = liveEditor("Alpha\n\nBeta typed", hub, "Laptop A", { onOutsideAccounted: (version) => seen.push([version, readMarkdown(editor)]) }).editor;
+    const live = liveEditor("Alpha\n\nBeta typed", hub, "Laptop A", { onOutsideAccounted: (version) => seen.push([version, readMarkdown(editor)]) });
+    const editor: Editor = live.editor;
     try {
-      await settle();
+      await until("A joined", () => hasJoined(live));
       const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap!;
       const outside = { mode: "outside", pageId: "page.md", base: "Alpha\n\nBeta" };
       await expect(map({ ...outside, text: "Alpha outside\n\nBeta", version: "v2" })).resolves.toEqual({ mapped: true });
@@ -2004,9 +2003,8 @@ describe("#7igefiqq: a concurrent list move doesn't lose the other device's item
     const hub = new Hub();
     hub.hold = true;
     const a = liveEditor(page, hub, "Laptop A");
-    await settle();
     const b = liveEditor(page, hub, "Laptop B");
-    await settle();
+    await until("B joined", () => hasJoined(b));
     tabAtEnd(a.editor, "item 3");
     tabAtEnd(a.editor, "item 5");
     tabAtEnd(b.editor, "item 4");
@@ -2035,9 +2033,8 @@ describe("#9rmus68w: a remote change never puts back a selection the person alre
     const hub = new Hub();
     const content = "Top line.\n\nMiddle line. a0\n\nBottom line.\n";
     const a = liveEditor(content, hub, "Laptop A");
-    await settle();
     const b = liveEditor(content, hub, "Laptop B");
-    await settle();
+    await until("B joined", () => hasJoined(b));
     // The browser keeps a selection only in an attached, focused editor.
     document.body.appendChild(a.editor.view.dom);
     Object.defineProperty(a.editor.view, "hasFocus", { configurable: true, value: () => true });
@@ -2105,9 +2102,8 @@ describe("#vmuzmae2 typed marks while another device is in the page", () => {
   async function typeOnA(peer: "none" | "idle" | "typing") {
     const hub = new Hub();
     const a = liveEditor("top\n\nbottom\n", hub, "Laptop A");
-    await settle();
     const b = peer === "none" ? null : liveEditor("top\n\nbottom\n", hub, "Laptop B");
-    await settle();
+    await until("B joined", () => !b || hasJoined(b));
     a.editor.commands.setTextSelection(endOfFirstParagraph(a.editor));
     for (const character of typed) {
       typeKeys(a.editor, character);
@@ -2138,9 +2134,8 @@ describe("#vmuzmae2 typed marks while another device is in the page", () => {
   it("Mod-B with nothing selected still holds after a peer's edit arrives", async () => {
     const hub = new Hub();
     const a = liveEditor("top\n\nbottom\n", hub, "Laptop A");
-    await settle();
     const b = liveEditor("top\n\nbottom\n", hub, "Laptop B");
-    await settle();
+    await until("B joined", () => hasJoined(b));
     a.editor.commands.setTextSelection(endOfFirstParagraph(a.editor));
     a.editor.commands.toggleBold();
     b.editor.commands.setTextSelection(b.editor.state.doc.content.size - 1);
@@ -2156,9 +2151,8 @@ describe("#vmuzmae2 typed marks while another device is in the page", () => {
   async function twoDevices() {
     const hub = new Hub();
     const a = liveEditor("top\n\nbottom\n", hub, "Laptop A");
-    await settle();
     const b = liveEditor("top\n\nbottom\n", hub, "Laptop B");
-    await settle();
+    await until("B joined", () => hasJoined(b));
     const done = () => { a.editor.destroy(); b.editor.destroy(); };
     return { a: a.editor, b: b.editor, done };
   }
