@@ -89,14 +89,26 @@ let root: ReturnType<typeof createRoot>;
 let App: typeof import("../src/App.js").App;
 /**
  * #pqqbj84u: wait until what the next assertions look at has happened, not for a fixed number of
- * turns (a loaded full run needed more). Bounded below the test's own 5 s, so a step that never
- * comes fails by name.
+ * turns (a loaded full run needed more). Each poll is its own `act` turn, so React renders what a
+ * timer or a request scheduled meanwhile; one `act` held open over the whole wait would not.
+ * Bounded below the test's own 5 s, so a step that never comes fails by name.
  */
-const until = (what: string, ready: () => boolean) => act(async () => {
-  await vi.waitFor(() => { if (!ready()) throw new Error(`still waiting for: ${what}`); }, { timeout: 4_000, interval: 5 });
-});
-/** The order since the last `step`, so a wait can't pass on what an earlier step did. */
-const after = (step: string) => calls.order.slice(calls.order.lastIndexOf(step));
+const until = async (what: string, ready: () => boolean) => {
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    if (!ready()) throw new Error(`still waiting for: ${what}`);
+  }, { timeout: 4_000, interval: 5 });
+};
+/**
+ * Before checking that something did NOT happen: absence has no state to wait on, so give a late,
+ * wrong step a quiet stretch of turns to show up in.
+ */
+const quiet = () => act(async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0)); });
+/** The order since the last `step` (nothing if it hasn't happened), so a wait can't pass on an earlier step. */
+const after = (step: string) => {
+  const at = calls.order.lastIndexOf(step);
+  return at < 0 ? [] : calls.order.slice(at);
+};
 const reloadButton = () => container.querySelector<HTMLButtonElement>('[data-testid="conflict-reload"]');
 
 // The App's modules take seconds to load while another full run shares the machine (past the
@@ -174,6 +186,7 @@ describe("#7d6eqecd: Reload after a save conflict", () => {
     expect(calls.frozenAtKeep).toEqual([true]);
     expect(calls.order.slice(calls.order.indexOf("freeze"))).toEqual(["freeze", "keep", "fetch"]);
     expect(calls.frozen).toBe(true);
+    await quiet();
     // Not retired yet: if the page doesn't come back, its saver must still count.
     expect(calls.order).not.toContain("retire");
     await refetch.release();
@@ -181,6 +194,7 @@ describe("#7d6eqecd: Reload after a save conflict", () => {
     const order = calls.order.slice(calls.order.indexOf("fetch"));
     expect(order).toContain("retire");
     expect(order.indexOf("retire")).toBeLessThan(order.indexOf("unmount"));
+    await quiet();
     expect(calls.order).not.toContain("thaw");
   });
 
@@ -190,6 +204,7 @@ describe("#7d6eqecd: Reload after a save conflict", () => {
     await until("the refetch", () => after("freeze").includes("fetch"));
     await refetch.fail();
     await until("the thaw", () => calls.order.includes("thaw"));
+    await quiet();
     expect(calls.frozen).toBe(false);
     expect(calls.order).not.toContain("retire");
   });
@@ -205,6 +220,7 @@ describe("#7d6eqecd: Reload after a save conflict", () => {
     await until("the thaw", () => calls.order.includes("thaw"));
     await refetch.release();
     await until("the other page", () => calls.order.includes("mount:other page"));
+    await quiet();
     expect(calls.order).not.toContain("retire");
   });
 
@@ -212,6 +228,7 @@ describe("#7d6eqecd: Reload after a save conflict", () => {
     calls.keepFails = true;
     await clickReload();
     await until("the thaw", () => calls.order.includes("thaw"));
+    await quiet();
     expect(calls.order.slice(calls.order.indexOf("freeze"))).toEqual(["freeze", "keep", "thaw"]);
     expect(calls.frozen).toBe(false);
     expect(calls.order).not.toContain("retire");
