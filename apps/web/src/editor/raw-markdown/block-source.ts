@@ -331,7 +331,8 @@ export function stampBlockSources(batch: AttrBatch): boolean {
 
 /**
  * Clear stale carried block sources only inside the given new-document ranges
- * (the deferred composition sweep, O(changed)).
+ * (the deferred composition sweep, O(changed)). #wxzrmm6h: the ranges are whole top-level
+ * blocks (`changedBlocks`), so they are taken as they are; widening them read the neighbours.
  */
 export function clearStaleBlockSourcesAtRanges(
   ranges: ReadonlyArray<readonly [number, number]>,
@@ -339,60 +340,8 @@ export function clearStaleBlockSourcesAtRanges(
 ): boolean {
   const stale = new Set<number>();
   for (const [from, to] of ranges) {
-    const start = Math.max(0, from - 1);
-    const end = Math.min(tr.doc.content.size, to + 1);
-    if (end <= start) continue;
-    tr.doc.nodesBetween(start, end, (node, pos) => {
-      if (node.type.name !== "paragraph" && node.type.name !== "heading") return true;
-      if (typeof node.attrs.blockSource === "string" && node.attrs.blockSourceHash !== nodeFingerprint(node)) {
-        stale.add(pos);
-      }
-      return true;
-    });
-  }
-  for (const pos of stale) {
-    const node = tr.doc.nodeAt(pos);
-    if (!node) continue;
-    tr.setNodeMarkup(pos, undefined, { ...node.attrs, blockSource: null, blockSourceHash: null });
-  }
-  return stale.size > 0;
-}
-
-/**
- * The new-document ranges a set of transactions changed (S1: clear only what changed).
- * Ranges from each step are mapped forward through the later steps of the same dispatch.
- */
-export function changedRanges(transactions: readonly Transaction[]): Array<[number, number]> {
-  const maps = transactions.flatMap((tr) => (tr.docChanged ? tr.mapping.maps : []));
-  const ranges: Array<[number, number]> = [];
-  for (let i = 0; i < maps.length; i += 1) {
-    maps[i]!.forEach((_oldStart, _oldEnd, newStart, newEnd) => {
-      let from = newStart;
-      let to = newEnd;
-      for (let j = i + 1; j < maps.length; j += 1) {
-        from = maps[j]!.map(from, -1);
-        to = maps[j]!.map(to, 1);
-      }
-      ranges.push([from, to]);
-    });
-  }
-  return ranges;
-}
-
-/**
- * L-E1: drop a carried source whose fingerprint no longer matches the block (an edited block).
- * The source is already ignored by `keptBlockSource`; clearing it keeps the CRDT from carrying
- * stale bytes. Returns whether anything was cleared.
- *
- * S1: only blocks inside the transaction's changed ranges are visited, so a keystroke costs
- * O(changed blocks), not O(page).
- */
-export function clearStaleBlockSources(transactions: readonly Transaction[], tr: Transaction): boolean {
-  const stale = new Set<number>();
-  for (const [from, to] of changedRanges(transactions)) {
-    // A pure deletion gives an empty range; widen by one so the enclosing block is visited.
-    const start = Math.max(0, from - 1);
-    const end = Math.min(tr.doc.content.size, to + 1);
+    const start = Math.max(0, from);
+    const end = Math.min(tr.doc.content.size, to);
     if (end <= start) continue;
     tr.doc.nodesBetween(start, end, (node, pos) => {
       if (node.type.name !== "paragraph" && node.type.name !== "heading") return true;

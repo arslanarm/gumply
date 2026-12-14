@@ -20,7 +20,7 @@ import type { Editor } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { TextSelection, type Transaction } from "@tiptap/pm/state";
 import { TableMap, addRow, findTable } from "@tiptap/pm/tables";
-import { changedRanges, nodeFingerprint } from "../raw-markdown/block-source.js";
+import { nodeFingerprint } from "../raw-markdown/block-source.js";
 import type { AttrBatch } from "../raw-markdown/attr-batch.js";
 
 export type Align = "left" | "center" | "right" | null;
@@ -131,36 +131,18 @@ export function stampTableSources(batch: AttrBatch): boolean {
   return stamp.length > 0 || clear.length > 0;
 }
 
-/** Clear stale carried table sources only inside the given new-document ranges. */
+/**
+ * Clear stale carried table sources only inside the given new-document ranges. #wxzrmm6h: the
+ * ranges are whole top-level blocks (`changedBlocks`), so they are taken as they are.
+ */
 export function clearStaleTableSourcesAtRanges(
   ranges: ReadonlyArray<readonly [number, number]>,
   tr: Transaction,
 ): boolean {
   const stale = new Set<number>();
   for (const [from, to] of ranges) {
-    const start = Math.max(0, from - 1);
-    const end = Math.min(tr.doc.content.size, to + 1);
-    if (end <= start) continue;
-    tr.doc.nodesBetween(start, end, (node, pos) => {
-      if (node.type.name !== "table") return true;
-      if (typeof node.attrs.source === "string" && node.attrs.sourceHash !== nodeFingerprint(node)) stale.add(pos);
-      return false;
-    });
-  }
-  for (const pos of stale) {
-    const node = tr.doc.nodeAt(pos);
-    if (!node) continue;
-    tr.setNodeMarkup(pos, undefined, { ...node.attrs, source: null, sourceHash: null });
-  }
-  return stale.size > 0;
-}
-
-/** L-E1: drop carried table sources whose fingerprint no longer matches (an edited table). */
-export function clearStaleTableSources(transactions: readonly Transaction[], tr: Transaction): boolean {
-  const stale = new Set<number>();
-  for (const [from, to] of changedRanges(transactions)) {
-    const start = Math.max(0, from - 1);
-    const end = Math.min(tr.doc.content.size, to + 1);
+    const start = Math.max(0, from);
+    const end = Math.min(tr.doc.content.size, to);
     if (end <= start) continue;
     tr.doc.nodesBetween(start, end, (node, pos) => {
       if (node.type.name !== "table") return true;
