@@ -79,7 +79,7 @@ import { lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.j
 import { MarkdownBlockSource, registerBlockSources, restoreSliceEscapes, stripBlockSourceMarkers } from "../editor/raw-markdown/block-source.js";
 import { carrySourcesOnLoad, CarrySourcesBeforeView, MarkdownSourceCarry } from "../editor/raw-markdown/source-carry.js";
 import { createLiveExtension } from "../editor/live/live-extension.js";
-import { ReloadFreeze, type ReloadFreezeStorage } from "../editor/reload-freeze.js";
+import { ReloadFreeze, setReloadFrozen } from "../editor/reload-freeze.js";
 import { rememberedLivePageState } from "../editor/live/live-presence-core.js";
 import { liveSaveState } from "../lib/live-save-state.js";
 import { applyMergedRenameLinks, type RenameMergeIo } from "../editor/rename-merge-apply.js";
@@ -1295,11 +1295,11 @@ export function Editor({
       // No update event: a freeze is not an edit (it would schedule a save). #gb77kfhz: commands
       // (toolbar, palette, menus) are refused too, not only keys.
       freeze: () => {
-        (editor.storage.reloadFreeze as ReloadFreezeStorage).frozen = true;
+        setReloadFrozen(editor.view, true);
         editor.setEditable(false, false);
       },
       thaw: () => {
-        (editor.storage.reloadFreeze as ReloadFreezeStorage).frozen = false;
+        setReloadFrozen(editor.view, false);
         editor.setEditable(!readOnly, false);
       },
       pageId: page.id,
