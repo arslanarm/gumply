@@ -163,8 +163,12 @@ describe("B6: too large and quota", () => {
 
 
 describe("B6-5: memory stays bounded inside one large entry", () => {
-  it("keeps pulled − written near a few chunks for a 50 MB entry", async () => {
-    const size = 50 * 1024 * 1024;
+  it("keeps pulled − written near a few chunks for an 8 MB entry", async () => {
+    // #aj3cbx2s: 8 MB, not 50: the test's time is one timer turn per 64 KB written (800 of them for
+    // 50 MB, about 0.9 s unloaded, far more on a loaded machine). An importer that doesn't drain the
+    // entry it is reading queues all of it (pulled − written ≈ the whole 8 MB), still 4× the bound
+    // below; one that does stays near the zip's headers at any size.
+    const size = 8 * 1024 * 1024;
     const payload = new Uint8Array(size);
     for (let index = 0; index < size; index += 4096) payload[index] = index % 251;
     const zip = zipSync({ "big.bin": payload }, { level: 0 }); // stored: input ≈ output
@@ -191,8 +195,9 @@ describe("B6-5: memory stays bounded inside one large entry", () => {
       }
     }
     await importZip(source(), sink);
-    expect(written).toBeGreaterThanOrEqual(size);
-    expect(peak).toBeLessThanOrEqual(2 * 1024 * 1024); // not the 50 MB entry
+    expect(written).toBe(size);
+    expect(peak).toBeGreaterThan(0);
+    expect(peak).toBeLessThanOrEqual(2 * 1024 * 1024); // not the 8 MB entry
   });
 });
 
