@@ -125,8 +125,12 @@ export interface EditorControls {
   retrySave: () => Promise<void>;
   /** The page was deleted: drop pending/failed saves so nothing retries it. */
   retire: () => void;
-  /** #2dkakces: how many edits this editor has taken; it moves whenever something is typed. */
-  editCount: () => number;
+  /**
+   * #2dkakces: a Reload is keeping this text: refuse input from now until the page comes back, so
+   * nothing typed meanwhile is in neither History nor the file. `thaw` undoes it (the Reload failed).
+   */
+  freeze: () => void;
+  thaw: () => void;
   focusBody: () => void;
   /** Current Markdown buffer (for Restore page). */
   getMarkdown: () => string;
@@ -342,8 +346,6 @@ export function Editor({
 
   const onSaveStateRef = useRef(onSaveState);
   onSaveStateRef.current = onSaveState;
-  /** #2dkakces: edits taken (every document update), read by a Reload that keeps the text. */
-  const editCount = useRef(0);
   const onSaveErrorRef = useRef(onSaveError);
   onSaveErrorRef.current = onSaveError;
   const onSavedRef = useRef(onSaved);
@@ -1140,8 +1142,6 @@ export function Editor({
       carrySourcesOnLoad(instance);
     },
     onUpdate: ({ editor: instance }) => {
-      // #2dkakces: counted before anything else, so a Reload keeping the text sees every edit.
-      editCount.current += 1;
       if (readOnly) return;
       // #acx8dmzx: the text is read when the save needs it, not on every key (a whole-page
       // serialisation: ~50 ms per key on a 1 MB page). #tzw8mjnd: a read that is refused (a lone
@@ -1287,7 +1287,9 @@ export function Editor({
       flush: () => autosave.flush(),
       retrySave: () => autosave.retryWith(() => readMarkdown(editor)),
       retire: () => autosave.retire(),
-      editCount: () => editCount.current,
+      // No update event: a freeze is not an edit (it would schedule a save).
+      freeze: () => editor.setEditable(false, false),
+      thaw: () => editor.setEditable(true, false),
       pageId: page.id,
       // Synchronous on purpose: TipTap's focus() command waits a frame, and
       // keys typed right after Enter in the title were lost meanwhile (#d636gdxx).

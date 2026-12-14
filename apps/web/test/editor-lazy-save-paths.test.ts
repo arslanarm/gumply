@@ -50,7 +50,7 @@ beforeAll(async () => {
   ({ Editor } = await import("../src/components/Editor.js"));
   ({ installUnloadGuards } = await import("../src/lib/pending-saves.js"));
 }, SETUP_TIMEOUT);
-let controls: { isDirty(): boolean; editCount(): number } | undefined;
+let controls: { isDirty(): boolean; freeze(): void; thaw(): void } | undefined;
 
 const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
 /** One key at the end of the page, then nothing: the autosave quiet never ends in these tests. */
@@ -83,7 +83,7 @@ beforeEach(async () => {
   const page = { id: "Note", title: "Note", icon: null, parentId: null, tags: [], created: disk.version, updated: disk.version, content: "Base" } as unknown as Page;
   await act(async () => root!.render(createElement(Editor, {
     page, pages: [], onSaveState: () => undefined, onOpenLink: () => undefined, onCreateLink: () => undefined,
-    onReady: (ready: { isDirty(): boolean; editCount(): number }) => { controls = ready; },
+    onReady: (ready: { isDirty(): boolean; freeze(): void; thaw(): void }) => { controls = ready; },
   })));
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   typing = (container.querySelector(".ProseMirror") as unknown as { editor: TipTapEditor }).editor;
@@ -99,12 +99,37 @@ afterEach(async () => {
   vi.useRealTimers();
 }, SETUP_TIMEOUT);
 
-it("#2dkakces: every key moves the editor's edit count (what a Reload's keep checks)", async () => {
-  const before = controls!.editCount();
-  await typeKey("!");
-  expect(controls!.editCount()).toBe(before + 1);
-  await typeKey("?");
-  expect(controls!.editCount()).toBe(before + 2);
+/**
+ * A key the way a person types it, through ProseMirror's input handlers (which a non-editable view
+ * refuses). Over the whole page: with a caret, ProseMirror leaves the key to the browser, which
+ * jsdom doesn't do; a browser itself refuses keys in a contenteditable="false" view.
+ */
+const pressKey = (char: string) => act(async () => {
+  typing.commands.selectAll();
+  typing.view.dom.dispatchEvent(new window.KeyboardEvent("keypress", { key: char, charCode: char.charCodeAt(0), bubbles: true, cancelable: true }));
+});
+
+it("#2dkakces: a frozen editor (a Reload is keeping its text) refuses keys until it is thawed", async () => {
+  await pressKey("X");
+  expect(typing.getText()).toBe("X");
+  controls!.freeze();
+  expect(typing.view.dom.getAttribute("contenteditable")).toBe("false");
+  await pressKey("Y");
+  expect(typing.getText()).toBe("X");
+  controls!.thaw();
+  expect(typing.view.dom.getAttribute("contenteditable")).toBe("true");
+  await pressKey("Z");
+  expect(typing.getText()).toBe("Z");
+});
+
+it("#2dkakces: freezing a saved editor leaves it saved (no update event, no write)", async () => {
+  controls!.freeze();
+  await settle();
+  expect(controls!.isDirty()).toBe(false);
+  controls!.thaw();
+  await settle();
+  expect(controls!.isDirty()).toBe(false);
+  expect(disk.writes).toEqual([]);
 });
 
 it("#2dkakces: a save that conflicts is reported as a conflict, not only as failed", async () => {

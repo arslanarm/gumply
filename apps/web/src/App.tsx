@@ -204,8 +204,9 @@ interface DocumentControls {
   keepMine: () => Promise<void>;
   /** The document was deleted: drop pending/failed saves so nothing retries it. */
   retire?: () => void;
-  /** #2dkakces: how many edits the document has taken; it moves whenever something is typed. */
-  editCount?: () => number;
+  /** Editor only (#2dkakces): refuse input while a Reload keeps the text, until the page is back. */
+  freeze?: () => void;
+  thaw?: () => void;
 }
 
 interface PendingHeading {
@@ -588,6 +589,12 @@ export function App() {
   const focusNonce = useRef(0);
   const searchTrigger = useRef<HTMLElement | null>(null);
   const reloadEditorAfterFetch = useRef(false);
+  /**
+   * #2dkakces: the editor a Reload froze after keeping its text. Its saver is retired only once
+   * the page is back from disk (it remounts); if the page can't be fetched it is thawed instead,
+   * and its saver still counts.
+   */
+  const reloadFrozen = useRef<{ id: string; controls: DocumentControls } | null>(null);
   const focusBodyAfterOpen = useRef(false);
   /**
    * #ifcn6pvx: Cmd+K opened this note: its editor gets focus when ready (at its
@@ -1127,41 +1134,33 @@ export function App() {
     if (decision === "keep-then-reload" && id !== null) {
       const board = isBoardId(id) ? (boardControls.current?.getBoard() ?? null) : null;
       // A database view has no "Before reload" version (no history until N1): Reload drops its change.
-      // #2dkakces: keys typed while a keep is out aren't in it. The editor counts its edits; while
-      // the count moved during a keep, keep again (a duplicate version is better than a loss, and no
-      // text is compared to decide, §1.1). Typing that never stops for KEEP_ROUNDS keeps is left
-      // with the old saver: not retired, it still counts, so quit asks rather than drops it.
-      const KEEP_ROUNDS = 3;
-      let settled = true;
+      // #2dkakces: the editor refuses input from the text being kept until the page is back, so no
+      // key typed during the keep or the refetch is in neither History nor the file.
+      controls?.freeze?.();
       try {
-        for (let round = 1; ; round += 1) {
-          const edits = controls?.editCount?.();
-          // Inside the try: getMarkdown can refuse (throw) rather than write a lone surrogate.
-          const input = isBoardId(id)
-            ? (board ? { board } : null)
-            : isBaseId(id)
-              ? null
-              : editorControls.current
-                ? { content: editorControls.current.getMarkdown() }
-                : null;
-          if (!input) break;
+        // Inside the try: getMarkdown can refuse (throw) rather than write a lone surrogate.
+        const input = isBoardId(id)
+          ? (board ? { board } : null)
+          : isBaseId(id)
+            ? null
+            : editorControls.current
+              ? { content: editorControls.current.getMarkdown() }
+              : null;
+        if (input) {
           await api.keepUnsaved(id, input);
           kept = true;
-          if (controls?.editCount?.() === edits) break;
-          if (round >= KEEP_ROUNDS) {
-            settled = false;
-            break;
-          }
         }
       } catch {
+        controls?.thaw?.();
         setReloadNotKept(true);
         return false;
       }
       // #7d6eqecd: the old editor's text is in History now (or, for a database view, dropped by
       // this Reload, as it always was), and the page comes back from disk: its pending or
       // conflicted save is moot. Retired, it doesn't count as unsaved once the editor goes (N8).
-      if (settled) controls?.retire?.();
-      else console.warn("[reload] reload_typing_unkept");
+      // A frozen editor is retired when the page is back (see the page load), not before.
+      if (controls?.freeze) reloadFrozen.current = { id, controls };
+      else controls?.retire?.();
     }
     requestPageReload();
     return kept;
@@ -1488,6 +1487,13 @@ export function App() {
     if (selectedId !== loadedSelection.current) sessionKeys.current.clear();
     loadedSelection.current = selectedId;
     setSaveState("idle");
+    // #2dkakces: a Reload froze another page's editor, and a different page opens instead: give
+    // it its input back; never retired, its saver still counts.
+    const frozen = reloadFrozen.current;
+    if (frozen && frozen.id !== selectedId) {
+      reloadFrozen.current = null;
+      frozen.controls.thaw?.();
+    }
 
     if (!selectedId) {
       setPage(null);
@@ -1575,11 +1581,23 @@ export function App() {
         // or a manual refresh) so TipTap doesn't keep stale text.
         if (reloadEditorAfterFetch.current) {
           reloadEditorAfterFetch.current = false;
+          // #2dkakces: the editor a Reload froze goes now; its text is in History.
+          const frozen = reloadFrozen.current;
+          if (frozen?.id === loaded.id) {
+            reloadFrozen.current = null;
+            frozen.controls.retire?.();
+          }
           setEditorRevision((value) => value + 1);
         }
       })
       .catch((error: unknown) => {
         if (cancelled) return;
+        // #2dkakces: the page didn't come back: the frozen editor takes input again, its saver counted.
+        const frozen = reloadFrozen.current;
+        if (frozen?.id === selectedId) {
+          reloadFrozen.current = null;
+          frozen.controls.thaw?.();
+        }
         setPage(null);
         setPageStatus(isNotFound(error) ? "error" : "unreachable");
       });
