@@ -18,6 +18,7 @@ import { Plugin, PluginKey } from "@tiptap/pm/state";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { t } from "../i18n/index.js";
+import { changedBlocks } from "./changed-blocks.js";
 
 /* markdown-it is untyped here (see the wikilink plugin). */
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -184,10 +185,10 @@ interface RevealState {
 
 const revealKey = new PluginKey<RevealState>("spoilerReveal");
 
-/** Every inline range carrying the spoiler mark. */
-function spoilerRanges(doc: PMNode): Array<[number, number]> {
+/** Every inline range carrying the spoiler mark, in `from..to` (the whole doc by default). */
+function spoilerRanges(doc: PMNode, from = 0, to = doc.content.size): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
-  doc.descendants((node, pos) => {
+  doc.nodesBetween(from, to, (node, pos) => {
     if (!node.marks.some((mark) => mark.type.name === "spoiler")) return;
     const last = ranges[ranges.length - 1];
     // One range per mark: adjacent text nodes (a spoiler holding `**bold**`) reveal together.
@@ -195,6 +196,20 @@ function spoilerRanges(doc: PMNode): Array<[number, number]> {
     else ranges.push([pos, pos + node.nodeSize]);
   });
   return ranges;
+}
+
+/**
+ * #eps9wgvi: the ranges after an edit, rescanning only the top-level blocks it changed (found by
+ * comparing the documents, so a remote edit's whole-document step doesn't rescan everything).
+ * A spoiler never crosses a block, so the ones before stay and the ones after shift.
+ */
+function rangesAfter(previous: Array<[number, number]>, oldDoc: PMNode, newDoc: PMNode): Array<[number, number]> {
+  const change = changedBlocks(oldDoc, newDoc);
+  if (!change) return previous;
+  const shift = change.toNew - change.toOld;
+  const before = previous.filter(([, to]) => to <= change.from);
+  const after = previous.filter(([from]) => from >= change.toOld).map(([from, to]) => [from + shift, to + shift] as [number, number]);
+  return [...before, ...spoilerRanges(newDoc, change.from, change.toNew), ...after];
 }
 
 function spoilerRangeAt(state: { doc: PMNode }, pos: number): [number, number] | null {
@@ -214,8 +229,8 @@ function spoilerRevealPlugin(): Plugin<RevealState> {
     key: revealKey,
     state: {
       init: (_config, state) => ({ ranges: spoilerRanges(state.doc), revealed: [] }),
-      apply: (tr, value, _old, next) => {
-        const ranges = tr.docChanged ? spoilerRanges(next.doc) : value.ranges;
+      apply: (tr, value, old, next) => {
+        const ranges = tr.docChanged ? rangesAfter(value.ranges, old.doc, next.doc) : value.ranges;
         const revealed = value.revealed
           .map(([from, to]) => [tr.mapping.map(from, 1), tr.mapping.map(to, -1)] as [number, number])
           .filter(([from, to]) => to > from);
