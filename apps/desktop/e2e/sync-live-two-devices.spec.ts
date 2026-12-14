@@ -874,6 +874,51 @@ test("#2cfkvgw7: one device leaves, the other goes on typing on the same line an
   expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
 });
 
+/** Each synced file's id in a device's index, by path (Trash left out). */
+function fileIds(userData: string): Record<string, string> {
+  const root = join(userData, "sync");
+  const ids: Record<string, string> = {};
+  for (const name of existsSync(root) ? readdirSync(root) : []) {
+    const file = join(root, name, "index.json");
+    if (!existsSync(file)) continue;
+    const { rows } = JSON.parse(readFileSync(file, "utf8")) as { rows: Array<{ localPath: string; fileId: string }> };
+    for (const row of rows) if (!row.localPath.startsWith(".trash/")) ids[row.localPath] = row.fileId;
+  }
+  return ids;
+}
+
+test("#rf6fcmj9: a page renamed while live stays one page with one id, with what both typed", async () => {
+  test.setTimeout(420_000);
+  const { a, b, file } = await openLivePage("Ren");
+  const id = fileIds(a.userData)["Ren 0.md"];
+  expect(id).toBeDefined();
+  await typeInto(b.window, " fromB");
+  await expect(a.window.getByTestId("editor").locator(".ProseMirror")).toContainText("Second line. fromB", { timeout: 30_000 });
+  // A renames from the title field, as a person does.
+  await a.window.getByTestId("page-title").click();
+  const titleA = a.window.getByTestId("page-title-input");
+  await titleA.fill("Renamed");
+  await titleA.press("Enter");
+  const renamed = join(a.vault, "Renamed.md");
+  await expect.poll(() => existsSync(renamed) && !existsSync(file), { timeout: 30_000 }).toBe(true);
+  // B goes on typing in the page it has open; it reaches A's renamed file.
+  await typeInto(b.window, " afterRename");
+  await expect.poll(() => readFileSync(renamed, "utf8"), { timeout: 30_000 }).toContain("Second line. fromB afterRename");
+  // Both leave: the rename goes out as a move of the same file, with the typing.
+  await openPage(a.window, "Ren 1");
+  await openPage(b.window, "Ren 1");
+  await idleOnBoth([a, b]);
+  for (const device of [a, b]) {
+    await expect.poll(() => readdirSync(device.vault).filter((name) => name.startsWith("Ren")).sort(), { timeout: 60_000 }).toEqual(["Ren 1.md", "Renamed.md"]);
+    expect(readFileSync(join(device.vault, "Renamed.md"), "utf8")).toContain("Second line. fromB afterRename");
+    expect(fileIds(device.userData)["Renamed.md"]).toBe(id);
+    expect(conflictCopies(device.vault)).toEqual([]);
+  }
+  // B shows the new title once its session is over.
+  await openPage(b.window, "Renamed");
+  await expect(b.window.getByTestId("page-title")).toContainText("Renamed");
+});
+
 test("L-E3b: an outside body edit of a live page merges with the typing, with no prompt", async () => {
   test.setTimeout(420_000);
   const { a, b, file } = await openLivePage("Outside");

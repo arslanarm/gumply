@@ -24,6 +24,10 @@ export interface EngineVaultStore {
   syncRmdir(path: string): Promise<void>;
   syncWriteConflictCopy(path: string, bytes: Uint8Array): Promise<void>;
   syncWriteConflictBackup(path: string, kind: FileKind, bytes: Uint8Array, now?: Date): Promise<string>;
+  /** #rf6fcmj9: renames and moves made through the store since a round took them (old → new path). */
+  syncStoreMoves?(): ReadonlyMap<string, string>;
+  /** #rf6fcmj9: the round is done with these hints (used, or not to be trusted). */
+  syncForgetStoreMoves?(done: Iterable<readonly [string, string]>): void;
 }
 
 export function createVaultStoreSyncPort(store: EngineVaultStore): SyncVaultPort {

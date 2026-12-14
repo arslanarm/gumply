@@ -1372,6 +1372,11 @@ export class VaultStore {
   private writeQueue: Promise<unknown> = Promise.resolve();
   /** Old id -> new id after a rename, for stale URLs/tabs in this session. */
   private readonly redirects = new Map<PageId, PageId>();
+  /**
+   * #rf6fcmj9: files this store renamed or moved since a sync round last took them (old → new
+   * vault-relative path, chains joined). Memory only: lost on a restart, a round then pairs as before.
+   */
+  private readonly storeMoves = new Map<string, string>();
   /** #bbh3n5p7: while a store operation runs, the pages its link pass left as they were (see `collectNotRewritten`). */
   private notRewritten: PageId[] | null = null;
   /** #zsk48sie: pages that vanished from disk unpaired (with the file identity they had), by id. */
@@ -6573,6 +6578,7 @@ export class VaultStore {
       this.redirects.delete(value.id);
       this.addRedirect(oldId, value.id);
       this.moveNotedBytes(oldPath, value.filePath);
+      this.noteStoreMove(oldPath, value.filePath);
     }
     // D20: each page's history follows it.
     for (const { oldId, record: value } of moved) {
@@ -7415,6 +7421,7 @@ export class VaultStore {
       const filePath = this.movedFilePath(value, movedId);
       // #rfgpvrdb: the same-bytes hashes move with the file (a move keeps its bytes and mtime).
       this.moveNotedBytes(value.filePath, filePath);
+      this.noteStoreMove(value.filePath, filePath);
       moved.push(this.movedRecord(value, movedId, filePath));
     }
     for (const value of moved) this.pages.set(value.id, value);
@@ -7686,6 +7693,7 @@ export class VaultStore {
       this.redirects.delete(value.id);
       this.addRedirect(oldId, value.id);
       this.moveNotedBytes(oldPath, value.filePath);
+      this.noteStoreMove(oldPath, value.filePath);
     }
     // D20: each page's history follows it.
     for (const { oldId, record: value } of moved) {
@@ -8464,6 +8472,29 @@ export class VaultStore {
     client: string;
   }): Promise<void> {
     return this.enqueue(() => this.syncWriteFromFileNow(input));
+  }
+
+  /** #rf6fcmj9: the store's own renames and moves a round hasn't taken yet (old → new vault-relative path). */
+  syncStoreMoves(): ReadonlyMap<string, string> {
+    return new Map(this.storeMoves);
+  }
+
+  /** #rf6fcmj9: a round is done with these hints. */
+  syncForgetStoreMoves(done: Iterable<readonly [string, string]>): void {
+    for (const [from] of done) this.storeMoves.delete(from);
+  }
+
+  /**
+   * #rf6fcmj9: note a file this store moved, for the next round. Every earlier name points at the
+   * newest: the index may know the file by any of them (a rename while a round runs records the one
+   * it saw).
+   */
+  private noteStoreMove(oldPath: string, newPath: string): void {
+    const rel = (path: string) => relative(this.root, path).split(sep).join("/");
+    const from = rel(oldPath);
+    const to = rel(newPath);
+    for (const [key, value] of this.storeMoves) if (value === from) this.storeMoves.set(key, to);
+    this.storeMoves.set(from, to);
   }
 
   syncMove(from: string, to: string, event: "rename" | "move"): Promise<void> {
