@@ -68,6 +68,14 @@ async function sameAsAWalk(store: VaultStore, dir: string): Promise<void> {
 describe("a sync write of a new page doesn't walk the vault (#twbqsbhp)", () => {
   it("40 new pages in folders the last walk listed: no walk, and the index a walk would build", async () => {
     const { dir, store, walks } = await vault();
+    // And no work per page of the vault on each write: a page's signature is compared only when its record changed.
+    const internals = store as unknown as { recordSignature: (record: unknown) => string };
+    const sign = internals.recordSignature.bind(store);
+    let signatures = 0;
+    internals.recordSignature = (record) => {
+      signatures += 1;
+      return sign(record);
+    };
     for (let i = 0; i < 10; i += 1) {
       await write(store, `Notes/Note ${i}.md`);
       await write(store, `Area/Child ${i}.md`);
@@ -75,6 +83,8 @@ describe("a sync write of a new page doesn't walk the vault (#twbqsbhp)", () => 
       await write(store, `Root ${i}.md`);
     }
     expect(walks()).toBe(0);
+    // 4 pages before, 44 after: two per page on each write would be about 1,900.
+    expect(signatures).toBeLessThanOrEqual(4 * 40);
     expect(store.get("Area/Child 3").content).toContain("Area/Child 3.md");
     await sameAsAWalk(store, dir);
   });

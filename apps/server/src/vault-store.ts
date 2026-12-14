@@ -2402,7 +2402,8 @@ export class VaultStore {
       if (previous && previous !== record && previous.sameBytes && previous.sameBytes.now === record.updated) record.sameBytes = previous.sameBytes;
       if (own && own.version === record.updated) record.ownWrite = own;
       // #y5k39njn: a re-read of the very bytes we wrote last is never an outside edit (no outside History version).
-      else if (previous && (this.recordSignature(previous) !== this.recordSignature(record) || this.readFromOtherBytes(previous, record)) && !this.isOwnBytes(record)) editedOutside.push(record);
+      // #twbqsbhp: the very same record has the same signature; not computed for every page on each refresh.
+      else if (previous && ((previous !== record && this.recordSignature(previous) !== this.recordSignature(record)) || this.readFromOtherBytes(previous, record)) && !this.isOwnBytes(record)) editedOutside.push(record);
     }
 
     const previousIds = new Set(this.pages.keys());
