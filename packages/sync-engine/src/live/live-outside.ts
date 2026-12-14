@@ -33,6 +33,11 @@ export interface LiveOutsideDeps {
 export interface LiveOutside {
   open(path: string): void;
   close(path: string): void;
+  /**
+   * #kzkvfbg7: the page's file moved. What was accounted for goes with it, and Gumply's own bytes
+   * at the new name (a rename rewrites the title) are the base from then on.
+   */
+  moved(from: string, to: string): void;
   /** The watcher saw this file change. */
   changed(path: string): void;
   /** Null until the session has accounted for any bytes: the manifest version is the base then. */
@@ -92,6 +97,18 @@ export function createLiveOutside(deps: LiveOutsideDeps): LiveOutside {
     },
     close(path) {
       pages.delete(path);
+    },
+    moved(from, to) {
+      const state = pages.get(from);
+      if (!state) return;
+      pages.delete(from);
+      pages.set(to, state);
+      void deps.read(to).then((read) => {
+        if (read && read.hash === read.ownHash) {
+          state.base = read;
+          state.baseIsOutside = false;
+        }
+      }, () => undefined);
     },
     base(path) {
       return pages.get(path)?.base?.bytes ?? null;

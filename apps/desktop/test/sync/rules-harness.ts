@@ -22,7 +22,7 @@ export interface RuleHarness {
   head(): number;
   pruneCommitsBeforeSnapshot(): void;
   remote(): Remote;
-  device(name: string, files?: Record<string, string>, options?: { now?: () => Date; wrapRemote?: (base: Remote) => Remote; excludePaths?: () => ReadonlySet<string>; liveRooms?: LoopParams["liveRooms"]; log?: (event: string) => void }): Promise<Device>;
+  device(name: string, files?: Record<string, string>, options?: { now?: () => Date; wrapRemote?: (base: Remote) => Remote; excludePaths?: () => ReadonlySet<string>; liveRooms?: LoopParams["liveRooms"]; liveMove?: LoopParams["liveMove"]; log?: (event: string) => void }): Promise<Device>;
   close(): Promise<void>;
 }
 
@@ -89,6 +89,7 @@ export async function createRuleHarness(): Promise<RuleHarness> {
         now: options.now ?? (() => new Date()),
         ...(options.excludePaths ? { excludePaths: options.excludePaths } : {}),
         ...(options.liveRooms ? { liveRooms: options.liveRooms } : {}),
+        ...(options.liveMove ? { liveMove: options.liveMove } : {}),
         ...(options.log ? { log: options.log } : {}),
       };
       return { name, root, binding, store, sync: new VaultSync(params) };

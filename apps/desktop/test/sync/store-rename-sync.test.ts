@@ -126,7 +126,8 @@ describe("a rename through the store", () => {
 });
 
 describe("a rename of a page a live session holds on both devices", () => {
-  it("sends nothing while held, then one page with one id, with what B typed", async () => {
+  // #kzkvfbg7: the move goes out while held (B here has no live hook, so it waits for its session's end).
+  it("sends the move while held, then one page with one id, with what B typed", async () => {
     const live = { a: new Set<string>(), b: new Set<string>() };
     const { a, b } = await twoDevices({ "Ren 0.md": PAGE }, live);
     const id = await idAt(a, "Ren 0.md");
@@ -135,7 +136,7 @@ describe("a rename of a page a live session holds on both devices", () => {
     await a.store.update("Ren 0", { title: "Renamed" });
     const head = h.head();
     await round(a);
-    expect(h.head()).toBe(head);
+    expect(h.head()).toBe(head + 1);
     await round(b);
     expect(await visible(b.root)).toEqual(["Ren 0.md"]);
     // The room's text reaches both files: A's autosave writes it at the new name, B's at the old one.
@@ -156,10 +157,13 @@ describe("a rename of a page a live session holds on both devices", () => {
     expect(a.store.syncStoreMoves().size).toBe(0);
   }, 30000);
 
-  it("keeps the hint while held, for the round after the release", async () => {
+  it("keeps the hint while held when the move can't go out yet, for the round after the release", async () => {
     const live = { a: new Set<string>(), b: new Set<string>() };
-    const { a } = await twoDevices({ "Ren 0.md": PAGE }, live);
+    const { a, b } = await twoDevices({ "Ren 0.md": PAGE }, live);
     live.a.add("Ren 0.md");
+    // #kzkvfbg7: the server's version changed too, so the move waits for the session's end.
+    await writeFile(join(b.root, "Ren 0.md"), PAGE.replace("Second line.", "Second line, B."));
+    await round(b);
     await a.store.update("Ren 0", { title: "Renamed" });
     await round(a);
     await round(a);

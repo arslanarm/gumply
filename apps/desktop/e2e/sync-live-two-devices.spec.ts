@@ -919,6 +919,80 @@ test("#rf6fcmj9: a page renamed while live stays one page with one id, with what
   await expect(b.window.getByTestId("page-title")).toContainText("Renamed");
 });
 
+/** Two live devices; A renames `<prefix> 0` to `<title>` from the title field, and B, still live, follows. */
+async function renamedWhileLive(prefix: string, title: string) {
+  const { a, b, file } = await openLivePage(prefix);
+  const id = fileIds(a.userData)[`${prefix} 0.md`];
+  expect(id).toBeDefined();
+  await typeInto(b.window, " fromB");
+  await expect(a.window.getByTestId("editor").locator(".ProseMirror")).toContainText("Second line. fromB", { timeout: 30_000 });
+  // The editor B has open: following the rename must not replace it (nothing reloaded).
+  await b.window.getByTestId("editor").locator(".ProseMirror").evaluate((element) => element.setAttribute("data-kept", "yes"));
+  await a.window.getByTestId("page-title").click();
+  const titleA = a.window.getByTestId("page-title-input");
+  await titleA.fill(title);
+  await titleA.press("Enter");
+  const renamedA = join(a.vault, `${title}.md`);
+  const renamedB = join(b.vault, `${title}.md`);
+  await expect.poll(() => existsSync(renamedA) && !existsSync(file), { timeout: 30_000 }).toBe(true);
+  // B follows while still live: its file moves, with the new title, and the page shows it.
+  await expect.poll(() => existsSync(renamedB) && !existsSync(join(b.vault, `${prefix} 0.md`)), { timeout: 60_000 }).toBe(true);
+  await expect.poll(() => readFileSync(renamedB, "utf8"), { timeout: 30_000 }).toMatch(new RegExp(`^title: ${title}$`, "m"));
+  await expect(b.window.getByTestId("page-title")).toContainText(title, { timeout: 30_000 });
+  await expect(b.window.getByTestId("live-with")).toBeVisible();
+  await expect(b.window.locator('[data-kept="yes"]')).toHaveCount(1);
+  await expect(b.window.getByTestId("editor").locator(".ProseMirror")).toContainText("Second line. fromB");
+  return { a, b, id, renamedA, renamedB };
+}
+
+test("#kzkvfbg7: a page renamed while live follows on the other device at once; an outside write to the new name merges", async () => {
+  test.setTimeout(420_000);
+  const { a, b, id, renamedA, renamedB } = await renamedWhileLive("Follow", "Renamed");
+  // Another program writes to the new name on A: it's taken into the room, with no copy.
+  const expectNoPrompt = await watchForPrompt(a.window);
+  await a.window.waitForTimeout(1000);
+  writeFileSync(renamedA, readFileSync(renamedA, "utf8").replace("First line.", "First line, outside."));
+  for (const device of [a, b]) await expect(device.window.getByTestId("editor").locator(".ProseMirror")).toContainText("First line, outside.", { timeout: 30_000 });
+  // Both go on typing; each sees the other's before they leave.
+  await typeInto(b.window, " laterB");
+  await expect(a.window.getByTestId("editor").locator(".ProseMirror")).toContainText("fromB laterB", { timeout: 30_000 });
+  await typeInto(a.window, " laterA");
+  for (const device of [a, b]) await expect(device.window.getByTestId("editor").locator(".ProseMirror")).toContainText("fromB laterB laterA", { timeout: 30_000 });
+  await expectNoPrompt();
+  await openPage(a.window, "Follow 1");
+  await openPage(b.window, "Follow 1");
+  await idleOnBoth([a, b]);
+  for (const [device, renamed] of [[a, renamedA], [b, renamedB]] as const) {
+    await expect.poll(() => readdirSync(device.vault).filter((name) => name.startsWith("Follow") || name.startsWith("Renamed")).sort(), { timeout: 60_000 }).toEqual(["Follow 1.md", "Renamed.md"]);
+    await expect.poll(() => readFileSync(renamed, "utf8"), { timeout: 60_000 }).toContain("Second line. fromB laterB laterA");
+    expect(readFileSync(renamed, "utf8")).toContain("First line, outside.");
+    expect(readFileSync(renamed, "utf8")).toMatch(/^title: Renamed$/m);
+    expect(fileIds(device.userData)["Renamed.md"]).toBe(id);
+    expect(conflictCopies(device.vault)).toEqual([]);
+  }
+  expect(readFileSync(renamedA, "utf8")).toBe(readFileSync(renamedB, "utf8"));
+});
+
+test("#kzkvfbg7: an outside write to a renamed live page that can't be mapped keeps one copy, and the session goes on", async () => {
+  test.setTimeout(420_000);
+  const { a, b, renamedA } = await renamedWhileLive("Unmapped", "Moved");
+  const expectNoPrompt = await watchForPrompt(a.window);
+  await a.window.waitForTimeout(1000);
+  // Tags and text together can't be mapped (L-E3b), as on a page that wasn't renamed.
+  const unmappable = readFileSync(renamedA, "utf8").replace(/tags: .*\n/, "tags:\n  - new\n").replace("First line.", "Rewritten.");
+  writeFileSync(renamedA, unmappable);
+  await expect(a.window.getByTestId("live-outside")).toBeVisible({ timeout: 30_000 });
+  const copies = conflictCopies(a.vault);
+  expect(copies).toHaveLength(1);
+  expect(readFileSync(join(a.vault, copies[0]!), "utf8")).toBe(unmappable);
+  await typeInto(a.window, " laterA");
+  await expect(b.window.getByTestId("editor").locator(".ProseMirror")).toContainText("fromB laterA", { timeout: 30_000 });
+  await expect.poll(() => readFileSync(renamedA, "utf8"), { timeout: 30_000 }).toContain("Second line. fromB laterA");
+  await expectNoPrompt();
+  for (const device of [a, b]) await expect(device.window.getByTestId("live-with")).toBeVisible();
+  expect(conflictCopies(a.vault)).toEqual(copies);
+});
+
 test("L-E3b: an outside body edit of a live page merges with the typing, with no prompt", async () => {
   test.setTimeout(420_000);
   const { a, b, file } = await openLivePage("Outside");

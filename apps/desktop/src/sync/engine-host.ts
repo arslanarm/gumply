@@ -98,6 +98,7 @@ export class SyncEngineHost {
   private readonly livePages = new Map<string, Set<string>>();
   /** #2cfkvgw7: per vault, the rooms its live pages were left in (from the vault's live wiring). */
   private readonly liveRooms = new Map<string, NonNullable<LoopParams["liveRooms"]>>();
+  private readonly liveMoves = new Map<string, NonNullable<LoopParams["liveMove"]>>();
 
   constructor(private readonly deps: EngineHostDeps) {}
 
@@ -137,6 +138,11 @@ export class SyncEngineHost {
   /** #2cfkvgw7: where rounds of this vault find the rooms its live pages were left in. */
   setLiveRooms(vaultId: string, rooms: NonNullable<LoopParams["liveRooms"]>): void {
     this.liveRooms.set(vaultId, rooms);
+  }
+
+  /** #kzkvfbg7: how a vault's live sessions follow a held page that another device moved. */
+  setLiveMove(vaultId: string, move: NonNullable<LoopParams["liveMove"]>): void {
+    this.liveMoves.set(vaultId, move);
   }
 
   /** L-W1-6: release one page; other live pages in the vault stay excluded. */
@@ -326,6 +332,11 @@ export class SyncEngineHost {
       liveRooms: {
         get: (path: string) => this.liveRooms.get(binding.vaultId)?.get(path),
         take: (path: string) => this.liveRooms.get(binding.vaultId)?.take(path),
+      },
+      liveMove: async (move, apply) => {
+        const follow = this.liveMoves.get(binding.vaultId);
+        if (!follow) throw Object.assign(new Error("no_session"), { code: "no_session" });
+        await follow(move, apply);
       },
       onProgress: (done, total) => this.publish({ bindingId: binding.bindingId, vaultId: binding.vaultId, state: "syncing", progress: { done, total } }),
       // #952e56mm: the round's codes (failed downloads, merges, copies kept once) go to the app's log.

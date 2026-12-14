@@ -42,6 +42,7 @@ import { isSyncedPath, scanVault, type ScannedFile, type ScanCacheEntry } from "
 import type { Remote } from "./remote.js";
 import { base64ToBytes, bytesToBase64Url, bytesToHex, utf8Decode, utf8Encode } from "./encoding.js";
 import { errorCode, logPlace } from "./log-place.js";
+import { mergeProperties } from "./merge-properties.js";
 import { includesState, pageTextKey, readStamp, stampFor, type LeftRoom, type StampIgnored } from "./live/live-stamp.js";
 
 /** A split-round part group the receiver has seen but not yet applied (§8.1). */
@@ -66,6 +67,12 @@ export interface SyncState {
   heldBack?: HeldFile[];
   commitsSinceSnapshot: number;
   commitBytesSinceSnapshot: number;
+}
+
+/** #kzkvfbg7: a held page's file, before and after the server's properties were taken into it. */
+export interface LiveMoved {
+  before: Uint8Array;
+  after: Uint8Array;
 }
 
 export interface LoopParams {
@@ -102,6 +109,14 @@ export interface LoopParams {
    * this device's room (its merge base); `take` stamps this device's next commit of the page.
    */
   liveRooms?: { get(path: string): LeftRoom | undefined; take(path: string): LeftRoom | undefined };
+  /**
+   * #kzkvfbg7: another device moved a page a live session holds here. The host's session takes the
+   * new name (its hold, its outside watcher, its room entry), then calls `apply`, which moves the file
+   * and takes the server's properties into it; it gives the file's bytes before and after that (null:
+   * the file was only moved). If `apply` throws, the session goes back to the old name. Without this
+   * hook the move is put off until the session ends, as before.
+   */
+  liveMove?: (move: { from: string; to: string }, apply: () => Promise<LiveMoved | null>) => Promise<void>;
   /**
    * Finishing a link whose upload lost a race (`executeLink`): the local files
    * (`linkPathKey` → hash) the person already chose to upload. They don't count
@@ -1034,6 +1049,35 @@ export class VaultSync {
     for (const path of params.excludePaths?.() ?? []) excludedPaths.add(path);
     if (excludedPaths.size > 0) holdLivePages();
 
+    // #kzkvfbg7: a held page's move goes out and comes in while live; its text still waits for the session's end.
+    const byStore = new Set(movedByStore.values());
+    /**
+     * Moved here by the store (Gumply's rename, #rf6fcmj9) with no change from the server: the move goes
+     * out now, with the new properties. Another app's rename of a live page waits, as before.
+     */
+    const liveSends = new Set<string>();
+    /** Moved by another device: the session and the file take the new name now. */
+    const liveFollows = new Map<string, { from: string; to: string }>();
+    const livePutOff = new Map<string, number>();
+    for (const id of held) {
+      const row = rowById.get(id);
+      const local = localById.get(id)?.file;
+      const remote = manifest.files.get(id);
+      if (!row || row.base === null || !local || !remote) continue;
+      if (samePath(remote.path, row.path)) {
+        if (byStore.has(id) && remote.hash === row.base && !staysLocal(id)) liveSends.add(id);
+        continue;
+      }
+      if (!params.liveMove) continue;
+      const reason = isTrashPath(remote.path) ? "trash"
+        : staysLocal(id) ? "reader"
+        : !samePath(local.path, row.path) ? "renamed_here"
+        : scanned.some((file) => file !== local && fold(file.path) === fold(remote.path)) || (await port.exists(remote.path)) ? "path_taken"
+        : null;
+      if (reason) livePutOff.set(reason, (livePutOff.get(reason) ?? 0) + 1);
+      else liveFollows.set(id, { from: local.path, to: remote.path });
+    }
+
     // §8: this device's side of the round. What other devices sent never changes it.
     const firstUpload = index.rows.length === 0 && pulled.head === null && pulled.commits.length === 0;
     // A device pulls its own `initial` commit only when its first upload or link
@@ -1041,8 +1085,10 @@ export class VaultSync {
     const resumesUpload = pulled.commits.some((commit) => commit.intent.kind === "initial" && commit.author.account === params.author.account && commit.author.device === params.author.device);
     // The brake runs before anything is applied or uploaded (§8).
     {
-      const putOffNow = new Set([...held, ...apart, ...renamedThere]);
+      // A move applied now counts now (its text, if put off, counts again when it's applied).
+      const putOffNow = new Set([...held, ...apart, ...renamedThere].filter((id) => !liveFollows.has(id)));
       const brakeOutgoing: OutgoingChange[] = [];
+      for (const id of liveSends) brakeOutgoing.push({ fileId: id, path: localById.get(id)!.file.path, action: "move", byGumply: true, device: params.author.deviceName });
       for (const [id, actions] of decisions) {
         // Only what this round would send: a reader sends nothing.
         if (held.has(id) || staysLocal(id)) continue;
@@ -1286,6 +1332,89 @@ export class VaultSync {
     }
 
     const remoteBytesFor = (entry: ManifestEntry) => readBlob(params.remote, params.vaultId, entry, params.keysByEpoch);
+
+    // #kzkvfbg7: the held pages' moves, before anything else of the round touches a file.
+    /** The base's bytes, only if they are the base (a linked device may never have cached them). */
+    const baseBytesOf = async (row: IndexRow): Promise<Uint8Array | null> => {
+      const bytes = await recoverBytes(row);
+      return bytes && sha(bytes) === row.base ? bytes : null;
+    };
+    const liveProps = new Map<string, number>();
+    let propsConflicts = 0;
+    /** This file's properties from `ours`, every other byte from `onto` (a page's); null when it can't tell. */
+    const withProperties = (base: Uint8Array, onto: Uint8Array, ours: Uint8Array): { bytes: Uint8Array; conflicts: number } | null => {
+      const merged = mergeProperties(base, onto, ours);
+      if (!merged.ok) count(liveProps, "unparsed");
+      return merged.ok ? merged : null;
+    };
+    for (const id of liveSends) {
+      const row = rowById.get(id)!;
+      const file = localById.get(id)!.file;
+      const remote = manifest.files.get(id)!;
+      // The store moved the file already: the session here takes its new name. It's held by both
+      // names either way, so the move goes out even if it can't.
+      await params.liveMove?.({ from: row.localPath, to: file.path }, async () => null)
+        .catch((error: unknown) => params.log?.(`live_move_failed:${errorCode(error)}`));
+      const base = remote.kind === "page" ? await baseBytesOf(row) : null;
+      const local = base ? await bytesOf(params, file) : null;
+      // Only the properties go with the move; the text is the room's and goes when the session ends.
+      const props = base && local ? withProperties(base, base, local) : null;
+      if (remote.kind === "page" && !base) count(liveProps, "no_base");
+      if (props) {
+        outgoing.push({ change: await putChange(params, { ...file, hash: sha(props.bytes), size: props.bytes.length, bytes: props.bytes }, id, row.base), bytes: props.bytes, base: row.base, byGumply: true });
+      } else {
+        outgoing.push({ change: { op: "move", fileId: id, path: file.path }, base: row.base, byGumply: true });
+      }
+    }
+    for (const [id, move] of liveFollows) {
+      const row = rowById.get(id)!;
+      const remote = manifest.files.get(id)!;
+      // A server version put off earlier, held as well, had its properties taken when it moved the
+      // page: the properties' base is that version then, not the text's base (a rename back).
+      const earlier = putOff.get(id)?.entry;
+      const base = remote.kind !== "page" ? null
+        : earlier && earlier.kind === "page" && earlier.hash !== remote.hash ? await remoteBytesFor(earlier).catch(() => null) ?? await baseBytesOf(row)
+        : await baseBytesOf(row);
+      if (remote.kind === "page" && !base) count(liveProps, "no_base");
+      const theirs = base ? await remoteBytesFor(remote).catch((error: unknown) => {
+        downloadFailed(id, error);
+        throw error;
+      }) : null;
+      const apply = async (): Promise<LiveMoved | null> => {
+        const sameFolder = move.from.slice(0, move.from.lastIndexOf("/") + 1) === move.to.slice(0, move.to.lastIndexOf("/") + 1);
+        await port.move(move.from, move.to, sameFolder ? "rename" : "move");
+        if (!base || !theirs) return null;
+        let moved: LiveMoved | null = null;
+        // In the store's queue: a save of the page can't land between the read and the write.
+        await params.store.syncRewrite(move.to, remote.kind, (before) => {
+          const props = withProperties(base, before, theirs);
+          if (!props) return null;
+          propsConflicts += props.conflicts;
+          moved = { before, after: props.bytes };
+          return props.bytes;
+        });
+        return moved;
+      };
+      try {
+        await params.liveMove!(move, apply);
+      } catch (error) {
+        // The file stays where it is, and the move waits for the session's end.
+        params.log?.(`live_move_failed:${errorCode(error)}`);
+        continue;
+      }
+      const local = localById.get(id)!;
+      local.file = { ...local.file, path: move.to };
+      // The base stays: the server's text is still put off, and the index knows the file by its new name.
+      const next = { ...row, path: remote.path, localPath: move.to };
+      rowById.set(id, next);
+      index = upsertRow(index, next);
+      found = upsertRow(found, { ...(found.rows.find((item) => item.fileId === id) ?? next), path: remote.path, localPath: move.to });
+      await saveIndex(indexFile(params.bindingDir), found);
+    }
+    if (liveSends.size + liveFollows.size > 0) params.log?.(`live_moved:${liveSends.size}:${liveFollows.size}`);
+    for (const [reason, n] of livePutOff) params.log?.(`live_move_put_off:${reason}:${n}`);
+    for (const [reason, n] of liveProps) params.log?.(`live_props_put_off:${reason}:${n}`);
+    if (propsConflicts > 0) params.log?.(`live_props_conflict:${propsConflicts}`);
 
     for (const [id, actions] of decisions) {
       holdNewLivePages();

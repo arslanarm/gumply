@@ -423,6 +423,33 @@ describe("live editing in the browser Worker (#rhvuk939)", () => {
     });
   });
 
+  it("#kzkvfbg7: a live page another device moved follows at once: held by its new name in every tab, the page takes the properties", async () => {
+    const locks = new FakeLocks();
+    const posted: unknown[] = [];
+    const one = tab({ locks, posted, answerWith: (ask) => (ask.request?.mode === "outside" ? { mapped: true } : undefined) });
+    const other = tab({ locks });
+    await one.live.command("sync.live.open", { path: PAGE });
+    const before = new TextEncoder().encode("---\ntitle: Plan\n---\n\nText.\n");
+    const after = new TextEncoder().encode("---\ntitle: Renamed\n---\n\nText.\n");
+    await one.live.liveMove({ from: PAGE, to: "Notes/Renamed.md" }, async () => ({ before, after }));
+    expect([...one.live.heldPaths()]).toEqual(["Notes/Renamed.md"]);
+    await vi.waitFor(async () => expect([...(await other.live.excludedPaths())]).toContain("Notes/Renamed.md"));
+    // The page is asked under the path its editor opened, with only the properties changed.
+    const map = posted.map((message) => (message as { kind?: string; request?: { mode?: string; pageId?: string; base?: string; text?: string } }))
+      .find((ask) => ask.kind === "map" && ask.request?.mode === "outside")?.request;
+    expect(map).toMatchObject({ pageId: PAGE, base: "---\ntitle: Plan\n---\n\nText.\n", text: "---\ntitle: Renamed\n---\n\nText.\n", frontmatter: "---\ntitle: Plan\n---\n" });
+    // A move that fails puts the session back under the old name.
+    await expect(one.live.liveMove({ from: "Notes/Renamed.md", to: "Notes/Again.md" }, async () => { throw Object.assign(new Error("x"), { code: "EEXIST" }); }))
+      .rejects.toMatchObject({ code: "EEXIST" });
+    expect([...one.live.heldPaths()]).toEqual(["Notes/Renamed.md"]);
+    // A page no session has here isn't moved by the session.
+    let applied = false;
+    await expect(other.live.liveMove({ from: PAGE, to: "Notes/Elsewhere.md" }, async () => { applied = true; return null; })).rejects.toMatchObject({ code: "no_session" });
+    expect(applied).toBe(false);
+    await one.done();
+    await other.done();
+  });
+
   it("refuses commands once closed", async () => {
     const one = tab();
     await one.done();

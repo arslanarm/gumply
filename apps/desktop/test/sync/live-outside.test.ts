@@ -89,6 +89,34 @@ describe("L-E3b: what counts as an outside write of a live page", { timeout: 30_
     expect(delivered).toEqual([changed]);
   });
 
+  it("#kzkvfbg7: renamed with its file, a page's base goes with it, and writes are watched at the new name only", async () => {
+    await store.update(id, { content: "First line. typed\n" });
+    outside.changed("Note.md");
+    const saved = await onDisk();
+    await until(() => expect(text(outside.base("Note.md"))).toBe(saved));
+    await store.update(id, { title: "Renamed" });
+    outside.moved("Note.md", "Renamed.md");
+    expect(outside.base("Note.md")).toBeNull();
+    // The rename wrote the new title: Gumply's own bytes, so they are the base now, not the old ones.
+    const renamed = await readFile(join(root, "Renamed.md"), "utf8");
+    expect(renamed).not.toBe(saved);
+    await until(() => expect(text(outside.base("Renamed.md"))).toBe(renamed));
+    outside.changed("Note.md");
+    await writeFile(join(root, "Renamed.md"), `${renamed}Outside.\n`);
+    outside.changed("Renamed.md");
+    await until(() => expect(delivered).toHaveLength(1));
+    expect(delivered).toEqual([`${renamed}Outside.\n`]);
+  });
+
+  it("#kzkvfbg7: another program's bytes at the new name are never taken as the base", async () => {
+    await store.update(id, { title: "Renamed" });
+    const renamed = await readFile(join(root, "Renamed.md"), "utf8");
+    await writeFile(join(root, "Renamed.md"), `${renamed}Outside.\n`);
+    outside.moved("Note.md", "Renamed.md");
+    outside.changed("Renamed.md");
+    await until(() => expect(delivered).toEqual([`${renamed}Outside.\n`]));
+  });
+
   it("a file caught half-written is delivered once, whole", async () => {
     const whole = `${await onDisk()}Outside.\n`;
     const parts: string[] = [];

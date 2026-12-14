@@ -191,6 +191,20 @@ describe("L-E3b: the disk poll and a live page (App)", () => {
     expect(editorProps.page).toMatchObject({ id: "Other", tags: [], content: "other" });
   });
 
+  it("#kzkvfbg7: a live page renamed on another device is followed as soon as its editor took the new properties", async () => {
+    goLive();
+    const adopt = editorProps.adopt!;
+    disk.pages.delete("Note");
+    disk.pages.set("Renamed", { ...page("Renamed", "before", 2), title: "Renamed" });
+    disk.redirects.set("Note", "Renamed");
+    // No poll: the editor's answer alone.
+    adopt("Note", page("Renamed", "", 2).updated);
+    await settle();
+    expect(decodeURIComponent(window.location.hash)).toContain("Renamed");
+    expect(editorProps.page).toMatchObject({ id: "Renamed", title: "Renamed" });
+    expect(body()).toBe("before");
+  });
+
   it("an outside edit reloads a page that isn't live", async () => {
     disk.pages.set("Note", page("Note", "after", 2));
     await poll();

@@ -469,6 +469,11 @@ export class BrowserSyncService {
       // Live pages (here or in another tab) belong to their session until it lets them go.
       excludePaths: () => new Set([...excluded, ...(live?.heldPaths() ?? [])]),
       liveRooms: { get: (path: string) => live?.liveRooms.get(path), take: (path: string) => live?.liveRooms.take(path) },
+      // #kzkvfbg7: a held page another device moved follows at once.
+      liveMove: async (move, apply) => {
+        if (!live) throw Object.assign(new Error("no_session"), { code: "no_session" });
+        await live.liveMove(move, apply);
+      },
       onProgress: (done, total) => this.publishVault({ state: "syncing", progress: { done, total } }),
       // #952e56mm: the round's codes, never a path (§1.3).
       log: (code: string) => console.info(`[gumply sync] ${code}`),

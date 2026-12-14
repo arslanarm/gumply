@@ -830,6 +830,42 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
     expect(events.some((event) => event.event === "diverged")).toBe(false);
   });
 });
+describe("#kzkvfbg7: a live page's file moved by another device", () => {
+  it("the session goes on under its editor's path; its file, hold and outside writes follow the file", async () => {
+    const socket = new FakeSocket();
+    const events: LiveBridgeEvent[] = [];
+    const calls: string[] = [];
+    const outside: Array<{ path: string; key: string }> = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "A" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: (event) => events.push(event),
+      onPageOpen: (path) => calls.push(`open ${path}`),
+      onPageClose: (path) => calls.push(`close ${path}`),
+      onPageMoved: (from, to) => calls.push(`moved ${from} ${to}`),
+      onLeftRoom: (path) => calls.push(`left room ${path}`),
+      onOutsideWrite: ({ path, key: page }) => { outside.push({ path, key: page }); return null; },
+    });
+    await bridge.open({ path: "Ren 0.md", fileId: "f-move", readOnly: false });
+    expect(bridge.moved("Other.md", "Elsewhere.md")).toEqual([]);
+    expect(bridge.moved("Ren 0.md", "Renamed.md")).toEqual(["Ren 0.md"]);
+    // A write under the old name is no longer this page's; one under the new name is.
+    await bridge.outsideWrite("Ren 0.md", new Uint8Array([9]));
+    await bridge.outsideWrite("Renamed.md", new Uint8Array([9]));
+    expect(outside).toEqual([{ path: "Renamed.md", key: "Ren 0.md" }]);
+    // The editor still types under the path it opened.
+    bridge.update("Ren 0.md", b64(new Uint8Array([1])));
+    await until(() => expect(socket.sent).toContain(LIVE_UPDATE));
+    bridge.close("Ren 0.md");
+    await until(() => expect(calls).toContain("close Renamed.md"));
+    expect(calls).toEqual(["open Ren 0.md", "moved Ren 0.md Renamed.md", "left room Renamed.md", "close Renamed.md"]);
+    expect(events.filter((event) => event.event === "closed").map((event) => event.path)).toEqual(["Ren 0.md"]);
+  });
+});
+
 describe("#4qkzg8zp: a page opened with no connection, or one the room never answers", () => {
   const bridgeOn = (socket: FakeSocket, extra: Partial<Parameters<typeof createLiveBridge>[0]> = {}) => {
     const events: LiveBridgeEvent[] = [];

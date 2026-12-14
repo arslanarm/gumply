@@ -89,6 +89,7 @@ export {
 export {
   frontmatterKey,
   frontmatterValue,
+  matchKeyLine,
   isAliasesKey,
   isTagsKey,
   normalizeTags,

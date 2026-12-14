@@ -59,6 +59,8 @@ export interface LiveBridgeDeps {
   /** L-W1-6: mark/clear the page a live session holds so rounds leave it alone. */
   onPageOpen?: (path: string) => void;
   onPageClose?: (path: string) => void;
+  /** #kzkvfbg7: a held page's file moved (`moved`): the page is held, and watched, under `to` now. */
+  onPageMoved?: (from: string, to: string) => void;
   /**
    * This device left a room that may go on without it, with its last save written: note what the
    * file holds. Coming back, only a file that differs from that has changes of its own.
@@ -82,14 +84,14 @@ export interface LiveBridgeDeps {
    * L-E3b seam: before a reset, L-E3's mapper can claim it as "mapped" (skips the copy). "gone":
    * the page was closed meanwhile, so nothing was compared, and nothing will replace the file.
    */
-  mapBeforeReset?: (info: LiveJoinCompare & { path: string; fileId: string }) =>
+  mapBeforeReset?: (info: LiveJoinCompare & { path: string; key: string; fileId: string }) =>
     | "mapped"
     | "unmapped"
     | "gone"
     | undefined
     | Promise<"mapped" | "unmapped" | "gone" | undefined>;
   /** L-E3b seam: forwards an outside edit from main's watcher to the session's mapper. */
-  onOutsideWrite?: (info: { sessionId: string; bytes: Uint8Array; path: string; fileId: string }) => Promise<string | null | void> | string | null | void;
+  onOutsideWrite?: (info: { sessionId: string; bytes: Uint8Array; path: string; key: string; fileId: string }) => Promise<string | null | void> | string | null | void;
   /** L-W2: the crash-safe `.ydoc` store for a page key (the session's merged state). */
   docFor?: (pageKey: string) => {
     load(): Promise<{ state: Uint8Array; sessionId: string } | null>;
@@ -109,7 +111,7 @@ export interface LiveBridgeDeps {
   /** A fresh joiner's local file differs: History `before-sync` + a conflict copy, then bind. */
   onBeforeBind?: (info: { path: string; fileId: string; serverState: Uint8Array }) => Promise<string | null | void>;
   /** #5tuxvscu: keep a room state's own text as a conflict copy (the page's earlier, unstored typing). */
-  keepState?: (info: { path: string; fileId: string; state: Uint8Array }) => Promise<string | null | void>;
+  keepState?: (info: { path: string; key: string; fileId: string; state: Uint8Array }) => Promise<string | null | void>;
 }
 
 export interface LiveBridge {
@@ -121,8 +123,14 @@ export interface LiveBridge {
   awareness(path: string, awareness: string): void;
   /** Leave the room (page closed); `left`: the editor's `{ v, sv, hash }` report of its room doc. */
   close(path: string, left?: unknown): void;
-  /** L-E3b seam: report an outside edit to the session's mapper (byte event). */
+  /** L-E3b seam: report an outside edit of a live page's file (its path now) to the session's mapper. */
   outsideWrite(path: string, bytes: Uint8Array): Promise<void>;
+  /**
+   * #kzkvfbg7: the file of a live page moved from `from` to `to`. The session goes on, still under
+   * the path its editor opened it with (the editor isn't reloaded); what it reads, holds and
+   * watches is the file at `to` now. Returns the editors' paths of the sessions that moved.
+   */
+  moved(from: string, to: string): string[];
   /** The last editor settles: flush, one engine round, then `live.end`. */
   end(path: string): Promise<void>;
   /** Resolves once every page it left is noted (`onLeft`). */
@@ -157,10 +165,19 @@ class BridgePage implements LivePage {
   }
 }
 
+/**
+ * Where a session's file is. `path` (the map key, and every event's) is what the page's editor
+ * opened it with; the file may have moved since (#kzkvfbg7).
+ */
+interface Where {
+  file: string;
+}
+
 interface Entry {
   session: LiveSession;
   page: BridgePage;
   path: string;
+  where: Where;
   fileId: string;
   readOnly: boolean;
   /** False while the file hasn't been compared with the room: it may hold changes of its own. */
@@ -173,7 +190,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
    * #5tuxvscu: a page whose room ended while it was open: its editor's report comes on close.
    * #78f6j9t9: `reported` tells the release waiting for that report that it came.
    */
-  const endedSessions = new Map<string, { session: LiveSession; reported: () => void }>();
+  const endedSessions = new Map<string, { session: LiveSession; reported: () => void; where: Where }>();
 
   /**
    * #5tuxvscu: once the page's saves are in, if the file's text is what the editor serialized from
@@ -200,7 +217,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
   const left = (entry: Entry, saved?: Promise<unknown>): Promise<void> => {
     const sessionId = entry.session.sessionId();
     if (!deps.onLeft || !sessionId || !entry.compared()) return Promise.resolve();
-    const note = async (): Promise<void> => deps.onLeft!({ path: entry.path, fileId: entry.fileId, sessionId });
+    const note = async (): Promise<void> => deps.onLeft!({ path: entry.where.file, fileId: entry.fileId, sessionId });
     const done: Promise<void> = (saved ? saved.then(note) : note())
       .catch((error) => deps.log?.(`live_left_failed:${errorCode(error)}`))
       .then(() => { if (leaving.get(entry.path) === done) leaving.delete(entry.path); });
@@ -214,7 +231,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
     const peers = entry.session.peers();
     if (peers.length === 0) return;
     void Promise.resolve()
-      .then(() => deps.onSessionEnd!({ path: entry.path, fileId: entry.fileId, peers }))
+      .then(() => deps.onSessionEnd!({ path: entry.where.file, fileId: entry.fileId, peers }))
       .catch((error) => deps.log?.(`live_history_failed:${errorCode(error)}`));
   };
 
@@ -225,7 +242,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
   const release = (entry: Entry, roomEnded?: Promise<void>): void => {
     const free = (): void => {
       // Opened again meanwhile: the new session holds the page.
-      if (!sessions.has(entry.path)) deps.onPageClose?.(entry.path);
+      if (!sessions.has(entry.path)) deps.onPageClose?.(entry.where.file);
       void Promise.resolve()
         .then(() => deps.onReleased?.())
         .catch((error) => deps.log?.(`live_release_round_failed:${errorCode(error)}`));
@@ -259,7 +276,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
       await entry.session.finish();
     } catch (error) {
       // The session is still live; keep the page excluded and retry on the next idle/close.
-      if (sessions.get(path) === entry) deps.onPageOpen?.(path);
+      if (sessions.get(path) === entry) deps.onPageOpen?.(entry.where.file);
       throw error;
     }
     // Opened again meanwhile: the page is the new session's, and the room goes on in it.
@@ -279,9 +296,10 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
       const existing = sessions.get(path);
       if (existing) {
         existing.session.stop();
-        deps.onPageClose?.(path);
+        deps.onPageClose?.(existing.where.file);
         sessions.delete(path);
       }
+      const where: Where = { file: path };
       let sid = "";
       let seeded = false;
       let role: "seed" | "bind" = "bind";
@@ -298,7 +316,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         ...(deps.mapBeforeReset
           ? { mapBeforeReset: async (info: LiveJoinCompare) => {
               await leaving.get(path);
-              const result = await deps.mapBeforeReset!({ ...info, path, fileId });
+              const result = await deps.mapBeforeReset!({ ...info, path: where.file, key: path, fileId });
               if (result === "gone") return "mapped" as const;
               compared = true;
               return result;
@@ -306,7 +324,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
           : {}),
         ...(deps.onOutsideWrite
           ? { onOutsideWrite: async (info: { sessionId: string; bytes: Uint8Array }) => {
-              const copyPath = await deps.onOutsideWrite!({ ...info, path, fileId });
+              const copyPath = await deps.onOutsideWrite!({ ...info, path: where.file, key: path, fileId });
               if (typeof copyPath === "string") deps.emit({ kind: "live", path, sessionId: sid, event: "diverged", copyPath });
             } }
           : {}),
@@ -335,7 +353,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
           if (entry) {
             entry.session.stop();
             sessions.delete(path);
-            reported = new Promise<void>((resolve) => endedSessions.set(path, { session: entry.session, reported: resolve }));
+            reported = new Promise<void>((resolve) => endedSessions.set(path, { session: entry.session, reported: resolve, where }));
           }
           deps.emit({ kind: "live", path, sessionId: sid, event: "ended", seq, ...(reason ? { reason } : {}) });
           if (!entry) return;
@@ -352,11 +370,11 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
           // §3.2.3: the end commit must include the live page, so release the exclusion first.
           // Unless the page was opened again meanwhile: the new session holds it (and whatever
           // took this session out of the map released the page then).
-          if (entry?.session === session) deps.onPageClose?.(path);
+          if (entry?.session === session) deps.onPageClose?.(where.file);
         },
         ...(deps.commit ? { commit: deps.commit } : {}),
-        ...(deps.onBeforeBind ? { onBeforeBind: (serverState: Uint8Array) => deps.onBeforeBind!({ path, fileId, serverState }) } : {}),
-        ...(deps.keepState ? { keepState: (state: Uint8Array) => deps.keepState!({ path, fileId, state }) } : {}),
+        ...(deps.onBeforeBind ? { onBeforeBind: (serverState: Uint8Array) => deps.onBeforeBind!({ path: where.file, fileId, serverState }) } : {}),
+        ...(deps.keepState ? { keepState: (state: Uint8Array) => deps.keepState!({ path: where.file, key: path, fileId, state }) } : {}),
         onDiverged: (copyPath) => deps.emit({ kind: "live", path, sessionId: sid, event: "diverged", copyPath }),
       });
       opening.set(path, session);
@@ -374,11 +392,11 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         throw Object.assign(new Error("no_session"), { code: "no_session" });
       }
       sid = session.sessionId() ?? sid;
-      const entry: Entry = { session, page, path, fileId, readOnly, compared: () => compared || seeded };
+      const entry: Entry = { session, page, path, where, fileId, readOnly, compared: () => compared || seeded };
       sessions.set(path, entry);
       // Only a started session excludes the page from sync rounds; a failed/refused open must
       // leave the page syncing normally.
-      deps.onPageOpen?.(path);
+      deps.onPageOpen?.(where.file);
       return { sessionId: sid, role };
     },
     update(path, update) {
@@ -389,7 +407,19 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
     },
     async outsideWrite(path, bytes) {
       // L-E3b seam: main's watcher calls this when the file changes outside a live session.
-      await sessions.get(path)?.session.outsideWrite(bytes);
+      for (const entry of sessions.values()) if (entry.where.file === path) await entry.session.outsideWrite(bytes);
+    },
+    moved(from, to) {
+      const keys: string[] = [];
+      for (const entry of sessions.values()) {
+        if (entry.where.file !== from) continue;
+        entry.where.file = to;
+        keys.push(entry.path);
+      }
+      // A page whose room ended under it: its editor's report is still to come, for the file.
+      for (const ended of endedSessions.values()) if (ended.where.file === from) ended.where.file = to;
+      if (keys.length > 0) deps.onPageMoved?.(from, to);
+      return keys;
     },
     close(path, left) {
       const entry = sessions.get(path);
@@ -397,11 +427,12 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
       const ended = endedSessions.get(path);
       endedSessions.delete(path);
       const stopped = entry?.session ?? ended?.session;
+      const file = entry?.where.file ?? ended?.where.file ?? path;
       // #78f6j9t9: a page whose room ended under it reports that room.
       const room = stopped?.sessionId();
-      deps.onLeftRoom?.(path, report && room ? { room, ...report } : null);
+      deps.onLeftRoom?.(file, report && room ? { room, ...report } : null);
       ended?.reported();
-      if (report && stopped && deps.fileTextHash) confirmSaved(path, stopped, report);
+      if (report && stopped && deps.fileTextHash) confirmSaved(file, stopped, report);
       if (!entry) {
         // The page was closed, or gave up waiting, before the room answered.
         opening.get(path)?.stop();
@@ -439,7 +470,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         // quitting. A save after the note makes the file look changed on coming back, but what was
         // typed is in the room or the outbox, so it's found there. At worst that's a needless copy.
         noted.push(left(entry));
-        deps.onPageClose?.(entry.path);
+        deps.onPageClose?.(entry.where.file);
         deps.emit({ kind: "live", path: entry.path, sessionId: entry.session.sessionId() ?? "", event: "closed" });
       }
       sessions.clear();
