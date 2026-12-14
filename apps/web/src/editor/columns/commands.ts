@@ -7,6 +7,7 @@ import type { Node as PMNode, Schema } from "@tiptap/pm/model";
 import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { BLOCK_MOVE_META, type BlockRef } from "../../lib/blocks.js";
+import { changedBlocks, changedBlocksMapping } from "../changed-blocks.js";
 import { columnShares } from "./markdown.js";
 
 export const MAX_COLUMNS = 5;
@@ -168,10 +169,17 @@ export const columnsLayout: Plugin<DecorationSet> = new Plugin<DecorationSet>({
   key: layoutKey,
   state: {
     init: (_config, state) => layoutDecorations(state.doc),
-    apply: (tr, previous) => {
+    apply: (tr, previous, old) => {
       const preview = tr.getMeta(COLUMNS_PREVIEW_META) as ColumnsPreview | null | undefined;
       if (preview !== undefined && !tr.docChanged) return layoutDecorations(tr.doc, preview);
-      return tr.docChanged ? layoutDecorations(tr.doc) : previous;
+      if (!tr.docChanged) return previous;
+      // #eps9wgvi: lay out only the top-level blocks the edit changed (found by comparing the
+      // documents: a remote edit is one step over the whole doc); the rest is mapped.
+      const change = changedBlocks(old.doc, tr.doc);
+      if (!change) return previous;
+      return previous
+        .map(changedBlocksMapping(change), tr.doc)
+        .add(tr.doc, layoutList(tr.doc, null, change.from, change.toNew));
     },
   },
   props: {
@@ -182,27 +190,33 @@ export const columnsLayout: Plugin<DecorationSet> = new Plugin<DecorationSet>({
 });
 
 function layoutDecorations(doc: PMNode, preview: ColumnsPreview | null = null): DecorationSet {
+  return DecorationSet.create(doc, layoutList(doc, preview));
+}
+
+/** The width decorations of the rows in the top-level blocks in `from..to` (the whole doc by default). */
+function layoutList(doc: PMNode, preview: ColumnsPreview | null, from = 0, to = doc.content.size): Decoration[] {
   const decorations: Decoration[] = [];
-  const visit = (parent: PMNode, start: number) => {
-    parent.forEach((node, offset) => {
-      if (node.type.name !== "columns") return;
-      const pos = start + offset;
-      const widths: Array<number | null> = [];
-      node.forEach((column) => widths.push(typeof column.attrs.width === "number" ? column.attrs.width : null));
-      const previewed = preview !== null && preview.pos === pos && preview.shares.length === node.childCount;
-      const sized = previewed || widths.some((width) => width !== null);
-      const shares = previewed ? preview.shares : columnShares(widths);
-      let columnPos = pos + 1;
-      node.forEach((column, _offset, index) => {
-        if (sized) decorations.push(Decoration.node(columnPos, columnPos + column.nodeSize, { style: `flex: ${shares[index]} 1 0` }));
-        // Rows inside a column (kept from a file) get theirs too.
-        visit(column, columnPos + 1);
-        columnPos += column.nodeSize;
-      });
+  const visitNode = (node: PMNode, pos: number) => {
+    if (node.type.name !== "columns") return;
+    const widths: Array<number | null> = [];
+    node.forEach((column) => widths.push(typeof column.attrs.width === "number" ? column.attrs.width : null));
+    const previewed = preview !== null && preview.pos === pos && preview.shares.length === node.childCount;
+    const sized = previewed || widths.some((width) => width !== null);
+    const shares = previewed ? preview.shares : columnShares(widths);
+    let columnPos = pos + 1;
+    node.forEach((column, _offset, index) => {
+      if (sized) decorations.push(Decoration.node(columnPos, columnPos + column.nodeSize, { style: `flex: ${shares[index]} 1 0` }));
+      // Rows inside a column (kept from a file) get theirs too.
+      visit(column, columnPos + 1);
+      columnPos += column.nodeSize;
     });
   };
-  visit(doc, 0);
-  return DecorationSet.create(doc, decorations);
+  const visit = (parent: PMNode, start: number) => parent.forEach((node, offset) => visitNode(node, start + offset));
+  doc.nodesBetween(from, to, (node, pos) => {
+    visitNode(node, pos);
+    return false;
+  });
+  return decorations;
 }
 
 /**
@@ -219,6 +233,10 @@ export const columnsCleanup = new Plugin({
     const moved = changed.some((tr) => tr.getMeta(BLOCK_MOVE_META));
     const { columns } = types(newState.schema);
     if (!columns) return null;
+    // #eps9wgvi: only the top-level blocks the change touched (found by comparing the documents: a
+    // remote edit is one step over the whole doc). A row outside them is the same node as before.
+    const change = changedBlocks(oldState.doc, newState.doc);
+    if (!change) return null;
     // Map positions in the new document back to the old one.
     const back = (pos: number) => {
       let mapped = pos;
@@ -228,7 +246,7 @@ export const columnsCleanup = new Plugin({
     // 1. Columns a move emptied (they weren't empty before it).
     const emptied: number[] = [];
     if (moved) {
-      newState.doc.descendants((node, pos) => {
+      newState.doc.nodesBetween(change.from, change.toNew, (node, pos) => {
         if (node.type !== columns) return true;
         node.forEach((column, offset) => {
           if (!isEmptyColumn(column) || node.childCount < 2) return;
@@ -246,7 +264,7 @@ export const columnsCleanup = new Plugin({
     // 2. Rows now down to one column that had more before: back to plain blocks.
     const toOld = (pos: number) => back(tr.mapping.invert().map(pos));
     const dissolve: number[] = [];
-    tr.doc.descendants((node, pos) => {
+    tr.doc.nodesBetween(tr.mapping.map(change.from, -1), tr.mapping.map(change.toNew, 1), (node, pos) => {
       if (node.type !== columns) return true;
       if (node.childCount === 1) {
         const old = oldState.doc.nodeAt(toOld(pos));
