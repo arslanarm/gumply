@@ -304,7 +304,15 @@ test('a new vault gets the demo in the saved interface language (#93yv3ban)', as
   );
   const { app, window } = await launch({ GUMPLY_DESKTOP_VAULT: vault });
   try {
-    await expectPageTitle(window, 'Добро пожаловать');
+    // #n5hgmq3v: the first page list waits for the demo to be written, which under a loaded full
+    // run took longer than an assertion's 5 s (the list still read "Loading pages…"). Wait for
+    // each state in turn: the demo written (its marker comes last), the list showing it, then the
+    // Welcome page open. The timeouts are only upper bounds.
+    await expect
+      .poll(() => existsSync(join(vault, '.gumply', 'demo-seeded.json')), { message: 'the demo written', timeout: 60_000 })
+      .toBe(true);
+    await expect(window.getByTestId('page-item-Добро пожаловать')).toBeVisible({ timeout: 30_000 });
+    await expectPageTitle(window, 'Добро пожаловать', { timeout: 30_000 });
     expect(existsSync(join(vault, 'Демо Gumply', 'Карта проекта.canvas'))).toBe(true);
   } finally {
     await app.close();
