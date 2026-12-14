@@ -125,6 +125,12 @@ export interface EditorControls {
   retrySave: () => Promise<void>;
   /** The page was deleted: drop pending/failed saves so nothing retries it. */
   retire: () => void;
+  /**
+   * #2dkakces: a Reload is keeping this text: refuse input from now until the page comes back, so
+   * nothing typed meanwhile is in neither History nor the file. `thaw` undoes it (the Reload failed).
+   */
+  freeze: () => void;
+  thaw: () => void;
   focusBody: () => void;
   /** Current Markdown buffer (for Restore page). */
   getMarkdown: () => string;
@@ -1281,6 +1287,9 @@ export function Editor({
       flush: () => autosave.flush(),
       retrySave: () => autosave.retryWith(() => readMarkdown(editor)),
       retire: () => autosave.retire(),
+      // No update event: a freeze is not an edit (it would schedule a save).
+      freeze: () => editor.setEditable(false, false),
+      thaw: () => editor.setEditable(true, false),
       pageId: page.id,
       // Synchronous on purpose: TipTap's focus() command waits a frame, and
       // keys typed right after Enter in the title were lost meanwhile (#d636gdxx).
