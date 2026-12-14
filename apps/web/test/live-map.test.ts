@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { prosemirrorToYDoc, yDocToProsemirrorJSON } from "y-prosemirror";
 import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
-import { liveMapOptions, mapJoin, mapLiveEdit, type LiveMapResult } from "../src/editor/live/live-map.js";
+import { liveMapOptions, mapJoin, mapLiveEdit, outsideDocs, type LiveMapResult } from "../src/editor/live/live-map.js";
 
 function ydoc(text: string): Y.Doc {
   const editor = makeEditor(text);
@@ -518,5 +518,29 @@ describe("#3x9jnvwb: whitespace at the end of the last line is text, never dropp
     live.destroy();
     doc.destroy();
     destroy();
+  });
+});
+
+describe("#y5vqbz24: an outside write's documents", () => {
+  it("are the editor's reading of the base and the outside text, after their properties", () => {
+    const { opts, destroy } = options();
+    try {
+      const docs = outsideDocs("---\ntitle: T\n---\n\nOne.\n\nTwo.", "---\ntitle: T\n---\n\nOne, out.\n\nTwo.", opts)!;
+      expect(opts.serialize(docs.base!)).toBe(opts.serialize(opts.parse("One.\n\nTwo.")));
+      expect(opts.serialize(docs.other)).toBe(opts.serialize(opts.parse("One, out.\n\nTwo.")));
+    } finally {
+      destroy();
+    }
+  });
+
+  it("are none when a side doesn't parse, and the merge is read from markdown as before", () => {
+    const { opts, destroy } = options();
+    try {
+      const failing = { ...opts, parse: (markdown: string) => { if (markdown.includes("unparsable")) throw new Error("parse"); return opts.parse(markdown); } };
+      expect(outsideDocs("One.", "One, unparsable.", failing)).toBeUndefined();
+      expect(outsideDocs("One, unparsable.", "One.", failing)).toBeUndefined();
+    } finally {
+      destroy();
+    }
   });
 });
