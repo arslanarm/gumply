@@ -187,10 +187,15 @@ describe("refresh after outside changes (#g95wkd9y)", () => {
     await store.rescan();
     expect(store.backlinks("Hub").map((item) => item.page.id)).toEqual([]);
     await writeFile(join(dir, "Hub.md"), "---\ntitle: New name\n---\nThe hub.\n");
-    const work = await counted(store, () => store.rescan());
+    // #twbqsbhp: the rescan marks the links stale; the next read of them re-resolves them all.
+    let backlinks: string[] = [];
+    const work = await counted(store, async () => {
+      await store.rescan();
+      backlinks = store.backlinks("Hub").map((item) => item.page.id);
+    });
     expect(work.reads).toBe(1);
     expect(work.edges).toBeGreaterThan(10);
-    expect(store.backlinks("Hub").map((item) => item.page.id)).toEqual(["Elsewhere"]);
+    expect(backlinks).toEqual(["Elsewhere"]);
   });
 
   it("a note added or removed outside: links to it resolve, and stop resolving", async () => {
