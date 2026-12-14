@@ -785,6 +785,8 @@ export class VaultSync {
         cache.set(row.localPath, { size: row.scanSize, mtimeMs: row.scanMtimeMs, ctimeMs: row.scanCtimeMs, ino: row.scanIno, hash: row.scanHash, scanAt: row.scanAt });
       }
     }
+    // #rf6fcmj9: the store's renames before the scan; one made while it runs is for the next round.
+    const storeMoves = params.store.syncStoreMoves?.() ?? new Map<string, string>();
     const scan = await scanVault(params.root, cache, Date.now(), params.readFile);
     const scanned = await dropSentCopies(params, scan.files, index.rows, manifest);
     if (adopts) {
@@ -802,6 +804,19 @@ export class VaultSync {
         used.add(file.path);
         localById.set(row.fileId, { file, row });
       }
+    }
+    // #rf6fcmj9: a rename through the store changes the bytes too (the title is in the frontmatter), so
+    // the store says where its file went. Only a hint: the old name's row must have no file (above) and
+    // the new name a file no row claims; otherwise the round pairs as below (a new id, the old to Trash).
+    /** The hints this round used, by old path: the file id each one gave its new name. */
+    const movedByStore = new Map<string, string>();
+    for (const [from, to] of storeMoves) {
+      const file = scannedByPath.get(to);
+      const row = index.rows.find((item) => item.localPath === from && !localById.has(item.fileId));
+      if (!file || !row || used.has(to)) continue;
+      used.add(to);
+      localById.set(row.fileId, { file, row });
+      movedByStore.set(from, row.fileId);
     }
     // A file that isn't synced yet keeps the id it had in the review, so Continue
     // recognises it. A file added or renamed since then is new and asks again.
@@ -1727,6 +1742,12 @@ export class VaultSync {
     if (result.commits > 0 && result.prev !== null) index = setHead(index, { seq: result.seq - 1, frameHash: result.prev });
     if (!result.stopped) index = withScan(index, scanned);
     await saveIndex(indexFile(params.bindingDir), index);
+    // #rf6fcmj9: a hint is done once the index knows its file at the new name, or if it couldn't be
+    // used. A page still held keeps its hint for the round after the release.
+    params.store.syncForgetStoreMoves?.([...storeMoves].filter(([from, to]) => {
+      const id = movedByStore.get(from);
+      return id === undefined || index.rows.some((row) => row.fileId === id && row.localPath === to);
+    }));
     await baseCache.prune(new Set(index.rows.map((row) => row.base).filter((hash): hash is string => hash !== null)));
 
     const commitsSince = state.commitsSinceSnapshot + result.commits;
