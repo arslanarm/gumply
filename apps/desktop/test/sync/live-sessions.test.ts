@@ -1909,6 +1909,11 @@ describe("LiveSessions relay (L-W1)", () => {
         await new Promise((resolve) => setTimeout(resolve, 5));
       }
     };
+    // #imaen9ba: moves the clock until `done`, however long the real network takes under load (it
+    // was 60 steps, about 1.5 s of real time). The test's own timeout is the bound.
+    const advanceUntil = async (done: () => boolean) => {
+      while (!done()) await advance(50);
+    };
     // Every read and write of the file is counted: never two at once (guidelines §4).
     let typeOnLoad = false;
     let inFlight = 0;
@@ -1948,14 +1953,19 @@ describe("LiveSessions relay (L-W1)", () => {
     a.page.text.insert(a.page.text.length, "K");
     await waitFor(() => b.page.value() === "PK", 5_000);
     await advance(50);
+    // #imaen9ba: by state, not wall time. The room's answer to the rejoin: the session's own
+    // listener runs first, so when this one sees it the join's outbox read has asked for its turn.
+    let rejoined = false;
+    a.socket.onBinary((data) => { if (decodeLiveMessage(data).type === LIVE_JOINED) rejoined = true; });
     typeOnLoad = true;
     a.socket.drop();
     a.page.text.insert(a.page.text.length, "X");
-    // The socket is back (100 ms) and the rejoin is waiting on the saves; then they land.
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    // The socket is back and the rejoin is waiting on the saves (the clock that ends them is held).
+    await waitFor(() => rejoined, 10_000);
+    expect(typeOnLoad, "the rejoin waits for the saves before it reads the outbox").toBe(true);
     expect(b.page.value()).toBe("PK");
     // The saves land (and Z's, asked for during the join, after them).
-    for (let i = 0; i < 60 && b.page.value() !== "PKXZ"; i += 1) await advance(50);
+    await advanceUntil(() => b.page.value() === "PKXZ");
     expect(b.page.value()).toBe("PKXZ");
     // Resent once: only X (K reached the room before the drop).
     expect(logs.filter((code) => code.startsWith("live_outbox_resend:"))).toEqual([expect.stringMatching(/^live_outbox_resend:1:/)]);
@@ -1965,7 +1975,7 @@ describe("LiveSessions relay (L-W1)", () => {
     expect((await outbox("A", "page-held").load()).entries.some((entry) => entry.full)).toBe(false);
     // And what A types next arrives too.
     a.page.text.insert(a.page.text.length, "Y");
-    for (let i = 0; i < 60 && b.page.value() !== "PKXZY"; i += 1) await advance(50);
+    await advanceUntil(() => b.page.value() === "PKXZY");
     expect(b.page.value()).toBe("PKXZY");
     expect(most).toBe(1);
     a.session.stop(); b.session.stop();
