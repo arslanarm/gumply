@@ -6,11 +6,16 @@
  * text wins with no conflict copy. Anything else stays a merge from the old base, or a copy.
  */
 import { createHash } from "node:crypto";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { decryptCommit, encryptCommit } from "@gumply/sync-crypto";
+import { decryptCommit, deriveFrameKey, encryptCommit, generateVaultKeyBytes } from "@gumply/sync-crypto";
+import { createLiveBridge } from "@gumply/sync-engine/live/live-bridge";
+import { createLiveOutbox } from "@gumply/sync-engine/live/live-outbox";
+import { decodeLiveMessage, encodeLiveMessage, LIVE_ENDED, LIVE_JOIN, LIVE_JOINED } from "@gumply/sync-engine/live/live-wire";
+import type { DeviceSocket } from "@gumply/sync-engine/live/device-socket";
 import { LeftRooms, pageTextKey, type LeftRoom } from "@gumply/sync-engine/live/live-stamp";
 import type { Remote } from "@gumply/sync-engine/remote";
 import { createRuleHarness, text, vaultKey, type RuleHarness } from "./rules-harness.js";
@@ -69,6 +74,8 @@ interface Scenario {
   bFile?: string;
   /** What B's editor reported leaving (default: its doc at `later`). */
   bLeft?: LeftRoom;
+  /** #78f6j9t9: how B's record gets to B's rooms (default: set as a close of the page gives it). */
+  bLeaves?: (rooms: LeftRooms, report: { sv: Uint8Array; hash: string }) => Promise<void>;
   earlyTags?: string;
   /** Rewrites A's commit on its way to the server. */
   rewriteA?: (commit: { changes: Array<Record<string, unknown>> }) => void;
@@ -113,7 +120,8 @@ async function leaveOneAfterTheOther(input: Scenario = {}) {
   await b.sync.run();
   // The room goes on; B's file follows it. Then B leaves too.
   await writeFile(join(b.root, "Live.md"), later);
-  roomsB.set("Live.md", input.bLeft ?? { room: ROOM, sv: svLater, hash: textHash(later) });
+  if (input.bLeaves) await input.bLeaves(roomsB, { sv: svLater, hash: textHash(later) });
+  else roomsB.set("Live.md", input.bLeft ?? { room: ROOM, sv: svLater, hash: textHash(later) });
   if (input.bFile) await writeFile(join(b.root, "Live.md"), input.bFile);
   liveB.clear();
   await b.sync.run();
@@ -245,5 +253,80 @@ describe("anything else merges from the old base, or makes a copy", () => {
     logA.length = 0;
     await a.sync.run();
     expect(logA.some((event) => event.startsWith("live_stamped"))).toBe(false);
+  }, 30000);
+});
+
+/**
+ * #78f6j9t9: the room `room` ends under B's open page (A made the last edit and left): main's bridge
+ * releases the page itself, and B's window, hearing `ended` a moment later (over IPC), reports its
+ * room doc. Resolves once the page is released, when B's round would start.
+ */
+function roomEndsUnderOpenPage(room: string) {
+  return async (rooms: LeftRooms, report: { sv: Uint8Array; hash: string }): Promise<void> => {
+    const dir = await mkdtemp(join(tmpdir(), "gumply-room-ended-"));
+    try {
+      const key = await deriveFrameKey(generateVaultKeyBytes(), "v");
+      const listeners = new Set<(data: Uint8Array) => void>();
+      const socket: DeviceSocket = {
+        sendBinary: (data) => {
+          const message = decodeLiveMessage(data);
+          if (message.type !== LIVE_JOIN) return true;
+          const { id } = message.header as { id?: string };
+          const joined = encodeLiveMessage(LIVE_JOINED, { vault: "v", fileId: "f", sessionId: room, seed: true, baseIndex: 0, updates: [], snapshot: null, id });
+          queueMicrotask(() => { for (const listener of listeners) listener(joined); });
+          return true;
+        },
+        onBinary: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
+        onOpen: () => () => undefined,
+        onDown: () => () => undefined,
+        onStop: () => () => undefined,
+        onClose: () => () => undefined,
+        isOpen: () => true,
+        drop: () => undefined,
+        stop: () => undefined,
+      };
+      let released!: () => void;
+      const done = new Promise<void>((resolve) => { released = resolve; });
+      const bridge = createLiveBridge({
+        socket,
+        identity: { account: "b", device: "db", deviceName: "B" },
+        vaultId: "v",
+        frameKey: async () => ({ epoch: 1, key }),
+        outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+        emit: (event) => {
+          if (event.event !== "ended") return;
+          const left = { v: 1, sv: Buffer.from(report.sv).toString("base64"), hash: report.hash };
+          setTimeout(() => bridge.close("Live.md", left), 20);
+        },
+        flush: async () => undefined,
+        onLeftRoom: (path, left) => rooms.set(path, left),
+        onPageClose: () => released(),
+      });
+      await bridge.open({ path: "Live.md", fileId: "f", readOnly: false });
+      for (const listener of listeners) listener(encodeLiveMessage(LIVE_ENDED, { vault: "v", fileId: "f", sessionId: room, seq: 9 }));
+      await done;
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+}
+
+describe("#78f6j9t9: the room ends under the open page of the device that stayed", () => {
+  it("its release still has its room's record: A's earlier version is the base, with no copy", async () => {
+    const { a, b } = await leaveOneAfterTheOther({ bLeaves: roomEndsUnderOpenPage(ROOM) });
+    for (const device of [a, b]) {
+      expect(await visible(device.root)).toEqual(["Live.md"]);
+      expect(await text(join(device.root, "Live.md"))).toBe(LATER);
+    }
+    expect(logB).toContain("live_round_base_from_room:1");
+  }, 30000);
+
+  it("a version that isn't from that room still makes a copy", async () => {
+    const { b } = await leaveOneAfterTheOther({ bLeaves: roomEndsUnderOpenPage("room-2") });
+    const copies = await copiesIn(b.root);
+    expect(copies).toHaveLength(1);
+    expect(await text(join(b.root, "Live.md"))).toBe(LATER);
+    expect(await text(join(b.root, copies[0]!))).toBe(EARLY);
+    expect(logB.some((event) => event.startsWith("live_round_base_from_room"))).toBe(false);
   }, 30000);
 });
