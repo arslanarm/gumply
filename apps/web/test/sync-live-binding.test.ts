@@ -1121,6 +1121,47 @@ describe("L-E3b renderer mapping seam", () => {
     }
   });
 
+  it("a joiner's change to another line merges with a space the room typed at a line's end, and the space stays (#fd78ftkj)", async () => {
+    let listener: ((event: LiveEvent) => void) | null = null;
+    const updates: string[] = [];
+    const bridge: LiveBridge = {
+      open: async () => ({ sessionId: "s", role: "bind" }),
+      update: (_path, update) => { updates.push(update); },
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const editor = makeEditor("Alpha local\n\nMiddle\n\nBeta", [createLiveExtension({ pageId: "p7", path: "p7.md", kind: "page", bridge })]);
+    // The room: someone typed a space at the end of the middle line.
+    const typing = makeEditor("Alpha\n\nMiddle\n\nBeta");
+    let end = 0;
+    typing.state.doc.descendants((node, pos) => { if (node.isTextblock && node.textContent === "Middle") end = pos + node.nodeSize - 1; return !node.isTextblock; });
+    typing.view.dispatch(typing.state.tr.insertText(" ", end));
+    const session = prosemirrorToYDoc(typing.state.doc, "prosemirror");
+    typing.destroy();
+    const lines = () => {
+      const out: string[] = [];
+      editor.state.doc.descendants((node) => { if (node.isTextblock) { out.push(node.textContent); return false; } return true; });
+      return out;
+    };
+    try {
+      await settle();
+      const map = (window as unknown as { __gumplyLiveMap?: (request: unknown) => Promise<{ mapped: boolean }> }).__gumplyLiveMap!;
+      await expect(map({ mode: "join", pageId: "p7.md", serverState: b64(Y.encodeStateAsUpdate(session)), base: "Alpha\n\nMiddle\n\nBeta", text: "Alpha local\n\nMiddle\n\nBeta" })).resolves.toEqual({ mapped: true });
+      listener!({ event: "reset", update: b64(Y.encodeStateAsUpdate(session)) });
+      listener!({ event: "joined" });
+      await settle();
+      expect(lines()).toEqual(["Alpha local", "Middle ", "Beta"]);
+      for (const update of updates) Y.applyUpdate(session, unb64(update));
+      const room = editor.schema.nodeFromJSON(yDocToProsemirrorJSON(session, "prosemirror"));
+      expect(room.child(1).textContent).toBe("Middle ");
+      expect(room.child(0).textContent).toBe("Alpha local");
+    } finally {
+      editor.destroy();
+      session.destroy();
+    }
+  });
+
   it("a joiner's own change is sent when the room's first text came after it joined (#4mftbax5)", async () => {
     let listener: ((event: LiveEvent) => void) | null = null;
     const updates: string[] = [];

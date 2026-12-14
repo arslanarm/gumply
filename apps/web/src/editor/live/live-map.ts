@@ -294,7 +294,9 @@ export function mapJoin(doc: Y.Doc, join: LiveJoin, options: LiveMapOptions): "s
   if (own === base) return "same";
   // All three get the same properties, so a text that starts with `---` isn't read as having some.
   const page = (text: string) => `---\nlive: true\n---\n${text}`;
-  return mapLiveEdit(doc, page(base), page(room), page(own), options).mapped ? "merged" : "differs";
+  // #fd78ftkj: as for an outside write (#y5vqbz24), only the file's changed blocks go into the room, so
+  // what markdown can't say in the room's own blocks (a space typed at a line's end) stays.
+  return mapLiveEdit(doc, page(base), page(room), page(own), options, outsideDocs(page(base), page(own), options)).mapped ? "merged" : "differs";
 }
 
 /** Build the options from an editor-like schema + serializer (used by tests and the renderer). */

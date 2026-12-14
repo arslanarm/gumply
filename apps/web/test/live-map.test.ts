@@ -27,7 +27,8 @@ function options() {
       serializer.schema,
       (markdown: string) => {
         const parsed = makeEditor(markdown);
-        const doc = parsed.state.doc;
+        // One schema for every document, as in the app: nodes of two schemas are never equal.
+        const doc = serializer.schema.nodeFromJSON(parsed.state.doc.toJSON());
         parsed.destroy();
         return doc;
       },
@@ -540,6 +541,74 @@ describe("#y5vqbz24: an outside write's documents", () => {
       expect(outsideDocs("One.", "One, unparsable.", failing)).toBeUndefined();
       expect(outsideDocs("One, unparsable.", "One.", failing)).toBeUndefined();
     } finally {
+      destroy();
+    }
+  });
+});
+
+describe("#fd78ftkj: a join merges the file's change with the room's typing exactly", () => {
+  const page = (text: string) => `---\nlive: true\n---\n${text}`;
+  const START = "Top line.\n\nMiddle line.\n\nBottom line.";
+  const blocks = (doc: Y.Doc) => {
+    const editor = makeEditor("");
+    const node = editor.schema.nodeFromJSON(yDocToProsemirrorJSON(doc, "prosemirror"));
+    editor.destroy();
+    const out: string[] = [];
+    node.descendants((child) => { if (child.isTextblock) { out.push(child.textContent); return false; } return true; });
+    return out;
+  };
+  /** A room that started from START, where someone then typed a space at the end of the middle line. */
+  function roomWithTypedSpace(opts: ReturnType<typeof options>["opts"]): { doc: Y.Doc; history: Uint8Array[] } {
+    const doc = ydoc(START);
+    const history = [Y.encodeStateAsUpdate(doc)];
+    const before = Y.encodeStateVector(doc);
+    const editor = makeEditor(START);
+    let end = 0;
+    editor.state.doc.descendants((node, pos) => { if (node.isTextblock && node.textContent === "Middle line.") end = pos + node.nodeSize - 1; return !node.isTextblock; });
+    editor.view.dispatch(editor.state.tr.insertText(" ", end));
+    const typed = editor.state.doc;
+    editor.destroy();
+    const now = page(opts.serializeYDoc(doc));
+    if (!mapLiveEdit(doc, now, now, page(opts.serialize(typed)), opts, { other: typed }).mapped) throw new Error("expected mapped");
+    history.push(Y.encodeStateAsUpdate(doc, before));
+    expect(blocks(doc)).toEqual(["Top line.", "Middle line. ", "Bottom line."]);
+    return { doc, history };
+  }
+
+  it("an outside change to another line is merged, and the typed space stays", () => {
+    const { opts, destroy } = options();
+    const { doc, history } = roomWithTypedSpace(opts);
+    try {
+      const result = mapJoin(doc, { text: "Top line, outside.\n\nMiddle line.\n\nBottom line.", history, synced: `---\nt: 1\n---\n\n${START}` }, opts);
+      expect(result).toBe("merged");
+      expect(blocks(doc)).toEqual(["Top line, outside.", "Middle line. ", "Bottom line."]);
+    } finally {
+      doc.destroy();
+      destroy();
+    }
+  });
+
+  it("also for a device that was in the room before (its left-room note is the base)", () => {
+    const { opts, destroy } = options();
+    const { doc, history } = roomWithTypedSpace(opts);
+    try {
+      const result = mapJoin(doc, { text: "Top line, outside.\n\nMiddle line.\n\nBottom line.", base: START, history }, opts);
+      expect(result).toBe("merged");
+      expect(blocks(doc)).toEqual(["Top line, outside.", "Middle line. ", "Bottom line."]);
+    } finally {
+      doc.destroy();
+      destroy();
+    }
+  });
+
+  it("a change to the line with the typed space still differs, and the room stays as it is", () => {
+    const { opts, destroy } = options();
+    const { doc, history } = roomWithTypedSpace(opts);
+    try {
+      expect(mapJoin(doc, { text: "Top line.\n\nMiddle line, outside.\n\nBottom line.", history, synced: `---\nt: 1\n---\n\n${START}` }, opts)).toBe("differs");
+      expect(blocks(doc)).toEqual(["Top line.", "Middle line. ", "Bottom line."]);
+    } finally {
+      doc.destroy();
       destroy();
     }
   });
