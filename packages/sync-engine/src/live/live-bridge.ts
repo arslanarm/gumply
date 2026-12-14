@@ -169,8 +169,11 @@ interface Entry {
 
 export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
   const sessions = new Map<string, Entry>();
-  /** #5tuxvscu: a page whose room ended while it was open: its editor's report comes on close. */
-  const endedSessions = new Map<string, LiveSession>();
+  /**
+   * #5tuxvscu: a page whose room ended while it was open: its editor's report comes on close.
+   * #78f6j9t9: `reported` tells the release waiting for that report that it came.
+   */
+  const endedSessions = new Map<string, { session: LiveSession; reported: () => void }>();
 
   /**
    * #5tuxvscu: once the page's saves are in, if the file's text is what the editor serialized from
@@ -219,7 +222,7 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
    * Give a left page back to sync rounds. The editor's last save goes first: a round that read
    * the file before it would merge with a half-saved page.
    */
-  const release = (entry: Entry, roomEnded = false): void => {
+  const release = (entry: Entry, roomEnded?: Promise<void>): void => {
     const free = (): void => {
       // Opened again meanwhile: the new session holds the page.
       if (!sessions.has(entry.path)) deps.onPageClose?.(entry.path);
@@ -227,15 +230,13 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
         .then(() => deps.onReleased?.())
         .catch((error) => deps.log?.(`live_release_round_failed:${errorCode(error)}`));
     };
-    if (!deps.flush) {
-      if (roomEnded || !deps.onLeft) return free();
-      void left(entry).then(free);
-      return;
-    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     // A window that never answers must not keep the page out of sync for good.
     const waited = new Promise<void>((resolve) => { timer = setTimeout(resolve, RELEASE_FLUSH_MS); });
-    const saved = Promise.race([deps.flush().catch(() => undefined), waited]).then(() => clearTimeout(timer));
+    // #78f6j9t9: the room ended under the page: its editor's report of the room comes first, so
+    // the round after the release has it (as when the editor closes the page).
+    const steps = Promise.all([deps.flush?.().catch(() => undefined), roomEnded]);
+    const saved = Promise.race([steps, waited]).then(() => clearTimeout(timer));
     void (roomEnded ? saved : left(entry, saved).then(() => saved)).then(free);
   };
 
@@ -327,15 +328,19 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
           deps.emit({ kind: "live", path, sessionId: sid, event: "awareness", device: info.device, deviceName: info.deviceName, awareness: encode(info.update) }),
         onPeer: (info) => deps.emit({ kind: "live", path, sessionId: sid, event: "peer", device: info.device, peerEvent: info.event }),
         onEnded: (seq, reason) => {
-          deps.emit({ kind: "live", path, sessionId: sid, event: "ended", seq, ...(reason ? { reason } : {}) });
           // The room ended (or changed): stop and release the live page so the next open is clean.
+          // #78f6j9t9: stopped before the page hears it, so its report (sent on `ended`) finds it.
           const entry = sessions.get(path);
+          let reported: Promise<void> | undefined;
+          if (entry) {
+            entry.session.stop();
+            sessions.delete(path);
+            reported = new Promise<void>((resolve) => endedSessions.set(path, { session: entry.session, reported: resolve }));
+          }
+          deps.emit({ kind: "live", path, sessionId: sid, event: "ended", seq, ...(reason ? { reason } : {}) });
           if (!entry) return;
-          entry.session.stop();
-          sessions.delete(path);
-          endedSessions.set(path, entry.session);
           deps.emit({ kind: "live", path, sessionId: sid, event: "closed" });
-          release(entry, true);
+          release(entry, reported);
           concluded(entry);
         },
         ...(deps.prepare ? { prepare: deps.prepare } : {}),
@@ -389,10 +394,13 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
     close(path, left) {
       const entry = sessions.get(path);
       const report = parseLeftReport(left);
-      const room = entry?.session.sessionId();
-      deps.onLeftRoom?.(path, report && room ? { room, ...report } : null);
-      const stopped = entry?.session ?? endedSessions.get(path);
+      const ended = endedSessions.get(path);
       endedSessions.delete(path);
+      const stopped = entry?.session ?? ended?.session;
+      // #78f6j9t9: a page whose room ended under it reports that room.
+      const room = stopped?.sessionId();
+      deps.onLeftRoom?.(path, report && room ? { room, ...report } : null);
+      ended?.reported();
       if (report && stopped && deps.fileTextHash) confirmSaved(path, stopped, report);
       if (!entry) {
         // The page was closed, or gave up waiting, before the room answered.

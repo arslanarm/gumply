@@ -330,7 +330,8 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
         vaultId: "v",
         frameKey: async () => ({ epoch: 1, key }),
         outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
-        emit: () => undefined,
+        // The window closes its live page when it hears the room ended (#78f6j9t9).
+        emit: (event) => { if (event.event === "ended") queueMicrotask(() => bridge.close("Note.md")); },
         onPageClose: (path) => order.push(`release:${path}`),
         flush: () => { order.push("flush"); return new Promise((resolve) => { flushed = resolve; }); },
         commit: async () => { order.push("commit"); return { seq: 5 }; },
@@ -392,6 +393,8 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
         expect(order).toEqual([note[0], "release", "noted"]);
       } else {
         socket.deliver(encodeLiveMessage(LIVE_ENDED, { vault: "v", fileId: "f", sessionId: "s1", seq: 5 }));
+        // The window closes its live page when it hears the room ended (#78f6j9t9).
+        bridge.close("Note.md");
         await round;
         expect(order).toEqual(["flush", "release", "round"]);
       }
@@ -604,16 +607,19 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
       const socket = new FakeSocket();
       const events: LiveBridgeEvent[] = [];
       const order: string[] = [];
+      let onEnded = (): void => undefined;
       const bridge = createLiveBridge({
         socket,
         identity: { account: "a", device: "d", deviceName: "A" },
         vaultId: "v",
         frameKey: async () => ({ epoch: 1, key }),
         outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
-        emit: (event) => events.push(event),
+        emit: (event) => { events.push(event); if (event.event === "ended") queueMicrotask(onEnded); },
         onPageOpen: () => order.push("hold"),
         onPageClose: () => order.push("release"),
       });
+      // The window closes its live page when it hears the room ended (#78f6j9t9).
+      onEnded = () => bridge.close("Note.md");
       await bridge.open({ path: "Note.md", fileId: `f-gone-${error}`, readOnly: false });
       // A refusal of another message (a snapshot that lost a race) is no refusal of the room.
       const id = socket.headers.find((header) => typeof header.id === "string")!.id;
@@ -990,6 +996,52 @@ describe("#2cfkvgw7: what a closing page's editor reports of its room doc", () =
     bridge.close("Note.md", { v: 1, sv: "AA==", hash: "x" });
     await until(() => expect(order).toEqual(["left:Note.md:none", "release:Note.md", "round"]));
   });
+
+  // #78f6j9t9: the room ended under the open page (the other device left last): main releases the
+  // page itself, so the editor's report, sent when it hears `ended`, is waited for first.
+  const endedUnderPage = (extra: Partial<Parameters<typeof createLiveBridge>[0]> = {}) => {
+    const socket = new FakeSocket();
+    const order: string[] = [];
+    let onEnded: () => void = () => undefined;
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "A" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: (event) => { if (event.event === "ended") onEnded(); },
+      flush: async () => { order.push("saved"); },
+      onLeftRoom: (path, room) => order.push(`left:${path}:${room ? `${room.room}:${room.hash.slice(0, 4)}` : "none"}`),
+      onPageClose: (path) => order.push(`release:${path}`),
+      onReleased: () => { order.push("round"); },
+      ...extra,
+    });
+    return { socket, order, bridge, whenEnded: (run: () => void) => { onEnded = run; } };
+  };
+
+  it("the room ended under the open page: the editor's report reaches main with that room's id before the release", async () => {
+    const { socket, order, bridge, whenEnded } = endedUnderPage();
+    const { sessionId } = await bridge.open({ path: "Note.md", fileId: "f-ended-report", readOnly: false });
+    // The window hears `ended` a moment after main does, as over IPC.
+    whenEnded(() => setTimeout(() => bridge.close("Note.md", { v: 1, sv: "AA==", hash: "a".repeat(64) }), 30));
+    socket.deliver(encodeLiveMessage(LIVE_ENDED, { vault: "v", sessionId, seq: 3 }));
+    await until(() => expect(order).toEqual(["saved", `left:Note.md:${sessionId}:aaaa`, "release:Note.md", "round"]));
+  });
+
+  it("the room ended and the window never reports: the page is still released after the wait, with no room", async () => {
+    const { socket, order, bridge } = endedUnderPage();
+    const { sessionId } = await bridge.open({ path: "Note.md", fileId: "f-ended-silent", readOnly: false });
+    vi.useFakeTimers();
+    try {
+      socket.deliver(encodeLiveMessage(LIVE_ENDED, { vault: "v", sessionId, seq: 3 }));
+      await vi.advanceTimersByTimeAsync(4_900);
+      expect(order).toEqual(["saved"]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(order).toEqual(["saved", "release:Note.md", "round"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 10000);
 });
 
 describe("#uhmjfuj8: a live failure is logged as a code, never the error's message", () => {
