@@ -126,6 +126,14 @@ async function waitForFrame(page: Page, name: string) {
   return page.frame({ name })!;
 }
 
+// A nested frame appears when its parent's document has loaded, which takes longer under load:
+// poll for it instead of looking once after a fixed wait.
+async function waitForFrameWhere(page: Page, what: string, match: (url: string) => boolean) {
+  const find = () => page.frames().find((f) => f !== page.mainFrame() && match(f.url()));
+  await expect.poll(() => !!find(), { message: what, timeout: 15_000 }).toBe(true);
+  return find()!;
+}
+
 async function openExternalCalls(): Promise<string[]> {
   return app!.evaluate(() => (globalThis as unknown as { __openExternal: string[] }).__openExternal ?? []);
 }
@@ -342,11 +350,9 @@ test('5. popups and target=_blank do nothing, from the embed and from a nested f
   }
 
   await mount(page, 'gumply-embed-2', `https://ok.gumply.test:${fixtures.port}/nested-popup?app=${encodeURIComponent(origin)}`);
-  await page.waitForTimeout(1500);
-  const child = page.frames().find((f) => f.url().startsWith(`https://ok.gumply.test:${fixtures.port}/?app=`));
-  expect(child, 'nested popup child frame').toBeTruthy();
+  const child = await waitForFrameWhere(page, 'nested popup child frame', (url) => url.startsWith(`https://ok.gumply.test:${fixtures.port}/?app=`));
   for (const id of ['#popup-files', '#popup-page', '#blank']) {
-    await child!.locator(id).click();
+    await child.locator(id).click();
     await page.waitForTimeout(200);
   }
 
@@ -436,8 +442,7 @@ test('11. Esc leaves a focused embed frame', async () => {
   const page = await launch();
   await installBridge(page);
   await mount(page, 'gumply-embed-1', `https://ok.gumply.test:${fixtures.port}/input-embed`);
-  await page.waitForTimeout(1500);
-  const input = page.frames().find((f) => f.url().includes('input.gumply.test'))!;
+  const input = await waitForFrameWhere(page, 'nested input frame', (url) => url.includes('input.gumply.test'));
   await input.locator('#field').click();
   await expect(input.locator('#field')).toBeFocused();
   // Playwright's CDP keys bypass the browser-process input pipeline that
