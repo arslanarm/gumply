@@ -2,8 +2,8 @@
  * #q528r8s4: the server's atomic replace in the browser Worker. memfs keeps the tree in memory and
  * mirrors each change into the `VaultStorageBackend` (OPFS or IndexedDB) on one ordered queue, so
  * the steps here are the temp's write, the site's `beforeRename`, then the rename: one backend write
- * and one backend move, as before. There is no fsync to make: memfs has none, and the backend
- * persists in order. Any failure up to and including the rename removes the temp and leaves the old
+ * and one backend move, as before. There is no fsync to make, of a file or a folder: memfs has none,
+ * and the backend persists in order. Any failure up to and including the rename removes the temp and leaves the old
  * file as it was, as on Node. Node's steps: `nodeAtomicWriter` (`apps/server/src/temp-files.ts`);
  * one failure matrix for both and the sync engine's `atomicWrite`: `test-support/atomic-write-matrix.ts`.
  */
@@ -21,5 +21,8 @@ export const browserAtomicWriter: AtomicWriter = {
       await rm(temp, { force: true }).catch(() => undefined);
       throw error;
     }
+  },
+  async syncFolder() {
+    // Nothing to flush (see above).
   },
 };

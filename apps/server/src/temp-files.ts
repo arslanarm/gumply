@@ -47,7 +47,10 @@ export interface AtomicWriteOptions {
  * `apps/web/src/engine/atomic-writer.ts`).
  */
 export interface AtomicWriter {
+  /** The temp, its bytes (flushed), `beforeRename`, then the rename over `file`. */
   write(file: string, data: string | Uint8Array, options: AtomicWriteOptions): Promise<void>;
+  /** #gnfwib93: makes the renames done in `dir` durable where the host can (a step of its own, so a batch can do it once). */
+  syncFolder(dir: string): Promise<void>;
 }
 
 /** #4agaezh5's codes: Windows refuses a rename for a moment while another program holds the file. */
@@ -100,8 +103,8 @@ async function syncFolder(dir: string): Promise<void> {
  * Node's steps, as the sync engine's `atomicWrite` (`packages/sync-engine/src/fs-retry.ts`; one failure
  * matrix for both, `test-support/atomic-write-matrix.ts`): a new temp beside the file (`wx`), with
  * the replaced file's permissions, the bytes, fsync, `beforeRename`, the rename (again while Windows
- * holds the file), then the folder's fsync. Any failure up to and including the rename removes the
- * temp and leaves the old file as it was.
+ * holds the file); `writeAtomic` then has the folder fsynced. Any failure up to and including the
+ * rename removes the temp and leaves the old file as it was.
  */
 export const nodeAtomicWriter: AtomicWriter = {
   async write(file, data, options) {
@@ -123,8 +126,8 @@ export const nodeAtomicWriter: AtomicWriter = {
       await rm(temp, { force: true }).catch(() => undefined);
       throw error;
     }
-    await syncFolder(dirname(file));
   },
+  syncFolder,
 };
 
 let writer: AtomicWriter = nodeAtomicWriter;
@@ -139,8 +142,10 @@ export function setAtomicWriter(next: AtomicWriter | null): void {
  * replacement of a whole file in the vault goes through here. If a step fails, the temp is removed
  * at once (not left for the sweep) and the original error is thrown.
  */
-export function writeAtomic(file: string, data: string | Uint8Array, options: AtomicWriteOptions = {}): Promise<void> {
-  return writer.write(file, data, options);
+export async function writeAtomic(file: string, data: string | Uint8Array, options: AtomicWriteOptions = {}): Promise<void> {
+  const steps = writer;
+  await steps.write(file, data, options);
+  await steps.syncFolder(dirname(file));
 }
 
 /** True for a name `tempPathBeside` makes. */
