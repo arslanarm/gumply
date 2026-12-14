@@ -102,6 +102,11 @@ class Hub {
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 40));
+/** #c3282vb6: wait on the state a step needs, not on time (a loaded run hops timers late). */
+const until = (what: string, ready: () => boolean) =>
+  vi.waitFor(() => { if (!ready()) throw new Error(`still waiting for: ${what}`); }, { timeout: 4_000, interval: 5 });
+const hasJoined = (live: { states: Array<{ joined: boolean }> }) => live.states.some((state) => state.joined);
+const hasOpened = (live: { states: Array<{ sessionId: string | null }> }) => live.states.some((state) => state.sessionId !== null);
 
 function liveEditor(content: string, hub: Hub, name = "Laptop", options: { kind?: string; enabled?: boolean; announceName?: string; onOutsideAccounted?: (version: string, fileText?: string) => void } = {}) {
   const states: Array<{ sessionId: string | null; joined: boolean }> = [];
@@ -153,17 +158,16 @@ describe("L-E2 live binding", () => {
     const hub = new Hub();
     hub.manualJoin = true;
     const a = liveEditor("base\n", hub, "Laptop A");
-    await settle();
+    // Typed after the open, before the room said joined.
+    await until("A's open", () => hasOpened(a));
     a.editor.view.dispatch(a.editor.state.tr.insertText("EARLY", a.editor.state.doc.content.size - 1));
-    await settle();
     hub.joinAll();
-    await settle();
+    await until("A joined", () => hasJoined(a));
     a.editor.view.dispatch(a.editor.state.tr.insertText("LATE", a.editor.state.doc.content.size - 1));
-    await settle();
 
     hub.manualJoin = false;
     const b = liveEditor("base\n", hub, "Laptop B");
-    await settle();
+    await until("A's edits on B", () => readMarkdown(b.editor).includes("EARLY") && readMarkdown(b.editor).includes("LATE"));
     const text = readMarkdown(b.editor);
     expect(text).toContain("EARLY");
     expect(text).toContain("LATE");
@@ -225,12 +229,14 @@ describe("L-E2 live binding", () => {
   it("a remote update to the composing block defers its source clear until composition ends", async () => {
     const hub = new Hub();
     const a = liveEditor("First __bold__ block.\n\nSecond block.", hub, "Laptop A");
-    await settle();
+    // #c3282vb6: B joining after the insert rightly clears the stale source in the room; the
+    // composition starts once both are in.
     const b = liveEditor("First __bold__ block.\n\nSecond block.", hub, "Laptop B");
-    await settle();
+    await until("B joined", () => hasJoined(b));
 
     Object.defineProperty(a.editor.view, "composing", { configurable: true, get: () => true });
     hub.remoteInsert("x");
+    // A quiet stretch before the negative: a late clear must still be seen.
     await settle();
 
     expect(a.editor.state.doc.child(0).attrs.blockSource).toBeTruthy();
