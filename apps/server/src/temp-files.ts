@@ -1,4 +1,4 @@
-import { lstat, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, open, readdir, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 /**
@@ -26,20 +26,121 @@ export function tempPathBeside(file: string): string {
   return join(dirname(file), `.~gumply-${process.pid}-${Date.now()}-${counter}.tmp`);
 }
 
+export interface AtomicWriteOptions {
+  /**
+   * Runs once the temp holds the new bytes (flushed) and before the rename: what a site must do
+   * between the two (stat the temp, keep the version it replaces, mark the write as its own). A throw
+   * cancels the write: the temp is removed and the old file stays.
+   */
+  beforeRename?: (temp: string) => Promise<void>;
+  /**
+   * The file's permissions. By default a replaced file keeps the ones it has, and a new file gets a
+   * plain write's (0o666, less the umask).
+   */
+  mode?: number;
+}
+
 /**
- * Write `data` to `file` atomically: a temp beside it, then a rename. If either
- * step fails the temp is removed at once (not left for the sweep) and the
- * original error is thrown.
+ * #q528r8s4 (docs/engineering.md §6, §2): how this host replaces a file in one step. The server runs
+ * on Node and inside the browser Worker (memfs over `VaultStorageBackend`), so the steps are a port:
+ * Node's are below; the browser engine sets its own at boot (`setAtomicWriter`,
+ * `apps/web/src/engine/atomic-writer.ts`).
  */
-export async function writeAtomic(file: string, data: string | Uint8Array): Promise<void> {
-  const temp = tempPathBeside(file);
+export interface AtomicWriter {
+  write(file: string, data: string | Uint8Array, options: AtomicWriteOptions): Promise<void>;
+}
+
+/** #4agaezh5's codes: Windows refuses a rename for a moment while another program holds the file. */
+const LOCK_CODES: ReadonlySet<string> = new Set(["EPERM", "EBUSY", "EACCES"]);
+/** Waits before the 2nd…5th try of a refused rename (about 1.1 s in all). */
+export const RENAME_RETRY_WAITS_MS: readonly number[] = [100, 200, 300, 500];
+let retryWait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Test seam: how a refused rename waits before it is tried again. */
+export function setRenameRetryWait(next: ((ms: number) => Promise<void>) | null): void {
+  retryWait = next ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+}
+
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await rename(from, to);
+    } catch (error) {
+      const code = String((error as NodeJS.ErrnoException | null)?.code);
+      const pause = RENAME_RETRY_WAITS_MS[attempt - 1];
+      if (!LOCK_CODES.has(code) || pause === undefined) throw error;
+      console.warn(`[gumply] fs_retry:rename:${code}:${attempt}`);
+      await retryWait(pause);
+    }
+  }
+}
+
+/** What a folder's open or fsync gives where it can't be flushed (Windows opens it but refuses the fsync). */
+const NO_FOLDER_SYNC: ReadonlySet<string> = new Set(["EPERM", "EISDIR", "EINVAL", "EACCES", "ENOTSUP", "EBADF"]);
+
+/** Makes the rename just done in `dir` durable where the system can; only the folder's open and fsync are forgiven. */
+async function syncFolder(dir: string): Promise<void> {
+  let handle: Awaited<ReturnType<typeof open>>;
   try {
-    await writeFile(temp, data);
-    await rename(temp, file);
+    handle = await open(dir, "r");
   } catch (error) {
-    await rm(temp, { force: true }).catch(() => undefined);
+    if (NO_FOLDER_SYNC.has(String((error as NodeJS.ErrnoException | null)?.code))) return;
     throw error;
   }
+  try {
+    await handle.sync();
+  } catch (error) {
+    if (!NO_FOLDER_SYNC.has(String((error as NodeJS.ErrnoException | null)?.code))) throw error;
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
+/**
+ * Node's steps, as the sync engine's `atomicWrite` (`packages/sync-engine/src/fs-retry.ts`; one failure
+ * matrix for both, `test-support/atomic-write-matrix.ts`): a new temp beside the file (`wx`), with
+ * the replaced file's permissions, the bytes, fsync, `beforeRename`, the rename (again while Windows
+ * holds the file), then the folder's fsync. Any failure up to and including the rename removes the
+ * temp and leaves the old file as it was.
+ */
+export const nodeAtomicWriter: AtomicWriter = {
+  async write(file, data, options) {
+    const temp = tempPathBeside(file);
+    // A replaced file keeps its permissions exactly (past the umask); only a new one gets the default.
+    const mode = options.mode ?? (await stat(file).then((info) => info.mode & 0o7777, () => undefined));
+    try {
+      const handle = await open(temp, "wx", mode ?? 0o666);
+      try {
+        if (mode !== undefined) await handle.chmod(mode);
+        await handle.writeFile(data);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await options.beforeRename?.(temp);
+      await renameWithRetry(temp, file);
+    } catch (error) {
+      await rm(temp, { force: true }).catch(() => undefined);
+      throw error;
+    }
+    await syncFolder(dirname(file));
+  },
+};
+
+let writer: AtomicWriter = nodeAtomicWriter;
+
+/** The host's steps (the browser engine sets its own at boot); null puts Node's back. */
+export function setAtomicWriter(next: AtomicWriter | null): void {
+  writer = next ?? nodeAtomicWriter;
+}
+
+/**
+ * Write `data` to `file` atomically, through the host's steps (#e9hs2zgq, #q528r8s4): every
+ * replacement of a whole file in the vault goes through here. If a step fails, the temp is removed
+ * at once (not left for the sweep) and the original error is thrown.
+ */
+export function writeAtomic(file: string, data: string | Uint8Array, options: AtomicWriteOptions = {}): Promise<void> {
+  return writer.write(file, data, options);
 }
 
 /** True for a name `tempPathBeside` makes. */

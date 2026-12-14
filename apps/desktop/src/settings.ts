@@ -3,10 +3,11 @@
  * Stored as JSON in Electron's `userData` directory, never in a vault.
  * Pure Node (no Electron import) so it is unit-tested directly.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isUpdateMode, type UpdateMode } from "@gumply/core";
 import { normaliseUiState, type UiState } from "../../server/src/ui-state.js";
+import { atomicWriteSync, type AtomicSyncFs } from "./atomic-write-sync.js";
 
 export const SETTINGS_FILE = "gumply-desktop.json";
 export const MAX_RECENT_VAULTS = 10;
@@ -92,13 +93,9 @@ export function loadSettings(dir: string): DesktopSettings {
   }
 }
 
-/** Atomic write (temp file + rename) so a crash never leaves half a file. */
-export function saveSettings(dir: string, settings: DesktopSettings): void {
-  mkdirSync(dir, { recursive: true });
-  const file = join(dir, SETTINGS_FILE);
-  const temporary = `${file}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(normaliseSettings(settings), null, 2)}\n`, "utf8");
-  renameSync(temporary, file);
+/** Replaced in one safe step (#q528r8s4: `atomicWriteSync`), so a crash never leaves half a file. */
+export function saveSettings(dir: string, settings: DesktopSettings, fs?: AtomicSyncFs): void {
+  atomicWriteSync(join(dir, SETTINGS_FILE), `${JSON.stringify(normaliseSettings(settings), null, 2)}\n`, fs ? { fs } : {});
 }
 
 /** Open `vault`: it becomes the last vault and moves to the top of Recent. */

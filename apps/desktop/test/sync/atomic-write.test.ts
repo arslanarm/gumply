@@ -12,6 +12,7 @@ import {
   LIVE_KIND_Y_UPDATE,
 } from "@gumply/sync-crypto";
 import { platform } from "@gumply/sync-engine/platform";
+import { describeAtomicWriteMatrix, type AtomicStep } from "../../../../test-support/atomic-write-matrix";
 import { atomicWrite, setFsRetryLog, setFsRetryWait } from "@gumply/sync-engine/fs-retry";
 import { writeGumplyFile } from "@gumply/sync-engine/gumply-file";
 import { BaseCache, emptyIndex, saveIndex } from "@gumply/sync-engine/local-index";
@@ -70,55 +71,7 @@ describe("atomicWrite", () => {
     expect((await stat(join(dir, "graph.json"))).mode & 0o777).toBe(0o644);
   });
 
-  // An injected failure at each step before the rename: the old file stays, no temp is left.
-  const steps: Array<[string, (file: string) => void]> = [
-    ["open", () => {
-      const real = platform().fs.open;
-      vi.spyOn(platform().fs, "open").mockImplementation((async (path: string, flags?: string, mode?: number) => {
-        if (TEMP.test(basename(path))) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
-        return real(path, flags, mode);
-      }) as never);
-    }],
-    ["write", () => wrapTempHandle("writeFile")],
-    ["flush", () => wrapTempHandle("sync")],
-    ["rename", () => {
-      vi.spyOn(platform().fs, "rename").mockRejectedValue(Object.assign(new Error("EIO"), { code: "EIO" }));
-    }],
-  ];
-  function wrapTempHandle(method: "writeFile" | "sync"): void {
-    const real = platform().fs.open;
-    vi.spyOn(platform().fs, "open").mockImplementation((async (path: string, flags?: string, mode?: number) => {
-      const handle = await real(path, flags, mode);
-      if (TEMP.test(basename(path))) {
-        handle[method] = (async () => {
-          throw Object.assign(new Error("EIO"), { code: "EIO" });
-        }) as never;
-      }
-      return handle;
-    }) as never);
-  }
-  for (const [step, inject] of steps) {
-    it(`a failure at "${step}" leaves the old file intact and no temp file`, async () => {
-      const dir = await scratch();
-      const file = join(dir, "index.json");
-      await atomicWrite(file, "old");
-      inject(file);
-      await expect(atomicWrite(file, "new")).rejects.toMatchObject({ code: expect.any(String) });
-      vi.restoreAllMocks();
-      expect(await readFile(file, "utf8")).toBe("old");
-      expect(await temps(dir)).toEqual([]);
-    });
-  }
-
-  it("a crash between the flushed temp and the rename (beforeRename) leaves the old file and no temp", async () => {
-    const dir = await scratch();
-    const file = join(dir, "page.ydoc");
-    await atomicWrite(file, "old");
-    await expect(atomicWrite(file, "new", { beforeRename: async () => { throw new Error("killed"); } })).rejects.toThrow("killed");
-    expect(await readFile(file, "utf8")).toBe("old");
-    expect(await temps(dir)).toEqual([]);
-  });
-
+  // #q528r8s4: an injected failure at each step, and a throw in beforeRename, run in the shared matrix below.
   it("a rename Windows refuses for a moment is tried again; the folder is flushed after it", async () => {
     const dir = await scratch();
     const file = join(dir, "vaults.json");
@@ -323,4 +276,58 @@ describe("no hand-made file replacement left in the sync code (#tyvz9xxz)", () =
     }
     expect(offenders).toEqual([]);
   });
+});
+
+/** #q528r8s4: the one failure matrix, shared with the server's `writeAtomic` (Node and browser). */
+describeAtomicWriteMatrix("the sync engine's atomicWrite", { steps: ["open", "write", "sync", "rename"], retriesLockedRename: true }, () => {
+  let failing: AtomicStep | null = null;
+  let locked = 0;
+  const waits: number[] = [];
+  const order: string[] = [];
+  const eio = () => Object.assign(new Error("EIO (test)"), { code: "EIO" });
+  setFsRetryWait(async (ms) => {
+    waits.push(ms);
+  });
+  const fs = platform().fs;
+  const realOpen = fs.open;
+  const realRename = fs.rename;
+  vi.spyOn(fs, "open").mockImplementation((async (path: string, flags?: string, mode?: number) => {
+    const temp = TEMP.test(basename(path));
+    if (temp && failing === "open") throw eio();
+    const handle = await realOpen(path, flags, mode);
+    if (!temp && flags === "r") order.push("folder");
+    if (temp && (failing === "write" || failing === "sync")) {
+      const method = failing === "write" ? "writeFile" : "sync";
+      handle[method] = (async () => {
+        throw eio();
+      }) as never;
+    }
+    return handle;
+  }) as never);
+  vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+    if (failing === "rename") throw eio();
+    if (locked > 0) {
+      locked -= 1;
+      throw held();
+    }
+    order.push("rename");
+    return realRename(from, to);
+  });
+  return {
+    write: (file, data, options) => atomicWrite(file, data, options?.beforeRename ? { beforeRename: (temp) => options.beforeRename!(temp) } : {}),
+    folder: scratch,
+    seed: (file, text) => writeFile(file, text),
+    read: (file) => readFile(file, "utf8"),
+    temps,
+    failAt: (step) => {
+      failing = step;
+    },
+    lockedRename: {
+      refuse: (times) => {
+        locked = times;
+      },
+      waits: () => waits,
+    },
+    folderFlushedAfterRename: () => order.lastIndexOf("folder") > order.lastIndexOf("rename"),
+  };
 });

@@ -20,7 +20,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     if (typeof file === "string") written.paths.push(file);
     return actual.writeFile(file, ...rest);
   };
-  return { ...actual, writeFile, default: { ...actual, writeFile } };
+  // #q528r8s4: writeAtomic opens its temp (`wx`) and writes through the handle.
+  const open: typeof actual.open = async (file, flags, mode) => {
+    if (typeof file === "string" && String(flags ?? "").startsWith("w")) written.paths.push(file);
+    return actual.open(file, flags, mode);
+  };
+  return { ...actual, writeFile, open, default: { ...actual, writeFile, open } };
 });
 
 afterEach(cleanupVaults);

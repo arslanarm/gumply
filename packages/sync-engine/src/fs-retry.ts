@@ -95,6 +95,11 @@ export interface AtomicWriteOptions {
  * flushed; the temp is renamed over the file (again while Windows holds it, `renameWithRetry`); then
  * the folder is flushed where the system can (`syncDirectory`). If any step before the rename fails,
  * the temp is removed and the old file is left exactly as it was.
+ *
+ * #q528r8s4: the server has the same steps for the vault's files (`writeAtomic`,
+ * `apps/server/src/temp-files.ts`; it doesn't depend on this package), and the desktop's synchronous
+ * writers have `atomicWriteSync` (`apps/desktop/src/atomic-write-sync.ts`). One failure matrix runs
+ * on this and on the server's (`test-support/atomic-write-matrix.ts`).
  */
 export async function atomicWrite(file: string, data: Uint8Array | string, options: AtomicWriteOptions = {}): Promise<void> {
   const dir = dirname(file);
