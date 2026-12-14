@@ -10,6 +10,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { Page } from "@gumply/core";
 import type { Editor as TipTapEditor } from "@tiptap/core";
+import { ySyncPluginKey } from "y-prosemirror";
 import { setupDom } from "./support/editor.js";
 
 const disk = vi.hoisted(() => ({ version: "", content: "", writes: [] as string[], exitWrites: [] as string[], conflict: false }));
@@ -50,7 +51,7 @@ beforeAll(async () => {
   ({ Editor } = await import("../src/components/Editor.js"));
   ({ installUnloadGuards } = await import("../src/lib/pending-saves.js"));
 }, SETUP_TIMEOUT);
-let controls: { isDirty(): boolean; freeze(): void; thaw(): void } | undefined;
+let controls: { isDirty(): boolean; freeze(): void; thaw(): void; turnInto(kind: "h1"): boolean } | undefined;
 
 const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
 /** One key at the end of the page, then nothing: the autosave quiet never ends in these tests. */
@@ -83,7 +84,7 @@ beforeEach(async () => {
   const page = { id: "Note", title: "Note", icon: null, parentId: null, tags: [], created: disk.version, updated: disk.version, content: "Base" } as unknown as Page;
   await act(async () => root!.render(createElement(Editor, {
     page, pages: [], onSaveState: () => undefined, onOpenLink: () => undefined, onCreateLink: () => undefined,
-    onReady: (ready: { isDirty(): boolean; freeze(): void; thaw(): void }) => { controls = ready; },
+    onReady: (ready: { isDirty(): boolean; freeze(): void; thaw(): void; turnInto(kind: "h1"): boolean }) => { controls = ready; },
   })));
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   typing = (container.querySelector(".ProseMirror") as unknown as { editor: TipTapEditor }).editor;
@@ -120,6 +121,42 @@ it("#2dkakces: a frozen editor (a Reload is keeping its text) refuses keys until
   expect(typing.view.dom.getAttribute("contenteditable")).toBe("true");
   await pressKey("Z");
   expect(typing.getText()).toBe("Z");
+});
+
+it("#gb77kfhz: a frozen editor refuses commands too (toolbar mark, palette turn-into), and says so", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const before = typing.getJSON();
+  controls!.freeze();
+  // Selecting still works in a frozen view (only changes to the text are refused)...
+  await act(async () => { typing.commands.setTextSelection({ from: 1, to: 3 }); });
+  expect([typing.state.selection.from, typing.state.selection.to]).toEqual([1, 3]);
+  // ...so the selection toolbar's Bold can be clicked.
+  await act(async () => { typing.chain().selectAll().toggleBold().run(); });
+  // The palette's "Turn into Heading 1".
+  await act(async () => { controls!.turnInto("h1"); });
+  await settle();
+  expect(typing.getJSON()).toEqual(before);
+  // Nothing changed, so nothing is waiting to be saved that a Reload's retire could drop.
+  expect(controls!.isDirty()).toBe(false);
+  expect(warn).toHaveBeenCalledWith("[reload] edit_refused_frozen");
+  controls!.thaw();
+  await act(async () => { typing.chain().selectAll().toggleBold().run(); });
+  expect(typing.getJSON()).not.toEqual(before);
+  warn.mockRestore();
+});
+
+it("#gb77kfhz: a peer's change on a live page still applies to a frozen editor", async () => {
+  controls!.freeze();
+  await act(async () => {
+    typing.view.dispatch(typing.state.tr.insertText("P", 1).setMeta(ySyncPluginKey, { isChangeOrigin: true }));
+  });
+  expect(typing.getText()).toBe("PBase");
+  // A local one with other y-sync meta (not a peer's) is still refused.
+  await act(async () => {
+    typing.view.dispatch(typing.state.tr.insertText("L", 1).setMeta(ySyncPluginKey, { isChangeOrigin: false }));
+  });
+  expect(typing.getText()).toBe("PBase");
+  controls!.thaw();
 });
 
 it("#2dkakces: freezing a saved editor leaves it saved (no update event, no write)", async () => {
