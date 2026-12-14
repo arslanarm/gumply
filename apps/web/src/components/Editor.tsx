@@ -79,6 +79,7 @@ import { lastParsedTableSources } from "../editor/raw-markdown/markdown-plugin.j
 import { MarkdownBlockSource, registerBlockSources, restoreSliceEscapes, stripBlockSourceMarkers } from "../editor/raw-markdown/block-source.js";
 import { carrySourcesOnLoad, CarrySourcesBeforeView, MarkdownSourceCarry } from "../editor/raw-markdown/source-carry.js";
 import { createLiveExtension } from "../editor/live/live-extension.js";
+import { ReloadFreeze, setReloadFrozen } from "../editor/reload-freeze.js";
 import { rememberedLivePageState } from "../editor/live/live-presence-core.js";
 import { liveSaveState } from "../lib/live-save-state.js";
 import { applyMergedRenameLinks, type RenameMergeIo } from "../editor/rename-merge-apply.js";
@@ -934,6 +935,7 @@ export function Editor({
     shouldRerenderOnTransaction: false,
     editable: !readOnly,
     extensions: [
+      ReloadFreeze,
       StarterKit.configure({
         heading: false,
         orderedList: false,
@@ -1141,8 +1143,11 @@ export function Editor({
       // Bookkeeping only: no update event, no undo step (see carrySourcesOnLoad).
       carrySourcesOnLoad(instance);
     },
-    onUpdate: ({ editor: instance }) => {
+    onUpdate: ({ editor: instance, transaction }) => {
       if (readOnly) return;
+      // #gb77kfhz: TipTap emits an update for a transaction a filter refused (a frozen editor):
+      // the document is still the one it started from, nothing changed, nothing to save.
+      if (instance.state.doc === transaction.before) return;
       // #acx8dmzx: the text is read when the save needs it, not on every key (a whole-page
       // serialisation: ~50 ms per key on a 1 MB page). #tzw8mjnd: a read that is refused (a lone
       // surrogate) still shows the normal save error, via `fail`, never "Saved".
@@ -1287,9 +1292,16 @@ export function Editor({
       flush: () => autosave.flush(),
       retrySave: () => autosave.retryWith(() => readMarkdown(editor)),
       retire: () => autosave.retire(),
-      // No update event: a freeze is not an edit (it would schedule a save).
-      freeze: () => editor.setEditable(false, false),
-      thaw: () => editor.setEditable(true, false),
+      // No update event: a freeze is not an edit (it would schedule a save). #gb77kfhz: commands
+      // (toolbar, palette, menus) are refused too, not only keys.
+      freeze: () => {
+        setReloadFrozen(editor.view, true);
+        editor.setEditable(false, false);
+      },
+      thaw: () => {
+        setReloadFrozen(editor.view, false);
+        editor.setEditable(!readOnly, false);
+      },
       pageId: page.id,
       // Synchronous on purpose: TipTap's focus() command waits a frame, and
       // keys typed right after Enter in the title were lost meanwhile (#d636gdxx).
