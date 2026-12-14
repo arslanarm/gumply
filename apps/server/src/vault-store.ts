@@ -254,7 +254,7 @@ const SESSION_BYTES_CAP = 64 * 1024 * 1024;
 const HISTORY_SESSION_MS = 10 * 60_000;
 import { PropertyTypesStore, readRawProperties, rewritePropertyLinks, typedProperties, type RawProperty } from "./properties.js";
 import { readDailySettings, readTemplateSettings } from "./note-settings.js";
-import { sweepTempFiles, writeAtomic } from "./temp-files.js";
+import { FolderSyncs, sweepTempFiles, writeAtomic } from "./temp-files.js";
 import { appendDeleteLog, deleteSource } from "./delete-log.js";
 import { RenameJournal, RESUME_ANY_AFTER_MS, type PendingRename } from "./rename-journal.js";
 import { fixedInstanceId, type InstanceId } from "./instance-id.js";
@@ -4569,7 +4569,8 @@ export class VaultStore {
   private async saveBoardRecord(
     record: PageRecord,
     board: CanvasBoard,
-    options: { minimal?: boolean; base?: string } = {},
+    /** `folders` (#gnfwib93): the batch that syncs the folder (see `AtomicWriteOptions.folders`). */
+    options: { minimal?: boolean; base?: string; folders?: FolderSyncs } = {},
   ): Promise<string | undefined> {
     await assertWritable(record.filePath);
     let repairBackup: string | undefined;
@@ -4595,6 +4596,7 @@ export class VaultStore {
         if (previous === null) await this.freshHistory(record.filePath);
         this.markOwnWrite(record.filePath);
       },
+      folders: options.folders,
     });
     await this.rememberWrite(record.filePath, next);
     stats = await statAfterRename(record.filePath, stats, next);
@@ -5905,14 +5907,14 @@ export class VaultStore {
     rewriteText: (markdown: string, source: PageId) => { content: string; count: number },
     boardNodes: Omit<CanvasRewrite, "text">,
     options: { frontmatter?: boolean },
-  ): Promise<(() => Promise<void>) | null> {
+  ): Promise<((folders?: FolderSyncs) => Promise<void>) | null> {
     if (other.board) {
       const result = rewriteCanvas(other.board, { ...boardNodes, text: (markdown) => rewriteText(markdown, other.id).content });
       if (result.count === 0) return null;
       // A match whose new form is what's already there writes nothing (D37).
       if (JSON.stringify(result.board) === JSON.stringify(other.board)) return null;
-      return async () => {
-        await this.saveBoardRecord(other, result.board, { minimal: true });
+      return async (folders) => {
+        await this.saveBoardRecord(other, result.board, { minimal: true, folders });
       };
     }
     const result = rewriteText(other.content, other.id);
@@ -5920,15 +5922,23 @@ export class VaultStore {
     if (result.count === 0 && yaml === null) return null;
     // Links matched but their new form is what's already written: nothing to write (D37).
     if (result.content === other.content && yaml === null) return null;
-    return () => this.writeRewrittenBody(other, result.content, yaml ?? undefined);
+    return (folders) => this.writeRewrittenBody(other, result.content, yaml ?? undefined, folders);
   }
 
-  /** #xgnvipyd: one page's rename rewrite; a write error is logged and skipped, so the other pages still get theirs. */
-  private async applyRenameRewrite(job: RenameRewrite, other: PageRecord, apply: () => Promise<void>): Promise<boolean> {
+  /**
+   * #xgnvipyd: one page's rename rewrite; a write error is logged and skipped, so the other pages still
+   * get theirs. #gnfwib93: the folder's sync is left to the batch's `folders` (`flushRenameFolders`).
+   */
+  private async applyRenameRewrite(
+    job: RenameRewrite,
+    other: PageRecord,
+    apply: (folders?: FolderSyncs) => Promise<void>,
+    folders: FolderSyncs,
+  ): Promise<boolean> {
     const before = other.kind === "page" ? other.content : null;
     const versionBefore = other.updated;
     try {
-      await apply();
+      await apply(folders);
       const after = this.pages.get(other.id);
       if (before !== null && after && after.content !== before) this.rememberRenameRewrite(other.id, before, after.content, versionBefore, after.updated, job.newTitle);
       return true;
@@ -6017,6 +6027,7 @@ export class VaultStore {
     const skip = new Set([...job.skip, renamedId].map((id) => this.resolveId(id)));
     const copies = this.copyIds();
     const late = job.rewriteWith(this.linkMetas(), new Set([job.oldId]));
+    const folders = new FolderSyncs();
     const reason = this.historyReason;
     this.historyReason = reason ?? "rename";
     this.inRenameRewrite += 1;
@@ -6024,12 +6035,25 @@ export class VaultStore {
       for (const other of [...this.pages.values()]) {
         if (known.has(other.id) || skip.has(other.id) || copies.has(other.id)) continue;
         const apply = await this.planRewrite(other, late, {}, { frontmatter: true });
-        if (apply && (await this.applyRenameRewrite(job, other, apply)) && !rewritten.includes(other.id)) rewritten.push(other.id);
+        if (apply && (await this.applyRenameRewrite(job, other, apply, folders)) && !rewritten.includes(other.id)) rewritten.push(other.id);
       }
     } finally {
+      await this.flushRenameFolders(job, folders, rewritten);
       this.inRenameRewrite -= 1;
       this.historyReason = reason;
     }
+  }
+
+  /**
+   * #gnfwib93: a rename batch's folder syncs, once per folder, before the batch counts as done (the
+   * next batch, the rename's answer). A page in a folder that couldn't be synced is named as not
+   * rewritten, as when its own write's folder sync failed (§1.2); `flush` logs the code.
+   */
+  private async flushRenameFolders(job: RenameRewrite, folders: FolderSyncs, rewritten: PageId[]): Promise<void> {
+    const failed = new Set(await folders.flush());
+    const dropped = new Set([...this.pages.values()].filter((record) => failed.has(record.filePath)).map((record) => record.id));
+    job.failed.push(...dropped);
+    rewritten.splice(0, rewritten.length, ...rewritten.filter((id) => !dropped.has(id)));
   }
 
   /**
@@ -6056,6 +6080,7 @@ export class VaultStore {
     const takenOver = this.oldIdTakenOver(job);
     const touched = takenOver ? new Set([...job.touched].map((id) => this.resolveId(id))) : null;
     let at = start;
+    const folders = new FolderSyncs();
     this.inRenameRewrite += 1;
     try {
       for (let visited = 0; at < job.ids.length; at++, visited++) {
@@ -6078,9 +6103,10 @@ export class VaultStore {
           apply = await this.planRewrite(other, job.rewriteText, {}, { frontmatter: true });
           if (!apply) continue;
         }
-        if (await this.applyRenameRewrite(job, other, apply) && !rewritten.includes(other.id)) rewritten.push(other.id);
+        if (await this.applyRenameRewrite(job, other, apply, folders) && !rewritten.includes(other.id)) rewritten.push(other.id);
       }
     } finally {
+      await this.flushRenameFolders(job, folders, rewritten);
       this.inRenameRewrite -= 1;
       this.historyReason = reason;
     }
@@ -6112,7 +6138,7 @@ export class VaultStore {
   }
 
   /** Write a page body changed by a rewrite (D12, C1, C2): header keys and every untouched byte kept. */
-  private async writeRewrittenBody(other: PageRecord, content: string, frontmatterYaml?: string): Promise<void> {
+  private async writeRewrittenBody(other: PageRecord, content: string, frontmatterYaml?: string, folders?: FolderSyncs): Promise<void> {
     const rewrittenAt = new Date().toISOString();
     const otherWritten = await this.writePage(
       other.filePath,
@@ -6129,6 +6155,7 @@ export class VaultStore {
       undefined,
       undefined,
       frontmatterYaml,
+      folders,
     );
     other.content = noteBody(content);
     other.updated = otherWritten.frontmatter
@@ -9732,6 +9759,8 @@ export class VaultStore {
     properties?: { values: Record<string, unknown>; changed: string[]; renames: Array<{ from: string; to: string }> },
     /** #3c86ify2: the existing frontmatter YAML with rewritten link values (used as the template's YAML). */
     frontmatterYaml?: string,
+    /** #gnfwib93: the batch that syncs the folder (see `AtomicWriteOptions.folders`). */
+    folders?: FolderSyncs,
   ): Promise<{ mtimeMs: number; frontmatter: boolean; titleKey: boolean; text: string }> {
     await assertWritable(filePath);
     await mkdir(dirname(filePath), { recursive: true });
@@ -9829,6 +9858,7 @@ export class VaultStore {
         if (previous === null) await this.freshHistory(filePath);
         this.markOwnWrite(filePath);
       },
+      folders,
     });
     await this.rememberWrite(filePath, text);
     const { mtimeMs } = await statAfterRename(filePath, written, text);
