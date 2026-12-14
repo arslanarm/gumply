@@ -109,7 +109,10 @@ describe("a temp file a crash left behind (#e9hs2zgq)", () => {
   });
 
   it("is swept after a day, not before; other tools' files and other names never", async () => {
-    const { dir } = await createTestServer();
+    const { dir, store } = await createTestServer();
+    // #k4c4bs26: the store's own sweep on open runs in the background. Started late (a loaded
+    // machine), it took files this test made and aged below, and the test's sweep missed them.
+    await store.tempSweep;
     const ours = [".~gumply-1-2-3.tmp", "Projects/.~gumply-4-5-6.tmp", ".gumply/history/Note/.~gumply-7-8-9.tmp", ".gumply/.~gumply-1-1-1.tmp", ".obsidian/.~gumply-2-2-2.tmp"];
     const theirs = [
       ".~other.tmp",
