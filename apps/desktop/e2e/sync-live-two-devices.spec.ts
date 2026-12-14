@@ -1081,7 +1081,8 @@ test("#4qkzg8zp: what is typed right after opening a live page is kept", async (
   // A types at the end of the first line. B's " fromB" is in the room as updates after its first
   // text: typed at the same spot, the two would land in either order.
   let expected = "First line.";
-  for (const word of [" one", " two", " three"]) {
+  const joined = () => a.window.evaluate(() => (window as unknown as { __keysBefore: number[] }).__keysBefore.length);
+  for (const [round, word] of [" one", " two", " three"].entries()) {
     await a.window.evaluate(() => { (window as unknown as { __keys: number }).__keys = 0; });
     // No wait for the room, nor for the page to be editable: click and type as soon as its text shows.
     await dismissDialogs(a.window);
@@ -1092,9 +1093,12 @@ test("#4qkzg8zp: what is typed right after opening a live page is kept", async (
     await a.window.keyboard.press("End");
     await a.window.keyboard.type(word, { delay: 10 });
     expected += word;
+    // #3z2af36d: A shows its own keys at once, but B's text only once this open's room is in (3 s
+    // late on purpose, more under a full run's load): wait for that, not for a fixed 5 s.
+    await expect.poll(joined, { timeout: 60_000 }).toBeGreaterThanOrEqual(round + 1);
     for (const window of [a.window, b.window]) {
       await expect(editor(window)).toContainText(expected, { timeout: 30_000 });
-      await expect(editor(window)).toContainText("Second line. fromB");
+      await expect(editor(window)).toContainText("Second line. fromB", { timeout: 30_000 });
     }
     await openPage(a.window, "Quick 1");
   }
