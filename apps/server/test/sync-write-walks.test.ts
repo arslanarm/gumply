@@ -166,4 +166,12 @@ describe("the links follow a sync download, rebuilt once (#twbqsbhp)", () => {
     expect(edges(store)).toEqual(edges(fresh));
     expect(rebuilds).toBe(1);
   });
+
+  // #n2vgtn6t: every reader of the links goes through the rebuild, a base's `file.links` too.
+  it("a base's index lists a link to a page that just arrived, with nothing read in between", async () => {
+    const { store } = await vault();
+    await write(store, "Root 1.md", "Root 1.\n");
+    const one = store.baseIndex().find((entry) => entry.meta.id === "Notes/One");
+    expect(one?.links).toEqual(["Root 1.md"]);
+  });
 });
