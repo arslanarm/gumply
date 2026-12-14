@@ -1362,6 +1362,13 @@ export class VaultStore {
   /** D33: plain folders (no `<Folder>.md`); never link targets or graph nodes. */
   private folders = new Map<PageId, FolderRecord>();
   private readonly edgesBySource = new Map<PageId, LinkEdge[]>();
+  /**
+   * #twbqsbhp: a refresh that moved link targets (a page added, removed or renamed outside, a new
+   * linkable file) marks the links stale instead of rebuilding them at once; the next read of
+   * them (`linkEdges`) rebuilds them all, as `reindexAll()`. A sync download of N new pages was N
+   * full rebuilds (O(N²)); now it is one, when the links are next asked for.
+   */
+  private linksStale = false;
   private writeQueue: Promise<unknown> = Promise.resolve();
   /** Old id -> new id after a rename, for stale URLs/tabs in this session. */
   private readonly redirects = new Map<PageId, PageId>();
@@ -1493,6 +1500,12 @@ export class VaultStore {
    * is then a directory walk plus stats, not 10,000 reads and parses.
    */
   private readCache = new Map<string, ReadCacheEntry>();
+  /**
+   * #twbqsbhp: every folder the last walk listed (vault-relative, `/`), whether a plain folder or
+   * a page's sub-page folder. A new page in one of them can be added without walking again
+   * (`newPageId`); a folder only a later write made isn't here, so that write walks.
+   */
+  private scannedDirs = new Set<string>();
   /**
    * #rwgtaffe: the racy window (RACY_STAT_MS; the `racyStatMs` option). Only tests that count the cache's
    * steady-state reuse right after writing their files pass 0; the rule itself is tested in outside-edit-coarse-ctime.
@@ -2122,6 +2135,7 @@ export class VaultStore {
       }
     }
     this.readCache = nextCache;
+    this.scannedDirs = new Set(directories.keys());
     const folders = VaultStore.foldersFrom(directories, next);
     VaultStore.assignParents(next, folders);
     const linkIndex = new LinkFileIndex([...others, ...(await this.attachmentFiles())]);
@@ -2137,31 +2151,68 @@ export class VaultStore {
    * index doesn't know) returns null, and the caller walks.
    */
   private async rereadKnownFiles(paths: ReadonlySet<string>): Promise<{ pages: Map<PageId, PageRecord>; folders: Map<PageId, FolderRecord> } | null> {
-    const reads: Array<{ absolute: string; id: PageId; key: string; racy: boolean }> = [];
+    const reads: Array<{ absolute: string; id: PageId; key: string; racy: boolean; isNew: boolean }> = [];
     for (const absolute of paths) {
       const cached = this.readCache.get(absolute);
-      if (!cached || !this.pages.has(cached.id)) return null;
+      const known = cached !== undefined && this.pages.has(cached.id);
+      // #twbqsbhp: a new page where a walk would give it exactly this id and parent (a sync
+      // download, one file after another: each walked the whole vault, N files cost N walks).
+      const id = known ? cached.id : this.newPageId(absolute);
+      if (id === null) return null;
       try {
+        // The walk lists no symlink (and no folder named like a page).
+        if (!known && !(await lstat(absolute)).isFile()) return null;
         const statAtMs = Date.now();
         const stats = await stat(absolute);
-        reads.push({ absolute, id: cached.id, key: statKey(stats), racy: isRacy(stats, statAtMs, this.racyStatMs) });
+        reads.push({ absolute, id, key: statKey(stats), racy: isRacy(stats, statAtMs, this.racyStatMs), isNew: !known });
       } catch {
         return null; // Deleted: the walk settles ids, parents and folders.
       }
     }
     const next = new Map(this.pages);
-    for (const { absolute, id, key, racy } of reads) {
+    for (const { absolute, id, key, racy, isNew } of reads) {
       const record = await this.readIfPresent(absolute, id);
       if (record === null) return null; // Deleted after its stat: the walk settles it.
-      // #35q6kt6e: unreadable right now: it keeps its record (already in `next`).
+      // #35q6kt6e: unreadable right now: a known one keeps its record (already in `next`), and a
+      // new one isn't added, as in a walk.
       if (record === UNREADABLE) continue;
       this.refreshTags(record);
-      // The layout didn't change, so neither did the parent.
-      record.parentId = this.pages.get(id)!.parentId;
+      // A known file: the layout didn't change, so neither did the parent. A new page: its folder
+      // is one the last walk listed and stays what it was (`newPageId`), so the walk's rule.
+      record.parentId = isNew ? this.walkParentOf(id) : this.pages.get(id)!.parentId;
       next.set(id, record);
       this.readCache.set(absolute, { key, id, record, racy });
     }
     return { pages: next, folders: this.folders };
+  }
+
+  /**
+   * #twbqsbhp: the id a walk would give a new file at `absolute`, or null when only a walk can
+   * tell (the caller then walks). Only a Markdown page (`.md` as written) with a valid id (so no
+   * dot-name), in a folder the last walk listed or the vault's root (so never one the walk skips:
+   * `node_modules`, the root `attachments`). Its id must be new in every letter case (a
+   * case-insensitive disk), among pages, boards, bases and folders: it takes no board's or
+   * folder's name, which would change ids or turn a plain folder into a page's sub-page folder.
+   */
+  private newPageId(absolute: string): PageId | null {
+    const rel = relative(this.root, absolute).split(sep).join("/");
+    if (!rel.endsWith(".md")) return null;
+    const segments = rel.split("/");
+    const id = pathToPageId(rel);
+    if (!isValidPageId(id)) return null;
+    const dir = segments.slice(0, -1).join("/");
+    if (dir !== "" && !this.scannedDirs.has(dir)) return null;
+    const lower = id.toLowerCase();
+    for (const taken of this.pages.keys()) if (taken.toLowerCase() === lower) return null;
+    for (const taken of this.folders.keys()) if (taken.toLowerCase() === lower) return null;
+    return id;
+  }
+
+  /** The parent `assignParents` gives `id` in the current pages and folders. */
+  private walkParentOf(id: PageId): PageId | null {
+    const parent = parentOf(id);
+    if (parent === null) return null;
+    return this.pages.get(parent)?.kind === "page" || this.folders.has(parent) ? parent : null;
   }
 
   /**
@@ -2237,6 +2288,7 @@ export class VaultStore {
   private async syncFolders(): Promise<void> {
     const directories: DirectoryScan = new Map();
     await this.scan(this.root, directories);
+    this.scannedDirs = new Set(directories.keys());
     this.folders = VaultStore.foldersFrom(directories, this.pages);
     VaultStore.assignParents(this.pages, this.folders);
   }
@@ -2372,7 +2424,7 @@ export class VaultStore {
         const after = this.pages.get(id);
         return !before || !after || before.title !== after.title || before.kind !== after.kind;
       });
-    if (targetsMoved) this.reindexAll();
+    if (targetsMoved) this.markLinksStale();
     else this.recomputeSources(changedIds);
     for (const { from, to } of historyMoves) {
       const record = this.pages.get(to);
@@ -3845,7 +3897,7 @@ export class VaultStore {
 
     const out: Backlink[] = [];
     let counts: Map<PageId, number> | undefined;
-    for (const [sourceId, edges] of this.edgesBySource) {
+    for (const [sourceId, edges] of this.linkEdges()) {
       if (sourceId === id) continue;
       const edge = edges.find((candidate) => candidate.target === id);
       if (!edge) continue;
@@ -5126,7 +5178,7 @@ export class VaultStore {
     for (const record of this.pages.values()) {
       if (record.kind !== "page" || copies.has(record.id)) continue;
       const links: string[] = [];
-      for (const edge of this.edgesBySource.get(record.id) ?? []) {
+      for (const edge of this.linkEdges().get(record.id) ?? []) {
         const target = edge.target === null ? undefined : this.pages.get(edge.target);
         if (target) links.push(relative(this.root, target.filePath).split(sep).join("/"));
       }
@@ -7859,6 +7911,21 @@ export class VaultStore {
     }
   }
 
+  /** #twbqsbhp: the link edges, rebuilt first when a refresh marked them stale. */
+  private linkEdges(): Map<PageId, LinkEdge[]> {
+    if (this.linksStale) this.reindexAll();
+    return this.edgesBySource;
+  }
+
+  /**
+   * #twbqsbhp: link targets moved; the links are rebuilt on their next read (`linkEdges`). Until
+   * then nothing reads them, so what a partial update or a running background index writes into
+   * them meanwhile is replaced by that rebuild.
+   */
+  private markLinksStale(): void {
+    this.linksStale = true;
+  }
+
   /**
    * The page list links resolve against: `pageMetas()`, plus, while a rename's
    * batches run, its old title as another name of the renamed page (after the
@@ -7886,6 +7953,7 @@ export class VaultStore {
   }
 
   private reindexAll(): void {
+    this.linksStale = false;
     this.indexGeneration += 1;
     const metas = this.linkMetas();
     this.edgesBySource.clear();
@@ -8072,7 +8140,7 @@ export class VaultStore {
   }
 
   private allEdges(): LinkEdge[] {
-    return [...this.edgesBySource.values()].flat();
+    return [...this.linkEdges().values()].flat();
   }
 
   private adjacency(): Map<PageId, Set<PageId>> {
