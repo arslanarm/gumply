@@ -198,15 +198,21 @@ describe("B6-5: memory stays bounded inside one large entry", () => {
 
 describe("B6-5b: the deflate path is bounded too", () => {
   it("keeps pending decompressed bytes small for a level-6 entry", async () => {
-    const size = 20 * 1024 * 1024;
+    // #adrqrazd: 8 MB, not 20: the test's time is the CPU work of compressing and inflating the entry
+    // (about 1 s for 20 MB, 5 s on a loaded machine). An importer that doesn't drain the entry it is
+    // inflating queues all of it (peak = the whole 8 MB), still 4× the bound below; one that does
+    // stays near 0.6 MB at any size.
+    const size = 8 * 1024 * 1024;
     const payload = new Uint8Array(size);
     for (let index = 0; index < size; index += 1) payload[index] = (index * 31 + (index >> 8)) % 251;
     const zip = zipSync({ "big.bin": payload }); // default compression (level 6)
     let peak = 0;
+    let written = 0;
     const sink: VaultSink = {
       open: async () => ({
-        write: async () => {
+        write: async (chunk) => {
           await new Promise((resolve) => setTimeout(resolve, 0));
+          written += chunk.length;
         },
         close: async () => undefined,
       }),
@@ -218,6 +224,8 @@ describe("B6-5b: the deflate path is bounded too", () => {
       for (let at = 0; at < zip.length; at += 8 * 1024) yield zip.subarray(at, Math.min(at + 8 * 1024, zip.length));
     }
     await importZip(source(), sink, { onPending: (pending) => (peak = Math.max(peak, pending)) });
+    expect(written).toBe(size);
+    expect(peak).toBeGreaterThan(0);
     expect(peak).toBeLessThanOrEqual(2 * 1024 * 1024);
   });
 });
