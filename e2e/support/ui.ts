@@ -5,15 +5,15 @@ import { expect, type Page } from '@playwright/test';
  * an always-editable input (`page-title-input`) depending on the milestone/UX
  * state. Tests shouldn't care which, so assert on whichever is in the DOM.
  */
-export async function expectPageTitle(page: Page, title: string): Promise<void> {
+export async function expectPageTitle(page: Page, title: string, options: { timeout?: number } = {}): Promise<void> {
   const heading = page.getByTestId('page-title');
   const input = page.getByTestId('page-title-input');
 
-  await expect(heading.or(input).first()).toBeVisible();
+  await expect(heading.or(input).first()).toBeVisible(options);
   if ((await input.count()) > 0) {
-    await expect(input).toHaveValue(title);
+    await expect(input).toHaveValue(title, options);
   } else {
-    await expect(heading).toHaveText(title);
+    await expect(heading).toHaveText(title, options);
   }
 }
 
