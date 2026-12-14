@@ -7,7 +7,7 @@
  */
 import { act, createElement, useEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Page, PageMeta } from "@gumply/core";
 import { setupDom } from "./support/editor.js";
 
@@ -86,7 +86,26 @@ vi.mock("../src/components/Editor.js", () => ({
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
-const settle = () => act(async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0)); });
+let App: typeof import("../src/App.js").App;
+/**
+ * #pqqbj84u: wait until what the next assertions look at has happened, not for a fixed number of
+ * turns (a loaded full run needed more). Bounded below the test's own 5 s, so a step that never
+ * comes fails by name.
+ */
+const until = (what: string, ready: () => boolean) => act(async () => {
+  await vi.waitFor(() => { if (!ready()) throw new Error(`still waiting for: ${what}`); }, { timeout: 4_000, interval: 5 });
+});
+/** The order since the last `step`, so a wait can't pass on what an earlier step did. */
+const after = (step: string) => calls.order.slice(calls.order.lastIndexOf(step));
+const reloadButton = () => container.querySelector<HTMLButtonElement>('[data-testid="conflict-reload"]');
+
+// The App's modules take seconds to load while another full run shares the machine (past the
+// 10 s hook default, as in #dzvty329): load them once, with room to spare.
+const SETUP_TIMEOUT = 60_000;
+beforeAll(async () => {
+  setupDom();
+  ({ App } = await import("../src/App.js"));
+}, SETUP_TIMEOUT);
 
 beforeEach(async () => {
   setupDom();
@@ -110,12 +129,12 @@ beforeEach(async () => {
   calls.refetch = null;
   calls.keepFails = false;
   window.location.hash = "#/Note";
-  const { App } = await import("../src/App.js");
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => root.render(createElement(App)));
-  await settle();
+  // The page is open in the (stub) editor, its save conflicted: Reload is offered.
+  await until("the conflict's Reload", () => reloadButton() !== null);
 });
 
 afterEach(async () => {
@@ -124,10 +143,8 @@ afterEach(async () => {
 
 describe("#7d6eqecd: Reload after a save conflict", () => {
   it("keeps the text in History, then retires the old editor's saver before it goes", async () => {
-    const reload = container.querySelector<HTMLButtonElement>('[data-testid="conflict-reload"]');
-    expect(reload).not.toBeNull();
-    await act(async () => { reload!.click(); });
-    await settle();
+    await act(async () => { reloadButton()!.click(); });
+    await until("the reloaded editor", () => after("keep").includes("mount:on disk"));
     expect(calls.kept).toEqual([{ content: "mine" }]);
     const order = calls.order.slice(calls.order.indexOf("keep"));
     // Kept first; retired once the page is back, before the old editor unmounts for the reloaded one.
@@ -137,8 +154,7 @@ describe("#7d6eqecd: Reload after a save conflict", () => {
   });
 
   const clickReload = async () => {
-    await act(async () => { container.querySelector<HTMLButtonElement>('[data-testid="conflict-reload"]')!.click(); });
-    await settle();
+    await act(async () => { reloadButton()!.click(); });
   };
 
   /** The Reload's refetch, held until `release` (or failed by `fail`). */
@@ -146,12 +162,13 @@ describe("#7d6eqecd: Reload after a save conflict", () => {
     let release!: () => void;
     let fail!: () => void;
     calls.refetch = new Promise<void>((resolve, reject) => { release = resolve; fail = () => reject(new Error("offline")); });
-    return { release: async () => { release(); await settle(); }, fail: async () => { fail(); await settle(); } };
+    return { release: async () => { await act(async () => release()); }, fail: async () => { await act(async () => fail()); } };
   };
 
   it("#2dkakces: the editor refuses keys from the text being kept until the page is back, and only then goes", async () => {
     const refetch = holdRefetch();
     await clickReload();
+    await until("the refetch", () => after("freeze").includes("fetch"));
     // Frozen before the keep took the text, and still frozen while the page is being fetched: a key
     // typed after the keep and before the page is back is refused, never dropped.
     expect(calls.frozenAtKeep).toEqual([true]);
@@ -160,6 +177,7 @@ describe("#7d6eqecd: Reload after a save conflict", () => {
     // Not retired yet: if the page doesn't come back, its saver must still count.
     expect(calls.order).not.toContain("retire");
     await refetch.release();
+    await until("the reloaded editor", () => after("fetch").includes("mount:on disk"));
     const order = calls.order.slice(calls.order.indexOf("fetch"));
     expect(order).toContain("retire");
     expect(order.indexOf("retire")).toBeLessThan(order.indexOf("unmount"));
@@ -169,8 +187,9 @@ describe("#7d6eqecd: Reload after a save conflict", () => {
   it("#2dkakces: a refetch that fails gives the editor its input back, and its saver still counts", async () => {
     const refetch = holdRefetch();
     await clickReload();
+    await until("the refetch", () => after("freeze").includes("fetch"));
     await refetch.fail();
-    expect(calls.order).toContain("thaw");
+    await until("the thaw", () => calls.order.includes("thaw"));
     expect(calls.frozen).toBe(false);
     expect(calls.order).not.toContain("retire");
   });
@@ -178,19 +197,21 @@ describe("#7d6eqecd: Reload after a save conflict", () => {
   it("#2dkakces: opening another page while the Reload refetches gives the frozen editor its input back, retiring nothing", async () => {
     const refetch = holdRefetch();
     await clickReload();
+    await until("the refetch", () => after("freeze").includes("fetch"));
     await act(async () => {
       window.location.hash = "#/Other";
       window.dispatchEvent(new window.HashChangeEvent("hashchange"));
     });
-    expect(calls.order).toContain("thaw");
+    await until("the thaw", () => calls.order.includes("thaw"));
     await refetch.release();
-    expect(calls.order).toContain("mount:other page");
+    await until("the other page", () => calls.order.includes("mount:other page"));
     expect(calls.order).not.toContain("retire");
   });
 
   it("#2dkakces: a keep that fails gives the editor its input back and retires nothing", async () => {
     calls.keepFails = true;
     await clickReload();
+    await until("the thaw", () => calls.order.includes("thaw"));
     expect(calls.order.slice(calls.order.indexOf("freeze"))).toEqual(["freeze", "keep", "thaw"]);
     expect(calls.frozen).toBe(false);
     expect(calls.order).not.toContain("retire");
