@@ -1,4 +1,3 @@
-import Placeholder from "@tiptap/extension-placeholder";
 import { EditorContent, useEditor, type Editor as TipTapEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import type { SuggestionKeyDownProps, SuggestionProps } from "@tiptap/suggestion";
@@ -32,6 +31,7 @@ import { ImageBlock, FileAttachment } from "../editor/attachments/nodes.js";
 import { InlineImage } from "../editor/attachments/inline-image.js";
 import { setAttachmentPicker } from "../editor/attachments/store.js";
 import { BlockEditing, turnInto as turnIntoBlock, type TurnIntoKind } from "../editor/block-editing.js";
+import { CaretPlaceholder } from "../editor/placeholder.js";
 import { blockAt } from "../lib/blocks.js";
 import { NotionCodeBlock } from "../editor/code-block.js";
 import { pastedTablesToMarkdown } from "../editor/paste-table.js";
@@ -1020,7 +1020,8 @@ export function Editor({
           checkboxLabel: (node, checked) => taskCheckboxLabel(node.textContent, checked),
         },
       }),
-      Placeholder.configure({
+      // #eps9wgvi: tiptap Placeholder's decorations, without walking every block per update.
+      CaretPlaceholder.configure({
         showOnlyCurrent: true,
         placeholder: ({ node, editor: instance, pos }) => {
           if (node.type.name === "heading") return `Heading ${node.attrs.level}`;
