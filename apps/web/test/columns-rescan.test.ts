@@ -6,7 +6,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Editor } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
-import { EditorState, type Transaction } from "@tiptap/pm/state";
+import { EditorState, Plugin, type Transaction } from "@tiptap/pm/state";
 import type { DecorationSet } from "@tiptap/pm/view";
 import { BLOCK_MOVE_META } from "../src/lib/blocks.js";
 import { columnsCleanup, columnsLayout } from "../src/editor/columns/commands.js";
@@ -45,6 +45,72 @@ const layout = (state: EditorState) =>
   ((columnsLayout.getState(state) as DecorationSet).find() ?? [])
     .map((d) => `${d.from}-${d.to}:${(d as unknown as { type: { attrs: { style: string } } }).type.attrs.style}`)
     .sort();
+
+/**
+ * The oracle: the whole-document cleanup this replaced (main before #eps9wgvi), copied as it was.
+ * The cleanup must always give what it gives.
+ */
+const isEmptyColumn = (column: PMNode) =>
+  column.childCount === 1 && column.firstChild!.type.name === "paragraph" && column.firstChild!.content.size === 0;
+const cleanupEverywhere = new Plugin({
+  appendTransaction(transactions, oldState, newState) {
+    const changed = transactions.filter((tr) => tr.docChanged);
+    if (changed.length === 0) return null;
+    const moved = changed.some((tr) => tr.getMeta(BLOCK_MOVE_META));
+    const columns = newState.schema.nodes.columns;
+    if (!columns) return null;
+    const back = (pos: number) => {
+      let mapped = pos;
+      for (let i = changed.length - 1; i >= 0; i -= 1) mapped = changed[i]!.mapping.invert().map(mapped);
+      return mapped;
+    };
+    const emptied: number[] = [];
+    if (moved) {
+      newState.doc.descendants((node, pos) => {
+        if (node.type !== columns) return true;
+        node.forEach((column, offset) => {
+          if (!isEmptyColumn(column) || node.childCount < 2) return;
+          const before = oldState.doc.nodeAt(back(pos + 1 + offset));
+          if (!before || before.type !== column.type || !isEmptyColumn(before)) emptied.push(pos + 1 + offset);
+        });
+        return true;
+      });
+    }
+    const tr = newState.tr;
+    for (const pos of emptied.sort((a, b) => b - a)) {
+      const node = tr.doc.nodeAt(pos);
+      if (node) tr.delete(pos, pos + node.nodeSize);
+    }
+    const toOld = (pos: number) => back(tr.mapping.invert().map(pos));
+    const dissolve: number[] = [];
+    tr.doc.descendants((node, pos) => {
+      if (node.type !== columns) return true;
+      if (node.childCount === 1) {
+        const old = oldState.doc.nodeAt(toOld(pos));
+        if (old && old.type === columns && old.childCount > 1) dissolve.push(pos);
+      }
+      return true;
+    });
+    for (const pos of dissolve.sort((a, b) => b - a)) {
+      const row = tr.doc.nodeAt(pos);
+      if (row && row.type === columns && row.childCount === 1) tr.replaceWith(pos, pos + row.nodeSize, row.firstChild!.content);
+    }
+    return tr.docChanged ? tr : null;
+  },
+});
+const cleanupOracle = (state: EditorState, next: EditorState, trs: Transaction[]) =>
+  cleanupEverywhere.spec.appendTransaction!(trs, state, next) as Transaction | null;
+
+/** Move the only block of the row's column `column` up, to a block of its own just above the row. */
+function moveOutAbove(state: EditorState, row: number, column: number): Transaction {
+  const node = state.doc.child(row);
+  let columnPos = startOf(state.doc, row) + 1;
+  for (let i = 0; i < column; i += 1) columnPos += node.child(i).nodeSize;
+  const block = node.child(column).child(0);
+  const tr = state.tr.delete(columnPos + 1, columnPos + 1 + block.nodeSize);
+  // Above the row, so the delete didn't move it.
+  return tr.insert(startOf(state.doc, row), block).setMeta(BLOCK_MOVE_META, true);
+}
 
 describe("columns after an edit (#eps9wgvi)", () => {
   let editor: Editor;
@@ -86,6 +152,61 @@ describe("columns after an edit (#eps9wgvi)", () => {
       expect(out!.doc.child(row).textContent).toBe("Right 3");
       const plain = state.tr.delete(paragraphFrom, paragraphFrom + left.child(0).nodeSize);
       expect(cleanup(state, state.apply(plain), [plain])).toBeNull();
+    });
+
+    it("a block moved out of a two-column row to above it: the emptied column goes and the row, not the first block changed, dissolves", () => {
+      const state = bare();
+      const row = indexOf(state.doc, rowOf(5));
+      const tr = moveOutAbove(state, row, 0);
+      const next = state.apply(tr);
+      // The moved block is the first block the change touched; the row comes after it.
+      expect(next.doc.child(row).textContent).toBe("Left 5");
+      expect(next.doc.child(row + 1).type.name).toBe("columns");
+      const out = cleanup(state, next, [tr]);
+      expect(out).not.toBeNull();
+      expect(out!.doc.child(row).textContent).toBe("Left 5");
+      expect(out!.doc.child(row + 1).type.name).toBe("paragraph");
+      expect(out!.doc.child(row + 1).textContent).toBe("Right 5");
+      expect(out!.doc.eq(cleanupOracle(state, next, [tr])!.doc)).toBe(true);
+    });
+
+    it("always gives what the whole-document cleanup gives, over a series of edits", () => {
+      let state = bare();
+      const edits: Array<(s: EditorState) => Transaction> = [
+        (s) => moveOutAbove(s, indexOf(s.doc, rowOf(1)), 1),
+        (s) => {
+          // One transaction, two places: text in a paragraph, and a row's second column deleted below it.
+          const row = indexOf(s.doc, rowOf(4));
+          const rowPos = startOf(s.doc, row);
+          const tr = s.tr.delete(rowPos + 1 + s.doc.child(row).child(0).nodeSize, rowPos + s.doc.child(row).nodeSize - 1);
+          return tr.insertText("x", startOf(s.doc, indexOf(s.doc, (n) => n.textContent === "Para 2")) + 2);
+        },
+        (s) => {
+          // A move that empties a column of a row below the first changed block, with text typed above.
+          const row = indexOf(s.doc, rowOf(3));
+          return moveOutAbove(s, row, 1).insertText("y", 2);
+        },
+        (s) => s.tr.insertText("z", startOf(s.doc, indexOf(s.doc, (n) => n.textContent === "Para 5")) + 2).setMeta(BLOCK_MOVE_META, true),
+        (s) => {
+          const row = indexOf(s.doc, rowOf(0));
+          return wholeDocReplace(s, row, s.doc.child(row).copy(s.doc.child(row).content.cut(0, s.doc.child(row).child(0).nodeSize)));
+        },
+      ];
+      let cleaned = 0;
+      for (const edit of edits) {
+        const tr = edit(state);
+        const next = state.apply(tr);
+        const out = cleanup(state, next, [tr]);
+        const expected = cleanupOracle(state, next, [tr]);
+        expect(out === null).toBe(expected === null);
+        if (out && expected) {
+          expect(out.doc.eq(expected.doc)).toBe(true);
+          cleaned += 1;
+        }
+        state = out ? next.apply(out) : next;
+      }
+      // The series is only worth something if the cleanup acts more than once.
+      expect(cleaned).toBeGreaterThanOrEqual(3);
     });
 
     it("a one-column row from a file is left as written when an edit elsewhere happens", () => {

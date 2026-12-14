@@ -82,4 +82,17 @@ describe("code highlighting after an edit (#eps9wgvi)", () => {
       expect(spans(codeHighlightKey.getState(state))).toEqual(fresh(state.doc));
     }
   });
+
+  it("a grammar still to load stays requested when an edit elsewhere applies before the view updates", async () => {
+    const plugin = codeHighlightPlugin("codeBlock");
+    const go = schema.node("codeBlock", { language: "go" }, [schema.text("func main() {}")]);
+    let state = EditorState.create({ schema, doc: schema.node("doc", null, [go, block(1), block(3)]), plugins: [plugin] });
+    // Two transactions apply before any view sees them (e.g. appended ones); neither touches the Go block.
+    state = state.apply(state.tr.insertText("x", startOf(state.doc, 1) + 2));
+    state = state.apply(state.tr.insertText("y", startOf(state.doc, 2) + 2));
+    const refreshed: Transaction[] = [];
+    const view = { isDestroyed: false, state, dispatch: (tr: Transaction) => refreshed.push(tr) };
+    plugin.spec.view!(view as never);
+    await expect.poll(() => refreshed.some((tr) => tr.getMeta(codeHighlightKey) === "refresh")).toBe(true);
+  });
 });
