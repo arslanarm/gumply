@@ -4,6 +4,10 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 ## Unreleased
 
+## 1.1.0-rc.14: very long pages, safer saving and live-editing fixes (2026-12-14)
+
+The fourteenth test version of Gumply 1.1.
+
 **Improved**
 - **Very long pages open and can be edited.** A 1 MB page (about 25,000 paragraphs) used to run out of memory in the browser and took about 40 s to open in the desktop app. In the browser it now opens in about 8.5 s, using about 120 MB, and each key takes about 0.2 s to show (about 0.9 s with only the opening fixed). Typing on any page also does less work: the page is written out for saving when it saves, not on every key.
 - **Big graphs are arranged faster.** The layout of graphs with more than 1,500 pages now runs as compiled code (Rust, as WebAssembly) instead of JavaScript: on a 10,000-page vault the layout itself takes about 2.4 s instead of 3.9 s in Chrome and 5.3 s in Firefox, with the same picture, and the whole wait for the global graph to settle is about a quarter shorter. A big graph is now also arranged the same way in every browser and in the desktop app; before, Chrome and Firefox each laid it out a little differently. If the layout can't load, the graph says so (with the code `graph_layout_wasm_failed` or `graph_layout_worker_failed`) and shows the pages where they started, instead of arranging forever.
@@ -20,6 +24,15 @@ What changed in each Gumply release, newest first. Installers and full release n
 - **Live editing: no more conflict copy after typing together and leaving.** When two devices edited a page live and one left first, the other device's next sync could find the page changed on both sides and save a "Gumply sync conflict" copy, even though the live session had already merged both. A device that leaves now marks its sync of the page with the point of the live session it left at, but only if the file is still exactly what the session wrote. The device that stays recognises that point in its own session and merges without a copy. A file changed any other way (offline, by another app, restored from History) still syncs without the mark, so a real clash still gets a copy.
 - **Saving is safer if the computer crashes or loses power.** A page, board or database you save, a version you restore, a change from sync and the app's settings now reach the disk before they replace the old file, so a crash right after saving can no longer leave a note empty or half written. On Windows, a save that another program (an antivirus or OneDrive) holds up for a moment is tried again instead of failing.
 - **Sync: the desktop app's log now says why a sync stopped or kept a conflict copy, without naming your notes.** A failed download, a merge that clashed or had no common version, and a conflict copy kept only once were never written to the log on desktop. They are now, as codes and counts; a note or a copy is named only by its kind and a short code that changes with each start of the app.
+
+**Updating**
+- Test versions are offered only to test-version installs. Your notes and settings don't change.
+- Update every device that edits together, and the people you share vaults with, so the live-editing fixes work on both sides. Starting Gumply with `GUMPLY_LIVE_EDITING=0` turns live editing off.
+- For the browser app, the server needs the new web build (the person who runs it updates it).
+- Known limits: a page open when Gumply starts, or right after switching vaults, may only go live once you open it again; typing in a browser page of a vault someone else shared with you isn't live yet. Both are being fixed.
+
+**Quality**
+- Typecheck clean; all 5,418 unit tests pass in CI. The 102 desktop tests pass in CI, including two-device, live-editing, crash and quit tests; on a local run, 3 tests known to be flaky under load passed on a rerun. The end-to-end suite passes on Chromium and Firefox.
 
 ## 1.1.0-rc.13: faster Backspace in live editing, a faster graph and safer list edits (2026-12-12)
 
