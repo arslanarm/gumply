@@ -38,6 +38,12 @@ export interface AtomicWriteOptions {
    * plain write's (0o666, less the umask).
    */
   mode?: number;
+  /**
+   * #gnfwib93: leave the folder's fsync to this batch (`FolderSyncs.flush`, once per folder), instead
+   * of doing it now. The file's own fsync before the rename is unchanged. The caller counts the write
+   * done only once the flush has synced its folder.
+   */
+  folders?: FolderSyncs;
 }
 
 /**
@@ -145,7 +151,38 @@ export function setAtomicWriter(next: AtomicWriter | null): void {
 export async function writeAtomic(file: string, data: string | Uint8Array, options: AtomicWriteOptions = {}): Promise<void> {
   const steps = writer;
   await steps.write(file, data, options);
-  await steps.syncFolder(dirname(file));
+  if (options.folders) options.folders.add(file);
+  else await steps.syncFolder(dirname(file));
+}
+
+/**
+ * #gnfwib93: the folders a batch of `writeAtomic`s (each with `folders`) renamed into, synced once
+ * each by `flush`. A folder whose sync fails is logged with its code (§1.2) and its files are
+ * returned, so the caller reports those writes as failed, as a write's own folder sync would.
+ */
+export class FolderSyncs {
+  private readonly pending = new Map<string, string[]>();
+
+  add(file: string): void {
+    const dir = dirname(file);
+    const files = this.pending.get(dir);
+    if (files) files.push(file);
+    else this.pending.set(dir, [file]);
+  }
+
+  /** Syncs each folder once; returns the files in the folders that couldn't be synced. */
+  async flush(): Promise<string[]> {
+    const failed: string[] = [];
+    for (const [dir, files] of this.pending) {
+      try {
+        await writer.syncFolder(dir);
+      } catch (error) {
+        console.warn(`[gumply] fs_folder_sync:${String((error as NodeJS.ErrnoException | null)?.code)}:${files.length}`);
+        failed.push(...files);
+      }
+    }
+    return failed;
+  }
 }
 
 /** True for a name `tempPathBeside` makes. */
