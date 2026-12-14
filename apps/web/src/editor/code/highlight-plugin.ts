@@ -12,6 +12,7 @@
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
+import { changedBlocks, changedBlocksMapping } from "../changed-blocks.js";
 import { findLanguage, type CodeLanguage } from "./languages.js";
 
 type Lowlight = {
@@ -119,9 +120,10 @@ function spansFor(tree: HastNode[]): Span[] {
 // Per code-block node (immutable, so unchanged blocks reuse their spans).
 const spanCache = new WeakMap<PMNode, Span[]>();
 
-function decorationsFor(doc: PMNode, typeName: string, missing: Set<CodeLanguage>): DecorationSet {
+/** The highlight decorations of the code blocks in `from..to` (the whole doc by default). */
+function decorationsFor(doc: PMNode, typeName: string, missing: Set<CodeLanguage>, from = 0, to = doc.content.size): Decoration[] {
   const decorations: Decoration[] = [];
-  doc.descendants((node, pos) => {
+  doc.nodesBetween(from, to, (node, pos) => {
     if (node.type.name !== typeName) return true;
     const language = findLanguage(node.attrs.language as string | null);
     // No grammar (a diagram language, F2): nothing to highlight.
@@ -144,7 +146,7 @@ function decorationsFor(doc: PMNode, typeName: string, missing: Set<CodeLanguage
     }
     return false;
   });
-  return DecorationSet.create(doc, decorations);
+  return decorations;
 }
 
 /** Redraw once the grammars a document needs have loaded (once per load). */
@@ -175,17 +177,30 @@ export function codeHighlightPlugin(typeName: string): Plugin<DecorationSet> {
 
   const compute = (state: EditorState | { doc: PMNode }) => {
     const missing = new Set<CodeLanguage>();
-    const set = decorationsFor(state.doc, typeName, missing);
+    const set = DecorationSet.create(state.doc, decorationsFor(state.doc, typeName, missing));
     pending = missing;
     return set;
+  };
+
+  // #eps9wgvi: after an edit, only the top-level blocks it changed are highlighted again (found by
+  // comparing the documents: a remote edit is one step over the whole doc); the rest is mapped.
+  const update = (previous: DecorationSet, oldDoc: PMNode, newDoc: PMNode) => {
+    const change = changedBlocks(oldDoc, newDoc);
+    if (!change) return previous;
+    // Grammars still loading elsewhere stay requested.
+    const missing = new Set([...pending].filter((language) => !isReady(language)));
+    const fresh = decorationsFor(newDoc, typeName, missing, change.from, change.toNew);
+    pending = missing;
+    return previous.map(changedBlocksMapping(change), newDoc).add(newDoc, fresh);
   };
 
   return new Plugin<DecorationSet>({
     key: codeHighlightKey,
     state: {
       init: (_, state) => compute(state),
-      apply(tr, previous, _old, next) {
-        if (tr.docChanged || tr.getMeta(codeHighlightKey) === "refresh") return compute(next);
+      apply(tr, previous, old, next) {
+        if (tr.getMeta(codeHighlightKey) === "refresh") return compute(next);
+        if (tr.docChanged) return update(previous, old.doc, next.doc);
         return previous;
       },
     },
