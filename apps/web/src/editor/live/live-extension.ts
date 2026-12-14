@@ -623,6 +623,13 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           emitPageState();
           return;
         }
+        // #78f6j9t9: the room ended under the page (another device left last, or a rejoin was
+        // refused): main releases the page itself and waits for this report of the room doc first,
+        // so the round that follows has it, as on a close. Sent once: the page has no room after.
+        if (event.event === "ended" && opened) {
+          opened = false;
+          void bridge.close(options.path, leftReport());
+        }
         if (event.event === "closed" || event.event === "error" || event.event === "ended") {
           active = false;
           if (offline) offline = false;

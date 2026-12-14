@@ -7,6 +7,9 @@ What changed in each Gumply release, newest first. Installers and full release n
 **Improved**
 - **Linking a big vault to a new device is much faster.** The desktop app re-checked the whole vault, and every link in it, after each file it downloaded, so linking took longer and longer the more notes there were. Now it adds each new note on its own and works out the links once. In our tests, linking a 1,000-note vault took about 20 s instead of about 100 s, and a 10,000-note vault about 4 minutes instead of well over an hour (after 30 minutes it had downloaded fewer than half of the notes).
 
+**Fixed**
+- **Live editing: no conflict copy when the other device's leaving ends the live session while you type.** If the other device made the last edit and left, the live session ended for you too, and your next sync could still save a "Gumply sync conflict" copy of the page. The page now reports where its live session stood when it ended, as it does when you close it, so the sync recognises the other device's version and merges without a copy. A real clash still gets a copy.
+
 ## 1.1.0-rc.14: very long pages, safer saving and live-editing fixes (2026-12-14)
 
 The fourteenth test version of Gumply 1.1.

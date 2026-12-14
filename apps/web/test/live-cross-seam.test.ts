@@ -16,7 +16,7 @@ import { createLiveExtension } from "../src/editor/live/live-extension.js";
 import { createLiveBridge, type LiveBridgeEvent } from "@gumply/sync-engine/live/live-bridge";
 import type { DeviceSocket } from "../../desktop/src/sync/device-socket.js";
 import { createLiveOutbox } from "@gumply/sync-engine/live/live-outbox";
-import { decodeLiveMessage, encodeLiveMessage, LIVE_JOIN, LIVE_JOINED, LIVE_UPDATE } from "@gumply/sync-engine/live/live-wire";
+import { decodeLiveMessage, encodeLiveMessage, LIVE_ENDED, LIVE_JOIN, LIVE_JOINED, LIVE_UPDATE } from "@gumply/sync-engine/live/live-wire";
 import { readMarkdown } from "./support/editor.js";
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
@@ -74,6 +74,8 @@ class FakeSocket implements DeviceSocket {
     return true;
   }
   onBinary(l: (data: Uint8Array) => void): () => void { this.binary.add(l); return () => this.binary.delete(l); }
+  /** A server → client message (`ended`, …). */
+  deliver(data: Uint8Array): void { for (const listener of this.binary) listener(data); }
   onOpen(): () => void { return () => undefined; }
   onDown(): () => void { return () => undefined; }
   onStop(): () => void { return () => undefined; }
@@ -490,6 +492,57 @@ describe("#2cfkvgw7: leaving a live page reports its room doc for the round", ()
       expect(leftRoom!.room).toBe("s1");
       expect(leftRoom!.hash).toBe(report.hash);
       expect(Buffer.from(leftRoom!.sv).toString("base64")).toBe(report.sv);
+    } finally {
+      if (!editor.isDestroyed) editor.destroy();
+      delete (window as unknown as { gumplySync?: unknown }).gumplySync;
+    }
+  }, 15000);
+  // #78f6j9t9: the other device left last, so the room ends under this open page and main releases
+  // it: the editor reports its room doc at once, and the round after the release has it.
+  it("the room ending under the open page: the editor reports it at once, main has it before the release", async () => {
+    const { createHash } = await import("node:crypto");
+    const { pageTextKey } = await import("@gumply/sync-engine/live/live-stamp");
+    const socket = new FakeSocket(frameKey, vaultId, "f", { account: "a", device: "d" }, serverState);
+    socket.seedRole = true;
+    socket.sendUpdates = false;
+    let emitSink: ((state: unknown) => void) | null = null;
+    const order: string[] = [];
+    const reports: unknown[] = [];
+    const bridge = createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "Server" },
+      vaultId,
+      frameKey: async () => ({ epoch: 1, key: frameKey }),
+      outboxFor: (fileId) => createLiveOutbox({ dir: join(dir, `ended-${fileId}`), vaultId, fileId, keyForEpoch: async () => frameKey }),
+      emit: (event: LiveBridgeEvent) => emitSink?.(event),
+      flush: async () => undefined,
+      onLeftRoom: (_path, room) => order.push(room ? `left:${room.room}:${room.hash}` : "left:none"),
+      onPageClose: () => order.push("release"),
+    });
+    (window as unknown as { gumplySync: unknown }).gumplySync = {
+      onState: (callback: (state: unknown) => void) => { emitSink = callback; return () => { emitSink = null; }; },
+      command: async (name: string, args: Record<string, unknown>) => {
+        if (name === "sync.state") return { ok: true, result: { phase: "ready", vaultId, role: "edit", deviceName: "Laptop" } };
+        if (name === "sync.live.open") return { ok: true, result: await bridge.open({ path: String(args.path), fileId: "f", readOnly: false }) };
+        if (name === "sync.live.update") { bridge.update(String(args.path), String(args.bytes)); return { ok: true, result: null }; }
+        if (name === "sync.live.awareness") { bridge.awareness(String(args.path), String(args.bytes)); return { ok: true, result: null }; }
+        if (name === "sync.live.close") { reports.push(args.left); bridge.close(String(args.path), args.left); return { ok: true, result: null }; }
+        return { ok: false, error: "unknown" };
+      },
+    };
+    const editor = makeEditor("First line.", [createLiveExtension({ pageId: "ended", path: "ended.md", kind: "page" })]);
+    try {
+      await until(() => expect(socket.sent.filter((type) => type === LIVE_UPDATE).length).toBeGreaterThan(0));
+      editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+      editor.commands.insertContent(" typed");
+      const file = `---\ntags: []\n---\n\n${readMarkdown(editor)}\n`;
+      const hash = createHash("sha256").update(pageTextKey(file)).digest("hex");
+      socket.deliver(encodeLiveMessage(LIVE_ENDED, { vault: vaultId, fileId: "f", sessionId: "s1", seq: 2 }));
+      await until(() => expect(order).toEqual([`left:s1:${hash}`, "release"]));
+      // Once: closing the page later has no room left to report.
+      editor.destroy();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(reports).toHaveLength(1);
     } finally {
       if (!editor.isDestroyed) editor.destroy();
       delete (window as unknown as { gumplySync?: unknown }).gumplySync;
