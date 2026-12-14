@@ -12,11 +12,17 @@
  * cancelled-composition path then deletes the wrong range. Deferred composition ranges are
  * accumulated and mapped through later transactions, then cleared on the first transaction that
  * arrives after the composition ends — O(changed), never a whole-document sweep.
+ *
+ * #wxzrmm6h: the changed range is the top-level blocks that differ between the old and the new
+ * document (`changedBlocks`), never the step maps: y-prosemirror applies a remote edit as one
+ * step over the whole document, which made every remote update check every block's fingerprint.
+ * A block outside that range is the same node as before, so its carried source is as it was.
  */
 import { createDocument, Extension, type Editor } from "@tiptap/core";
 import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
-import { changedRanges, clearStaleBlockSourcesAtRanges, registerBlockSources, stampBlockSources } from "./block-source.js";
+import { clearStaleBlockSourcesAtRanges, registerBlockSources, stampBlockSources } from "./block-source.js";
+import { changedBlocks, changedBlocksMapping } from "../changed-blocks.js";
 import { clearStaleTableSourcesAtRanges, registerTableSources, stampTableSources } from "../table/table.js";
 import { lastParsedTableSources } from "./markdown-plugin.js";
 import { stampQuoteLines } from "./block-joins.js";
@@ -31,12 +37,6 @@ export const MarkdownSourceCarry = Extension.create({
     /** Ranges (in current-document coordinates) changed while a composition was in flight. */
     let pending: Array<[number, number]> = [];
 
-    const mapThrough = (transactions: readonly Transaction[], pos: number, assoc: number): number => {
-      let at = pos;
-      for (const tr of transactions) at = tr.mapping.map(at, assoc);
-      return at;
-    };
-
     return [
       new Plugin({
         key: carryKey,
@@ -48,20 +48,27 @@ export const MarkdownSourceCarry = Extension.create({
             },
           };
         },
-        appendTransaction(transactions: readonly Transaction[], _oldState: EditorState, newState: EditorState) {
+        appendTransaction(transactions: readonly Transaction[], oldState: EditorState, newState: EditorState) {
           if (!transactions.some((tr) => tr.docChanged)) return null;
-          // Move the deferred ranges into this batch's coordinates first.
-          pending = pending.map(
-            ([from, to]) => [mapThrough(transactions, from, -1), mapThrough(transactions, to, 1)] as [number, number],
-          );
+          const change = changedBlocks(oldState.doc, newState.doc);
+          // The changed top-level blocks, whole (an empty range is a block deleted: nothing left to check).
+          const changed: Array<[number, number]> = change && change.toNew > change.from ? [[change.from, change.toNew]] : [];
+          // Move the deferred ranges into this batch's coordinates first: through the block
+          // comparison, not the steps (a remote edit's step would stretch them over the whole doc).
+          if (pending.length > 0 && change) {
+            const mapping = changedBlocksMapping(change);
+            pending = pending
+              .map(([from, to]) => [mapping.map(from, -1), mapping.map(to, 1)] as [number, number])
+              .filter(([from, to]) => to > from);
+          }
           const composing = (view?.composing ?? false) || transactions.some((tr) => tr.getMeta("composition"));
           if (composing) {
             // Sticky: keep the ranges until a transaction arrives after the composition ends
             // (a batch that mixes composition and non-composition steps must not lose them).
-            pending.push(...changedRanges(transactions));
+            pending.push(...changed);
             return null;
           }
-          const ranges = [...pending, ...changedRanges(transactions)];
+          const ranges = [...pending, ...changed];
           pending = [];
           if (ranges.length === 0) return null;
           // S2: attribute clears are bookkeeping, not user edits; keep them out of undo.

@@ -18,7 +18,13 @@ export interface VisitProbe {
   reset(): void;
 }
 
-export function probeBlocks(blocks: readonly PMNode[]): VisitProbe {
+/**
+ * `attrs` (#wxzrmm6h) counts reads of `attrs` only. Use it for a plugin that changes a top-level
+ * block's attrs: ProseMirror then checks the whole document's content (`replace` → `close` →
+ * `validContent`), which reads every top-level block's `type` (ProseMirror's work, not the
+ * plugin's, and never `attrs`). A plugin checking a carried source must read the block's attrs.
+ */
+export function probeBlocks(blocks: readonly PMNode[], options: { attrs?: boolean } = {}): VisitProbe {
   let count = 0;
   const seen = new Set<PMNode>();
   const wrap = (node: PMNode) => {
@@ -26,9 +32,15 @@ export function probeBlocks(blocks: readonly PMNode[]): VisitProbe {
     seen.add(node);
     const type = node.type;
     const marks = node.marks;
+    const attrs = node.attrs;
     // `nodeSize` reads `isLeaf`, which reads `type`: pin it, so stepping over a block by its size
     // (position arithmetic, the identity comparison) is not a visit.
     Object.defineProperty(node, "isLeaf", { configurable: true, value: type.isLeaf });
+    if (options.attrs) {
+      Object.defineProperty(node, "attrs", { configurable: true, get: () => ((count += 1), attrs) });
+      node.content.forEach(wrap);
+      return;
+    }
     Object.defineProperty(node, "type", { configurable: true, get: () => ((count += 1), type) });
     Object.defineProperty(node, "marks", { configurable: true, get: () => ((count += 1), marks) });
     // Read the children through the saved fragment so wrapping doesn't count itself.
