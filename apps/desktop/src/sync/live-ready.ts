@@ -17,16 +17,23 @@ export interface LiveBridgeGate {
 export function createLiveBridgeGate(): LiveBridgeGate {
   let pending: Promise<LiveBridge | null> | null = null;
   let resolvePending: ((live: LiveBridge | null) => void) | null = null;
+  let generation = 0;
   return {
     begin() {
+      const mine = ++generation;
+      // A second setup (re-entry) takes over the pending promise: waiters already waiting get
+      // the newest setup's bridge, and the older setup finishing late is ignored.
+      if (!resolvePending) {
+        pending = new Promise<LiveBridge | null>((resolve) => { resolvePending = resolve; });
+      }
       let done = false;
-      let resolve!: (live: LiveBridge | null) => void;
-      pending = new Promise<LiveBridge | null>((doneWith) => { resolve = doneWith; });
-      resolvePending = resolve;
       return (live) => {
-        if (done) return;
+        if (done || mine !== generation) return;
         done = true;
-        if (resolvePending === resolve) resolvePending = null;
+        if (!resolvePending) return;
+        const resolve = resolvePending;
+        resolvePending = null;
+        pending = Promise.resolve(live);
         resolve(live);
       };
     },
@@ -34,9 +41,11 @@ export function createLiveBridgeGate(): LiveBridgeGate {
       return pending ?? Promise.resolve(null);
     },
     clear() {
-      resolvePending?.(null);
+      generation += 1;
+      const resolve = resolvePending;
       resolvePending = null;
       pending = null;
+      resolve?.(null);
     },
   };
 }

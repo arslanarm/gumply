@@ -545,6 +545,8 @@ const vaultSwitcher = new VaultSwitcher<RunningServer>({
   close: async (closing) => {
     // The page still showing belongs to this server; its rail commands say "switching".
     server = null;
+    // A page opening while the vault switches must not get the old vault's live bridge.
+    closeLiveBridge();
     if (syncHost && vaultPath) {
       clearSyncPreviews?.();
       syncTriggers?.stop();
@@ -907,14 +909,19 @@ let liveBridge: LiveBridge | null = null;
 /** #itkqkghg: the open vault's live bridge setup, for a page opened before it has finished. */
 const liveReadyGate = createLiveBridgeGate();
 let liveOutsideWatchOff: Array<() => void> = [];
-/** #a5zrq658: a round that finds the open vault's folder replaced closes the live bridge. */
-const liveFolderGuard = createLiveFolderGuard(() => {
-  logLine("live: folder_replaced");
+/** Close the open vault's live bridge and forget its pending setup (#itkqkghg). */
+function closeLiveBridge(): void {
   for (const off of liveOutsideWatchOff) off();
   liveOutsideWatchOff = [];
   void liveBridge?.closeAll();
   liveBridge = null;
   liveReadyGate.clear();
+  liveFolderGuard.closed();
+}
+/** #a5zrq658: a round that finds the open vault's folder replaced closes the live bridge. */
+const liveFolderGuard = createLiveFolderGuard(() => {
+  logLine("live: folder_replaced");
+  closeLiveBridge();
 });
 let publishLive: ((event: SyncEvent) => void) | null = null;
 /**
@@ -1214,10 +1221,7 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
 }
 
 async function closeSyncHost(): Promise<void> {
-  await liveBridge?.closeAll();
-  liveBridge = null;
-  liveReadyGate.clear();
-  liveFolderGuard.closed();
+  closeLiveBridge();
   syncTriggers?.stop();
   syncTriggers = null;
   const host = syncHost;

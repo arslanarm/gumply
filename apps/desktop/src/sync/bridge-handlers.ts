@@ -79,6 +79,12 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
     if (!live) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
     return live;
   };
+  const currentVaultId = async (): Promise<string | undefined> => {
+    const root = deps.currentRoot?.();
+    const host = deps.host?.();
+    if (!root || !host) return undefined;
+    return (await host.bindingFor(root).catch(() => undefined))?.vaultId;
+  };
 
   return {
     "sync.live.open": async (args) => {
@@ -90,6 +96,11 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       const ready = deps.liveReady?.().catch(() => null);
       const live = deps.live?.() ?? (ready ? await bounded(ready, LIVE_BRIDGE_WAIT_MS) : null);
       if (!live) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
+      // #itkqkghg: the vault may have switched while the bridge was being set up; never hand a
+      // page of the current vault another vault's bridge.
+      if (typeof live.vaultId === "string" && (await currentVaultId()) !== live.vaultId) {
+        throw Object.assign(new Error("not_ready"), { code: "not_ready" });
+      }
       const path = String((args as { path: string }).path);
       // Fail closed: an unknown, missing or erroring role is treated as read-only (never seeds).
       let readOnly = true;
