@@ -9,7 +9,7 @@ import { prosemirrorToYDoc, yDocToProsemirrorJSON } from "y-prosemirror";
 import { parseFrontmatter } from "@gumply/core";
 import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
 import { ShortcutHistory } from "../src/editor/shortcut-history.js";
-import { createLiveExtension, LIVE_WAIT_MS, liveUndo, type LiveBridge, type LiveEvent } from "../src/editor/live/live-extension.js";
+import { createLiveExtension, LIVE_OPEN_WAIT_MS, LIVE_WAIT_MS, liveUndo, type LiveBridge, type LiveEvent } from "../src/editor/live/live-extension.js";
 import { TextSelection } from "@tiptap/pm/state";
 import { deviceColor } from "../src/editor/live/live-presence-core.js";
 import { RESCUE_MAX_WAIT_MS } from "../src/editor/live/live-rescue.js";
@@ -1534,13 +1534,37 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
     }
   });
 
-  it("an open that never answers ends in a normal page 15 s after opening; its late answer is closed", async () => {
+  it("#m4xra6w8: an open waiting on start-up for more than 15 s still joins when the bridge answers", async () => {
     vi.useFakeTimers();
     let answer!: (value: { sessionId: string; role: "bind" }) => void;
     const page = waitingPage("Alpha", () => new Promise((resolve) => { answer = resolve; }));
     const room = roomOf("Alpha from the room");
     try {
-      await vi.advanceTimersByTimeAsync(LIVE_WAIT_MS - 1);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(page.unavailable).toEqual([]);
+      expect(page.waits).toEqual([true]);
+      answer({ sessionId: "s", role: "bind" });
+      await vi.advanceTimersByTimeAsync(0);
+      page.emit({ event: "reset", update: b64(Y.encodeStateAsUpdate(room)) });
+      page.emit({ event: "joined" });
+      expect(readMarkdown(page.editor)).toBe("Alpha from the room");
+      expect(page.unavailable).toEqual([]);
+      expect(page.waits).toEqual([true, false]);
+      expect(page.closed).toEqual([]);
+    } finally {
+      page.done();
+      room.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  it("an open that never answers ends in a normal page after the open wait; its late answer is closed", async () => {
+    vi.useFakeTimers();
+    let answer!: (value: { sessionId: string; role: "bind" }) => void;
+    const page = waitingPage("Alpha", () => new Promise((resolve) => { answer = resolve; }));
+    const room = roomOf("Alpha from the room");
+    try {
+      await vi.advanceTimersByTimeAsync(LIVE_OPEN_WAIT_MS - 1);
       expect(page.waits).toEqual([true]);
       typeAtEnd(page.editor, " typed");
       await vi.advanceTimersByTimeAsync(1);
@@ -1618,12 +1642,14 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
       }
     });
 
-    it("the open never answered: the 15 s give-up names that stage", async () => {
+    it("the open never answered: the open wait ends and names that stage", async () => {
       vi.useFakeTimers();
       const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
       const page = waitingPage("Alpha", () => new Promise(() => undefined));
       try {
         await vi.advanceTimersByTimeAsync(LIVE_WAIT_MS);
+        expect(page.unavailable).toEqual([]);
+        await vi.advanceTimersByTimeAsync(LIVE_OPEN_WAIT_MS - LIVE_WAIT_MS);
         expect(page.unavailable).toEqual([{ pageId: "p" }]);
         expect(giveUpCodes(warn)).toEqual(["[live] live_wait_gave_up:open=pending:joined=0"]);
       } finally {
@@ -2065,7 +2091,7 @@ describe("#4qkzg8zp: through the window bridge", () => {
     const { windowLiveBridge } = await import("../src/editor/live/live-extension.js");
     const editor = makeEditor("Alpha", [createLiveExtension({ pageId: "p", path: "p.md", kind: "page", bridge: windowLiveBridge() })]);
     try {
-      await vi.advanceTimersByTimeAsync(LIVE_WAIT_MS);
+      await vi.advanceTimersByTimeAsync(LIVE_OPEN_WAIT_MS);
       answer(ready);
       await vi.advanceTimersByTimeAsync(10);
       expect(names).not.toContain("sync.live.open");

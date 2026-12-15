@@ -195,6 +195,13 @@ export interface LiveExtensionOptions {
 let knownRole: unknown;
 /** How long a page waits for the room's state before it goes on as a normal page. */
 export const LIVE_WAIT_MS = 15_000;
+/**
+ * #m4xra6w8: how long a page waits for `bridge.open` before giving up when the bridge itself
+ * never answers. A live bridge built during start-up waits up to 30 s for it (the desktop and
+ * browser startup gates), so the room wait above must not run during that time; keep a small
+ * margin so the bridge's own timeout code is the one reported.
+ */
+export const LIVE_OPEN_WAIT_MS = 35_000;
 
 /**
  * #n44wbb6y: a live code (counts only, never text, §1.3) in the page's console and, on the desktop,
@@ -308,6 +315,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let joined = false;
       let disposed = false;
       let unsubscribe: (() => void) | null = null;
+      let openTimer: ReturnType<typeof setTimeout> | null = null;
       let bindTimer: ReturnType<typeof setTimeout> | null = null;
       let sessionEnded = false;
       let expectedSession: string | null = null;
@@ -683,6 +691,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       options.onWaiting?.(true);
       const stopWaiting = () => {
         waitBase = null;
+        if (openTimer) clearTimeout(openTimer);
+        openTimer = null;
         if (bindTimer) clearTimeout(bindTimer);
         bindTimer = null;
         if (!waiting) return;
@@ -711,10 +721,13 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       };
       // Any wait for the room ends here: a lost join, a slow round, no answer at all. #n44wbb6y: the
       // code says which stage it stopped at (the open still pending, or joined with no room state).
-      bindTimer = setTimeout(() => {
-        liveLog(`live_wait_gave_up:open=${opened ? "done" : opening ? "pending" : "none"}:joined=${joined ? 1 : 0}`);
+      // #m4xra6w8: `open` may legitimately wait for start-up (up to 30 s in the bridge), so its
+      // fallback is longer; the 15 s room wait starts only after open answers.
+      const waitCode = () => `live_wait_gave_up:open=${opened ? "done" : opening ? "pending" : "none"}:joined=${joined ? 1 : 0}`;
+      openTimer = setTimeout(() => {
+        liveLog(waitCode());
         giveUp();
-      }, LIVE_WAIT_MS);
+      }, LIVE_OPEN_WAIT_MS);
 
       void (async () => {
         try {
@@ -799,6 +812,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           opened = true;
           sessionId = result.sessionId;
           expectedSession = result.sessionId;
+          if (openTimer) clearTimeout(openTimer);
+          openTimer = null;
           if (result.role === "seed") {
             const base = prosemirrorToYDoc(editor.state.doc, "prosemirror");
             const full = Y.encodeStateAsUpdate(base);
@@ -812,6 +827,12 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             if (!readOnly && wasEditable) editor.setEditable(true);
           }
           // Bind role: the page waits for the room's state (`reset`/`update`), at most LIVE_WAIT_MS.
+          if (result.role !== "seed") {
+            bindTimer = setTimeout(() => {
+              liveLog(waitCode());
+              giveUp();
+            }, LIVE_WAIT_MS);
+          }
           buffering = false;
           for (const event of buffered.splice(0)) {
             // Drop events from another session on the same path (a stale close/ended/offline).
