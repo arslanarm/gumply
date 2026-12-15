@@ -7,13 +7,13 @@
  * sync/sharing; the editor typing path has its own e2e.
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { startTestSyncServer, type TestSyncServer } from '../../../packages/sync-test-server/src/index.js';
 import { removeScratch } from './support/teardown';
+import { scratchRoot } from '../../../test-support/scratch-dir';
 import { DESKTOP_CLIENT_ID, startTestIssuer, type TestIssuer } from './support/oidc-issuer';
 
 const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -38,7 +38,7 @@ let syncApiUrl = '';
 const apps: ElectronApplication[] = [];
 
 test.beforeEach(async () => {
-  scratch = mkdtempSync(join(tmpdir(), 'gumply-sync-two-accounts-e2e-'));
+  scratch = mkdtempSync(join(scratchRoot, 'gumply-sync-two-accounts-e2e-'));
   issuer = await startTestIssuer();
   const jwks = createRemoteJWKSet(new URL(issuer.jwksUri));
   server = await startTestSyncServer({
@@ -61,13 +61,13 @@ test.beforeEach(async () => {
   syncApiUrl = server.baseUrl;
 });
 
-test.afterEach(async () => {
+test.afterEach(async ({}, testInfo) => {
   while (apps.length > 0) await apps.pop()!.close().catch(() => undefined);
   await server?.close().catch(() => undefined);
   server = null;
   await issuer?.close().catch(() => undefined);
   issuer = null;
-  removeScratch(scratch);
+  removeScratch(scratch, testInfo);
 });
 
 function isolatedEnv(name: string): Record<string, string> {
@@ -513,4 +513,77 @@ test('a reader who becomes an editor is asked before their files are uploaded (#
   await b.window.getByTestId('sync-kept-here-review').click();
   await b.window.getByTestId('sync-held-back-upload').click();
   await expect.poll(() => titles(a.window), { timeout: 120_000 }).toContain('My diary');
+});
+
+test('a reader who watches a live page keeps following the owner, with no conflict copies (#5vjgzpbb)', async () => {
+  test.setTimeout(600_000);
+  const command = (window: Page, name: string, args: unknown = {}): Promise<unknown> =>
+    window.evaluate(async ([name, args]) => {
+      const bridge = (window as unknown as { gumplySync: { command(name: string, args: unknown): Promise<{ ok: boolean; result?: unknown; error?: string }> } }).gumplySync;
+      const answer = await bridge.command(name as string, args);
+      if (!answer.ok) throw new Error(answer.error);
+      return answer.result;
+    }, [name, args] as const);
+  const editor = (window: Page) => window.getByTestId('editor').locator('.ProseMirror');
+  const open = async (window: Page, id: string) => {
+    // Sync's dialogs (Account, Vault settings) are modal: the sidebar is inert under them.
+    for (let i = 0; i < 3 && await window.locator('.sync-dialog').first().isVisible().catch(() => false); i += 1) {
+      await window.keyboard.press('Escape');
+    }
+    await expect(window.locator('.sync-dialog')).toHaveCount(0);
+    await window.getByTestId(`page-item-${id}`).click();
+    await expect(editor(window)).toBeVisible({ timeout: 30_000 });
+  };
+
+  const a = await launch('a');
+  await signIn(a.app, ADA);
+  await openSync(a.window);
+  await setupFirstDevice(a.window);
+  await resetVault(a.window);
+  rmSync(join(a.vault, '.gumply'), { recursive: true, force: true });
+  await turnOn(a.window);
+  const pageId = await createPage(a.window, 'Shared live');
+  await edit(a.window, pageId, 'Written by Ada.\n\nSecond paragraph.\n');
+  const otherId = await createPage(a.window, 'Other');
+  const b = await launch('b');
+  await signIn(b.app, BOB);
+  await openSync(b.window);
+  await setupFirstDevice(b.window);
+
+  const vaultId = ((await command(a.window, 'sync.state')) as { vaultId: string }).vaultId;
+  const { code } = (await command(a.window, 'sync.share.lookup', { email: BOB_EMAIL })) as { code: { qr: string } };
+  await command(a.window, 'sync.share.invite', { vaultId, accountId: BOB, role: 'read', codeConfirmed: true, qr: code.qr });
+  const [invite] = (await command(b.window, 'sync.invites.list')) as Array<{ id: string; code: { qr: string } }>;
+  const { folder } = (await command(b.window, 'sync.shared.folder', { inviteId: invite!.id })) as { folder: string };
+  await command(b.window, 'sync.invites.accept', { inviteId: invite!.id, codeConfirmed: true, qr: invite!.code.qr }).catch(() => undefined);
+  const fileA = join(a.vault, 'Shared live.md');
+  const fileB = join(folder, 'Shared live.md');
+  await expect.poll(() => existsSync(fileB) && readFileSync(fileB, 'utf8').includes('Second paragraph.'), { timeout: 120_000 }).toBe(true);
+  await expect(b.window.getByTestId('settings-button')).toBeVisible({ timeout: 30_000 });
+  const copies = () => readdirSync(folder).filter((name) => name.includes('Gumply sync conflict'));
+  const synced = readFileSync(fileB);
+
+  // Both on the page; the reader sees the owner type, live.
+  await open(a.window, pageId);
+  await open(b.window, pageId);
+  await expect(editor(b.window)).toHaveAttribute('contenteditable', 'false', { timeout: 30_000 });
+  await editor(a.window).getByText('Second paragraph.').click();
+  await a.window.keyboard.press('End');
+  await a.window.keyboard.type(' Ada typing live', { delay: 25 });
+  await expect(editor(b.window)).toContainText('Ada typing live', { timeout: 60_000 });
+  // The reader's device writes nothing of its own: its file is still the synced one.
+  await b.window.waitForTimeout(3_000);
+  expect(readFileSync(fileB).equals(synced)).toBe(true);
+
+  // The reader leaves, then the owner: the reader's file becomes the owner's, with no copy.
+  await open(b.window, otherId);
+  await open(a.window, otherId);
+  await expect.poll(() => readFileSync(fileA, 'utf8').includes('Ada typing live') && readFileSync(fileB, 'utf8') === readFileSync(fileA, 'utf8'), { timeout: 180_000 }).toBe(true);
+  expect(copies()).toEqual([]);
+
+  // A later edit by the owner still arrives.
+  await edit(a.window, pageId, 'Written by Ada.\n\nThird version from Ada.\n');
+  await expect.poll(() => readFileSync(fileB, 'utf8').includes('Third version from Ada.') && readFileSync(fileB, 'utf8') === readFileSync(fileA, 'utf8'), { timeout: 120_000 }).toBe(true);
+  expect(copies()).toEqual([]);
+  expect(((await command(b.window, 'sync.state')) as { notSynced?: string[] }).notSynced ?? []).toEqual([]);
 });

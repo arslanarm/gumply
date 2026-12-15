@@ -1959,6 +1959,105 @@ describe("H2: read-only members", () => {
     expect(copied.applied).toBeGreaterThan(0);
   });
 
+  describe("#5vjgzpbb: a reader's page that differs only in its own `updated:` stamp", () => {
+    const plan = (updated: string, body = "Body.\n", title = "Plan") =>
+      `---\ntitle: ${title}\ntags: []\ncreated: 2026-12-01T00:00:00.000Z\nupdated: ${updated}\n---\n\n${body}`;
+    const SYNCED = plan("2026-12-13T04:08:26.207Z");
+    const THEIRS = plan("2026-12-13T04:09:00.000Z", "Their next version.\n");
+    const copies = async (root: string) => (await readdir(root)).filter((name) => name.includes("Gumply sync conflict"));
+
+    /** A and reader B in step on SYNCED; B's file then becomes `mine`, and A commits THEIRS. */
+    async function drifted(mine: string, options: { role?: "read" | "edit"; failHistory?: boolean } = {}) {
+      const logs: string[] = [];
+      const a = await device("A", { "Plan.md": SYNCED });
+      const b = await device("B", { "Plan.md": SYNCED }, undefined, { role: options.role ?? "read", log: (line: string) => logs.push(line) });
+      await a.sync.run();
+      await b.sync.run();
+      expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe(SYNCED);
+      await writeFile(join(b.root, "Plan.md"), mine);
+      await b.sync.run();
+      await writeFile(join(a.root, "Plan.md"), THEIRS);
+      await a.sync.run();
+      if (options.failHistory) {
+        const write = b.store.syncWrite.bind(b.store);
+        vi.spyOn(b.store, "syncWrite").mockImplementation(async (input) => {
+          if (input.history === "sync-before") throw Object.assign(new Error("history full"), { code: "ENOSPC" });
+          return write(input);
+        });
+      }
+      await b.sync.run();
+      return { a, b, logs };
+    }
+
+    it("takes the owner's version, keeps its own bytes in History, and follows later edits", { timeout: 60_000 }, async () => {
+      const mine = plan("2026-12-13T04:08:26.210Z");
+      const { a, b, logs } = await drifted(mine);
+      expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe(THEIRS);
+      expect(await copies(b.root)).toEqual([]);
+      const { entries } = await readHistory(historyDir(b.root, "Plan"));
+      const kept = createHash("sha256").update(mine).digest("hex");
+      expect(entries.some((entry) => entry.reason === "before-sync" && entry.sha256 === kept)).toBe(true);
+      expect(logs).toContain("reader_stale_stamp_healed:1");
+      expect(logs.join("\n")).not.toMatch(/Plan|Body/);
+
+      const later = plan("2026-12-13T04:10:00.000Z", "Later.\n");
+      await writeFile(join(a.root, "Plan.md"), later);
+      await a.sync.run();
+      await b.sync.run();
+      expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe(later);
+      expect(await copies(b.root)).toEqual([]);
+    });
+
+    for (const [what, mine] of [
+      ["a body byte", plan("2026-12-13T04:08:26.210Z", "Body!\n")],
+      ["another frontmatter key", plan("2026-12-13T04:08:26.210Z", "Body.\n", "Plans")],
+      ["a frontmatter that can't be read", SYNCED.replace("---\n\nBody.", "\nBody.").replace("updated: 2026-12-13T04:08:26.207Z", "updated: 2026-12-13T04:08:26.210Z")],
+      ["the line endings", plan("2026-12-13T04:08:26.210Z").replace(/\n/g, "\r\n")],
+    ] as const) {
+      it(`still makes a copy when ${what} differs too`, { timeout: 60_000 }, async () => {
+        const { b, logs } = await drifted(mine);
+        expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe(mine);
+        expect(await copies(b.root)).toHaveLength(1);
+        expect(logs.some((line) => line.startsWith("reader_stale_stamp_healed"))).toBe(false);
+      });
+    }
+
+    it("makes a copy, and leaves the file, when History can't keep its bytes", { timeout: 60_000 }, async () => {
+      const mine = plan("2026-12-13T04:08:26.210Z");
+      const { b, logs } = await drifted(mine, { failHistory: true });
+      expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe(mine);
+      expect(await copies(b.root)).toHaveLength(1);
+      expect(logs).toContain("reader_stale_stamp_heal_failed:ENOSPC:1");
+      expect(logs.some((line) => line.startsWith("reader_stale_stamp_healed"))).toBe(false);
+    });
+
+    it("a former reader who kept the page here (now a writer) still gets a copy, as before", { timeout: 60_000 }, async () => {
+      const mine = plan("2026-12-13T04:08:26.210Z");
+      const logs: string[] = [];
+      const a = await device("A", { "Plan.md": SYNCED });
+      const b = await device("B", { "Plan.md": SYNCED }, undefined, { role: "read" });
+      await a.sync.run();
+      await b.sync.run();
+      await writeFile(join(b.root, "Plan.md"), mine);
+      await b.sync.run();
+      const editor = b.restart({ role: "edit", log: (line: string) => logs.push(line) });
+      await editor.run();
+      await answerHeldBack(b.binding, { upload: false, files: ["Plan.md"] });
+      await writeFile(join(a.root, "Plan.md"), THEIRS);
+      await a.sync.run();
+      await editor.run();
+      expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe(mine);
+      expect(await copies(b.root)).toHaveLength(1);
+      expect(logs.some((line) => line.startsWith("reader_stale_stamp"))).toBe(false);
+    });
+
+    it("a writer's stamp-only change goes the writer's way, not this one", { timeout: 60_000 }, async () => {
+      const { b, logs } = await drifted(plan("2026-12-13T04:08:26.210Z"), { role: "edit" });
+      expect(logs.some((line) => line.startsWith("reader_stale_stamp"))).toBe(false);
+      expect(await readFile(join(b.root, "Plan.md"), "utf8")).toContain("Their next version.");
+    });
+  });
+
   it("H2-3/H2-6 read edits wait; switching to edit uploads them only after a yes (#v6nns3e8)", { timeout: 60_000 }, async () => {
     const files = { "Plan.md": "one\n" };
     const a = await device("A", files);

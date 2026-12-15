@@ -1,10 +1,10 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication, type Frame, type Page } from '@playwright/test';
 import { removeScratch } from './support/teardown';
+import { scratchRoot } from '../../../test-support/scratch-dir';
 import { startWebEmbedFixtures, type WebEmbedFixtures } from './support/web-embed-fixtures';
 
 /**
@@ -28,17 +28,17 @@ let fixtures: WebEmbedFixtures;
 let app: ElectronApplication | null = null;
 
 test.beforeEach(async () => {
-  scratch = mkdtempSync(join(tmpdir(), 'gumply-web-embed-'));
+  scratch = mkdtempSync(join(scratchRoot, 'gumply-web-embed-'));
   vault = join(scratch, 'vault');
   userData = join(scratch, 'user-data');
   fixtures = await startWebEmbedFixtures(0);
 });
 
-test.afterEach(async () => {
+test.afterEach(async ({}, testInfo) => {
   await app?.close().catch(() => undefined);
   app = null;
   await fixtures.close();
-  removeScratch(scratch);
+  removeScratch(scratch, testInfo);
 });
 
 function isolatedEnv(): Record<string, string> {

@@ -44,6 +44,7 @@ import { base64ToBytes, bytesToBase64Url, bytesToHex, utf8Decode, utf8Encode } f
 import { errorCode, logPlace } from "./log-place.js";
 import { mergeProperties } from "./merge-properties.js";
 import { includesState, pageTextKey, readStamp, stampFor, type LeftRoom, type StampIgnored } from "./live/live-stamp.js";
+import { onlyUpdatedStampDiffers } from "./stamp-drift.js";
 
 /** A split-round part group the receiver has seen but not yet applied (§8.1). */
 export interface WaitingState {
@@ -995,6 +996,11 @@ export class VaultSync {
      * live page, so that Upload merges with it. Meanwhile a copy of it is here.
      */
     const apart = new Set<string>();
+    /**
+     * #5vjgzpbb: a read member's page that H2 sends to a copy. If its file is the synced version
+     * but for its own `updated:` stamp (an old live save), the remote is taken instead (below).
+     */
+    const readerDrift = new Set<string>();
     /** Changed here, not sent, and renamed by someone else: it takes that name once it is sent (#be38en24). */
     const renamedThere = new Set<string>();
     for (const id of ids) {
@@ -1013,6 +1019,7 @@ export class VaultSync {
         // H2: a read member never overwrites; a remote change to a locally
         // edited path arrives as a conflict copy.
         decisions.set(id, [{ action: "conflict-copy", remote }]);
+        if (readOnly && remote.kind === "page" && local.file.kind === "page") readerDrift.add(id);
       } else {
         decisions.set(id, decided);
       }
@@ -1292,6 +1299,9 @@ export class VaultSync {
     const conflictCopies: string[] = [];
     const backups: string[] = [];
     const mergedById = new Map<string, Uint8Array>();
+    /** #5vjgzpbb: reader pages whose stale own stamp gave way to the remote this round. */
+    const healed = new Set<string>();
+    const healFailed = new Map<string, number>();
     /** #2cfkvgw7: the hash of a page file's text, as the editor's room text is hashed. */
     const textHash = (bytes: Uint8Array): string => sha(utf8Encode(pageTextKey(utf8Decode(bytes))));
     const stampsIgnored = new Map<StampIgnored, number>();
@@ -1533,9 +1543,34 @@ export class VaultSync {
             throw error;
           }
         }
-        let result: ApplyResult;
+        let result: ApplyResult | undefined;
+        // #5vjgzpbb: only the reader's own `updated:` stamp differs from the synced version. The remote
+        // is taken as a fast-forward: the store keeps the file's bytes in History (`before-sync`)
+        // before it writes, and if that fails the file is untouched and a copy is made as before.
+        if (action.action === "conflict-copy" && readerDrift.has(id) && remote && local && row?.base && !streamThis && !sameCopy) {
+          const localNow = await bytesNow();
+          const recovered = await recoverBytes(row);
+          const baseBytes = recovered && sha(recovered) === row.base ? recovered : null;
+          if (localNow && baseBytes && onlyUpdatedStampDiffers(baseBytes, localNow)) {
+            try {
+              result = await applyDecision(port, { action: "fast-forward", remote }, {
+                fileId: id,
+                local: { hash: local.file.hash, path: local.file.path, kind: local.file.kind },
+                base: { hash: row.base, path: row.path },
+                remote,
+                remoteBytes,
+                remoteDeviceName: formatDevice(accountById.get(id) ?? params.author.account, deviceById.get(id) ?? "remote"),
+                now: now(),
+              });
+              healed.add(id);
+            } catch (error) {
+              count(healFailed, errorCode(error));
+              result = undefined;
+            }
+          }
+        }
         try {
-          result = await applyDecision(port, action, {
+          result ??= await applyDecision(port, action, {
             fileId: id,
             local: local ? { hash: local.file.hash, path: local.file.path, kind: local.file.kind } : null,
             base: row && row.base !== null ? { hash: row.base, path: row.path } : null,
@@ -1602,8 +1637,8 @@ export class VaultSync {
         if (!remote && result.recordBase) index = removeRow(index, id);
       }
 
-      // Outgoing decisions.
-      if (heldBack.ids.has(id)) continue;
+      // Outgoing decisions. A healed reader page took the remote: it has nothing of its own to send.
+      if (heldBack.ids.has(id) || healed.has(id)) continue;
       for (const action of actions) {
         const localFile = local?.file;
         const merged = mergedById.get(id);
@@ -1746,6 +1781,8 @@ export class VaultSync {
     // That's accepted: the next round redoes those merges and fetches, and counts them then.
     for (const [reason, n] of baseFetchFailed) params.log?.(`base_fetch_failed:${reason}:${n}`);
     for (const [what, n] of merges) params.log?.(`merge:${what}:${n}`);
+    if (healed.size > 0) params.log?.(`reader_stale_stamp_healed:${healed.size}`);
+    for (const [reason, n] of healFailed) params.log?.(`reader_stale_stamp_heal_failed:${reason}:${n}`);
     for (const [reason, count] of stampsIgnored) params.log?.(`live_stamp_ignored:${reason}:${count}`);
     // The head is past these changes, so the index keeps what the server has for them.
     const deferred: DeferredChange[] = [];

@@ -381,6 +381,8 @@ export function Editor({
   onExitTopRef.current = onExitTop;
   const exitTopExtension = useMemo(() => createExitTopExtension(onExitTopRef), []);
   const versionRef = useRef(page.updated);
+  /** #5vjgzpbb: the page whose live session found this device a read member; it never saves that page. */
+  const readMemberRef = useRef<string | null>(null);
   // D20: a rename changes the id while this editor stays mounted; always save
   // to the current one.
   const pageIdRef = useRef(page.id);
@@ -995,6 +997,7 @@ export function Editor({
         enabled: !readOnly,
         currentPageId: () => pageIdRef.current,
         onWaiting: (waiting) => { if (waiting) autosave.hold(); else autosave.release(); },
+        onReadOnly: () => { readMemberRef.current = page.id; },
         onOutsideAccounted: (version, fileText) => {
           if (versionRef.current && version <= versionRef.current) return;
           versionRef.current = version;
@@ -1153,6 +1156,9 @@ export function Editor({
     },
     onUpdate: ({ editor: instance, transaction }) => {
       if (readOnly) return;
+      // #5vjgzpbb: a read member's live page follows the room on screen only; its file keeps the
+      // synced version, and sync brings the owner's commit.
+      if (readMemberRef.current === page.id) return;
       // #gb77kfhz: TipTap emits an update for a transaction a filter refused (a frozen editor):
       // the document is still the one it started from, nothing changed, nothing to save.
       if (instance.state.doc === transaction.before) return;

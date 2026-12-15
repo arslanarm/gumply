@@ -183,6 +183,12 @@ export interface LiveExtensionOptions {
    * is told under the id it has now (`pageId` is the one it opened with).
    */
   currentPageId?: () => string;
+  /**
+   * #5vjgzpbb: the page belongs to a read member. Its editor shows the room but never saves the
+   * file: a save would stamp the reader's `updated:`, and every later edit by the owner would then
+   * meet a "changed" file and become a conflict copy.
+   */
+  onReadOnly?: () => void;
 }
 
 /** The role sync last reported: a read member's page is locked from the start, not after asking. */
@@ -724,6 +730,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           if (current?.role === "read") {
             readOnly = true;
+            options.onReadOnly?.();
             // Nothing a read member types goes into the room, nor waits for it.
             stopWaiting();
             editor.setEditable(false);
