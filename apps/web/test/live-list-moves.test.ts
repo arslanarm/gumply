@@ -12,6 +12,7 @@ import { prosemirrorToYDoc, ySyncPlugin } from "y-prosemirror";
 import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
 import { liveMapOptions } from "../src/editor/live/live-map.js";
 import { createRescuer, MOVES_KEYS, MOVES_MAP, placeLost, watchOwnDeletes, type RescueReport, type Rescuer } from "../src/editor/live/live-rescue.js";
+import { pasteTwoOver } from "./support/y-paste.js";
 
 beforeAll(() => setupDom());
 
@@ -391,6 +392,32 @@ describe.each(["A lower", "B lower"] as const)("#7igefiqq: concurrent list struc
     expect(readMarkdown(a)).not.toContain("(kept from a live edit)");
   });
 
+  it("the place a lost item goes back to climbs two ancestors deleted while it waits (#dpvgzfnx)", () => {
+    const { a, b, docA, docB, rescueB, exchange } = pair("Before.\n\n1. item 1\n2. item 2\n   1. item 3\n      1. inner 1\n3. item 4\n\nAfter.\n");
+    const fromA = () => Y.encodeStateAsUpdate(docA, Y.encodeStateVector(docB));
+    // B puts item 4 into item 3's sublist; A takes inner 1 out, so the nested list goes and B's item
+    // 4 is lost while its noted live parent is item 3's item.
+    caret(b, "item 4");
+    expect(press(b, "Tab")).toBe(true);
+    caret(b, "item 4");
+    expect(press(b, "Tab")).toBe(true);
+    caret(a, "inner 1");
+    expect(press(a, "Tab", true)).toBe(true);
+    rescueB.apply(fromA());
+    // Before the updates go quiet, A moves item 3 and then inner 1 out: two ancestors of the note go.
+    caret(a, "item 3");
+    expect(press(a, "Tab", true)).toBe(true);
+    rescueB.apply(fromA());
+    caret(a, "inner 1");
+    expect(press(a, "Tab", true)).toBe(true);
+    rescueB.apply(fromA());
+    const reports = rescueB.flush();
+    expect(reports.map((r) => [r.rescue.text, r.placed])).toEqual([["item 4", "place"]]);
+    exchange();
+    expectWords(a, b, ["item 1\n", "item 2\n", "item 3\n", "inner 1\n", "item 4\n"]);
+    expect(readMarkdown(a)).not.toContain("(kept from a live edit)");
+  });
+
   it("the note at the end of the page is Russian on a Russian page", () => {
     const editor = makeEditor("Немного текста.\n");
     const detached = new Y.XmlElement("bulletList");
@@ -502,6 +529,21 @@ describe.each(["A lower", "B lower"] as const)("#7igefiqq: concurrent list struc
     expect(dups(a), readMarkdown(a)).toBeGreaterThanOrEqual(2);
   });
 
+  it("A pastes two 'dup' items over a nested 'dup' while B moves it out: A's copies are not taken for B's (#dpvgzfnx)", () => {
+    const { a, b, docA, exchange } = pair("Before.\n\n1. i1\n2. i2\n   1. dup\n3. i3\n\nAfter.\n");
+    // A's single paste replaces the nested "dup" line with two "dup" blocks.
+    expect(pasteTwoOver(docA, "dup")).toBe(true);
+    // B, at the same moment, moves the very same original "dup" out of the nested list (Shift+Tab),
+    // which takes the nested list A's copies went into with it.
+    caret(b, "dup");
+    expect(press(b, "Tab", true)).toBe(true);
+    exchange();
+    expect(readMarkdown(b)).toBe(readMarkdown(a));
+    // One source with two new copies gives neither an origin, so A's copies come back (two plus the
+    // one B moved): a duplicate, never a loss.
+    expect((readMarkdown(a).match(/\bdup\b/g) ?? []).length, readMarkdown(a)).toBe(3);
+  });
+
   it("both Tab items among three with the same text: none lost (a duplicate can show)", () => {
     const { a, b, exchange } = pair(dupList(["i1", "i2", "dup", "dup", "dup", "i6"]));
     caretNth(a, "dup", 1); expect(press(a, "Tab")).toBe(true);
@@ -600,6 +642,18 @@ describe("#u6nptk5q: the declared moves stay small", () => {
     });
   }
 
+  it("one source with two new copies (a paste over a 'dup' line) gives neither an origin (#dpvgzfnx)", () => {
+    const doc = new Y.Doc();
+    const fragment = doc.getXmlFragment("prosemirror");
+    fragment.insert(0, [block("dup")]);
+    watchOwnDeletes(doc);
+    doc.transact(() => {
+      fragment.delete(0, 1);
+      fragment.insert(0, [block("dup"), block("dup")]);
+    });
+    expect(doc.getMap(MOVES_MAP).size).toBe(0);
+  });
+
   it("1000 sessions of one device: at most MOVES_KEYS declarations, whether their copies are gone or alive", () => {
     for (const keepOld of [false, true]) {
       const main = new Y.Doc();
@@ -610,8 +664,54 @@ describe("#u6nptk5q: the declared moves stay small", () => {
       const map = main.getMap(MOVES_MAP);
       expect(map.size, `keepOld ${keepOld}`).toBeLessThanOrEqual(MOVES_KEYS);
       expect(map.size, `keepOld ${keepOld}`).toBeGreaterThan(0);
-      if (keepOld) expect(fragment.length).toBe(1001);
+      expect(map.has(String(main.clientID)), `keepOld ${keepOld}: the device's own key survives`).toBe(true);
+      if (keepOld) {
+        expect(map.size, "live declarations are kept").toBe(MOVES_KEYS);
+        expect(fragment.length).toBe(1001);
+      }
     }
+    // Own key survives even when it sorts first, and dead declarations are pruned before live ones:
+    // 16 live declarations, one of them made dead by a delete, then this device declares with key "1".
+    const mixed = new Y.Doc();
+    mixed.clientID = 42;
+    mixed.getXmlFragment("prosemirror").insert(0, [block("start")]);
+    watchOwnDeletes(mixed);
+    const fragment = mixed.getXmlFragment("prosemirror");
+    for (let n = 0; n < MOVES_KEYS; n += 1) session(mixed, n, true);
+    const map = mixed.getMap(MOVES_MAP);
+    expect(map.size).toBe(MOVES_KEYS);
+    mixed.transact(() => { fragment.delete(1, 1); }); // session 0's copy: its declaration is now dead
+    mixed.clientID = 1;
+    fragment.insert(fragment.length, [block("own")]);
+    mixed.transact(() => {
+      const at = fragment.length - 1;
+      fragment.delete(at, 1);
+      fragment.insert(at, [block("own")]);
+    });
+    expect(map.size).toBe(MOVES_KEYS);
+    expect(map.has("1"), "the device's own key survives pruning").toBe(true);
+    expect(map.has("100000"), "the dead declaration is pruned before the live ones").toBe(false);
+    for (let n = 1; n < MOVES_KEYS; n += 1) {
+      expect(map.has(String(100_000 + n)), `live declaration ${n} is kept`).toBe(true);
+    }
+    // With only live declarations, the device's own key still survives pruning even though it sorts
+    // first among them.
+    const allLive = new Y.Doc();
+    allLive.clientID = 42;
+    allLive.getXmlFragment("prosemirror").insert(0, [block("start")]);
+    watchOwnDeletes(allLive);
+    const another = allLive.getXmlFragment("prosemirror");
+    for (let n = 0; n < MOVES_KEYS; n += 1) session(allLive, n, true);
+    allLive.clientID = 1;
+    another.insert(another.length, [block("own")]);
+    allLive.transact(() => {
+      const at = another.length - 1;
+      another.delete(at, 1);
+      another.insert(at, [block("own")]);
+    });
+    const liveMap = allLive.getMap(MOVES_MAP);
+    expect(liveMap.size).toBe(MOVES_KEYS);
+    expect(liveMap.has("1"), "the device's own key survives among live declarations").toBe(true);
     // #dfnytm9t: 2 × 1000 sessions, ~1.5 s quiet; past the 5 s default under a parallel full run.
   }, 60_000);
 });

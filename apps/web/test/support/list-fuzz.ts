@@ -17,6 +17,7 @@ import { TextSelection } from "@tiptap/pm/state";
 import { prosemirrorToYDoc, ySyncPlugin } from "y-prosemirror";
 import { makeEditor, readMarkdown, setupDom } from "./editor.js";
 import { createRescuer } from "../../src/editor/live/live-rescue.js";
+import { pasteTwoOver } from "./y-paste.js";
 
 let order: "A lower" | "B lower" = "A lower";
 
@@ -262,14 +263,18 @@ export function defineListFuzz(
             const pick = list[Math.floor(r() * list.length)]!;
             caretAt(editor, pick.text, pick.nth);
             const op = r();
-            ops.push(`${who} ${op < 0.55 ? "Tab" : op < 0.8 ? "Shift+Tab" : "type"} ${pick.text}#${pick.nth}`);
+            const what = op < 0.55 ? "Tab" : op < 0.8 ? "Shift+Tab" : op < 0.9 ? "type" : "paste";
+            ops.push(`${who} ${what} ${pick.text}#${pick.nth}`);
             if (op < 0.55) press(editor, "Tab");
             else if (op < 0.8) press(editor, "Tab", true);
-            else {
+            else if (op < 0.9) {
               const word = ` z${who}${token++}q`;
               typed.push(word.trim());
               const { from, to } = editor.state.selection;
               editor.view.dispatch(editor.state.tr.insertText(word, from, to));
+            } else {
+              // #dpvgzfnx: one local edit replaces a line with two blocks of the same text.
+              pasteTwoOver(devices.doc(who), pick.text);
             }
           }
         };

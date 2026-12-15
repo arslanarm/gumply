@@ -287,8 +287,10 @@ export function watchOwnDeletes(doc: Y.Doc): void {
     const deleted = goneBlocks(gone);
     for (const { item, text } of deleted) capped(memory.texts, idKey(item.id), text);
     if (deleted.length === 0) return;
-    // The copies this edit made: a new block whose text one (and only one) deleted block had.
-    const moves: Array<[string, string]> = [];
+    // The copies this edit made: one new block whose text one (and only one) deleted block had, and
+    // one deleted block whose text one (and only one) new block has. A source with two new copies
+    // (a paste over a line) maps neither: a doubtful match gives a duplicate, never a loss.
+    const made: Array<{ item: Y.Item; text: string }> = [];
     const from = tr.beforeState.get(doc.clientID) ?? 0;
     const to = tr.afterState.get(doc.clientID) ?? 0;
     for (let clock = from; clock < to;) {
@@ -298,8 +300,13 @@ export function watchOwnDeletes(doc: Y.Doc): void {
       if (item.deleted || !(item.content instanceof Y.ContentType) || !(item.content.type instanceof Y.XmlElement)) continue;
       const text = blockText(item.content.type, new Set());
       if (!text) continue;
+      made.push({ item, text });
+    }
+    const moves: Array<[string, string]> = [];
+    for (const { item, text } of made) {
       const sources = deleted.filter((block) => block.text === text);
-      if (sources.length !== 1) continue;
+      const copies = made.filter((block) => block.text === text);
+      if (sources.length !== 1 || copies.length !== 1) continue;
       const source = idKey(sources[0]!.item.id);
       capped(memory.origins, idKey(item.id), [source, ...(memory.origins.get(source) ?? [])]);
       moves.push([idKey(item.id), source]);
