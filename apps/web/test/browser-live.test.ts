@@ -13,7 +13,7 @@ import { encodeLivePayload, encryptLiveFrame, frameKeyFor, generateVaultKeyBytes
 import { createLiveOutbox } from "@gumply/sync-engine/live/live-outbox";
 import { saveIndex } from "@gumply/sync-engine/local-index";
 import type { DeviceSocket } from "@gumply/sync-engine/live/device-socket";
-import { decodeLiveMessage, encodeLiveMessage, LIVE_END, LIVE_JOIN, LIVE_JOINED } from "@gumply/sync-engine/live/live-wire";
+import { decodeLiveMessage, encodeLiveMessage, LIVE_END, LIVE_JOIN, LIVE_JOINED, LIVE_UPDATE } from "@gumply/sync-engine/live/live-wire";
 import type { LiveVaultStore } from "@gumply/sync-engine/live/vault-live";
 import { BrowserLive, livePageLockName, type LiveLocks } from "../src/engine/sync/live.js";
 
@@ -188,8 +188,7 @@ describe("live editing in the browser Worker (#rhvuk939)", () => {
     expect(second.socket.sent).toEqual([]);
     // Closed and let go in the first tab: the second may have it live now.
     await first.live.command("sync.live.close", { path: PAGE });
-    await flush();
-    expect(locks.held.has(livePageLockName(VAULT, PAGE))).toBe(false);
+    await vi.waitFor(() => expect(locks.held.has(livePageLockName(VAULT, PAGE))).toBe(false), { timeout: 4_000 });
     await expect(second.live.command("sync.live.open", { path: PAGE })).resolves.toMatchObject({ sessionId: "s1" });
     await first.done();
     await second.done();
@@ -255,8 +254,7 @@ describe("live editing in the browser Worker (#rhvuk939)", () => {
     // session it replaced is gone too.
     reader = true;
     await expect(one.live.command("sync.live.open", { path: PAGE })).rejects.toMatchObject({ code: "no_session" });
-    await flush();
-    expect(locks.held.has(livePageLockName(VAULT, PAGE))).toBe(false);
+    await vi.waitFor(() => expect(locks.held.has(livePageLockName(VAULT, PAGE))).toBe(false), { timeout: 4_000 });
     expect([...one.live.heldPaths()]).toEqual([]);
     await one.done();
   });
@@ -274,9 +272,8 @@ describe("live editing in the browser Worker (#rhvuk939)", () => {
     await one.live.command("sync.live.open", { path: PAGE });
     // Closing as the last editor flushes the autosave first: an ask the page answers.
     await one.live.command("sync.live.close", { path: PAGE });
-    await flush();
+    await vi.waitFor(() => expect(posted.some((message) => (message as { type?: string }).type === "live-ask")).toBe(true), { timeout: 4_000 });
     const asks = posted.filter((message) => (message as { type?: string }).type === "live-ask");
-    expect(asks.length).toBeGreaterThan(0);
     expect(asks.every((ask) => ["flush", "map"].includes((ask as { kind?: string }).kind ?? ""))).toBe(true);
     await one.done();
   });
@@ -287,16 +284,20 @@ describe("live editing in the browser Worker (#rhvuk939)", () => {
     const one = tab({ locks, posted, answer: false });
     await one.live.command("sync.live.open", { path: PAGE });
     await one.live.command("sync.live.close", { path: PAGE });
-    await flush();
-    // The page hasn't said its autosave is done: the page is still this tab's.
+    // Wait for the close's autosave flush ask, not a fixed number of turns: under load the
+    // session's turn can come later. The page hasn't answered yet, so it is still this tab's.
+    let flushAsk: { type?: string; id?: number; kind?: string } | undefined;
+    await vi.waitFor(() => {
+      flushAsk = posted.find((message) => {
+        const ask = message as { type?: string; kind?: string };
+        return ask.type === "live-ask" && ask.kind === "flush";
+      }) as { type?: string; id?: number; kind?: string } | undefined;
+      expect(flushAsk).toBeDefined();
+    }, { timeout: 4_000 });
     expect(locks.held.has(livePageLockName(VAULT, PAGE))).toBe(true);
     expect([...one.live.heldPaths()]).toEqual([PAGE]);
-    for (const message of posted) {
-      const ask = message as { type?: string; id?: number; kind?: string };
-      if (ask.type === "live-ask" && ask.kind === "flush") one.live.answer(ask.id!, undefined);
-    }
-    await flush();
-    expect(locks.held.has(livePageLockName(VAULT, PAGE))).toBe(false);
+    one.live.answer(flushAsk!.id!, undefined);
+    await vi.waitFor(() => expect(locks.held.has(livePageLockName(VAULT, PAGE))).toBe(false), { timeout: 4_000 });
     expect([...one.live.heldPaths()]).toEqual([]);
     await one.done();
   });
@@ -319,12 +320,12 @@ describe("live editing in the browser Worker (#rhvuk939)", () => {
     const doc = new Y.Doc();
     doc.getText("t").insert(0, "typed");
     await first.live.command("sync.live.update", { path: PAGE, bytes: Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64") });
-    await flush();
+    // The update is sent (and this tab the last editor) before the close below.
+    await vi.waitFor(() => expect(first.socket.sent).toContain(LIVE_UPDATE), { timeout: 4_000 });
     blocked = true;
     await first.live.command("sync.live.close", { path: PAGE });
-    await flush();
     // Let go of the rounds, so the end commit takes the page, but still in the room.
-    expect([...first.live.heldPaths()]).toEqual([]);
+    await vi.waitFor(() => expect([...first.live.heldPaths()]).toEqual([]), { timeout: 4_000 });
     expect([...(await first.live.excludedPaths())]).toEqual([]);
     await expect(second.live.command("sync.live.open", { path: PAGE })).rejects.toMatchObject({ code: "live_elsewhere" });
     expect(second.socket.sent).toEqual([]);

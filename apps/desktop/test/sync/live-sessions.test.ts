@@ -1416,7 +1416,7 @@ describe("LiveSessions relay (L-W1)", () => {
     await a.session.start();
     await roomHas("page-drop", "Drop");
     const sessions = async () => (await outbox("A", "page-drop").load()).entries.map((entry) => entry.sessionId);
-    expect(await sessions()).not.toContain("an-old-room");
+    await expect.poll(sessions, { timeout: 3_000 }).not.toContain("an-old-room");
     const keptText = new YTextPage();
     Y.applyUpdate(keptText.doc, kept[0]!, REMOTE);
     expect(keptText.value()).toBe("old room text");

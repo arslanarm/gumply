@@ -4,6 +4,10 @@ What changed in each Gumply release, newest first. Installers and full release n
 
 ## Unreleased
 
+## 1.1.0-rc.15: shared vaults, live editing that starts reliably, and quicker typing on long pages (2026-12-15)
+
+The fifteenth test version of Gumply 1.1.
+
 **Improved**
 - **Typing on very long pages is quicker.** On each key, parts of the editor went through the whole page again: hidden spoilers, code colouring, numbered lists, columns, tag chips and the hint on an empty line. Now they look only at what the key changed, and the same goes for edits that arrive from another device in a live page. On a 1 MB page (about 25,000 paragraphs) a key now takes about 0.17 s to show instead of about 0.2 s, and the editor's own work per key went from about 27 ms to about 7 ms. On a page with drawings tied to its paragraphs, only those paragraphs are measured after each key, not every one.
 - **Linking a big vault to a new device is much faster.** The desktop app re-checked the whole vault, and every link in it, after each file it downloaded, so linking took longer and longer the more notes there were. Now it adds each new note on its own and works out the links once. In our tests, linking a 1,000-note vault took about 20 s instead of about 100 s, and a 10,000-note vault about 4 minutes instead of well over an hour (after 30 minutes it had downloaded fewer than half of the notes).
@@ -27,6 +31,15 @@ What changed in each Gumply release, newest first. Installers and full release n
 - **The app no longer says "No pages yet" while your pages are still loading.** On a first start, while the demo was being written, or on a slow start, the main area offered to create a first page although the pages were only still loading. It now says "Loading pages…" until the list arrives, and shows the error if the list can't be loaded.
 - **Shared vaults: someone who can only read now keeps getting the owner's changes after watching a page live.** While they watched, their device saved the page with its own time stamp. Sync then took it for an edit of theirs, so the page stopped following the owner, and each later change from the owner arrived as a new "Gumply sync conflict" copy. A reader's device no longer saves a page it can only read. A device that already has such a page gets back in step at its next sync: the page takes the owner's version, and the old file is kept in the page's History. If anything else in the file differs, it still gets a copy.
 - **Desktop: quitting right after a live page got an update no longer asks about unsaved changes.** If the other device's edit reached the open page while the app was saving everything before quitting, the page could be counted as still saving, and the app asked whether to quit anyway although nothing was lost. The page is now saved again before the app decides.
+
+**Updating**
+- Test versions are offered only to test-version installs. Your notes and settings don't change.
+- Update every device that edits together, and the people you share vaults with, so the live-editing fixes work on both sides.
+- For the browser app, the server needs the new web build. The shared-vault fix for someone who can only read also needs the new sync server; the person who runs the server updates both.
+- Known limit: a page whose live editing failed to start (for example while offline) goes live only once you open it again. This is being fixed.
+
+**Quality**
+- Typecheck clean. All unit tests, the desktop tests (including two-device, live-editing, crash and quit tests) and the end-to-end suite on Chromium and Firefox pass in CI.
 
 ## 1.1.0-rc.14: very long pages, safer saving and live-editing fixes (2026-12-14)
 
