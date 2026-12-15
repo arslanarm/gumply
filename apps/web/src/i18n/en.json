@@ -2446,6 +2446,7 @@
     "withOne": "Live with {{name}}",
     "anotherDevice": "another device",
     "withMore": "Live with {{name}} and {{count}} more",
+    "connecting": "Connecting live…",
     "offline": "Live editing paused; your edits are kept and will sync",
     "readOnly": "You can only read this page",
     "outside": "This page was changed outside Gumply during live editing.",

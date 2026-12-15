@@ -535,6 +535,20 @@ describe("Autosave held while a live page waits for its room (#4qkzg8zp)", () =>
     expect(save).toHaveBeenLastCalledWith("three");
   });
 
+  it("#m4xra6w8: a hold is released after 15 s at the latest, so typing waits no longer", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn(async (_value: string) => undefined);
+    const autosave = new Autosave({ save, delay: 100 });
+    autosave.hold();
+    autosave.schedule("typed before a slow room");
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(save).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(save).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(save).toHaveBeenCalledWith("typed before a slow room");
+  });
+
   it("release with nothing held, or twice, writes nothing", async () => {
     vi.useFakeTimers();
     const save = vi.fn(async (_value: string) => undefined);

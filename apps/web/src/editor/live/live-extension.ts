@@ -327,6 +327,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let readOnly = false;
       /** Told the editor it is read-only from the last known role, until this page's answer comes. */
       let markedReadOnly = false;
+      let waiting = true;
       let active = false;
       let outside: { copyPath: string } | null = null;
       let pendingMapped: Uint8Array | null = null;
@@ -422,7 +423,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       };
       const pageIdNow = () => options.currentPageId?.() ?? options.pageId;
       const emitPageState = () => {
-        const snapshot = { active, offline, readOnly, outside };
+        const snapshot = { active, offline, readOnly, connecting: waiting && !offline, outside };
         rememberLivePageState(pageIdNow(), snapshot);
         window.dispatchEvent(new CustomEvent("gumply:live-page-state", {
           detail: { pageId: pageIdNow(), ...snapshot },
@@ -685,7 +686,6 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let waitBase: string | null = editorText();
       /** The page's document then: what the person changed is told from it (#3x9jnvwb). */
       const waitDoc = editor.state.doc;
-      let waiting = true;
       /** `open` was sent and hasn't answered: closing the page must end it. */
       let opening = false;
       options.onWaiting?.(true);
@@ -698,6 +698,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         if (!waiting) return;
         waiting = false;
         options.onWaiting?.(false);
+        emitPageState();
       };
       /** The room's state is in the page. */
       roomCame = stopWaiting;
@@ -772,6 +773,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
               readOnly = true;
             }
           }
+          // #m4xra6w8: a bound page waiting for its live open says it is connecting.
+          if (waiting) emitPageState();
           // Subscribe before `open`: main emits `reset`/`update`/`joined`/`diverged` while
           // `open` is still resolving. Buffer by path, then flush in order once the session id
           // is known.

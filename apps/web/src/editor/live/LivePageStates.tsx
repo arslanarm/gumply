@@ -17,6 +17,7 @@ export function LivePageStates({ pageId }: { pageId: string }) {
         active: detail.active === true,
         offline: detail.offline === true,
         readOnly: detail.readOnly === true,
+        connecting: detail.connecting === true,
         outside,
       });
     };
@@ -29,6 +30,7 @@ export function LivePageStates({ pageId }: { pageId: string }) {
   const outside = typeof copyPath === "string" && copyPath.length > 0;
   return (
     <>
+      {state.connecting && !state.offline ? <p className="page-live-note" role="status" data-testid="live-connecting">{t("live.connecting")}</p> : null}
       {state.offline ? <p className="page-live-note" role="status" data-testid="live-offline">{t("live.offline")}</p> : null}
       {state.readOnly ? <p className="page-live-note" role="status" data-testid="live-read-only">{t("live.readOnly")}</p> : null}
       {outside ? (

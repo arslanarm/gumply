@@ -9,6 +9,7 @@ import { prosemirrorToYDoc, yDocToProsemirrorJSON } from "y-prosemirror";
 import { parseFrontmatter } from "@gumply/core";
 import { makeEditor, readMarkdown, setupDom } from "./support/editor.js";
 import { ShortcutHistory } from "../src/editor/shortcut-history.js";
+import { Autosave } from "../src/editor/autosave.js";
 import { createLiveExtension, LIVE_OPEN_WAIT_MS, LIVE_WAIT_MS, liveUndo, type LiveBridge, type LiveEvent } from "../src/editor/live/live-extension.js";
 import { TextSelection } from "@tiptap/pm/state";
 import { deviceColor } from "../src/editor/live/live-presence-core.js";
@@ -757,6 +758,38 @@ describe("L-U2 live page states", () => {
       expect((states.at(-1) as { outside?: unknown }).outside).toEqual({ copyPath: "notes/copy.md" });
       listener!({ event: "ended", seq: 1 });
       expect((states.at(-1) as { outside?: unknown }).outside).toBeNull();
+    } finally {
+      window.removeEventListener("gumply:live-page-state", onState);
+      editor.destroy();
+    }
+  });
+
+  it("#m4xra6w8: a bound page says it is connecting while its open is pending, and stops once live", async () => {
+    let answer!: (value: { sessionId: string; role: "seed" }) => void;
+    const bridge: LiveBridge = {
+      open: () => new Promise((resolve) => { answer = resolve; }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: () => () => undefined,
+    };
+    const states: Array<{ active?: boolean; connecting?: boolean }> = [];
+    const onState = (event: Event) => {
+      const detail = (event as CustomEvent<{ pageId?: string }>).detail;
+      if (detail?.pageId === "page") states.push(detail as never);
+    };
+    window.addEventListener("gumply:live-page-state", onState);
+    const editor = makeEditor("one", [
+      createLiveExtension({ pageId: "page", path: "page.md", kind: "page", bridge }),
+    ]);
+    try {
+      await settle();
+      expect(states.at(-1)?.connecting).toBe(true);
+      expect(states.at(-1)?.active).toBe(false);
+      answer({ sessionId: "s", role: "seed" });
+      await settle();
+      expect(states.at(-1)?.connecting).toBe(false);
+      expect(states.at(-1)?.active).toBe(true);
     } finally {
       window.removeEventListener("gumply:live-page-state", onState);
       editor.destroy();
@@ -1551,6 +1584,81 @@ describe("#4qkzg8zp: a page waiting for its room can be typed in, and never stay
       expect(page.unavailable).toEqual([]);
       expect(page.waits).toEqual([true, false]);
       expect(page.closed).toEqual([]);
+    } finally {
+      page.done();
+      room.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  it("#m4xra6w8: typing during a 20 s open is saved at about 15 s, and the late bind keeps both texts once", async () => {
+    vi.useFakeTimers();
+    let answer!: (value: { sessionId: string; role: "bind" }) => void;
+    let listener: ((event: LiveEvent) => void) | null = null;
+    const saves: string[] = [];
+    const autosave = new Autosave({ save: async (value) => { saves.push(value); }, delay: 100 });
+    autosave.reset("Alpha\n\nBeta");
+    const bridge: LiveBridge = {
+      open: () => new Promise((resolve) => { answer = resolve; }),
+      update: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+      subscribe: (_id, _path, next) => { listener = next; return () => { listener = null; }; },
+    };
+    const editor = makeEditor("Alpha\n\nBeta", [
+      createLiveExtension({
+        pageId: "p",
+        path: "p.md",
+        kind: "page",
+        bridge,
+        onWaiting: (waiting) => { if (waiting) autosave.hold(); else autosave.release(); },
+      }),
+    ]);
+    editor.on("update", () => autosave.scheduleRead(() => readMarkdown(editor)));
+    const room = roomOf("Alpha from the room\n\nBeta");
+    try {
+      await vi.advanceTimersByTimeAsync(10);
+      typeAtEnd(editor, " typed");
+      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(saves).toEqual(["Alpha\n\nBeta typed"]);
+      expect(editor.isEditable).toBe(true);
+      expect(editor.getText()).not.toContain("unavailable");
+      await vi.advanceTimersByTimeAsync(5_000);
+      answer({ sessionId: "s", role: "bind" });
+      await vi.advanceTimersByTimeAsync(0);
+      listener!({ event: "reset", update: b64(Y.encodeStateAsUpdate(room)) });
+      listener!({ event: "joined" });
+      expect(readMarkdown(editor)).toBe("Alpha from the room\n\nBeta typed");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(saves.at(-1)).toBe("Alpha from the room\n\nBeta typed");
+      expect(saves.at(-1)!.match(/typed/g)).toHaveLength(1);
+    } finally {
+      editor.destroy();
+      room.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  it("#m4xra6w8: a room state that arrives before open resolves joins with no spurious give-up", async () => {
+    vi.useFakeTimers();
+    let answer!: (value: { sessionId: string; role: "bind" }) => void;
+    const page = waitingPage("Alpha", () => new Promise((resolve) => { answer = resolve; }));
+    const room = roomOf("Alpha from the room");
+    try {
+      await vi.advanceTimersByTimeAsync(100);
+      page.emit({ event: "reset", update: b64(Y.encodeStateAsUpdate(room)) });
+      page.emit({ event: "joined" });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(page.unavailable).toEqual([]);
+      expect(page.waits).toEqual([true]);
+      answer({ sessionId: "s", role: "bind" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readMarkdown(page.editor)).toBe("Alpha from the room");
+      expect(page.unavailable).toEqual([]);
+      expect(page.waits).toEqual([true, false]);
+      await vi.advanceTimersByTimeAsync(LIVE_WAIT_MS * 2);
+      expect(page.unavailable).toEqual([]);
     } finally {
       page.done();
       room.destroy();
