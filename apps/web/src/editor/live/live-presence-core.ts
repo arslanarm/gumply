@@ -53,11 +53,11 @@ export function learnAwarenessPeers(
   }
 }
 
-export interface LivePageState { active: boolean; offline: boolean; readOnly: boolean; outside?: { copyPath: string } | null }
+export interface LivePageState { active: boolean; offline: boolean; readOnly: boolean; connecting?: boolean; outside?: { copyPath: string } | null }
 const PAGE_STATE = new Map<string, LivePageState>();
 export function rememberLivePageState(pageId: string, state: LivePageState): void { PAGE_STATE.set(pageId, state); }
 export function rememberedLivePageState(pageId: string): LivePageState {
-  return PAGE_STATE.get(pageId) ?? { active: false, offline: false, readOnly: false };
+  return PAGE_STATE.get(pageId) ?? { active: false, offline: false, readOnly: false, connecting: false };
 }
 
 /**

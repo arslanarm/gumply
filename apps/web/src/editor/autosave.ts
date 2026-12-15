@@ -18,6 +18,9 @@
 
 export type SaveState = "idle" | "saving" | "saved" | "error" | "conflict";
 
+/** #m4xra6w8: a hold may not keep typed text out of the file longer than the old 15 s wait. */
+export const HOLD_MAX_MS = 15_000;
+
 export interface AutosaveOptions {
   /**
    * Persist one snapshot. May reject; Autosave converts that to `error`. May resolve to the text
@@ -54,6 +57,7 @@ export class Autosave {
 
   private timer: ReturnType<typeof setTimeout> | null = null;
   private indicatorTimer: ReturnType<typeof setTimeout> | null = null;
+  private releaseTimer: ReturnType<typeof setTimeout> | null = null;
   private pending: string | null = null;
   private lastSaved = "";
   private status: SaveState = "idle";
@@ -97,6 +101,8 @@ export class Autosave {
   reset(value: string): void {
     this.clearTimer();
     this.clearIndicatorTimer();
+    this.clearReleaseTimer();
+    this.held = false;
     this.pending = null;
     this.writing = false;
     this.inFlight = null;
@@ -177,13 +183,22 @@ export class Autosave {
    * #4qkzg8zp: a live page waits for its room, which compares the file as it was opened. Typing goes
    * on and is kept here; `release` writes it after the usual quiet. Nothing is lost while held:
    * leaving, Cmd+S and quitting still write at once.
+   * #m4xra6w8: a slow start-up may wait longer than 15 s, but typed text must not stay unsaved that
+   * long: the hold releases itself at `maxMs` (15 s by default), then the page saves normally while
+   * still waiting; the late join merges that saved text with the room.
    */
-  hold(): void {
+  hold(maxMs = HOLD_MAX_MS): void {
     this.held = true;
     this.clearTimer();
+    this.clearReleaseTimer();
+    this.releaseTimer = setTimeout(() => {
+      this.releaseTimer = null;
+      if (this.held) this.release();
+    }, Math.max(0, maxMs));
   }
 
   release(): void {
+    this.clearReleaseTimer();
     this.held = false;
     if (this.reader !== null) {
       this.clearTimer();
@@ -248,6 +263,8 @@ export class Autosave {
     this.reader = null;
     this.clearTimer();
     this.clearIndicatorTimer();
+    this.clearReleaseTimer();
+    this.held = false;
     this.pending = null;
     this.exiting = null;
     this.setStatus("idle");
@@ -319,6 +336,8 @@ export class Autosave {
   dispose(): void {
     this.clearTimer();
     this.clearIndicatorTimer();
+    this.clearReleaseTimer();
+    this.held = false;
     void this.flush();
   }
 
@@ -388,6 +407,13 @@ export class Autosave {
     if (this.timer !== null) {
       clearTimeout(this.timer);
       this.timer = null;
+    }
+  }
+
+  private clearReleaseTimer(): void {
+    if (this.releaseTimer !== null) {
+      clearTimeout(this.releaseTimer);
+      this.releaseTimer = null;
     }
   }
 

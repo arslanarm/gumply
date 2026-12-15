@@ -16,6 +16,7 @@ const state = (pageId: string, detail: Record<string, unknown>) => {
     active: detail.active === true,
     offline: detail.offline === true,
     readOnly: detail.readOnly === true,
+    connecting: detail.connecting === true,
     outside: detail.outside && typeof detail.outside === "object" ? detail.outside as { copyPath: string } : null,
   });
   window.dispatchEvent(new CustomEvent("gumply:live-page-state", { detail: { pageId, ...detail } }));
@@ -48,6 +49,14 @@ describe("L-U2 LivePageStates", () => {
     expect(container.querySelector('[data-testid="live-offline"]')).toBeNull();
   });
 
+  it("#m4xra6w8: shows Connecting live… while waiting, and hides it once live or unavailable", async () => {
+    await act(async () => root.render(createElement(LivePageStates, { pageId: "p" })));
+    await act(async () => state("p", { connecting: true }));
+    expect(container.querySelector('[data-testid="live-connecting"]')?.textContent).toContain("Connecting live");
+    await act(async () => state("p", { active: true, connecting: false }));
+    expect(container.querySelector('[data-testid="live-connecting"]')).toBeNull();
+  });
+
   it("shows the outside banner and Compare emits the copy path", async () => {
     await act(async () => root.render(createElement(LivePageStates, { pageId: "p" })));
     await act(async () => state("p", { active: true, outside: { copyPath: "notes/copy.md" } }));
@@ -78,6 +87,8 @@ describe("L-U2 LivePageStates (ru)", () => {
     await act(async () => root.render(createElement(LivePageStates, { pageId: "p" })));
     await act(async () => state("p", { active: true, offline: true, readOnly: true, outside: { copyPath: "c.md" } }));
     expect(container.querySelector('[data-testid="live-offline"]')?.textContent).toContain("приостановлено");
+    await act(async () => state("p", { active: true, connecting: true, readOnly: true, outside: { copyPath: "c.md" } }));
+    expect(container.querySelector('[data-testid="live-connecting"]')?.textContent).toContain("Подключаемся");
     expect(container.querySelector('[data-testid="live-read-only"]')?.textContent).toContain("только для чтения");
     expect(container.querySelector('[data-testid="live-outside"]')?.textContent).toContain("вне Gumply");
     expect(container.querySelector('[data-testid="live-outside-compare"]')?.textContent).toBe("Сравнить");
