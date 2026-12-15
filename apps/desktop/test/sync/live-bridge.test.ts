@@ -134,6 +134,39 @@ beforeAll(async () => {
 });
 afterAll(async () => { await rm(dir, { recursive: true, force: true }); });
 
+describe("#5tuxvscu: the bridge says when live editing can open", () => {
+  const make = (socket: FakeSocket, events: LiveBridgeEvent[]) =>
+    createLiveBridge({
+      socket,
+      identity: { account: "a", device: "d", deviceName: "A" },
+      vaultId: "v",
+      frameKey: async () => ({ epoch: 1, key }),
+      outboxFor: (fileId) => createLiveOutbox({ dir, vaultId: "v", fileId, keyForEpoch: async () => key }),
+      emit: (event) => events.push(event),
+    });
+  const readies = (events: LiveBridgeEvent[]) => events.filter((event) => event.event === "ready");
+
+  it("at once when it starts with its socket open, and on every open after", () => {
+    const socket = new FakeSocket();
+    const events: LiveBridgeEvent[] = [];
+    make(socket, events);
+    expect(readies(events)).toEqual([{ kind: "live", event: "ready" }]);
+    socket.emitOpen(true);
+    expect(readies(events)).toHaveLength(2);
+  });
+
+  it("started with its socket down: not before the socket opens, then on its first open too", () => {
+    const socket = new FakeSocket();
+    socket.up = false;
+    const events: LiveBridgeEvent[] = [];
+    make(socket, events);
+    expect(readies(events)).toEqual([]);
+    socket.up = true;
+    socket.emitOpen(false);
+    expect(readies(events)).toEqual([{ kind: "live", event: "ready" }]);
+  });
+});
+
 describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
   it("open returns role seed, local update/awareness become frames, close emits closed", async () => {
     const socket = new FakeSocket();
@@ -702,7 +735,7 @@ describe("main-side live bridge transport (L-W1 §15.3.2)", () => {
         expect(order).toEqual(["hold", "release"]);
         expect(events.map((event) => event.event)).toEqual(expect.arrayContaining(["ended", "closed"]));
         // The page is told why: it says live editing is unavailable.
-        expect(events.find((event) => event.event === "ended")?.reason).toBe("refused");
+        expect((events.find((event) => event.event === "ended") as { reason?: string } | undefined)?.reason).toBe("refused");
       } else {
         await socket.whenSent(LIVE_JOIN, 2);
         await new Promise((resolve) => setTimeout(resolve, 60));
@@ -911,11 +944,11 @@ describe("#kzkvfbg7: a live page's file moved by another device", () => {
     await socket.whenSent(LIVE_UPDATE);
     bridge.close("Ren 0.md");
     await state.when(
-      () => ({ calls, closed: events.filter((event) => event.event === "closed").map((event) => event.path) }),
+      () => ({ calls, closed: events.filter((event) => event.event === "closed").map((event) => (event as { path?: string }).path) }),
       (now) => now.calls.includes("close Renamed.md") && now.closed.length === 1,
     );
     expect(calls).toEqual(["open Ren 0.md", "moved Ren 0.md Renamed.md", "left room Renamed.md", "close Renamed.md"]);
-    expect(events.filter((event) => event.event === "closed").map((event) => event.path)).toEqual(["Ren 0.md"]);
+    expect(events.filter((event) => event.event === "closed").map((event) => (event as { path?: string }).path)).toEqual(["Ren 0.md"]);
   });
 
   it("another page opened under the old name is refused: the moved page's session and its text go on", async () => {
@@ -1042,7 +1075,8 @@ describe("#4qkzg8zp: a page opened with no connection, or one the room never ans
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(socket.sent.filter((type) => type === LIVE_JOIN).length).toBe(joins);
     expect(opened).toEqual([]);
-    expect(events).toEqual([]);
+    // No page event (#5tuxvscu: "ready" is for no page; the reconnect says it once more).
+    expect(events.filter((event) => event.event !== "ready")).toEqual([]);
   });
 
   it("closing a page whose open still waits ends that open; a late joined changes nothing", async () => {
@@ -1055,7 +1089,7 @@ describe("#4qkzg8zp: a page opened with no connection, or one the room never ans
     await expect(open).rejects.toMatchObject({ code: "stopped" });
     socket.deliver(encodeLiveMessage(LIVE_JOINED, { vault: "v", fileId: "f-wait", sessionId: "s1", seed: true, baseIndex: 0, updates: [], snapshot: null }));
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(events).toEqual([]);
+    expect(events.filter((event) => event.event !== "ready")).toEqual([]);
     expect(opened).toEqual([]);
     expect(deleted).toEqual([]);
   });

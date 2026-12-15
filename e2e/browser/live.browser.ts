@@ -77,7 +77,8 @@ async function openServerVault(page: Page, vaultId: string): Promise<void> {
 
 /** The synced page's id, once its text has arrived in this browser. */
 async function waitForPage(page: Page, marker: string): Promise<string> {
-  const deadline = Date.now() + 30_000;
+  // A fresh synced vault can take longer than 30 s to download/round under a loaded host.
+  const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
     const id = await page.evaluate(async (text) => {
       const hook = (globalThis as { __gumplyEngineFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__gumplyEngineFetch;
@@ -520,6 +521,55 @@ test.describe("#rhvuk939: live editing in the browser", () => {
       // reconnect, the vault's page list has no copy of the page.
       await a.page.waitForTimeout(5_000);
       await expect(a.page.getByTestId("sidebar")).not.toContainText(/sync conflict/i);
+    } finally {
+      await peer.close();
+      links?.stop();
+      await context?.close();
+      await desktop?.close();
+      await issuer.close();
+      await server.close();
+    }
+  });
+
+  test("#icrzufn7: a browser page opened while offline joins by itself once the connection is back", async ({ browser }) => {
+    const { server, issuer } = await start();
+    let desktop: Desktop | null = null;
+    let links: ReturnType<typeof listenLinkEvents> | null = null;
+    let context: import("@playwright/test").BrowserContext | null = null;
+    const peer = new DesktopPeer();
+    try {
+      desktop = await createDesktopDevice(server);
+      links = listenLinkEvents(desktop.session);
+      const a = await linkBrowser(browser, server, desktop, links);
+      context = a.context;
+      await a.page.evaluate((id) => {
+        const seen = window as unknown as { __liveActive?: boolean };
+        seen.__liveActive = false;
+        window.addEventListener("gumply:live-page-state", (event) => {
+          const detail = (event as CustomEvent<{ pageId?: string; active?: boolean }>).detail;
+          if (detail?.pageId === id && detail.active) seen.__liveActive = true;
+        });
+      }, a.pageId);
+      const isLive = () => a.page.evaluate(() => Boolean((window as unknown as { __liveActive?: boolean }).__liveActive));
+      // Leave the page, go offline, then open it again while the connection is down.
+      await a.page.evaluate(() => { location.hash = "#/"; });
+      await a.page.waitForTimeout(150);
+      await context.setOffline(true);
+      await a.page.waitForTimeout(500);
+      await a.page.evaluate((id) => { location.hash = `#/${encodeURIComponent(id)}`; }, a.pageId);
+      await expect(a.page.getByTestId("live-unavailable")).toBeVisible({ timeout: 15_000 });
+      expect(await isLive()).toBe(false);
+
+      // Back online: the page retries by itself and joins the room, with no reopen. Firefox can
+      // miss the short offline→online transition's event after several contexts; ensure it fires.
+      await context.setOffline(false);
+      await a.page.evaluate(() => { window.dispatchEvent(new Event("online")); });
+      await expect.poll(isLive, { timeout: 30_000 }).toBe(true);
+      await expect(a.page.getByTestId("live-unavailable")).toHaveCount(0);
+      await peer.join(desktop);
+      await expect.poll(() => peer.text(), { timeout: 15_000 }).toContain(PAGE_TEXT);
+      await typeAtEnd(a.page, " after-reconnect");
+      await expect.poll(() => peer.text(), { timeout: 15_000 }).toContain("after-reconnect");
     } finally {
       await peer.close();
       links?.stop();

@@ -14,8 +14,16 @@ import { base64ToBytes, bytesToBase64 } from "../encoding.js";
 import { parseLeftReport, type LeftRoom } from "./live-stamp.js";
 import { errorCode } from "../log-place.js";
 
+/**
+ * #5tuxvscu: live editing can be opened now (the bridge is up and its socket open). For no page in
+ * particular: a page whose open failed for want of a connection opens again on it.
+ */
+export type LiveReadyEvent = { kind: "live"; event: "ready" };
+
 /** Every event carries `path` too: the renderer subscribes by path **before** it calls `open`. */
-export type LiveBridgeEvent = {
+export type LiveBridgeEvent = LiveReadyEvent | LivePageEvent;
+
+export type LivePageEvent = {
   kind: "live";
   path: string;
   sessionId: string;
@@ -266,7 +274,10 @@ export function createLiveBridge(deps: LiveBridgeDeps): LiveBridge {
       deps.emit({ kind: "live", path: entry.path, sessionId: entry.session.sessionId() ?? "", event: "offline" });
     }
   });
+  // #5tuxvscu: a page that couldn't open for want of a connection (or of this bridge) opens now.
+  if (deps.socket.isOpen()) deps.emit({ kind: "live", event: "ready" });
   deps.socket.onOpen((reconnected) => {
+    deps.emit({ kind: "live", event: "ready" });
     if (!reconnected) return;
     for (const entry of sessions.values()) {
       deps.emit({ kind: "live", path: entry.path, sessionId: entry.session.sessionId() ?? "", event: "online" });

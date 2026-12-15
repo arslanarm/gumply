@@ -27,6 +27,7 @@ import { normalizeEditorMarkdown } from "../../lib/markdown.js";
 import { restoreSliceEscapes } from "../raw-markdown/block-source.js";
 import { createRescuer, type Rescuer } from "./live-rescue.js";
 import { leftReportOf, type LeftReport } from "./left-report.js";
+import { flushAllSaves } from "../../lib/pending-saves.js";
 
 const REMOTE = Symbol("live-remote");
 
@@ -60,6 +61,8 @@ export interface LiveBridge {
   close(path: string, left?: LeftReport): void | Promise<void>;
   end?(path: string): void | Promise<void>;
   subscribe(sessionId: string, path: string, listener: (event: LiveEvent) => void): () => void;
+  /** #5tuxvscu: main says live editing can open now (its bridge is up, its socket open). */
+  onReady?(listener: () => void): () => void;
 }
 
 export interface LiveEvent {
@@ -117,6 +120,12 @@ export function windowLiveBridge(): LiveBridge | null {
     awareness(path, awareness) { void syncCommand("sync.live.awareness", { path, bytes: awareness }); },
     close(path, left) { void syncCommand("sync.live.close", left ? { path, left } : { path }); },
     end(path) { void syncCommand("sync.live.end", { path }); },
+    onReady(listener) {
+      return bridge.onState((next: SyncEvent) => {
+        const event = next as { kind?: unknown; event?: unknown } | null;
+        if (event && event.kind === "live" && event.event === "ready") listener();
+      });
+    },
     subscribe(sessionId, path, listener) {
       return bridge.onState((next: SyncEvent) => {
         if (!next || typeof next !== "object") return;
@@ -190,6 +199,8 @@ export interface LiveExtensionOptions {
    * meet a "changed" file and become a conflict copy.
    */
   onReadOnly?: (readOnly: boolean) => void;
+  /** #5tuxvscu: lands the pending saves before a page opens again; false when one failed. */
+  flushSaves?: () => Promise<boolean>;
 }
 
 /** The role sync last reported: a read member's page is locked from the start, not after asking. */
@@ -203,6 +214,9 @@ export const LIVE_WAIT_MS = 15_000;
  * margin so the bridge's own timeout code is the one reported.
  */
 export const LIVE_OPEN_WAIT_MS = 35_000;
+/** #icrzufn7: at least this long between open attempts, and at most this many attempts per page. */
+export const RETRY_BACKOFF_MS = 5_000;
+export const RETRY_MAX_ATTEMPTS = 5;
 
 /**
  * #n44wbb6y: a live code (counts only, never text, §1.3) in the page's console and, on the desktop,
@@ -328,13 +342,20 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
       let readOnly = false;
       /** Told the editor it is read-only from the last known role, until this page's answer comes. */
       let markedReadOnly = false;
-      let waiting = true;
+      let waiting = false;
+      let boundKnown = false;
       let active = false;
       let outside: { copyPath: string } | null = null;
       let pendingMapped: Uint8Array | null = null;
       let pendingSeedSend: Uint8Array | null = null;
       // Set below, where the wait for the room begins.
       let roomCame: () => void = () => undefined;
+      // Set below: #5tuxvscu retries a failed open or a room that ended on ready/edit/focus.
+      let armRetry: (allowTouch?: boolean) => void = () => undefined;
+      let readyOff: (() => void) | null = null;
+      let readyPending = false;
+      /** The last unavailable reason shown for this page; a retry failing the same way stays quiet. */
+      let shownUnavailable: string | null = null;
       /**
        * What was typed while waiting: the page's text then and now, and the editor's document then
        * and now.
@@ -430,6 +451,15 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           detail: { pageId: pageIdNow(), ...snapshot },
         }));
       };
+      const showUnavailable = (code: string, detailCode?: string) => {
+        const shown = `${code}:${detailCode ?? ""}`;
+        if (code === "not_live" || shownUnavailable === shown) return;
+        shownUnavailable = shown;
+        window.dispatchEvent(new CustomEvent("gumply:live-unavailable", {
+          detail: { pageId: pageIdNow(), ...(detailCode ? { code: detailCode } : {}) },
+        }));
+      };
+      const clearUnavailable = () => { shownUnavailable = null; };
       const emitPresence = () => {
         const list = [...peers.values()];
         rememberPeers(pageIdNow(), list);
@@ -652,7 +682,8 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         // #78f6j9t9: the room ended under the page (another device left last, or a rejoin was
         // refused): main releases the page itself and waits for this report of the room doc first,
         // so the round that follows has it, as on a close. Sent once: the page has no room after.
-        if (event.event === "ended" && opened) {
+        const ended = event.event === "ended";
+        if (ended && opened) {
           opened = false;
           void bridge.close(options.path, leftReport());
         }
@@ -660,7 +691,22 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           active = false;
           if (offline) offline = false;
           outside = null;
-          emitPageState();
+          if (ended) {
+            // The room is gone; the page is a normal saved page now. Stop the old room wait/timers
+            // first so an old 15 s give-up cannot kill the retry's open. A retry on the next edit,
+            // focus or ready opens a new session with what it holds (beginWait resets its base).
+            stopWaiting();
+            if (retryTimer) clearTimeout(retryTimer);
+            retryTimer = null;
+            if (doc || awareness) unbind();
+            sessionId = null;
+            expectedSession = null;
+            joined = false;
+            state();
+            emitPageState();
+          } else {
+            emitPageState();
+          }
           // Never leave the page frozen or say "Live with …" after it ended.
           if (!readOnly && wasEditable) editor.setEditable(true);
           if (peers.size > 0) {
@@ -670,8 +716,11 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           // #k45ep9f4: the rejoin after a lost connection was refused: a normal page that says so.
           if (event.reason === "refused") {
             const code = typeof event.code === "string" ? event.code : undefined;
-            window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: pageIdNow(), ...(code ? { code } : {}) } }));
+            showUnavailable(code ?? "refused", code);
           }
+          // #vg7dsqx9 / #icrzufn7: a full room refuses the join again; never loop reopen on it.
+          const roomFull = event.reason === "refused" && event.code === "live_session_full";
+          if (ended && !sessionEnded && !roomFull) armRetry(true);
         }
       };
 
@@ -685,14 +734,16 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         if (wasEditable) editor.setEditable(false);
       }
       /** The page's text when it was opened, while it waits for the room; null after. */
-      let waitBase: string | null = editorText();
+      let waitBase: string | null = null;
       /** The page's document then: what the person changed is told from it (#3x9jnvwb). */
-      const waitDoc = editor.state.doc;
+      let waitDoc = editor.state.doc;
       /** `open` was sent and hasn't answered: closing the page must end it. */
       let opening = false;
-      options.onWaiting?.(true);
       const stopWaiting = () => {
         waitBase = null;
+        readyOff?.();
+        readyOff = null;
+        readyPending = false;
         if (openTimer) clearTimeout(openTimer);
         openTimer = null;
         if (bindTimer) clearTimeout(bindTimer);
@@ -720,19 +771,161 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
         if (opened || opening) void bridge.close(options.path, leftReport());
         opened = false;
         emitPresence();
-        window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: pageIdNow() } }));
+        showUnavailable("wait_timeout");
       };
       // Any wait for the room ends here: a lost join, a slow round, no answer at all. #n44wbb6y: the
       // code says which stage it stopped at (the open still pending, or joined with no room state).
-      // #m4xra6w8: `open` may legitimately wait for start-up (up to 30 s in the bridge), so its
-      // fallback is longer; the 15 s room wait starts only after open answers.
       const waitCode = () => `live_wait_gave_up:open=${opened ? "done" : opening ? "pending" : "none"}:joined=${joined ? 1 : 0}`;
-      openTimer = setTimeout(() => {
-        liveLog(waitCode());
-        giveUp();
-      }, LIVE_OPEN_WAIT_MS);
+      /** The page waits for the room from here, with what it holds now as the text it was opened with. */
+      const beginWait = () => {
+        // A read member must never be briefly editable while the role/session is fetched. Anyone else
+        // types on while the page waits for the room (#4qkzg8zp): that is merged in once it comes.
+        if (wasEditable && knownRole === "read" && !readOnly) editor.setEditable(false);
+        waitBase = editorText();
+        waitDoc = editor.state.doc;
+        waiting = true;
+        shownUnavailable = null;
+        options.onWaiting?.(true);
+        // #icrzufn7 review: connecting starts at once (when this page is known bound), so the
+        // previous "unavailable" note goes as the retry starts; a failed retry brings it back.
+        if (boundKnown) emitPageState();
+        // #m4xra6w8: `open` may legitimately wait for start-up (up to 30 s in the bridge), so its
+        // fallback is longer; the 15 s room wait starts only after open answers.
+        openTimer = setTimeout(() => {
+          liveLog(waitCode());
+          giveUp();
+        }, LIVE_OPEN_WAIT_MS);
+      };
 
-      void (async () => {
+      /**
+       * #5tuxvscu / #icrzufn7: an open that failed for want of a connection, or of main's live
+       * editing (not up yet, or a vault switch), is tried again when main says it is ready, or on
+       * the next edit or focus. A refusal a connection won't change (another tab, held-back page)
+       * is not retried. A room that ended arms the same retry, so the page joins again on the next
+       * edit, focus or ready.
+       */
+      const REOPEN_ON_READY = new Set(["offline", "not_ready", "not_live"]);
+      let editorReadyOff: (() => void) | null = null;
+      let focusOff: (() => void) | null = null;
+      let retryArmed = false;
+      let retrying = false;
+      let retryTimer: ReturnType<typeof setTimeout> | null = null;
+      let openAttempts = 0;
+      let lastAttemptAt = -Infinity;
+      type StartOutcome = "live" | "retry" | "retry-ready" | "done";
+      const disarmRetry = () => {
+        retryArmed = false;
+        if (editorReadyOff) editor.off("update", editorReadyOff);
+        if (editorReadyOff) editor.off("focus", editorReadyOff);
+        editorReadyOff = null;
+        if (focusOff) window.removeEventListener("focus", focusOff);
+        focusOff = null;
+        if (retryTimer) clearTimeout(retryTimer);
+        retryTimer = null;
+      };
+      /** One coalesced retry: at least 5 s between open attempts; at most 5 attempts per page. */
+      const requestRetry = () => {
+        if (disposed || sessionEnded || retrying || retryTimer !== null) return;
+        if (openAttempts >= RETRY_MAX_ATTEMPTS) return;
+        const now = Date.now();
+        const wait = Math.max(0, lastAttemptAt + RETRY_BACKOFF_MS - now);
+        if (wait > 0) {
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            requestRetry();
+          }, wait);
+          return;
+        }
+        void reopen();
+      };
+      const reopen = async () => {
+        if (disposed || retrying || sessionEnded) return;
+        if (openAttempts >= RETRY_MAX_ATTEMPTS) return;
+        openAttempts += 1;
+        lastAttemptAt = Date.now();
+        retrying = true;
+        disarmRetry();
+        let outcome: StartOutcome = "done";
+        try {
+          // An edit-triggered retry fires inside TipTap's update event: let the Editor's own
+          // onUpdate queue its read first, so the flush below includes the key just typed.
+          await Promise.resolve();
+          // The page is a normal one now: what was typed meanwhile goes to the file first, so the
+          // room's first state (compared with the file) never replaces text the file hasn't got.
+          const saved = await (options.flushSaves ?? (() => flushAllSaves()))().catch(() => false);
+          // Closed while the saves landed: it must not wait for a room again.
+          if (disposed) outcome = "done";
+          else if (!saved) {
+            liveLog("live_reopen_unsaved");
+            outcome = "retry-ready";
+          } else {
+            liveLog("live_reopen");
+            opened = false;
+            joined = false;
+            sessionId = null;
+            expectedSession = null;
+            active = false;
+            if (doc || awareness) unbind();
+            if (!readOnly && wasEditable) editor.setEditable(true);
+            beginWait();
+            outcome = await startLive();
+          }
+        } finally {
+          retrying = false;
+        }
+        // A failed retry waits for main's ready; only the first failure after opening/ending
+        // allows an edit/focus retry (armed by the initial start/ended paths below).
+        if (!disposed && (outcome === "retry" || outcome === "retry-ready")) {
+          if (openAttempts < RETRY_MAX_ATTEMPTS) {
+            armRetry(false);
+            if (readyPending) { readyPending = false; requestRetry(); }
+          } else {
+            readyOff?.();
+            readyOff = null;
+            readyPending = false;
+          }
+        } else if (outcome === "live") {
+          openAttempts = 0;
+          lastAttemptAt = -Infinity;
+          readyOff?.();
+          readyOff = null;
+          readyPending = false;
+        } else {
+          // Non-retriable outcome (e.g. live_elsewhere): nothing should keep listening for ready.
+          readyOff?.();
+          readyOff = null;
+          readyPending = false;
+        }
+      };
+      const listenReady = () => {
+        if (readyOff || !bridge.onReady || disposed) return;
+        readyOff = bridge.onReady(() => {
+          if (disposed) return;
+          if (retrying) { readyPending = true; return; }
+          if (retryArmed) requestRetry();
+        }) ?? null;
+      };
+      armRetry = (allowTouch = true) => {
+        if (disposed || sessionEnded || retryArmed || retrying) return;
+        retryArmed = true;
+        const fire = () => {
+          if (!retryArmed) return;
+          requestRetry();
+        };
+        // Main's ready event stays listened to across an in-flight retry (so a reconnect is not
+        // lost); edit/focus retries are allowed only once per arming and never for not_live.
+        listenReady();
+        if (allowTouch) {
+          editorReadyOff = fire;
+          editor.on("update", fire);
+          editor.on("focus", fire);
+          focusOff = fire;
+          window.addEventListener("focus", fire);
+        }
+      };
+
+      const startLive = async (): Promise<StartOutcome> => {
+        const isRetry = retrying;
         try {
           // Only a bound (synced) vault can be live. Unsynchronized pages stay
           // editable at once; a read member is gated before open/seed.
@@ -745,13 +938,14 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           } catch {
             known = false;
           }
-          if (disposed) return;
+          if (disposed) return "done";
           if (known && typeof current?.vaultId !== "string") {
             // Not synced (unbound or signed out): no session; return the page to a quiet normal one.
             stopWaiting();
             if (wasEditable) editor.setEditable(true);
-            return;
+            return "done";
           }
+          if (known && typeof current?.vaultId === "string") boundKnown = true;
           if (current?.role === "read") {
             readOnly = true;
             markedReadOnly = true;
@@ -784,12 +978,13 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           let buffering = true;
           const accept = (event: LiveEvent) =>
             !(expectedSession !== null && typeof event.sessionId === "string" && event.sessionId !== "" && event.sessionId !== expectedSession);
+          unsubscribe?.();
           unsubscribe = bridge.subscribe("", options.path, (event) => {
             if (buffering) buffered.push(event);
             else if (accept(event)) onEvent(event);
           });
 
-          if (sessionEnded) return;
+          if (sessionEnded) return "done";
           opening = true;
           const result = await bridge.open({ path: options.path }).finally(() => { opening = false; });
           if ("error" in result) {
@@ -797,6 +992,7 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             // #sy2rben6: the session says whether the server refused the join for good (4xx);
             // any code it returns is then named `live_refused:<code>`, not a fixed name list.
             liveLog(`${result.refused === true ? "live_refused" : "live_open_failed"}:${result.error}`);
+            if (isRetry) liveLog(`live_reopen_failed:${result.error}`);
             buffering = false;
             buffered.length = 0;
             unsubscribe?.();
@@ -806,15 +1002,14 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
             // No connection (or any other failure to open): the page is a normal one and says
             // live editing is unavailable. Only `not_live` (live editing off / page not synced)
             // stays a quiet normal page.
-            if (result.error !== "not_live" && !disposed && !sessionEnded) {
-              window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: pageIdNow() } }));
-            }
-            return;
+            if (!disposed && !sessionEnded) showUnavailable(result.error);
+            if (!REOPEN_ON_READY.has(result.error) || disposed || sessionEnded) return "done";
+            return result.error === "not_live" ? "retry-ready" : "retry";
           }
           if (disposed || sessionEnded) {
             // The editor closed, or gave up waiting, while open was in flight: release the session.
             void bridge.close(options.path);
-            return;
+            return "done";
           }
           opened = true;
           sessionId = result.sessionId;
@@ -848,16 +1043,33 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           state();
           active = true;
+          openAttempts = 0;
+          lastAttemptAt = -Infinity;
+          clearUnavailable();
           emitPageState();
+          if (isRetry) liveLog("live_reopen_ok");
+          return "live";
         } catch {
           stopWaiting();
           if (!readOnly && wasEditable) editor.setEditable(true);
           // Live editing is an enhancement; a failed open leaves the page as it was.
+          if (isRetry) liveLog("live_reopen_failed:error");
+          return "done";
         }
-      })();
+      };
+      beginWait();
+      openAttempts = 1;
+      lastAttemptAt = Date.now();
+      void startLive().then((outcome) => {
+        if (outcome === "retry") armRetry(true);
+        else if (outcome === "retry-ready") armRetry(false);
+      });
 
       const cleanup = () => {
         disposed = true;
+        disarmRetry();
+        readyOff?.();
+        readyOff = null;
         const instances = liveMaps.get(options.path);
         instances?.delete(liveMap);
         if (instances && instances.size === 0) liveMaps.delete(options.path);

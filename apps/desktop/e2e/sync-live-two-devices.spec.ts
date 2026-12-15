@@ -1155,7 +1155,7 @@ async function recordLiveStates(window: Page): Promise<() => Promise<Array<{ pag
   return () => window.evaluate(() => (window as unknown as { __liveStates: Array<{ pageId: string; active: boolean }> }).__liveStates);
 }
 
-test("#4qkzg8zp: a page opened with no connection can be edited at once, syncs as usual, and goes live when opened again", async () => {
+test("#4qkzg8zp: a page opened with no connection can be edited at once, syncs as usual, and goes live by itself once the connection is back (#5tuxvscu)", async () => {
   test.setTimeout(420_000);
   const { a, b, file } = await syncedPages("Offline");
   const editor = (window: Page) => window.getByTestId("editor").locator(".ProseMirror");
@@ -1172,20 +1172,87 @@ test("#4qkzg8zp: a page opened with no connection can be edited at once, syncs a
   await expect.poll(() => readFileSync(file, "utf8"), { timeout: 30_000 }).toContain("Second line. offline");
   await expect.poll(() => readFileSync(join(b.vault, "Offline 0.md"), "utf8"), { timeout: 60_000 }).toContain("Second line. offline");
 
-  // The connection is back: the page stays a normal one until it is opened again.
+  // #5tuxvscu: the connection is back, and the page goes live by itself: no reopen, no edit, no
+  // focus. The notice goes with it.
+  const back = Date.now();
   await holdSocket(a.app, false);
-  await typeInto(a.window, " still");
-  await expect.poll(() => readFileSync(join(b.vault, "Offline 0.md"), "utf8"), { timeout: 60_000 }).toContain("Second line. offline still");
-  expect((await states()).filter((state) => state.pageId === "Offline 0" && state.active)).toEqual([]);
+  await expect.poll(async () => (await states()).some((state) => state.pageId === "Offline 0" && state.active), { timeout: 20_000 }).toBe(true);
+  console.log(`[5tuxvscu] live again ${Date.now() - back} ms after the connection came back`);
+  await expect(a.window.getByTestId("live-unavailable")).toHaveCount(0);
+  // Nothing typed offline was lost on the way: it is in the file B has.
+  await expect.poll(() => readFileSync(join(b.vault, "Offline 0.md"), "utf8"), { timeout: 60_000 }).toContain("Second line. offline");
 
-  // Opened again, it goes live.
-  await openPage(a.window, "Offline 1");
-  await openLive(a.window, "Offline 0");
+  // Live: B joins, and typing goes both ways at once.
   await openLive(b.window, "Offline 0");
   await typeInto(b.window, " fromB");
-  await expect(editor(a.window)).toContainText("Second line. offline still fromB", { timeout: 30_000 });
+  await expect(editor(a.window)).toContainText("Second line. offline fromB", { timeout: 30_000 });
   await typeInto(a.window, " fromA");
-  await expect(editor(b.window)).toContainText("Second line. offline still fromB fromA", { timeout: 30_000 });
+  await expect(editor(b.window)).toContainText("Second line. offline fromB fromA", { timeout: 30_000 });
+  expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
+});
+
+test("#5tuxvscu: a page opened at start-up, and right after a vault switch, goes live by itself", async () => {
+  test.setTimeout(480_000);
+  const { a, b } = await openLivePage("Start");
+  const editor = (window: Page) => window.getByTestId("editor").locator(".ProseMirror");
+  // A second vault on A, to switch to and back.
+  const other = join(scratch, "a", "other-vault");
+  mkdirSync(other, { recursive: true });
+  writeFileSync(join(other, "Elsewhere.md"), "Another vault.\n");
+  await a.app.close();
+  await b.app.close();
+  const config = join(a.userData, "gumply-desktop.json");
+  const saved = JSON.parse(readFileSync(config, "utf8")) as { recentVaults?: string[] };
+  writeFileSync(config, JSON.stringify({ ...saved, recentVaults: [...new Set([...(saved.recentVaults ?? []), a.vault, other])] }));
+
+  // Both start again and open the page at once, before their sync is up.
+  const [a2, b2] = await Promise.all([launch("a"), launch("b")]);
+  const started = Date.now();
+  await Promise.all([openPage(a2.window, "Start 0"), openPage(b2.window, "Start 0")]);
+  await expect(a2.window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
+  await expect(b2.window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
+  console.log(`[5tuxvscu] start-up: "Live with" on both ${Date.now() - started} ms after the page opened`);
+  await typeInto(b2.window, " fromB");
+  await expect(editor(a2.window)).toContainText("fromB", { timeout: 15_000 });
+
+  // A switches to the other vault and back, and opens the page at once.
+  await a2.window.locator(`[data-testid="vault-rail-item"][data-vault-path="${other}"]`).click();
+  await expect.poll(() => titles(a2.window, "/api/pages").catch(() => []), { timeout: 60_000 }).toContain("Elsewhere");
+  await a2.window.locator(`[data-testid="vault-rail-item"][data-vault-path="${a.vault}"]`).click();
+  await expect.poll(() => titles(a2.window, "/api/pages").catch(() => []), { timeout: 60_000 }).toContain("Start 0");
+  const switched = Date.now();
+  await openPage(a2.window, "Start 0");
+  await expect(a2.window.getByTestId("live-with")).toBeVisible({ timeout: 30_000 });
+  console.log(`[5tuxvscu] vault switch: "Live with" ${Date.now() - switched} ms after the page opened`);
+  await typeInto(a2.window, " fromA");
+  await expect(editor(b2.window)).toContainText("fromB fromA", { timeout: 15_000 });
+  expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
+});
+
+test("#icrzufn7: after its room ended, the page rejoins on the next edit", async () => {
+  test.setTimeout(420_000);
+  const { a, b, file } = await openLivePage("Rejoin");
+  const editor = (window: Page) => window.getByTestId("editor").locator(".ProseMirror");
+  const bStates = await recordLiveStates(b.window);
+  const bLog = join(b.userData, "logs", "main.log");
+  const bLogged = (code: string) => () => (existsSync(bLog) ? readFileSync(bLog, "utf8").includes(code) : false);
+  // A makes the last edit, then leaves the page: its close ends the room while B is still on it.
+  await typeInto(a.window, " fromA");
+  await expect(editor(b.window)).toContainText("Second line. fromA", { timeout: 30_000 });
+  await openPage(a.window, "Rejoin 1");
+  await expect(b.window.getByTestId("live-with")).toHaveCount(0, { timeout: 60_000 });
+  await expect.poll(async () => (await bStates()).at(-1)?.active, { timeout: 20_000 }).toBe(false);
+
+  // B's page is a normal one now; its next edit opens a new room by itself, with its text saved.
+  await typeInto(b.window, " afterEnd");
+  await expect(editor(b.window)).toContainText("Second line. fromA afterEnd", { timeout: 10_000 });
+  await expect.poll(async () => (await bStates()).at(-1)?.active, { timeout: 20_000 }).toBe(true);
+  await expect.poll(() => readFileSync(join(b.vault, "Rejoin 0.md"), "utf8"), { timeout: 30_000 }).toContain("Second line. fromA afterEnd");
+  await expect.poll(bLogged("live_reopen_ok"), { timeout: 10_000 }).toBe(true);
+
+  // B leaves: its room commits the new text, and A syncs it as a normal page with no copy.
+  await openPage(b.window, "Rejoin 1");
+  await expect.poll(() => readFileSync(file, "utf8"), { timeout: 60_000 }).toContain("Second line. fromA afterEnd");
   expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
 });
 
