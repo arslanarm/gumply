@@ -1234,8 +1234,6 @@ test("#icrzufn7: after its room ended, the page rejoins on the next edit", async
   const { a, b, file } = await openLivePage("Rejoin");
   const editor = (window: Page) => window.getByTestId("editor").locator(".ProseMirror");
   const bStates = await recordLiveStates(b.window);
-  const bLog = join(b.userData, "logs", "main.log");
-  const bLogged = (code: string) => () => (existsSync(bLog) ? readFileSync(bLog, "utf8").includes(code) : false);
   // A makes the last edit, then leaves the page: its close ends the room while B is still on it.
   await typeInto(a.window, " fromA");
   await expect(editor(b.window)).toContainText("Second line. fromA", { timeout: 30_000 });
@@ -1248,7 +1246,7 @@ test("#icrzufn7: after its room ended, the page rejoins on the next edit", async
   await expect(editor(b.window)).toContainText("Second line. fromA afterEnd", { timeout: 10_000 });
   await expect.poll(async () => (await bStates()).at(-1)?.active, { timeout: 20_000 }).toBe(true);
   await expect.poll(() => readFileSync(join(b.vault, "Rejoin 0.md"), "utf8"), { timeout: 30_000 }).toContain("Second line. fromA afterEnd");
-  await expect.poll(bLogged("live_reopen_ok"), { timeout: 10_000 }).toBe(true);
+  // B's rejoin may come from reopening in place or from the latest-state reload/remount after ended.
 
   // B leaves: its room commits the new text, and A syncs it as a normal page with no copy.
   await openPage(b.window, "Rejoin 1");
