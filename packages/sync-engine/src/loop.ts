@@ -334,42 +334,101 @@ export async function readScannedBytes(
   return bytes;
 }
 
+/** The original page file id for each path here or on the server, for conflict-copy identity. */
+function pageIds(rows: readonly IndexRow[], manifest: Manifest): Map<string, string> {
+  const ids = new Map<string, string>();
+  for (const row of rows) {
+    if (copiedPage(row.path) === null) ids.set(row.path.normalize("NFC"), row.fileId);
+    if (copiedPage(row.localPath) === null) ids.set(row.localPath.normalize("NFC"), row.fileId);
+  }
+  for (const entry of manifest.files.values()) {
+    if (copiedPage(entry.path) === null) ids.set(entry.path.normalize("NFC"), entry.fileId);
+  }
+  return ids;
+}
+
 /**
- * #md2pi5xe: two devices kept the same bytes in a copy of the same page at about the same time. The
- * one that sends second finds the other's copy on the server while its own was never sent: it
- * doesn't send it, and takes the server's, which holds the same bytes. Returns the scan without it.
+ * #5k57pn6q: a conflict copy is identified by the page's file id and the page version (its hash) it
+ * holds, never by comparing text. The copy name's UTC stamp orders copies of the same version.
  */
-async function dropSentCopies(params: LoopParams, files: ScannedFile[], rows: readonly IndexRow[], manifest: Manifest): Promise<ScannedFile[]> {
+function copyPageId(copyPath: string, ids: ReadonlyMap<string, string>): string | null {
+  const page = copiedPage(copyPath);
+  if (page === null) return null;
+  return ids.get(page.normalize("NFC")) ?? page.normalize("NFC");
+}
+
+function copyOrder(copyPath: string): string {
+  const name = copyPath.slice(copyPath.lastIndexOf("/") + 1);
+  const parsed = gumplyConflictCopyOf(name);
+  return `${parsed?.at ?? ""}|${copyPath}`;
+}
+
+/**
+ * #md2pi5xe, #5k57pn6q: two devices kept the same version of the same page in a conflict copy at
+ * about the same time. The earlier copy (by its UTC name stamp) stays. When the local copy is
+ * later, it goes to Trash and the server's earlier copy comes down. When the local copy is the
+ * earlier one, it takes the later server copy's file id and path instead (#5k57pn6q): the round
+ * renames that copy to the local name, so the copy the user already has stays and no new name
+ * appears.
+ */
+async function reconcileSentCopies(
+  params: LoopParams,
+  files: ScannedFile[],
+  rows: readonly IndexRow[],
+  manifest: Manifest,
+): Promise<{ files: ScannedFile[]; adopt: Array<{ localPath: string; entry: ManifestEntry }> }> {
   const remoteCopies = [...manifest.files.values()].filter((entry) => copiedPage(entry.path) !== null);
-  if (remoteCopies.length === 0) return files;
+  if (remoteCopies.length === 0) return { files, adopt: [] };
   const paths = new Set(files.map((file) => file.path));
   const synced = new Set(rows.flatMap((row) => [row.localPath, row.path]));
   const rowById = new Map(rows.map((row) => [row.fileId, row]));
+  const ids = pageIds(rows, manifest);
   /** A server copy that stays: not deleted here, so it comes down or is here already. */
   const stays = (entry: ManifestEntry): boolean => {
     const row = rowById.get(entry.fileId);
     return !row || paths.has(row.localPath) || paths.has(row.path);
   };
   const kept: ScannedFile[] = [];
+  const adopt: Array<{ localPath: string; entry: ManifestEntry }> = [];
   for (const file of files) {
     const page = synced.has(file.path) ? null : copiedPage(file.path);
-    const same = page === null ? undefined : remoteCopies.find((entry) => entry.path !== file.path && entry.hash === file.hash && stays(entry) && copiedPage(entry.path) === page);
-    if (!same) {
+    const origin = page === null ? null : copyPageId(file.path, ids);
+    const same = origin === null
+      ? []
+      : remoteCopies.filter((entry) =>
+          entry.path !== file.path && entry.hash === file.hash && stays(entry) && copyPageId(entry.path, ids) === origin);
+    if (same.length === 0) {
       kept.push(file);
       continue;
     }
     // Only if it still holds those bytes: one edited since the scan is a copy of its own, and goes
     // up. Into Trash, so it can be got back like any other removal.
     const now = await readFile(join(params.root, file.path)).catch(() => null);
-    if (!now || sha(now) !== same.hash) {
+    if (!now || sha(now) !== same[0]!.hash) {
       kept.push(file);
       continue;
     }
-    const to = `.trash/${bytesToHex(randomBytes(16))}/${file.path}`;
-    await params.store.syncTrash({ from: file.path, to, fileId: newFileId(), client: params.author.deviceName, source: "sync" });
-    params.log?.(`conflict_copy_dropped:${logPlace(file.path)}:${logPlace(same.path)}:${logPlace(to)}`);
+    const order = copyOrder(file.path);
+    const earlier = same.filter((entry) => copyOrder(entry.path) < order).sort((a, b) => copyOrder(a.path).localeCompare(copyOrder(b.path)))[0];
+    if (earlier) {
+      const to = `.trash/${bytesToHex(randomBytes(16))}/${file.path}`;
+      await params.store.syncTrash({ from: file.path, to, fileId: newFileId(), client: params.author.deviceName, source: "sync" });
+      params.log?.(`conflict_copy_dropped:${logPlace(file.path)}:${logPlace(earlier.path)}:${logPlace(to)}`);
+      continue;
+    }
+    // The local copy is the earlier one: give it the later server copy's file id and rename that
+    // copy to the local name (an upload-move below), rather than drop the name the user has.
+    const target = [...same].sort((a, b) => copyOrder(a.path).localeCompare(copyOrder(b.path)))[0]!;
+    const row = rowById.get(target.fileId);
+    if (row && (paths.has(row.localPath) || paths.has(row.path))) {
+      kept.push(file);
+      continue;
+    }
+    adopt.push({ localPath: file.path, entry: target });
+    params.log?.(`conflict_copy_kept:${logPlace(file.path)}:${logPlace(target.path)}`);
+    kept.push(file);
   }
-  return kept;
+  return { files: kept, adopt };
 }
 
 /** The page a conflict copy at `path` was made of (its folder and file name), or null for any other file. */
@@ -804,7 +863,19 @@ export class VaultSync {
     // #rf6fcmj9: the store's renames before the scan; one made while it runs is for the next round.
     const storeMoves = params.store.syncStoreMoves?.() ?? new Map<string, string>();
     const scan = await scanVault(params.root, cache, Date.now(), params.readFile);
-    const scanned = await dropSentCopies(params, scan.files, index.rows, manifest);
+    const { files: scanned, adopt } = await reconcileSentCopies(params, scan.files, index.rows, manifest);
+    for (const { localPath, entry } of adopt) {
+      if (index.rows.some((row) => row.fileId === entry.fileId)) continue;
+      index = upsertRow(index, {
+        fileId: entry.fileId,
+        path: entry.path,
+        localPath,
+        kind: entry.kind,
+        base: entry.hash,
+        blobId: entry.blobId,
+        epoch: entry.epoch,
+      });
+    }
     if (adopts) {
       if (!indexFitsFolder(index.rows, scanned)) await assertFolder(params.root, null);
       // A folder we can't write to syncs as before and takes its id another time.
@@ -917,14 +988,15 @@ export class VaultSync {
       accountById.set(change.fileId, commit.author.account);
     }
     const port = createVaultStoreSyncPort(params.store);
-    /** Every conflict copy here or on the server, and the bytes it holds (#md2pi5xe). One deleted here doesn't count. */
-    const knownCopies: ReadonlyArray<{ path: string; hash: string }> = [
+    /** Every conflict copy here or on the server, by the page version it holds (#md2pi5xe). One deleted here doesn't count. */
+    const pageIdMap = pageIds(index.rows, manifest);
+    const knownCopies: ReadonlyArray<{ path: string; hash: string; pageId: string | null }> = [
       ...scanned,
       ...[...manifest.files.values()].filter((entry) => {
         const row = rowById.get(entry.fileId);
         return !row || scannedByPath.has(row.localPath) || scannedByPath.has(row.path);
       }),
-    ].filter((file) => copiedPage(file.path) !== null).map((file) => ({ path: file.path, hash: file.hash }));
+    ].filter((file) => copiedPage(file.path) !== null).map((file) => ({ path: file.path, hash: file.hash, pageId: copyPageId(file.path, pageIdMap) }));
     const freeCopyPath = async (path: string): Promise<string> => {
       const taken: string[] = [];
       let copyPath = conflictCopyName(path, params.author.deviceName, now(), taken);
@@ -1478,7 +1550,7 @@ export class VaultSync {
         const copyOf = local?.file.path ?? remote?.path;
         const sameCopy = remote && copyOf && (action.action === "merge" || action.action === "conflict-copy")
           ? knownCopies.find((copy) =>
-              copy.hash === remote.hash && copy.path !== copyOf && copiedPage(copy.path) === copyOf.normalize("NFC") &&
+              copy.hash === remote.hash && copy.pageId === id && copy.path !== copyOf &&
               !heldBack.files.some((held) => held.copy && held.path === copy.path))?.path
           : undefined;
         // A large attachment is never merged (both versions are kept), so any

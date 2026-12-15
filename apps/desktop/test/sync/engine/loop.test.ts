@@ -1137,6 +1137,35 @@ describe("E7 two-device outcomes", () => {
       expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe(await readFile(join(b.root, "Plan.md"), "utf8"));
     });
 
+    it("the earlier copy stays and the later identical copy takes its name (#5k57pn6q)", async () => {
+      const a = await device("A", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:00Z") });
+      const b = await device("B", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:05Z") });
+      await a.sync.run();
+      await b.sync.run();
+      // A's outside edit is on the server; then a live join keeps its old bytes in COPY (043000) and
+      // the page takes the room's text.
+      await writeFile(join(a.root, "Plan.md"), "from A\n");
+      await a.sync.run();
+      await writeFile(join(a.root, COPY), "from A\n");
+      await writeFile(join(a.root, "Plan.md"), "from B\n");
+      // B, away from A's edit, typed its own text: its round makes a later copy (043005) of "from A".
+      await writeFile(join(b.root, "Plan.md"), "from B\n");
+      await b.sync.run();
+      await b.sync.run();
+      const made = await copiesIn(b.root);
+      expect(made).toHaveLength(1);
+      expect(made[0]).not.toBe(COPY);
+      // A's round sees the later copy: A's earlier copy stays (no new name appears).
+      await a.sync.run();
+      await b.sync.run();
+      await a.sync.run();
+      expect(await copiesIn(a.root)).toEqual([COPY]);
+      expect(await copiesIn(b.root)).toEqual([COPY]);
+      for (const { root } of [a, b]) expect(await readFile(join(root, COPY), "utf8")).toBe("from A\n");
+      expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe("from B\n");
+      expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("from B\n");
+    });
+
     it("a copy edited after the scan is kept and sent, not dropped", async () => {
       let fail = false;
       let editOwnCopy = false;
@@ -1197,7 +1226,9 @@ describe("E7 two-device outcomes", () => {
       // A gets B's copy. A later copy on B with the same bytes is the one that goes.
       await a.sync.run();
       expect(await copiesIn(a.root)).toEqual(sent);
-      await writeFile(join(b.root, COPY), "from A\n");
+      // A later copy with the same bytes is the one that goes.
+      const later = "Plan (Gumply sync conflict 2026-12-08 043010 Laptop).md";
+      await writeFile(join(b.root, later), "from A\n");
       await b.sync.run();
       expect(await copiesIn(b.root)).toEqual(sent);
       await a.sync.run();
