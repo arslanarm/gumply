@@ -23,6 +23,8 @@ import { loadBindings, saveBindings, type Binding } from "@gumply/sync-engine/on
 import { BrowserSyncService, SYNC_DIR, type BrowserSyncConfig, type BrowserSyncDeps, type SyncAuth } from "../src/engine/sync/service.js";
 import type { BrowserKeyMaterial } from "../src/lib/browser-keys.js";
 import { withRefreshLock } from "../src/lib/refresh-lock.js";
+import { createBrowserEngineFs } from "../src/engine/sync-fs.js";
+import { resetMemory } from "../src/engine/storage/memfs.js";
 
 const ACCOUNT = "account-1";
 
@@ -293,12 +295,15 @@ describe("B10 browser sync service", () => {
   });
 
   it("a reader who becomes an editor is asked, and the answer is written before the next round (#v6nns3e8)", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "gumply-browser-held-"));
+    // In-memory EngineFs: this test does several atomic writes (fsyncs), which can stall for
+    // seconds on a busy disk and hit the default timeout. The service's own files and state are
+    // still real JSON written through the same atomicWrite path, just not to a slow platter.
+    resetMemory();
+    const memfs = createBrowserEngineFs();
     const fs = platform().fs as unknown as Record<string, (...args: unknown[]) => unknown>;
-    const inDir = (arg: unknown) => (typeof arg === "string" && arg.startsWith("/vault") ? join(dir, arg) : arg);
-    for (const name of ["readFile", "mkdir", "open", "rename"]) {
-      const real = fs[name]!.bind(fs);
-      vi.spyOn(fs, name).mockImplementation((...args: unknown[]) => real(...args.map(inDir)));
+    for (const name of ["readFile", "mkdir", "open", "rename", "writeFile", "unlink", "rm", "stat", "lstat", "readdir"] as const) {
+      const memory = memfs[name] as unknown as (...args: unknown[]) => unknown;
+      vi.spyOn(fs, name).mockImplementation((...args: unknown[]) => memory(...args));
     }
     try {
       const parts = await fixture();
@@ -328,7 +333,6 @@ describe("B10 browser sync service", () => {
       expect(await sync.command("sync.state", {})).not.toHaveProperty("heldBack");
     } finally {
       vi.restoreAllMocks();
-      await rm(dir, { recursive: true, force: true });
     }
   });
 
