@@ -760,11 +760,12 @@ describe("live editing in the browser sync service (#rhvuk939)", () => {
     await expect(sync.command("sync.state", {})).resolves.toMatchObject({ vaultId: parts.binding.vaultId });
   });
 
-  it("#rwxt36fx: sync.live.open before start waits for startup (bounded) instead of failing at not_live", async () => {
+  it("#rwxt36fx: sync.live.open during startup waits for it (bounded) instead of failing at not_live", async () => {
     const parts = await fixture();
     let finishBinding!: (binding: Binding | null) => void;
     const binding = new Promise<Binding | null>((resolve) => { finishBinding = resolve; });
     const sync = service(parts, { currentBinding: () => binding, runRound: rounds().runRound });
+    const starting = sync.start();
     let settled = "pending";
     let failure: unknown = null;
     const opening = sync.command("sync.live.open", { path: "Page.md" }).catch((error: unknown) => {
@@ -772,12 +773,20 @@ describe("live editing in the browser sync service (#rhvuk939)", () => {
       settled = "rejected";
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    // Not started by the test: the open itself starts startup and waits on the gate.
     expect(settled).toBe("pending");
     finishBinding(parts.binding);
+    await starting;
     await opening;
     expect(settled).toBe("rejected");
     expect(failure).toMatchObject({ code: "not_live" });
+  });
+
+  it("#dvshm8de: a live open before start does not start sync", async () => {
+    const parts = await fixture();
+    const currentBinding = vi.fn(async () => parts.binding);
+    const sync = service(parts, { currentBinding, runRound: rounds().runRound });
+    await expect(sync.command("sync.live.open", { path: "Page.md" })).rejects.toMatchObject({ code: "not_live" });
+    expect(currentBinding).not.toHaveBeenCalled();
   });
 
   it("#rwxt36fx: a new start hands an open waiting on the previous start over to the new one", async () => {

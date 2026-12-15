@@ -778,7 +778,6 @@ export class BrowserSyncService {
       // #rwxt36fx: a page opened while the vault's sync service is still starting waits for the
       // live bridge to be built rather than failing as not_live. Bounded so it cannot hang.
       if (name === "sync.live.open" && !this.live) {
-        if (!this.started) void this.start();
         let timer: ReturnType<typeof setTimeout> | undefined;
         const finished = await Promise.race([
           this.liveGate.wait().then(() => true),
