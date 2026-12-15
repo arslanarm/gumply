@@ -957,6 +957,30 @@ describe("E7 two-device outcomes", () => {
     const copiesIn = async (root: string) => (await readdir(root)).filter((name) => name.includes("Gumply sync conflict")).sort();
     /** A copy of Plan.md another device made, as a live join keeps one. */
     const COPY = "Plan (Gumply sync conflict 2026-12-08 043000 Laptop).md";
+    /** A's earlier copy (04:30:00) while B's sync round makes its later copy (04:30:05) of the same bytes. */
+    const setupTwoCopies = async (wrapA?: (base: Remote) => Remote) => {
+      const a = await device("A", { "Plan.md": "same\n" }, wrapA, { now: () => new Date("2026-12-08T04:30:00Z") });
+      const b = await device("B", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:05Z") });
+      await a.sync.run();
+      await b.sync.run();
+      await writeFile(join(a.root, "Plan.md"), "from A\n");
+      await a.sync.run();
+      await writeFile(join(a.root, COPY), "from A\n");
+      await writeFile(join(a.root, "Plan.md"), "from B\n");
+      await writeFile(join(b.root, "Plan.md"), "from B\n");
+      await b.sync.run();
+      await b.sync.run();
+      const made = await copiesIn(b.root);
+      expect(made).toHaveLength(1);
+      expect(made[0]).not.toBe(COPY);
+      return { a, b, made: made[0]! };
+    };
+    const copyRows = async (d: Device, name: string) => {
+      const index = JSON.parse(await readFile(join(d.binding, "index.json"), "utf8")) as {
+        rows: Array<{ fileId: string; path: string; localPath: string; base: string | null }>;
+      };
+      return index.rows.filter((row) => row.path === name || row.localPath === name);
+    };
 
     it("no second copy when the server has one with the same bytes", async () => {
       const logs: string[] = [];
@@ -1138,23 +1162,7 @@ describe("E7 two-device outcomes", () => {
     });
 
     it("the earlier copy stays and the later identical copy takes its name (#5k57pn6q)", async () => {
-      const a = await device("A", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:00Z") });
-      const b = await device("B", { "Plan.md": "same\n" }, undefined, { now: () => new Date("2026-12-08T04:30:05Z") });
-      await a.sync.run();
-      await b.sync.run();
-      // A's outside edit is on the server; then a live join keeps its old bytes in COPY (043000) and
-      // the page takes the room's text.
-      await writeFile(join(a.root, "Plan.md"), "from A\n");
-      await a.sync.run();
-      await writeFile(join(a.root, COPY), "from A\n");
-      await writeFile(join(a.root, "Plan.md"), "from B\n");
-      // B, away from A's edit, typed its own text: its round makes a later copy (043005) of "from A".
-      await writeFile(join(b.root, "Plan.md"), "from B\n");
-      await b.sync.run();
-      await b.sync.run();
-      const made = await copiesIn(b.root);
-      expect(made).toHaveLength(1);
-      expect(made[0]).not.toBe(COPY);
+      const { a, b } = await setupTwoCopies();
       // A's round sees the later copy: A's earlier copy stays (no new name appears).
       await a.sync.run();
       await b.sync.run();
@@ -1164,6 +1172,57 @@ describe("E7 two-device outcomes", () => {
       for (const { root } of [a, b]) expect(await readFile(join(root, COPY), "utf8")).toBe("from A\n");
       expect(await readFile(join(a.root, "Plan.md"), "utf8")).toBe("from B\n");
       expect(await readFile(join(b.root, "Plan.md"), "utf8")).toBe("from B\n");
+    });
+
+    it("the other device keeps its file id and moves its copy to the kept name, with nothing trashed (#5k57pn6q)", async () => {
+      const { a, b, made } = await setupTwoCopies();
+      const before = await copyRows(b, made);
+      expect(before).toHaveLength(1);
+      const bId = before[0]!.fileId;
+      await a.sync.run();
+      await b.sync.run();
+      await a.sync.run();
+      expect(await copiesIn(b.root)).toEqual([COPY]);
+      const after = await copyRows(b, COPY);
+      expect(after).toHaveLength(1);
+      expect(after[0]!.fileId).toBe(bId);
+      expect(await readFile(join(b.root, COPY), "utf8")).toBe("from A\n");
+      expect(await readdir(join(b.root, ".trash")).catch(() => [])).toEqual([]);
+    });
+
+    it("a failed upload-move after the index is saved still ends with one copy and the same id (#5k57pn6q)", async () => {
+      let failMove = false;
+      const { a, b, made } = await setupTwoCopies((base) => ({
+        ...base,
+        postCommit: async (...args) => {
+          if (failMove) {
+            failMove = false;
+            throw new Error("offline");
+          }
+          return base.postCommit(...args);
+        },
+      }));
+      const bId = (await copyRows(b, made))[0]!.fileId;
+      failMove = true;
+      await expect(a.sync.run()).rejects.toThrow("offline");
+      // The adopt row was saved before the failed commit: A's name, the server copy's id and path.
+      const saved = await copyRows(a, COPY);
+      expect(saved).toHaveLength(1);
+      expect(saved[0]!.fileId).toBe(bId);
+      expect(saved[0]!.path).toBe(made);
+      await a.sync.run();
+      await b.sync.run();
+      await a.sync.run();
+      for (const { root } of [a, b]) {
+        expect(await copiesIn(root)).toEqual([COPY]);
+        expect(await readdir(join(root, ".trash")).catch(() => [])).toEqual([]);
+      }
+      for (const d of [a, b]) {
+        const rows = await copyRows(d, COPY);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]!.fileId).toBe(bId);
+        expect(await readFile(join(d.root, COPY), "utf8")).toBe("from A\n");
+      }
     });
 
     it("a copy edited after the scan is kept and sent, not dropped", async () => {
