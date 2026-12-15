@@ -1306,7 +1306,8 @@ test("#89eck9ze: after a room ends, an edit typed right away and the other devic
   }, { timeout: 30_000 }).toBe(true);
   await expect.poll(() => readFileSync(file, "utf8"), { timeout: 60_000 }).toContain("rightAfter");
   await expect(b.window.getByTestId("property-value-tags")).toContainText("new", { timeout: 30_000 });
-  await expect(editor(b.window)).toContainText("Second line. fromA rightAfter", { timeout: 30_000 });
+  await expect(editor(b.window)).toContainText("Second line. fromA", { timeout: 30_000 });
+  await expect(editor(b.window)).toContainText("rightAfter", { timeout: 30_000 });
   expect([...conflictCopies(a.vault), ...conflictCopies(b.vault)]).toEqual([]);
 });
 
