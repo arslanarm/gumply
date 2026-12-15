@@ -910,8 +910,8 @@ describe("L-U2 ruled diverged and gating", () => {
     delete (window as unknown as { gumplySync?: unknown }).gumplySync;
   });
 
-  it("#k45ep9f4: a refused rejoin makes a normal page that says live is unavailable; a room that ended doesn't", async () => {
-    for (const reason of ["refused", undefined]) {
+  it("#k45ep9f4: a refused rejoin or a full room makes a normal page that says live is paused; a room that ended doesn't", async () => {
+    for (const { reason, code } of [{ reason: "refused", code: "live_session_full" }, { reason: undefined, code: undefined }]) {
       setupDom();
       let emit: ((state: unknown) => void) | null = null;
       (window as unknown as { gumplySync: unknown }).gumplySync = {
@@ -929,9 +929,9 @@ describe("L-U2 ruled diverged and gating", () => {
       ]);
       try {
         await settle();
-        emit!({ kind: "live", path: "page.md", sessionId: "s", event: "ended", seq: 0, ...(reason ? { reason } : {}) });
+        emit!({ kind: "live", path: "page.md", sessionId: "s", event: "ended", seq: 0, ...(reason ? { reason } : {}), ...(code ? { code } : {}) });
         emit!({ kind: "live", path: "page.md", sessionId: "s", event: "closed" });
-        expect(unavailable).toEqual(reason ? [{ pageId: "page" }] : []);
+        expect(unavailable).toEqual(reason ? [{ pageId: "page", ...(code ? { code } : {}) }] : []);
         expect(editor.isEditable).toBe(true);
       } finally {
         window.removeEventListener("gumply:live-unavailable", onUnavailable);

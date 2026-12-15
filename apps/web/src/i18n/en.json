@@ -2448,6 +2448,7 @@
     "withMore": "Live with {{name}} and {{count}} more",
     "connecting": "Connecting live…",
     "offline": "Live editing paused; your edits are kept and will sync",
+    "sessionFull": "This page's live session is full. Your text is saved and syncs as usual; live editing is off for this page.",
     "readOnly": "You can only read this page",
     "outside": "This page was changed outside Gumply during live editing.",
     "compare": "Compare"
