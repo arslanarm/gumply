@@ -65,6 +65,7 @@ import { openVaultStore } from "./sync/open-vault-store.js";
 import { closeOpenBinding, runOpenVaultRound } from "./sync/host-start.js";
 import { createHostKeeper } from "./sync/host-keeper.js";
 import { startSyncTriggers } from "./sync/sync-triggers.js";
+import { createLiveBridgeGate } from "./sync/live-ready.js";
 import type { LiveBridge } from "@gumply/sync-engine/live/live-bridge";
 import { startVaultLive, type LiveMapRequest } from "@gumply/sync-engine/live/vault-live";
 import { createLiveFolderGuard } from "./sync/live-folder-guard.js";
@@ -904,7 +905,7 @@ let syncHostHasAccount = false;
 let syncTriggers: ReturnType<typeof startSyncTriggers> | null = null;
 let liveBridge: LiveBridge | null = null;
 /** #itkqkghg: the open vault's live bridge setup, for a page opened before it has finished. */
-let liveBridgeReady: Promise<LiveBridge | null> | null = null;
+const liveReadyGate = createLiveBridgeGate();
 let liveOutsideWatchOff: Array<() => void> = [];
 /** #a5zrq658: a round that finds the open vault's folder replaced closes the live bridge. */
 const liveFolderGuard = createLiveFolderGuard(() => {
@@ -913,7 +914,7 @@ const liveFolderGuard = createLiveFolderGuard(() => {
   liveOutsideWatchOff = [];
   void liveBridge?.closeAll();
   liveBridge = null;
-  liveBridgeReady = null;
+  liveReadyGate.clear();
 });
 let publishLive: ((event: SyncEvent) => void) | null = null;
 /**
@@ -1067,22 +1068,22 @@ let sharedRetry: NodeJS.Timeout | null = null;
 
 /** W2's vault-open trigger: one round for the now-open bound vault. */
 async function runSyncHostForOpenVault(): Promise<void> {
-  await syncHostReady;
+  // #itkqkghg: from the first await (sync host ready, shared-vault linking) a page opened now must
+  // wait for the live bridge instead of failing as not_ready.
   const opening = vaultPath;
-  if (!(await sharedVaults().finish(opening))) {
-    if (sharedRetry) clearTimeout(sharedRetry);
-    sharedRetry = setTimeout(() => {
-      if (vaultPath === opening && syncHost) void runSyncHostForOpenVault();
-    }, SHARED_RETRY_MS);
-    sharedRetry.unref();
-    return;
-  }
-  // Switched away while it was linking: the new vault's own open starts its round.
-  if (vaultPath !== opening) return;
-  let resolveBridge!: (live: LiveBridge | null) => void;
-  const bridgeReady = new Promise<LiveBridge | null>((resolve) => { resolveBridge = resolve; });
-  liveBridgeReady = bridgeReady;
+  const finishBridge = liveReadyGate.begin();
   try {
+    await syncHostReady;
+    if (!(await sharedVaults().finish(opening))) {
+      if (sharedRetry) clearTimeout(sharedRetry);
+      sharedRetry = setTimeout(() => {
+        if (vaultPath === opening && syncHost) void runSyncHostForOpenVault();
+      }, SHARED_RETRY_MS);
+      sharedRetry.unref();
+      return;
+    }
+    // Switched away while it was linking: the new vault's own open starts its round.
+    if (vaultPath !== opening) return;
     await runOpenVaultRound({
       ready: syncHostReady,
       host: () => syncHost,
@@ -1128,7 +1129,7 @@ async function runSyncHostForOpenVault(): Promise<void> {
     }
     await startLiveBridgeFor(binding, setup, host, store);
   } finally {
-    resolveBridge(vaultPath === opening ? liveBridge : null);
+    finishBridge(vaultPath === opening ? liveBridge : null);
   }
 }
 
@@ -1215,7 +1216,7 @@ async function startLiveBridgeFor(binding: FoundBinding<Binding>, setup: SyncSet
 async function closeSyncHost(): Promise<void> {
   await liveBridge?.closeAll();
   liveBridge = null;
-  liveBridgeReady = null;
+  liveReadyGate.clear();
   liveFolderGuard.closed();
   syncTriggers?.stop();
   syncTriggers = null;
@@ -1476,7 +1477,7 @@ function setUpSyncBridge(): void {
             shared: sharedVaults(),
             resumeShared: () => runSyncHostForOpenVault(),
             live: () => liveBridge,
-            liveReady: () => liveBridgeReady ?? Promise.resolve(liveBridge),
+            liveReady: () => liveReadyGate.wait(),
             liveFileId: resolveLiveFileId,
             liveReadOnly: currentReadOnly,
             liveEnabled: () => liveEditingEnabled,

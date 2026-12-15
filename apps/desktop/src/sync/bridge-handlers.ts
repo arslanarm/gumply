@@ -15,6 +15,20 @@ import type { InviteListItem, ShareController } from "./share.js";
 import type { SharedVaults } from "./shared-vaults.js";
 import type { LiveBridge } from "@gumply/sync-engine/live/live-bridge";
 
+/** #itkqkghg: how long `sync.live.open` waits for the open vault's live bridge setup. */
+export const LIVE_BRIDGE_WAIT_MS = 30_000;
+
+function bounded<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), ms);
+      timer.unref?.();
+    }),
+  ]).finally(() => { if (timer) clearTimeout(timer); });
+}
+
 export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise<ShareController>; publish: (state: SyncState) => void; host?: () => SyncEngineHost | null; currentRoot?: () => string | null; ensureHost?: () => void; signOutHost?: () => void; registerPreviewClear?: (clear: () => void) => void; onVaultOpened?: () => void; shared?: Pick<SharedVaults, "accept" | "location" | "choose" | "pendingFor"> & Partial<Pick<SharedVaults, "notConnected" | "downloadOf" | "download" | "openLocal" | "localFolder">>; resumeShared?: () => Promise<void>; live?: () => LiveBridge | null; /** #itkqkghg: the live bridge of the open vault, once its setup settles (null when it can't be live). */ liveReady?: () => Promise<LiveBridge | null>; liveFileId?: (path: string) => Promise<string | null>; liveReadOnly?: () => Promise<boolean> | boolean; liveEnabled?: () => boolean; liveLog?: (code: string) => void; bindingAtPath?: (root: string) => Promise<{ vaultId: string; role?: string; folderReplaced?: true } | undefined>; emailOf?: (accountId: string) => Promise<string | undefined> }): Record<string, SyncCommandHandler> {
   const state = async () => {
     const next = await deps.setup.state();
@@ -72,8 +86,9 @@ export function createC3Handlers(deps: { setup: SyncSetup; share?: () => Promise
       // Fail closed: a caller that doesn't wire the switch gets live editing off.
       if (!(deps.liveEnabled?.() ?? false)) throw Object.assign(new Error("not_live"), { code: "not_live" });
       // #itkqkghg: a page opened right after the vault is linked can reach this before main's live
-      // bridge is built; wait for that setup rather than failing the open as not_ready.
-      const live = deps.live?.() ?? (deps.liveReady ? await deps.liveReady().catch(() => null) : null);
+      // bridge is built; wait for that setup (bounded) rather than failing the open as not_ready.
+      const ready = deps.liveReady?.().catch(() => null);
+      const live = deps.live?.() ?? (ready ? await bounded(ready, LIVE_BRIDGE_WAIT_MS) : null);
       if (!live) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
       const path = String((args as { path: string }).path);
       // Fail closed: an unknown, missing or erroring role is treated as read-only (never seeds).
