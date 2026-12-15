@@ -723,13 +723,9 @@ export function createLiveExtension(options: LiveExtensionOptions): Extension {
           }
           if (disposed) return;
           if (known && typeof current?.vaultId !== "string") {
-            // Not synced yet/unbound: no session; return the page to normal editing and say so
-            // (#rwxt36fx: the page must never be silently neither live nor unavailable).
+            // Not synced (unbound or signed out): no session; return the page to a quiet normal one.
             stopWaiting();
             if (wasEditable) editor.setEditable(true);
-            if (!disposed && !sessionEnded) {
-              window.dispatchEvent(new CustomEvent("gumply:live-unavailable", { detail: { pageId: pageIdNow() } }));
-            }
             return;
           }
           if (current?.role === "read") {

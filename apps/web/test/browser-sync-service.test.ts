@@ -760,28 +760,11 @@ describe("live editing in the browser sync service (#rhvuk939)", () => {
     await expect(sync.command("sync.state", {})).resolves.toMatchObject({ vaultId: parts.binding.vaultId });
   });
 
-  it("#rwxt36fx: sync.live.open waits for the startup in flight instead of failing as not_live", async () => {
+  it("#rwxt36fx: sync.live.open before start waits for startup (bounded) instead of failing at not_live", async () => {
     const parts = await fixture();
-    let finishDownload!: (ok: boolean) => void;
-    let binding: Binding | null = null;
-    const download = new Promise<boolean>((resolve) => { finishDownload = resolve; });
-    const sync = build(
-      {
-        store: {} as EngineVaultStore,
-        post: () => undefined,
-        auth: parts.auth,
-        remote: parts.remote,
-        currentBinding: async () => binding,
-        download: async () => {
-          const ok = await download;
-          binding = parts.binding;
-          return ok;
-        },
-      },
-      { issuer: "https://auth.test", clientId: "c", apiUrl: "https://sync.test", openVaultId: "A" },
-    );
-    created.push(sync);
-    const starting = sync.start();
+    let finishBinding!: (binding: Binding | null) => void;
+    const binding = new Promise<Binding | null>((resolve) => { finishBinding = resolve; });
+    const sync = service(parts, { currentBinding: () => binding, runRound: rounds().runRound });
     let settled = "pending";
     let failure: unknown = null;
     const opening = sync.command("sync.live.open", { path: "Page.md" }).catch((error: unknown) => {
@@ -789,11 +772,44 @@ describe("live editing in the browser sync service (#rhvuk939)", () => {
       settled = "rejected";
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    // The open waits for the vault/startup instead of failing at once as not_live.
+    // Not started by the test: the open itself starts startup and waits on the gate.
     expect(settled).toBe("pending");
-    finishDownload(true);
+    finishBinding(parts.binding);
     await opening;
-    await starting;
+    expect(settled).toBe("rejected");
+    expect(failure).toMatchObject({ code: "not_live" });
+  });
+
+  it("#rwxt36fx: a new start hands an open waiting on the previous start over to the new one", async () => {
+    const parts = await fixture();
+    let finishFirst!: (binding: Binding | null) => void;
+    let finishSecond!: (binding: Binding | null) => void;
+    const first = new Promise<Binding | null>((resolve) => { finishFirst = resolve; });
+    const second = new Promise<Binding | null>((resolve) => { finishSecond = resolve; });
+    let calls = 0;
+    const sync = service(parts, {
+      currentBinding: () => (++calls === 1 ? first : second),
+      runRound: rounds().runRound,
+    });
+    const firstStart = sync.start();
+    let settled = "pending";
+    let failure: unknown = null;
+    const opening = sync.command("sync.live.open", { path: "Page.md" }).catch((error: unknown) => {
+      failure = error;
+      settled = "rejected";
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe("pending");
+    const secondStart = sync.start();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The old setup finishes with null; the open must still follow the new start, not fail now.
+    finishFirst(null);
+    await firstStart;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe("pending");
+    finishSecond(parts.binding);
+    await secondStart;
+    await opening;
     expect(settled).toBe("rejected");
     expect(failure).toMatchObject({ code: "not_live" });
   });

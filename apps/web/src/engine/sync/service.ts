@@ -32,6 +32,7 @@ import { WorkerAuth, type WorkerAuthConfig } from "./worker-auth.js";
 import { SyncSocketTrigger } from "./trigger.js";
 import { WakeWatch } from "./wake-watch.js";
 import { BrowserLive, liveEditingBuilt, type LiveLocks } from "./live.js";
+import { createLiveBridgeGate } from "@gumply/sync-engine/live/live-ready";
 import type { LiveVaultStore } from "@gumply/sync-engine/live/vault-live";
 
 export const ROOT = "/vault";
@@ -147,8 +148,9 @@ export class BrowserSyncService {
   private role: Binding["role"] | undefined;
   /** The round in progress, to wait for. */
   private current: Promise<void> | null = null;
-  /** #rwxt36fx: the startup in flight, so a live open waits for it instead of failing as not_live. */
-  private liveStarting: Promise<void> | null = null;
+  /** #rwxt36fx: the startup gate, so a live open waits for the bridge instead of failing as not_live. */
+  private readonly liveGate = createLiveBridgeGate<BrowserLive>();
+  private started = false;
 
   constructor(
     private readonly deps: BrowserSyncDeps,
@@ -158,8 +160,10 @@ export class BrowserSyncService {
   }
 
   start(): Promise<void> {
+    this.started = true;
+    const finish = this.liveGate.begin();
     const run = this.startInner();
-    this.liveStarting = run.catch(() => undefined);
+    void run.then(() => { finish(this.live ?? null); }, () => { finish(null); });
     return run;
   }
 
@@ -773,13 +777,14 @@ export class BrowserSyncService {
     if (name.startsWith("sync.live.")) {
       // #rwxt36fx: a page opened while the vault's sync service is still starting waits for the
       // live bridge to be built rather than failing as not_live. Bounded so it cannot hang.
-      if (name === "sync.live.open" && !this.live && this.liveStarting) {
+      if (name === "sync.live.open" && !this.live) {
+        if (!this.started) void this.start();
         let timer: ReturnType<typeof setTimeout> | undefined;
         const finished = await Promise.race([
-          this.liveStarting.then(() => true),
+          this.liveGate.wait().then(() => true),
           new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 30_000); }),
         ]).finally(() => { if (timer) clearTimeout(timer); });
-        if (!finished) throw Object.assign(new Error("not_ready"), { code: "not_ready" });
+        if (!finished) throw Object.assign(new Error("live_bridge_wait_timeout"), { code: "live_bridge_wait_timeout" });
       }
       // Off (kill switch), not synced, or not started: the page stays a normal page.
       if (!this.live) throw Object.assign(new Error("not_live"), { code: "not_live" });
